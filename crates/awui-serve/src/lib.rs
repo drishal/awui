@@ -14,18 +14,15 @@ use awui_core::saved_prompts::SavedPrompts;
 use awui_core::state::write_json;
 use awui_core::user_config::ReadUserConfig;
 use awui_core::workspaces::Workspaces;
-use awui_harness::acp::AcpAdapter;
 use awui_harness::chats::Chats;
 use awui_harness::fake::FakeAdapter;
 use awui_harness::types::{Adapter,Capabilities,HarnessStatus};
-use awui_harness::pi::PiAdapter;
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
 use awui_http::boards::Board;
 use awui_http::invites::{InviteStore, invites_file_of};
 use awui_http::terminal::Terminals;
 use awui_proto::desktop::{parse_endpoint, parse_health};
-
 mod registry;
 /// The release version, baked from package.json at build time.
 pub const VERSION: &str = match option_env!("AWUI_VERSION") {
@@ -133,24 +130,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     }
 
     // One fake per id for the suite; real built-ins and instances share this construction path.
-    let mut adapters: Vec<Arc<dyn Adapter>> = config.harnesses.iter().filter_map(|id| {
-        if id == "fake-awui" {
-            #[cfg(test)]
-            { return Some(Arc::new(FakeAdapter::new(Some("awui"),Some("Awui"))) as Arc<dyn Adapter>); }
-            #[cfg(not(test))]
-            { return Some(Arc::new(PiAdapter::awui(&config.state_dir,None)) as Arc<dyn Adapter>); }
-        }
-        if id.starts_with("fake") { return Some(Arc::new(FakeAdapter::new(Some(id), Some(id))) as Arc<dyn Adapter>); }
-        registry::build(id, &config, &startup_env)
-    }).collect();
-    // A configured ACP agent is available even when AWUI_HARNESSES does not name it.
-    let mut harness_ids = config.harnesses.clone();
-    for agent in &config.acp_agents {
-        adapters.push(Arc::new(AcpAdapter::from_agent(agent, &config.home, &config.state_dir)));
-        if !harness_ids.contains(&agent.id) {
-            harness_ids.push(agent.id.clone());
-        }
-    }
+    let (mut adapters, harness_ids) = registry::adapters(&config, &startup_env);
     materialize_extensions(&config.state_dir);
     for adapter in &adapters { adapter.bind_state_dir(&config.state_dir); }
     let harnesses = harness_rows(&harness_ids, &adapters);

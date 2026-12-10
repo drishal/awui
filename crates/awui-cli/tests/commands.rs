@@ -75,3 +75,19 @@ fn a_usage_error_does_not_try_a_server_or_start_the_web_service() {
     assert!(String::from_utf8_lossy(&err).contains("unknown option --bad"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn setup_is_read_only_and_native_is_honest_about_missing_rune() {
+    let (dir, options, fake, cwd) = fixture();
+    let mut env = env(&dir, &fake);
+    env.set("AWUI_HARNESSES", "fake,pi");
+    env.set("PATH", "/nonexistent");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_with_io(&["setup".into(), "mcp".into(), "--json".into()], &env, CliContext { options: &options, current_exe: Path::new("/tmp/awui-serve"), working_dir: &cwd }, &mut out, &mut err);
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert!(report["entries"].as_array().unwrap().iter().all(|row| row["kind"] != "one-time" || !row["installed"].as_bool().unwrap_or(false)));
+    assert_eq!(report["note"], serde_json::Value::Null);
+    let _ = std::fs::remove_dir_all(dir);
+}

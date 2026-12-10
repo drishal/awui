@@ -10,7 +10,11 @@ Usage:
   awui-serve [flags]
   awui-serve run|send|wait|chats|inspect|logs|attach [args]
   awui-serve doctor [--json]
-  awui-serve install service [--print] [--force]
+  awui-serve setup mcp [--json] [--apply [harness]] [--yes]
+  awui-serve mcp
+  awui-serve desktop [app arguments]
+  awui-serve tui [client arguments]
+  awui-serve install service|tui [--print] [--force] [--link]
   awui-serve uninstall service [--print] [--force]
 
 Maintenance commands drive no new server. `--help` after a headless command shows its grammar.
@@ -25,6 +29,10 @@ Flags:
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.contains(&"--tern".to_string()) {
+        let forwarded = std::iter::once("tern".to_string()).chain(args.iter().filter(|arg| *arg != "--tern").cloned()).collect::<Vec<_>>();
+        return std::process::ExitCode::from(awui_cli::run_from_process(&forwarded, &awui_cli::CliOptions::from_process()));
+    }
     if args.first().is_some_and(|arg| awui_cli::is_subcommand(arg)) {
         return std::process::ExitCode::from(awui_cli::run_from_process(&args, &awui_cli::CliOptions::from_process()));
     }

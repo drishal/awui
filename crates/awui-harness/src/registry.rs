@@ -1,0 +1,171 @@
+//! One adapter per configured harness, including a built-in started again under its own id.
+//! Instances use the base adapter unchanged apart from identity and launch. A shared account
+//! folder stays listed but cannot open a second writer. Maintenance uses the same discovery.
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use awui_core::config::{Env, ServerConfig};
+use awui_core::user_config::{HarnessInstance, LaunchSetting, instance_folder_var};
+use crate::acp::AcpAdapter;
+use crate::claude::ClaudeAdapter;
+use crate::codex::CodexAdapter;
+use crate::hermes::HermesAdapter;
+use crate::opencode::OpenCodeAdapter;
+use crate::pi::PiAdapter;
+use crate::types::{Adapter, HarnessEvent, LiveChat};
+
+
+/// Diagnostics read through the server's actual adapters, including Hermes gateway discovery.
+pub fn statuses(config: &ServerConfig, env: &Env, fake_awui: bool) -> Vec<crate::types::HarnessStatus> {
+    let mut rows = Vec::new();
+    for id in &config.harnesses {
+        if id == "fake-awui" {
+            if fake_awui { rows.push(crate::fake::FakeAdapter::new(Some("awui"), Some("Awui")).status()); }
+            else if let Some(adapter) = build("awui", config, env) { rows.push(adapter.status()); }
+        } else if id.starts_with("fake") {
+            rows.push(crate::fake::FakeAdapter::new(Some(id), Some(id)).status());
+        } else if let Some(adapter) = build(id, config, env) { rows.push(adapter.status()); }
+    }
+    for agent in &config.acp_agents {
+        if !config.harnesses.contains(&agent.id) { rows.push(AcpAdapter::from_agent(agent, &config.home, &config.state_dir).status()); }
+    }
+    rows
+}
+
+pub fn build(id: &str, config: &awui_core::config::ServerConfig, env: &Env) -> Option<Arc<dyn Adapter>> {
+    let instance = config.instances.iter().find(|instance| instance.id == id);
+    let base = instance.map(|entry| entry.of.as_str()).unwrap_or(id);
+    let launch = config.launch.iter().find(|(name, _)| name == id).map(|(_, launch)| launch);
+    let mut adapter: Arc<dyn Adapter> = match base {
+        "pi" | "omp" => Arc::new(PiAdapter::with_launch(base,launch)),
+        "awui" => Arc::new(PiAdapter::awui(&config.state_dir,config.launch.iter().find(|(name,_)| name == "pi").and_then(|(_,launch)| launch.command.as_deref()))),
+        "hermes" => Arc::new(HermesAdapter::with_launch(launch)),
+        "claude" => Arc::new(ClaudeAdapter::with_launch(launch)),
+        "codex" => Arc::new(CodexAdapter::with_launch(launch)),
+        "grok" => Arc::new(acp("Grok Build", "grok", vec!["agent".into(), "--no-leader".into()], launch)),
+        "dsh" => Arc::new(acp("DeepSeek Harness", "dsh", vec!["--profile".into(), "acp".into()], launch)),
+        "opencode" => Arc::new(OpenCodeAdapter::with_launch(launch)),
+        _ => return None,
+    };
+    if let Some(instance) = instance {
+        adapter = Arc::new(Instance { adapter, id: instance.id.clone(), name: instance.name.clone(), refusal: folder_refusal(instance, config, env) });
+    }
+    Some(adapter)
+}
+
+fn acp(default_name: &str, base: &str, args: Vec<String>, launch: Option<&LaunchSetting>) -> AcpAdapter {
+    let program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| base.to_string());
+    let mut all_args = args;
+    all_args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
+    if base == "grok" { all_args.push("stdio".to_string()); }
+    let mut env = Vec::new();
+    if base == "grok" { env.push(("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())); }
+    if let Some(launch) = launch {
+        for (name, value) in &launch.env.0 {
+            if let Some(existing) = env.iter_mut().find(|(own, _)| own == name) { existing.1 = value.clone(); }
+            else { env.push((name.clone(), value.clone())); }
+        }
+    }
+    let mut adapter = AcpAdapter::with_config(base, default_name, &program);
+    adapter.args = all_args;
+    adapter.env = env;
+    adapter
+}
+
+fn folder_refusal(instance: &HarnessInstance, config: &awui_core::config::ServerConfig, env: &Env) -> Option<String> {
+    let mut owners: std::collections::HashMap<PathBuf, String> = std::collections::HashMap::new();
+    for id in config.harnesses.iter().take_while(|id| **id != instance.id) {
+        let base = config.instances.iter().find(|entry| &entry.id == id).map(|entry| entry.of.as_str()).unwrap_or(id);
+        if instance_folder_var(base).is_none() { continue; }
+        // Only an earlier registered harness owns its folder. A colliding instance keeps its adapter but never opens a chat.
+        // A harness not selected is not in this map, as in the reference registry.
+        let owner = config.instances.iter().find(|entry| &entry.id == id).map(|entry| entry.name.clone()).unwrap_or_else(|| display_name(base).to_string());
+        owners.entry(folder_of(id, base, config, env)).or_insert(owner);
+    }
+    owners.get(&folder_of(&instance.id, &instance.of, config, env)).map(|owner| {
+        let var = instance_folder_var(&instance.of).expect("instance bases have a folder variable");
+        format!("Shares its folder with {owner}: set {var} to a folder of its own (its gear in Settings → Agents), so its sessions and sign-in are its own.")
+    })
+}
+
+fn folder_of(id: &str, base: &str, config: &awui_core::config::ServerConfig, env: &Env) -> PathBuf {
+    let var = instance_folder_var(base).expect("instance bases have a folder variable");
+    let chosen = config.launch.iter().find(|(name, _)| name == id).and_then(|(_, launch)| launch.env.0.iter().find(|(name, _)| name == var)).map(|(_, value)| value.clone()).or_else(|| env.get(var).map(str::to_string));
+    chosen.as_deref().map(|dir| absolute(dir, &config.home)).unwrap_or_else(|| config.home.join(match base {
+        "pi" => ".pi/agent", "omp" => ".omp/agent", "claude" => ".claude", "codex" => ".codex", "grok" => ".grok", _ => ".dsh",
+    }))
+}
+
+fn absolute(dir: &str, home: &Path) -> PathBuf {
+    let path = awui_core::platform::expand_home(dir, home);
+    if path.is_absolute() { path } else { std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(dir)) }
+}
+
+fn display_name(id: &str) -> &'static str {
+    match id {
+        "pi" => "Pi", "omp" => "omp", "hermes" => "Hermes", "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", "grok" => "Grok Build", "dsh" => "DeepSeek Harness", "awui" => "Awui", _ => "Agent",
+    }
+}
+
+struct Instance {
+    adapter: Arc<dyn Adapter>,
+    id: String,
+    name: String,
+    refusal: Option<String>,
+}
+
+impl Adapter for Instance {
+    fn id(&self) -> &str { &self.id }
+    fn display_name(&self) -> &str { &self.name }
+    fn capabilities(&self) -> crate::types::Capabilities { self.adapter.capabilities() }
+    fn status(&self) -> crate::types::HarnessStatus {
+        let mut status = self.adapter.status();
+        status.id = self.id.clone();
+        status.display_name = self.name.clone();
+        status.base_id = awui_core::user_config::instance_base_of(&self.id).map(str::to_string);
+        status.available = self.refusal.is_none();
+        status.reason = self.refusal.clone();
+        status
+    }
+    fn bind_state_dir(&self, dir: &std::path::Path) { self.adapter.bind_state_dir(dir); }
+    fn awui_agent_dir(&self) -> Option<PathBuf> { self.adapter.awui_agent_dir() }
+    fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
+        if self.refusal.is_some() { Vec::new() } else { self.adapter.recent_sessions(roots, limit) }
+    }
+    fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { self.adapter.hidden_session_ids() }
+    fn hide_session(&self, id: &str) { self.adapter.hide_session(id); }
+    fn replays_on_open(&self) -> bool { self.adapter.replays_on_open() }
+    fn history(&self, cwd: &Path, native_id: &str) -> Vec<serde_json::Value> {
+        if self.refusal.is_some() { Vec::new() } else { self.adapter.history(cwd, native_id) }
+    }
+    fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> {
+        if self.refusal.is_some() { None } else { self.adapter.resume_command(cwd, native_id) }
+    }
+    fn project_catalog(&self, cwd: &Path) -> Option<serde_json::Value> {
+        if self.refusal.is_some() { None } else { self.adapter.project_catalog(cwd) }
+    }
+    fn default_model(&self, cwd: &Path) -> Option<serde_json::Value> {
+        if self.refusal.is_some() { None } else { self.adapter.default_model(cwd) }
+    }
+    fn fork_session(&self, cwd: &Path, native_id: &str, through_turns: u32) -> Result<String,String> { self.adapter.fork_session(cwd,native_id,through_turns) }
+    fn branches(&self, cwd: &Path, native_id: &str) -> Option<Vec<serde_json::Value>> { self.adapter.branches(cwd,native_id) }
+    fn fork_branch(&self, cwd: &Path, native_id: &str, leaf_id: &str) -> Result<String,String> { self.adapter.fork_branch(cwd,native_id,leaf_id) }
+    fn open_options(&self, cwd: &Path) -> crate::types::OpenChat { self.adapter.open_options(cwd) }
+    fn open(&self, resume: Option<&str>, cwd: &Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+        if self.refusal.is_some() {
+            let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+            let reason = self.refusal.clone().expect("refused instances have a reason");
+            let _ = sender.send(HarnessEvent::Notice { level: crate::types::NoticeLevel::Error, text: reason });
+            let _ = sender.send(HarnessEvent::Settled);
+            return (Box::new(RefusedChat), events);
+        }
+        self.adapter.open(resume,cwd,options)
+    }
+}
+
+struct RefusedChat;
+impl LiveChat for RefusedChat {
+    fn native_id(&self) -> String { String::new() }
+    fn prompt(&self, _text: String, _source: Option<&'static str>) {}
+    fn stop(&self) {}
+}

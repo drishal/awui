@@ -103,10 +103,12 @@ version = "0.1.0"
 dependencies = [
  "awui-client",
  "awui-core",
+ "awui-harness",
  "awui-proto",
  "rand 0.9.5",
  "serde",
  "serde_json",
+ "serde_norway",
  "tokio",
  "ureq",
 ]
@@ -172,6 +174,7 @@ name = "awui-http"
 version = "0.1.0"
 dependencies = [
  "awui-api",
+ "awui-cli",
  "awui-core",
  "awui-harness",
  "awui-orchestrate",

@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use awui_client::{ChatItem, ChatSnapshot, ChatStatus, Client, Health, ResumeOptions, Workspace};
+use awui_client::{ChatItem, ChatSnapshot, ChatStatus, Client, ResumeOptions, Workspace};
 use awui_core::config::{DEFAULT_PORT, Env, config_dir};
 use awui_core::user_config::read_user_config;
 use awui_proto::desktop::{ENDPOINT_FILE, parse_endpoint};
@@ -59,7 +59,7 @@ pub enum Command {
     Chats { json: bool },
     Inspect { chat_id: String, json: bool },
     Logs { chat_id: String, tail: Option<usize>, json: bool },
-    Attach { session_id: String, harness: String, reclaim: bool, ignore_herdr: bool, json: bool },
+    Attach { session_id: String, harness: String, project: Option<String>, reclaim: bool, ignore_herdr: bool, json: bool },
     Help,
 }
 
@@ -108,7 +108,7 @@ fn parse_send(args: &[String]) -> Result<Command, String> {
     if let Some(flag) = args.iter().find(|arg| arg.starts_with("--")) {
         return Err(format!("send takes no options ({flag})"));
     }
-    let (chat_id, rest) = args.split_first().ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())?;
+    let (chat_id, rest) = args.split_first().filter(|(id, _)| !id.is_empty()).ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())?;
     let prompt = rest.join(" ").trim().to_string();
     if prompt.is_empty() {
         return Err("a prompt is needed (quote it: awui send <chatId> \"carry on\")".into());
@@ -135,7 +135,7 @@ fn parse_wait(args: &[String]) -> Result<Command, String> {
         }
         at += 1;
     }
-    let chat_id = chat_id.ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())?;
+    let chat_id = chat_id.filter(|id| !id.is_empty()).ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())?;
     Ok(Command::Wait { chat_id, timeout_seconds })
 }
 
@@ -154,7 +154,7 @@ fn one_chat(args: &[String], json_allowed: bool, _kind: &str) -> Result<(String,
         }
     }
 
-    chat_id.map(|id| (id, json)).ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())
+    chat_id.filter(|id| !id.is_empty()).map(|id| (id, json)).ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())
 }
 
 fn parse_logs(args: &[String]) -> Result<Command, String> {
@@ -167,7 +167,8 @@ fn parse_logs(args: &[String]) -> Result<Command, String> {
         if argument == "--tail" {
             at += 1;
             let value = take_value(args, at)?;
-            tail = Some(value.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| "--tail takes a number of items".to_string())?);
+            let count = value.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0 && n.fract() == 0.0 && *n <= usize::MAX as f64).ok_or_else(|| "--tail takes a number of items".to_string())?;
+            tail = Some(count as usize);
         } else if argument == "--json" {
             json = true;
         } else if argument.starts_with("--") {
@@ -179,13 +180,14 @@ fn parse_logs(args: &[String]) -> Result<Command, String> {
         }
         at += 1;
     }
-    let chat_id = chat_id.ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())?;
+    let chat_id = chat_id.filter(|id| !id.is_empty()).ok_or_else(|| "a chat id is needed (see `awui chats`)".to_string())?;
     Ok(Command::Logs { chat_id, tail, json })
 }
 
 fn parse_attach(args: &[String]) -> Result<Command, String> {
     let mut session_id = None;
     let mut harness = None;
+    let mut project = None;
     let mut reclaim = false;
     let mut ignore_herdr = false;
     let mut json = false;
@@ -193,13 +195,14 @@ fn parse_attach(args: &[String]) -> Result<Command, String> {
     while at < args.len() {
         let argument = &args[at];
         if matches!(argument.as_str(), "--harness" | "--project") {
-            // --project is parsed for compatibility: the session list, not an unverified path,
-            // still supplies the workspace, which cannot be escaped by a mismatched project flag.
             at += 1;
             let value = take_value(args, at)?;
-            if argument == "--harness" {
-                harness = Some(value);
+            match argument.as_str() {
+                "--harness" => harness = Some(value),
+                _ => project = Some(value),
             }
+            // --project is parsed for compatibility: the session list, not an unverified path,
+            // still supplies the workspace, which cannot be escaped by a mismatched project flag.
         } else if argument == "--reclaim" {
             reclaim = true;
         } else if argument == "--ignore-herdr" {
@@ -215,13 +218,13 @@ fn parse_attach(args: &[String]) -> Result<Command, String> {
         }
         at += 1;
     }
-    let Some(session_id) = session_id else {
+    let Some(session_id) = session_id.filter(|id| !id.is_empty()) else {
         return Err("a session id is needed (see `awui chats --json` or the sidebar)".into());
     };
     let Some(harness) = harness else {
         return Err("--harness is needed (the session's harness, e.g. fake, omp, claude)".into());
     };
-    Ok(Command::Attach { session_id, harness, reclaim, ignore_herdr, json })
+    Ok(Command::Attach { session_id, harness, project, reclaim, ignore_herdr, json })
 }
 
 /// Pure argument parsing: no flag silently remains without being considered.
@@ -229,7 +232,7 @@ pub fn parse_command(args: &[String]) -> Result<Command, String> {
     let Some((name, rest)) = args.split_first() else {
         return Err("expected a command: run, send, wait, chats, inspect, attach, or logs".into());
     };
-    if rest.iter().any(|arg| arg == "--help") {
+    if rest.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
         return Ok(Command::Help);
     }
     match name.as_str() {
@@ -277,15 +280,12 @@ pub fn outcome_of(snapshot: &ChatSnapshot) -> Outcome {
             break;
         }
     }
-    // A genuine assistant reply ends this turn, even when its text is punctuation.
-    if error.is_none() && answer.is_empty() {
+    if error.is_none() {
         for item in snapshot.items.iter().rev() {
+            if error.is_some() { break }
             match item {
                 ChatItem::User(_) => break,
-                ChatItem::Notice(notice) if notice.level == "error" => {
-                    error = Some(notice.text.clone());
-                    break;
-                }
+                ChatItem::Notice(notice) if notice.level == "error" => error = Some(notice.text.clone()),
                 _ => {}
             }
         }
@@ -338,16 +338,24 @@ fn candidates(env: &Env) -> Vec<String> {
     out
 }
 
-fn is_awui(client: &Client) -> bool {
-    client.health().is_ok_and(|health: Health| health.ok)
+pub fn is_health(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).ok().is_some_and(|body| {
+        body.is_object() && body.get("ok").and_then(Value::as_bool) == Some(true) && body.as_object().is_some_and(|object| object.contains_key("build"))
+    })
+}
+
+fn is_awui(base: &str) -> bool {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(PROBE)).http_status_as_error(false).proxy(None).max_redirects(0).build().into();
+    let Ok(mut response) = agent.get(&format!("{base}/api/health")).call() else { return false };
+    response.status().is_success()
+        && response.body_mut().with_config().limit(64 * 1024).read_to_vec().ok().is_some_and(|body| is_health(&String::from_utf8_lossy(&body)))
 }
 
 /// Probe every candidate with a short timeout. No endpoint file can launch a second server.
 fn find_server(env: &Env) -> Result<(String, Client), String> {
     let candidates = candidates(env);
     for base in &candidates {
-        let Ok(client) = Client::builder(base.clone()).with_timeout(PROBE).build() else { continue };
-        if is_awui(&client) {
+        if is_awui(base) {
             let client = Client::new(base.clone()).map_err(client_error)?;
             return Ok((base.clone(), client));
         }
@@ -542,7 +550,7 @@ fn execute(command: &Command, env: &Env, working_dir: &Path, out: &mut dyn Write
             }
             Ok(EXIT_OK)
         }
-        Command::Attach { session_id, harness, reclaim, ignore_herdr, json } => {
+        Command::Attach { session_id, harness, project: _, reclaim, ignore_herdr, json } => {
             let overview = client.sessions().map_err(client_error)?;
             let Some(session) = overview.sessions.iter().find(|row| row.id == *session_id) else {
                 crate::write_error(err, format!("no session {session_id} on that server (see `awui chats --json`, whose live rows name their sessions)"));
@@ -593,7 +601,7 @@ pub(crate) fn run(args: &[String], env: &Env, context: CliContext<'_>, out: &mut
 }
 
 #[cfg(test)]
-mod tests {
+mod helper_tests {
     use super::*;
 
     fn args(text: &[&str]) -> Vec<String> {
@@ -638,6 +646,27 @@ mod tests {
             ]
         })).unwrap();
         assert_eq!(outcome_of(&snapshot), Outcome { settled: true, ok: true, answer: "Added the test.".into(), error: None });
+    }
+
+    #[test]
+    fn accepts_only_awui_health_and_reads_a_failed_model_call() {
+        assert!(is_health(r#"{"ok":true,"build":"2c0210d6a6"}"#));
+        assert!(is_health(r#"{"ok":true,"build":null}"#));
+        assert!(!is_health(r#"{"ok":true}"#));
+        assert!(!is_health(r#"{"status":"ok"}"#));
+        assert!(!is_health("null"));
+        assert!(!is_health("<html>hello</html>"));
+        let snapshot: ChatSnapshot = serde_json::from_value(json!({
+            "chatId": "chat", "harnessId": "fake", "title": "test", "workspace": {"id":"w", "path":"/tmp", "name":"tmp"},
+            "status": "idle", "config": {}, "capabilities": {},
+            "items": [
+                {"kind":"user", "id":"1", "text":"prompt"},
+                {"kind":"assistant", "id":"2", "text":"…"},
+                {"kind":"assistant", "id":"3", "text":"  "},
+                {"kind":"assistant", "id":"4", "text":"Model call refused.", "error":"Model call refused."}
+            ]
+        })).unwrap();
+        assert_eq!(outcome_of(&snapshot), Outcome { settled: true, ok: false, answer: "Model call refused.".into(), error: Some("Model call refused.".into()) });
     }
 
     #[test]
