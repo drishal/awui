@@ -44,6 +44,9 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "orchestrationEnabled" => "orchestration.enabled",
         "orchestrationAllowedModels" => "orchestration.allowedModels",
         "orchestrationDeniedModels" => "orchestration.deniedModels",
+        "harnessOrder" => "harnesses.order",
+        "harnessesOff" => "harnesses.disabled",
+        "harnessCheckMinutes" => "harnesses.check_minutes",
         _ => return None,
     })
 }
@@ -704,7 +707,7 @@ pub fn write_patch(
     }
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    // The nested blocks are replaced whole; the rest of the file keeps its comments and order.
+    // Read before replacing any block, including a missing config: defaults are the starting point.
     let existing = crate::user_config::read_user_config(file.parent())
         .map_err(|error| SettingsError::schema(error.0))?
         .map(|read| read.config)
@@ -720,6 +723,24 @@ pub fn write_patch(
     let mut models = existing.models.clone();
     for (name, value) in patch {
         if name == "harnessInstances" { continue; }
+        if name == "acpAgents" {
+            let entries=crate::user_config::acp_entries_patch(value,&existing).map_err(SettingsError::schema)?;
+            set_path(&mut lines,"harnesses.acp",None);
+            if let Some((from,to))=block_range(&lines,"harnesses") && !lines[from+1..to].iter().any(|line|!line.trim().is_empty()){lines.drain(from..to);}
+            if !entries.is_empty() {
+                let rendered=rendered_key("acp",serde_json::Value::Array(entries.iter().map(crate::user_config::acp_agent_json).collect()))?;
+                let lines_to_add=rendered.lines().map(|line|format!("  {line}")).collect::<Vec<_>>();
+                let at=match block_range(&lines,"harnesses") {Some((_,to))=>to,None=>{lines.push("harnesses:".to_string());lines.len()}};
+                lines.splice(at..at,lines_to_add);
+            }
+            continue;
+        }
+        if name == "harnessCheckMinutes" {
+            let Some(minutes) = value.as_i64().filter(|minutes|(0..=1440).contains(minutes)) else { return Err(SettingsError::schema("harnessCheckMinutes: must be an integer between 0 and 1440")); };
+            let saved=(minutes!=0).then_some(LineValue::Scalar(minutes.to_string()));
+            set_path(&mut lines,"harnesses.check_minutes",saved);
+            continue;
+        }
         if name == "harnessLaunch" {
             let launch = crate::user_config::launch_entries_patch(value, &working).map_err(SettingsError::schema)?;
             working.launch = launch.iter().filter(|(id, _)| crate::user_config::LAUNCH_HARNESS_IDS.contains(&id.as_str())).cloned().collect();
@@ -803,6 +824,7 @@ pub fn write_patch(
         }
         match value {
             serde_json::Value::Array(items) => {
+                if (name == "harnessOrder" || name == "harnessesOff") && items.len() > 64 { return Err(SettingsError::schema(format!("{name}: at most 64 ids"))); }
                 let mut list = Vec::with_capacity(items.len());
                 for item in items {
                     let Some(text) = item.as_str() else {
@@ -810,9 +832,11 @@ pub fn write_patch(
                             "{name}: must be a list of strings"
                         )));
                     };
-                    list.push(text.to_string());
+                    if (name == "harnessOrder" || name == "harnessesOff") && !crate::user_config::is_harness_id(text) { return Err(SettingsError::schema(format!("{name}: ids are lowercase letters, digits and dashes"))); }
+                    if !list.iter().any(|seen|seen==text) { list.push(text.to_string()); }
                 }
-                set_path(&mut lines, key, Some(LineValue::List(list)));
+                let setting=if (name == "harnessOrder" || name == "harnessesOff") && list.is_empty() { None } else { Some(LineValue::List(list)) };
+                set_path(&mut lines, key, setting);
             }
             serde_json::Value::String(text) => {
                 if text.is_empty() {
@@ -832,6 +856,7 @@ pub fn write_patch(
             }
         }
     }
+    if let Some((from,to))=block_range(&lines,"harnesses") && !lines[from+1..to].iter().any(|line|!line.trim().is_empty()){lines.drain(from..to);}
     let mut body = lines.join("\n");
     body.push('\n');
     // Checked in memory first, the way startup checks it, so a save the schema would refuse

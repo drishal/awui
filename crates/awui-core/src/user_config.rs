@@ -359,6 +359,10 @@ pub struct UserConfig {
     /// The built-ins run again under their own ids, in config.yml's order.
     pub instances: Vec<HarnessInstance>,
     pub acp_agents: Vec<AcpAgentDef>,
+    /// The person's harness order and disabled ids, as the Settings dialog edits them.
+    pub harness_order: Vec<String>,
+    pub harnesses_off: Vec<String>,
+    pub harness_check_minutes: Option<i64>,
     /// `models:`: each harness's model prefs, by harness id.
     pub models: std::collections::BTreeMap<String, ModelPrefs>,
     /// `agent_profiles:`: the shared profiles, in the file's own order.
@@ -505,6 +509,12 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.font = optional_string(file, doc, "font")?;
     config.herdr = optional_bool(file, doc, "herdr")?;
     config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
+    config.harness_order = harnesses_list(doc, "order");
+    config.harnesses_off = harnesses_list(doc, "disabled");
+    if let Some(value) = doc.get("harnesses").and_then(|harnesses| harnesses.get("check_minutes")) {
+        let Some(minutes) = value.as_i64().filter(|minutes|(0..=1440).contains(minutes)) else { return Err(type_error(file, "harnesses.check_minutes", "Expected integer between 0 and 1440")); };
+        config.harness_check_minutes = Some(minutes);
+    }
     config.acp_agents = acp_agents(file, doc)?;
     config.launch = launch(file, doc)?;
     config.launch.retain(|(id, _)| LAUNCH_HARNESS_IDS.contains(&id.as_str()));
@@ -539,6 +549,15 @@ fn orchestration(file: &Path, doc: &Value) -> Result<Option<OrchestrationBlock>,
     let parsed: OrchestrationBlock = serde_norway::from_value(Value::Mapping(map.clone())).map_err(|error| type_error(file, "orchestration", &error.to_string()))?;
     parsed.validate().map_err(|error| type_error(file, "orchestration", &error))?;
     Ok(Some(parsed))
+}
+
+/// Both list fields are bounded, validated ids, with duplicates kept from a manual edit only once.
+fn harnesses_list(doc: &Value, key: &str) -> Vec<String> {
+    let mut out=Vec::new();
+    for id in doc.get("harnesses").and_then(|harnesses| harnesses.get(key)).and_then(Value::as_sequence).into_iter().flatten().filter_map(Value::as_str) {
+        if is_harness_id(id) && !out.iter().any(|seen|seen==id) { out.push(id.to_string()); }
+    }
+    out
 }
 
 /// A trimmed command: nonempty, bounded, and with no control characters.
@@ -899,6 +918,47 @@ fn acp_agents(file: &Path, doc: &Value) -> Result<Vec<AcpAgentDef>, UserConfigEr
             }
         };
         out.push(AcpAgentDef { id, name, command, args, env, auth_method });
+    }
+    Ok(out)
+}
+
+/// Serialize an ACP entry in config.yml's spelling, without JSON-only authMethod leaking through.
+pub fn acp_agent_json(agent: &AcpAgentDef) -> serde_json::Value {
+    let mut row=serde_json::Map::new();row.insert("id".into(),agent.id.clone().into());
+    if let Some(name)=agent.name.as_ref().filter(|name|!name.is_empty()){row.insert("name".into(),name.clone().into());}
+    row.insert("command".into(),agent.command.clone().into());
+    if !agent.args.is_empty(){row.insert("args".into(),agent.args.clone().into());}
+    if !agent.env.is_empty(){row.insert("env".into(),agent.env.iter().map(|(name,value)|(name.clone(),serde_json::Value::String(value.clone()))).collect::<serde_json::Map<_,_>>().into());}
+    if let Some(method)=agent.auth_method.as_ref().filter(|method|!method.is_empty()){row.insert("auth_method".into(),method.clone().into());}
+    serde_json::Value::Object(row)
+}
+
+/// A whole ACP list from the dialog. An empty env value keeps the existing secret,
+/// never returns one. Full schema validation also runs over the final YAML before writing.
+pub fn acp_entries_patch(value:&serde_json::Value,existing:&UserConfig) -> Result<Vec<AcpAgentDef>,String> {
+    let Some(items)=value.as_array().filter(|items|items.len()<=MAX_ACP_AGENTS)else{return Err("acpAgents: at most 16 entries are accepted".into())};
+    let mut out=Vec::new();
+    for entry in items {
+        let Some(entry)=entry.as_object()else{return Err("acpAgents: every entry must be an object".into())};
+        if entry.keys().any(|key|!matches!(key.as_str(),"id"|"name"|"command"|"args"|"env"|"authMethod")){return Err("acpAgents: unrecognized key".into())}
+        let Some(id)=entry.get("id").and_then(serde_json::Value::as_str).filter(|id|is_acp_agent_id(id)&&!BUILT_IN_HARNESS_IDS.contains(id))else{return Err("acpAgents: an id is a lowercase slug, at most 32 characters".into())};
+        if out.iter().any(|seen:&AcpAgentDef|seen.id==id){return Err(format!("acpAgents: \"{id}\" is already defined"))}
+        let Some(command)=entry.get("command").and_then(serde_json::Value::as_str).map(str::trim).filter(|command|!command.is_empty()&&command.len()<=4096&&!command.chars().any(|c|c<=' '))else{return Err("acpAgents.command: must be 1-4096 characters without control characters".into())};
+        let name=match entry.get("name"){None|Some(serde_json::Value::Null)=>None,Some(serde_json::Value::String(name))=>{let name=name.trim();if name.is_empty()||name.chars().count()>64{return Err("acpAgents.name: must be 1-64 characters".into())}Some(name.to_string())},_=>return Err("acpAgents.name: must be a string".into())};
+        let args=entry.get("args").and_then(serde_json::Value::as_array).map(|args|args.iter().map(|arg|arg.as_str().filter(|arg|arg.chars().count()<=4096&&!arg.contains('\0')).map(str::to_string).ok_or("acpAgents.args: every argument is a string at most 4096 characters".to_string())).collect::<Result<Vec<_>,_>>()).transpose()?.unwrap_or_default();
+        if args.len()>64{return Err("acpAgents.args: at most 64 arguments".into())}
+        let mut env=Vec::new();let before=existing.acp_agents.iter().find(|before|before.id==id);
+        if let Some(values)=entry.get("env"){
+            let Some(values)=values.as_object().filter(|values|values.len()<=64)else{return Err("acpAgents.env: at most 64 variables".into())};
+            for (key,value) in values{
+                if let Err(message)=valid_harness_env_name(key){return Err(format!("acpAgents.env.{key}: {message}"))}
+                let Some(value)=value.as_str().filter(|value|value.chars().count()<=8192&&!value.contains('\0'))else{return Err(format!("acpAgents.env.{key}: must be a string up to 8192 characters"))};
+                let kept=if value.is_empty(){before.and_then(|before|before.env.iter().find(|(name,_)|name==key).map(|(_,value)|value.clone())).unwrap_or_default()}else{value.to_string()};
+                if !kept.is_empty(){env.push((key.clone(),kept))}
+            }
+        }
+        let auth_method=match entry.get("authMethod"){None|Some(serde_json::Value::Null)=>None,Some(serde_json::Value::String(method))=>{let method=method.trim();if method.is_empty()||method.chars().count()>128{return Err("acpAgents.authMethod: must be 1-128 characters".into())}Some(method.to_string())},_=>return Err("acpAgents.authMethod: must be a string or null".into())};
+        out.push(AcpAgentDef{id:id.to_string(),name,command:command.to_string(),args,env,auth_method});
     }
     Ok(out)
 }

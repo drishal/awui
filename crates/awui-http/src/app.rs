@@ -691,6 +691,7 @@ pub fn build_app(
         .route("/api/page-guest", get(crate::page_routes::guest))
         .route("/api/page-guest/document/{renderId}", get(crate::page_routes::guest_document))
         .route("/api/chats/{id}/html-render/{renderId}", get(crate::page_routes::chat_document))
+        .route("/api/chats/{id}/html-render/{renderId}/preview", post(crate::render_routes::preview))
         .route("/api/rooms", get(list_rooms).post(create_room))
         .route("/api/rooms/{id}", get(get_room).patch(patch_room))
         .route("/api/rooms/{id}/usage", get(room_usage))
@@ -753,7 +754,8 @@ pub fn build_app(
         .route("/api/harnesses/{id}/models", get(harness_models))
         .route("/api/harnesses/{id}/sessions", get(harness_sessions))
         .route("/api/harnesses/{id}/check", post(harness_check))
-        .route("/api/harness-marks/{file}", get(harness_mark))
+        .merge(crate::harness_marks::routes())
+        .merge(crate::harness_marks::acp_routes())
         .route("/api/awui/settings", get(awui_settings).put(awui_settings))
         .route("/api/mcp/inventory", get(mcp_inventory))
         .route("/api/devices", get(devices))
@@ -765,9 +767,7 @@ pub fn build_app(
         .route("/api/sessions/reclaim", post(sessions_reclaim))
         .route("/api/prompts", get(list_prompts).post(create_prompt))
         .route("/api/prompts/{id}", axum::routing::delete(delete_prompt))
-        .route("/api/themes", get(list_themes))
-        .route("/api/themes/{id}/file", get(theme_file))
-        .route("/api/themes/{id}", axum::routing::delete(delete_theme))
+        .merge(crate::theme_routes::routes())
         .route("/api/usage", get(usage))
         .route("/api/limits", get(limits))
         .route("/api/orchestration/prompts", get(crate::orchestration_routes::prompts))
@@ -787,10 +787,7 @@ pub fn build_app(
         .route("/api/push/test", post(push_test))
         .route("/api/settings/restart", post(restart))
         .route("/api/settings/normalizer/test", post(normalizer_test))
-        .route(
-            "/api/settings/harness-marks/{id}",
-            axum::routing::delete(harness_mark_settings).put(harness_mark_settings),
-        )
+
         .route("/api/overview/events", get(overview_events))
         .route("/api/settings/acp/detect", post(acp_detect))
         .route("/api/settings/acp/registry", get(acp_registry))
@@ -882,6 +879,7 @@ pub fn build_app(
         .route("/api/chats/{id}/events", get(chat_events))
         .route("/api/presence", post(presence))
         .route("/api/render", post(render_document))
+        .route("/api/render/action", post(crate::render_routes::action))
         .route("/api/render/{id}", post(render_document))
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/chats/{id}/fork",post(fork_chat))
@@ -1485,14 +1483,14 @@ async fn bootstrap(State(state): State<AppState>, req: Request) -> Response {
             "remoteEnabled": state.security().username().is_some(),
         },
         "grants": state.grants(&trusted),
-        "harnesses": state.harnesses(),
+        "harnesses": harness_views(&state),
         "roots": state.config().workspace_roots.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>(),
         "home": state.config().home.to_string_lossy(),
         "theme": serde_json::Value::Object(theme_json),
         "ui": ui,
         "breakdown": { "tests": DEFAULT_TESTS, "generated": DEFAULT_GENERATED },
         "agentProfiles": agent_profiles_json(&profile_config.agent_profiles),
-        "startHarness": null,
+        "startHarness": harness_views(&state).into_iter().find(|harness|harness["enabled"]!=false&&harness["available"]==true).and_then(|harness|harness["id"].as_str().map(str::to_string)),
         "pairing": { "urls": pairing },
         "limits": { "maxMessageChars": MAX_MESSAGE_CHARS },
         "features": { "sideChats": true },
@@ -1780,14 +1778,14 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "orchestrationAllowedModels": c.orchestration.as_ref().and_then(|o| o.allowed_models.clone()).unwrap_or_default(),
         "orchestrationDeniedModels": c.orchestration.as_ref().and_then(|o| o.denied_models.clone()).unwrap_or_default(),
         "orchestrationRoles": c.orchestration.as_ref().map(|o| o.roles.clone()).unwrap_or_default(),
-        "acpAgents": [],
+        "acpAgents": c.acp_agents.iter().map(|agent| json!({"id":agent.id,"name":agent.name.as_deref().unwrap_or(&agent.id),"command":agent.command,"args":agent.args,"envNames":agent.env.iter().map(|(name,_)|name).collect::<Vec<_>>(),"authMethod":agent.auth_method})).collect::<Vec<_>>(),
         "harnessLaunch": awui_core::user_config::launch_settings_values(&c, &state.inner.options.env),
         "harnessInstances": awui_core::user_config::instance_settings(&c),
         "modelPrefs": model_prefs_json(&c.models),
         "agentProfiles": agent_profiles_json(&c.agent_profiles),
-        "harnessOrder": [],
-        "harnessesOff": [],
-        "harnessCheckMinutes": 0,
+        "harnessOrder": c.harness_order,
+        "harnessesOff": c.harnesses_off,
+        "harnessCheckMinutes": c.harness_check_minutes.unwrap_or(0),
         "normalizerEnabled": normalizer["normalizerEnabled"],
         "normalizerBackend": normalizer["normalizerBackend"],
         "normalizerEndpoint": normalizer["normalizerEndpoint"],
@@ -1926,12 +1924,25 @@ fn guest_refusal(error: GuestError) -> Response {
     )
 }
 
+/// An uploaded custom harness icon rides on every status projection, with its content hash.
+fn harness_views(state: &AppState) -> Vec<Value> {
+    let config=state.user_config().map(|read|read.config).unwrap_or_default();
+    let mut rows=state.harnesses().iter().map(|harness| {
+        let mut row = serde_json::to_value(harness).unwrap_or(Value::Null);
+        if config.harnesses_off.iter().any(|id|id==&harness.id) { row["enabled"]=json!(false); }
+        if let Some(icon) = crate::harness_marks::icon_url(&state.config().state_dir, &harness.id) { row["icon"] = json!(icon); }
+        row
+    }).collect::<Vec<_>>();
+    rows.sort_by_key(|row|config.harness_order.iter().position(|id|Some(id.as_str())==row["id"].as_str()).unwrap_or(usize::MAX));
+    rows
+}
+
 /// `GET /api/harnesses`: every harness's row, in the person's order.
 async fn list_harnesses(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(state.harnesses()).into_response()
+    Json(harness_views(&state)).into_response()
 }
 
 /// `GET /api/sessions`: every live chat as a sidebar row, by project.
@@ -2802,14 +2813,18 @@ async fn get_chat(
     }
 }
 
+/// Resolve a harness callback's scoped page token without exposing the token map.
+pub(crate) fn render_token_chat(state: &AppState, token: &str) -> Option<Arc<Chat>> {
+    let id=state.inner.render_tokens.lock().ok()?.get(token)?.clone();
+    state.chats().get(&id)
+}
+
 /// `POST /api/chats/{id}/messages { text }`: accepted, then streamed.
 /// The render tool saves a bounded immutable document to this chat's own store.
 async fn render_document(State(state):State<AppState>,path:Option<axum::extract::Path<String>>,req:Request)->Response {
     let token=req.headers().get("x-awui-render-token").and_then(|value|value.to_str().ok()).unwrap_or("");
     let chat_id=path.map(|path|path.0);
-    let chat=state.inner.render_tokens.lock().ok().and_then(|tokens|tokens.get(token).cloned()).and_then(|id|{
-        if chat_id.as_deref().is_some_and(|expected|expected!=id) {None} else {state.chats().get(&id)}
-    });
+    let chat=render_token_chat(&state,token).filter(|chat|chat_id.as_deref().is_none_or(|expected|expected==chat.chat_id));
     let Some(chat)=chat else{return error_response(StatusCode::FORBIDDEN,"bad_render_token","Not a live chat's render token",None);};
     let body=match object_body(req,600*1024).await{Ok(body)=>body,Err(response)=>return response};
     let title=body.get("title").and_then(Value::as_str).unwrap_or("HTML").trim().to_string();
@@ -3482,17 +3497,13 @@ pub(crate) const MACHINE_CHECKOUT: &str =
 
 /// A feature whose machine-only gate is ported but whose work is not: the local
 /// client is told so plainly instead of seeing a route that does not exist.
-fn not_ported(what: &str) -> Response {
+pub(crate) fn not_ported(what: &str) -> Response {
     error_response(
         StatusCode::NOT_IMPLEMENTED,
         "not_implemented",
         &format!("{what} is not ported to the Rust server yet"),
         None,
     )
-}
-
-fn chat_of(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
-    chat_or_404(state, id)
 }
 
 /// `PUT /api/settings`: validated writes to config.yml. Harness launch fields are machine-only
@@ -4207,24 +4218,6 @@ async fn git_write_route(state: AppState, chat_id: String, req: Request, write: 
     }
 }
 
-/// Every git write: the body's shape, then this machine only, then the work itself.
-async fn git_machine_route(state: &AppState, chat_id: &str, req: Request, what: &str) -> Response {
-    let trusted = trusted_of(&req);
-    if let Some(refusal) = require_grant(state, trusted.as_ref(), "chat.write") {
-        return refusal;
-    }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
-    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
-        return refusal;
-    }
-    if let Err(response) = chat_of(state, chat_id) {
-        return response;
-    }
-    not_ported(what)
-}
-
 /// `PUT /api/chats/{id}/chain { steps, resume }`: prompts that run after this run settles.
 async fn set_chain(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
@@ -4252,32 +4245,6 @@ async fn set_chain(State(state): State<AppState>, axum::extract::Path(id): axum:
     let resume = body.get("resume").and_then(Value::as_bool) == Some(true);
     chat.set_chain(steps.clone(), resume);
     Json(json!({ "ok": true })).into_response()
-}
-
-/// `POST /api/chats/{id}/tasks/{taskId}/cancel`: stop the child and mark its row cancelled.
-async fn cancel_task(State(state): State<AppState>, axum::extract::Path((id, task_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    let chat = match chat_or_404(&state, &id) {
-        Ok(chat) => chat,
-        Err(response) => return response,
-    };
-    let Some(row) = chat.delegated_row(&task_id) else {
-        return error_response(StatusCode::NOT_FOUND, "no_task", "No such delegated task", None);
-    };
-    if let Some(child_id) = row.get("childChatId").and_then(Value::as_str)
-        && let Some(child) = state.chats().get(child_id)
-    {
-        child.abort();
-        child.dispose("Cancelled");
-        state.chats().remove(&child.chat_id);
-    }
-    let at = now_ms();
-    match chat.update_delegated(&task_id, json!({ "state": "result_available", "outcome": "cancelled", "endedAt": at, "activity": Value::Null })) {
-        Some(task) => Json(json!({ "task": task })).into_response(),
-        None => error_response(StatusCode::NOT_FOUND, "no_task", "No such delegated task", None),
-    }
 }
 
 async fn github_push(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
@@ -4939,7 +4906,7 @@ async fn unported_method(State(state): State<AppState>, req: Request) -> Respons
 
 /// A route the server knows but has not ported: its machine-only gate and body
 /// validation answer first, so a client sees the same refusals it always did.
-async fn unported_response(_state: &AppState, req: Request) -> Response {
+async fn unported_response(state: &AppState, req: Request) -> Response {
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
     let Some(route) = crate::route_table::find(&method, &path) else {
@@ -4953,13 +4920,8 @@ async fn unported_response(_state: &AppState, req: Request) -> Response {
     }
     // The answers a guard gives before any body is read, as the TypeScript routes do.
     match (method.as_str(), path.as_str()) {
-        ("POST", "/api/render") | ("POST", "/api/render/action") => {
-            return error_response(
-                StatusCode::FORBIDDEN,
-                "bad_render_token",
-                "A render call needs this chat's token",
-                None,
-            );
+        ("POST", "/api/render") => {
+            return error_response(StatusCode::FORBIDDEN,"bad_render_token","Not a live chat's render token",None);
         }
         ("POST", "/api/orchestration/call") => {
             return error_response(
@@ -5005,13 +4967,15 @@ async fn unported_response(_state: &AppState, req: Request) -> Response {
             None,
         );
     }
-    if path.starts_with("/api/chats/") && path.ends_with("/preview") && method == "POST" {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "render_missing",
-            "No such rendered page",
-            None,
-        );
+    if path.starts_with("/api/chats/") && path.ends_with("/preview") && method == "POST"
+        && let Some(rest)=path.strip_prefix("/api/chats/")
+        && let Some((id,render))=rest.split_once("/html-render/")
+        && let Some(render_id)=render.strip_suffix("/preview")
+        && let Some(chat)=state.chats().get(id)
+    {
+        if !crate::html_render::is_render_id(render_id)||!chat.items().into_iter().any(|item|item["htmlRender"]["id"].as_str()==Some(render_id)){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is not in this chat",None);}
+        if crate::html_render::read(&state.config().state_dir,render_id).is_none(){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is no longer in the render store",None);}
+        return not_ported("POST /api/chats/{id}/html-render/{renderId}/preview: bounded Chromium capture");
     }
     if route.body {
         let is_json = req
@@ -5726,9 +5690,9 @@ async fn workspace_search(
 /// Read a bounded body before returning its size verdict. Returning 413 through axum's
 /// `to_bytes(limit)` leaves the rest unread, and Hyper closes that connection while a
 /// peer is still writing. Consume a finite declared excess instead, within this bound.
-struct ReadBody {
-    bytes: Bytes,
-    oversized: bool,
+pub(crate) struct ReadBody {
+    pub(crate) bytes: Bytes,
+    pub(crate) oversized: bool,
 }
 
 async fn read_limited_parts(
@@ -5766,7 +5730,7 @@ async fn read_limited_parts(
     Ok((parts, ReadBody { bytes: Bytes::from(retained), oversized }))
 }
 
-async fn read_limited(req: Request, limit: usize) -> Result<ReadBody, Response> {
+pub(crate) async fn read_limited(req: Request, limit: usize) -> Result<ReadBody, Response> {
     let (_parts, read) = read_limited_parts(req.into_parts(), limit).await?;
     Ok(read)
 }
@@ -7639,16 +7603,6 @@ async fn harness_check(
     }
 }
 
-async fn harness_mark(State(_state): State<AppState>, req: Request) -> Response {
-    let _ = req;
-    error_response(
-        StatusCode::NOT_FOUND,
-        "no_mark",
-        "No uploaded mark for that harness",
-        None,
-    )
-}
-
 async fn awui_settings(State(state):State<AppState>, req:Request) -> Response {
     if let Some(refusal) = require_grant(&state,trusted_of(&req).as_ref(),"settings.manage") { return refusal }
     let Some(adapter) = state.adapter_for("awui") else { return error_response(StatusCode::NOT_FOUND,"no_awui_harness","The awui harness is not enabled",None) };
@@ -8209,27 +8163,6 @@ async fn sessions_reclaim(State(state): State<AppState>, req: Request) -> Respon
     Json(json!({ "command": state.handovers().take(&session_id), "live": live })).into_response()
 }
 
-/// A route whose work needs a session this port cannot open yet.
-async fn not_portable(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    let body = match object_body(req, 64 * 1024).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    // Both name the session they act on; an empty body is the 400 the schema gives.
-    if !body.is_object() || (body.get("sessionId").is_none() && body.get("chatId").is_none()) {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "sessionId: a session is required",
-            None,
-        );
-    }
-    not_ported("Handing a session to a terminal")
-}
-
 async fn list_prompts(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
@@ -8280,32 +8213,6 @@ async fn delete_prompt(
             None,
         )
     }
-}
-
-/// `GET /api/themes`: the library's list and what config.yml selects.
-async fn list_themes(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    let config = state.user_config();
-    let selected = config
-        .as_ref()
-        .and_then(|read| read.config.theme_scheme.clone());
-    Json(json!({ "themes": [], "selected": selected, "writable": state.config().config_dir.is_some(), "max": 100 })).into_response()
-}
-
-async fn theme_file(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    error_response(StatusCode::NOT_FOUND, "no_theme", "No such theme", None)
-}
-
-async fn delete_theme(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
-        return refusal;
-    }
-    error_response(StatusCode::NOT_FOUND, "no_theme", "No such theme", None)
 }
 
 /// How far this machine's zone is behind UTC, in minutes — `getTimezoneOffset`'s sign, which is what
@@ -8904,18 +8811,6 @@ async fn normalizer_test(State(state): State<AppState>, req: Request) -> Respons
         .into_response()
 }
 
-async fn harness_mark_settings(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
-        return refusal;
-    }
-    error_response(
-        StatusCode::NOT_FOUND,
-        "unknown_acp_agent",
-        "No such ACP agent",
-        None,
-    )
-}
-
 /// Delete awui's own record only; deleting a stack never changes a pull request or git.
 async fn pr_stack_delete(State(state): State<AppState>, axum::extract::Path((id, stack_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
@@ -8966,17 +8861,6 @@ async fn worktree_setup(State(state): State<AppState>, axum::extract::Path((id, 
         return error_response(StatusCode::NOT_FOUND, "unknown_id", "That managed worktree is not in this project", None);
     };
     Json(run_worktree_setup(command, &tree.path).await).into_response()
-}
-
-/// `GET /api/orchestration/prompts`: the catalogue a harness child reads with its own token.
-async fn orchestration_prompts(State(_state): State<AppState>, req: Request) -> Response {
-    let _ = req;
-    error_response(
-        StatusCode::UNAUTHORIZED,
-        "bad_orch_token",
-        "This call needs a chat's orchestration token",
-        None,
-    )
 }
 
 /// Why a patch would shut the saving device out, or None when it would not.
