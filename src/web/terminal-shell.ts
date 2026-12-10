@@ -6,7 +6,7 @@ import wasmUrl from "./terminal/ghostty-vt-1.0.2-small.wasm?url";
 import { TerminalSurface, type SurfaceTheme } from "./terminal/surface.js";
 import { writePieces } from "./terminal/paste.js";
 import { ReplayGuard } from "./terminal/replay-guard.js";
-import { themeFromTokens, themeIsComplete } from "./terminal/theme-tokens.js";
+import { fontFaceRules, monoFontFromTokens, themeFromTokens, themeIsComplete } from "./terminal/theme-tokens.js";
 import { loadVt, onMac } from "./terminal/vt.js";
 import "./styles/terminal-shell.css";
 
@@ -72,6 +72,29 @@ function parentTheme(): SurfaceTheme | null {
   }
 }
 
+/** The app's monospace stack read from the same-origin parent, or "" when there is no readable parent. */
+function parentFont(): string {
+  try {
+    return parent === window ? "" : monoFontFromTokens(parent.document.documentElement);
+  } catch {
+    return ""; // a parent that is not readable
+  }
+}
+
+/** Hands the app's `@font-face` rules to this document (a constructed sheet: the strict CSP refuses an inline <style>), so the bundled
+ *  JetBrains Mono and the Nerd Font symbols resolve here as they do in the app. */
+function adoptParentFonts(): void {
+  try {
+    if (parent === window) return;
+    const rules = fontFaceRules(parent.document);
+    if (rules.length === 0) return;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(rules.join("\n"));
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  } catch { /* a parent that is not readable, or no constructed sheets: the system fonts still apply */ }
+}
+adoptParentFonts();
+
 /** The engine and the surface, made before any `start` is handled; null when the engine could not be loaded. */
 const ready: Promise<TerminalSurface | null> = (async () => {
   try {
@@ -80,6 +103,7 @@ const ready: Promise<TerminalSurface | null> = (async () => {
     return await TerminalSurface.create({
       root,
       vt,
+      ...(parentFont() !== "" ? { fontFamily: parentFont() } : {}),
       // Until the app's `start` brings its theme: the app's own colours, read from the same-origin parent (the panel reads the
       // same variables for `start`), so the first paint is already the right one. Where the parent cannot be read, or has none
       // (the frame opened on its own), neutral colours for the browser's light or dark setting. System colours would not do:
@@ -164,6 +188,8 @@ window.addEventListener("message", async (event) => {
   }
   if (value.method === "theme" && value.theme) {
     surface.setTheme(value.theme);
+    // A theme change can bring a new `fonts.mono`; the font follows the app's stack.
+    void surface.setFontFamily(parentFont());
     const grid = surface.fit();
     parent.postMessage({ method: "resize", cols: grid.cols, rows: grid.rows }, window.location.origin);
     return;

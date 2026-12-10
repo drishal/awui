@@ -62,7 +62,7 @@ export class TerminalSurface {
   private readonly clicks = new ClickCounter();
   private readonly wheel = new WheelRows();
   private readonly cleanup: Array<() => void> = [];
-  private readonly font: FontSpec;
+  private font: FontSpec;
   private measure!: FontMeasure;
   private metrics!: CellMetrics;
   private term!: Terminal;
@@ -97,6 +97,15 @@ export class TerminalSurface {
     try { await document.fonts.load(`${surface.font.sizeCss}px ${surface.font.family}`); } catch { /* a missing face falls back to the generic family */ }
     surface.build();
     return surface;
+  }
+
+  /** Draws with another font stack (the app's `--font-mono` changed): load it, measure the new cell, and refit the grid. */
+  async setFontFamily(family: string): Promise<void> {
+    if (family === "" || family === this.font.family) return;
+    this.font = { family, sizeCss: this.font.sizeCss };
+    try { await document.fonts.load(`${this.font.sizeCss}px ${family}`); } catch { /* a missing face falls back to the generic family */ }
+    this.remeasure();
+    this.fit(true);
   }
 
   get grid(): Grid { return this.gridNow; }

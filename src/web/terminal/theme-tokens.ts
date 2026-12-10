@@ -14,3 +14,21 @@ export function themeFromTokens(root: Element): SurfaceTheme {
 export function themeIsComplete(theme: SurfaceTheme): boolean {
   return Object.values(theme).every((value) => value !== "");
 }
+
+/** The app's monospace stack (`--font-mono`: the bundled JetBrains Mono, a theme.yml `fonts.mono`, or the device's own fonts under
+ *  Settings → Font = System), or "" when the root has none. The terminal draws with it, so it matches the rest of the app. */
+export function monoFontFromTokens(root: Element): string {
+  return getComputedStyle(root).getPropertyValue("--font-mono").trim();
+}
+
+/** The `@font-face` rules of a same-origin document's stylesheets. The terminal is its own document, so a face the app ships
+ *  (JetBrains Mono, the Nerd Font symbols) is not known to it until these rules are handed over. A sheet that cannot be read is skipped. */
+export function fontFaceRules(doc: Document): string[] {
+  const rules: string[] = [];
+  for (const sheet of Array.from(doc.styleSheets)) {
+    try {
+      for (const rule of Array.from(sheet.cssRules)) if (rule.constructor.name === "CSSFontFaceRule" || rule.cssText.startsWith("@font-face")) rules.push(rule.cssText);
+    } catch { /* a cross-origin sheet */ }
+  }
+  return rules;
+}
