@@ -5,6 +5,8 @@ pub mod acp;
 pub mod acp_updates;
 
 pub mod dsh_transcript;
+pub mod grok_transcript;
+pub mod grok;
 pub mod dsh;
 pub mod opencode_tools;
 pub mod launch;
