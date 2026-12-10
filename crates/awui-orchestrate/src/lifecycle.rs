@@ -19,9 +19,14 @@ pub struct CallContext {
     pub workspace_path: String,
     pub title: Option<String>,
     #[serde(default)] pub depth: u32,
+    /// Set only by the receiving computer for a link-origin root task. It is never model input.
+    #[serde(default)] pub link_origin: bool,
+    /// The leader's delegate limit for this graph. A linked task receives the remainder once.
+    #[serde(default)] pub remaining_depth: Option<u32>,
 }
 impl CallContext {
-    pub fn new(chat_id: &str, session_id: Option<&str>) -> Self { Self { chat_id: ChatId::parse(chat_id).expect("test caller"), session_id: session_id.map(|id| SessionId::parse(id).expect("test session")), harness_id: HarnessId::parse("fake").expect("test harness"), workspace_path: "/work".into(), title: Some("Parent".into()), depth: 0 } }
+    pub fn new(chat_id: &str, session_id: Option<&str>) -> Self { Self { chat_id: ChatId::parse(chat_id).expect("test caller"), session_id: session_id.map(|id| SessionId::parse(id).expect("test session")), harness_id: HarnessId::parse("fake").expect("test harness"), workspace_path: "/work".into(), title: Some("Parent".into()), depth: 0, link_origin: false, remaining_depth: None } }
+    pub fn budget(&self) -> u32 { self.remaining_depth.unwrap_or(2) }
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
@@ -135,6 +140,8 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         self.persist().await
     }
     pub async fn spawn(&mut self, caller: CallContext, request: &DelegateRequest) -> Result<SpawnResult, OrchestrationError> {
+        if caller.link_origin && request.computer.is_some() { return Err(OrchestrationError::new("no_second_hop", "A task received over a computer link cannot delegate to another computer")); }
+        if caller.budget() <= caller.depth { return Err(OrchestrationError::new("max_depth", format!("Delegation depth {} exceeds the remaining budget", caller.depth + 1))); }
         if request.brief.trim().is_empty() || request.brief.chars().count() > 32_000 { return Err(OrchestrationError::new("invalid_request", "brief must contain 1-32000 characters")); }
         if let Some(request_id) = &request.client_request_id {
             if let Some(task) = self.ledger.tasks.iter().find(|task| (task.parent_chat_id == caller.chat_id || (caller.session_id.is_some() && task.parent_session_id == caller.session_id)) && task.client_request_id.as_ref() == Some(request_id)) { return Ok(SpawnResult::from_task(task, true)); }
@@ -142,6 +149,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         let id = crate::ids::generate().map_err(|error| OrchestrationError::new("id_failed", error.to_string()))?;
         let mut launch = ChildLaunch::new(caller.harness_id.clone(), &caller.workspace_path, caller.clone());
         launch.harness_id = request.harness.clone().unwrap_or_else(|| caller.harness_id.clone());
+        self.launch_for_computer(&caller, &mut launch, request).await?;
         if request.access == Some(crate::Access::ReadOnly) && !self.host.supports_read_only_open(&launch.harness_id) {
             return Err(OrchestrationError::new("read_only_unsupported", format!("read-only access was requested, but harness {} does not declare supportsReadOnlyOpen", launch.harness_id)));
         }
@@ -150,6 +158,10 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         launch.read_only = request.access == Some(crate::Access::ReadOnly);
         launch.isolation=request.isolation.unwrap_or_default();
         launch.client_request_id = request.client_request_id.clone();
+        launch.remaining_depth = caller.budget() - caller.depth - 1;
+        launch.remaining_depth_graph = Some(launch.remaining_depth);
+        launch.computer=request.computer.clone();
+        launch.role = request.role.clone();
         let mut task = StoredTask {
             id: id.clone(), parent_chat_id: caller.chat_id.clone(), child_chat_id: None, model: request.model.clone(),
             title: request.title.clone().or_else(|| crate::first_line(&request.brief, 120)).unwrap_or_else(|| "Delegated task".into()),
@@ -163,7 +175,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
                 globs: scope.globs.clone(),
                 scratch_dir: Some(crate::scope::scratch_dir_for(&caller.workspace_path, id.as_str()).to_string_lossy().into()),
                 ..scope.clone()
-            }), peer: None, bot: None, access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
+            }), computer: request.computer.as_ref().map(|computer| crate::types::TaskComputer { id: computer.clone(), name: computer.clone(), folder: request.folder.clone(), remote_task: None }), bot: None, access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
         };
         self.ledger.tasks.insert(0, task.clone());
         self.ledger.runtime.launches.insert(id.clone(), launch.clone());
@@ -178,6 +190,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
             }
         };
         task.child_chat_id = Some(child.chat_id.clone()); task.child_session_id = child.session_id.clone();task.isolation=child.isolated;
+        if let Some(computer)=task.computer.as_mut() { computer.id=child.computer_id.unwrap_or_else(||computer.id.clone());computer.name=child.computer_name.unwrap_or_else(||computer.name.clone());computer.remote_task=child.remote_task_id; }
         self.ledger.tasks[0] = task.clone(); self.persist().await?;
 
         let mut settled = self.host.subscribe_settled(&child.chat_id).await.ok();
@@ -312,7 +325,11 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
     }
     fn queue_wake(&mut self, task: &StoredTask) {
         let key = task.completion_group.clone();
-        let parent = CallContext { chat_id: task.parent_chat_id.clone(), session_id: task.parent_session_id.clone(), harness_id: task.harness_id.clone(), workspace_path: task.workspace_path.clone(), title: task.parent_title.clone(), depth: task.depth.saturating_sub(1) };
+        let parent = self.ledger.runtime.launches.get(&task.id).map(|launch| {
+            let mut parent=launch.parent_chat_id.clone();
+            parent.depth=task.depth.saturating_sub(1);
+            parent
+        }).unwrap_or_else(|| CallContext { chat_id: task.parent_chat_id.clone(), session_id: task.parent_session_id.clone(), harness_id: task.harness_id.clone(), workspace_path: task.workspace_path.clone(), title: task.parent_title.clone(), depth: task.depth.saturating_sub(1), link_origin: false, remaining_depth: None });
         if !self.ledger.runtime.groups.iter().any(|group| group.parent.chat_id == parent.chat_id && group.key == key) {
             self.ledger.runtime.groups.push(WakeGroup { id: format!("wake-{}", task.id), parent, key, members: BTreeMap::new(), generation_seen: task.generation, dispatched: false, sends: 0 });
         }
@@ -355,14 +372,20 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
     }
     /// Persist one caller-visible lifecycle mutation. The pure store remains the single writer.
     pub async fn save(&mut self) -> Result<(), OrchestrationError> { self.persist().await }
+    async fn launch_for_computer(&mut self, _caller: &CallContext, launch: &mut ChildLaunch, request: &DelegateRequest) -> Result<(), OrchestrationError> {
+        launch.computer=request.computer.clone();
+        Ok(())
+    }
     async fn persist(&mut self) -> Result<(), OrchestrationError> {
-        let snapshot = crate::store::Snapshot { schema_version: self.ledger.schema_version, revision: self.ledger.revision, tasks: &self.ledger.tasks, runtime: Some(&self.ledger.runtime) };
-        self.store.save(snapshot).await.map_err(OrchestrationError::from)
+        self.store_snapshot().await.map_err(OrchestrationError::from)
+    }
+    async fn store_snapshot(&mut self) -> Result<(), crate::store::StoreError> {
+        self.store.save(crate::store::Snapshot { schema_version: self.ledger.schema_version, revision: self.ledger.revision, tasks: &self.ledger.tasks, runtime: Some(&self.ledger.runtime) }).await
     }
     pub async fn recover(&mut self) -> Result<(), OrchestrationError> {
         let mut interrupted = Vec::new();
         for task in &mut self.ledger.tasks {
-            if task.state.is_live() {
+            if task.state.is_live() && task.computer.is_none() {
                 task.state = crate::TaskState::ResultAvailable; task.outcome = Some(TaskOutcome::Interrupted); task.ended_at = Some(task.created_at + 1);
                 task.result = Some(crate::TaskResult { final_text: String::new(), source_chars: Some(0), omitted_chars: Some(0), error: Some("the server restarted before this task settled".into()), usage: None });
                 task.asking = None; task.activity = None;
@@ -378,8 +401,16 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
                 self.queue_wake(&task);
             }
         }
+        self.recovery_budgets();
         self.flush_wakes()?;
         self.persist().await
+    }
+    fn recovery_budgets(&mut self) {
+        for task in &mut self.ledger.tasks {
+            if task.computer.is_none() { continue; }
+            task.activity=Some("Reconnecting to the linked computer".into());
+            if let Some(launch)=self.ledger.runtime.launches.get_mut(&task.id) { launch.client_request_id=launch.client_request_id.clone().or(task.client_request_id.clone()); }
+        }
     }
     pub fn record_wakes(&mut self) {
         let _ = self.flush_wakes();
@@ -409,6 +440,8 @@ pub struct DelegateRequest {
     #[serde(default)] pub completion_group: Option<String>,
     #[serde(default)] pub notify: Option<crate::Notify>,
     #[serde(default)] pub now: i64,
+    #[serde(default)] pub computer: Option<String>,
+    #[serde(default)] pub folder: Option<String>,
 }
 
 
@@ -428,10 +461,18 @@ pub struct ChildLaunch {
     pub delegated: bool,
     pub parent_chat_id: CallContext,
     pub client_request_id: Option<crate::RequestId>,
+    /// The number of local descendants still permitted below this child, across one link hop.
+    pub remaining_depth: u32,
+    pub role: Option<String>,
+    /// Graph limits are coordinated by awui-http; the transport does not widen them on restart.
+    #[serde(default)] pub remaining_depth_graph: Option<u32>,
+    /// The selected linked computer, serialized only for durable reattachment.
+    #[serde(default)]
+    pub computer: Option<String>,
 }
 impl ChildLaunch {
     pub fn new(harness_id: HarnessId, workspace_path: impl Into<String>, parent: CallContext) -> Self {
-        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None }
+        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None, remaining_depth: 0, role: None, remaining_depth_graph: None, computer: None }
     }
 }
 
@@ -442,6 +483,10 @@ pub struct ChildHandle {
     pub chat_id: ChildChatId,
     pub isolated: Option<crate::WorktreeIsolation>,
     pub session_id: Option<SessionId>,
+    /// Resolved by a remote host; local hosts leave these absent.
+    pub computer_id: Option<String>,
+    pub computer_name: Option<String>,
+    pub remote_task_id: Option<String>,
 }
 
 /// The small chat service needed by the orchestrator. The implementing adapter subscribes
@@ -473,6 +518,57 @@ impl ChildSettled {
     pub fn outcome(self) -> crate::TaskOutcome {
         match self { Self::Done => crate::TaskOutcome::Done, Self::Failed | Self::Closed => crate::TaskOutcome::Failed }
     }
+}
+
+/// A transport-independent router. awui-http supplies the remote implementation without
+/// coupling this crate to link RPC or HTTP. Once a remote child has a chat id, it behaves
+/// like any other child for sends, cancellation, result reads, and settlement.
+pub struct HostRouter<L> {
+    local: L,
+    remotes: std::collections::BTreeMap<String, std::sync::Arc<dyn RemoteHost>>,
+}
+impl<L> HostRouter<L> {
+    pub fn new(local: L) -> Self { Self { local, remotes: Default::default() } }
+    pub fn insert(&mut self, id: String, remote: std::sync::Arc<dyn RemoteHost>) { self.remotes.insert(id, remote); }
+    fn select_computer(&self, name: &str) -> Result<std::sync::Arc<dyn RemoteHost>, OrchestrationError> {
+        self.remotes.values().find(|host| host.matches_name(name)).cloned().ok_or_else(||OrchestrationError::new("unknown_computer", format!("Unknown linked computer {name}. Linked computers: {}", self.remotes.values().map(|host|host.name()).collect::<Vec<_>>().join(", "))))
+    }
+}
+impl<L: ChatHost> ChatHost for HostRouter<L> {
+    fn supports_read_only_open(&self, harness_id:&HarnessId)->bool {
+        self.remotes.values().any(|host|host.supports_read_only_open(harness_id))||self.local.supports_read_only_open(harness_id)
+    }
+    fn spawn(&self, mut launch:ChildLaunch)->HostFuture<'_,ChildHandle> {
+        let computer=launch.computer.take();
+        Box::pin(async move {
+            if let Some(computer)=computer { self.select_computer(&computer)?.as_host().spawn(launch).await } else { self.local.spawn(launch).await }
+        })
+    }
+    fn send(&self,child:&ChatId,prompt:&str)->HostFuture<'_,()> {
+        if let Some(host)=self.remotes.values().find(|host|host.owns(child)) { host.as_host().send(child,prompt) } else { self.local.send(child,prompt) }
+    }
+    fn interrupt(&self, child:&ChatId)->HostFuture<'_,()> {
+        if let Some(host)=self.remotes.values().find(|host|host.owns(child)) { host.as_host().interrupt(child) } else { self.local.interrupt(child) }
+    }
+    fn items(&self, child:&ChatId)->HostFuture<'_,Vec<ChildItem>> {
+        if let Some(host)=self.remotes.values().find(|host|host.owns(child)) { host.as_host().items(child) } else { self.local.items(child) }
+    }
+    fn settled_status(&self,child:&ChatId)->Option<ChildSettled> {
+        self.remotes.values().find_map(|host|host.owns(child).then(||host.as_host().settled_status(child)).flatten()).or_else(||self.local.settled_status(child))
+    }
+    fn subscribe_settled(&self,child:&ChatId)->HostFuture<'_,watch::Receiver<Option<ChildSettled>>> {
+        if let Some(host)=self.remotes.values().find(|host|host.owns(child)) { host.as_host().subscribe_settled(child) } else { self.local.subscribe_settled(child) }
+    }
+}
+
+/// A remote host is semantically a second ChatHost selected for one launch. Its remote
+/// operations remain behind the same boundary, so the engine cannot bypass target authorization.
+pub trait RemoteHost: Send + Sync + 'static {
+    fn matches_name(&self,name:&str)->bool;
+    fn name(&self)->String;
+    fn owns(&self,child:&ChatId)->bool;
+    fn supports_read_only_open(&self,harness:&HarnessId)->bool;
+    fn as_host(&self)->&dyn ChatHost;
 }
 
 /// The adapter may run these in command queue order. `response_completions` uses the same

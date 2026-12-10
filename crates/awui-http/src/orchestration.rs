@@ -134,7 +134,7 @@ impl ChatHost for ServerChatHost {
                     }
                 }
             });
-            Ok(ChildHandle { chat_id, isolated, session_id })
+            Ok(ChildHandle { chat_id, isolated, session_id, computer_id: None, computer_name: None, remote_task_id: None })
         })
     }
 
@@ -295,7 +295,7 @@ impl OrchestrationService {
         let kind = self.caller_kind(&chat);
         let read_only_harnesses = self.inner.host.adapters.iter().filter(|adapter| adapter.capabilities().supports_read_only_open).filter_map(|adapter| HarnessId::parse(adapter.id()).ok()).collect::<Vec<_>>();
         DispatchContext {
-            caller: CallContext { chat_id, session_id: chat.session_id().and_then(|session| SessionId::parse(session).ok()), harness_id: harness_id.clone(), workspace_path: chat.workspace.path.clone(), title: Some(chat.title()), depth },
+            caller: CallContext { chat_id, session_id: chat.session_id().and_then(|session| SessionId::parse(session).ok()), harness_id: harness_id.clone(), workspace_path: chat.workspace.path.clone(), title: Some(chat.title()), depth, link_origin: false, remaining_depth: None },
             turn_id: format!("turn-{}", chat.items().iter().filter(|item| item["kind"] == "user").count()),
             caller_kind: kind,
             caller_launch: awui_orchestrate::roles::LaunchSpec { role: awui_orchestrate::RoleId::parse("general").expect("general"), brief: String::new(), harness: harness_id, model: None, thinking_level: None, access: awui_orchestrate::Access::Write, isolation: awui_orchestrate::Isolation::None, fallback_harness: None },
@@ -351,7 +351,7 @@ impl OrchestrationService {
             let brief = request.brief.clone(); let title = request.title.clone();
             let (limits, roles) = service.settings();
             let mut context = service.context(parent.clone()).await;
-            let tool = ToolCall::new("delegate_task", serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, peer: None, peer_cwd: None }).unwrap_or(Value::Null));
+            let tool = ToolCall::new("delegate_task", serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, computer: None, folder: None }).unwrap_or(Value::Null));
             context.limits = limits; context.roles = roles;
             let mut decisions = service.inner.decisions.lock().await;
             let mut services = ToolServices { decisions: Some(std::mem::replace(&mut *decisions, awui_orchestrate::decisions::DecisionStore::memory())), ..Default::default() };

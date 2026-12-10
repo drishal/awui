@@ -145,8 +145,8 @@ pub struct DelegateTaskArgs {
     #[serde(default)] pub completion_group: Option<String>,
     #[serde(default)] pub write_scope: Option<Vec<String>>,
     #[serde(default)] pub access: Option<crate::Access>,
-    #[serde(default)] pub peer: Option<String>,
-    #[serde(default)] pub peer_cwd: Option<String>,
+    #[serde(default, alias = "peer")] pub computer: Option<String>,
+    #[serde(default, alias = "peer_cwd")] pub folder: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -295,14 +295,23 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             let globs = scope::normalize_scope(args.write_scope.as_deref()).map_err(|why| OrchestrationError::new("bad_scope", why))?;
             if globs.len() > scope::MAX_WRITE_SCOPE_GLOBS || globs.iter().any(|glob| glob.chars().count() > scope::MAX_GLOB_CHARS) { return Err(OrchestrationError::new("bad_scope", "writeScope accepts at most 8 patterns of at most 128 characters")); }
             let access = args.access.unwrap_or_else(|| context.caller_launch.access);
+            let scope = TaskScope { globs, ..Default::default() };
             let role = args.role.clone().map(|role| RoleId::parse(role).map_err(|error| OrchestrationError::new("invalid_request", error.to_string()))).transpose()?;
+            let request = if args.computer.is_some() {
+                DelegateRequest {
+                    brief: args.brief.clone(), title: args.title, harness: args.harness.clone().or_else(||Some(context.caller_launch.harness.clone())), model: args.model.clone(), thinking_level: args.thinking_level.clone(),
+                    role: args.role.clone(), access: Some(access), isolation: args.isolation, write_scope: if scope.globs.is_empty() { None } else { Some(scope.clone()) },
+                    client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now,
+                    computer: args.computer, folder: args.folder,
+                }
+            } else {
             let spec = RoleRegistry::new(&context.roles, &context.limits).map_err(|error| OrchestrationError::new("invalid_role", error.to_string()))?
                 .resolve(LaunchRequest { role, brief: args.brief.clone(), harness: args.harness.clone(), model: args.model.clone(), thinking_level: args.thinking_level.clone(), access: Some(access), isolation: args.isolation, primary_harness_available: context.primary_harness_available, fallback_harness_available: context.fallback_harness_available }, &context.models, &context.caller_launch, |harness| context.read_only_harnesses.contains(harness)).map_err(|error| OrchestrationError::new("launch_refused", error.to_string()))?;
-            let scope = TaskScope { globs, ..Default::default() };
-            let request = DelegateRequest {
+            DelegateRequest {
                 brief: spec.brief.clone(), title: args.title, harness: Some(spec.harness.clone()), model: spec.model.clone(), thinking_level: spec.thinking_level.clone(),
                 role: args.role.clone().or_else(|| Some(spec.role.to_string())), access: Some(spec.access), isolation: Some(spec.isolation), write_scope: if scope.globs.is_empty() { None } else { Some(scope.clone()) },
-                client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now,
+                client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, computer: None, folder: None,
+            }
             };
             let started = engine.spawn(context.caller.clone(), &request).await?;
             if !started.deduplicated { engine.save().await?; }
@@ -451,7 +460,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                                 brief: draft.prompt.clone(), title: draft.title.clone().or_else(|| Some(draft.id.clone())), harness, model: draft.model.clone(), thinking_level: None, role: None, access: None,
                                 isolation: if draft.isolation.as_deref() == Some("worktree") { Some(Isolation::Worktree) } else { None }, write_scope,
                                 client_request_id: Some(crate::RequestId::parse(format!("plan:{plan_id}:{}", draft.id)).map_err(|error| OrchestrationError::new("invalid_plan", error.to_string()))?),
-                                completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now: context.now,
+                                completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now: context.now, computer: None, folder: None,
                             };
                             let assigned = engine.spawn(context.caller.clone(), &request).await?;
                             assignments.insert(draft.id.clone(), assigned.task.id.to_string());
