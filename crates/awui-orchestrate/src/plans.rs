@@ -101,4 +101,21 @@ mod tests {
         assert_eq!(plan_batches(&[task("parser", &["missing"], &[])]).expect_err("missing").code, "unknown_dependency");
         assert_eq!(assert_independent_scopes(&[task("parser", &[], &["src/**"]), task("test", &[], &["src/parser/a.ts"])]).expect_err("collision").code, "scope_collision");
     }
+    #[test]
+    fn duplicate_ids_and_repeated_dependencies_are_rejected() {
+        assert_eq!(plan_batches(&[task("parser", &[], &[]), task("parser", &[], &[])]).expect_err("duplicate id").code, "invalid_plan");
+        assert_eq!(plan_batches(&[task("parser", &[], &[]), task("docs", &["parser", "parser"], &[])]).expect_err("duplicate dependency").code, "invalid_plan");
+    }
+    #[test]
+    fn concurrent_scopes_cannot_overlap_but_dependent_scopes_can() {
+        let concurrent = [task("a", &[], &["src/parser/**"]), task("b", &[], &["src/**/*"])];
+        assert_eq!(assert_independent_scopes(&concurrent).expect_err("overlap").code, "scope_collision");
+        let dependent = [task("a", &[], &["src/parser/**"]), task("b", &["a"], &["src/parser/**"])];
+        assert!(assert_independent_scopes(&dependent).is_ok());
+    }
+    #[test]
+    fn read_only_workers_may_share_a_writers_scope() {
+        let tasks = [task("a", &[], &["src/**"]), task("b", &[], &[]), task("c", &["b"], &["src/**"])];
+        assert!(assert_independent_scopes(&tasks).is_ok());
+    }
 }

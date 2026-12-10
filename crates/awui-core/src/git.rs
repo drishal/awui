@@ -41,11 +41,12 @@ pub struct Options<'a> {
     pub timeout: Duration,
     pub ok_exit: &'a [i32],
     pub max_output: usize,
+    pub input: Option<Vec<u8>>,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Self { timeout: DEFAULT_TIMEOUT, ok_exit: &[], max_output: DEFAULT_OUTPUT_BYTES }
+        Self { timeout: DEFAULT_TIMEOUT, ok_exit: &[], max_output: DEFAULT_OUTPUT_BYTES, input: None }
     }
 }
 
@@ -82,7 +83,7 @@ async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Optio
         .env_remove("GIT_CONFIG_COUNT")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
+        .stdin(if options.input.is_some(){Stdio::piped()}else{Stdio::null()})
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -94,7 +95,11 @@ async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Optio
         }
     }
     command.args(hardened_args(program, args));
-    let child = command.spawn().map_err(|error| Error { message: spawn_message(program, &error), code: None })?;
+    let mut child = command.spawn().map_err(|error| Error { message: spawn_message(program, &error), code: None })?;
+    if let Some(input)=options.input {
+        use tokio::io::AsyncWriteExt;
+        if let Some(mut stdin)=child.stdin.take(){stdin.write_all(&input).await.map_err(|error|Error {code:None,message:error.to_string()})?;}
+    }
     let collected = tokio::time::timeout(options.timeout, collect(child, options.max_output)).await;
     match collected {
         Ok(Ok((status, stdout, stderr))) if status.success() || status.code().is_some_and(|code| options.ok_exit.contains(&code)) => {
@@ -185,6 +190,12 @@ pub fn text(output: &Output) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_input_is_piped_without_a_shell() {
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async{let out=run(Path::new("cat"),Path::new("/"),&[],Options {input:Some(vec![0,1,2,255]),..Default::default()}).await.unwrap();assert_eq!(out.stdout,vec![0,1,2,255]);});
+    }
 
     #[test]
     fn git_is_hardened_before_the_command_and_paths_stay_literal() {

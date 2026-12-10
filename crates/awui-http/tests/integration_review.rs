@@ -1,0 +1,48 @@
+//! Isolated delegated work is integrated only by a person's explicit review.
+use std::{io::{Read,Write},net::TcpStream,path::{Path,PathBuf},process::Command,sync::{Arc,Mutex},time::{Duration,Instant}};
+use awui_harness::{chats::{Chat,Chats},fake::FakeAdapter,types::Adapter};
+use awui_http::{app::{AppOptions,build_app},boards::Board,invites::InviteStore,orchestration::OrchestrationService};
+use serde_json::{Value,json};
+
+#[derive(Debug)] struct Temp(PathBuf);
+impl Temp {
+ fn new()->Self {let root=std::env::temp_dir().join(format!("awui-review-o4-{}",rand::random::<u64>()));std::fs::create_dir_all(&root).unwrap();Self(root)}
+ fn path(&self)->&Path {&self.0}
+}
+impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+struct App {root:PathBuf,base:String,parent:Arc<Chat>,tokens:Arc<Mutex<Vec<Vec<(String,String)>>>>,handle:tokio::task::JoinHandle<()>}
+impl Drop for App {fn drop(&mut self){self.handle.abort();}}
+
+async fn app(tmp:&Temp)->App {
+ let project=tmp.path().join("repo");std::fs::create_dir_all(&project).unwrap();std::fs::create_dir_all(tmp.path().join("home")).unwrap();
+ let env=awui_core::config::Env::from_pairs(&[("HOST","127.0.0.1"),("PORT","0"),("HOME",tmp.path().join("home").to_str().unwrap()),("AWUI_CONFIG_DIR",""),("AWUI_STATE_DIR",tmp.path().join("awui-state").to_str().unwrap()),("AWUI_HARNESSES","fake"),("AWUI_HERDR","0")]);
+ let config=awui_core::config::load_config(&env,None).unwrap();
+ let tokens=Arc::new(Mutex::new(Vec::new()));let mut fake=FakeAdapter::default();fake.credential_recorder=Some(tokens.clone());let adapter:Arc<dyn Adapter>=Arc::new(fake);
+ let chats=Arc::new(Chats::new());chats.set_self();
+ let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let port=listener.local_addr().unwrap().port();
+ let orch=OrchestrationService::open(chats.clone(),vec![adapter.clone()],&config.state_dir,port,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
+ let runner=awui_core::github::Runner::default();
+ let(workspaces,_)=awui_core::workspaces::Workspaces::create(&[project.clone()],tmp.path().to_path_buf()).await;
+ let options=AppOptions{config:config.clone(),web:Default::default(),secret:vec![1;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(awui_http::terminal::Terminals::new()),workspaces:Arc::new(workspaces),chats:chats.clone(),harnesses:vec![adapter.status()],adapters:vec![adapter.clone()],github:runner.clone(),trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner.clone())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner,&config.state_dir.join("pr-stacks.json"))),orchestration:Some(orch),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
+ let(router,_state)=build_app(options,InviteStore::open(None),Board::open(None),awui_core::saved_prompts::SavedPrompts::open(None));
+ let handle=tokio::spawn(async move{let _=axum::serve(listener,router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;});
+ let parent=chats.create(adapter.as_ref(),awui_core::workspaces::WorkspaceInfo{id:"project".into(),path:project.to_string_lossy().into(),name:"repo".into(),direnv:None});
+ App{root:project,base:format!("http://127.0.0.1:{port}"),parent,tokens,handle}
+}
+async fn request(app:&App,method:&str,path:&str,body:Option<Value>,token:Option<&str>)->(u16,Value){let base=app.base.clone();let method=method.to_string();let path=path.to_string();let token=token.map(str::to_string);tokio::task::spawn_blocking(move||{let mut tcp=TcpStream::connect(base.strip_prefix("http://").unwrap()).unwrap();tcp.set_read_timeout(Some(Duration::from_secs(35))).unwrap();let data=body.map_or(String::new(),|body|body.to_string());let c=token.map_or(String::new(),|token|format!("x-awui-orch-token: {token}\r\n"));write!(tcp,"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{c}Connection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{data}",data.len()).unwrap();let mut s=String::new();tcp.read_to_string(&mut s).unwrap();let status=s.lines().next().unwrap_or("").split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);(status,serde_json::from_str(s.split("\r\n\r\n").nth(1).unwrap_or("")).unwrap_or(Value::Null))}).await.unwrap()}
+async fn call(app:&App,token:&str,tool:&str,args:Value)->(u16,Value){request(app,"POST","/api/orchestration/call",Some(json!({"tool":tool,"args":args})),Some(token)).await}
+fn token(app:&App)->String{app.tokens.lock().unwrap().iter().flatten().find_map(|(k,v)|(k=="AWUI_ORCH_TOKEN").then(||v.clone())).unwrap()}
+fn git(root:&Path,args:&[&str])->String{let out=Command::new("git").current_dir(root).args(["-c","user.name=t","-c","user.email=t@t"]).args(args).output().unwrap();assert!(out.status.success(),"{root:?} {args:?}: {}",String::from_utf8_lossy(&out.stderr));String::from_utf8_lossy(&out.stdout).trim().to_string()}
+fn fixture(root:&Path){std::fs::create_dir_all(root.join("src")).unwrap();std::fs::write(root.join("src/app.ts"),"const a = 1;\nconst b = 1;\n").unwrap();git(root,&["init","-q","-b","main"]);git(root,&["add","."]);git(root,&["commit","-qm","base"]);}
+async fn delegate(root:&Temp)->(App,String){let app=app(root).await;let token=token(&app);let(_,started)=call(&app,&token,"delegate_task",json!({"brief":"edit","isolation":"worktree","notify":"none"})).await;let task=started["data"]["id"].as_str().unwrap().to_string();let deadline=Instant::now()+Duration::from_secs(12);loop{let(_,status)=call(&app,&token,"task_status",json!({"taskId":task})).await;if status["text"].as_str().unwrap_or("").contains("result_available"){break}assert!(Instant::now()<deadline,"worker did not settle: {status}");tokio::time::sleep(Duration::from_millis(25)).await}assert_eq!(git(app.root.as_path(),&["status","--porcelain"]),"","project {:?}; state should be outside it",app.root);(app,task)}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn person_applies_changes_unstaged_then_unreview_reverses_them(){let tmp=Temp::new();let root=tmp.path().join("repo");fixture(&root);let(app,id)=delegate(&tmp).await;let token=token(&app);let(_,before)=call(&app,&token,"task_review",json!({"taskId":id})).await;assert!(before["text"].as_str().unwrap().contains("waiting for review"));
+ let path=format!("/api/chats/{}/tasks/{id}/review",app.parent.chat_id);let(_,applied)=request(&app,"POST",&path,Some(json!({"decision":"apply","note":"Looks right","workspaceId":"project"})),Some(&token)).await;assert_eq!(applied["applied"],true,"{applied}");assert!(std::fs::read_to_string(root.join("src/app.ts")).unwrap().contains("const changed = true;"));assert_eq!(git(&root,&["diff","--cached","--name-only"]),"");assert_eq!(git(&root,&["log","-1","--format=%s"]).trim(),"base");
+ let(_,again)=request(&app,"POST",&path,Some(json!({"decision":"discard","workspaceId":"project"})),Some(&token)).await;assert_eq!(again["code"],"already_settled");let(_,back)=request(&app,"POST",&format!("/api/chats/{}/tasks/{id}/unreview",app.parent.chat_id),Some(json!({})),Some(&token)).await;assert_eq!(back["record"]["review"],Value::Null,"{back}");assert_eq!(std::fs::read_to_string(root.join("src/app.ts")).unwrap(),"const a = 1;\nconst b = 1;\n");let(_,discarded)=request(&app,"POST",&path,Some(json!({"decision":"discard","workspaceId":"project"})),Some(&token)).await;assert_eq!(discarded["applied"],false,"{discarded}");let(_,clean)=request(&app,"POST",&format!("/api/chats/{}/tasks/{id}/review/cleanup",app.parent.chat_id),Some(json!({})),Some(&token)).await;assert_eq!(clean["removed"],true,"{clean}");}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn wrong_workspace_dirty_lead_and_moved_head_do_not_write_or_delete(){let tmp=Temp::new();let root=tmp.path().join("repo");fixture(&root);let(app,id)=delegate(&tmp).await;let token=token(&app);let path=format!("/api/chats/{}/tasks/{id}/review",app.parent.chat_id);let(_,wrong)=request(&app,"POST",&path,Some(json!({"decision":"apply","workspaceId":"other"})),Some(&token)).await;assert_eq!(wrong["code"],"wrong_workspace");std::fs::write(root.join("notes.txt"),"mine\n").unwrap();let(_,dirty)=request(&app,"POST",&path,Some(json!({"decision":"apply","workspaceId":"project"})),Some(&token)).await;assert_eq!(dirty["code"],"dirty_checkout");std::fs::remove_file(root.join("notes.txt")).unwrap();std::fs::write(root.join("src/moved.ts"),"// moved\n").unwrap();git(&root,&["add","src/moved.ts"]);git(&root,&["commit","-qam","moved"]);let(_,moved)=request(&app,"POST",&path,Some(json!({"decision":"apply","workspaceId":"project"})),Some(&token)).await;assert_eq!(moved["code"],"lead_moved");let(_,read)=request(&app,"GET",&path,None,Some(&token)).await;assert_eq!(read["headsMatch"],false);assert_eq!(read["reason"],"lead_moved");}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn unreviewed_cleanup_refuses_and_finite_diff_confines_paths(){let tmp=Temp::new();let root=tmp.path().join("repo");fixture(&root);let(app,id)=delegate(&tmp).await;let token=token(&app);let(_,refused)=request(&app,"POST",&format!("/api/chats/{}/tasks/{id}/review/cleanup",app.parent.chat_id),Some(json!({})),Some(&token)).await;assert_eq!(refused["code"],"unreviewed");for bad in ["../../etc/passwd","%2Fetc%2Fpasswd",".."] {let(_,response)=request(&app,"GET",&format!("/api/chats/{}/tasks/{id}/review/diff?path={bad}",app.parent.chat_id),None,Some(&token)).await;assert_eq!(response["code"],"bad_path");}let(_,diff)=request(&app,"GET",&format!("/api/chats/{}/tasks/{id}/review/diff?path=src/app.ts",app.parent.chat_id),None,Some(&token)).await;assert!(diff["diff"].as_str().unwrap().contains("const changed = true;"));}

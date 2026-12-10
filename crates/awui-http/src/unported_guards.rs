@@ -55,8 +55,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/notifications", get(notifications))
         // A held interaction form, and the tasks and runs a chat's calls produced.
         .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form))
-        .route("/api/chats/{id}/tasks/{taskId}/review/cleanup", post(chat_task_action))
-        .route("/api/chats/{id}/tasks/{taskId}/unreview", post(chat_task_action))
+    // The review pair is implemented by orchestration_routes; the other guards stay.
         // The chat's own reads whose store this server does not keep yet.
         .route("/api/chats/{id}/accounts", get(chat_empty_accounts))
         .route("/api/chats/{id}/plans", get(chat_empty_plans))

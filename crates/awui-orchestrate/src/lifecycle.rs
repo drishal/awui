@@ -148,6 +148,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         launch.model = request.model.clone();
         launch.thinking_level = request.thinking_level.clone();
         launch.read_only = request.access == Some(crate::Access::ReadOnly);
+        launch.isolation=request.isolation.unwrap_or_default();
         launch.client_request_id = request.client_request_id.clone();
         let mut task = StoredTask {
             id: id.clone(), parent_chat_id: caller.chat_id.clone(), child_chat_id: None, model: request.model.clone(),
@@ -176,7 +177,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
                 return Err(error);
             }
         };
-        task.child_chat_id = Some(child.chat_id.clone()); task.child_session_id = child.session_id.clone();
+        task.child_chat_id = Some(child.chat_id.clone()); task.child_session_id = child.session_id.clone();task.isolation=child.isolated;
         self.ledger.tasks[0] = task.clone(); self.persist().await?;
         let mut settled = self.host.subscribe_settled(&child.chat_id).await.ok();
         let initial = settled.as_ref().and_then(|receiver| receiver.borrow().to_owned());
@@ -391,6 +392,7 @@ pub struct ChildLaunch {
     pub workspace_path: String,
     pub model: Option<String>,
     pub thinking_level: Option<String>,
+    pub isolation:crate::Isolation,
     pub read_only: bool,
     pub delegated: bool,
     pub parent_chat_id: CallContext,
@@ -398,7 +400,7 @@ pub struct ChildLaunch {
 }
 impl ChildLaunch {
     pub fn new(harness_id: HarnessId, workspace_path: impl Into<String>, parent: CallContext) -> Self {
-        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false, delegated: true, parent_chat_id: parent, client_request_id: None }
+        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None }
     }
 }
 
@@ -407,6 +409,7 @@ impl ChildLaunch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildHandle {
     pub chat_id: ChildChatId,
+    pub isolated: Option<crate::WorktreeIsolation>,
     pub session_id: Option<SessionId>,
 }
 

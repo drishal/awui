@@ -5,13 +5,14 @@
 //! ledger marks it delivered only after that path accepts it. Catalogues and tokens remain in
 //! the state folder and process memory respectively, never in a snapshot or log.
 
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}};
 use awui_core::workspaces::WorkspaceInfo;
 use awui_harness::{chats::{Chat, Chats, Status}, types::Adapter};
 use awui_orchestrate::{
     lifecycle::{CallContext, ChatHost, ChildHandle, ChildLaunch, ChildSettled, DelegateRequest, Effect, HostFuture, OrchestrationError, Orchestrator},
     limits::OrchestrationLimits,
     results::ChildItem,
+    review::IntegrationRecord,
     roles::DelegationRole,
     tools::{self, DispatchContext, OrchCallerKind, ToolCall, ToolOutput, ToolServices},
     types::{ChatId, HarnessId, SessionId, TaskId},
@@ -35,13 +36,14 @@ struct Credential { chat: Option<String>, expires_at: i64 }
 pub struct ServerChatHost {
     chats: Arc<Chats>,
     adapters: Vec<Arc<dyn Adapter>>,
+    operations: Arc<Mutex<Option<crate::operations::Operations>>>,
     waiting: Arc<Mutex<HashMap<String, watch::Receiver<Option<ChildSettled>>>>>,
     observers: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
 }
 
 impl ServerChatHost {
     pub fn new(chats: Arc<Chats>, adapters: Vec<Arc<dyn Adapter>>) -> Self {
-        Self { chats, adapters, waiting: Arc::new(Mutex::new(HashMap::new())), observers: Arc::new(Mutex::new(HashMap::new())) }
+        Self { chats, adapters, operations: Arc::new(Mutex::new(None)), waiting: Arc::new(Mutex::new(HashMap::new())), observers: Arc::new(Mutex::new(HashMap::new())) }
     }
     fn adapter(&self, id: &str) -> Result<Arc<dyn Adapter>, OrchestrationError> {
         self.adapters.iter().find(|adapter| adapter.id() == id).cloned().ok_or_else(|| OrchestrationError::new("unknown_harness", format!("No live harness {id}")))
@@ -84,12 +86,22 @@ impl ChatHost for ServerChatHost {
             if launch.read_only && !adapter.capabilities().supports_read_only_open {
                 return Err(OrchestrationError::new("read_only_unsupported", "This harness cannot open a child read-only"));
             }
-            let workspace = self.chats.get(launch.parent_chat_id.chat_id.as_str()).map(|parent| parent.workspace.clone()).unwrap_or_else(|| WorkspaceInfo {
+            let mut workspace = self.chats.get(launch.parent_chat_id.chat_id.as_str()).map(|parent| parent.workspace.clone()).unwrap_or_else(|| WorkspaceInfo {
                 id: awui_core::workspaces::workspace_id(Path::new(&launch.workspace_path)),
                 path: launch.workspace_path.clone(),
                 name: Path::new(&launch.workspace_path).file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
                 direnv: None,
             });
+            let mut isolated = None;
+            if launch.isolation == awui_orchestrate::Isolation::Worktree {
+                let ops = self.operations.lock().unwrap_or_else(|error| error.into_inner()).clone().ok_or_else(|| OrchestrationError::new("unsupported", "Isolation is not wired on this server"))?;
+                let fork = ops.runner.git(Path::new(&workspace.path), &["rev-parse", "HEAD"], Default::default()).await.map_err(|error| OrchestrationError::new("bad_base", error.message))?;
+                let fork = fork.trim().to_string();
+                let slug = format!("task-{}", awui_harness::chats::uuid_v4().chars().take(8).collect::<String>());
+                let tree = ops.trees.create(&workspace, &slug, &fork, &[]).await.map_err(|error| OrchestrationError::new("worktree_failed", error.message))?;
+                workspace.path = tree.info.path.clone();
+                isolated = Some(awui_orchestrate::WorktreeIsolation { worktree_id: tree.info.id, branch: tree.info.branch, fork });
+            }
             // The bare explicit open disables inherited credentials and preserves read-only flags.
             let child = self.chats.create_bare(adapter.as_ref(), workspace, launch.read_only);
             child.hide();
@@ -122,7 +134,7 @@ impl ChatHost for ServerChatHost {
                     }
                 }
             });
-            Ok(ChildHandle { chat_id, session_id })
+            Ok(ChildHandle { chat_id, isolated, session_id })
         })
     }
 
@@ -163,6 +175,7 @@ struct Inner {
     host: ServerChatHost,
     settings: Settings,
     plans: AsyncMutex<awui_orchestrate::plan_store::PlanStore>,
+    review: OnceLock<crate::review_tools::ReviewTools>,
     base_url: String,
     catalogue: PathBuf,
     log: Arc<dyn Fn(&str) + Send + Sync>,
@@ -182,6 +195,7 @@ impl OrchestrationService {
             decisions: AsyncMutex::new(awui_orchestrate::decisions::DecisionStore::new(Some(state_dir.join("orchestration").join("decisions.json"))).ready(now_ms())),
             plans:AsyncMutex::new(awui_orchestrate::plan_store::PlanStore::open(Some(state_dir.join("orchestration").join("plans.json")),now_ms())),
             credentials: Mutex::new(HashMap::new()),
+            review: OnceLock::new(),
             host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), log,
         });
         let service = Self { inner };
@@ -195,6 +209,7 @@ impl OrchestrationService {
         Ok(service)
     }
 
+    pub fn configure_operations(&self,operations:crate::operations::Operations){*self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner())=Some(operations);}
     pub fn settings(&self) -> (OrchestrationLimits, Vec<DelegationRole>) { (self.inner.settings)() }
     pub fn base_url(&self) -> &str { &self.inner.base_url }
     pub fn enabled(&self) -> bool { self.settings().0.enabled }
@@ -276,6 +291,10 @@ impl OrchestrationService {
     }
 
     pub async fn call(&self, chat: Arc<Chat>, name: String, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
+        if name=="task_review" {
+            let task=arguments.get("taskId").and_then(Value::as_str).ok_or_else(||OrchestrationError::new("invalid_request","taskId is required"))?;
+            return self.review_of(chat,task).await;
+        }
         let (limits, roles) = self.settings();
         let mut context = self.context(chat).await;
         context.limits = limits;
@@ -370,7 +389,20 @@ impl OrchestrationService {
         if let Err(error) = engine.settle(&id, outcome.outcome(), reason, None).await { (self.inner.log)(&format!("orchestration settle: {error}")); }
         let _ = engine.flush_wakes();
         let effects = engine.take_effects();
+        let task = engine.task_by_child(child).cloned();
         drop(engine);
+        if let Some(task)=task && task.isolation.is_some() {
+            let Some(parent)=self.inner.host.chats.get(task.parent_chat_id.as_str()) else{return};
+            let Some(isolation)=task.isolation else{return};
+            let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Reviews are not wired on this server"));
+            let load = async {
+                let operations=operations?;
+                let owner=self.reviews()?;
+                let lead=owner.git_runner().git(Path::new(&parent.workspace.path),&["rev-parse","HEAD"],Default::default()).await.map_err(|error|OrchestrationError::new("git_failed",error.message))?;
+                owner.track(awui_orchestrate::review::IntegrationRecord {task_id:task.id.to_string(),workspace_id:parent.workspace.id.clone(),workspace_path:parent.workspace.path.clone(),worktree_id:isolation.worktree_id,branch:isolation.branch,fork:isolation.fork,lead_head:lead.trim().to_string(),created_at:now_ms(),review:None,applied_at:None,discarded_at:None}).await
+            };
+            if let Err(error)=load.await {(self.inner.log)(&format!("orchestration review track: {error}"));}
+        }
         self.announce().await;
         self.dispatch_effects(effects).await;
         self.announce().await;
@@ -421,6 +453,29 @@ impl OrchestrationService {
         let engine = self.inner.engine.lock().await;
         engine.caller_owned_tasks(&context.caller).into_iter().map(|task| serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect()
     }
+    fn reviews(&self) -> Result<&crate::review_tools::ReviewTools,OrchestrationError> {
+        let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Reviews are not wired on this server"))?;
+        let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));
+        Ok(self.inner.review.get_or_init(||crate::review_tools::ReviewTools::new(root,operations.runner,operations.trees)))
+    }
+    pub async fn review_of(&self,chat:Arc<Chat>,prefix:&str)->Result<ToolOutput,OrchestrationError>{
+        let caller=self.context(chat.clone()).await;
+        let task={let engine=self.inner.engine.lock().await;let id=engine.resolve_task_id(&caller.caller,prefix)?;engine.owned_task(&caller.caller,&id)?.clone()};
+        if task.isolation.is_none(){return Ok(ToolOutput{text:format!("Task {} shared this chat's working tree, so there is nothing to review.",task.id),data:json!({"taskId":task.id,"review":null,"state":task.state}),truncated:false})}
+        let tools=self.reviews()?;
+        let Some(record)=tools.record(task.id.as_str()).await else{return Ok(ToolOutput{text:format!("Task {} finished but its review is not recorded yet; there is nothing to review.",task.id),data:json!({"taskId":task.id,"review":null,"state":task.state}),truncated:false})};
+        let reason=tools.heads(&record,&record.workspace_path).await.err().map(|error|error.code);
+        if let Some(at)=record.applied_at{return Ok(ToolOutput{text:format!("Task {}'s work was reviewed and applied into the lead checkout{}.",task.id,record.review.as_ref().filter(|row|!row.note.is_empty()).map_or(String::new(),|row|format!(": {}",row.note))),data:json!({"taskId":task.id,"review":record.review,"appliedAt":at}),truncated:false})}
+        if let Some(at)=record.discarded_at{return Ok(ToolOutput{text:format!("Task {}'s work was reviewed and discarded{}.",task.id,record.review.as_ref().filter(|row|!row.note.is_empty()).map_or(String::new(),|row|format!(": {}",row.note))),data:json!({"taskId":task.id,"review":record.review,"discardedAt":at}),truncated:false})}
+        Ok(ToolOutput{text:format!("Task {} is finished and waiting for review{} The person applies or discards it from the chat's task panel.",task.id,reason.as_ref().map_or(String::new(),|reason|format!(", but the recorded heads no longer match ({reason}), so the apply is guarded."))),data:json!({"taskId":task.id,"review":null,"headsMatch":reason.is_none(),"reason":reason}),truncated:false})
+    }
+    async fn checked_record(&self,chat:Arc<Chat>,prefix:&str)->Result<IntegrationRecord,OrchestrationError>{let caller=self.context(chat.clone()).await;let id={let engine=self.inner.engine.lock().await;let id=engine.resolve_task_id(&caller.caller,prefix)?;let _=engine.owned_task(&caller.caller,&id)?;id};self.reviews()?.record(id.as_str()).await.ok_or_else(||OrchestrationError::new("no_integration",format!("No review record for task {id}")))}
+    fn operation_workspace(record:&IntegrationRecord)->WorkspaceInfo {WorkspaceInfo{id:record.workspace_id.clone(),path:record.workspace_path.clone(),name:std::path::Path::new(&record.workspace_path).file_name().map_or_else(||"project".into(),|name|name.to_string_lossy().to_string()),direnv:None}}
+    pub async fn review_check(&self,chat:Arc<Chat>,task:&str)->Result<Value,OrchestrationError>{let record=self.checked_record(chat,task).await?;let reason=self.reviews()?.heads(&record,&record.workspace_path).await.err().map(|error|error.code);Ok(json!({"record":record,"headsMatch":reason.is_none(),"reason":reason}))}
+    pub async fn decide_review(&self,chat:Arc<Chat>,task:&str,decision:&str,note:&str,workspace:&str)->Result<Value,OrchestrationError>{let record=self.checked_record(chat,task).await?;if record.workspace_id!=workspace{return Err(OrchestrationError::new("wrong_workspace","This task's review belongs to another project"))}let(record,applied)=self.reviews()?.decide(task,decision,note,"local",&Self::operation_workspace(&record)).await?;Ok(json!({"record":record,"applied":applied,"instructions":format!("Task {task}'s reviewed files are unstaged; nothing is committed or pushed." )}))}
+    pub async fn unreview(&self,chat:Arc<Chat>,task:&str)->Result<Value,OrchestrationError>{let record=self.checked_record(chat,task).await?;let record=self.reviews()?.unreview(task,&Self::operation_workspace(&record)).await?;Ok(json!({"record":record}))}
+    pub async fn diff_review(&self,chat:Arc<Chat>,task:&str,file:&str)->Result<Value,OrchestrationError>{let record=self.checked_record(chat,task).await?;let(path,diff)=self.reviews()?.diff(task,file,&Self::operation_workspace(&record)).await?;Ok(json!({"path":path,"diff":diff}))}
+    pub async fn cleanup_review(&self,chat:Arc<Chat>,task:&str)->Result<Value,OrchestrationError>{let record=self.checked_record(chat,task).await?;let(removed,branch,reason)=self.reviews()?.cleanup(task,&Self::operation_workspace(&record)).await?;Ok(json!({"removed":removed,"branchRemoved":branch,"reason":reason}))}
     pub async fn cancel(&self, chat: Arc<Chat>, prefix: &str) -> Result<Value, OrchestrationError> {
         let caller = self.context(chat).await.caller;
         let mut engine = self.inner.engine.lock().await;

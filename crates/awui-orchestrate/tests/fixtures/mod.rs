@@ -22,7 +22,7 @@ impl ChatHost for FakeHost {
         let id = Self::child(next);
         assert_eq!(launch.harness_id.as_str(), "fake");
         self.launches.lock().unwrap().push(launch.clone());
-        Box::pin(async move { Ok(ChildHandle { chat_id: id.clone(), session_id: Some(SessionId::parse(format!("fake:{id}")).unwrap()) }) })
+        Box::pin(async move { Ok(ChildHandle { chat_id: id.clone(), session_id: Some(SessionId::parse(format!("fake:{id}")).unwrap()),isolated:None }) })
     }
     fn send(&self, child: &ChatId, prompt: &str) -> HostFuture<'_, ()> {
         let child = child.clone();

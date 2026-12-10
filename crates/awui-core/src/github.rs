@@ -116,7 +116,7 @@ impl Runner {
             &self.gh,
             cwd,
             &args,
-            crate::git::Options { timeout: Duration::from_secs(30), ok_exit: &[8], max_output: 4 * 1024 * 1024 },
+            crate::git::Options { timeout: Duration::from_secs(30), ok_exit: &[8], max_output: 4 * 1024 * 1024, input: None},
         )
         .await?;
         Ok(crate::git::text(&output))

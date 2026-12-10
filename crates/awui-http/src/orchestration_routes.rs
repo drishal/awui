@@ -12,7 +12,7 @@ use awui_orchestrate::{
     lifecycle::OrchestrationError,
     tools::{self, McpCallOutcome, McpDeps},
 };
-use crate::{app::{AppState, require_grant, trusted_of}, orchestration::{ORCH_TOKEN_HEADER, OrchestrationService}};
+use crate::{app::{AppState, query_param, require_grant, trusted_of}, orchestration::{ORCH_TOKEN_HEADER, OrchestrationService}};
 
 pub fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
     (status, axum::Json(json!({"ok":false,"code":code,"message":message}))).into_response()
@@ -35,8 +35,11 @@ fn failure(error:OrchestrationError)->Response {
     let status=match error.code.as_str() {
         "bad_orch_token"|"orch_token_expired"=>StatusCode::UNAUTHORIZED,
         "caller_read_only"|"mode_escalation_denied"|"not_your_task"=>StatusCode::FORBIDDEN,
-        "unknown_task"|"unknown_tool"|"chat_not_found"=>StatusCode::NOT_FOUND,
-        "busy"|"cannot_send"|"send_failed"|"task_not_running"=>StatusCode::CONFLICT,
+        "unknown_task"|"unknown_tool"|"chat_not_found"|"no_integration"=>StatusCode::NOT_FOUND,
+        "busy"|"cannot_send"|"send_failed"|"task_not_running"|"already_settled"|"lead_moved"|"worker_changed"|"head_moved"|"dirty_checkout"|"wrong_workspace"|"unreviewed"|"uncommitted"|"unapplied"|"moved"|"worktree_refused"|"apply_failed"|"changed_since_apply"=>StatusCode::CONFLICT,
+        "workspace_gone"|"worktree_gone"=>StatusCode::GONE,
+        "patch_too_large"=>StatusCode::PAYLOAD_TOO_LARGE,
+        "review_off"|"unsupported"=>StatusCode::NOT_IMPLEMENTED,
         _=>StatusCode::BAD_REQUEST,
     };
     refusal(status,&error.code,&error.message)
@@ -90,6 +93,46 @@ pub async fn cancel_task(State(state):State<AppState>,Path((id,task)):Path<(Stri
     let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
     let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_FOUND,"unknown_task","No such delegated task")};
     match service.cancel(chat,&task).await {Ok(task)=>axum::Json(json!({"task":task})).into_response(),Err(error)=>failure(error)}
+}
+
+pub async fn review_check(State(state):State<AppState>,Path((id,task)):Path<(String,String)>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
+    let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_IMPLEMENTED,"review_off","Reviews are not wired on this server")};
+    match service.review_check(chat,&task).await{Ok(value)=>axum::Json(value).into_response(),Err(error)=>failure(error)}
+}
+pub async fn review_decide(State(state):State<AppState>,Path((id,task)):Path<(String,String)>,req:Request)->Response {
+    let trusted=trusted_of(&req);
+    if let Some(refusal)=require_grant(&state,trusted.as_ref(),"workspaces.manage"){return refusal}
+    if let Some(refusal)=crate::app::require_this_machine(trusted.as_ref(),crate::app::MACHINE_CHECKOUT){return refusal}
+    let bytes=match body(req).await{Ok(bytes)=>bytes,Err(response)=>return response};
+    let input:Value=match serde_json::from_slice(&bytes){Ok(input)=>input,Err(_)=>return refusal(StatusCode::BAD_REQUEST,"invalid_request","Expected a JSON object")};
+    let decision=input.get("decision").and_then(Value::as_str).unwrap_or("").to_string();
+    let note=input.get("note").and_then(Value::as_str).unwrap_or("");
+    let workspace=input.get("workspaceId").and_then(Value::as_str).unwrap_or("");
+    if !matches!(decision.as_str(),"apply"|"discard")||note.chars().count()>2000{return refusal(StatusCode::BAD_REQUEST,"invalid_request","decision must be apply or discard; note may contain at most 2000 characters")}
+    let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_IMPLEMENTED,"review_off","Reviews are not wired on this server")};
+    match service.decide_review(chat,&task,&decision,note,workspace).await{Ok(value)=>axum::Json(value).into_response(),Err(error)=>failure(error)}
+}
+pub async fn unreview(State(state):State<AppState>,Path((id,task)):Path<(String,String)>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"workspaces.manage"){return refusal}
+    let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_IMPLEMENTED,"review_off","Reviews are not wired on this server")};
+    match service.unreview(chat,&task).await{Ok(value)=>axum::Json(value).into_response(),Err(error)=>failure(error)}
+}
+pub async fn review_diff(State(state):State<AppState>,Path((id,task)):Path<(String,String)>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
+    let file=query_param(&req,"path").unwrap_or_default();
+    let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_IMPLEMENTED,"review_off","Reviews are not wired on this server")};
+    match service.diff_review(chat,&task,&file).await{Ok(value)=>axum::Json(value).into_response(),Err(error)=>failure(error)}
+}
+pub async fn review_cleanup(State(state):State<AppState>,Path((id,task)):Path<(String,String)>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"workspaces.manage"){return refusal}
+    let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration() else{return refusal(StatusCode::NOT_IMPLEMENTED,"review_off","Reviews are not wired on this server")};
+    match service.cleanup_review(chat,&task).await{Ok(value)=>axum::Json(value).into_response(),Err(error)=>failure(error)}
 }
 
 pub async fn mcp_no_stream(_req:Request)->Response {
