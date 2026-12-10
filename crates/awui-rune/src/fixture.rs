@@ -342,3 +342,56 @@ pub fn named(name: &str) -> Option<(Vec<Turn>, Vec<Request>)> {
         _ => None,
     }
 }
+
+/// Settings → Computers without a server: this computer and three linked ones in the states the section draws (online
+/// with agents running, offline a few hours, and one whose key changed). Times are relative to now, so a still reads the
+/// same whenever it is taken.
+pub(crate) fn computers() -> awui_client::ComputersResponse {
+    let now_s = (crate::wall_ms() / 1000.0) as i64;
+    serde_json::from_value(serde_json::json!({
+        "self": { "name": "Desk", "enabled": true, "reachableOn": "tailscale", "port": 4790, "address": "100.64.0.7:4790",
+                  "fingerprint": "3f9a0c1d2e4b5a6978c0d1e2f3a4b5c6d7e8f90112233445566778899aabbccd" },
+        "computers": [
+            { "id": "laptop01", "name": "Laptop", "nickname": null, "state": "online", "paused": false, "createdAt": now_s - 86_400, "lastSeen": now_s,
+              "addresses": ["100.101.12.4:4790"], "runningTasks": 2, "fingerprint": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9", "protoVersion": 1,
+              "grant": { "level": "run_agents", "folders": ["~/code", "~/src/awui"], "harnesses": [], "ceiling": null, "maxTasks": 4, "askFirst": false } },
+            { "id": "lab00002", "name": "Lab", "nickname": null, "state": "offline", "paused": false, "createdAt": now_s - 864_000, "lastSeen": now_s - 10_800,
+              "addresses": ["192.168.1.40:4790"],
+              "grant": { "level": "see_sessions", "folders": ["~/projects"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false } },
+            { "id": "build003", "name": "Build box", "nickname": null, "state": "identity_changed", "paused": false, "createdAt": now_s - 2_592_000, "lastSeen": now_s - 600,
+              "addresses": ["100.90.3.3:4790"],
+              "grant": { "level": "full_control", "folders": ["~/ci"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": true } }
+        ],
+        "pairing": null,
+        "pending": []
+    }))
+    .expect("a sample computers answer")
+}
+
+/// A code as `POST /api/computers/pairing` returns one, about ten minutes from `now_ms`.
+pub(crate) fn pairing_code(now_ms: f64) -> awui_client::PairingResponse {
+    awui_client::PairingResponse {
+        code: "awui-link:1:Q2h4RGVzay4xMDAuNjQuMC43OjQ3OTAuM2Y5YTBjMWQyZTRiNWE2OTc4YzBkMWUyZjNhNGI1YzZkN2U4ZjkwMTEyMjMzNDQ1NTY2Nzc4ODk5YWFiYmNjZA.kP0".into(),
+        expires_at: now_ms as i64 + 582_400,
+        qr_png: None,
+    }
+}
+
+/// The computer a redeemed sample code links: Desk, online, starting at See sessions as a joiner's grant does.
+pub(crate) fn desk() -> awui_client::Computer {
+    let now_s = (crate::wall_ms() / 1000.0) as i64;
+    serde_json::from_value(serde_json::json!({
+        "id": "desk0004", "name": "Desk", "nickname": null, "state": "online", "paused": false, "createdAt": now_s, "lastSeen": now_s,
+        "addresses": ["100.64.0.7:4790"],
+        "grant": { "level": "see_sessions", "folders": [], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false }
+    }))
+    .expect("a sample computer")
+}
+
+/// A computer approved from an incoming request, as the server would answer it.
+pub(crate) fn from_request(r: &awui_client::NearbyRequest) -> awui_client::Computer {
+    let mut c = desk();
+    c.id = r.fingerprint.chars().take(8).collect();
+    c.name = r.name.clone();
+    c
+}

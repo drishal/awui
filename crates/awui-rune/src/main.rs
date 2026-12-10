@@ -38,6 +38,8 @@ mod ripple;
 mod instances_ui;
 mod launch_ui;
 mod roles_ui;
+mod computers_ui;
+mod pairing_ui;
 mod settings_ui;
 mod shortcuts_ui;
 mod usage_ui;
@@ -347,6 +349,8 @@ struct State {
     pending_copy: Option<String>,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
+    /// Settings → Computers: the linked computers, their editors and the pairing sheet (`computers_ui`, `pairing_ui`).
+    computers: computers_ui::ComputersState,
     usage: usage_ui::UsageState,
     github: github_ui::GithubState,
     term: terminal_ui::TermState,
@@ -558,6 +562,7 @@ impl State {
             nav_reply_tx,
                     pending_copy: None,
             settings: settings_ui::SettingsState::default(),
+            computers: computers_ui::ComputersState::default(),
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
             settings_rx: None,
             probe_rx: None,
@@ -989,6 +994,7 @@ impl State {
     /// Open Settings and read the server's settings with the harnesses it found; a window with no server draws the sample.
     fn open_settings(&mut self) {
         self.settings.open = true;
+        settings_ui::section_opened(self);
         let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
             if self.settings.draft.is_none() {
                 self.settings.draft = Some(settings_ui::sample_draft());
@@ -2622,6 +2628,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
+    if computers_ui::poll(s, tx) {
+        changed = true;
+    }
     if let Some(rx) = &s.settings_rx {
         match rx.try_recv() {
             Ok(message) => {
@@ -2899,6 +2908,16 @@ fn scene_timing(s: &mut State) {
     if let Some(index) = s.source.iter().position(|turn| !turn.process.is_empty()) { s.timeline.turn = Some(index); }
     rune::scene_hover("timing-0");
 }
+/// Settings open on Computers with the sample list: what the `settings-computers` and `pairing-*` scenes start from.
+fn scene_computers(s: &mut State) {
+    s.load_fixture("showcase");
+    s.settings.open = true;
+    s.settings.section = 6;
+    s.settings.draft = Some(settings_ui::sample_draft());
+    s.settings.reseed();
+    computers_ui::set_data(s, fixture::computers());
+}
+
 fn scene_handoff(s: &mut State) {
     json_side(s, "Handoff recorded", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
     let target = harness_fixture(false, "fake-b", "Fake B");
@@ -3695,6 +3714,75 @@ fn main() {
                 s.settings.draft = Some(settings_ui::sample_draft_with(0));
                 s.settings.reseed();
                 s.settings.role_open = Some(1);
+            }),
+            ("settings-computers", |s| scene_computers(s)),
+            ("settings-computers-open", |s| {
+                scene_computers(s);
+                s.computers.open = Some("laptop01".into());
+            }),
+            ("settings-computers-full", |s| {
+                scene_computers(s);
+                if let Some(c) = s.computers.data.as_mut().and_then(|d| d.computers.first_mut()) {
+                    c.grant.level = awui_api::ComputerLevel::FullControl;
+                    c.grant.ask_first = true;
+                }
+                s.computers.open = Some("laptop01".into());
+                s.computers.advanced.insert("laptop01".into());
+                s.computers.folder = Some(("laptop01".into(), rune::TextEdit::new("~/code/scratch")));
+            }),
+            ("settings-computers-base16", |s| {
+                scene_computers(s);
+                s.computers.open = Some("laptop01".into());
+                s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme { source:"library".into(),name:Some("Base16 Ocean".into()),polarity:Some("dark".into()),vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect() });
+                s.kit = kit_for(&s.theme);
+            }),
+            ("settings-computers-menu", |s| {
+                scene_computers(s);
+                s.computers.menu = Some(("laptop01".into(), computers_ui::Menu::Level));
+            }),
+            ("settings-computers-empty", |s| {
+                scene_computers(s);
+                if let Some(d) = s.computers.data.as_mut() {
+                    d.computers.clear();
+                }
+            }),
+            ("settings-computers-unlink", |s| {
+                scene_computers(s);
+                s.computers.unlink = Some("build003".into());
+            }),
+            ("pairing-show", |s| {
+                scene_computers(s);
+                pairing_ui::open(s);
+            }),
+            ("pairing-enter", |s| {
+                scene_computers(s);
+                pairing_ui::open(s);
+                s.computers.pairing.tab = 1;
+                s.computers.pairing.entered = rune::TextEdit::new("awui-link:1:Q2h4RGVzay4xMDAuNjQuMC43OjQ3OTAuexpired");
+                s.computers.pairing.link_error = Some(awui_view::computers::link_error("code_expired", "", Some("Desk")));
+            }),
+            ("pairing-nearby", |s| {
+                scene_computers(s);
+                pairing_ui::open(s);
+                s.computers.pairing.tab = 2;
+                s.computers.pairing.nearby = vec![
+                    ("Studio".into(), "5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b".into()),
+                    ("Travel laptop".into(), "0718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6".into()),
+                ];
+                s.computers.pairing.asked = Some(0);
+            }),
+            ("pairing-incoming", |s| {
+                scene_computers(s);
+                if let Some(d) = s.computers.data.as_mut() {
+                    d.pending.push(awui_api::NearbyRequest { id: 7, name: "Studio".into(), fingerprint: "5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b".into(), expires_at: 0 });
+                }
+                pairing_ui::open(s);
+                s.computers.pairing.tab = 2;
+            }),
+            ("pairing-linked", |s| {
+                scene_computers(s);
+                pairing_ui::open(s);
+                s.computers.pairing.linked = Some(fixture::desk());
             }),
             ("settings-instances", |s| {
                 s.load_fixture("showcase");

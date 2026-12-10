@@ -31,6 +31,7 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("tools", "Tool cards", icons::TOOL),
     ("network", "Network and sign-in", icons::GLOBE),
     ("access", "Folders and access", icons::FOLDER),
+    ("computers", "Computers", icons::MONITOR),
 ];
 
 /// What the dialog keeps: whether it is open, the section, the window's own switches by their index in `FLAGS`, and the
@@ -432,6 +433,9 @@ fn draft_switch(s: &State, on: bool, label: &str, set: impl Fn(&mut SettingsDraf
 fn section(s: &State) -> El {
     let t = &s.theme;
     let (key, name, _) = SECTIONS[s.settings.section.min(SECTIONS.len() - 1)];
+    if key == "computers" {
+        return crate::computers_ui::section(s);
+    }
     let (view, _live) = view_of(s);
     let values = view.values();
     let rows: Vec<El> = match key {
@@ -782,6 +786,13 @@ fn note(t: &Theme, words: &str) -> El {
     text(words.to_string()).font(theme::small()).color(t.muted).wrap()
 }
 
+/// The section just shown reads what it needs. Computers save as they change and read their own list, not the settings draft.
+pub(crate) fn section_opened(s: &mut State) {
+    if SECTIONS.get(s.settings.section).is_some_and(|(key, _, _)| *key == "computers") {
+        crate::computers_ui::load(s);
+    }
+}
+
 fn rail(s: &State) -> El {
     let t = &s.theme;
     let at = s.settings.section.min(SECTIONS.len() - 1);
@@ -814,7 +825,10 @@ fn rail(s: &State) -> El {
                 .radius(8.0)
                 .center_y()
                 .hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
-                .on_press(move |s: &mut State| s.settings.section = i)
+                .on_press(move |s: &mut State| {
+                    s.settings.section = i;
+                    section_opened(s);
+                })
                 .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }))
                 .child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 })),
         );
@@ -859,6 +873,8 @@ fn save_bar(s: &State) -> El {
         ("All changes saved.".to_string(), t.ok)
     } else if dirty {
         ("You have unsaved changes.".to_string(), t.text_2)
+    } else if SECTIONS.get(st.section).is_some_and(|(key, _, _)| *key == "computers") {
+        ("Computers save each change as you make it.".to_string(), t.muted)
     } else {
         ("Changes apply when you save.".to_string(), t.muted)
     };
