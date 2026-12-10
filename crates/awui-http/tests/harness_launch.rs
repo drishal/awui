@@ -37,7 +37,7 @@ async fn fixture(temporary: &Temporary) -> (Router, awui_http::app::AppState) {
     let (workspaces, warnings) = Workspaces::create(&[project], temporary.0.join("home")).await;
     assert!(warnings.is_empty(), "{warnings:?}");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    std::fs::write(temporary.0.join("config/config.yml"), "harnesses:\n  claude:\n    env:\n      ANTHROPIC_API_KEY: hidden-value\n  acp:\n    custom:\n      command: custom\n").unwrap();
+    std::fs::write(temporary.0.join("config/config.yml"), "harnesses:\n  claude:\n    env:\n      ANTHROPIC_API_KEY: hidden-value\n  acp:\n    - {id: custom, command: custom}\n").unwrap();
     let settings = read_user_config(Some(&temporary.0.join("config"))).unwrap();
     let env = Env::from_pairs(&[
         ("PORT", &port.to_string()), ("HOST", "127.0.0.1"),

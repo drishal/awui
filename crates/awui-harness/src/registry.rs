@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use awui_core::config::{Env, ServerConfig};
-use awui_core::user_config::{HarnessInstance, LaunchSetting, instance_folder_var};
+use awui_core::user_config::{HarnessInstance, instance_folder_var};
 use crate::acp::AcpAdapter;
 use crate::claude::ClaudeAdapter;
 use crate::codex::CodexAdapter;
 use crate::hermes::HermesAdapter;
+use crate::dsh::DshAdapter;
+use crate::grok::GrokAdapter;
 use crate::opencode::OpenCodeAdapter;
 use crate::pi::PiAdapter;
 use crate::types::{Adapter, HarnessEvent, LiveChat};
@@ -42,34 +44,23 @@ pub fn build(id: &str, config: &awui_core::config::ServerConfig, env: &Env) -> O
         "hermes" => Arc::new(HermesAdapter::with_launch(launch)),
         "claude" => Arc::new(ClaudeAdapter::with_launch(launch)),
         "codex" => Arc::new(CodexAdapter::with_launch(launch)),
-        "grok" => Arc::new(acp("Grok Build", "grok", vec!["agent".into(), "--no-leader".into()], launch)),
-        "dsh" => Arc::new(acp("DeepSeek Harness", "dsh", vec!["--profile".into(), "acp".into()], launch)),
+        "grok" => Arc::new(GrokAdapter::with_launch(launch,config.home.clone(),config.state_dir.clone())),
+        "dsh" => {
+            let command = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| "dsh".into());
+            let env = launch.map(|launch| launch.env.0.clone()).unwrap_or_default();
+            Arc::new(DshAdapter::new(config.home.clone(), command, launch.map(|launch| launch.args.clone()).unwrap_or_default(), env, config.state_dir.clone()))
+        },
         "opencode" => Arc::new(OpenCodeAdapter::with_launch(launch)),
-        _ => return None,
+        _ => {
+            if instance.is_some() { return None }
+            let agent = config.acp_agents.iter().find(|agent| agent.id == id)?;
+            Arc::new(AcpAdapter::from_agent(agent, &config.home, &config.state_dir))
+        }
     };
     if let Some(instance) = instance {
         adapter = Arc::new(Instance { adapter, id: instance.id.clone(), name: instance.name.clone(), refusal: folder_refusal(instance, config, env) });
     }
     Some(adapter)
-}
-
-fn acp(default_name: &str, base: &str, args: Vec<String>, launch: Option<&LaunchSetting>) -> AcpAdapter {
-    let program = launch.and_then(|launch| launch.command.clone()).unwrap_or_else(|| base.to_string());
-    let mut all_args = args;
-    all_args.extend(launch.map(|launch| launch.args.clone()).unwrap_or_default());
-    if base == "grok" { all_args.push("stdio".to_string()); }
-    let mut env = Vec::new();
-    if base == "grok" { env.push(("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())); }
-    if let Some(launch) = launch {
-        for (name, value) in &launch.env.0 {
-            if let Some(existing) = env.iter_mut().find(|(own, _)| own == name) { existing.1 = value.clone(); }
-            else { env.push((name.clone(), value.clone())); }
-        }
-    }
-    let mut adapter = AcpAdapter::with_config(base, default_name, &program);
-    adapter.args = all_args;
-    adapter.env = env;
-    adapter
 }
 
 fn folder_refusal(instance: &HarnessInstance, config: &awui_core::config::ServerConfig, env: &Env) -> Option<String> {

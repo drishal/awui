@@ -37,6 +37,10 @@ pub fn statuses(config: &ServerConfig, env: &Env) -> Vec<HarnessStatus> {
 
 fn command(config: &ServerConfig, id: &str) -> Option<String> {
     config.launch.iter().find(|(name, _)| name == id).and_then(|(_, launch)| launch.command.clone()).or_else(|| {
+        // A configured ACP agent is probed with its own command, never a built-in's.
+        if let Some(agent) = config.acp_agents.iter().find(|agent| agent.id == id) {
+            return Some(agent.command.clone());
+        }
         let program = match awui_core::user_config::instance_base_of(id).unwrap_or(id) {
             "pi" | "omp" | "hermes" | "claude" | "codex" | "opencode" | "grok" | "dsh" => Some(id),
             "awui" => Some("pi"),

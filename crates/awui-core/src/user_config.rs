@@ -34,12 +34,24 @@ pub struct AuthBlock {
 }
 
 /// One agent `config.yml` defines under `harnesses.acp`: an ACP app awui starts itself.
+/// `command` and `env` values keep the file's `~/` until the loader expands them, and
+/// `name` is the menus' name after the loader falls back to `id` when the file omits one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AcpAgentDef {
     pub id: String,
+    pub name: Option<String>,
     pub command: String,
     pub args: Vec<String>,
+    /// Extra environment for the child, in the file's order. Values never cross an API.
+    pub env: Vec<(String, String)>,
+    /// The `authenticate` method to call, by the id the agent advertises; None leaves sign-in to the agent.
+    pub auth_method: Option<String>,
 }
+
+/// At most this many ACP agents: each is a harness in every menu and a child process per chat.
+pub const MAX_ACP_AGENTS: usize = 16;
+/// Harness ids awui already ships, which an ACP entry may not take over.
+pub const BUILT_IN_HARNESS_IDS: [&str; 10] = ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh", "awui", "fake"];
 
 /// The eight built-ins a config.yml launch block may name. Awui's read-only harness follows Pi's command, not a block of its own.
 pub const LAUNCH_HARNESS_IDS: [&str; 8] = ["pi", "omp", "hermes", "claude", "codex", "opencode", "grok", "dsh"];
@@ -814,37 +826,113 @@ pub fn launch_settings_values(config: &UserConfig, env: &Env) -> Vec<serde_json:
         })
     })).collect()
 }
-/// `harnesses.acp`: custom agents' existing shape stays untouched by this launch port.
+/// `harnesses.acp`: the reference's list of agents, each a harness of its own.
 fn acp_agents(file: &Path, doc: &Value) -> Result<Vec<AcpAgentDef>, UserConfigError> {
     let Some(harnesses) = doc.get("harnesses") else { return Ok(Vec::new()) };
     let Some(acp) = harnesses.get("acp") else { return Ok(Vec::new()) };
-    // The reference's list form belongs to the unported ACP editor. Preserve it without failing this reader.
-    if acp.as_sequence().is_some() { return Ok(Vec::new()); }
-    let Some(agents) = acp.as_mapping() else {
-        return Err(type_error(file, "harnesses.acp", "Expected object"));
+    let Some(items) = acp.as_sequence() else {
+        return match harnesses.get("acp") {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(_) => Err(type_error(file, "harnesses.acp", "Expected array")),
+        };
     };
-    let mut out = Vec::new();
-    for (key, value) in agents {
-        let Some(id) = key.as_str() else {
-            return Err(type_error(file, "harnesses.acp", "Expected agent ids as keys"));
+    if items.len() > MAX_ACP_AGENTS { return Err(type_error(file, "harnesses.acp", "Array must contain at most 16 element(s)")); }
+    let mut out: Vec<AcpAgentDef> = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let where_ = format!("harnesses.acp.{index}");
+        let Some(block) = item.as_mapping() else { return Err(type_error(file, &where_, "Expected object")) };
+        for key in block.keys().filter_map(Value::as_str) {
+            if !matches!(key, "id" | "name" | "command" | "args" | "env" | "auth_method") {
+                return Err(type_error(file, &format!("{where_}.{key}"), "Unrecognized key"));
+            }
+        }
+        let id = string_at(file, block.get("id").unwrap_or(&Value::Null), &format!("{where_}.id"))?.trim().to_string();
+        if !is_acp_agent_id(&id) { return Err(type_error(file, &format!("{where_}.id"), "must be a slug: lowercase letters, digits, or '-', at most 32 characters, starting with a letter or digit")); }
+        if BUILT_IN_HARNESS_IDS.contains(&id.as_str()) { return Err(type_error(file, &format!("{where_}.id"), format!("\"{id}\" is one of awui's own harness ids").as_str())); }
+        if out.iter().any(|seen| seen.id == id) { return Err(type_error(file, &format!("{where_}.id"), format!("\"{id}\" is already defined").as_str())); }
+        let name = match block.get("name") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let name = string_at(file, value, &format!("{where_}.name"))?.trim().to_string();
+                if name.is_empty() || name.chars().count() > 64 { return Err(type_error(file, &format!("{where_}.name"), "Expected 1-64 characters")); }
+                Some(name)
+            }
         };
-        let Some(def) = value.as_mapping() else {
-            return Err(type_error(file, "harnesses.acp", "Expected an object per agent"));
-        };
-        let Some(command) = def.get("command").and_then(Value::as_str).filter(|c| !c.is_empty()) else {
-            return Err(type_error(file, "harnesses.acp", "Each agent needs a command"));
-        };
-        let args = match def.get("args") {
+        let command = launch_command(file, block.get("command").unwrap_or(&Value::Null), &format!("{where_}.command"))?;
+        let args = match block.get("args") {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Sequence(items)) => items
-                .iter()
-                .map(|item| item.as_str().map(str::to_string).ok_or_else(|| type_error(file, "harnesses.acp", "args must be strings")))
-                .collect::<Result<Vec<_>, _>>()?,
-            Some(_) => return Err(type_error(file, "harnesses.acp", "args must be a list")),
+            Some(Value::Sequence(args)) => {
+                if args.len() > 64 { return Err(type_error(file, &format!("{where_}.args"), "Array must contain at most 64 element(s)")); }
+                args.iter().enumerate().map(|(index, arg)| {
+                    let where_ = format!("{where_}.args.{index}");
+                    let arg = string_at(file, arg, &where_)?;
+                    if arg.chars().count() > 4096 { return Err(type_error(file, &where_, "String must contain at most 4096 character(s)")); }
+                    if arg.contains('\0') { return Err(type_error(file, &where_, "must not hold a NUL")); }
+                    Ok(arg)
+                }).collect::<Result<Vec<_>, _>>()?
+            }
+            Some(_) => return Err(type_error(file, &format!("{where_}.args"), "Expected array")),
         };
-        out.push(AcpAgentDef { id: id.to_string(), command: command.to_string(), args });
+        let env = match block.get("env") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Mapping(entries)) => {
+                let mut env: Vec<(String, String)> = Vec::with_capacity(entries.len());
+                for (name, value) in entries {
+                    let Some(name) = name.as_str() else { return Err(type_error(file, &format!("{where_}.env"), "Expected string keys")) };
+                    let where_ = format!("{where_}.env.{name}");
+                    if valid_env_name(name).is_err() { return Err(type_error(file, &where_, "must be a variable name: letters, digits, or '_', not starting with a digit")); }
+                    let value = string_at(file, value, &where_)?;
+                    if value.chars().count() > 8192 { return Err(type_error(file, &where_, "String must contain at most 8192 character(s)")); }
+                    if value.contains('\0') { return Err(type_error(file, &where_, "must not hold a NUL")); }
+                    env.push((name.to_string(), value));
+                }
+                env
+            }
+            Some(_) => return Err(type_error(file, &format!("{where_}.env"), "Expected object")),
+        };
+        let auth_method = match block.get("auth_method") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let method = string_at(file, value, &format!("{where_}.auth_method"))?.trim().to_string();
+                if method.is_empty() || method.chars().count() > 128 { return Err(type_error(file, &format!("{where_}.auth_method"), "Expected 1-128 characters")); }
+                Some(method)
+            }
+        };
+        out.push(AcpAgentDef { id, name, command, args, env, auth_method });
     }
     Ok(out)
+}
+
+/// An ACP agent's id: `^[a-z0-9][a-z0-9-]{0,31}$`, the reference's schema.
+pub fn is_acp_agent_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    !id.is_empty()
+        && id.len() <= 32
+        && matches!(bytes.next(), Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// A variable name: letters, digits, or '_', not starting with a digit.
+fn valid_env_name(name: &str) -> Result<(), ()> {
+    let mut bytes = name.bytes();
+    let valid = matches!(bytes.next(), Some(first) if first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && name.len() <= 64;
+    if valid { Ok(()) } else { Err(()) }
+}
+
+/// Every resolved ACP agent: `~/` expands in the command (as the reference does; arguments and
+/// values are passed as written), and an omitted name falls back to the id. Nothing else is
+/// inferred, because the agent's own config is not awui's to read; a value is never echoed back.
+pub fn acp_agents_resolved(config: Option<&UserConfig>, home: &Path) -> Vec<AcpAgentDef> {
+    config.into_iter().flat_map(|config| &config.acp_agents).map(|agent| AcpAgentDef {
+        id: agent.id.clone(),
+        name: Some(agent.name.clone().unwrap_or_else(|| agent.id.clone())),
+        command: crate::platform::expand_home(&agent.command, home).to_string_lossy().to_string(),
+        args: agent.args.clone(),
+        env: agent.env.clone(),
+        auth_method: agent.auth_method.clone(),
+    }).collect()
 }
 
 /// A harness id as `models:` and the agent list spell it: lowercase, digits, dashes.
@@ -1124,7 +1212,7 @@ pub fn read_user_config(dir: Option<&Path>) -> Result<Option<ReadUserConfig>, Us
         .as_ref()
         .is_some_and(|a| a.password.as_ref().is_some_and(|p| !p.is_empty()))
         || config.normalizer.as_ref().is_some_and(NormalizerFileConfig::has_key)
-        || config.launch.iter().any(|(_, launch)| launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.instances.iter().any(|entry| entry.launch.env.as_ref().is_some_and(|env| !env.is_empty()));
+        || config.launch.iter().any(|(_, launch)| launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.instances.iter().any(|entry| entry.launch.env.as_ref().is_some_and(|env| !env.is_empty())) || config.acp_agents.iter().any(|agent| !agent.env.is_empty());
     if holds_secret {
         #[cfg(unix)]
         {
@@ -1344,6 +1432,82 @@ mod tests {
             let doc: Value = serde_norway::from_str(invalid).unwrap();
             assert!(check_user_config(&doc, &file()).is_err(), "accepted {invalid}");
         }
+    }
+
+    #[test]
+    fn acp_agents_read_the_reference_list_shape_and_resolve_names_and_home() {
+        let text = "harnesses:\n  acp:\n    - {id: gemini, name: Gemini CLI, command: ~/bin/gemini, args: [--acp], env: {GEMINI_API_KEY: key, AWUI_NOTE: x}, auth_method: oauth-personal}\n    - {id: qwen, command: qwen}\n";
+        let config = check_user_config(&serde_norway::from_str(text).unwrap(), &file()).unwrap();
+        assert_eq!(config.acp_agents[0].id, "gemini");
+        assert_eq!(config.acp_agents[0].name.as_deref(), Some("Gemini CLI"));
+        assert_eq!(config.acp_agents[0].args, vec!["--acp"]);
+        assert_eq!(config.acp_agents[0].env, vec![("GEMINI_API_KEY".to_string(), "key".to_string()), ("AWUI_NOTE".to_string(), "x".to_string())]);
+        assert_eq!(config.acp_agents[0].auth_method.as_deref(), Some("oauth-personal"));
+        assert_eq!(config.acp_agents[1].name, None);
+        let resolved = acp_agents_resolved(Some(&config), Path::new("/home/x"));
+        assert_eq!(resolved[0].command, "/home/x/bin/gemini");
+        assert_eq!(resolved[0].name.as_deref(), Some("Gemini CLI"));
+        assert_eq!(resolved[1].command, "qwen");
+        assert_eq!(resolved[1].name.as_deref(), Some("qwen"), "a missing name falls back to the id");
+        // The resolved list expands only the command; a value and an argument stay as written.
+        let written = "harnesses:\n  acp:\n    - {id: gemini, command: gemini, args: [~/arg], env: {DIR: ~/dir}}\n";
+        let config = check_user_config(&serde_norway::from_str(written).unwrap(), &file()).unwrap();
+        let resolved = &acp_agents_resolved(Some(&config), Path::new("/home/x"))[0];
+        assert_eq!(resolved.args, vec!["~/arg"]);
+        assert_eq!(resolved.env, vec![("DIR".to_string(), "~/dir".to_string())]);
+        // No block is no agent, and an empty list is no agent.
+        assert!(acp_agents_resolved(None, Path::new("/home")).is_empty());
+        assert!(check_user_config(&serde_norway::from_str("harnesses:\n  acp: []\n").unwrap(), &file()).unwrap().acp_agents.is_empty());
+    }
+    #[test]
+    fn acp_agents_validate_ids_duplicates_keys_and_bounds() {
+        for invalid in [
+            // the older mapping form is refused, as the list is what the reference reads
+            "harnesses: {acp: {gemini: {command: gemini}}}",
+            // a slug: no capitals, no leading dash, at most 32 characters
+            "harnesses: {acp: [{id: Gemini, command: gemini}]}",
+            "harnesses: {acp: [{id: -gemini, command: gemini}]}",
+            "harnesses: {acp: [{id: gemini-cli-agent-extra-long-suffix, command: gemini}]}",
+            // a built-in's id, and a repeat
+            "harnesses: {acp: [{id: claude, command: gemini}]}",
+            "harnesses: {acp: [{id: gemini, command: gemini}, {id: gemini, command: other}]}",
+            // a name is not empty, a command is needed, and no unknown key is read
+            "harnesses: {acp: [{id: gemini, name: ' ', command: gemini}]}",
+            "harnesses: {acp: [{id: gemini}]}",
+            "harnesses: {acp: [{id: gemini, command: gemini, futureKey: 1}]}",
+            // a variable name, and an auth method's bounds
+            "harnesses: {acp: [{id: gemini, command: gemini, env: {1BAD: x}}]}",
+            "harnesses: {acp: [{id: gemini, command: gemini, env: {AWUI_RENDER_TOKEN: x}}]}",
+            "harnesses: {acp: [{id: gemini, command: gemini, auth_method: ' '}]}",
+        ] {
+            let doc: Value = serde_norway::from_str(invalid).unwrap();
+            assert!(check_user_config(&doc, &file()).is_err(), "accepted {invalid}");
+        }
+        let many = (0..17).map(|index| format!("{{id: agent-{index}, command: x}}")).collect::<Vec<_>>().join(", ");
+        let doc: Value = serde_norway::from_str(&format!("harnesses: {{acp: [{many}]}}")).unwrap();
+        assert!(check_user_config(&doc, &file()).unwrap_err().0.contains("at most 16 element(s)"));
+    }
+    #[test]
+    fn acp_agents_join_the_default_harness_list_and_tighten_a_secret_file() {
+        let text = "harnesses:\n  acp:\n    - {id: gemini, command: gemini}\n";
+        let config = check_user_config(&serde_norway::from_str(text).unwrap(), &file()).unwrap();
+        let loaded = crate::config::load_config(&Env::default(), Some(&config)).unwrap();
+        assert_eq!(loaded.harnesses.last().map(String::as_str), Some("gemini"), "{:?}", loaded.harnesses);
+        let named = crate::config::load_config(&Env::from_pairs(&[("AWUI_HARNESSES", "fake,gemini")]), Some(&config)).unwrap();
+        assert_eq!(named.harnesses, vec!["fake".to_string(), "gemini".to_string()]);
+        // A configured variable is a secret in the file, so a world-readable file is tightened.
+        let dir = std::env::temp_dir().join(format!("awui-acp-config-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(CONFIG_FILE), "harnesses:\n  acp:\n    - {id: gemini, command: gemini, env: {KEY: x}}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.join(CONFIG_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
+            let read = read_user_config(Some(&dir)).unwrap().unwrap();
+            assert!(read.tightened);
+            assert_eq!(std::fs::metadata(dir.join(CONFIG_FILE)).unwrap().permissions().mode() & 0o077, 0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
