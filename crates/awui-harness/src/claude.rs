@@ -2042,13 +2042,16 @@ mod tests {
         let fixture = Fixture::new("claude-open");
         let adapter = fixture.adapter();
         let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
-        until(|| chat.session_id().is_some()).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while chat.session_id().is_none() {
+            assert!(std::time::Instant::now() < deadline, "session id never arrived; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let session = chat.session_id().unwrap();
         assert!(session.strip_prefix("claude:").unwrap().len() == 36, "session was {session}");
         chat.send("hello there");
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !(chat.status() == Status::Idle && answered(&chat, "claude says hello there")) {
-            assert!(std::time::Instant::now() < deadline, "turn never settled; status={:?} items={:?}", chat.status(), chat.items());
+        while chat.status() != Status::Idle {
+            assert!(std::time::Instant::now() < deadline, "turn never settled; status={:?} session={:?} usage={:?} items={:?}", chat.status(), chat.session_id(), chat.snapshot().get("usage"), chat.items());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let kinds: Vec<String> = chat.items().iter().filter_map(|item| item.get("kind").and_then(Value::as_str).map(str::to_string)).collect();
@@ -2056,7 +2059,10 @@ mod tests {
         let answer = &chat.items()[1];
         assert_eq!(answer.get("text").and_then(Value::as_str), Some("claude says hello there"));
         assert_eq!(answer.get("thinking").and_then(Value::as_str), Some("hmm"));
-        until(|| chat.snapshot().get("usage").and_then(|usage| usage.get("turns")).and_then(Value::as_u64) == Some(1)).await;
+        while chat.snapshot().get("usage").and_then(|usage| usage.get("turns")).and_then(Value::as_u64) != Some(1) {
+            assert!(std::time::Instant::now() < deadline, "usage never arrived; status={:?} items={:?} usage={:?}", chat.status(), chat.items(), chat.snapshot().get("usage"));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let usage = chat.snapshot().get("usage").cloned().unwrap_or(Value::Null);
         assert_eq!(usage.get("turns").and_then(Value::as_u64), Some(1));
         assert_eq!(usage.get("input").and_then(Value::as_u64), Some(10));
@@ -2207,7 +2213,7 @@ mod tests {
         assert_eq!(chat.status(), Status::Idle);
         assert_eq!(fixture.record("cancelled").len(), 1);
         let queue = chat.snapshot().get("queue").cloned().unwrap_or(Value::Null);
-        assert_eq!(queue.get("followUp").and_then(Value::as_array).map(Vec::len), Some(0));
+        assert_eq!(queue.get("followUp").and_then(Value::as_array).map(Vec::len), Some(0), "queue={queue:?}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

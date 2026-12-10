@@ -1971,6 +1971,7 @@ impl Chat {
                     state.stream_item = None;
                 }
                 self.refresh_context();
+                self.refresh_usage();
                 // A run that ended takes the next queued prompt: a person who steered or queued a
                 // follow-up expects it spoken, not left in a list nobody empties.
                 self.drain_queue();
@@ -2214,7 +2215,25 @@ fn script_info(details: Option<&Value>) -> Option<Value> {
         Some(item.clone())
     }
 
-    /// The whole chat as `GET /api/chats/:id` answers it.
+    /// A result can close cumulative usage after the answer's message-stop. Read it at settlement,
+    /// as the reference does, preserving the step timing the harness itself does not report.
+    fn refresh_usage(&self) {
+        let Some(mut usage) = self.live.usage() else { return };
+        if let (Some(usage), Some(prior)) = (usage.as_object_mut(), self.state.lock().ok().and_then(|state| state.usage.clone())) {
+            for key in ["llmMs", "ttftMs", "tokensPerSecond"] {
+                if let Some(value) = prior.get(key).filter(|value| !value.is_null()) {
+                    usage.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        let changed = self.state.lock().ok().is_some_and(|mut state| {
+            if state.usage.as_ref() == Some(&usage) { return false }
+            state.usage = Some(usage.clone());
+            true
+        });
+        if changed { self.publish(json!({"type": "usage", "usage": usage})); }
+    }
+
     /// Read the harness's context usage and say it when it changed, keeping the newest readings
     /// for the sparkline (`noteContext` in the reference). Best effort: a harness that cannot say
     /// leaves the ring empty rather than showing a guess.
