@@ -15,6 +15,8 @@ pub mod handover;
 pub mod herdr;
 pub mod idempotency;
 pub mod invites;
+mod memory_routes;
+mod memory_tools;
 pub mod network;
 pub mod paste_store;
 pub mod project_icons;

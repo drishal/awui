@@ -1,7 +1,12 @@
 //! Board bots and rooms (`src/server/boards/`), the web-only surfaces: a bot is a
-//! named harness profile, a room is a project's set of members. This port keeps the
-//! profiles, the rooms, and their reads; the turn engine is still to come.
-use std::path::PathBuf;
+//! named harness profile, a room is a project's set of members.
+pub mod memory;
+mod store;
+mod manager;
+mod sessions;
+mod scheduler;
+mod turn_runner;
+use std::path::{Path,PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -44,16 +49,31 @@ pub struct BotRecord {
     pub accent: Option<String>,
     #[serde(rename = "permissionMode")]
     pub permission_mode: Option<String>,
+    #[serde(default)]
     pub dispatcher: bool,
     #[serde(rename = "preferredBotIds", default)]
     pub preferred_bot_ids: Vec<String>,
-    #[serde(rename = "maxCost")]
+    #[serde(rename = "maxCost", default)]
     pub max_cost: Option<f64>,
-    #[serde(rename = "maxInvocations")]
+    #[serde(rename = "maxInvocations", default)]
     pub max_invocations: Option<u32>,
+    #[serde(rename = "memoryEnabled", default = "default_true")]
+    pub memory_enabled: bool,
+    #[serde(rename = "autoAcceptWorklog", default)]
+    pub auto_accept_worklog: bool,
+    #[serde(default = "default_tone")]
+    pub tone: String,
+    #[serde(default = "default_revision")]
+    pub revision: u32,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: i64,
 }
+
+fn default_true() -> bool { true }
+fn default_tone() -> String { "plain".to_string() }
+fn default_revision() -> u32 { 1 }
 
 /// One bot's seat in a room.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +89,23 @@ pub struct MemberRecord {
     pub consultable: bool,
     #[serde(default)]
     pub consultants: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(rename = "nativeSession", default)]
+    pub native_session: Option<NativeSessionRef>,
+    #[serde(rename = "deliveredSeq", default)]
+    pub delivered_seq: i64,
+    #[serde(rename = "sessionRevision", default)]
+    pub session_revision: u32,
+}
+
+/// A room membership's native identity is persisted for resume, never sent to the browser.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NativeSessionRef {
+    #[serde(rename = "harnessId")]
+    pub harness_id: String,
+    #[serde(rename = "nativeId")]
+    pub native_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,13 +117,36 @@ pub struct RoomRecord {
     pub workspace_id: String,
     #[serde(rename = "workspaceName", default)]
     pub workspace_name: String,
+    #[serde(rename = "workspacePath", default)]
+    pub workspace_path: String,
     #[serde(default)]
     pub archived: bool,
+    #[serde(rename = "leadMemberId", default)]
+    pub lead_member_id: Option<String>,
     #[serde(default)]
     pub members: Vec<MemberRecord>,
+    #[serde(default)]
+    pub budgets: RoomBudgets,
+    #[serde(default)]
+    pub tombstones: Vec<NativeSessionRef>,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomBudgets {
+    #[serde(rename = "maxDirectResponders", default="default_responders")] pub max_direct_responders: usize,
+    #[serde(rename = "maxConsultRequests", default="default_consults")] pub max_consult_requests: usize,
+    #[serde(rename = "maxInvocations", default="default_invocations")] pub max_invocations: usize,
+    #[serde(rename = "maxInvocationsPerMember", default="default_member_invocations")] pub max_invocations_per_member: usize,
+    #[serde(rename = "turnWallClockMs", default="default_wall_clock")] pub turn_wall_clock_ms: u64,
+    #[serde(rename = "queueMax", default="default_queue_max")] pub queue_max: usize,
+    #[serde(rename = "maxCost", default)] pub max_cost: Option<f64>,
+}
+impl Default for RoomBudgets {fn default()->Self{Self{max_direct_responders:4,max_consult_requests:4,max_invocations:8,max_invocations_per_member:3,turn_wall_clock_ms:180_000,queue_max:20,max_cost:None}}}
+fn default_responders()->usize{4} fn default_consults()->usize{4} fn default_invocations()->usize{8} fn default_member_invocations()->usize{3} fn default_wall_clock()->u64{180_000} fn default_queue_max()->usize{20}
 
 /// A refusal with the status and code its route sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +199,9 @@ pub struct Board {
     /// Each room's viewers, one broadcast per room: a frame is a RoomEvent.
     events: Mutex<std::collections::HashMap<String, tokio::sync::broadcast::Sender<Value>>>,
     file: Option<PathBuf>,
+    store: Option<store::BoardStore>,
+    load_problem: Option<BoardError>,
+    memory: Arc<memory::MemoryStore>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -150,21 +213,61 @@ struct Stored {
 }
 
 impl Board {
+    /// Access the bot's same memory store. One instance is never two writers.
+    pub fn memory(&self) -> &Arc<memory::MemoryStore> { &self.memory }
+    fn require_healthy(&self) -> Result<(), BoardError> { if let Some(error)=&self.load_problem {Err(error.clone())}else{Ok(())} }
+    fn save_bots(&self) -> Result<(), BoardError> {self.require_healthy()?; if let Some(store)=&self.store {store.save_bots(&self.bots())?;} Ok(())}
+    fn save_rooms(&self, room:&RoomRecord) -> Result<(),BoardError> {self.require_healthy()?; if let Some(store)=&self.store {store.save_room_config(room)?;store.save_rooms_index(&self.rooms())?;} Ok(())}
+    fn save_runtime(&self, id:&str) -> Result<(),BoardError>{let Some(store)=&self.store else{return Ok(())};let (_,active,queued,_,_)=self.runtime_of(id);store.save_runtime(id,&json!({"activeTurnId":active.as_ref().and_then(|turn|turn["id"].as_str()),"queue":queued,"generation":0,"clientTurns":[]})) }
+    fn restore_interrupted(&self) {
+        if self.store.is_none(){return;}
+        for room in self.rooms() {
+            let runtime=self.store.as_ref().and_then(|store|store.read_runtime(&room.id).ok()).flatten().unwrap_or(json!({"activeTurnId":null,"queue":[],"generation":0}));
+            if runtime.get("activeTurnId").is_some_and(|id|!id.is_null())||runtime.get("queue").and_then(Value::as_array).is_some_and(|queue|!queue.is_empty()){
+                self.append_records(&room.id,vec![json!({"kind":"notice","id":uuid(),"turnId":Value::Null,"level":"warning","text":"A running turn was interrupted by a server restart; nothing was resumed."})]);
+            }
+            let _=self.save_runtime(&room.id);
+        }
+    }
+
     pub fn open(file: Option<PathBuf>) -> Self {
-        let mut stored = Stored::default();
+        if file.is_none() {
+            return Self { bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),events:Mutex::new(std::collections::HashMap::new()),store:None,load_problem:None,memory:Arc::new(memory::MemoryStore::memory()),file:None };
+        }
+        // The legacy flat file was this port's own pre-durable format. It is imported explicitly,
+        // not presented as a TS version-1 store. The durable <file parent>/boards tree wins.
+        let mut legacy = Stored::default();
         if let Some(path) = &file
             && let Ok(text) = std::fs::read_to_string(path)
             && let Ok(parsed) = serde_json::from_str::<Stored>(&text)
         {
-            stored = parsed;
+            legacy = parsed;
         }
-        Self {
-            bots: Mutex::new(stored.bots),
-            rooms: Mutex::new(stored.rooms),
-            runtime: Mutex::new(std::collections::HashMap::new()),
-            events: Mutex::new(std::collections::HashMap::new()),
-            file,
+        let root=file.as_ref().and_then(|path| path.parent()).unwrap_or_else(||Path::new(""));
+        let durable=file.as_ref().map(|_|store::BoardStore::new(root.join("boards")));
+        let (contents,problem)=match durable.as_ref().map(|store|store.load()){None=>(store::Contents::default(),None),Some(Ok(contents))=>(contents,None),Some(Err(error))=>(store::Contents::default(),Some(error))};
+        if problem.is_some() {
+            return Self {bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:problem,memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file};
         }
+        let legacy=migrate_legacy(legacy);
+        let bots=if contents.bots.is_empty(){legacy.bots}else{contents.bots};
+        let rooms=if contents.rooms.is_empty(){legacy.rooms}else{contents.rooms};
+        let mut runtime_records=std::collections::HashMap::new();
+        for room in &rooms {
+            let records=match durable.as_ref() {
+                Some(store)=>match store.read_records(&room.id,None,100_000) {Ok(records)=>records,Err(error)=>return Self{bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:Some(error),memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file}},
+                None=>Vec::new(),
+            };
+            let next_seq=records.last().and_then(|row|row["seq"].as_i64()).unwrap_or(0);
+            runtime_records.insert(room.id.clone(),RoomRuntime{records,next_seq,..Default::default()});
+        }
+        let board=Self {
+            bots: Mutex::new(bots),rooms:Mutex::new(rooms),runtime:Mutex::new(runtime_records),events:Mutex::new(std::collections::HashMap::new()),
+            memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),
+            store:durable,load_problem:None,file,
+        };
+        board.restore_interrupted();
+        board
     }
 
     pub fn subscribe_room(&self, room_id: &str) -> tokio::sync::broadcast::Receiver<Value> {
@@ -212,6 +315,8 @@ impl Board {
             out.push(record);
         }
         drop(runtime);
+        // Callers which acknowledge user work use `try_append_records`, which rolls back the
+        // in-memory reservation when durable storage refuses the append.
         // The log is the room's live transcript: every viewer sees the record as it lands.
         for record in &out {
             self.emit_room(room_id, json!({ "type": "record", "record": record }));
@@ -220,6 +325,14 @@ impl Board {
     }
 
     /// Replace fields on one record already in the log (a consultation's outcome), and say so.
+    pub fn pending_form(&self,room_id:&str,request_id:&str)->Option<String>{
+        let (_,active,_,pending,_)=self.runtime_of(room_id);
+        if !pending.iter().any(|row|row["id"].as_str()==Some(request_id)){return None;}
+        let (invocation,native)=request_id.split_once(':')?;
+        let (ok,chat)=(active.is_some(),self.runtime.lock().ok()?.get(room_id)?.active_chat.clone()?);
+        if !ok{return None;}
+        let _=invocation;chat.pending_form(native)
+    }
     pub fn update_record(&self, room_id: &str, id: &str, patch: Value) -> Option<Value> {
         let updated = {
             let mut runtime = self.runtime.lock().ok()?;
@@ -235,6 +348,29 @@ impl Board {
         self.emit_room(room_id, json!({ "type": "record", "record": updated.clone() }));
         Some(updated)
     }
+    /// Durable record acknowledgement. A rejected write leaves the in-memory reservation unchanged.
+    pub fn try_append_records(&self, room_id:&str,drafts:Vec<Value>)->Result<Vec<Value>,BoardError>{
+        self.require_healthy()?;
+        if let Some(store)=&self.store {
+            let runtime=self.runtime.lock().map_err(|_|BoardError{status:500,code:"internal",message:"The room runtime is unavailable".into()})?;
+            let mut seq=runtime.get(room_id).map_or(0,|state|state.next_seq);
+            let mut assigned=Vec::with_capacity(drafts.len());
+            for mut record in drafts {seq+=1;if let Some(map)=record.as_object_mut(){map.insert("seq".into(),json!(seq));map.entry("at").or_insert(json!(now_ms()));}assigned.push(record);}
+            store.append_records(room_id,&assigned)?;
+            let mut runtime=self.runtime.lock().expect("the room runtime map");
+            let mut out=Vec::new();let at=now_ms();
+            {
+                let state=runtime.entry(room_id.to_string()).or_default();
+                for mut record in assigned {state.next_seq+=1;if let Some(map)=record.as_object_mut(){map.insert("seq".into(),json!(state.next_seq));map.entry("at").or_insert(json!(at));}state.records.push(record.clone());out.push(record.clone());}
+            }
+            drop(runtime);
+            for record in &out {self.emit_room(room_id,json!({"type":"record","record":record}));}
+            return Ok(out);
+        }
+        Ok(self.append_records(room_id,drafts))
+    }
+    /// Persist a run before exposing it as settled to a reader.
+    pub fn append_durable_record(&self, room_id:&str,record:&Value)->bool {if let Some(store)=&self.store{store.append_records(room_id,std::slice::from_ref(record)).is_ok()}else{true}}
 
     /// `PATCH /api/rooms/{id}/members/{memberId}`: a seat's own settings (its consultants
     /// today), answered with the room's fresh snapshot.
@@ -260,16 +396,13 @@ impl Board {
 
     /// A room's live state as one reply.
     pub fn runtime_of(&self, room_id: &str) -> (Vec<Value>, Option<Value>, Vec<Value>, Vec<Value>, i64) {
+        let mut records=if let Some(store)=&self.store{store.read_records(room_id,None,100_000).unwrap_or_default()}else{self.runtime.lock().ok().and_then(|runtime|runtime.get(room_id).map(|state|state.records.clone())).unwrap_or_default()};
+        compose_records(&mut records);
         let runtime = self.runtime.lock().expect("the room runtime map");
         let state = runtime.get(room_id);
-        (
-            state.map(|state| state.records.clone()).unwrap_or_default(),
-            state.and_then(|state| state.active.clone()),
-            state.map(|state| state.queued.clone()).unwrap_or_default(),
-            state.map(|state| state.pending.clone()).unwrap_or_default(),
-            state.map(|state| state.last_event as i64).unwrap_or(0),
-        )
+        (records,state.and_then(|state| state.active.clone()),state.map(|state| state.queued.clone()).unwrap_or_default(),state.map(|state| state.pending.clone()).unwrap_or_default(),state.map(|state| state.last_event as i64).unwrap_or(0))
     }
+    pub fn room_usage(&self, id:&str)->Result<Value,BoardError> {self.require_room(id)?;let records=self.runtime_of(id).0;let mut usage=usage_by_member(records.clone());let totals=usage_of_records(records);if let Some(map)=usage.as_object_mut(){for (key,value)in totals.as_object().into_iter().flat_map(|map|map.iter()){map.insert(key.clone(),value.clone());}}Ok(usage)}
 
     pub fn set_active(&self, room_id: &str, turn: Option<Value>, stop: Option<Arc<AtomicBool>>) {
         let mut runtime = self.runtime.lock().expect("the room runtime map");
@@ -399,25 +532,23 @@ impl Board {
                 .get("dispatcher")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            preferred_bot_ids: patch
-                .get("preferredBotIds")
-                .and_then(|v| v.as_array())
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            max_cost: patch.get("maxCost").and_then(|v| v.as_f64()),
             max_invocations: patch
                 .get("maxInvocations")
                 .and_then(|v| v.as_u64())
                 .map(|n| n as u32),
+            preferred_bot_ids: Vec::new(),
+            max_cost: None,
+            memory_enabled: patch.get("memoryEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+            auto_accept_worklog: patch.get("autoAcceptWorklog").and_then(|v| v.as_bool()).unwrap_or(false),
+            tone: patch.get("tone").and_then(|v| v.as_str()).unwrap_or("plain").to_string(),
+            revision: 1,
             created_at: now_ms(),
+            updated_at: now_ms(),
         };
+
         bots.push(record.clone());
         drop(bots);
-        self.save();
+        self.save_bots()?;
         Ok(record)
     }
 
@@ -456,6 +587,18 @@ impl Board {
         if let Some(model) = patch.get("model") {
             bot.model = model.as_str().map(str::to_string);
         }
+        if let Some(value) = patch.get("thinkingLevel") { bot.thinking_level = value.as_str().map(str::to_string); }
+        if let Some(value) = patch.get("accent") { bot.accent = value.as_str().map(str::to_string); }
+        if let Some(value) = patch.get("permissionMode") { bot.permission_mode = value.as_str().map(str::to_string); }
+        if let Some(value) = patch.get("dispatcher").and_then(Value::as_bool) { bot.dispatcher = value; }
+        if let Some(value) = patch.get("preferredBotIds").and_then(Value::as_array) { bot.preferred_bot_ids = value.iter().filter_map(Value::as_str).map(str::to_string).collect(); }
+        if let Some(value) = patch.get("maxCost") { bot.max_cost = value.as_f64(); }
+        if let Some(value) = patch.get("maxInvocations") { bot.max_invocations = value.as_u64().map(|n| n as u32); }
+        if let Some(value) = patch.get("memoryEnabled").and_then(Value::as_bool) { bot.memory_enabled = value; }
+        if let Some(value) = patch.get("autoAcceptWorklog").and_then(Value::as_bool) { bot.auto_accept_worklog = value; }
+        if let Some(value) = patch.get("tone").and_then(Value::as_str) { bot.tone = value.to_string(); }
+        bot.revision += 1;
+        bot.updated_at = now_ms();
         let view = bot.clone();
         drop(bots);
         self.save();
@@ -476,6 +619,9 @@ impl Board {
             .unwrap_or(false);
         if gone {
             self.save();
+            let memory = self.memory.clone();
+            let bot_id = id.to_string();
+            if tokio::runtime::Handle::try_current().is_ok() { tokio::spawn(async move { let _ = memory.forget_bot(&bot_id).await; }); }
         }
         gone
     }
@@ -530,6 +676,7 @@ impl Board {
         topic: Option<&str>,
         workspace_id: &str,
         workspace_name: &str,
+        workspace_path: &str,
         members: &[MemberRecord],
     ) -> Result<RoomRecord, BoardError> {
         let name = name.trim();
@@ -577,13 +724,19 @@ impl Board {
             topic: topic.map(str::to_string),
             workspace_id: workspace_id.to_string(),
             workspace_name: workspace_name.to_string(),
+            workspace_path: workspace_path.to_string(),
             archived: false,
+            lead_member_id: members.first().filter(|member|member.can_lead).map(|member|member.id.clone()),
+            budgets: RoomBudgets::default(),
+            tombstones: Vec::new(),
             members,
             created_at: now_ms(),
+            updated_at: now_ms(),
         };
         rooms.push(room.clone());
         drop(rooms);
-        self.save();
+        self.save_rooms(&room)?;
+        self.save_runtime(&room.id)?;
         Ok(room)
     }
 
@@ -634,19 +787,13 @@ impl Board {
             .iter()
             .find(|member| member.can_lead)
             .map(|member| member.handle.clone());
+        let (records,active,queued,pending,_)=self.runtime_of(&room.id);
+        let activity=records.last().and_then(|record|record["at"].as_i64()).unwrap_or(0);
         json!({
-            "id": room.id,
-            "name": room.name,
-            "topic": room.topic,
-            "archived": room.archived,
-            "workspaceId": room.workspace_id,
-            "leadName": lead,
-            "memberCount": room.members.len(),
-            "botIds": room.members.iter().map(|member| member.bot_id.clone()).collect::<Vec<_>>(),
-            "status": "idle",
-            "pendingCount": 0,
-            "lastActivityAt": Value::Null,
-            "usage": { "turns": 0, "steps": 0, "input": 0, "cachedInput": 0, "cacheWrite": 0, "output": 0, "cost": null, "unpriced": 0 },
+            "id": room.id,"name": room.name,"topic": room.topic,"archived": room.archived,"workspaceId": room.workspace_id,
+            "leadName": lead,"memberCount": room.members.len(),"botIds": room.members.iter().map(|member| member.bot_id.clone()).collect::<Vec<_>>(),
+            "status": if !pending.is_empty(){"waiting"}else if active.is_some(){"running"}else if !queued.is_empty(){"queued"}else{"idle"},
+            "pendingCount": pending.len(),"lastActivityAt":if activity>0{json!(activity)}else{Value::Null},"usage":usage_of_records(records),
         })
     }
 
@@ -666,8 +813,7 @@ impl Board {
                     "canLead": member.can_lead,
                     "consultable": member.consultable,
                     "consultants": member.consultants,
-                    // A stored member is enabled: disabling one is a later feature.
-                    "enabled": true,
+                    "enabled": member.enabled,
                     "accent": bot.as_ref().and_then(|b| b.accent.clone()),
                     "harnessId": bot.as_ref().map(|b| b.harness_id.clone()).unwrap_or_default(),
                     "model": bot.as_ref().and_then(|b| b.model.clone()),
@@ -687,23 +833,14 @@ impl Board {
                 "archived": room.archived,
                 "leadMemberId": room.members.iter().find(|m| m.can_lead).map(|m| m.id.clone()),
                 "members": members,
-                "budgets": { "maxCost": null, "maxInvocations": null },
+                "budgets": room.budgets,
             },
             "records": self.runtime_of(&room.id).0,
             "activeTurn": self.runtime_of(&room.id).1,
             "queued": self.queue_of(&room.id),
             "pending": self.runtime_of(&room.id).3,
-            "usage": {
-                "turns": 0,
-                "steps": 0,
-                "input": 0,
-                "cachedInput": 0,
-                "cacheWrite": 0,
-                "output": 0,
-                "cost": null,
-                "unpriced": 0,
-            },
-            "lastEventId": 0,
+            "usage": usage_of_records(self.runtime_of(&room.id).0),
+            "lastEventId": self.runtime_of(&room.id).4,
         })
     }
 
@@ -866,25 +1003,34 @@ impl Board {
     }
 
     fn save(&self) {
-        let Some(file) = &self.file else { return };
-        let stored = Stored {
-            bots: self
-                .bots
-                .lock()
-                .map(|bots| bots.clone())
-                .unwrap_or_default(),
-            rooms: self
-                .rooms
-                .lock()
-                .map(|rooms| rooms.clone())
-                .unwrap_or_default(),
-        };
-        let file = file.clone();
-        tokio::spawn(async move {
-            let _ = awui_core::state::write_json(&file, &stored).await;
-        });
+        if let Err(error) = self.save_bots() {
+            // New callers use `mutate_room` and `create_*` for surfaced errors; legacy
+            // accessors keep no silent fallback to a second storage format.
+            if let Some(problem)=self.load_problem.as_ref() { let _=problem; }
+            eprintln!("awui boards: {}", error.message);
+        }
+        for room in self.rooms() {
+            if let Err(error)=self.save_rooms(&room) { eprintln!("awui boards: {}",error.message); }
+        }
     }
 }
+
+fn migrate_legacy(mut stored: Stored) -> Stored {
+    for bot in &mut stored.bots { if bot.updated_at == 0 { bot.updated_at = bot.created_at; } }
+    for room in &mut stored.rooms {
+        room.workspace_path = if room.workspace_path.is_empty() { ".".into() } else { room.workspace_path.clone() };
+        room.workspace_name = if room.workspace_name.is_empty() { std::path::Path::new(&room.workspace_path).file_name().map_or_else(||"project".into(),|name|name.to_string_lossy().into_owned()) } else {room.workspace_name.clone()};
+        if room.updated_at == 0 { room.updated_at = room.created_at; }
+    }
+    stored
+}
+fn uuid()->String{awui_harness::chats::uuid_v4()}
+
+fn compose_records(records:&mut Vec<Value>){let mut by_id=std::collections::HashMap::new();for record in records.drain(..){let id=record["id"].as_str().unwrap_or("").to_string();by_id.insert(id,record);}let mut values=by_id.into_values().collect::<Vec<_>>();values.sort_by_key(|row|row["seq"].as_i64().unwrap_or(0));*records=values;}
+fn empty_usage()->Value{json!({"turns":0,"steps":0,"input":0,"cachedInput":0,"cacheWrite":0,"output":0,"cost":null,"unpriced":0})}
+fn add_usage(a:&mut Value,b:&Value){for key in ["turns","steps","input","cachedInput","cacheWrite","output","unpriced"]{a[key]=json!(a[key].as_i64().unwrap_or(0)+b[key].as_i64().unwrap_or(0));}a["cost"]=match (a["cost"].as_f64(),b["cost"].as_f64()) {(Some(left),Some(right))=>json!(left+right),_=>Value::Null};}
+fn usage_of_records(records:Vec<Value>)->Value{let mut result=empty_usage();for record in records {if record["kind"]=="bot_run"&&!record["usage"].is_null(){add_usage(&mut result,&record["usage"]);}}result}
+fn usage_by_member(records:Vec<Value>)->Value{let mut by_member=serde_json::Map::new();for record in records{if record["kind"]!="bot_run"||record["usage"].is_null(){continue;}let id=record["memberId"].as_str().unwrap_or("").to_string();let usage=by_member.entry(id).or_insert_with(||json!({"memberId":record["memberId"],"totals":empty_usage()}));add_usage(&mut usage["totals"],&record["usage"]);}json!({"byMember":by_member.into_values().collect::<Vec<_>>()})}
 
 #[cfg(test)]
 mod tests {
@@ -903,10 +1049,11 @@ mod tests {
             rank: 0,
             can_lead: true,
             consultable: false,
+            enabled: true, native_session: None, delivered_seq: 0, session_revision: 0,
             consultants: vec![],
         }];
         let room = board
-            .create_room("Contract room", None, "w1", "proj", &members)
+            .create_room("Contract room", None, "w1", "proj", "/proj", &members)
             .unwrap();
         let snapshot = board.snapshot(&room);
         assert_eq!(snapshot["room"]["members"][0]["handle"], "lead");
@@ -925,9 +1072,10 @@ mod tests {
             rank: 0,
             can_lead: true,
             consultable: true,
+            enabled: true, native_session: None, delivered_seq: 0, session_revision: 0,
             consultants: vec![],
         }];
-        let room = board.create_room("R", None, "w1", "proj", &members).unwrap();
+        let room = board.create_room("R", None, "w1", "proj", "/proj", &members).unwrap();
         let member_id = room.members[0].id.clone();
         (bot.id, room.id, member_id)
     }

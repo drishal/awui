@@ -130,6 +130,9 @@ struct State {
     /// Set on a delegated child: who started it, so its header says where it came from.
     lineage: Option<Value>,
     disposed_reason: Option<String>,
+    /// A secret form's answered value, used only to refuse its repetition in bot memory.
+    /// Bounded and in-memory only: it never enters snapshots or a transcript.
+    secret_answers: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1045,6 +1048,15 @@ impl Chat {
             };
             request
         };
+        if request.get("secret").and_then(Value::as_bool) == Some(true)
+            && answer.get("kind").and_then(Value::as_str) == Some("input")
+            && let Some(value) = answer.get("value").and_then(Value::as_str).map(str::trim).filter(|value| value.len() >= 8)
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.secret_answers.push(value.to_string());
+            let excess = state.secret_answers.len().saturating_sub(32);
+            state.secret_answers.drain(..excess);
+        }
         // A reason belongs only with this approval's Deny, never beside another answer: it is an
         // explanation of a refusal, never a second implicit approval.
         if let Some(reason) = denial_reason
@@ -1104,6 +1116,9 @@ impl Chat {
     /// Bind only a server-chosen bot identity; it is never accepted from a tool argument.
     pub fn attach_bot(&self,id:&str,name:&str,harness:&str){if let Ok(mut bot)=self.bot.lock(){*bot=Some((id.into(),name.into(),harness.into()));}}
     pub fn bot_identity(&self)->Option<(String,String,String)>{self.bot.lock().ok()?.clone()}
+    /// A memory editor can refuse an exact secret the person typed into a form.
+    /// Values never leave the server through this accessor's public callers.
+    pub fn secret_values(&self) -> Vec<String> { self.state.lock().map(|state|state.secret_answers.clone()).unwrap_or_default() }
     /// Replace the already-answered card's effect text, not its explicit user choice.
     pub fn settle_orchestration_request(&self,id:&str,outcome:&str){
         let Some(item)=self.items().into_iter().position(|item|item["kind"]=="request"&&item["request"]["id"]==id)else{return};
@@ -2910,6 +2925,7 @@ impl Chats {
                 delegated: Vec::new(),
                 lineage: None,
                 disposed_reason: None,
+                secret_answers: Vec::new(),
             }),
             log: Mutex::new(Log {
                 frames: std::collections::VecDeque::new(),

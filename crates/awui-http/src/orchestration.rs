@@ -176,6 +176,7 @@ struct Inner {
     settings: Settings,
     plans: AsyncMutex<awui_orchestrate::plan_store::PlanStore>,
     proposals: OnceLock<crate::proposal_tools::Proposals>,
+    memory: OnceLock<crate::memory_tools::MemoryTools>,
     pr: OnceLock<crate::pr_tools::PrOperationTools>,
     review: OnceLock<crate::review_tools::ReviewTools>,
     base_url: String,
@@ -201,6 +202,7 @@ impl OrchestrationService {
             review: OnceLock::new(),
             pr: OnceLock::new(),
             proposals: OnceLock::new(),
+            memory:OnceLock::new(),
             host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), statuses:Arc::new(Mutex::new(std::collections::BTreeMap::new())), log,
         });
         let service = Self { inner };
@@ -306,6 +308,11 @@ impl OrchestrationService {
         // Keep the large debug-mode PR future off the worker's poll stack, especially after a card resumes into git.
         if matches!(name.as_str(),"pr_read"|"ci_logs"|"pr_watch"|"pr_unwatch"|"pr_create"|"ci_rerun"){return Box::pin(self.pr_call(chat,&name,arguments)).await;}
         if name=="routine_propose"{return self.proposals()?.propose(chat,arguments).await;}
+        if name=="memory_propose" {
+            let bot=self.bot_for_memory(&chat).await?;
+            let secret=awui_orchestrate::residents::contains_live_secret(arguments.get("text").and_then(Value::as_str).unwrap_or(""),&chat.secret_values());
+            return self.memory_tools()?.propose(chat,bot,secret,arguments).await;
+        }
         if name=="task_review" {
             let task=arguments.get("taskId").and_then(Value::as_str).ok_or_else(||OrchestrationError::new("invalid_request","taskId is required"))?;
             return self.review_of(chat,task).await;
@@ -487,13 +494,43 @@ impl OrchestrationService {
     }
     pub async fn pr_answer(&self,chat:&Chat,id:&str,answer:&Value)->bool {match self.pr(){Ok(pr)=>pr.answer(chat,id,answer).await,Err(_)=>false}}
     pub async fn pr_call(&self,chat:Arc<Chat>,name:&str,arguments:Value)->Result<ToolOutput,OrchestrationError>{self.pr()?.call(chat,name,arguments).await}
+    fn memory_tools(&self)->Result<&crate::memory_tools::MemoryTools,OrchestrationError>{
+        let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Bot memory is not wired on this server"))?;
+        let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));
+        Ok(self.inner.memory.get_or_init(||crate::memory_tools::MemoryTools::with_store(root,operations.board.memory().clone())))
+    }
+    async fn bot_for_memory(&self,chat:&Arc<Chat>)->Result<crate::boards::BotRecord,OrchestrationError>{
+        let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Bot memory is not wired on this server"))?;
+        let Some((id,_,_))=chat.bot_identity()else{return Err(OrchestrationError::new("not_a_bot","Only a bot's own chat may propose to its memory"))};
+        operations.board.bot(&id).ok_or_else(||OrchestrationError::new("no_bot","No such bot profile"))
+    }
+    pub async fn answer_memory(&self,chat:Arc<Chat>,request_id:&str,answer:&Value)->bool{
+        let bot=chat.bot_identity().and_then(|(id,_,_)|self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).as_ref().and_then(|ops|ops.board.bot(&id)));
+        let text=if request_id.ends_with("-edit"){answer.get("value").and_then(Value::as_str).unwrap_or("")}else{""};
+        let secret=if text.is_empty(){false}else{awui_orchestrate::residents::contains_live_secret(text,&chat.secret_values())};
+        match self.memory_tools(){Ok(memory)=>memory.answer(chat,bot,secret,request_id,answer).await,Err(_)=>false}
+    }
+    pub async fn bound_resident_notes(&self,bot_id:&str,name:&str)->Result<Vec<(String,String)>,OrchestrationError>{
+        // The resident store is deliberately not opened with unbound arbitrary resident data.
+        // It owns bot bindings; only those entries feed the separate bot-memory document.
+        let path=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new("")).join("orchestration/residents.json");
+        let store=awui_orchestrate::residents::ResidentStore::new(Some(path)).ready();
+        if let Some(resident)=store.bound_by_name(name).filter(|resident|resident.bot_id.as_deref()==Some(bot_id)){
+            return Ok(resident.notes.iter().map(|note|(note.key.clone(),note.text.clone())).collect());
+        }
+        Err(OrchestrationError::new("no_resident",format!("No resident named “{name}” is bound to this bot")))
+    }
     fn proposals(&self)->Result<&crate::proposal_tools::Proposals,OrchestrationError>{
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Routines are not wired on this server"))?;
         let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));
         Ok(self.inner.proposals.get_or_init(||crate::proposal_tools::Proposals::new(root,operations.board)))
     }
     pub async fn answer_proposal(&self,chat:Arc<Chat>,request_id:&str,answer:&Value)->bool {match self.proposals(){Ok(proposals)=>proposals.answer(chat,request_id,answer).await,Err(_)=>false}}
-    pub async fn restore_proposals(&self,chat:&Arc<Chat>){if let Ok(proposals)=self.proposals(){proposals.restore(chat).await;}}
+    pub async fn restore_proposals(&self,chat:&Arc<Chat>){
+        let bot=chat.bot_identity().and_then(|(id,_,_)|self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).as_ref().and_then(|ops|ops.board.bot(&id)));
+        if let Ok(memory)=self.memory_tools(){memory.restore(chat,bot).await;}
+        if let Ok(proposals)=self.proposals(){proposals.restore(chat).await;}
+    }
     fn reviews(&self) -> Result<&crate::review_tools::ReviewTools,OrchestrationError> {
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Reviews are not wired on this server"))?;
         let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));

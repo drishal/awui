@@ -62,14 +62,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chats/{id}/second-opinion", get(chat_empty_opinion))
         .route("/api/chats/{id}/html-render/{renderId}", get(chat_render_page))
         .route("/api/chats/{id}/rotate", post(chat_rotate))
-        // A bot's own memory, and the one "About you" every bot reads.
-        .route("/api/bot-memory/about", get(about_you))
-        .route("/api/bots/{id}/memory", get(bot_memory))
-        .route("/api/bots/{id}/memory/changes", get(bot_memory_changes))
-        .route(
-            "/api/bots/{id}/memory/changes/{changeId}/undo",
-            post(bot_memory_undo),
-        )
 }
 
 /// The refusal shape, for the guards below.
@@ -619,62 +611,6 @@ async fn chat_side_delete_one(
         return refusal;
     }
     not_ported_for_chat(&state, &id, "side_not_ported", "Side chats are not ported")
-}
-
-// --- bot memory -------------------------------------------------------------
-
-/// Who the user is, as every bot's contract carries it. No memory store is ported,
-/// so this is the empty answer those fields have.
-async fn about_you(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    Json(json!({ "name": "", "timezone": "", "languages": "" })).into_response()
-}
-
-/// `GET /api/bots/{id}/memory`: one bot's rules, preferences, and worklog.
-async fn bot_memory(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    if state.boards().bot(&id).is_none() {
-        return refusal(404, "no_bot", "No such bot");
-    }
-    Json(json!({ "rules": [], "preferences": [], "worklog": [] })).into_response()
-}
-
-/// `GET /api/bots/{id}/memory/changes`: the accepted changes, each undoable once.
-async fn bot_memory_changes(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    if state.boards().bot(&id).is_none() {
-        return refusal(404, "no_bot", "No such bot");
-    }
-    Json(json!({ "changes": [] })).into_response()
-}
-
-/// `POST /api/bots/{id}/memory/changes/{changeId}/undo`: an unknown change.
-async fn bot_memory_undo(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _change_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "boards.manage") {
-        return refusal;
-    }
-    if state.boards().bot(&id).is_none() {
-        return refusal(404, "no_bot", "No such bot");
-    }
-    refusal(400, "bad_memory_undo", "That change cannot be undone")
 }
 
 #[cfg(test)]

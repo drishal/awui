@@ -78,7 +78,7 @@ impl Proposals {
         let requested_room=arguments.get("roomId").and_then(Value::as_str).map(str::to_string);
         if requested_bot.is_some()&&requested_room.is_some(){return Err(error("invalid_request","Name either a bot or a room, not both"))}
         if secret(&format!("{name}\n{prompt}")){return Err(error("secret_refused",awui_orchestrate::propose::SECRET_REFUSAL))}
-        let own=chat.bot_identity().map(|(id,name,harness)|crate::boards::BotRecord{id,name,harness_id:harness,model:None,thinking_level:None,instructions:String::new(),role:String::new(),accent:None,permission_mode:None,dispatcher:false,preferred_bot_ids:Vec::new(),max_cost:None,max_invocations:None,created_at:now()});
+        let own=chat.bot_identity().map(|(id,name,harness)|crate::boards::BotRecord{id,name,harness_id:harness,model:None,thinking_level:None,instructions:String::new(),role:String::new(),accent:None,permission_mode:None,dispatcher:false,preferred_bot_ids:Vec::new(),max_cost:None,max_invocations:None,memory_enabled:true,auto_accept_worklog:false,tone:"plain".into(),revision:1,created_at:now(),updated_at:now()});
         let (bot_id,mut harness)= (own.clone().map(|bot|bot.id),chat.harness_id.clone());
         let mut workspace=chat.workspace.id.clone();
         let mut room_id=None;

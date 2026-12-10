@@ -606,6 +606,7 @@ pub fn build_app(
         .route("/api/sessions/marks/bulk", post(set_session_marks))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/bots", get(list_bots).post(create_bot))
+        .merge(crate::memory_routes::routes())
         .route(
             "/api/bots/{id}",
             axum::routing::patch(patch_bot).delete(delete_bot),
@@ -3927,6 +3928,18 @@ async fn answer_request(
             }
         }
     }
+    if request_id.starts_with("mem-") {
+        if let Some(service)=state.orchestration() {
+            let handled=service.answer_memory(chat.clone(),&request_id,&answer).await;
+            if handled {
+                let outcome=chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref());
+                return match outcome {
+                    Ok(result)=>{let replay=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string)).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
+                    Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),
+                };
+            }
+        }
+    }
     if request_id.starts_with("rtn-") {
         if let Some(service)=state.orchestration() {
             let handled=service.answer_proposal(chat.clone(),&request_id,&answer).await;
@@ -5237,6 +5250,7 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
                 .get("consultable")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            enabled: true, native_session: None, delivered_seq: 0, session_revision: 0,
             consultants: member
                 .get("consultants")
                 .and_then(|v| v.as_array())
@@ -5262,7 +5276,7 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
     let topic = body.get("topic").and_then(|v| v.as_str());
     match state
         .boards()
-        .create_room(name, topic, workspace_id, &workspace.name, &records)
+        .create_room(name, topic, workspace_id, &workspace.name, &workspace.path, &records)
     {
         Ok(room) => {
             // A sidebar learns about a new room from the overview stream; without this row
@@ -8922,7 +8936,7 @@ pub fn error_response(
 
 /// A body that must be a JSON object (every route's schema is one): an array, a
 /// string, or a number is the 400 the TypeScript schema answers with.
-async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Response> {
+pub(crate) async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Response> {
     let body = read_json_body(req, limit).await?;
     if body.is_null() || body.is_object() {
         return Ok(body);
@@ -8933,6 +8947,11 @@ async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Re
         "Expected an object body",
         None,
     ))
+}
+
+/// A dynamic error code from an existing domain error. Owned answers avoid process-lifetime strings.
+pub(crate) fn domain_error_response(status:StatusCode,code:String,message:&str)->Response {
+    (status,Json(json!({"error":message,"code":code}))).into_response()
 }
 
 /// The stream heartbeat: `AWUI_HEARTBEAT_MS` when the launcher sets it, else 20 s.
@@ -9489,7 +9508,9 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     }
     let turn_id = awui_harness::chats::uuid_v4();
     let turn = room_turn_view(&turn_id, text, &mentions, &direct, "queued");
-    state.boards().append_records(&id, vec![json!({ "kind": "user", "id": format!("user-{turn_id}"), "turnId": turn_id, "text": text, "mentions": mentions })]);
+    if let Err(error)=state.boards().try_append_records(&id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":direct})]){
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR,error.code,&error.message,None);
+    }
     let (_, active, _, _, _) = state.boards().runtime_of(&id);
     if active.is_some() {
         let mut queued = state.boards().queue_of(&id);
