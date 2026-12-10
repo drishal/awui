@@ -54,7 +54,6 @@ pub fn routes() -> Router<AppState> {
         // What the notifier has said recently: no notifier, so nothing.
         .route("/api/notifications", get(notifications))
         // A held interaction form, and the tasks and runs a chat's calls produced.
-        .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form))
     // The review pair is implemented by orchestration_routes; the other guards stay.
         // The chat's own reads whose store this server does not keep yet.
         .route("/api/chats/{id}/accounts", get(chat_empty_accounts))
@@ -300,21 +299,6 @@ async fn chat_form(
     with_live_chat(&state, &id, || {
         refusal(404, "form_gone", "That form is no longer waiting for an answer")
     })
-}
-
-/// `GET /api/rooms/{id}/requests/{requestId}/form`: the same for a room.
-async fn room_form(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _request_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    if state.boards().room(&id).is_none() {
-        return refusal(404, "no_room", "No such room");
-    }
-    refusal(404, "form_gone", "That form is no longer waiting for an answer")
 }
 
 // --- tasks and subagent runs ------------------------------------------------

@@ -180,6 +180,23 @@ const FAKE_PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABgElE
 /// has, and is absent when it has none.
 const FENCED_THOUGHT: &str = "Comparing the two definitions:\n\n```nix\nservices.udev.extraRules = ''\n  SUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_MODEL}==\"ACCENTUM_Plus\"\n'';\n```\n\nThe rule on its own says the same:\n\n```\nSUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_MODEL}==\"ACCENTUM_Plus\"\n```\n\nEither form works.";
 
+/// Scenario words belong to a Board envelope's current request, not its protocol charter.
+fn board_task(text:&str)->Option<&str>{
+    let rest=text.split("## Current request\n").nth(1)?;
+    Some(rest.split("\n\n## ").next().unwrap_or(rest).trim())
+}
+fn board_identity(text:&str)->(String,String,Vec<String>){
+    let field=|name:&str|text.lines().find_map(|line|line.strip_prefix(&format!("{name}: ")).map(str::trim).map(str::to_string));
+    let permitted=text.lines().filter_map(|line|line.strip_prefix("- @").and_then(|rest|rest.split(" (").next()).map(str::to_string)).collect();
+    (field("Name").unwrap_or_else(||"Fake".into()),field("Handle").unwrap_or_else(||"fake".into()),permitted)
+}
+/// Board's short answer, with no hidden charter echoed into the room transcript.
+fn board_say(send:&dyn Fn(HarnessEvent),model:&str,body:String){
+    let output=body.len().div_ceil(4) as u64;
+    send(HarnessEvent::AssistantStart{model:Some(model.to_string())});
+    for chunk in chunks(&body,24){send(HarnessEvent::AssistantDelta{field:DeltaField::Text,delta:chunk});}
+    send(HarnessEvent::AssistantEnd{text:body,thinking:String::new(),error:None,usage:Some(crate::types::StepUsage{input:1200,output,cache_read:0,cache_write:0,cost:Some(0.0013)})});
+}
 fn new_session_id() -> String {
     let bytes: [u8; 8] = rand::random();
     format!(
@@ -756,6 +773,29 @@ impl FakeChat {
                 interjected: false,
             });
             send(HarnessEvent::Busy);
+            if let Some(task)=board_task(&text).map(str::to_string){
+                let (name,handle,permitted)=board_identity(&text);
+                let body=if word(&task,"roomtwice") {
+                    Some(format!("Answer from {name} (@{handle}) about: {}",task.chars().take(80).collect::<String>()))
+                } else if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("ask")) {
+                    let id="fake-ask-1";
+                    send(HarnessEvent::Request(crate::types::InteractionRequest{id:id.into(),kind:"confirm".into(),title:"Allow tool: read".into(),message:Some("The fake agent wants to read README.md".into()),options:None,option_details:None,secret:None,created_at:now_millis()}));
+                    let approved=wait_for_answer(&answers,id,generation,&run_gen).await.as_ref().is_some_and(approves);
+                    Some(if approved{"Approved path.".into()}else{"Denied path.".into()})
+                } else if text.contains("BOARD_CONSULTATION_RESULTS") {
+                    Some(format!("Final answer after consultations: {}",task.chars().take(200).collect::<String>()))
+                } else if text.contains("## Consultations") && word(&task,"consult") {
+                    Some(format!("Consultant answer from {name}: {}",task.chars().take(200).collect::<String>()))
+                } else if task.contains("consult") {
+                    let target=permitted.first().cloned().unwrap_or_else(||"Scout".into());
+                    Some(format!("<<<AWUI_BOARD_CONTROL\n{{\"version\":1,\"action\":\"consult\",\"requests\":[{{\"to\":\"{target}\",\"question\":\"Please weigh in on: {}\"}}]}}\nAWUI_BOARD_CONTROL",task.chars().take(300).collect::<String>()))
+                } else {
+                    Some(format!("Echo from {name}: {}",task.chars().take(200).collect::<String>()))
+                };
+                if let Some(body)=body{board_say(&send,&model_name,body);}
+                send(HarnessEvent::Settled);
+                return;
+            }
             // A handoff's briefing writer: its request carries the whole record, whose words must
             // not run the scripts below. The six headings are the reference's; the failure cases
             // are chosen by words in the record, as its stand-in does.

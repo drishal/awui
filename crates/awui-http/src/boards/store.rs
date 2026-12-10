@@ -80,7 +80,7 @@ fn validate_record(raw:&Map<String,Value>)->Result<(),BoardError>{
     text(raw,"id",64,false,"a record")?;int(raw,"seq",false,"a record")?;int(raw,"at",false,"a record")?;text(raw,"turnId",64,kind=="notice","a record")?;
     match kind {
         "user"=>{text(raw,"text",100_000,false,"a user record")?;strings(raw,"mentions",12,"a user record")?},
-        "bot_run"=>{text(raw,"memberId",64,false,"a run")?;text(raw,"invocationId",64,false,"a run")?;text(raw,"status",16,false,"a run")?;text(raw,"model",512,true,"a run")?;text(raw,"latencyMs",20,true,"a run")?;text(raw,"error",65536,true,"a run")?;
+        "bot_run"=>{text(raw,"memberId",64,false,"a run")?;text(raw,"invocationId",64,false,"a run")?;text(raw,"status",16,false,"a run")?;text(raw,"model",512,true,"a run")?;if raw.get("latencyMs").is_some_and(|value|!value.is_null()){int(raw,"latencyMs",false,"a run")?;}if raw.contains_key("error"){text(raw,"error",65536,true,"a run")?;}
             if !matches!(raw.get("status").and_then(Value::as_str),Some("running"|"done"|"failed"|"stopped")){return Err(corrupt("a run state is invalid"));}
             let items=arr(raw,"items","a run")?;if items.iter().any(|item|item.get("kind").and_then(Value::as_str).is_none()||item.get("id").and_then(Value::as_str).is_none()){return Err(corrupt("a run's item has no id or kind"));}
         },
@@ -205,6 +205,15 @@ mod tests{
         store.append_records("room_1",&[record(1),record(2)]).unwrap();
         let runtime=json!({"activeTurnId":"t-2","queue":[{"id":"t-3","text":"queued","mentions":[],"queuedAt":3}],"generation":2,"clientTurns":[{"clientId":"c1","turn":{"id":"t-3","state":"queued","text":"queued","mentions":[],"directMemberIds":[],"queuedAt":3,"startedAt":null,"endedAt":null,"invocationCount":0,"consultCount":0}}]});
         store.save_runtime("room_1",&runtime).unwrap();let loaded=store.load().unwrap();assert_eq!(loaded.bots[0].id,"bot-1");assert_eq!(loaded.rooms[0].id,"room_1");assert_eq!(loaded.runtimes["room_1"],runtime);assert_eq!(store.read_records("room_1",None,10).unwrap(),vec![record(1),record(2)]);let _=fs::remove_dir_all(root);
+    }
+    #[test]
+    fn successful_runs_round_trip_and_large_streams_leave_400_items(){
+        let (root,store)=fixture();
+        let run=json!({"kind":"bot_run","id":"i-run","seq":1,"at":1,"turnId":"turn","memberId":"m-1","invocationId":"i-run","status":"done","model":"fake/echo","thinkingLevel":null,"items":[],"usage":null,"latencyMs":4});
+        store.append_records("room_1",[run.clone()].as_slice()).unwrap();
+        assert_eq!(store.read_records("room_1",None,10).unwrap(),vec![run]);
+        let items=(0..405).map(|at|json!({"kind":"assistant","id":format!("a{at}"),"text":"text"})).collect::<Vec<_>>();
+        let items=super::super::sessions::bound_items(&items,"i-run");assert_eq!(items.len(),400);assert!(items[100]["text"].as_str().unwrap_or("").contains("omitted"));assert_eq!(items.last().unwrap()["id"],"i-run:a404");let _=fs::remove_dir_all(root);
     }
     #[test]
     fn records_page_backwards_and_only_a_truncated_last_line_is_tolerated(){

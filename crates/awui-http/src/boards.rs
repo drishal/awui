@@ -2,7 +2,7 @@
 //! named harness profile, a room is a project's set of members.
 pub mod memory;
 mod store;
-mod manager;
+pub(crate) mod manager;
 mod sessions;
 mod scheduler;
 mod turn_runner;
@@ -190,7 +190,6 @@ impl std::fmt::Debug for RoomRuntime {
 }
 
 /// The profiles and rooms this server keeps.
-#[derive(Debug)]
 pub struct Board {
     bots: Mutex<Vec<BotRecord>>,
     rooms: Mutex<Vec<RoomRecord>>,
@@ -199,9 +198,21 @@ pub struct Board {
     /// Each room's viewers, one broadcast per room: a frame is a RoomEvent.
     events: Mutex<std::collections::HashMap<String, tokio::sync::broadcast::Sender<Value>>>,
     file: Option<PathBuf>,
+    #[allow(dead_code)]
+    sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String,Arc<awui_harness::chats::Chat>>>>,
     store: Option<store::BoardStore>,
     load_problem: Option<BoardError>,
     memory: Arc<memory::MemoryStore>,
+}
+
+impl std::fmt::Debug for Board {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.debug_struct("Board")
+            .field("bots",&self.bots.lock().map(|bots|bots.len()).unwrap_or(0))
+            .field("rooms",&self.rooms.lock().map(|rooms|rooms.len()).unwrap_or(0))
+            .field("sessions",&self.sessions.lock().map(|sessions|sessions.len()).unwrap_or(0))
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -232,7 +243,7 @@ impl Board {
 
     pub fn open(file: Option<PathBuf>) -> Self {
         if file.is_none() {
-            return Self { bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),events:Mutex::new(std::collections::HashMap::new()),store:None,load_problem:None,memory:Arc::new(memory::MemoryStore::memory()),file:None };
+            return Self { bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:None,load_problem:None,memory:Arc::new(memory::MemoryStore::memory()),file:None };
         }
         // The legacy flat file was this port's own pre-durable format. It is imported explicitly,
         // not presented as a TS version-1 store. The durable <file parent>/boards tree wins.
@@ -247,7 +258,7 @@ impl Board {
         let durable=file.as_ref().map(|_|store::BoardStore::new(root.join("boards")));
         let (contents,problem)=match durable.as_ref().map(|store|store.load()){None=>(store::Contents::default(),None),Some(Ok(contents))=>(contents,None),Some(Err(error))=>(store::Contents::default(),Some(error))};
         if problem.is_some() {
-            return Self {bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:problem,memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file};
+            return Self {bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:problem,memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file};
         }
         let legacy=migrate_legacy(legacy);
         let bots=if contents.bots.is_empty(){legacy.bots}else{contents.bots};
@@ -255,7 +266,7 @@ impl Board {
         let mut runtime_records=std::collections::HashMap::new();
         for room in &rooms {
             let records=match durable.as_ref() {
-                Some(store)=>match store.read_records(&room.id,None,100_000) {Ok(records)=>records,Err(error)=>return Self{bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:Some(error),memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file}},
+                Some(store)=>match store.read_records(&room.id,None,100_000) {Ok(records)=>records,Err(error)=>return Self{bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:Some(error),memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file}},
                 None=>Vec::new(),
             };
             let next_seq=records.last().and_then(|row|row["seq"].as_i64()).unwrap_or(0);
@@ -263,6 +274,7 @@ impl Board {
         }
         let board=Self {
             bots: Mutex::new(bots),rooms:Mutex::new(rooms),runtime:Mutex::new(runtime_records),events:Mutex::new(std::collections::HashMap::new()),
+            sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),
             store:durable,load_problem:None,file,
         };
@@ -356,6 +368,7 @@ impl Board {
             let mut seq=runtime.get(room_id).map_or(0,|state|state.next_seq);
             let mut assigned=Vec::with_capacity(drafts.len());
             for mut record in drafts {seq+=1;if let Some(map)=record.as_object_mut(){map.insert("seq".into(),json!(seq));map.entry("at").or_insert(json!(now_ms()));}assigned.push(record);}
+            drop(runtime);
             store.append_records(room_id,&assigned)?;
             let mut runtime=self.runtime.lock().expect("the room runtime map");
             let mut out=Vec::new();let at=now_ms();
@@ -445,6 +458,7 @@ impl Board {
 
     pub fn add_pending(&self, room_id: &str, request: Value) {
         if let Some(state) = self.runtime.lock().expect("the room runtime map").get_mut(room_id) {
+            if let Some(id)=request.get("id").and_then(Value::as_str) {state.pending.retain(|other|other.get("id").and_then(Value::as_str)!=Some(id));}
             state.pending.push(request.clone());
         }
         self.emit_room(room_id, json!({ "type": "request", "request": request }));
@@ -778,9 +792,17 @@ impl Board {
         Ok(view)
     }
 
+    pub fn session_for_request(&self,request_id:&str)->Option<Arc<awui_harness::chats::Chat>> {let invocation=request_id.split_once(':').map(|(invocation,_)|invocation)?;self.sessions.lock().ok()?.get(invocation).cloned()}
+    pub fn remember_invocation(&self,invocation:&str,chat:Arc<awui_harness::chats::Chat>){if let Ok(mut rooms)=self.sessions.lock(){rooms.insert(invocation.into(),chat);}}
+    pub fn forget_invocation(&self,invocation:&str){if let Ok(mut rooms)=self.sessions.lock(){rooms.remove(invocation);}}
+
     /// A room as the overview stream carries it: the one row a sidebar lists, small enough
     /// to send on every change. The turn engine is not ported, so a room is always idle with
     /// nothing pending — the honest state of a room that cannot run.
+    pub fn emit_turn(&self,room_id:&str,turn:Value){self.emit_room(room_id,json!({"type":"turn","turn":turn}));}
+pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!({"type":"record","record":record}));}
+    pub fn append_settled(&self,room_id:&str,record:Value)->Result<Value,BoardError>{self.try_append_records(room_id,vec![record]).and_then(|records|records.into_iter().next().ok_or_else(||BoardError{status:500,code:"board_store_write",message:"The run was not recorded".into()}))}
+    pub fn history_after(&self,room_id:&str,seq:i64)->Result<Vec<Value>,BoardError>{let records=self.store.as_ref().map_or_else(||Ok(self.runtime_of(room_id).0),|store|store.read_records(room_id,None,100_000));records.map(|records|records.into_iter().filter(|record|record["kind"]!="user"&&record["seq"].as_i64().unwrap_or(0)>seq).collect())}
     pub fn summary(&self, room: &RoomRecord) -> Value {
         let lead = room
             .members
@@ -884,13 +906,29 @@ impl Board {
     /// seat's record is written back unchanged and the refusal is the same one the
     /// reference gives for a member it cannot find.
     pub fn reset_member_session(&self, room_id: &str, member_id: &str) -> Result<Value, BoardError> {
-        let room = self.require_room(room_id)?;
-        room.members
-            .iter()
-            .find(|member| member.id == member_id)
-            .ok_or_else(Self::unknown_member)?;
+        let mut room = self.require_room(room_id)?;
+        let member = room.members.iter_mut().find(|member| member.id == member_id).ok_or_else(Self::unknown_member)?;
+        if let Some(native)=member.native_session.take() {room.tombstones.push(native);}
+        member.session_revision+=1;member.delivered_seq=0;room.updated_at=now_ms();
+        self.write_room(room.clone())?;
         Ok(self.snapshot(&room))
     }
+    pub fn persist_native(&self,room_id:&str,member_id:&str,native:NativeSessionRef)->Result<(),BoardError>{
+        let mut room=self.require_room(room_id)?;
+        let Some(member)=room.members.iter_mut().find(|member|member.id==member_id)else{return Ok(());};
+        member.native_session=Some(native);self.write_room(room)
+    }
+    pub fn advance_delivered(&self,room_id:&str,member_id:&str,seq:i64)->Result<(),BoardError>{
+        let mut room=self.require_room(room_id)?;
+        let Some(member)=room.members.iter_mut().find(|member|member.id==member_id)else{return Ok(());};
+        if seq<=member.delivered_seq{return Ok(());}
+        member.delivered_seq=seq;self.write_room(room)
+    }
+    pub fn turn_timeout_ms(&self,id:&str)->u64 {self.room(id).map_or(180_000,|room|room.budgets.turn_wall_clock_ms)}
+    pub fn reserve_seq(&self,room_id:&str)->i64{
+        let mut runtime=self.runtime.lock().expect("the room runtime map");let state=runtime.entry(room_id.to_string()).or_default();state.next_seq+=1;state.next_seq
+    }
+    pub fn active_room_chat(&self,room_id:&str)->Option<Arc<awui_harness::chats::Chat>>{self.runtime.lock().ok()?.get(room_id)?.active_chat.clone()}
 
     /// `GET /api/rooms/{id}/history`: the room's record log, newest page first.
     /// This port keeps no record log yet, so a room answers with no records rather
@@ -993,13 +1031,14 @@ impl Board {
         Ok(json!({ "queued": queued }))
     }
 
-    fn write_room(&self, room: RoomRecord) {
+    pub fn write_room(&self, room: RoomRecord) -> Result<(),BoardError> {
         if let Ok(mut rooms) = self.rooms.lock()
             && let Some(slot) = rooms.iter_mut().find(|existing| existing.id == room.id)
         {
-            *slot = room;
+            *slot = room.clone();
         }
-        self.save();
+        self.save_rooms(&room)?;
+        Ok(())
     }
 
     fn save(&self) {
