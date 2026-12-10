@@ -172,6 +172,7 @@ pub fn valid_harness_env_name(name: &str) -> Result<(), &'static str> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CustomModel {
     pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 

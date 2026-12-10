@@ -89,13 +89,15 @@ impl std::fmt::Display for SettingsError {
     }
 }
 
-/// One YAML scalar for a value: a string quoted, a number and a boolean bare.
+/// One YAML scalar: a plain string when safe, quoted when YAML needs it; numbers and booleans bare.
 fn yaml_scalar(value: &serde_json::Value) -> Option<String> {
     match value {
-        serde_json::Value::String(text) => Some(format!(
-            "\"{}\"",
-            text.replace('\\', "\\\\").replace('"', "\\\"")
-        )),
+        // Render ordinary words bare, as the reference YAML writer does. Reserved
+        // scalars and strings YAML would reinterpret stay quoted.
+        serde_json::Value::String(text) => match serde_norway::from_str::<serde_norway::Value>(text) {
+            Ok(serde_norway::Value::String(parsed)) if parsed == *text && text.trim() == text && !text.starts_with([' ', '\'', '"', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '%', '@', '`', '-', '?', ',']) => Some(text.clone()),
+            _ => serde_norway::to_string(value).ok().map(|text| text.trim_end().to_string()),
+        },
         serde_json::Value::Number(number) => Some(number.to_string()),
         serde_json::Value::Bool(flag) => Some(if *flag {
             "true".to_string()
@@ -170,7 +172,12 @@ fn set_path(lines: &mut Vec<String>, key: &str, value: Option<LineValue>) {
                 lines.splice(at..end, rendered);
             }
             (Some(offset), None) => {
-                lines.remove(from + offset);
+                let at = from + offset;
+                let mut end = at + 1;
+                // A nested key owns its indented block too: leaving list items
+                // behind would attach them to the next key or make invalid YAML.
+                while end < lines.len() && (lines[end].starts_with(&format!("{leaf_indent}{list_indent}")) || lines[end].trim().is_empty()) { end += 1; }
+                lines.drain(at..end);
                 // An empty section is removed with its last key.
                 if let Some(at) = lines.iter().position(|line| line.trim_end() == header)
                     && !lines.get(at + 1).is_some_and(|line| line.starts_with(' '))
@@ -388,7 +395,8 @@ fn replace_instances(lines: &mut Vec<String>, entries: &[crate::user_config::Har
     let target = (section_start + 1..section_end).find_map(|at| {
         (lines[at].trim_end() == "  instances:" || lines[at].starts_with("  instances: ")).then_some((at, {
             let mut end = at + 1;
-            while end < section_end && (lines[end].starts_with("    ") || lines[end].trim().is_empty()) { end += 1; }
+            // A sequence may sit four or six spaces below its key depending on the writer.
+            while end < section_end && (lines[end].starts_with("  ") || lines[end].trim().is_empty()) { end += 1; }
             end
         }))
     });
@@ -396,8 +404,11 @@ fn replace_instances(lines: &mut Vec<String>, entries: &[crate::user_config::Har
     if !entries.is_empty() {
         let rendered = rendered_key("instances", serde_json::to_value(entries).map_err(|error| SettingsError::schema(error.to_string()))?)?;
         let added: Vec<String> = rendered.lines().map(|line| {
-            let nested = line.starts_with("- ") || line.starts_with("  ") || ["instances:", "id:", "of:", "name:", "command:", "args:", "env:"].iter().all(|key| !line.starts_with(key));
-            if nested { format!("    {line}") } else { format!("  {line}") }
+            // Include the member's header; the entries and descendants belong
+            // underneath it. `block_range` later finds its whole nested block.
+            if line == "instances:" { format!("  {line}") }
+            else if let Some(item) = line.strip_prefix("- ") { format!("    - {item}") }
+            else { format!("    {line}") }
         }).collect();
         let at = block_range(lines, "harnesses").map(|(_, to)| to).unwrap_or(lines.len());
         lines.splice(at..at, added);
@@ -729,7 +740,11 @@ pub fn write_patch(
             if let Some((from,to))=block_range(&lines,"harnesses") && !lines[from+1..to].iter().any(|line|!line.trim().is_empty()){lines.drain(from..to);}
             if !entries.is_empty() {
                 let rendered=rendered_key("acp",serde_json::Value::Array(entries.iter().map(crate::user_config::acp_agent_json).collect()))?;
-                let lines_to_add=rendered.lines().map(|line|format!("  {line}")).collect::<Vec<_>>();
+                let lines_to_add=rendered.lines().map(|line| {
+                    if line == "acp:" { "  acp:".to_string() }
+                    else if let Some(item) = line.strip_prefix("- ") { format!("    - {item}") }
+                    else { format!("    {line}") }
+                }).collect::<Vec<_>>();
                 let at=match block_range(&lines,"harnesses") {Some((_,to))=>to,None=>{lines.push("harnesses:".to_string());lines.len()}};
                 lines.splice(at..at,lines_to_add);
             }
@@ -1112,7 +1127,7 @@ mod tests {
         assert!(!text.contains("claude"));
         assert!(text.contains("hermes-dev"));
         assert!(text.contains("custom"));
-        assert!(text.contains("theme: \"dark\""));
+        assert!(text.contains("theme: dark"));
     }
     #[test]
     fn instances_add_keep_hidden_launches_on_rename_and_remove_together() {
@@ -1125,6 +1140,9 @@ mod tests {
         assert_eq!(saved.instances.len(), 1);
         assert_eq!(saved.instances[0].launch.args.as_deref(), Some(&["--own".to_string()][..]));
         let text = std::fs::read_to_string(&file).unwrap();
+        let document: serde_norway::Value = serde_norway::from_str(&text).expect("instance addition keeps valid YAML");
+        assert_eq!(document["harnesses"]["instances"][0]["env"]["CODEX_HOME"], "~/.codex-side");
+        assert!(text.contains("    - id: codex-side\n      of: codex\n      name: Codex (side)\n"), "{text}");
         assert!(text.contains("command: custom"));
         assert!(!text.contains("\n  codex-side:"));
         assert_eq!(crate::user_config::instance_settings(&saved), vec![serde_json::json!({"id":"codex-side","of":"codex","name":"Codex (side)"})]);
@@ -1154,7 +1172,7 @@ mod tests {
         std::fs::write(&file, "# keep\n").unwrap();
         let saved = write_patch(&file, serde_json::json!({"tuiIcons":"unicode"}).as_object().unwrap()).unwrap();
         assert_eq!(saved.tui_icons.as_deref(), Some("unicode"));
-        assert!(std::fs::read_to_string(&file).unwrap().contains("tui_icons: \"unicode\""));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("tui_icons: unicode"));
         let saved = write_patch(&file, serde_json::json!({"tuiIcons":null}).as_object().unwrap()).unwrap();
         assert_eq!(saved.tui_icons, None);
         assert!(!std::fs::read_to_string(&file).unwrap().contains("tui_icons"));
@@ -1242,6 +1260,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("config.yml")
+    }
+
+    #[test]
+    fn appearance_scalars_and_custom_models_match_the_reference_yaml() {
+        let file = scratch("appearance-yaml");
+        std::fs::write(&file, "").unwrap();
+        let patch = serde_json::json!({
+            "theme": "dark",
+            "chatWidth": "wide",
+            "density": "compact",
+            "toolStyle": "zen",
+            "statusPlace": "panel",
+            "username": "alice",
+            "modelPrefs": {"harness":"fake","custom":[{"key":"local/llama-4"}]},
+        });
+        let saved = write_patch(&file, patch.as_object().unwrap()).expect("save");
+        assert_eq!(saved.tool_style.as_deref(), Some("zen"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        for expected in ["theme: dark", "chat_width: wide", "density: compact", "tool_style: zen", "status_place: panel", "  username: alice", "    - key: local/llama-4\n"] {
+            assert!(text.contains(expected), "{expected:?} missing from {text}");
+        }
+        assert!(!text.contains("name: null"));
+
+        // Quoting remains necessary where YAML would not read the same string back.
+        for (input, expected) in [("true", "true"), ("yes", "yes"), ("off", "off"), ("123", "123"), ("a: b", "a: b"), ("a # b", "a # b"), ("  leading", "  leading")] {
+            let config: serde_norway::Value = serde_norway::from_str(&rendered_key("setting", serde_json::json!(input)).unwrap()).unwrap();
+            assert_eq!(config.get("setting").unwrap().as_str(), Some(expected), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_an_agent_list_removes_its_items_and_keeps_valid_yaml() {
+        let file = scratch("clear-agent-list");
+        std::fs::write(&file, "harnesses:\n  order:\n    - fake-b\n    - fake\n  disabled:\n    - fake\n  check_minutes: 30\n").unwrap();
+        write_patch(&file, &serde_json::json!({"harnessOrder":[],"harnessesOff":[]}).as_object().unwrap()).expect("clear lists");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let document: serde_norway::Value = serde_norway::from_str(&text).expect("valid YAML after clearing nested lists");
+        assert_eq!(document["harnesses"]["check_minutes"], 30);
+        assert!(!text.contains("order:"));
+        assert!(!text.contains("disabled:"));
+        assert!(!text.contains("- fake-b"));
+
+        // ACP and launch edits preserve the public list's exact nesting too.
+        let file = scratch("acp-yaml");
+        std::fs::write(&file, "").unwrap();
+        write_patch(&file, &serde_json::json!({"acpAgents":[{"id":"custom","name":"Custom","command":"fake","args":["--acp"]}]}).as_object().unwrap()).expect("add ACP agents");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let document: serde_norway::Value = serde_norway::from_str(&text).expect("ACP YAML stays valid");
+        assert_eq!(document["harnesses"]["acp"][0]["id"], "custom");
+        assert_eq!(document["harnesses"]["acp"][0]["args"][0], "--acp");
+    }
+
+    #[test]
+    fn a_new_instance_and_its_folder_write_valid_yaml() {
+        let file = scratch("instance-folder");
+        std::fs::write(&file, "").unwrap();
+        write_patch(&file, &serde_json::json!({
+            "harnessInstances": [{"id":"codex-side","of":"codex","name":"Codex (side)"}],
+            "harnessLaunch": [{"id":"codex-side","command":"","args":[],"env":{"CODEX_HOME":"~/.codex-side"}}]
+        }).as_object().unwrap()).expect("exact instance folder save");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let config: serde_norway::Value = serde_norway::from_str(&text).expect("valid instance YAML");
+        assert_eq!(config["harnesses"]["instances"][0]["env"]["CODEX_HOME"], "~/.codex-side");
+        assert_eq!(config["harnesses"]["instances"][0]["id"], "codex-side");
     }
 
     #[test]
