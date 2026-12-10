@@ -62,7 +62,7 @@ fn validate_member(raw:&Map<String,Value>)->Result<(),BoardError>{
     }int(raw,"deliveredSeq",false,"a member")?;int(raw,"sessionRevision",false,"a member")?;Ok(())
 }
 fn validate_room(raw:&Map<String,Value>)->Result<(),BoardError>{
-    unknown(raw,&["id","name","topic","workspaceId","workspacePath","archived","leadMemberId","members","budgets","tombstones","createdAt","updatedAt"],"a room")?;
+    unknown(raw,&["id","name","topic","workspaceId","workspaceName","workspacePath","archived","leadMemberId","members","budgets","tombstones","createdAt","updatedAt"],"a room")?;
     nonempty(raw,"id",64,false,"a room")?;nonempty(raw,"name",100,false,"a room")?;text(raw,"topic",500,true,"a room")?;nonempty(raw,"workspaceId",128,false,"a room")?;nonempty(raw,"workspacePath",4096,false,"a room")?;
     for key in ["archived"]{bool(raw,key,"a room")?;}text(raw,"leadMemberId",64,true,"a room")?;
     let members=arr(raw,"members","a room")?;if members.len()>12{return Err(corrupt("too many room members"));}
@@ -138,7 +138,7 @@ impl BoardStore {
     }
     pub fn save_bots(&self,bots:&[BotRecord])->Result<(),BoardError>{self.ensure_schema()?;atomic_write(&self.bots_file(),&pretty(json!({"bots":bots}))) }
     pub fn save_rooms_index(&self,rooms:&[RoomRecord])->Result<(),BoardError>{self.ensure_schema()?;let rows=rooms.iter().map(|room|json!({"id":room.id,"name":room.name,"archived":room.archived,"updatedAt":room.updated_at})).collect::<Vec<_>>();atomic_write(&self.rooms_file(),&pretty(json!({"rooms":rows}))) }
-    pub fn save_room_config(&self,room:&RoomRecord)->Result<(),BoardError>{self.ensure_schema()?;let mut object=serde_json::to_value(room).unwrap_or(Value::Null);if let Some(map)=object.as_object_mut(){map.remove("workspaceName");}atomic_write(&self.config_file(&room.id)?,&pretty(object))}
+    pub fn save_room_config(&self,room:&RoomRecord)->Result<(),BoardError>{self.ensure_schema()?;let object=serde_json::to_value(room).unwrap_or(Value::Null);atomic_write(&self.config_file(&room.id)?,&pretty(object))}
     pub fn append_records(&self,id:&str,records:&[Value])->Result<(),BoardError>{
         if records.is_empty(){return Ok(());}self.ensure_schema()?;
         for record in records {if let Some(raw)=record.as_object(){validate_record(raw)?;}else{return Err(corrupt("a record is not an object"));}}

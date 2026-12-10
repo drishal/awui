@@ -144,7 +144,7 @@ impl AppState {
     pub fn new(
         options: AppOptions,
         invites: InviteStore,
-        boards: Board,
+        mut boards: Board,
         prompts: SavedPrompts,
     ) -> Self {
         let state_dir = options.config.state_dir.clone();
@@ -234,6 +234,7 @@ impl AppState {
         chats.set_normalizer(normalizer.clone());
         let orchestration = options.orchestration.clone();
         let chats = options.chats.clone();
+        boards.attach_chats(chats.clone());
         let state = Self {
             inner: Arc::new(Inner {                options,
                 normalizer,
@@ -9512,17 +9513,15 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     if let Err(error)=state.boards().try_append_records(&id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":direct})]){
         return error_response(StatusCode::INTERNAL_SERVER_ERROR,error.code,&error.message,None);
     }
-    let (_, active, _, _, _) = state.boards().runtime_of(&id);
-    if active.is_some() {
-        let mut queued = state.boards().queue_of(&id);
-        queued.push(turn.clone());
-        let queued = state.boards().set_queue(&id, queued);
+    let (start,queued) = match state.boards().queue_or_start(&id,turn.clone()) {
+        Ok(value)=>value,
+        Err(error)=>return error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),error.code,&error.message,None),
+    };
+    emit_turn(&state, &id, &turn);
+    if !start {
         state.boards().emit_room(&id, json!({ "type": "queue", "queued": queued }));
         return (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": queued }))).into_response();
     }
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    state.boards().set_active(&id, Some(turn.clone()), Some(stop));
-    emit_turn(&state, &id, &turn);
     let runner = state.clone();
     let room_id = id.clone();
     let started_turn = turn.clone();

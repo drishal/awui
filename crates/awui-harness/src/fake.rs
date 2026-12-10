@@ -747,6 +747,7 @@ impl FakeChat {
         let bloat_turns = std::sync::Arc::clone(&self.turns);
         let answers = std::sync::Arc::clone(&self.answers);
         let forms = std::sync::Arc::clone(&self.forms);
+        let board_forms=forms.clone();
         let interactive = self.adapter.capabilities().supports_interactive_requests;
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -775,7 +776,20 @@ impl FakeChat {
             send(HarnessEvent::Busy);
             if let Some(task)=board_task(&text).map(str::to_string){
                 let (name,handle,permitted)=board_identity(&text);
-                let body=if word(&task,"roomtwice") {
+                let body=if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("formquestion")) {
+                    let id="fake-form-1";
+                    let form=r#"<form><p><b>Which models are safe to delete?</b></p><label>Notes <input type="text" name="notes"></label><label>Count <input type="number" name="count" min="1" max="10" value="2"></label></form>"#;
+                    if let Ok(mut forms)=board_forms.lock(){forms.insert(id.into(),form.into());}
+                    send(HarnessEvent::Request(crate::types::InteractionRequest{id:id.into(),kind:"form".into(),title:"Answer the form".into(),message:None,options:None,option_details:None,secret:None,created_at:now_millis()}));
+                    let Some(answer)=wait_for_answer(&answers,id,generation,&run_gen).await else{return;};
+                    Some(format!("Submitted: {}",answer["data"]))
+                } else if word(&task,"slow") {
+                    for _ in 0..40 {
+                        if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                    Some(format!("Echo from {name}: {task}"))
+                } else if word(&task,"roomtwice") {
                     Some(format!("Answer from {name} (@{handle}) about: {}",task.chars().take(80).collect::<String>()))
                 } else if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("ask")) {
                     let id="fake-ask-1";

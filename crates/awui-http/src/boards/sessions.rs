@@ -235,6 +235,9 @@ impl Sessions {
         stop: Arc<AtomicBool>,
         buffer_text: bool,
     ) -> Result<Value, BoardError> {
+        if stop.load(Ordering::SeqCst) {
+            return Err(conflict("stopped","The room stopped before this invocation started"));
+        }
         let Some(adapter) = state.adapter_for(&bot.harness_id) else {
             return Err(invalid(
                 "unknown_harness",
@@ -312,9 +315,7 @@ impl Sessions {
         let mut events = chat.subscribe(initial["lastEventId"].as_u64()).1;
         let started = std::time::Instant::now();
         let deadline = started
-            + std::time::Duration::from_secs(
-                state.boards().turn_timeout_ms(&context.room.id) / 1000,
-            );
+            + std::time::Duration::from_millis(state.boards().turn_timeout_ms(&context.room.id));
         chat.send(prompt);
         if context.member.native_session.is_none() {
             if let Some(native) = chat.session_id().and_then(|session| {
@@ -341,8 +342,9 @@ impl Sessions {
         let mut projected = Vec::<Value>::new();
         let mut last_status = chat.status();
         loop {
-            let event =
-                tokio::time::timeout(std::time::Duration::from_millis(75), events.recv()).await;
+            let event = tokio::time::timeout(std::time::Duration::from_millis(75), events.recv()).await;
+            let timed_out=matches!(event,Err(_));
+            let terminal_status=matches!(&event,Ok(Ok(frame)) if frame.event["type"]=="status"&&matches!(frame.event["status"].as_str(),Some("idle"|"error"|"disposed")));
             match event {
                 Ok(Ok(frame)) => {
                     let event = &*frame.event;
@@ -352,16 +354,17 @@ impl Sessions {
                             if !buffer_text || item["kind"] != "assistant" {
                                 state.boards().emit_room(&context.room.id,json!({"type":"item","invocationId":context.invocation_id,"item":item}));
                             }
-                            projected.push(item.clone());
+                            if let Some(existing)=projected.iter_mut().find(|other|other["id"]==item["id"]) {*existing=item.clone();} else {projected.push(item.clone());}
                             if event["item"]["kind"] == "request" {
                                 let row = json!({"id":item["request"]["id"],"turnId":context.turn_id,"memberId":context.member.id,"invocationId":context.invocation_id,"request":item["request"]});
                                 state.boards().add_pending(&context.room.id, row);
                             }
                         }
-                        "delta" if !buffer_text => {
-                            let id = &event["itemId"].as_str().unwrap_or("");
-                            let projected_delta = json!({"type":"delta","invocationId":context.invocation_id,"itemId":id,"field":event["field"],"append":event["append"]});
-                            state.boards().emit_room(&context.room.id, projected_delta);
+                        "delta" => {
+                            if !buffer_text {
+                                let projected_delta = json!({"type":"delta","invocationId":context.invocation_id,"itemId":event["itemId"],"field":event["field"],"append":event["append"]});
+                                state.boards().emit_room(&context.room.id, projected_delta);
+                            }
                             let wanted = format!(
                                 "{}:{}",
                                 context.invocation_id,
@@ -371,11 +374,10 @@ impl Sessions {
                                 item["id"].as_str() == Some(wanted.as_str())
                                     && item["kind"] == "assistant"
                             }) {
-                                item["text"] = json!(format!(
-                                    "{}{}",
-                                    item["text"].as_str().unwrap_or(""),
-                                    event["append"].as_str().unwrap_or("")
-                                ));
+                                if matches!(event["field"].as_str(),Some("text"|"thinking")) {
+                                    let field=event["field"].as_str().unwrap_or("text");
+                                    item[field]=json!(format!("{}{}",item[field].as_str().unwrap_or(""),event["append"].as_str().unwrap_or("")));
+                                }
                             }
                         }
                         "request" => {
@@ -415,7 +417,7 @@ impl Sessions {
                 last_status = status_now;
                 continue;
             }
-            if matches!(status_now, Status::Idle | Status::Error) {
+            if matches!(status_now, Status::Idle | Status::Error) && (timed_out || terminal_status) {
                 break;
             }
             if matches!(status_now, Status::Disposed) {

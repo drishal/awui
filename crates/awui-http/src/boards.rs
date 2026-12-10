@@ -176,6 +176,7 @@ pub struct RoomRuntime {
     pub last_event: u64,
     pub stop: Option<Arc<AtomicBool>>,
     pub active_chat: Option<Arc<awui_harness::chats::Chat>>,
+    pub active_turn_id: Option<String>,
 }
 
 impl std::fmt::Debug for RoomRuntime {
@@ -193,6 +194,8 @@ impl std::fmt::Debug for RoomRuntime {
 pub struct Board {
     bots: Mutex<Vec<BotRecord>>,
     rooms: Mutex<Vec<RoomRecord>>,
+    /// The chat registry that owns each membership's native session.
+    chats: std::sync::OnceLock<Arc<awui_harness::chats::Chats>>,
     /// Each room's live turn state, kept in memory: the turn engine restarts with the process.
     runtime: Mutex<std::collections::HashMap<String, RoomRuntime>>,
     /// Each room's viewers, one broadcast per room: a frame is a RoomEvent.
@@ -229,13 +232,13 @@ impl Board {
     fn require_healthy(&self) -> Result<(), BoardError> { if let Some(error)=&self.load_problem {Err(error.clone())}else{Ok(())} }
     fn save_bots(&self) -> Result<(), BoardError> {self.require_healthy()?; if let Some(store)=&self.store {store.save_bots(&self.bots())?;} Ok(())}
     fn save_rooms(&self, room:&RoomRecord) -> Result<(),BoardError> {self.require_healthy()?; if let Some(store)=&self.store {store.save_room_config(room)?;store.save_rooms_index(&self.rooms())?;} Ok(())}
-    fn save_runtime(&self, id:&str) -> Result<(),BoardError>{let Some(store)=&self.store else{return Ok(())};let (_,active,queued,_,_)=self.runtime_of(id);store.save_runtime(id,&json!({"activeTurnId":active.as_ref().and_then(|turn|turn["id"].as_str()),"queue":queued,"generation":0,"clientTurns":[]})) }
+    fn save_runtime(&self, id:&str) -> Result<(),BoardError>{let Some(store)=&self.store else{return Ok(())};let (_,active,queued,_,_)=self.runtime_of(id);let previous=store.read_runtime(id)?.unwrap_or_else(||json!({}));store.save_runtime(id,&json!({"activeTurnId":active.as_ref().and_then(|turn|turn["id"].as_str()),"queue":queued,"generation":previous["generation"].as_u64().unwrap_or(0),"clientTurns":previous["clientTurns"].as_array().cloned().unwrap_or_default()})) }
     fn restore_interrupted(&self) {
         if self.store.is_none(){return;}
         for room in self.rooms() {
             let runtime=self.store.as_ref().and_then(|store|store.read_runtime(&room.id).ok()).flatten().unwrap_or(json!({"activeTurnId":null,"queue":[],"generation":0}));
             if runtime.get("activeTurnId").is_some_and(|id|!id.is_null())||runtime.get("queue").and_then(Value::as_array).is_some_and(|queue|!queue.is_empty()){
-                self.append_records(&room.id,vec![json!({"kind":"notice","id":uuid(),"turnId":Value::Null,"level":"warning","text":"A running turn was interrupted by a server restart; nothing was resumed."})]);
+                let _=self.try_append_records(&room.id,vec![json!({"kind":"notice","id":uuid(),"turnId":Value::Null,"level":"warning","text":"A running turn was interrupted by a server restart; nothing was resumed."})]);
             }
             let _=self.save_runtime(&room.id);
         }
@@ -243,7 +246,7 @@ impl Board {
 
     pub fn open(file: Option<PathBuf>) -> Self {
         if file.is_none() {
-            return Self { bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:None,load_problem:None,memory:Arc::new(memory::MemoryStore::memory()),file:None };
+            return Self { chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:None,load_problem:None,memory:Arc::new(memory::MemoryStore::memory()),file:None };
         }
         // The legacy flat file was this port's own pre-durable format. It is imported explicitly,
         // not presented as a TS version-1 store. The durable <file parent>/boards tree wins.
@@ -258,7 +261,7 @@ impl Board {
         let durable=file.as_ref().map(|_|store::BoardStore::new(root.join("boards")));
         let (contents,problem)=match durable.as_ref().map(|store|store.load()){None=>(store::Contents::default(),None),Some(Ok(contents))=>(contents,None),Some(Err(error))=>(store::Contents::default(),Some(error))};
         if problem.is_some() {
-            return Self {bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:problem,memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file};
+            return Self {chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:problem,memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file};
         }
         let legacy=migrate_legacy(legacy);
         let bots=if contents.bots.is_empty(){legacy.bots}else{contents.bots};
@@ -266,13 +269,14 @@ impl Board {
         let mut runtime_records=std::collections::HashMap::new();
         for room in &rooms {
             let records=match durable.as_ref() {
-                Some(store)=>match store.read_records(&room.id,None,100_000) {Ok(records)=>records,Err(error)=>return Self{bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:Some(error),memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file}},
+                Some(store)=>match store.read_records(&room.id,None,100_000) {Ok(records)=>records,Err(error)=>return Self{chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:Some(error),memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file}},
                 None=>Vec::new(),
             };
             let next_seq=records.last().and_then(|row|row["seq"].as_i64()).unwrap_or(0);
             runtime_records.insert(room.id.clone(),RoomRuntime{records,next_seq,..Default::default()});
         }
         let board=Self {
+            chats:std::sync::OnceLock::new(),
             bots: Mutex::new(bots),rooms:Mutex::new(rooms),runtime:Mutex::new(runtime_records),events:Mutex::new(std::collections::HashMap::new()),
             sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),
@@ -417,14 +421,63 @@ impl Board {
     }
     pub fn room_usage(&self, id:&str)->Result<Value,BoardError> {self.require_room(id)?;let records=self.runtime_of(id).0;let mut usage=usage_by_member(records.clone());let totals=usage_of_records(records);if let Some(map)=usage.as_object_mut(){for (key,value)in totals.as_object().into_iter().flat_map(|map|map.iter()){map.insert(key.clone(),value.clone());}}Ok(usage)}
 
-    pub fn set_active(&self, room_id: &str, turn: Option<Value>, stop: Option<Arc<AtomicBool>>) {
-        let mut runtime = self.runtime.lock().expect("the room runtime map");
-        let state = runtime.entry(room_id.to_string()).or_default();
-        state.active = turn;
-        state.stop = stop;
-        state.active_chat = None;
+    /// The only entry into a queued turn. A caller starts its driver only when this says to.
+    pub fn queue_or_start(&self,room_id:&str,turn:Value)->Result<(bool,Vec<Value>),BoardError>{
+        self.require_healthy()?;
+        let capacity=self.room(room_id).map_or(20,|room|room.budgets.queue_max);
+        let (start,queued)=self.claim_or_queue(room_id,turn,capacity)?;
+        self.save_runtime(room_id)?;
+        Ok((start,queued))
+    }
+    fn claim_or_queue(&self,room_id:&str,turn:Value,capacity:usize)->Result<(bool,Vec<Value>),BoardError>{
+        let mut runtime=self.runtime.lock().map_err(|_|BoardError{status:500,code:"internal",message:"The room runtime is unavailable".into()})?;
+        let state=runtime.entry(room_id.to_string()).or_default();
+        if state.active.is_none() {
+            state.active=Some(turn);state.stop=Some(Arc::new(AtomicBool::new(false)));state.active_chat=None;
+            return Ok((true,state.queued.clone()));
+        }
+        if state.queued.len()>=capacity{return Err(BoardError{status:409,code:"queue_full",message:"This room's queue is full; stop it or wait for a turn to finish".into()});}
+        state.queued.push(turn);Ok((false,state.queued.clone()))
+    }
+    /// Finish one running turn and atomically claim its successor. Stale workers are ignored.
+    pub fn finish_and_take(&self,room_id:&str,turn_id:&str,stopped:bool)->Option<Value>{
+        let next={
+            let mut runtime=self.runtime.lock().ok()?;
+            let state=runtime.get_mut(room_id)?;
+            if state.active.as_ref().and_then(|turn|turn["id"].as_str())!=Some(turn_id){return None;}
+            let next=if stopped{state.queued.clear();None}else if state.queued.is_empty(){None}else{Some(state.queued.remove(0))};
+            state.active=next.clone();state.stop=next.is_some().then(||Arc::new(AtomicBool::new(false)));state.active_chat=None;
+            state.active_turn_id=next.as_ref().and_then(|turn|turn["id"].as_str().map(str::to_string));
+            if state.active.is_none(){state.pending.clear();}next
+        };
+        let _=self.save_runtime(room_id);
+        self.emit_room(room_id,json!({"type":"queue","queued":self.queue_of(room_id)}));
+        next
     }
 
+    pub fn begin_turn(&self,room_id:&str,turn:&Value,stop:Arc<AtomicBool>)->bool{
+        let Ok(mut runtime)=self.runtime.lock()else{return false;};
+        // Begin only the turn queue_or_start claimed.
+        let Some(state)=runtime.get_mut(room_id)else{return false;};
+        state.stop=Some(stop.clone());state.active_turn_id=turn["id"].as_str().map(str::to_string);true
+    }
+    pub fn attach_chats(self:&mut Self,chats:Arc<awui_harness::chats::Chats>){let _=self.chats.set(chats);}
+    pub fn dispose_membership(&self,room_id:&str,member_id:&str){
+        let Some(room)=self.room(room_id)else{return;};
+        let Some(native)=room.members.iter().find(|member|member.id==member_id).and_then(|member|member.native_session.clone())else{return;};
+        let Some(chat)=self.chats.get().and_then(|chats|chats.live_for(&native.harness_id,&native.native_id))else{return;};
+        chat.dispose("The room membership reset its session");
+        self.chats.get().map(|chats|chats.remove(&chat.chat_id));
+        self.sessions.lock().map(|mut sessions|sessions.retain(|_,candidate|!std::sync::Arc::ptr_eq(candidate,&chat))).ok();
+    }
+    pub fn abort_active_chats(&self,room_id:&str){
+        let Some(room)=self.room(room_id)else{return;};
+        let Some(chats)=self.chats.get()else{return;};
+        for chat in chats.list().into_iter().filter(|chat|chat.is_hidden()&&chat.status()==awui_harness::chats::Status::Running) {
+            let owned=room.members.iter().any(|member|member.native_session.as_ref().is_some_and(|native|native.harness_id==chat.harness_id&&chat.has_session(&native.native_id)));
+            if owned {chat.abort();}
+        }
+    }
     pub fn set_active_chat(&self, room_id: &str, chat: Option<Arc<awui_harness::chats::Chat>>) {
         if let Some(state) = self.runtime.lock().expect("the room runtime map").get_mut(room_id) {
             state.active_chat = chat;
@@ -433,23 +486,6 @@ impl Board {
 
     pub fn stop_flag(&self, room_id: &str) -> Option<Arc<AtomicBool>> {
         self.runtime.lock().ok()?.get(room_id)?.stop.clone()
-    }
-
-    pub fn set_queue(&self, room_id: &str, queued: Vec<Value>) -> Vec<Value> {
-        let mut runtime = self.runtime.lock().expect("the room runtime map");
-        let state = runtime.entry(room_id.to_string()).or_default();
-        state.queued = queued;
-        Vec::clone(&state.queued)
-    }
-
-    pub fn take_queued(&self, room_id: &str) -> Option<Value> {
-        let mut runtime = self.runtime.lock().expect("the room runtime map");
-        let state = runtime.entry(room_id.to_string()).or_default();
-        if state.queued.is_empty() {
-            None
-        } else {
-            Some(state.queued.remove(0))
-        }
     }
 
     pub fn queue_of(&self, room_id: &str) -> Vec<Value> {
@@ -786,9 +822,25 @@ impl Board {
         if let Some(archived) = patch.get("archived").and_then(|v| v.as_bool()) {
             room.archived = archived;
         }
+        if let Some(max_cost)=patch.get("maxCost") {
+            if !max_cost.is_null() && max_cost.as_f64().is_none_or(|cost|!cost.is_finite()||cost<0.0) {return Err(BoardError{status:400,code:"invalid_request",message:"maxCost must be a non-negative amount or null".into()});}
+            room.budgets.max_cost=max_cost.as_f64();
+        }
+        if let Some(patch)=patch.get("budgets").or_else(||patch.get("queue")).and_then(Value::as_object) {
+            for key in ["maxDirectResponders","maxConsultRequests","maxInvocations","maxInvocationsPerMember","turnWallClockMs","queueMax"] {
+                let Some(value)=patch.get(key)else{continue;};
+                if value.as_u64().is_none(){return Err(BoardError{status:400,code:"invalid_request",message:format!("{key} must be a non-negative integer")});}
+            }
+            if let Some(value)=patch.get("maxDirectResponders").and_then(Value::as_u64){room.budgets.max_direct_responders=value as usize;}
+            if let Some(value)=patch.get("maxConsultRequests").and_then(Value::as_u64){room.budgets.max_consult_requests=value as usize;}
+            if let Some(value)=patch.get("maxInvocations").and_then(Value::as_u64){room.budgets.max_invocations=value as usize;}
+            if let Some(value)=patch.get("maxInvocationsPerMember").and_then(Value::as_u64){room.budgets.max_invocations_per_member=value as usize;}
+            if let Some(value)=patch.get("turnWallClockMs").and_then(Value::as_u64){room.budgets.turn_wall_clock_ms=value;}
+            if let Some(value)=patch.get("queueMax").and_then(Value::as_u64){room.budgets.queue_max=value as usize;}
+        }
         let view = room.clone();
         drop(rooms);
-        self.save();
+        self.save_rooms(&view)?;
         Ok(view)
     }
 
@@ -797,8 +849,7 @@ impl Board {
     pub fn forget_invocation(&self,invocation:&str){if let Ok(mut rooms)=self.sessions.lock(){rooms.remove(invocation);}}
 
     /// A room as the overview stream carries it: the one row a sidebar lists, small enough
-    /// to send on every change. The turn engine is not ported, so a room is always idle with
-    /// nothing pending — the honest state of a room that cannot run.
+    /// to send on every change. Live status comes from the room scheduler, not a chat.
     pub fn emit_turn(&self,room_id:&str,turn:Value){self.emit_room(room_id,json!({"type":"turn","turn":turn}));}
 pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!({"type":"record","record":record}));}
     pub fn append_settled(&self,room_id:&str,record:Value)->Result<Value,BoardError>{self.try_append_records(room_id,vec![record]).and_then(|records|records.into_iter().next().ok_or_else(||BoardError{status:500,code:"board_store_write",message:"The run was not recorded".into()}))}
@@ -896,16 +947,14 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
         for other in &mut room.members {
             other.consultants.retain(|id| id != member_id);
         }
-        let view = self.snapshot(&room);
-        self.write_room(room);
-        Ok(view)
+        self.dispose_membership(room_id,member_id);
+        self.write_room(room.clone())?;
+        Ok(self.snapshot(&room))
     }
 
-    /// `POST /api/rooms/{id}/members/{memberId}/reset`: the seat stays, its native
-    /// session does not. A room this port keeps has no session to forget yet, so the
-    /// seat's record is written back unchanged and the refusal is the same one the
-    /// reference gives for a member it cannot find.
+    /// Reset disposes only this room's in-memory writer; its native file stays immutable.
     pub fn reset_member_session(&self, room_id: &str, member_id: &str) -> Result<Value, BoardError> {
+        self.dispose_membership(room_id,member_id);
         let mut room = self.require_room(room_id)?;
         let member = room.members.iter_mut().find(|member| member.id == member_id).ok_or_else(Self::unknown_member)?;
         if let Some(native)=member.native_session.take() {room.tombstones.push(native);}
@@ -931,15 +980,13 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
     pub fn active_room_chat(&self,room_id:&str)->Option<Arc<awui_harness::chats::Chat>>{self.runtime.lock().ok()?.get(room_id)?.active_chat.clone()}
 
     /// `GET /api/rooms/{id}/history`: the room's record log, newest page first.
-    /// This port keeps no record log yet, so a room answers with no records rather
-    /// than inventing any.
+    /// The durable log supplies history; the bounded in-memory tail supplies live runs.
     pub fn history(&self, room_id: &str) -> Result<Value, BoardError> {
         self.require_room(room_id)?;
         Ok(json!({ "records": self.runtime_of(room_id).0 }))
     }
 
-    /// `GET /api/rooms/{id}/export`: the room as Markdown. With no record log yet,
-    /// this is the heading and the room's own facts.
+    /// Export the durable record log as Markdown, with live running rows excluded.
     pub fn export(&self, room_id: &str) -> Result<String, BoardError> {
         let room = self.require_room(room_id)?;
         let mut lines = vec![format!("# {}", room.name), String::new()];
@@ -982,9 +1029,7 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
         Ok(lines.join("\n"))
     }
 
-    /// `POST /api/rooms/{id}/stop`: the room exists and holds no turn, because the
-    /// turn engine is not ported, so there is nothing to stop and the answer is the
-    /// reference's own.
+    /// Abort the room's current run and cancel every queued turn.
     pub fn stop(&self, room_id: &str) -> Result<(), BoardError> {
         self.require_room(room_id)?;
         let mut runtime = self.runtime.lock().expect("the room runtime map");
@@ -996,6 +1041,7 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
             chat.abort();
         }
         // A queued turn behind the one stopped would charge later: it is cancelled with it.
+        let cancelled=state.queued.len();
         if !state.queued.is_empty() {
             state.queued.clear();
         }
@@ -1005,13 +1051,13 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
             object.insert("state".to_string(), json!("stopping"));
         }
         drop(runtime);
+        self.abort_active_chats(room_id);
         self.emit_room(room_id, json!({ "type": "queue", "queued": [] }));
-        let notice = self.append_records(
+        self.try_append_records(
             room_id,
-            vec![json!({ "kind": "notice", "id": format!("notice-{}", now_ms()), "turnId": Value::Null, "level": "info", "text": "The queued turn was cancelled; the room stopped." })],
-        );
-        let _ = notice;
-        Ok(())
+            vec![json!({ "kind": "notice", "id": awui_harness::chats::uuid_v4(), "turnId": Value::Null, "level": "info", "text": format!("Stopped {cancelled} queued turn{}; no further bot work will start.",if cancelled==1{""}else{"s"}) })],
+        )?;
+        self.save_runtime(room_id)
     }
 
     /// `DELETE /api/rooms/{id}/queue/{turnId}`: the room's queue is empty, so a
@@ -1027,6 +1073,7 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
         }
         let queued = state.queued.clone();
         drop(runtime);
+        self.save_runtime(room_id)?;
         self.emit_room(room_id, json!({ "type": "queue", "queued": queued }));
         Ok(json!({ "queued": queued }))
     }
@@ -1074,6 +1121,40 @@ fn usage_by_member(records:Vec<Value>)->Value{let mut by_member=serde_json::Map:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+#[test]
+fn restarting_persists_an_interruption_without_resuming_the_turn(){
+    let root=std::env::temp_dir().join(format!("awui-board-restart-{}",rand::random::<u64>()));
+    let board=Board::open(Some(root.join("boards.json")));
+    let room=serde_json::from_value::<RoomRecord>(json!({"id":"room1","name":"Research","workspaceId":"ws","workspaceName":"project","workspacePath":root,"archived":false,"leadMemberId":"member1","members":[{"id":"member1","botId":"bot1","handle":"atlas","rank":0,"canLead":true,"consultable":true,"consultants":[],"enabled":true,"nativeSession":null,"deliveredSeq":0,"sessionRevision":0}],"budgets":{"maxDirectResponders":4,"maxConsultRequests":4,"maxInvocations":8,"maxInvocationsPerMember":3,"turnWallClockMs":180000,"queueMax":20,"maxCost":null},"tombstones":[],"createdAt":1,"updatedAt":1})).unwrap();
+    let member=MemberRecord{id:"member1".into(),bot_id:"bot1".into(),handle:"atlas".into(),rank:0,can_lead:true,consultable:true,consultants:vec![],enabled:true,native_session:None,delivered_seq:0,session_revision:0};
+    let room=board.create_room("Research",None,"ws","project",root.to_str().unwrap(),&[member]).unwrap();
+    let id=room.id.clone();
+    board.try_append_records(&id,vec![json!({"kind":"user","id":"user-1","turnId":"turn1","text":"slow","mentions":[]})]).unwrap();
+    let (start,queued)=board.queue_or_start(&id,json!({"id":"turn1","state":"running","text":"slow","mentions":[],"directMemberIds":["member1"],"queuedAt":1,"startedAt":1,"endedAt":null,"invocationCount":0,"consultCount":0})).unwrap();assert!(start);assert!(queued.is_empty());drop(board);
+    let restarted=Board::open(Some(root.join("boards.json")));
+    assert!(restarted.room(&id).is_some(),"restart has no room: {:?}; index {}",restarted.load_problem,std::fs::read_to_string(root.join("boards/rooms.json")).unwrap_or_default());
+    let snapshot=restarted.snapshot(&room);
+    assert!(restarted.require_healthy().is_ok(),"restart load error {:?}",restarted.load_problem);
+    assert!(snapshot["activeTurn"].is_null());assert!(snapshot["queued"].as_array().unwrap().is_empty());
+    assert!(snapshot["records"].as_array().unwrap().iter().any(|row|row["text"].as_str().is_some_and(|text|text.contains("interrupted by a server restart"))),"{snapshot:?}");
+    assert_eq!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run").count(),0);
+    assert!(!std::fs::read_to_string(root.join("boards/rooms").join(&id).join("runtime.json")).unwrap().contains("turn1"),"stale active turn survived restart");
+    drop(restarted);
+    let again=Board::open(Some(root.join("boards.json")));assert_eq!(again.snapshot(&room)["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="notice").count(),1,"one restart must not repeat the interruption");
+}
+
+#[test]
+fn durable_queue_is_capped_and_cancellation_is_reversible_by_a_new_turn(){
+    let board=Board::open(None);
+    let member=MemberRecord{id:String::new(),bot_id:"bot1".into(),handle:"atlas".into(),rank:0,can_lead:true,consultable:true,consultants:vec![],enabled:true,native_session:None,delivered_seq:0,session_revision:0};
+    board.create_bot("Atlas","fake",&serde_json::Map::new()).unwrap();
+    let room=board.create_room("Research",None,"ws","project","/tmp",&[member]).unwrap();let id=room.id.clone();
+    let first=json!({"id":"one"});assert!(board.queue_or_start(&id,first.clone()).unwrap().0);
+    for n in 0..20 {board.queue_or_start(&id,json!({"id":format!("q{n}")})).unwrap();}
+    let error=board.queue_or_start(&id,json!({"id":"overflow"})).unwrap_err();assert_eq!(error.code,"queue_full");assert_eq!(board.cancel_queued(&id,"q0").unwrap()["queued"].as_array().unwrap().len(),19);
+    board.finish_and_take(&id,"one",true);assert!(board.queue_or_start(&id,first).unwrap().0);
+}
 
     #[test]
     fn a_room_keeps_its_members_and_lead() {

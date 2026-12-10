@@ -8,7 +8,6 @@ use std::sync::{
 
 use super::{
     BoardError, MemberRecord, RoomRecord,
-    scheduler::Scheduler,
     sessions::{InvocationContext, Sessions, resolve_workspace},
     turn_runner::{
         Control, PromptInput, Task, authorize, build_prompt, duplicate_key, parse_control,
@@ -32,20 +31,6 @@ struct LiveTurn {
     per_member: std::collections::HashMap<String, usize>,
 }
 
-fn invalid(code: &'static str, message: &str) -> BoardError {
-    BoardError {
-        status: 400,
-        code,
-        message: message.into(),
-    }
-}
-fn conflict(code: &'static str, message: &str) -> BoardError {
-    BoardError {
-        status: 409,
-        code,
-        message: message.into(),
-    }
-}
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -70,29 +55,19 @@ impl Manager {
                 .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
             turn["startedAt"] = json!(now());
             turn["state"] = json!("running");
-            state
-                .boards()
-                .set_active(&room_id, Some(turn.clone()), Some(stop.clone()));
+            let _=state.boards().begin_turn(&room_id,&turn,stop.clone());
             let outcome = manager
                 .run_turn(&state, &room_id, &mut turn, stop.clone())
                 .await;
             turn["state"] = json!(outcome);
             turn["endedAt"] = json!(now());
-            state.boards().set_active(&room_id, None, None);
+            let next=state.boards().finish_and_take(&room_id,turn["id"].as_str().unwrap_or(""),stop.load(Ordering::SeqCst));
             state
                 .boards()
                 .emit_room(&room_id, json!({"type":"turn","turn":turn}));
-            if stop.load(Ordering::SeqCst) {
-                let _ = state.boards().set_active(&room_id, None, None);
-                return;
-            }
-            let Some(next) = state.boards().take_queued(&room_id) else {
+            let Some(next) = next else {
                 return;
             };
-            state.boards().emit_room(
-                &room_id,
-                json!({"type":"queue","queued":state.boards().queue_of(&room_id)}),
-            );
             started = next;
         }
     }
@@ -103,7 +78,7 @@ impl Manager {
         turn: &mut Value,
         stop: Arc<AtomicBool>,
     ) -> String {
-        let Some(room) = state.boards().room(room_id) else {
+        let Some(room) = state.boards().room(room_id)else{
             return "failed".into();
         };
         let workspace = match resolve_workspace(state, state.workspaces(), &room).await {
@@ -174,20 +149,6 @@ impl Manager {
                 .await;
                 continue;
             };
-            if self.at_cap(&mut live, &bot.id, &member.id) {
-                self.notice(
-                    state,
-                    room_id,
-                    turn,
-                    "warning",
-                    &format!(
-                        "@{} did not run: the per-turn invocation cap was reached.",
-                        member.handle
-                    ),
-                )
-                .await;
-                continue;
-            }
             let memory = state
                 .boards()
                 .memory()
@@ -201,7 +162,9 @@ impl Manager {
                         candidate.id == id.as_str() && candidate.enabled && candidate.consultable
                     })
                 })
-                .map(|candidate| (candidate.handle.clone(), candidate.bot_id.clone()))
+                .map(|candidate| {
+                    (candidate.handle.clone(),state.boards().bot(&candidate.bot_id).map_or_else(||"member".into(),|bot|bot.role))
+                })
                 .collect::<Vec<_>>();
             let delivered = member.delivered_seq;
             let history = state
@@ -213,10 +176,7 @@ impl Manager {
                 room: &room,
                 bot: &bot,
                 member: &member,
-                consultants: consultants
-                    .into_iter()
-                    .map(|(handle, _)| (handle, "member".into()))
-                    .collect(),
+                consultants,
                 history,
                 task: Task::Message(text),
                 memory,
@@ -270,26 +230,9 @@ impl Manager {
         }
         .into()
     }
-    fn at_cap(&self, turn: &mut LiveTurn, member: &str, id: &String) -> bool {
-        turn.invocations >= 8 || *turn.per_member.get(id).unwrap_or(&0) >= 3
-    }
+
     async fn notice(&self, state: &AppState, room_id: &str, turn: &Value, level: &str, text: &str) {
         let _=state.boards().try_append_records(room_id,vec![json!({"kind":"notice","id":uuid(),"turnId":turn["id"].as_str().unwrap_or(""),"level":level,"text":text})]);
-    }
-    fn last_text(record: &Value) -> &str {
-        record["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .rev()
-            .find(|item| item["kind"] == "assistant")
-            .map_or("", |item| item["text"].as_str().unwrap_or(""))
-    }
-    fn target<'a>(room: &'a RoomRecord, member_id: &str) -> Option<super::MemberRecord> {
-        room.members
-            .iter()
-            .find(|member| member.id == member_id)
-            .cloned()
     }
     async fn invoke_once(
         &self,
@@ -305,8 +248,12 @@ impl Manager {
         stop: &Arc<AtomicBool>,
         live: &mut LiveTurn,
     ) -> Value {
-        if !state.boards().require_healthy().is_ok() {
-            return json!({"kind":"bot_run","status":"failed","error":"The room cannot be read"});
+        if let Err(error)=state.boards().require_healthy() {
+            return json!({"kind":"bot_run","status":"failed","error":error.message});
+        }
+        if live.invocations>=room.budgets.max_invocations || live.per_member.get(&member.id).copied().unwrap_or(0)>=room.budgets.max_invocations_per_member {
+            self.notice(state,&room.id,&live.turn,"warning","A requested bot did not run: the per-turn invocation cap was reached.").await;
+            return json!({"status":"failed","error":"The per-turn invocation cap was reached","final_text":""});
         }
         let invocation_id = format!(
             "i-{}",
@@ -380,7 +327,7 @@ impl Manager {
                 result
             }
             Err(error) => {
-                let record = json!({"kind":"bot_run","id":record_id,"seq":0,"at":now(),"turnId":live.turn["id"],"memberId":member.id,"invocationId":invocation_id,"status":"failed","items":[],"usage":Value::Null,"latencyMs":null,"error":error.message});
+                let record =  json!({"kind":"bot_run","id":record_id,"seq":0,"at":now(),"turnId":live.turn["id"],"memberId":member.id,"invocationId":invocation_id,"status":"failed","items":[],"usage":Value::Null,"latencyMs":null,"error":error.message});
                 let _ = state.boards().append_settled(&room.id, record);
                 json!({"status":"failed","error":error.message,"final_text":""})
             }
@@ -397,7 +344,7 @@ impl Manager {
         stop: &Arc<AtomicBool>,
         live: &mut LiveTurn,
     ) {
-        let remaining = room.budgets.max_consult_requests - live.consults;
+        let remaining = room.budgets.max_consult_requests.saturating_sub(live.consults);
         let (allowed, refused) = authorize(room, member, &requests, remaining);
         for (handle, question, reason) in refused {
             let _=state.boards().try_append_records(&room.id,vec![json!({"kind":"consultation","id":uuid(),"at":now(),"turnId":live.turn["id"],"fromMemberId":member.id,"toMemberId":room.members.iter().find(|candidate|candidate.handle.eq_ignore_ascii_case(&handle)).map_or_else(||"unknown".into(),|member|member.id.clone()),"question":question,"outcome":"refused","reason":reason.clone()})]);
@@ -545,6 +492,4 @@ mod tests {
         assert_eq!(original[0]["id"], "m1");
         assert!(original[0].get("nativeSession").is_none());
     }
-    #[allow(dead_code)]
-    fn _types(_: BotRecord, _: MemberRecord, _: NativeSessionRef, _: Scheduler) {}
 }

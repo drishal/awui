@@ -122,6 +122,23 @@ async fn call(app: &App, method: &str, path: &str, body: Option<Value>) -> (u16,
     .await
     .unwrap()
 }
+async fn scenario(app:&App,text:&str)->String{
+    let lead=bot(app,"Atlas","fake").await;let scout=bot(app,"Scout","fake-b").await;
+    let room=room(app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;
+    let id=room["room"]["id"].as_str().unwrap();
+    let status=call(app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":text,"mentions":[]}))).await;
+    assert_eq!(status.0,202,"{status:?}");id.to_string()
+}
+async fn first_pending(app:&App,id:&str)->Value{
+    let started=Instant::now();
+    loop {
+        let snapshot=call(app,"GET",&format!("/api/rooms/{id}"),None).await.1;
+        if let Some(request)=snapshot["pending"].as_array().and_then(|rows|rows.first()){return request.clone();}
+        assert!(snapshot["activeTurn"].is_object(),"the run settled without a request: {snapshot:?}");
+        assert!(started.elapsed()<Duration::from_secs(10),"request never arrived: {snapshot:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
 async fn bot(app: &App, name: &str, harness: &str) -> Value {
     let status = call(
         app,
@@ -209,7 +226,7 @@ async fn consultancies(app: &App) -> (String, Value) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_room_uses_primary_and_consultation_chats_serially() {
     let app = fixture().await;
     let (id, snapshot) = consultancies(&app).await;
@@ -263,7 +280,63 @@ async fn a_room_uses_primary_and_consultation_chats_serially() {
     .unwrap();
     assert!(persisted.contains("bot_run"));
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_is_answered_exactly_once_on_its_namespaced_chat(){
+    let app=fixture().await;let id=scenario(&app,"ask").await;
+    let pending=first_pending(&app,&id).await;let request_id=pending["id"].as_str().unwrap();
+    let response=call(&app,"POST",&format!("/api/rooms/{id}/requests/{request_id}/answer"),Some(json!({"answer":{"kind":"confirm","confirmed":true}}))).await;
+    assert_eq!(response.0,200,"{response:?}");
+    let snapshot=settle(&app,&id).await;assert!(snapshot["records"].as_array().unwrap().iter().any(|row|row["items"].as_array().is_some_and(|items|items.iter().any(|item|item["text"]=="Approved path."))),"{snapshot:?}");
+    let second=call(&app,"POST",&format!("/api/rooms/{id}/requests/{request_id}/answer"),Some(json!({"answer":{"kind":"confirm","confirmed":true}}))).await;assert_eq!(second.0,409);assert_eq!(second.1["code"],"request_resolved");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_form_is_retrieved_and_answered_through_the_room_route(){
+    let app=fixture().await;let id=scenario(&app,"formquestion").await;
+    let pending=first_pending(&app,&id).await;let request_id=pending["id"].as_str().unwrap();
+    let form=call(&app,"GET",&format!("/api/rooms/{id}/requests/{request_id}/form"),None).await;assert_eq!(form.0,200,"{form:?}");assert!(form.1["raw"].as_str().unwrap_or("").contains("Which models are safe to delete?"));
+    let response=call(&app,"POST",&format!("/api/rooms/{id}/requests/{request_id}/answer"),Some(json!({"answer":{"kind":"form","data":{"count":2,"notes":"Keep evidence"}}}))).await;assert_eq!(response.0,200,"{response:?}");
+    let snapshot=settle(&app,&id).await;assert!(snapshot["records"].as_array().unwrap().iter().any(|row|row["items"].as_array().is_some_and(|items|items.iter().any(|item|item["text"].as_str().unwrap_or("").contains("Keep evidence")))),"{snapshot:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_turns_run_one_at_a_time_even_when_two_writers_race(){
+    let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
+    let room=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=room["room"]["id"].as_str().unwrap();
+    let first=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","mentions":[]}))).await;assert_eq!(first.0,202,"{first:?}");
+    let second=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await;assert_eq!(second.0,202,"{second:?}");
+    let mut queued_seen=0;let started=Instant::now();
+    let snapshot=loop {
+        let current=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1;
+        queued_seen=queued_seen.max(current["queued"].as_array().map_or(0,Vec::len));
+        if current["activeTurn"].is_null(){break current;}
+        assert!(started.elapsed()<Duration::from_secs(20),"serial turns stalled {current:?}");tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert!(queued_seen>=1,"a second turn must queue behind the first");assert_eq!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="user").count(),2);assert_eq!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run"&&row["status"]=="done").count(),2,"{snapshot:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_aborts_live_work_and_clears_the_queue(){
+    let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
+    let room=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=room["room"]["id"].as_str().unwrap();
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","mentions":[]}))).await.0,202);
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);
+    let stopped=call(&app,"POST",&format!("/api/rooms/{id}/stop"),None).await;assert_eq!(stopped.0,200,"{stopped:?}");
+    let snapshot=settle(&app,&id).await;assert!(snapshot["queued"].as_array().unwrap().is_empty());assert!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run").all(|row|row["status"]=="stopped"),"{snapshot:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_zero_invocation_budget_runs_no_model_work(){
+    let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
+    let room=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=room["room"]["id"].as_str().unwrap();
+    let patched=call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"maxInvocations":0}}))).await;assert_eq!(patched.0,200,"{patched:?}");
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);
+    let snapshot=settle(&app,&id).await;
+    assert!(app.state.chats().list().is_empty(),"no paid child may start at the cap");assert!(snapshot["records"].as_array().unwrap().iter().any(|row|row["kind"]=="notice"&&row["text"].as_str().unwrap_or("").contains("invocation cap")),"{snapshot:?}");
+    assert_eq!(snapshot["usage"]["steps"],0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_same_membership_reuses_its_native_session() {
     let app = fixture().await;
     let lead = bot(&app, "Atlas", "fake").await;
@@ -335,12 +408,7 @@ async fn the_same_membership_reuses_its_native_session() {
     assert_eq!(status, 200, "{reset:?}");
     let reset_member = app.state.boards().room(id).unwrap().members[0].clone();
     assert!(reset_member.native_session.is_none());
-    assert!(
-        app.state
-            .boards()
-            .room(id)
-            .unwrap()
-            .tombstones
-            .contains(&first)
-    );
+    assert!(app.state.boards().room(id).unwrap().tombstones.contains(&first));
+    assert!(app.state.chats().live_for("fake",&first.native_id).is_none(),"reset must release the old native writer");
+    assert!(app.state.chats().list().iter().all(|chat|!chat.is_hidden()||!chat.has_session(&first.native_id)));
 }
