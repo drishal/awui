@@ -12,6 +12,8 @@ pub mod plan_store;
 pub mod pr;
 pub mod skills;
 pub mod residents;
+pub mod propose;
+pub mod review;
 pub mod results;
 pub mod roles;
 pub mod scope;

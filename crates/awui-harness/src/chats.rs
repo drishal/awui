@@ -187,6 +187,9 @@ pub struct Chat {
     /// the service's own config switch makes a disabled server inert before any request.
     normalizer: Option<Arc<crate::normalizer::service::NormalizerService>>,
     orchestration_token: Mutex<Option<String>>,
+    /// Server-assigned bot ownership. A tool argument can ask whose proposal this chat may create,
+    /// but only the bot actually bound here can receive it.
+    bot: Mutex<Option<(String, String, String)>>,
     /// A late normalizer update needs this chat alive until it applies. Weak, never a cycle.
     self_ref: std::sync::OnceLock<std::sync::Weak<Chat>>,
 }
@@ -1015,7 +1018,12 @@ impl Chat {
         ["default", "acceptEdits", "bypass"].iter().map(|id| id.to_string()).collect()
     }
 
-    pub fn answer(
+    pub fn answer(&self,request_id:&str,answer:Value,denial_reason:Option<&str>)->Result<String,(u16,&'static str,&'static str)>{
+        let result=self.answer_local(request_id,answer.clone(),denial_reason);
+        if result.is_ok(){self.live.respond(request_id,answer)}
+        result
+    }
+    pub fn answer_local(
         &self,
         request_id: &str,
         answer: Value,
@@ -1047,6 +1055,7 @@ impl Chat {
                 "A reason belongs only with this approval's Deny answer",
             ));
         }
+        let effect=self.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string));
         let outcome = {
             let Ok(mut state) = self.state.lock() else {
                 return Err((409, "request_resolved", "This request was already answered or cancelled"));
@@ -1060,7 +1069,7 @@ impl Chat {
             };
             state.pending.remove(at);
             // The item keeps the answer beside the question, as the reference's reducer does.
-            let outcome = describe_answer(&request, &answer);
+            let outcome = effect.unwrap_or_else(||describe_answer(&request, &answer));
             if let Some(item) = state.items.iter_mut().find(|item| {
                 item.get("kind").and_then(|kind| kind.as_str()) == Some("request")
                     && item.get("request").and_then(|r| r.get("id")).and_then(|id| id.as_str()) == Some(request_id)
@@ -1072,7 +1081,7 @@ impl Chat {
             }
             outcome
         };
-        self.live.respond(request_id, answer.clone());
+        if !request_id.starts_with("rtn-") && !request_id.starts_with("dc-pr-") { self.live.respond(request_id, answer.clone()); }
         let mut resolved = json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome });
         if let Some(reason) = denial_reason {
             resolved["denialReason"] = Value::String(reason.to_string());
@@ -1090,6 +1099,17 @@ impl Chat {
         Ok(outcome)
     }
 
+    /// Bind only a server-chosen bot identity; it is never accepted from a tool argument.
+    pub fn attach_bot(&self,id:&str,name:&str,harness:&str){if let Ok(mut bot)=self.bot.lock(){*bot=Some((id.into(),name.into(),harness.into()));}}
+    pub fn bot_identity(&self)->Option<(String,String,String)>{self.bot.lock().ok()?.clone()}
+    /// Replace the already-answered card's effect text, not its explicit user choice.
+    pub fn settle_orchestration_request(&self,id:&str,outcome:&str){
+        let Some(item)=self.items().into_iter().position(|item|item["kind"]=="request"&&item["request"]["id"]==id)else{return};
+        if let Ok(mut state)=self.state.lock(){
+            if let Some(item)=state.items.get_mut(item){item["outcome"]=outcome.into();let item=item.clone();self.publish(json!({"type":"item","item":item}));}
+        }
+    }
+
     pub fn items(&self) -> Vec<Value> {
         self.state
             .lock()
@@ -1097,7 +1117,9 @@ impl Chat {
             .unwrap_or_default()
     }
 
-    /// Its own spawn token, shared with no other chat and never serialized in a snapshot.
+    /// Publish a server-owned request through the ordinary reducer. The harness remains the only
+    /// source of conversation events; owui's own review cards use this deliberately small door.
+    pub fn publish_orchestration_event(&self, event: crate::types::HarnessEvent) { self.apply(event); }
     pub fn orchestration_token(&self) -> Option<String> { self.orchestration_token.lock().ok()?.clone() }
     /// Set the model the next run starts on, as the composer's picker does.
     pub fn set_model(&self, model: &str) {
@@ -2798,6 +2820,7 @@ impl Chats {
         let chat = Arc::new(Chat {
             normalizer: self.normalizer.get().cloned(),
             orchestration_token: Mutex::new(orchestration_token.clone()),
+            bot: Mutex::new(None),
             self_ref: std::sync::OnceLock::new(),
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
