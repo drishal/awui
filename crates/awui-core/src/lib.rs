@@ -25,6 +25,7 @@ pub mod saved_prompts;
 pub mod settings_edit;
 pub mod state;
 pub mod theme;
+pub mod theme_library;
 pub mod unified_diff;
 pub mod usage_report;
 pub mod user_config;
