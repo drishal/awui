@@ -1820,6 +1820,11 @@ impl Chat {
                     {
                         item["plan"] = json!(plan);
                     }
+                    // A render call's result carries its page; the row shows it, and only a render
+                    // call's details are read, so a tool's imitating text cannot publish a card.
+                    if let Some(page) = crate::render_token::html_render_from_details(&name, &args, details.as_ref().unwrap_or(&Value::Null)) {
+                        item["htmlRender"] = page;
+                    }
                     // A codemode call is the script it ran: the harness's record of the calls made
                     // from inside it, worded here so every client draws one row and not ten.
                     if name.eq_ignore_ascii_case("codemode") {

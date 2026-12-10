@@ -1057,7 +1057,7 @@ mod tests {
     #[test]
     fn a_launch_keeps_hidden_values_drops_unsupported_fields_and_preserves_acp() {
         let file = scratch("launch");
-        std::fs::write(&file, "# keep\nharnesses:\n  claude:\n    env:\n      ANTHROPIC_API_KEY: hidden-value\n  acp:\n    custom:\n      command: custom\n").unwrap();
+        std::fs::write(&file, "# keep\nharnesses:\n  claude:\n    env:\n      ANTHROPIC_API_KEY: hidden-value\n  acp:\n    - {id: custom, command: custom}\n").unwrap();
         let saved = write_patch(&file, serde_json::json!({
             "harnessLaunch": [{"id":"claude","command":" ~/bin/claude ","args":["--verbose"],"env":{"ANTHROPIC_API_KEY":"","CLAUDE_CONFIG_DIR":"~/.claude-work"}},
                                {"id":"hermes","command":"hermes-dev","args":["--not-written"],"env":{"ALSO_NOT_WRITTEN":"x"}}]
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(text.matches("  claude:").count(), 1);
         assert!(text.starts_with("# keep\n"));
         assert!(text.contains("ANTHROPIC_API_KEY: hidden-value"));
-        assert!(text.contains("  acp:\n    custom:\n      command: custom"));
+        assert!(text.contains("  acp:\n    - {id: custom, command: custom}"));
         assert!(text.contains("hermes-dev"));
         assert!(!text.contains("--not-written"));
         assert!(!text.contains("ALSO_NOT_WRITTEN"));

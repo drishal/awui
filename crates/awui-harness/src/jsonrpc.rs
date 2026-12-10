@@ -47,6 +47,9 @@ struct Pending {
     answered: Mutex<HashMap<String, Result<Value, String>>>,
     closed: std::sync::atomic::AtomicBool,
     ready: Notify,
+    /// An adapter that needs one synchronous ordered fold, not an executor's interleaving.
+    fold: Mutex<Option<Box<dyn FnMut(In) + Send>>>,
+    answer: Mutex<Option<Box<dyn FnMut(Result<Value, String>) + Send>>>,
 }
 
 /// One child: requests out, notifications and requests in.
@@ -59,6 +62,10 @@ pub struct Client {
 }
 
 impl Client {
+    /// Register a response observer before any calls it is meant to order.
+    pub fn fold_answers(&self, fold: impl FnMut(Result<Value, String>) + Send + 'static) { *self.pending.answer.lock().unwrap() = Some(Box::new(fold)); }
+    /// Register one frame sink before writing the first request of the session it owns.
+    pub fn fold_frames(&self, fold: impl FnMut(In) + Send + 'static) { *self.pending.fold.lock().unwrap() = Some(Box::new(fold)); }
     pub fn spawn(
         program: &str,
         args: &[String],
@@ -238,6 +245,15 @@ fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: Unboun
             return;
         }
         let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        if let Some(method) = frame.get("method").and_then(Value::as_str)
+            && pending.fold.lock().ok().is_some_and(|slot|slot.is_some()) {
+            let incoming = match frame.get("id") {
+                Some(id) => In::Request { id:id.clone(), method:method.to_string(), params:frame.get("params").cloned().unwrap_or(Value::Null) },
+                None => In::Notify { method:method.to_string(), params:frame.get("params").cloned().unwrap_or(Value::Null) },
+            };
+            if let Ok(mut slot) = pending.fold.lock() { if let Some(fold) = slot.as_mut() { fold(incoming); } }
+            continue;
+        }
         // A frame with `method` is a request or a notification, never an answer: an agent's own
         // request carries its own id and must not settle the call in flight.
         if let Some(method) = frame.get("method").and_then(Value::as_str) {
@@ -264,8 +280,14 @@ fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: Unboun
             Some(error) => Err(error.get("message").and_then(Value::as_str).unwrap_or("the agent refused").to_string()),
             None => Ok(frame.get("result").cloned().unwrap_or(Value::Null)),
         };
+        let observer = pending.fold.lock().ok().is_some_and(|slot|slot.is_some()) && pending.answer.lock().ok().is_some_and(|slot|slot.is_some());
+        if observer {
+            if let Ok(mut fold) = pending.answer.lock() {
+                if let Some(fold) = fold.as_mut() { fold(answer.clone()); }
+            }
+        }
         if let Ok(mut map) = pending.answered.lock() {
-            map.insert(key, answer);
+            map.insert(key, answer.clone());
         }
         pending.ready.notify_waiters();
     }

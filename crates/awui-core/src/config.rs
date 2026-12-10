@@ -111,7 +111,8 @@ pub struct ServerConfig {
     pub harnesses: Vec<String>,
     /// Each built-in's launch after its `*_BIN` override and `~/` expansion.
     pub launch: Vec<(String, crate::user_config::LaunchSetting)>,
-    /// The ACP agents `config.yml` defines: each one is a harness this server starts itself.
+    /// The ACP agents `config.yml` defines, resolved (`~/` expanded, `name` fallen back to the id):
+    /// each one is a harness this server starts itself.
     pub acp_agents: Vec<crate::user_config::AcpAgentDef>,
     /// Built-ins started again under their own ids and launches.
     pub instances: Vec<crate::user_config::HarnessInstance>,
@@ -419,12 +420,15 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
             .map(|u| u.to_lowercase())
             .collect(),
         launch: crate::user_config::all_launch_settings(file, env, &home),
-        acp_agents: file.map(|config| config.acp_agents.clone()).unwrap_or_default(),
+        acp_agents: crate::user_config::acp_agents_resolved(file, &home),
         instances: file.map(|config| config.instances.clone()).unwrap_or_default(),
         harnesses: {
             let named = list(merged.non_empty("AWUI_HARNESSES"), ',');
-            let chosen = if named.is_empty() {
-                DEFAULT_HARNESSES.iter().map(|id| id.to_string()).collect()
+            let chosen: Vec<String> = if named.is_empty() {
+                // config.yml's own ACP agents are harnesses too; they join the built-ins.
+                DEFAULT_HARNESSES.iter().map(|id| id.to_string())
+                    .chain(file.map(|config| config.acp_agents.iter().map(|agent| agent.id.clone())).into_iter().flatten())
+                    .collect()
             } else {
                 named
             };

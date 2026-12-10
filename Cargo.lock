@@ -250,6 +250,7 @@ dependencies = [
 name = "awui-serve"
 version = "0.1.0"
 dependencies = [
+ "awui-api",
  "awui-cli",
  "awui-client",
  "awui-core",

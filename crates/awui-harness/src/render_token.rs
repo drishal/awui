@@ -9,6 +9,7 @@ pub const MCP_TOOL: &str = "mcp__awui__render_html";
 
 pub fn is_html_render_call(name: &str, args: &Value) -> bool {
     crate::tool_kind::is_render_call(name, Some(args)) || matches!(name, MCP_TOOL | "awui.render_html")
+        || crate::opencode_tools::tool_name(name,"render")==Some("render_html")
 }
 
 pub fn split_render_marker(output: &str) -> (String, Option<Value>) {
@@ -44,6 +45,16 @@ mod tests {
         assert_eq!(html_render_from_details("render_html",&json!({}),&page).unwrap()["height"],2000);
         assert!(html_render_from_details("bash",&json!({"command":"echo htmlRender"}),&page).is_none());
         assert!(html_render_from_details("render_html",&json!({}),&json!({"htmlRender":{"id":"../bad","height":40}})).is_none());
+    }
+
+    #[test]
+    fn opencode_accepts_only_its_own_bounded_render_family_name() {
+        let details = json!({"htmlRender":{"id":"0123456789abcdef0123456789abcdef","title":"Page","height":90}});
+        let name = format!("{}_render_html",crate::opencode_tools::server_name("render","1234abcd").unwrap());
+        assert_eq!(html_render_from_details(&name,&json!({}),&details).unwrap()["title"],"Page");
+        let foreign = name.replace("awui-r-","awui-o-");
+        assert!(html_render_from_details(&foreign,&json!({}),&details).is_none());
+        assert!(html_render_from_details("unrelated__render_html",&json!({}),&details).is_none());
     }
 
     #[test]
