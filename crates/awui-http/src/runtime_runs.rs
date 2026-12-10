@@ -21,11 +21,11 @@ pub struct LaunchResult {
 /// Read one saved routine through one shared catalogue. No second open per tick.
 pub async fn run_now(state: &AppState, routine: &Routine, prompt: &str) -> Result<LaunchResult, axum::response::Response> {
     let Some(adapter)=state.adapter_for(&routine.harness_id) else {
-        return Err(crate::app::error_response(axum::http::StatusCode::NOT_FOUND,"unknown_harness","The routine's harness is not available",None));
+        return Err(crate::runtime_runs::fail_new_run(state,routine,"The routine's harness is not available".to_string()).await);
     };
     let workspace=match state.workspaces().get(&routine.workspace_id).await {
         Ok(workspace)=>workspace,
-        Err(error)=>return Err(crate::app::workspace_refusal(error)),
+        Err(error)=>return Err(fail_new_run(state,routine,error.message.clone()).await),
     };
     if !routine.precheck.is_empty() {
         if let Err(reason)=crate::routine_runner::precheck(&routine.precheck,&workspace.path,crate::routine_runner::PRECHECK_TIMEOUT_MS).await {
@@ -42,7 +42,10 @@ pub async fn run_now(state: &AppState, routine: &Routine, prompt: &str) -> Resul
         if room.archived{return Err(crate::app::error_response(axum::http::StatusCode::CONFLICT,"room_archived","This room is archived; its transcript stays readable",None))}
         let Some(member)=room.members.iter().find(|member|member.can_lead).or_else(||room.members.iter().min_by_key(|member|member.rank)) else {return Err(crate::app::error_response(axum::http::StatusCode::CONFLICT,"no_lead","This room has no lead: pick one in its members",None))};
         let turn_id=awui_harness::chats::uuid_v4();
-        crate::app::post_room_turn(state,room_id,&prompt,&member.id,&turn_id).await?;
+        if let Err(response)=crate::app::post_room_turn(state,room_id,prompt,&member.id,&turn_id).await {
+            let reason=axum::body::to_bytes(response.into_body(),64*1024).await.ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value|value.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(||"The room post was refused".to_string());
+            return Err(fail_new_run(state,routine,reason).await)
+        }
         let run=state.routine_runs().lock().await.start(routine,now_ms()).await.map_err(|message|crate::app::error_response(axum::http::StatusCode::CONFLICT,"routine_failed",&message,None))?;
         let detail=format!("posted into room \"{}\"",room.name);
         state.routine_runs().lock().await.finish(&run.id,Outcome::Posted,Some(&detail),now_ms()).await;
@@ -93,7 +96,7 @@ fn apply_bot(bot:&crate::boards::BotRecord,chat:&Arc<Chat>,adapter:&dyn awui_har
     if adapter.capabilities().supports_permission_mode&&let Some(mode)=&bot.permission_mode{config.insert("permissionMode".into(),json!(mode));}
     chat.set_config(&Value::Object(config)).map_err(|(_status,message)|message.to_string()).map(|_| ())
 }
-async fn fail_new_run(state:&AppState,routine:&Routine,reason:String)->axum::response::Response{
+pub(crate) async fn fail_new_run(state:&AppState,routine:&Routine,reason:String)->axum::response::Response{
     let run=state.routine_runs().lock().await.start(routine,now_ms()).await.ok();
     if let Some(run)=run{fail_with_history(state,routine,&run.id,reason.clone()).await}else{crate::app::error_response(axum::http::StatusCode::CONFLICT,"routine_failed",&reason,None)}
 }
@@ -103,7 +106,7 @@ async fn fail_with_history(state:&AppState,routine:&Routine,run_id:&str,reason:S
     crate::app::error_response(axum::http::StatusCode::CONFLICT,"routine_failed",&reason,None)
 }
 
-/// Claim this exact due slot, then invoke the runner. This is what de-dups a
+
 /// fast second timer tick while the first precheck has not yet sent its prompt.
 pub async fn claim_routine(state:&AppState,routine_id:&str,slot:Option<i64>,now:i64)->Option<Routine>{
     let mut store=state.routines().lock().await;

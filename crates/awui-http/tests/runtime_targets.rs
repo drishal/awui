@@ -244,3 +244,22 @@ async fn unfinished_history_fails_once_on_startup_without_touching_finished_reco
     assert!(recovered.is_hidden("fake:one"));
     let _=std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn failures_before_a_launch_have_real_history_reasons(){
+    let app=fixture().await;
+    for (id,harness,workspace) in [("no-harness","not-a-harness",app.workspace.id.clone()),("no-workspace","fake","not-open".to_string())] {
+        let routine:awui_http::routines::Routine=serde_json::from_value(json!({
+            "id":id,"name":id,"prompt":"go","harnessId":harness,"workspaceId":workspace,"cadence":{"kind":"hourly","minute":30}
+        })).unwrap();
+        app.state.routines().lock().await.save(serde_json::from_value(json!({
+            "id":id,"name":id,"prompt":"go","harnessId":harness,"workspaceId":workspace,"cadence":{"kind":"hourly","minute":30}
+        })).unwrap(),0).await.unwrap();
+        assert!(awui_http::runtime_runs::run_now(&app.state,&routine,&routine.prompt).await.is_err());
+        let runs=app.state.routine_runs().lock().await.list(Some(id),1);
+        assert_eq!(runs.len(),1);
+        assert_eq!(runs[0].outcome,Outcome::Failed);
+        assert!(runs[0].ended_at.is_some());
+        assert_eq!(app.state.routines().lock().await.get(id).unwrap().last_run_outcome,Some(Outcome::Failed));
+    }
+}

@@ -608,7 +608,7 @@ impl RoutineRuns {
         store
     }
 
-    /// Record an actual external runner's start. The unported run route never calls this.
+    /// Record an actual external runner's start. The shared runtime calls this on all its launch paths.
     pub async fn start(&mut self, routine: &Routine, at: i64) -> Result<RoutineRun, String> {
         let run = RoutineRun {
             id: unique_id(&self.runs.iter().map(|run| run.id.clone()).collect()),
@@ -1497,6 +1497,18 @@ async fn save_routine(State(state): State<AppState>, req: Request<axum::body::Bo
     }
     if input.until.is_some_and(|until| until <= now) {
         return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_expiry", "The expiry has already passed", None);
+    }
+    if input.bot_id.is_some() && input.room_id.is_some() {
+        return crate::app::error_response(StatusCode::BAD_REQUEST,"bot_and_room","Choose either a bot or a room, not both",None);
+    }
+    if let Some(bot_id)=&input.bot_id {
+        let Some(bot)=state.boards().bot(bot_id) else {return crate::app::error_response(StatusCode::NOT_FOUND,"no_bot","No such bot profile",None)};
+        if bot.harness_id!=input.harness_id {
+            return crate::app::error_response(StatusCode::BAD_REQUEST,"bot_harness_mismatch",&format!("\"{}\" runs on {}; the routine names {}",bot.name,bot.harness_id,input.harness_id),None);
+        }
+    }
+    if input.room_id.as_ref().is_some_and(|room|state.boards().room(room).is_none()) {
+        return crate::app::error_response(StatusCode::NOT_FOUND,"no_room","No such room",None);
     }
     if state.workspaces().get(&input.workspace_id).await.is_err() {
         return crate::app::error_response(StatusCode::NOT_FOUND, "unknown_workspace", "Open the workspace again", None);

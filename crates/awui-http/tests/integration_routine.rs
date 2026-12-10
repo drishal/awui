@@ -15,7 +15,7 @@ async fn start()->App{
     let orch=awui_http::orchestration::OrchestrationService::open(chats.clone(),vec![adapter.clone(),other.clone()],&config.state_dir,port,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
     let runner=awui_core::github::Runner::default();let(workspaces,_)=awui_core::workspaces::Workspaces::create(&[root.clone()],root.join("home")).await;
     let options=awui_http::app::AppOptions{config:config.clone(),web:Default::default(),secret:vec![1;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(awui_http::terminal::Terminals::new()),workspaces:Arc::new(workspaces),chats:chats.clone(),harnesses:vec![adapter.status(),other.status()],adapters:vec![adapter.clone(),other.clone()],github:runner.clone(),trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner.clone())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner,&config.state_dir.join("pr-stacks.json"))),orchestration:Some(orch),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
-    let board=Board::open(Some(root.join("boards.json")));board.create_bot("Atlas","fake",&serde_json::Map::new()).unwrap();
+    let board=Board::open(Some(root.join("boards.json")));board.create_bot("Atlas","fake",&serde_json::Map::new()).unwrap();board.create_bot("Scout","fake-b",&serde_json::Map::new()).unwrap();
     let (router,_state)=awui_http::app::build_app(options,awui_http::invites::InviteStore::open(None),board,awui_core::saved_prompts::SavedPrompts::open(None));
     let handle=tokio::spawn(async move{let _=axum::serve(listener,router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;});
     let parent=chats.create(adapter.as_ref(),awui_core::workspaces::WorkspaceInfo{id:"project".into(),path:root.to_string_lossy().into(),name:"project".into(),direnv:None});parent.attach_bot("missing-not-used","Atlas","fake");
@@ -103,4 +103,30 @@ async fn heartbeat_cancellation_cannot_cross_native_sessions(){
     assert_eq!(status,200);
     let stored:Value=serde_json::from_str(&std::fs::read_to_string(app.root.join("state/heartbeats.json")).unwrap()).unwrap();
     assert!(stored["heartbeats"][&id]["cancelledAt"].is_number());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn save_refuses_ambiguous_or_stale_routine_targets(){
+    let app=Arc::new(start().await);
+    let workspace=awui_core::workspaces::workspace_id(&app.root);
+    let(_,bots)=request(app.as_ref(),"GET","/api/bots",None,None).await;
+    let scout=bots.as_array().unwrap().iter().find(|bot|bot["harnessId"]=="fake-b").unwrap()["id"].as_str().unwrap().to_string();
+    let routine=json!({"name":"Stale","prompt":"safe","harnessId":"fake","workspaceId":workspace,"cadence":{"kind":"daily","hour":9,"minute":0},"botId":"missing-not-used"});
+    for (patch,expected,code) in [
+        (serde_json::Map::new(),404,"no_bot"),
+        (serde_json::Map::from_iter([("botId".to_string(),json!(scout))]),400,"bot_harness_mismatch"),
+        (serde_json::Map::from_iter([("botId".to_string(),json!(null)),("roomId".to_string(),json!("not-a-room"))]),404,"no_room"),
+    ] {
+        let mut body=routine.as_object().unwrap().clone();
+        body.extend(patch);
+        let(status,answer)=request(app.as_ref(),"PUT","/api/routines",Some(Value::Object(body)),None).await;
+        assert_eq!(status,expected,"{answer}");
+        assert_eq!(answer["code"],code,"{answer}");
+    }
+    let with_room=json!({"botId":"missing-not-used","roomId":"not-a-room"});
+    let mut body=routine.as_object().unwrap().clone();
+    body.extend(with_room.as_object().unwrap().clone());
+    let(status,answer)=request(app.as_ref(),"PUT","/api/routines",Some(Value::Object(body)),None).await;
+    assert_eq!(status,400,"{answer}");
+    assert_eq!(answer["code"],"bot_and_room","{answer}");
 }
