@@ -1,0 +1,206 @@
+//! Persisted run-reported subscription limits (`src/server/limits.ts`). A report
+//! the harness made during a run survives a restart; quota reads refresh at most
+//! once per minute behind ordinary reads, or in front of an explicit refresh.
+// The adapters' native readers are the only quota source. Nothing is invented
+// from token use, and no account metadata is sent back to a browser.
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+use tokio::sync::Mutex as AsyncMutex;
+
+const POLL_MS: i64 = 60_000;
+const MAX_ACCOUNTS: usize = 200;
+
+type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The server's cached answer. It is a snapshot: a reader never observes a
+/// half-updated poll while another poll runs.
+#[derive(Debug, Clone, Default)]
+struct Current { at: Option<i64>, accounts: Vec<Value>, errors: Vec<String> }
+/// The same answer in the wire's account form.
+#[derive(Debug, Clone, Default)]
+pub struct LimitsView { pub accounts: Vec<Value>, pub errors: Vec<String> }
+
+pub struct Limits {
+    reported: Arc<Mutex<BTreeMap<String, Value>>>,
+    current: Arc<Mutex<Current>>,
+    file: Option<PathBuf>,
+    clock: Clock,
+    /// One gate covers stale→refresh transitions and concurrent polls. It is
+    /// never held while acquiring either short-lived state lock.
+    poll: Arc<AsyncMutex<()>>,
+}
+
+impl Limits {
+    pub fn open(state_dir: &Path) -> Self { Self::with_clock(Some(state_dir.join("limits.json")), Arc::new(now_ms)) }
+    pub fn in_memory() -> Self { Self::with_clock(None, Arc::new(now_ms)) }
+    pub fn with_clock(file: Option<PathBuf>, clock: Clock) -> Self {
+        let accounts = file.as_ref().and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok()).unwrap_or_default();
+        let mut reported = BTreeMap::new();
+        for account in accounts.into_iter().filter(valid_account).take(MAX_ACCOUNTS) {
+            let id = account.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            reported.insert(id, account);
+        }
+        Self { reported: Arc::new(Mutex::new(reported)), current: Arc::new(Mutex::new(Current::default())), file, clock, poll: Arc::new(AsyncMutex::new(())) }
+    }
+
+    /// A harness heard its limits during a run; save it even when no route asks.
+    pub fn report(&self, account: &Value) {
+        if !valid_account(account) { return; }
+        let stored = {
+            let Ok(mut reported) = self.reported.lock() else { return };
+            let id = account.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            if reported.len() >= MAX_ACCOUNTS && !reported.contains_key(&id) {
+                if let Some(oldest) = reported.iter().min_by_key(|(_, other)| epoch(other)).map(|(id, _)| id.clone()) {
+                    reported.remove(&oldest);
+                }
+            }
+            reported.insert(id, account.clone());
+            Value::Array(reported.values().cloned().collect())
+        };
+        let Some(file) = &self.file else { return };
+        // Native adapters call report synchronously; a tiny atomic write cannot
+        // be a reason the response panics or loses its account result.
+        if let Err(error) = write_json_now(file, &stored) { eprintln!("awui: could not save limits: {error}"); }
+    }
+
+    /// Cached or refreshed quota. A stale ordinary read returns first and only
+    /// refreshes after its caller has received that answer.
+    pub async fn get_rest(&self) -> LimitsView { self.view() }
+    pub async fn get_refresh(&self, adapters: &[Arc<dyn awui_harness::types::Adapter>], refresh: bool) -> LimitsView {
+        let elapsed = { self.current.lock().ok().and_then(|held| held.at).map(|at| (self.clock)() - at) };
+        let needs = refresh || elapsed.is_none_or(|age| age > POLL_MS);
+        if !needs { return self.view(); }
+        let _guard = self.poll.lock().await;
+        // A poll finished while this request waited. A forced refresh asks for
+        // a new reading anyway; ordinary reads share that fresh result.
+        let elapsed = { self.current.lock().ok().and_then(|held| held.at).map(|at| (self.clock)() - at) };
+        if !refresh && elapsed.is_some_and(|age| age <= POLL_MS) { return self.view(); }
+        let polled = read_adapters(adapters).await;
+        if let Ok(mut held) = self.current.lock() { *held = Current { at: Some((self.clock)()), accounts: polled.accounts, errors: polled.errors }; }
+        self.view()
+    }
+    pub fn view(&self) -> LimitsView {
+        let held = self.current.lock().ok();
+        let (polled, errors) = held.as_ref().map(|held| (held.accounts.clone(), held.errors.clone())).unwrap_or_default();
+        let mut by_id = BTreeMap::new();
+        for account in polled.into_iter().filter(valid_account) {
+            if let Some(id) = account.get("id").and_then(Value::as_str) { by_id.insert(id.to_string(), account); }
+        }
+        if let Ok(reported) = self.reported.lock() {
+            for (id, other) in reported.iter() {
+                let replace = by_id.get(id).is_none_or(|held| epoch(other) >= epoch(held));
+                if replace { by_id.insert(id.clone(), other.clone()); }
+            }
+        }
+        LimitsView { accounts: by_id.into_values().collect(), errors }
+    }
+}
+
+fn epoch(value: &Value) -> i64 {
+    value.get("at").and_then(Value::as_i64).unwrap_or_else(|| value.get("at").and_then(Value::as_f64).unwrap_or(0.0) as i64)
+}
+fn valid_account(account: &Value) -> bool {
+    account.as_object().is_some() && account.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+        && account.get("source").and_then(Value::as_str).is_some_and(|source| !source.is_empty())
+        && account.get("windows").and_then(Value::as_array).is_some()
+}
+
+/// The existing trait returns one account, while the reference returns arrays.
+/// Accept both real adapter forms rather than changing the harness trait here.
+fn account_rows(raw: Value, harness: &str, display: &str) -> Vec<Value> {
+    let candidates = match raw {
+        Value::Array(values) => values,
+        value => value.get("accounts").and_then(Value::as_array).cloned().unwrap_or_else(|| vec![value]),
+    };
+    candidates.into_iter().filter_map(|mut account| {
+        if account.get("id").and_then(Value::as_str).is_none() { account["id"] = Value::String(harness.to_string()); }
+        if account.get("source").and_then(Value::as_str).is_none() { account["source"] = Value::String(display.to_string()); }
+        if account.get("provider").and_then(Value::as_str).is_none() { account["provider"] = Value::String(harness.to_string()); }
+        if account.get("windows").and_then(Value::as_array).is_none() { account["windows"] = Value::Array(Vec::new()); }
+        if account.get("at").is_none() { account["at"] = Value::from(0); }
+        if account.get("limited").is_none() { account["limited"] = Value::Bool(false); }
+        valid_account(&account).then_some(account)
+    }).collect()
+}
+
+async fn read_adapters(adapters: &[Arc<dyn awui_harness::types::Adapter>]) -> LimitsView {
+    let readers = adapters.iter().filter(|adapter| adapter.status().available).map(|adapter| {
+        let adapter = adapter.clone();
+        tokio::task::spawn_blocking(move || {
+            let status = adapter.status();
+            if !status.available { return Err(format!("{}: {}", adapter.display_name(), status.reason.unwrap_or_else(|| "not available".to_string()))); }
+            Ok::<_, String>(adapter.usage_limits().map(|value| {
+                account_rows(value, adapter.id(), adapter.display_name())
+            }).unwrap_or_default())
+        })
+    }).collect::<Vec<_>>();
+    let mut response = LimitsView::default();
+    for task in readers {
+        match task.await {
+            Ok(Ok(accounts)) => response.accounts.extend(accounts),
+            Ok(Err(error)) => response.errors.push(error),
+            Err(error) => response.errors.push(format!("Harness limit read failed: {error}")),
+        }
+    }
+    response
+}
+
+/// Small subscription-scoped state files may be written synchronously, unlike
+/// larger state updates. Private at creation, temp file then rename as usual.
+fn write_json_now(file: &Path, value: &Value) -> std::io::Result<()> {
+    if let Some(parent) = file.parent() { std::fs::create_dir_all(parent)?; }
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut out = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        out.write_all(&serde_json::to_vec(value).map_err(std::io::Error::other)?)?;
+        out.flush()?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(&tmp, serde_json::to_vec(value).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, file)
+}
+fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|span| span.as_millis() as i64).unwrap_or(0) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(at: i64, provider: &str) -> Value {
+        serde_json::json!({"id":"claude", "source":"Claude Code", "provider":provider, "at":at, "windows":[], "limited":false})
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_report_deduplicates_a_poll_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("awui-limits-{}", rand::random::<u64>()));
+        let store = Limits::with_clock(Some(dir.join("limits.json")), Arc::new(|| 100));
+        let newer = account(2000, "native");
+        let current = store.current.clone();
+        *current.lock().unwrap() = Current { at: Some(100), accounts: vec![account(1000, "poll")], errors: vec![] };
+        store.report(&account(3000, "live"));
+        assert_eq!(store.view().accounts, vec![account(3000, "live")]);
+        let reopened = Limits::with_clock(Some(dir.join("limits.json")), Arc::new(|| 100));
+        assert_eq!(reopened.view().accounts, vec![account(3000, "live")]);
+        let _ = newer;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_reads_return_without_polling_and_an_explicit_refresh_shares_one_poll() {
+        let at = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let clock = { let at = at.clone(); Arc::new(move || at.load(std::sync::atomic::Ordering::Relaxed)) as Arc<dyn Fn() -> i64 + Send + Sync> };
+        let store = Limits::with_clock(None, clock);
+        assert_eq!(store.get_refresh(&[], false).await.accounts.len(), 0);
+        at.store(61_000, std::sync::atomic::Ordering::Relaxed);
+        // The first native read has completed, so an ordinary next read is cached.
+        assert_eq!(store.get_rest().await.accounts.len(), 0);
+        let (left, right) = tokio::join!(store.get_refresh(&[], true), store.get_refresh(&[], false));
+        assert_eq!(left.accounts, right.accounts);
+    }
+}

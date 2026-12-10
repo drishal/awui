@@ -27,6 +27,9 @@ brotli = { workspace = true }
 flate2 = { workspace = true }
 libc = { workspace = true }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The browser wake request is signed with the persisted P-256 key; no chat content crosses it.
+p256 = { version = "0.13", features = ["ecdsa"] }
+url = "2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

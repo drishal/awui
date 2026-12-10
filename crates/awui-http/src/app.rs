@@ -125,6 +125,9 @@ struct Inner {
     orchestration: crate::orchestration::ChatCredentials,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
+    /// Recent notifications, subscription keys, and quota readings for the whole app.
+    notifier: crate::notify::Notifier,
+    limits: std::sync::Arc<crate::limits::Limits>,
 }
 
 /// The router's shared state.
@@ -233,7 +236,9 @@ impl AppState {
         };
         chats.set_normalizer(normalizer.clone());
         let orchestration = options.orchestration.clone();
-        let chats = options.chats.clone();
+        let _chats = options.chats.clone();
+        let notifier = crate::notify::Notifier::open(&options.config.state_dir);
+        let limits = std::sync::Arc::new(crate::limits::Limits::open(&options.config.state_dir));
         let state = Self {
             inner: Arc::new(Inner {                options,
                 normalizer,
@@ -264,6 +269,8 @@ impl AppState {
                 project_config_trust,
                 races,
                 presets: std::sync::Mutex::new(loaded_presets),
+                notifier,
+                limits,
             }),
         };
         state.ensure_pr_watch_polling();
@@ -535,6 +542,9 @@ impl AppState {
         &self.inner.options.adapters
     }
 
+    pub fn notifier(&self) -> &crate::notify::Notifier { &self.inner.notifier }
+    pub fn limits(&self) -> &std::sync::Arc<crate::limits::Limits> { &self.inner.limits }
+
     pub fn version(&self) -> &str {
         &self.inner.options.version
     }
@@ -699,6 +709,9 @@ pub fn build_app(
             get(race_member_diff),
         )
         .route("/api/push/key", get(push_key))
+        .route("/api/push/subscribe", post(push_subscribe))
+        .route("/api/push/unsubscribe", post(push_unsubscribe))
+        .route("/api/push/test", post(push_test))
         .route("/api/settings/restart", post(restart))
         .route("/api/settings/normalizer/test", post(normalizer_test))
         .route(
@@ -837,6 +850,7 @@ pub fn build_app(
         .route("/theme.css", get(theme_css))
         // Each area's own routes: they state their grants, shapes, and refusals.
         .merge(crate::routines::routes())
+        .merge(crate::notify::routes())
         .merge(crate::unported_guards::routes());
     let router = Router::new()
         .merge(api)
@@ -8303,24 +8317,11 @@ async fn limits(State(state): State<AppState>, req: Request) -> Response {
         return refusal;
     }
     // Native queries run on the blocking pool; they read the harness's own account state, never
-    // an awui store that could invent token use. No answer means the harness has no limits reader.
-    let mut accounts = Vec::new(); let mut errors = Vec::new(); let mut waiting = Vec::new();
-    for adapter in state.adapters().iter().cloned() {
-        waiting.push(tokio::task::spawn_blocking(move || {
-            let status = adapter.status();
-            if !status.available { return Err(format!("{}: {}", adapter.display_name(), status.reason.unwrap_or_else(|| "not available".to_string()))) }
-            Ok::<_, String>((adapter.id().to_string(), adapter.usage_limits()))
-        }));
-    }
-    for task in waiting {
-        match task.await {
-            Ok(Ok((id, Some(account)))) => accounts.push((id, account)),
-            Ok(Ok((_, None))) => {}
-            Ok(Err(error)) => errors.push(error),
-            Err(error) => errors.push(format!("Harness limit read failed: {error}")),
-        }
-    }
-    Json(json!({ "accounts": accounts.into_iter().map(|(_, account)| account).collect::<Vec<_>>(), "errors": errors })).into_response()
+    // an awui store that could invent token use. A forced refresh waits, a route reader just asks.
+    let service = state.limits().clone();
+    let adapters = state.adapters().to_vec();
+    let result = tokio::spawn(async move { service.get_refresh(&adapters, true).await }).await.unwrap_or_default();
+    Json(json!({ "accounts": result.accounts, "errors": result.errors })).into_response()
 }
 
 async fn list_races(State(state): State<AppState>, req: Request) -> Response {
@@ -8708,12 +8709,46 @@ fn read_options() -> awui_core::git::Options<'static> { awui_core::git::Options 
 fn read_detach() -> awui_core::git::Options<'static> { awui_core::git::Options { ok_exit: &[1], ..read_options() } }
 
 
-/// `GET /api/push/key`: the VAPID public key a browser subscribes with (not ported yet).
+/// `GET /api/push/key`: the VAPID public key a browser subscribes with.
 async fn push_key(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(json!({ "key": null })).into_response()
+    Json(json!({ "key": state.notifier().public_key() })).into_response()
+}
+
+async fn push_body(req: Request) -> Result<Value, Response> { read_json_body(req, 16 * 1024).await }
+async fn push_subscribe(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match push_body(req).await { Ok(body) => body, Err(response) => return response };
+    let Some(endpoint) = body.get("endpoint").and_then(Value::as_str).filter(|endpoint| endpoint.len() <= 2048) else { return error_response(StatusCode::BAD_REQUEST,"invalid_request","endpoint: a URL of at most 2048 characters is required",None); };
+    if let Some(problem) = crate::notify::push_endpoint_problem(endpoint) { return error_response(StatusCode::UNPROCESSABLE_ENTITY, "bad_push_endpoint", problem, None); }
+    match state.notifier().subscribe(endpoint) {
+        Ok(()) => Json(json!({"ok":true})).into_response(),
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "push_subscription_failed", message, None),
+    }
+}
+async fn push_unsubscribe(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match push_body(req).await { Ok(body) => body, Err(response) => return response };
+    let Some(endpoint) = body.get("endpoint").and_then(Value::as_str).filter(|endpoint| endpoint.len() <= 2048) else { return error_response(StatusCode::BAD_REQUEST,"invalid_request","endpoint: a URL of at most 2048 characters is required",None); };
+    match state.notifier().unsubscribe(endpoint) {
+        Ok(()) => Json(json!({"ok":true})).into_response(),
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "push_subscription_failed", message, None),
+    }
+}
+async fn push_test(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match push_body(req).await { Ok(body) => body, Err(response) => return response };
+    let endpoint = match body.get("endpoint") {
+        None => None,
+        Some(Value::String(endpoint)) if endpoint.len() <= 2048 => Some(endpoint.as_str()),
+        _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "endpoint: an optional URL of at most 2048 characters", None),
+    };
+    match state.notifier().notify(crate::notify::NewNote::done("", None, "awui", "Notifications work on this device"), endpoint) {
+        Some(note) => Json(note).into_response(),
+        None => error_response(StatusCode::BAD_REQUEST, "bad_push_test", "Cannot record that notification", None),
+    }
 }
 
 /// `POST /api/settings/restart`: only a supervisor can bring the server back.

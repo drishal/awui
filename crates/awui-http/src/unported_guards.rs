@@ -51,8 +51,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/page-guest", get(page_guest))
         .route("/api/page-guest/document/{renderId}", get(page_guest_document))
         // A stored image, by id.
-        // What the notifier has said recently: no notifier, so nothing.
-        .route("/api/notifications", get(notifications))
+// --- held forms ---
         // A held interaction form, and the tasks and runs a chat's calls produced.
         .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form))
     // The review pair is implemented by orchestration_routes; the other guards stay.
@@ -273,25 +272,6 @@ async fn page_guest(State(state): State<AppState>) -> Response {
 async fn page_guest_document(State(state): State<AppState>) -> Response {
     let _ = &state;
     refusal(401, "guest_required", "That link needs its guest token")
-}
-
-// --- images and notices -----------------------------------------------------
-
-
-/// `GET /api/notifications`: what the notifier said since `?since=`. This server
-/// runs no notifier, so there is nothing to report.
-async fn notifications(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    Json(json!({ "notes": [], "now": now_ms() })).into_response()
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 // --- held forms -------------------------------------------------------------
