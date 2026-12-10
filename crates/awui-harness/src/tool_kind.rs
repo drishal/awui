@@ -96,7 +96,7 @@ fn awui_opencode_tool<'a>(name: &'a str, letter: char) -> Option<&'a str> {
     if tool.is_empty() { None } else { Some(tool) }
 }
 
-fn awui_opencode_family(name: &str) -> Option<&'static str> {
+pub fn awui_opencode_family(name: &str) -> Option<&'static str> {
     if awui_opencode_tool(name, 'r').is_some() {
         return Some("render");
     }

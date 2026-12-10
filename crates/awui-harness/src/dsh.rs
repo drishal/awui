@@ -262,7 +262,7 @@ impl DshAdapter {
         if !self.flow_enabled() { return None }
         let plugin = crate::acp::extension_file("acp-flow.mjs");
         if !plugin.is_file() { return None }
-        let mut args = self.argv(); args.push("--dump-config".into());
+        let mut args = vec!["--profile".into(),"acp".into(),"--dump-config".into()]; args.extend(self.args.clone());
         let (ok, stdout, _) = execute(&self.command, &args, cwd, &self.child_env(), PROBE).ok()?;
         if !ok || stdout.contains("!!js ") { return None }
         let tree: Value = serde_norway::from_slice(stdout.as_bytes()).ok()?;
@@ -327,7 +327,7 @@ struct DshState {
     tools: Mutex<HashMap<String, (String, Value)>>, kinds: Mutex<HashMap<String, String>>, open_tools: Mutex<HashSet<String>>,
     permissions: Mutex<HashMap<String, Permission>>, context: Mutex<Option<(f64, f64)>>,
     flow: AtomicBool, assistant_open: AtomicBool, streamed: Mutex<Streamed>, committed: Mutex<Option<Streamed>>, commit_at: Mutex<Option<Instant>>,
-    turn_open: AtomicBool,
+    turn_open: AtomicBool, turn_error: Mutex<Option<String>>,
 }
 impl DshState {
     fn client(&self) -> Arc<Client> { self.connection.lock().unwrap().client.clone() }
@@ -491,10 +491,12 @@ impl LiveChat for DshChat {
                 state.send(HarnessEvent::Settled);
                 return;
             }
+            *state.turn_error.lock().unwrap() = None;
             state.turn_open.store(true, Ordering::SeqCst);
             let result = state.client().call("session/prompt", json!({"sessionId":state.native_id.lock().unwrap().clone(),"prompt":[{"type":"text","text":text}]})).await;
             if let Err(error) = result {
-                if state.turn_open.load(Ordering::SeqCst) { state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); }
+                let last = state.turn_error.lock().unwrap().take();
+                if last.as_deref() != Some(error.as_str()) { state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); }
             }
             state.complete_turn();
         });
@@ -572,6 +574,18 @@ impl Adapter for DshAdapter {
     }
     fn default_model(&self, _cwd: &Path) -> Option<Value> { None }
     fn history(&self, cwd: &Path, id: &str) -> Vec<Value> { read_session(&self.agent(), cwd, id).map(|(_, items, _, _)| items).unwrap_or_default() }
+    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
+    fn native_usage(&self, cwd: &Path, id: &str) -> Vec<UsageEntry> {
+        self.usage_entries(cwd,id).unwrap_or_default().into_iter().map(|entry|UsageEntry {
+            at:entry.get("at").and_then(Value::as_i64).unwrap_or(0),
+            model:entry.get("model").and_then(Value::as_str).map(str::to_string),
+            input:entry.get("input").and_then(Value::as_i64).unwrap_or(0),
+            cached_input:entry.get("cachedInput").and_then(Value::as_i64).unwrap_or(0),
+            cache_write:entry.get("cacheWrite").and_then(Value::as_i64).unwrap_or(0),
+            output:entry.get("output").and_then(Value::as_i64).unwrap_or(0),
+            cost:entry.get("cost").and_then(Value::as_f64),
+        }).collect()
+    }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let agent = self.agent();
         let roots = roots.iter().map(|root| realpath(root)).collect::<Vec<_>>();
@@ -610,7 +624,7 @@ impl Adapter for DshAdapter {
             native_id:Mutex::new(resume.unwrap_or_default().into()), connection:Mutex::new(connection.clone()), accepting:AtomicBool::new(false), ready:Notify::new(), ready_done:AtomicBool::new(false), ready_signal:Mutex::new(None), failed:Mutex::new(None), disposed:AtomicBool::new(false),
             events, cwd:cwd.to_path_buf(), agent:self.agent(), config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), models:Mutex::new(ModelCatalog::default()), images:AtomicBool::new(false),
             tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(HashSet::new()), permissions:Mutex::new(HashMap::new()), context:Mutex::new(None),
-            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), turn_open:AtomicBool::new(false),
+            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None),
         });
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         *state.ready_signal.lock().unwrap() = Some(ready_tx);
@@ -618,7 +632,9 @@ impl Adapter for DshAdapter {
         tokio::spawn(drive(self.clone(), state.clone(), connection, updates, cwd.to_path_buf(), options.tool_env.unwrap_or_default(), resume.map(str::to_string)));
         if !options.deferred {
             // An ordinary open's first snapshot has DSH's real defaults; a deferred resume gets its log now.
-            let _ = ready_rx.recv_timeout(READY);
+            // Waiting here must not pin a worker's runtime: `drive` performs the handshake
+            // asynchronously, and must start before this bounded readiness wait returns.
+            let _ = tokio::task::block_in_place(|| ready_rx.recv_timeout(READY));
         }
         (Box::new(chat), rx)
     }
@@ -642,7 +658,12 @@ impl Adapter for DshAdapter {
         }
         let package = self.agent().join("profiles/acp/node_modules/@deepseek-ai/dsh-acp-app/package.json");
         let bundle = std::fs::read(package).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value| value.get("version").and_then(Value::as_str).map(str::to_string));
-        if let Some(bundle) = bundle.filter(|bundle| !out.version.as_ref().is_some_and(|version| bundle == version)) { out.warnings.push(format!("The ACP profile's bundle is {bundle} but dsh is {}; reinstall it with `{setup}`.", out.version.clone().unwrap_or_default())); }
+        if let Some(bundle) = bundle.filter(|bundle| !out.version.as_ref().is_some_and(|version| bundle == version)) {
+            let reason = format!("The ACP profile's bundle is {bundle} but dsh is {}; reinstall it with `{setup}`.", out.version.clone().unwrap_or_default());
+            out.available = false;
+            out.reason = Some(reason.clone());
+            out.warnings.push(reason);
+        }
         out
     }
 }
@@ -701,6 +722,28 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         state.ready_now(None);
         break;
     }
+    let client = state.client();
+    let folding = state.clone();
+    client.fold_answers(move |answer| {
+        if let Err(error) = answer {
+            *folding.turn_error.lock().unwrap() = Some(error.clone());
+            if folding.turn_open.load(Ordering::SeqCst) { folding.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error }); }
+        }
+        // Complete here only for this turn. The ordinary call may still report its error afterward.
+        folding.complete_turn();
+    });
+    let folding = state.clone();
+    client.fold_frames(move |event| match event {
+        In::Notify { method, params } if method == FLOW_METHOD => folding.on_flow(&params),
+        In::Notify { method, params } if method == "session/update" => {
+            if !params.get("sessionId").and_then(Value::as_str).is_some_and(|id|id != folding.native_id.lock().unwrap().as_str()) {
+                if let Some(update) = dsh_transcript::update_of(&json!({"method":method,"params":params})) { folding.on_update(update); }
+            }
+        }
+        In::Request { id, method, params } if method == "session/request_permission" => permission(&folding,id,&params),
+        In::Request { id, method, .. } => folding.client().refuse(&id,&method),
+        _ => {}
+    });
     loop {
         let deadline = state.commit_at.lock().unwrap().as_ref().map(|at| tokio::time::Instant::from_std(*at));
         let commit = async { if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await } else { std::future::pending::<()>().await } };
@@ -711,10 +754,12 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
             incoming = updates.recv() => {
                 let Some(incoming) = incoming else { break };
                 match incoming {
+                    // Frames queued before the live sink was installed still need the usual fold.
                     In::Notify { method, params } if method == FLOW_METHOD => state.on_flow(&params),
                     In::Notify { method, params } if method == "session/update" => {
-                        if params.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != state.native_id.lock().unwrap().as_str()) { continue }
-                        if let Some(update) = dsh_transcript::update_of(&json!({"method":method,"params":params})) { state.on_update(update); }
+                        if !params.get("sessionId").and_then(Value::as_str).is_some_and(|id|id != state.native_id.lock().unwrap().as_str()) {
+                            if let Some(update) = dsh_transcript::update_of(&json!({"method":method,"params":params})) { state.on_update(update); }
+                        }
                     }
                     In::Request { id, method, params } if method == "session/request_permission" => permission(&state, id, &params),
                     In::Request { id, method, .. } => state.client().refuse(&id, &method),
@@ -853,7 +898,8 @@ mod live {
         std::fs::create_dir_all(package.parent().unwrap()).unwrap();
         std::fs::write(package,json!({"name":"@deepseek-ai/dsh-acp-app","version":"0.1.0"}).to_string()).unwrap();
         let warning = scene.adapter.status();
-        assert!(warning.available);
+        assert!(!warning.available);
+        assert!(warning.reason.as_deref().is_some_and(|reason|reason.contains("bundle is 0.1.0")));
         assert!(warning.warnings.join(" ").contains("bundle is 0.1.0"));
         assert!(warning.warnings.join(" ").contains("plugin --profile acp add"));
         let missing = DshAdapter::new(scene._scratch.path.clone(),scene._scratch.path.join("missing").to_string_lossy().into_owned(),vec![],scene.adapter.env.clone(),scene.adapter.state_dir.clone());
@@ -888,7 +934,9 @@ mod live {
         let resumed = scene.chats.create_with(&scene.adapter,scene.workspace.clone(),Some(&id),scene.adapter.history(scene.path(),&id));
         assert_eq!(resumed.session_id().unwrap().split_once(':').unwrap().1.to_string(),id);
         assert_eq!(resumed.items().iter().filter(|item|item["kind"]=="user").count(),1);
-        scene.wait(||resumed.snapshot()["usage"]["turns"]==1,3).await;
+        // A deferred resume already has its file's usage. Wait for this session's idle
+        // handshake, not a historical assistant row, before continuing the native log.
+        scene.wait(||resumed.status()==crate::chats::Status::Idle && resumed.snapshot()["config"]["model"].is_string(),3).await;
         assert_eq!(resumed.snapshot()["usage"]["turns"],1);
         resumed.send_with_images("image please",vec![json!({"mimeType":"image/png","data":"aGk="})]);
         assert!(resumed.items().iter().any(|item|item["kind"]=="notice"&&item["text"].as_str().is_some_and(|text|text.contains("cannot take images"))));

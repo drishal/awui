@@ -19,6 +19,11 @@ impl Connection {
         let bytes = http::call(&self.base, method, path, &request)?;
         if bytes.is_empty() { Ok(Value::Null) } else { serde_json::from_slice(&bytes).map_err(|error| error.to_string()) }
     }
+    /// Whether the child this connection was made for is still running. An attached server has
+    /// no child of ours, so only a failed call can tell it is gone.
+    fn alive(&self) -> bool {
+        self.child.lock().ok().and_then(|mut child| child.as_mut().map(|child| matches!(child.try_wait(), Ok(None)))).unwrap_or(true)
+    }
     fn catalog(&self, cwd: &str) -> Result<Value, String> {
         let location = location_query(cwd);
         let raw_models = self.call("GET", &format!("/api/model?{location}"), None)?.get("data").cloned().unwrap_or_else(|| json!([]));
@@ -40,7 +45,9 @@ impl Connection {
 /// without duplicating server connections or accidentally mixing session ids.
 struct OwnedToolServer { name:String, config:Value }
 struct ChatState {
-    conn: Connection,
+    /// The adapter's shared server, resolved per call: a restarted child must not strand a chat
+    /// on a dead connection.
+    server: Arc<Server>,
     cwd: String,
     record: Mutex<Value>,
     catalog: Mutex<Value>,
@@ -57,6 +64,7 @@ struct ChatState {
     tokens: Mutex<u64>,
     streamed: Mutex<String>,
     starting_stream: Mutex<bool>,
+    disposed: std::sync::atomic::AtomicBool,
     tool_env: Vec<(String,String)>,
     tool_servers: Mutex<Option<Vec<OwnedToolServer>>>,
 }
@@ -66,19 +74,21 @@ pub struct OpenCodeAdapter {
     pub id: String,
     pub display_name: String,
     pub program: String,
-    connection: Arc<Mutex<Option<Connection>>>,
+    server: Arc<Server>,
     env: awui_core::user_config::EnvMap,
 }
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         let program = std::env::var("OPENCODE_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "opencode".to_string());
-        Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, connection: Arc::new(Mutex::new(None)), env: Default::default() }
+        let adapter = Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, server: Arc::new(Server::default()), env: Default::default() };
+        adapter.server.set_program(adapter.program.clone());
+        adapter
     }
     /// An attached server for one test or caller, without mutating the process environment.
     pub fn with_external(base_url:&str,password:&str)->Self {
-        let mut adapter=Self::new();
+        let adapter=Self::new();
         if let Ok(base)=http::parse_base(base_url){
-            adapter.connection=Arc::new(Mutex::new(Some(Connection { child:Arc::new(Mutex::new(None)),base,password:password.into() })));
+            adapter.server.attach(Connection { child:Arc::new(Mutex::new(None)),base,password:password.into() });
         }
         adapter
     }
@@ -86,16 +96,108 @@ impl OpenCodeAdapter {
     pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> Self {
         let mut adapter = Self::new();
         if let Some(launch) = launch {
-            if let Some(command) = &launch.command { adapter.program = command.clone(); }
+            adapter.set_program(launch.command.clone().unwrap_or_else(|| adapter.program.clone()));
             adapter.env = launch.env.clone();
+            adapter.server.set_env(launch.env.clone());
         }
         adapter
     }
-    /// The one OpenCode server, attached or started once. A blank server never
-    /// hides the error: it refuses catalogs and no chat pretends to be working.
-    fn connect(&self, cwd: &std::path::Path) -> Option<Connection> {
+    /// The shared server's working directory, as the reference's home folder is.
+    pub fn with_launch_dir(self, dir: impl Into<std::path::PathBuf>) -> Self { self.server.set_launch_dir(dir); self }
+    fn set_program(&mut self, program: String) { self.program = program.clone(); self.server.set_program(program); }
+    /// The one OpenCode server, attached or started once, restarted when its child died.
+    fn connect(&self, cwd: &std::path::Path) -> Option<Connection> { self.server.current(cwd) }
+}
+
+/// The one `opencode serve` every chat shares. Its runtime MCP set and its sessions live in the
+/// child, so when it exits under open chats the next call starts another; a chat that names a
+/// stale session finds it again in the restarted server's own store.
+#[derive(Default)]
+struct Server {
+    connection: Mutex<Option<Connection>>,
+    program: Mutex<String>,
+    env: Mutex<awui_core::user_config::EnvMap>,
+    launch_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Every live chat's session with the rules its chat writes there (None: it was given no
+    /// tools). Recorded before the rules go on the wire, so the guard below can tell a chat's own
+    /// session from one OpenCode made by itself.
+    sessions: Mutex<std::collections::HashMap<String,Option<Vec<Value>>>>,
+    /// Whether the one created-session observer has been started. With no tools on the server there
+    /// is nothing to refuse, so it starts with the first tooled chat.
+    watching: std::sync::atomic::AtomicBool,
+}
+impl Server {
+    fn attach(&self, connection: Connection) { if let Ok(mut slot)=self.connection.lock() { *slot=Some(connection); } }
+    fn set_program(&self, program: String) { if let Ok(mut own)=self.program.lock() { *own=program; } }
+    fn set_env(&self, env: awui_core::user_config::EnvMap) { if let Ok(mut own)=self.env.lock() { *own=env; } }
+    fn set_launch_dir(&self, dir: impl Into<std::path::PathBuf>) { let dir=dir.into(); if let Ok(mut slot)=self.launch_dir.lock() { *slot=Some(dir); } }
+    fn shutdown(&self) {
+        if let Ok(slot)=self.connection.lock()
+            && let Some(connection)=slot.as_ref()
+            && let Ok(mut child)=connection.child.lock()
+            && let Some(child)=child.as_mut()
+        {
+            // A child that already exited (a restart, a kill) is only waited on, never signalled.
+            if matches!(child.try_wait(), Ok(None)) { let _=child.kill(); }
+            let _=child.wait();
+        }
+    }
+    fn note_session(self: &Arc<Self>, session_id: &str, rules: Option<Vec<Value>>) {
+        let tooled = rules.is_some();
+        if let Ok(mut sessions)=self.sessions.lock() { sessions.insert(session_id.to_string(),rules); }
+        // OpenCode's own task tool creates child sessions, and a client of the server can make one
+        // too; a session with no rule allows every tool, so one awui did not scope could call a
+        // chat's `awui-o-<id>_delegate_task` with that chat's token.
+        if tooled && !self.watching.swap(true,std::sync::atomic::Ordering::SeqCst) { Self::watch_created(Arc::clone(self)); }
+    }
+    fn forget_session(&self, session_id: &str) { if let Ok(mut sessions)=self.sessions.lock() { sessions.remove(session_id); } }
+    fn session_rules(&self, session_id: &str) -> Option<Option<Vec<Value>>> {
+        self.sessions.lock().ok()?.get(session_id).cloned()
+    }
+    /// Scope a session no chat of ours opened. A child keeps its parent's rules (OpenCode copies
+    /// them when it creates it), so a child of a chat gets that chat's pair — its own tools still
+    /// run — and anything else gets the bare deny. A session a chat does own is left alone: its
+    /// chat writes its own pair.
+    fn scope_created(&self, conn: &Connection, session_id: &str, parent_id: Option<&str>) {
+        if self.session_rules(session_id).is_some() { return }
+        let Ok(record)=conn.call("GET",&format!("/api/session/{session_id}"),None) else { return };
+        // The chat may have registered its session while this read was on its way: its rules win.
+        if self.session_rules(session_id).is_some() { return }
+        let current=record.get("data").and_then(|data|data.get("permissions")).and_then(Value::as_array).cloned().unwrap_or_default();
+        // Already refusing awui's servers: a chat's pair or a copy of its parent's. Never narrowed
+        // here — an allow in there is a chat's own tools.
+        if crate::opencode_tools::denies_awui(&current) { return }
+        let rules=parent_id.and_then(|parent|self.session_rules(parent)).flatten().unwrap_or_else(||vec![crate::opencode_tools::deny_rule()]);
+        let wanted=crate::opencode_tools::scoped_rules(&current,&rules);
+        if crate::opencode_tools::same_rules(&current,&wanted) { return }
+        let _=conn.call("PATCH",&format!("/api/session/{session_id}"),Some(json!({"permissions":wanted})));
+    }
+
+    /// One observer for the whole server: the sessions OpenCode creates on its own are scoped here,
+    /// once, so no chat races another chat wiring the same session.
+    fn watch_created(server: Arc<Server>) {
+        std::thread::spawn(move || loop {
+            let Some(conn)=server.current(std::path::Path::new(".")) else { std::thread::sleep(std::time::Duration::from_millis(200)); continue };
+            let request=http::Request::default().basic("opencode",&conn.password);
+            let Ok(lines)=http::stream(&conn.base,"/api/event",&request) else { std::thread::sleep(std::time::Duration::from_millis(80)); continue };
+            for line in lines {
+                let Ok(event)=serde_json::from_str::<Value>(&line) else { continue };
+                if event.get("type").and_then(Value::as_str)!=Some("session.created") { continue }
+                let Some(id)=event.get("data").and_then(|data|data.get("sessionID")).and_then(Value::as_str) else { continue };
+                let parent=event.get("data").and_then(|data|data.get("parentID")).and_then(Value::as_str).map(str::to_string);
+                server.scope_created(&conn,id,parent.as_deref());
+            }
+        });
+    }
+    /// The live connection: an attached one, our own while its child runs, or a fresh start.
+    fn current(&self, cwd: &std::path::Path) -> Option<Connection> {
         let mut slot = self.connection.lock().ok()?;
-        if let Some(connection) = slot.clone() { return Some(connection); }
+        if let Some(connection) = slot.as_ref() {
+            let attached = connection.child.lock().ok().is_some_and(|child| child.is_none());
+            if attached || connection.alive() { return Some(connection.clone()); }
+            // Our own child exited (it took its MCP set and its run with it): start another.
+            *slot = None;
+        }
         if let Ok(url) = std::env::var("OPENCODE_URL") {
             let base = http::parse_base(&url).ok()?;
             let connection = Connection { child: Arc::new(Mutex::new(None)), base,
@@ -103,12 +205,24 @@ impl OpenCodeAdapter {
             *slot = Some(connection.clone());
             return Some(connection);
         }
-        // OpenCode reports its bound address on stdout. `--port 0` lets the OS
-        // choose it; the fixture also ignores arbitrary numeric port arguments.
+        // OpenCode reports its bound address on stdout. `--port 0` lets the OS choose it, so no
+        // port is ever guessed or held across tests. The server serves every project; it starts in
+        // the reference's home folder unless a caller names one.
         let password = format!("awui-{}",std::process::id());
-        let mut command = Command::new(&self.program);
+        // The reference serves every project from the home folder, so the server belongs to none;
+        // a test or caller may name another start.
+        let start = self.launch_dir.lock().ok().and_then(|dir|dir.clone())
+            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
+            .unwrap_or_else(|| cwd.to_path_buf());
+        let program = self.program.lock().map(|program|program.clone()).ok()?;
+        let mut command = Command::new(program);
         command.args(["serve","--hostname","127.0.0.1","--port","0"])
-            .current_dir(cwd).env_clear().envs(crate::launch::child_env(&self.env.0)).env("OPENCODE_SERVER_PASSWORD",&password)
+            .current_dir(start).env_clear();
+        {
+            let env = self.env.lock().ok()?;
+            command.envs(crate::launch::child_env(&env.0));
+        }
+        command.env("OPENCODE_SERVER_PASSWORD",&password)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().ok()?;
         let mut stdout = child.stdout.take()?;
@@ -139,24 +253,16 @@ impl OpenCodeAdapter {
         Some(connection)
     }
 }
+impl Drop for Server {
+    /// The last owner reaps the child, whether that is the adapter or a lingering chat.
+    fn drop(&mut self) { self.shutdown(); }
+}
 /// The server says which OS-assigned port it got. Nothing else in stdout is
 /// interpreted as a URL or reproduced in a log.
 fn reported_url(line: &str) -> Option<String> {
     let at = line.find("http://127.0.0.1:")?;
     let found: String = line[at..].chars().take_while(|c|c.is_ascii_alphanumeric()||matches!(c,':'|'/'|'.'|'-'|'_')).collect();
     if found == "http://127.0.0.1:" { None } else { Some(found) }
-}
-impl Drop for OpenCodeAdapter {
-    fn drop(&mut self) {
-        if let Ok(connection) = self.connection.lock()
-            && let Some(connection) = connection.as_ref()
-            && let Ok(mut child) = connection.child.lock()
-            && let Some(child) = child.as_mut()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
 }
 fn wait_catalog(connection:&Connection, cwd:&str)->Option<Value> {
     let until=std::time::Instant::now()+std::time::Duration::from_secs(25);
@@ -173,11 +279,11 @@ impl Adapter for OpenCodeAdapter {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             supports_steer:true, supports_follow_up:true, supports_thinking_level:true,
-            supports_thinking_default:true, supports_compact:false, supports_extensions:false,
-            supports_interactive_requests:true, supports_rename:false, supports_model_selection:true,
-            supports_fork:false, supports_branches:false, supports_read_only_open:false, read_only_harness:false,
-            supports_account_selection:false, supports_handoff:false, supports_rewind:false,
-            supports_html_render:false, supports_queue_edit:false, supports_permission_mode:false,
+            supports_thinking_default:true, supports_compact:true, supports_extensions:false,
+            supports_interactive_requests:true, supports_rename:true, supports_model_selection:true,
+            supports_fork:true, supports_branches:false, supports_read_only_open:false, read_only_harness:false,
+            supports_account_selection:false, supports_handoff:false, supports_rewind:true,
+            supports_html_render:crate::opencode_tools::render_available(), supports_queue_edit:true, supports_permission_mode:false,
             supports_agent_selection:true, supports_resume_command:false, jobs_survive_restart:false,
             supports_project_folders:true, web_only:false,
         }
@@ -233,6 +339,20 @@ impl Adapter for OpenCodeAdapter {
         if !matches { return Vec::new(); }
         messages::transcript_of(&read_messages(&connection,native_id))
     }
+    /// A fork is OpenCode's own copy, before the prompt after `through_turns` (the whole session at
+    /// zero). OpenCode keeps the child in its own store; the source is never rewritten.
+    fn fork_session(&self, cwd: &std::path::Path, native_id: &str, through_turns: u32) -> Result<String, String> {
+        let Some(connection) = self.connect(cwd) else { return Err("OpenCode's server is gone".to_string()) };
+        let record = connection.call("GET",&format!("/api/session/{native_id}"),None).ok().and_then(|response| response.get("data").cloned()).ok_or_else(||"Session not found in this project's OpenCode sessions".to_string())?;
+        let location = record.get("location").and_then(|location|location.get("directory")).and_then(Value::as_str).unwrap_or("");
+        let matches = std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_some_and(|(session,project)|session==project);
+        if !matches { return Err("Session not found in this project's OpenCode sessions".to_string()) }
+        let before = messages::prompt_ids(&read_messages(&connection,native_id)).into_iter().nth(through_turns as usize);
+        let body = before.map(|before|json!({"before":before})).unwrap_or_else(||json!({}));
+        let forked = connection.call("POST",&format!("/api/session/{native_id}/fork"),Some(body)).map_err(|error|error)?;
+        let id = forked.get("data").and_then(|data|data.get("id")).and_then(Value::as_str).filter(|id|!id.is_empty()).ok_or_else(||"OpenCode made no copy".to_string())?;
+        Ok(id.to_string())
+    }
     fn open(&self, resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
         let Some(conn) = self.connect(cwd) else {
@@ -250,18 +370,24 @@ impl Adapter for OpenCodeAdapter {
         let usage = messages::usage_totals(&prior);
         let session_id = resume.unwrap_or("").to_string();
         let state = Arc::new(ChatState {
-            conn,cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
+            server:Arc::clone(&self.server),cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
             creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),
             todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(std::collections::HashMap::new()),
             tokens:Mutex::new(usage.input+usage.cache_read+usage.cache_write+usage.output),
-            streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),
+            streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),disposed:std::sync::atomic::AtomicBool::new(false),
             tool_env: options.tool_env.unwrap_or_default(),
             tool_servers: Mutex::new(None),
         });
         if resume.is_some() {
             let id=state.session.lock().map(|id|id.clone()).unwrap_or_default();
+            // Scoped before the event stream opens, so a resumed turn is never unobserved.
+            register_tools(&state);
             wire_tools(&state,&id);
             let _ = state.events.send(HarnessEvent::Session { native_id:id });
+        } else if crate::opencode_tools::open_code_tools(&state.tool_env).is_some() {
+            // Register this chat's servers now (its session is made on the first prompt, and the
+            // guard needs them on the shared server before that). A chat with no tools registers none.
+            register_tools(&state);
         }
         start_events(state.clone());
         (Box::new(OpenCodeChat { shared:state }),rx)
@@ -272,14 +398,20 @@ impl Adapter for OpenCodeAdapter {
 struct BrokenChat { session: String }
 impl LiveChat for BrokenChat { fn native_id(&self) -> String { self.session.clone() } fn prompt(&self,_:String,_:Option<&'static str>) {} fn stop(&self) {} }
 
+impl ChatState {
+    /// The shared server as it stands now. Resolved per call, so a chat outlives a restart of the
+    /// one child: its sessions come back from the harness's own store on the new server.
+    fn conn(&self) -> Option<Connection> { self.server.current(std::path::Path::new(&self.cwd)) }
+}
 
 impl OpenCodeChat {
     pub fn remove_tools(&self) {
         let owned=self.shared.tool_servers.lock().unwrap().take().unwrap_or_default();
+        let Some(conn)=self.shared.conn() else { return };
         for server in owned {
             if server.config["type"]!="local" {continue;}
             let route=format!("/api/experimental/mcp/{}?{}",server.name,location_query(&self.shared.cwd));
-            let _=self.shared.conn.call("DELETE",&route,None);
+            let _=conn.call("DELETE",&route,None);
         }
     }
     fn config(&self) -> Value {
@@ -305,8 +437,10 @@ impl OpenCodeChat {
             let id = ensure_session(Arc::clone(&shared)).await;
             if id.is_none() { let _ = shared.events.send(HarnessEvent::Settled); return; }
             let id = id.unwrap_or_default();
+            // Before the turn, so the tools are in the session's set even after a server restart.
+            register_tools(&shared);
             wire_tools(&shared,&id);
-            let conn = shared.conn.clone();
+            let Some(conn) = shared.conn() else { let _ = shared.events.send(HarnessEvent::Settled); return; };
             let mut body = json!({"text":text});
             if let Some(delivery) = delivery { body["delivery"] = json!(delivery); }
             let answer = tokio::task::spawn_blocking(move || conn.call("POST",&format!("/api/session/{id}/prompt"),Some(body))).await;
@@ -324,7 +458,8 @@ impl OpenCodeChat {
         // A choice before the first prompt is applied by ensure_session's single
         // create request. Do not manufacture a native session by changing a chip.
         if !id.is_empty() {
-            let response = self.shared.conn.call("POST",&format!("/api/session/{id}/agent"),Some(json!({"agent":role})));
+            let Some(conn)=self.shared.conn() else { return false };
+            let response = conn.call("POST",&format!("/api/session/{id}/agent"),Some(json!({"agent":role})));
             if response.is_err() { return false; }
         }
         if let Ok(mut record) = self.shared.record.lock() { record["agent"] = json!(role); }
@@ -335,7 +470,10 @@ impl OpenCodeChat {
         // Handle an ordinary model/effort request only when the model string is valid.
         if let Some(reference) = model_patch(self,patch) {
             let id = self.wait_identity();
-            if !id.is_empty() && self.shared.conn.call("POST",&format!("/api/session/{id}/model"),Some(json!({"model":reference}))).is_err() { return false; }
+            if !id.is_empty() {
+                let Some(conn)=self.shared.conn() else { return false };
+                if conn.call("POST",&format!("/api/session/{id}/model"),Some(json!({"model":reference}))).is_err() { return false; }
+            }
             if let Ok(mut record) = self.shared.record.lock() { record["model"] = reference; }
             return true;
         }
@@ -348,9 +486,10 @@ impl LiveChat for OpenCodeChat {
     fn native_id(&self) -> String { self.wait_identity() }
     fn subagent_transcript(&self, parent: &str, child: &str) -> Option<Vec<Value>> {
         if !child.starts_with("ses_") || !child.chars().skip(4).all(|ch| ch.is_ascii_alphanumeric()) { return None; }
-        let info = self.shared.conn.call("GET", &format!("/api/session/{child}"), None).ok()?;
+        let conn = self.shared.conn()?;
+        let info = conn.call("GET", &format!("/api/session/{child}"), None).ok()?;
         if info.get("data").and_then(|s| s.get("parentID")).and_then(Value::as_str) != Some(parent) { return None; }
-        Some(messages::transcript_of(&read_messages(&self.shared.conn, child)))
+        Some(messages::transcript_of(&read_messages(&conn, child)))
     }
     fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
     fn prompt(&self, text:String,_source:Option<&'static str>) { self.send(text,None); }
@@ -358,17 +497,55 @@ impl LiveChat for OpenCodeChat {
     fn follow_up(&self,text:String)->bool { self.send(text,Some("queue"));true }
     fn compact(&self,_instructions:Option<&str>)->bool {
         let id=self.wait_identity();if id.is_empty(){return false}
-        if !self.shared.conn.call("POST",&format!("/api/session/{id}/compact"),Some(json!({}))).is_ok() { return false }
+        let Some(conn)=self.shared.conn() else { return false };
+        if conn.call("POST",&format!("/api/session/{id}/compact"),Some(json!({}))).is_err() { return false }
         let _ = self.shared.events.send(HarnessEvent::Notice {level:NoticeLevel::Info,text:"Compacted conversation".into()});true
     }
     fn stop(&self) {
         let id = self.wait_identity();
-        let connection = self.shared.conn.clone();
+        if id.is_empty() { return; }
+        let Some(connection) = self.shared.conn() else { return };
         let _ = tokio::task::spawn_blocking(move || { let _=connection.call("POST",&format!("/api/session/{id}/interrupt"),Some(json!({}))); });
+    }
+    /// Take back every queued prompt and queue these instead.
+    fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
+        let Some(conn)=self.shared.conn() else { return false };
+        let id=self.wait_identity();
+        let queued=self.shared.inbox.lock().map(|inbox|inbox.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        for inbox_id in queued {
+            let _=conn.call("DELETE",&format!("/api/session/{id}/inbox/{inbox_id}"),None);
+            if let Ok(mut inbox)=self.shared.inbox.lock() { inbox.remove(&inbox_id); }
+        }
+        for text in steering { self.send(text.clone(),Some("steer")); }
+        for text in follow_up { self.send(text.clone(),Some("queue")); }
+        true
+    }
+    fn rename(&self, name: &str) -> bool {
+        let id = self.wait_identity();
+        if id.is_empty() { return false; }
+        let Some(conn)=self.shared.conn() else { return false };
+        conn.call("PATCH",&format!("/api/session/{id}"),Some(json!({"title":name}))).is_ok()
+    }
+    /// Revert the session to before prompt `turn` (the conversation only), then run `text` in its
+    /// place. Text only: the reference passes images too, but this port's rewind carries text.
+    fn rewind(&self, turn: u64, text: String) -> bool {
+        let id = self.wait_identity();
+        if id.is_empty() { return false; }
+        let Some(conn)=self.shared.conn() else { return false };
+        let target = messages::prompt_ids(&read_messages(&conn,&id)).into_iter().nth(turn.saturating_sub(1) as usize);
+        let Some(target)=target else { return false };
+        if conn.call("POST",&format!("/api/session/{id}/revert/stage"),Some(json!({"messageID":target,"files":false}))).is_err() { return false }
+        let _=conn.call("POST",&format!("/api/session/{id}/revert/commit"),Some(json!({})));
+        self.send(text,None);
+        true
     }
     fn dispose(&self) {
         let _ = self.stop();
         self.remove_tools();
+        self.shared.disposed.store(true,std::sync::atomic::Ordering::Relaxed);
+        // The rules stay on the session (an "always" answer does too); only our note of it goes.
+        let id = self.wait_identity();
+        if !id.is_empty() { self.shared.server.forget_session(&id); }
     }
     fn models(&self)->Option<Value> { self.shared.catalog.lock().ok().and_then(|catalog|catalog.get("models").cloned()) }
     
@@ -382,11 +559,12 @@ impl LiveChat for OpenCodeChat {
     }
     fn todos(&self)->Vec<TodoItem> { self.shared.todos.lock().map(|todos|todos.clone()).unwrap_or_default() }
     fn commands(&self)->Vec<Value> {
-        self.shared.conn.call("GET",&format!("/api/command?{}",location_query(&self.shared.cwd)),None).ok()
+        let Some(conn)=self.shared.conn() else { return Vec::new() };
+        conn.call("GET",&format!("/api/command?{}",location_query(&self.shared.cwd)),None).ok()
             .and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
     }
     fn respond(&self,request:&str,answer:Value) {
-        let connection = self.shared.conn.clone();
+        let Some(connection) = self.shared.conn() else { return };
         let sid = self.wait_identity();
         let forms = Arc::clone(&self.shared.forms);
         let request_id = request.to_string();
@@ -458,22 +636,47 @@ fn read_messages(connection:&Connection,native_id:&str)->Vec<Value> {
     response.ok().and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
 }
 
-/// One chat's tools are awui's bridge processes on the shared native server. Every prompt passes
-/// here (including after a restart), so registration cannot become dead when OpenCode loses its set.
+/// Scope one session to this chat's tool servers: its own pair allowed, every other awui server
+/// denied. OpenCode copies a parent's rules to a child, but nothing scopes a session another client
+/// created, and a session with no rule allows every tool — another chat's bridge would run with that
+/// chat's token. Called on open, before each turn, and for a session this chat resumes.
 fn wire_tools(shared: &Arc<ChatState>, session_id: &str) {
-    let Some((servers, rules)) = crate::opencode_tools::open_code_tools(&shared.tool_env).or_else(||Some((Vec::new(),vec![crate::opencode_tools::deny_rule()]))) else { return };
-    // Always write this chat's deny first. A chat with no tokens can never reach a different chat's server.
-    if let Err(_) = shared.conn.call("PATCH",&format!("/api/session/{session_id}"),Some(json!({"permissions":rules}))) { return }
-    let mut owned=shared.tool_servers.lock().unwrap();
+    if session_id.is_empty() { return }
+    let rules = crate::opencode_tools::open_code_tools(&shared.tool_env).map(|(_,rules)|rules)
+        .unwrap_or_else(||vec![crate::opencode_tools::deny_rule()]);
+    // Recorded before the rules go on the wire, so the server's guard on created sessions never
+    // narrows the rules this chat is about to write.
+    shared.server.note_session(session_id,Some(rules.clone()));
+    scope_session(shared,session_id,&rules);
+}
+
+/// Register this chat's servers on the shared server. Re-adding an unchanged config keeps its
+/// connection, and a restart has cleared the runtime set, so this is written again on every turn
+/// rather than tracked as done. A chat given no tools registers none, so a bridge never runs alone.
+fn register_tools(shared: &Arc<ChatState>) {
+    let Some((servers,_)) = crate::opencode_tools::open_code_tools(&shared.tool_env) else { return };
+    let Some(conn)=shared.conn() else { return };
+    let mut owned=shared.tool_servers.lock().unwrap_or_else(|error|error.into_inner());
+    owned.get_or_insert_with(Vec::new).clear();
     for (name,config) in servers {
-        if owned.as_ref().is_some_and(|servers|servers.iter().any(|owned|owned.name==name)) { continue }
-        let route=format!("/api/experimental/mcp/{name}?{}",crate::opencode::location_query(&shared.cwd));
-        if shared.conn.call("PUT",&route,Some(json!({"type":"local","config":config.clone()}))).is_ok() {
-            owned.get_or_insert_with(Vec::new).push(OwnedToolServer{name,config});
-        } else {
-            eprintln!("awui's tools could not be registered on OpenCode; the chat will continue without them");
+        let route=format!("/api/experimental/mcp/{}?{}",name,location_query(&shared.cwd));
+        match conn.call("PUT",&route,Some(json!({"type":"local","config":config.clone()}))) {
+            Ok(_) => owned.get_or_insert_with(Vec::new).push(OwnedToolServer{name,config}),
+            Err(error) => eprintln!("awui's tools could not be registered on OpenCode; the chat will continue without them ({error})"),
         }
     }
+}
+
+/// Write these rules onto the session in front of anything awui did not write. The rule check is
+/// last-match-wins, so a broad allow an "always" answer appended must stay before the deny.
+fn scope_session(shared: &Arc<ChatState>, session_id: &str, rules: &[Value]) {
+    let Some(conn)=shared.conn() else { return };
+    let stored = conn.call("GET",&format!("/api/session/{session_id}"),None).ok()
+        .and_then(|record|record.get("data").and_then(|data|data.get("permissions")).and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    let wanted = crate::opencode_tools::scoped_rules(&stored,rules);
+    if crate::opencode_tools::same_rules(&stored,&wanted) { return }
+    let _=conn.call("PATCH",&format!("/api/session/{session_id}"),Some(json!({"permissions":wanted})));
 }
 
 async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
@@ -494,7 +697,12 @@ async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
         if let Some(model)=record.get("model").filter(|model|!model.is_null()) { body["model"]=model.clone(); }
         if let Some(agent)=record.get("agent").and_then(Value::as_str).filter(|agent|!agent.is_empty()) { body["agent"]=json!(agent); }
     }
-    let conn=shared.conn.clone();
+    let Some(conn)=shared.conn() else {
+        if let Ok(mut creating)=shared.creating.lock() {*creating=false;}
+        shared.ready.notify_waiters();
+        let _=shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"OpenCode's server is gone".to_string() });
+        return None
+    };
     let result=tokio::task::spawn_blocking(move || conn.call("POST","/api/session",Some(body))).await;
     match result {
         Ok(Ok(response))=>{
@@ -515,27 +723,34 @@ async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
     (!identifier.is_empty()).then_some(identifier)
 }
 
-/// Start the stream before the first prompt. Event ownership is by native session,
-/// so a child delegate can't publish its answer on the parent's conversation.
+/// Start the stream before the first prompt. Event ownership is by native session, so a child
+/// delegate can't publish its answer on the parent's conversation. The stream follows a restarted
+/// server: its events are the live ones, and the session it carried is still the chat's own.
 fn start_events(shared:Arc<ChatState>) {
     if let Ok(mut starting)=shared.starting_stream.lock() {
         if *starting {return;}
         *starting=true;
     }
     std::thread::spawn(move || {
+        let mut seen: Option<(String,u16)> = None;
         loop {
-            let request=http::Request::default().basic("opencode",&shared.conn.password);
-            let Ok(lines)=http::stream(&shared.conn.base,"/api/event",&request) else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
+            if shared.disposed.load(std::sync::atomic::Ordering::Relaxed) { return }
+            let Some(conn)=shared.conn() else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
+            // Only re-open when the server endpoint actually changed; a dropped stream on a live
+            // server is retried against the same one.
+            let endpoint=(conn.base.host.clone(),conn.base.port);
+            if seen.as_ref()==Some(&endpoint) { std::thread::sleep(std::time::Duration::from_millis(200)); }
+            seen=Some(endpoint);
+            let request=http::Request::default().basic("opencode",&conn.password);
+            let Ok(lines)=http::stream(&conn.base,"/api/event",&request) else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
             for line in lines {
                 let Ok(mut event)=serde_json::from_str::<Value>(&line) else {continue};
                 if !belongs(&shared,&event) {continue;}
                 let kind=event.get("type").and_then(Value::as_str).unwrap_or("").to_string();
                 let data=event.get("data").cloned().unwrap_or(Value::Null);
-                if kind=="session.created" {
-                    // Children inherit this chat’s pair; another native session gets only the bare deny.
-                    wire_tools(&shared,data.get("sessionID").and_then(Value::as_str).unwrap_or(""));
-                    continue
-                }
+                // A child (or a session another client made) is scoped by the server's one observer:
+                // it keeps its parent's pair or gets the bare deny, and never takes this chat's own.
+                if kind=="session.created" {continue}
                 let now=chrono_now();
                 if kind=="session.inbox.enqueued" || kind=="session.inbox.delivered" {
                     let mut inbox = shared.inbox.lock().unwrap_or_else(|error|error.into_inner());
@@ -584,7 +799,7 @@ fn start_events(shared:Arc<ChatState>) {
                     if let Some(args)=event["data"]["input"].as_object_mut() {
                         if name.to_ascii_lowercase().contains("todo")&&args.get("todos").is_some() {if let Ok(mut todos)=shared.todos.lock() {*todos=updates::todos_of(&args["todos"]);}}
                     }
-                    if crate::subagents::is_agent_tool(&name.to_ascii_lowercase()) {
+                    if crate::opencode_messages::is_agent_call(&name) {
                         let agent = event.get("data").and_then(|data|data.get("input")).and_then(|input|input.get("agent").or_else(||input.get("subagent_type"))).and_then(Value::as_str)
                             .map(str::to_string);
                         if let Some(agent) = agent {
@@ -615,6 +830,16 @@ fn start_events(shared:Arc<ChatState>) {
                         });
                     }
                     continue;
+                }
+                if kind == "session.tool.success" || kind == "session.tool.failed" {
+                    // The result event does not repeat the call's name or agent; its `called` event did.
+                    let call = data.get("id").and_then(Value::as_str).unwrap_or("");
+                    if let Some(name) = shared.tools.lock().ok().and_then(|tools| tools.get(call).cloned()) {
+                        event["data"]["_openCodeName"] = json!(name);
+                    }
+                    if let Some(agent) = shared.delegations.lock().ok().and_then(|calls| calls.get(call).cloned()) {
+                        event["data"]["_openCodeAgent"] = json!(agent);
+                    }
                 }
                 for folded in updates::fold_event(&event,&id,&mut streamed) {let _=shared.events.send(folded);}
                 if kind == "session.tool.success" || kind == "session.tool.failed" {
@@ -658,39 +883,226 @@ fn model_patch(chat:&OpenCodeChat,patch:&Value)->Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One shared scripted server on an OS-chosen port, and the scratch folder it serves. Its pid
+    /// is in the state file, so a test can end it and watch a chat survive the restart.
+    struct Scene {
+        _scratch: crate::testing::Scratch,
+        child: Option<std::process::Child>,
+        state: std::path::PathBuf,
+        chats: crate::chats::Chats,
+        adapter: OpenCodeAdapter,
+    }
+    impl Scene {
+        /// A server a test spawned and attached to (its pid is in the state file).
+        fn new(label: &str) -> Scene {
+            let fixture = fixture();
+            let scratch = crate::testing::Scratch::new(label);
+            let state = scratch.path.join("state.json");
+            let password = format!("awui-test-{label}");
+            let mut child = std::process::Command::new("node").arg(&fixture).args(["serve"])
+                .env("OPENCODE_SERVER_PASSWORD",&password).env("FAKE_OPENCODE_STATE",&state)
+                .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
+            let mut first = String::new();
+            std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
+            let at = first.find("http://").expect("the stand-in announces a URL");
+            let url = first[at..].trim().to_string();
+            let adapter = OpenCodeAdapter::with_external(&url,&password);
+            Scene { child:Some(child), state, adapter, chats: crate::chats::Chats::new(), _scratch: scratch }
+        }
+        /// A server the adapter starts itself (the executable fixture, via its shebang), so its death
+        /// and restart are the adapter's to notice.
+        fn spawned(label: &str) -> Scene {
+            let scratch = crate::testing::Scratch::new(label);
+            let state = scratch.path.join("state.json");
+            let adapter = OpenCodeAdapter::with_launch(Some(&awui_core::user_config::LaunchSetting {
+                command: Some(fixture().to_string_lossy().into_owned()), args: Vec::new(),
+                env: [("FAKE_OPENCODE_STATE".to_string(), state.to_string_lossy().into_owned())].into_iter().collect(),
+            })).with_launch_dir(&scratch.path);
+            Scene { child: None, state, adapter, chats: crate::chats::Chats::new(), _scratch: scratch }
+        }
+        fn path(&self) -> &std::path::Path { &self._scratch.path }
+        fn adapter(&self) -> &OpenCodeAdapter { &self.adapter }
+        /// A chat through the registry with its own tool tokens (or none), so the reducer is real.
+        fn chat(&self, tools: Option<Vec<(String,String)>>) -> std::sync::Arc<crate::chats::Chat> {
+            self.chats.create_with_options(&self.adapter, self.workspace(), None, Vec::new(), Some(crate::types::OpenChat { tool_env: tools, ..Default::default() }))
+        }
+        fn workspace(&self) -> awui_core::workspaces::WorkspaceInfo {
+            awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:self.path().to_string_lossy().to_string(),name:"scratch".into(), direnv: None }
+        }
+        fn state(&self) -> Value { std::fs::read_to_string(&self.state).ok().and_then(|raw|serde_json::from_str(&raw).ok()).unwrap_or(Value::Null) }
+        fn permissions(&self, session: &str) -> Vec<Value> { self.state()["sessions"][session]["permissions"].as_array().cloned().unwrap_or_default() }
+        /// Distinct servers registered (a turn re-adds an unchanged one, so raw count grows).
+        fn mcp_adds(&self) -> usize { self.state()["mcpAdds"].as_array().map_or(0,|all|all.iter().filter_map(|add|add["server"].as_str()).collect::<std::collections::BTreeSet<_>>().len()) }
+        /// Every PUT recorded, re-adds included.
+        fn mcp_puts(&self) -> usize { self.state()["mcpAdds"].as_array().map_or(0,|all|all.len()) }
+        fn pid(&self) -> Option<i32> { self.state()["pid"].as_i64().map(|pid|pid as i32) }
+    }
+    impl Drop for Scene { fn drop(&mut self) { if let Some(child)=self.child.as_mut() { let _=child.kill(); let _=child.wait(); } } }
+    /// The stand-in's path; it carries a `node` shebang and is executable.
+    fn fixture() -> std::path::PathBuf {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
+        assert!(file.exists(), "the OpenCode stand-in is missing");
+        file
+    }
+
+    fn tokens(n: u8) -> Vec<(String,String)> {
+        vec![
+            ("AWUI_RENDER_URL".into(),"http://127.0.0.1:4783/api/render".into()),
+            ("AWUI_RENDER_TOKEN".into(),format!("{n}").repeat(32)),
+            ("AWUI_ORCH_URL".into(),"http://127.0.0.1:4783/api/orchestration".into()),
+            ("AWUI_ORCH_TOKEN".into(),format!("{}",n+100).repeat(32)),
+        ]
+    }
+    async fn until(mut test: impl FnMut()->bool) {
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(8);
+        while !test() { if std::time::Instant::now()>=deadline { panic!("timed out") } tokio::time::sleep(std::time::Duration::from_millis(15)).await; }
+    }
+    fn answered(chat:&crate::chats::Chat,text:&str)->bool { chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some(text)) }
+    fn done_with(chat:&crate::chats::Chat,text:&str)->bool { chat.status()==crate::chats::Status::Idle && answered(chat,text) }
+
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
-            conn:Connection { child:Arc::new(Mutex::new(None)),base:http::Base{host:"127.0.0.1".into(),port:0,prefix:String::new()},password:String::new() },
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            server:Arc::new(Server::default()),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
     }
     #[test] fn location_encoding_never_leaves_spaces() { assert!(!location_query("/tmp/space dir").contains(' ')); }
 
-    #[tokio::test]
-    async fn the_scripted_server_reports_a_child_and_reads_its_transcript() {
-        use crate::chats::Chats;
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
-        if !fixture.exists() { return; }
-        let scratch = crate::testing::Scratch::new("opencode-live");
-        let password = "awui-test";
-        let mut child = std::process::Command::new("node").arg(fixture).args(["serve"])
-            .env("OPENCODE_SERVER_PASSWORD",password).env("FAKE_OPENCODE_STATE",scratch.path.join("state.json"))
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
-        let mut first = String::new();
-        std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
-        let at = first.find("http://").expect("the stand-in announces a URL");
-        let url = first[at..].trim().to_string();
-        let adapter = OpenCodeAdapter::with_external(&url,password);
-        let chats = Chats::new();
-        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(), direnv: None });
+    /// Two chats share the one server but not the tools: the neighbour's bridge is refused on this
+    /// chat's session by its own deny, and no card is raised for it.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn one_chat_cannot_call_another_chats_tool_server() {
+        let scene=Scene::new("opencode-cross");
+        let first=scene.chat(Some(tokens(1)));
+        let second=scene.chat(Some(tokens(3)));
+        first.send("hello");
+        second.send("hello");
+        until(|| scene.mcp_adds()==4 && first.status()==crate::chats::Status::Idle && second.status()==crate::chats::Status::Idle).await;
+        // The server's own registry gives each chat its own pair, named for its tokens.
+        let adds=scene.state()["mcpAdds"].as_array().cloned().unwrap_or_default();
+        let server_for=|token:String| adds.iter()
+            .find(|add|add["config"]["environment"].as_object().is_some_and(|env|env.get("AWUI_RENDER_TOKEN").and_then(Value::as_str)==Some(token.as_str())))
+            .and_then(|add|add["server"].as_str().map(str::to_string)).expect("a render server");
+        let ours=server_for(format!("{}",1).repeat(32));
+        let theirs=server_for(format!("{}",3).repeat(32));
+        assert_ne!(ours,theirs);
+        // This chat runs its own tool without a card; the neighbour's call is denied.
+        first.send(&format!("mcpcall {ours}_render_html"));
+        until(|| first.status()==crate::chats::Status::Idle && first.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("tool"))).await;
+        assert_eq!(first.items().iter().find(|item|item.get("kind").and_then(Value::as_str)==Some("tool")).map(|item|item["status"].clone()),Some(json!("done")));
+        second.send(&format!("mcpcall {ours}_render_html"));
+        until(|| second.status()==crate::chats::Status::Idle && second.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("tool"))).await;
+        let refused=second.items().into_iter().find(|item|item.get("kind").and_then(Value::as_str)==Some("tool")).expect("the refused call");
+        assert_eq!(refused["status"],json!("error"));
+        assert_eq!(refused["output"],json!("Denied"));
+        assert!(second.items().iter().all(|item|item.get("kind").and_then(Value::as_str)!=Some("request")));
+    }
+
+    /// A session OpenCode creates by itself (a child, another client's session) is scoped: a child
+    /// keeps its parent's pair, a stray gets the bare deny, and neither can reach the chat's token.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_child_keeps_its_parents_rules_and_a_stray_session_is_refused() {
+        let scene=Scene::new("opencode-created");
+        let chat=scene.chat(Some(tokens(1)));
         chat.send("delegate");
-        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
-        while std::time::Instant::now()<deadline {
-            if chat.status()==crate::chats::Status::Idle && chat.items().iter().any(|item|item.get("subagents").and_then(|runs|runs.get("runs")).and_then(Value::as_array).is_some_and(|runs|runs.iter().any(|run|run.get("status")==Some(&json!("done"))))) {break;}
+        until(|| scene.state()["sessions"].as_object().is_some_and(|all|all.len()==2)).await;
+        let parent=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        let child=scene.state()["sessions"].as_object().unwrap().keys().find(|id|**id!=parent).cloned().expect("a child session");
+        until(|| scene.permissions(&child).len()==3 && chat.status()==crate::chats::Status::Idle).await;
+        let pair=scene.permissions(&parent);
+        assert_eq!(scene.permissions(&child),pair);
+        assert_eq!(pair[0]["action"],json!("awui-*"));
+        assert_eq!(pair[0]["effect"],json!("deny"));
+
+        // A session another client made has no rules and allows every tool; awui gives it the deny.
+        chat.send("stray please");
+        until(|| scene.state()["sessions"].as_object().is_some_and(|all|all.values().any(|session|session["title"]==json!("Made elsewhere")))).await;
+        let stray=scene.state()["sessions"].as_object().unwrap().iter().find(|(_,session)|session["title"]==json!("Made elsewhere")).map(|(id,_)|id.clone()).unwrap();
+        until(|| !scene.permissions(&stray).is_empty()).await;
+        assert_eq!(scene.permissions(&stray),vec![json!({"action":"awui-*","resource":"*","effect":"deny"})]);
+    }
+
+    /// A chat opened without awui's tools shares the server and can see the neighbour's bridges; it
+    /// still gets the bare deny, so its own turns cannot reach them.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_chat_given_no_tools_is_still_denied() {
+        let scene=Scene::new("opencode-untooled");
+        let tooled=scene.chat(Some(tokens(1)));
+        tooled.send("hello");
+        until(|| scene.mcp_adds()==2).await;
+        let untooled=scene.chat(None);
+        untooled.send("hello");
+        until(|| done_with(&untooled,"Echo: hello")).await;
+        let session=untooled.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        until(|| !scene.permissions(&session).is_empty()).await;
+        assert_eq!(scene.permissions(&session),vec![json!({"action":"awui-*","resource":"*","effect":"deny"})]);
+    }
+
+    /// An "always" answer appends a broad allow after awui's pair, and last-match-wins hands it the
+    /// check: the next turn writes the pair again in front of it.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn the_pair_is_written_again_in_front_of_a_later_allow() {
+        let scene=Scene::new("opencode-always");
+        let chat=scene.chat(Some(tokens(1)));
+        chat.send("alwaysallow please");
+        let session=|| chat.session_id().map(|id|id.split_once(':').map(|pair|pair.1.to_string()).unwrap_or_default()).unwrap_or_default();
+        until(|| !session().is_empty() && scene.permissions(&session()).len()==4 && chat.status()==crate::chats::Status::Idle).await;
+        chat.send("hello");
+        until(|| done_with(&chat,"Echo: hello")).await;
+        let rules=scene.permissions(&session());
+        assert_eq!(rules[0],json!({"action":"*","resource":"*","effect":"allow"}));
+        assert_eq!(rules[1]["action"],json!("awui-*"));
+        assert_eq!(rules[1]["effect"],json!("deny"));
+        assert_eq!(rules.len(),4);
+    }
+
+    /// Its servers come off the shared one when the chat closes; the session's rules stay.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn the_servers_are_removed_on_close() {
+        let scene=Scene::new("opencode-close");
+        let chat=scene.chat(Some(tokens(1)));
+        chat.send("hello");
+        until(|| scene.mcp_adds()==2 && scene.state()["sessions"].as_object().is_some_and(|all|all.values().any(|session|session["permissions"].as_array().is_some_and(|rules|rules.len()==3)))).await;
+        chat.dispose("closed");
+        let removes=|| scene.state()["mcpRemoves"].as_array().map_or(0,|all|all.iter().filter_map(|add|add["server"].as_str()).collect::<std::collections::BTreeSet<_>>().len());
+        until(|| removes()==2).await;
+        let mut added:Vec<String>=scene.state()["mcpAdds"].as_array().unwrap().iter().filter_map(|add|add["server"].as_str().map(str::to_string)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let mut removed:Vec<String>=scene.state()["mcpRemoves"].as_array().unwrap().iter().filter_map(|add|add["server"].as_str().map(str::to_string)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        added.sort(); removed.sort();
+        assert_eq!(added,removed);
+    }
+
+    /// The child died under the chat: the next turn starts another server and registers the tools
+    /// again, and the chat still answers (its own sessions come back from the harness's store).
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_turn_survives_a_restarted_server() {
+        let scene=Scene::spawned("opencode-restart");
+        let chat=scene.chat(Some(tokens(1)));
+        chat.send("hello");
+        until(|| scene.mcp_adds()==2 && done_with(&chat,"Echo: hello")).await;
+        let pid=scene.pid().expect("the stand-in's pid");
+        let alive=|| std::process::Command::new("kill").arg("-0").arg(pid.to_string()).stderr(std::process::Stdio::null()).status().is_ok();
+        let _=std::process::Command::new("kill").arg("-TERM").arg(pid.to_string()).stderr(std::process::Stdio::null()).status();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while alive() && std::time::Instant::now()<deadline {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
+        // The restarted server has no runtime set: the next turn puts the servers back.
+        chat.send("hello again");
+        until(|| scene.mcp_puts()>=4 && done_with(&chat,"Echo: hello again")).await;
+        assert_eq!(scene.mcp_adds(),2);
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn the_scripted_server_reports_a_child_and_reads_its_transcript() {
+        let scene=Scene::new("opencode-live");
+        let chat=scene.chat(None);
+        chat.send("delegate");
+        until(|| done_with(&chat,"Echo: delegate")).await;
+        until(|| chat.items().iter().any(|item|item.get("subagents").and_then(|info|info.get("runs")).and_then(Value::as_array).is_some_and(|runs|runs.iter().any(|run|run.get("status")==Some(&json!("done")))))).await;
         let item = chat.items().into_iter().find(|item| item.get("subagents").and_then(|info|info.get("runs")).and_then(Value::as_array).is_some_and(|runs|!runs.is_empty())).expect("a finished delegation");
         let call_id = item["id"].as_str().unwrap().to_string();
         let run = item["subagents"]["runs"][0].clone();
@@ -701,55 +1113,53 @@ mod tests {
         let (_, items) = chat.subagent_transcript(&call_id, &child_id).expect("a native child session");
         assert!(items.iter().any(|item|item.get("text").and_then(Value::as_str)==Some("Found README.md, a fake project.")));
         assert!(chat.subagent_transcript(&call_id,"ses_other").is_none());
-        let _ = child.kill(); let _=child.wait();
     }
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn mcp_servers_are_per_chat_scoped_and_removed(){
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
-        let scratch = crate::testing::Scratch::new("opencode-scoped");
-        let mut child = std::process::Command::new("node").arg(fixture).args(["serve"])
-            .env("OPENCODE_SERVER_PASSWORD","awui-test").env("FAKE_OPENCODE_STATE",scratch.path.join("state.json").to_string_lossy().into_owned())
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
-        let mut first = String::new();
-        std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
-        let url=first[first.find("http://").expect("URL")..].trim().to_string();
-        let adapter=OpenCodeAdapter::with_external(&url,"awui-test");
-        let env=vec![("AWUI_RENDER_URL".into(),"http://127.0.0.1:4783/api/render".into()),("AWUI_RENDER_TOKEN".into(),"a".repeat(32)),("AWUI_ORCH_URL".into(),"http://127.0.0.1:4783/api/orchestration".into()),("AWUI_ORCH_TOKEN".into(),"b".repeat(32))];
-        let (chat,_events)=adapter.open(None,&scratch.path,crate::types::OpenChat { tool_env:Some(env), ..Default::default() });
-        chat.prompt("hello opencode".into(),None);
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
-        loop {let count=std::fs::read_to_string(scratch.path.join("state.json")).ok().and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).and_then(|v|v["mcpAdds"].as_array().cloned()).map_or(0,|a|a.len());if count==2{break}if std::time::Instant::now()>=deadline{panic!("the shared tools did not register")};tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
-        chat.dispose();
-        let state:Value=serde_json::from_str(&std::fs::read_to_string(scratch.path.join("state.json")).unwrap()).unwrap();
-        assert_eq!(state["mcpAdds"].as_array().unwrap().len(),2);assert_eq!(state["mcpRemoves"].as_array().unwrap().len(),2);
+        let scene=Scene::new("opencode-scoped");
+        let chat=scene.chat(Some(tokens(1)));
+        chat.send("hello opencode");
+        until(|| scene.mcp_adds()==2).await;
+        // Wait for the session's own pair (the turn creates it) before closing.
+        until(|| scene.state()["sessions"].as_object().is_some_and(|all|all.values().any(|session|session["permissions"].as_array().is_some_and(|rules|rules.len()==3)))).await;
+        chat.dispose("closed");
+        let state=scene.state();
+        assert_eq!(scene.mcp_adds(),2);
+        let distinct_removes:std::collections::BTreeSet<_>=state["mcpRemoves"].as_array().unwrap().iter().filter_map(|add|add["server"].as_str()).collect();
+        assert_eq!(distinct_removes.len(),2);
         assert!(state["mcpAdds"].as_array().unwrap().iter().all(|entry|entry["config"]["type"]=="local"&&entry["config"]["codemode"]==false));
         let session=state["sessions"].as_object().unwrap().values().next().unwrap();assert_eq!(session["permissions"][0]["action"],"awui-*");assert!(session["permissions"][1]["effect"]=="allow");
-        let _=child.kill();let _=child.wait();
     }
 
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn the_scripted_server_answers_a_turn_through_the_chat() {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
-        let scratch = crate::testing::Scratch::new("opencode-turn");
-        let mut child = std::process::Command::new("node").arg(fixture).args(["serve"])
-            .env("OPENCODE_SERVER_PASSWORD","awui-test").env("FAKE_OPENCODE_STATE",scratch.path.join("state.json"))
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
-        let mut first = String::new();
-        std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
-        let at = first.find("http://").expect("the stand-in announces a URL");
-        let url = first[at..].trim().to_string();
-        let adapter = OpenCodeAdapter::with_external(&url,"awui-test");
-        let chats = crate::chats::Chats::new();
-        let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(), direnv: None });
+        let scene=Scene::new("opencode-turn");
+        let chat=scene.chat(None);
         chat.send("hello opencode");
-        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
-        while std::time::Instant::now()<deadline {
-            if chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some("Echo: hello opencode")) && chat.status()==crate::chats::Status::Idle {break;}
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        let _ = child.kill(); let _=child.wait();
+        until(|| done_with(&chat,"Echo: hello opencode")).await;
         assert_eq!(chat.status(),crate::chats::Status::Idle);
         assert!(chat.session_id().unwrap_or_default().starts_with("opencode:ses_"));
-        assert!(chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some("Echo: hello opencode")));
+    }
+
+    /// A render call's marker line becomes the page card, live and from the stored messages, and the
+    /// words are what the row keeps.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_render_call_publishes_its_page() {
+        let scene=Scene::new("opencode-render");
+        assert!(crate::opencode_tools::render_available());
+        assert!(scene.adapter.capabilities().supports_html_render);
+        let chat=scene.chat(Some(tokens(1)));
+        chat.send("hello");
+        until(|| scene.mcp_adds()==2 && chat.status()==crate::chats::Status::Idle).await;
+        chat.send("render one");
+        until(|| chat.items().iter().any(|item|item.get("htmlRender").is_some())).await;
+        let page=json!({"id":"0123456789abcdef0123456789abcdef","title":"Probe page","height":240});
+        let shown=chat.items().into_iter().find(|item|item.get("htmlRender").is_some()).expect("the page");
+        assert_eq!(shown["htmlRender"],page);
+        assert!(!shown["output"].as_str().unwrap_or("").contains("awui-html-render:"));
+        // From the stored messages the page is still there.
+        let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        let stored=scene.adapter.history(scene.path(),&native);
+        assert!(stored.iter().any(|item|item.get("details").and_then(|details|details.get("htmlRender"))==Some(&page)));
     }
 }

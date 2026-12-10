@@ -20,21 +20,38 @@ pub fn tool_name<'a>(name:&'a str,family:&str)->Option<&'a str>{
 pub fn family_of(name:&str)->Option<&'static str>{if tool_name(name,"render").is_some(){Some("render")}else if tool_name(name,"orchestrate").is_some(){Some("orchestrate")}else{None}}
 fn chat_id(env:&[(String,String)]) ->String{let mut digest=Sha256::new();digest.update(format!("{}\n{}\n",value_of(env,"AWUI_RENDER_TOKEN"),value_of(env,"AWUI_ORCH_TOKEN")));let hex=format!("{:x}",digest.finalize());hex[..16].to_string()}
 fn value_of(env:&[(String,String)],name:&str)->String{env.iter().find(|(key,_)|key==name).map(|(_,value)|value.clone()).filter(|s|!s.is_empty()).unwrap_or_default()}
-fn extension(name:&str)->String{std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions").join(name).to_string_lossy().into_owned()}
+fn extension(name:&str)->std::path::PathBuf{std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions").join(name)}
+/// The Node that would run a bridge: `NODE_BIN`, else `node` on PATH, as the other harnesses resolve theirs.
+pub fn node_bin()->Option<String>{
+    if let Ok(program)=std::env::var("NODE_BIN"){if !program.is_empty(){return Some(program)}}
+    let path=std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir|dir.join("node")).find(|candidate|candidate.is_file()).map(|found|found.to_string_lossy().into_owned())
+}
+/// Whether a chat's render pages can reach a bridge at all: the extension file and a Node to run it.
+pub fn render_available()->bool{node_bin().is_some()&&extension("render-html-mcp.mjs").is_file()}
 
-/// Server definitions and token-scoped rules. An absent pair does not create an inert bridge.
+/// Server definitions and token-scoped rules. An absent pair does not create an inert bridge, and
+/// neither does a bridge file this checkout does not carry.
 pub fn open_code_tools(env:&[(String,String)])->Option<(Vec<(String,Value)>,Vec<Value>)>{
     if env.is_empty(){return None}
+    let node=node_bin()?;
     let mut servers=Vec::new();let id=chat_id(env);
     for (family,file,url_key,token_key) in [("render","render-html-mcp.mjs","AWUI_RENDER_URL","AWUI_RENDER_TOKEN"),("orchestrate","orchestrate-mcp.mjs","AWUI_ORCH_URL","AWUI_ORCH_TOKEN")] {
         let url=value_of(env,url_key);let token=value_of(env,token_key);if url.is_empty()||token.is_empty(){continue}
+        let bridge=extension(file);if !bridge.is_file(){continue}
         let mut environment=BTreeMap::new();environment.insert(url_key.to_string(),url);environment.insert(token_key.to_string(),token);
-        let config=json!({"type":"local","command":[std::env::var("NODE_BIN").unwrap_or_else(|_|"node".into()),extension(file)],"environment":environment,"codemode":false});
+        let config=json!({"type":"local","command":[node,bridge.to_string_lossy()],"environment":environment,"codemode":false});
         servers.push((server_name(family,&id).expect("fixed family"),config));
     }
     if servers.is_empty(){return None}
     let rules=vec![deny_rule()].into_iter().chain(servers.iter().map(|(server,_)|json!({"action":format!("{server}_*"),"resource":"*","effect":"allow"}))).collect();
     Some((servers,rules))
+}
+/// A session's stored rules as one write must leave them: everything the session already had that
+/// awui did not write first, then awui's pair. The rule check is last-match-wins, so the pair must
+/// come after a broad allow an "always" answer appended, or that allow would beat the deny.
+pub fn scoped_rules(stored:&[Value],wanted:&[Value])->Vec<Value>{
+    stored.iter().filter(|rule|!is_awui_rule(rule)).cloned().chain(wanted.iter().cloned()).collect()
 }
 /// An awui permission rule is identified by its action prefix, not a user's same-looking non-rule value.
 pub fn is_awui_rule(rule:&Value)->bool {rule.get("action").and_then(Value::as_str).is_some_and(|action|action.starts_with("awui-"))}
@@ -66,5 +83,27 @@ mod tests {
     #[test]fn ordered_rules_refuse_everybody_else_and_survive_a_later_allow(){
         let(_,rules)=open_code_tools(&env()).unwrap();assert!(is_awui_rule(&rules[0]));assert!(!is_awui_rule(&json!({"action":"edit","resource":"*","effect":"allow"})));assert!(!is_awui_rule(&Value::Null));assert!(denies_awui(&rules));assert!(denies_awui(&[deny_rule()]));assert!(!denies_awui(&rules[1..]));assert!(!denies_awui(&[]));
         assert!(same_rules(&rules,&rules));let mut new_rules=vec![json!({"action":"*","resource":"*","effect":"allow"})];new_rules.extend(rules.clone());assert!(!same_rules(&new_rules,&rules));assert!(!same_rules(&rules[1..],&rules));assert!(!same_rules(&[json!("not a rule"),rules[1].clone(),rules[2].clone()],&rules));
+    }
+    /// A session write keeps the rules awui did not write in front of its pair: a broad allow an
+    /// "always" answer appended must stay before the deny, or it would win the last-match check.
+    #[test]fn a_scoped_write_puts_its_pair_after_a_foreign_allow(){
+        let(_,rules)=open_code_tools(&env()).unwrap();
+        let broad=json!({"action":"*","resource":"*","effect":"allow"});
+        let stored=vec![broad.clone(),deny_rule(),rules[1].clone(),rules[2].clone()];
+        let wanted=scoped_rules(&stored,&rules);
+        assert_eq!(wanted[0],broad);
+        assert_eq!(wanted[1],deny_rule());
+        assert_eq!(wanted.len(),4);
+        // Idempotent: the stored pair is replaced, never doubled.
+        assert_eq!(scoped_rules(&wanted,&rules),wanted);
+        // A session with no rules is only the pair.
+        assert_eq!(scoped_rules(&[],&rules),rules);
+    }
+    /// A bridge needs both its file and a Node: the capability follows the same check.
+    #[test]fn a_render_bridge_needs_its_file_and_a_node(){
+        // The checkout carries the extension, and these tests run under a Node on PATH.
+        assert!(node_bin().is_some());
+        assert!(render_available());
+        assert!(crate::opencode_tools::open_code_tools(&env()).is_some());
     }
 }

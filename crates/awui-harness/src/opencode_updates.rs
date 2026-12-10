@@ -36,14 +36,22 @@ pub fn fold_event(event: &Value, session: &str, streamed: &mut String) -> Vec<Ha
         "session.tool.progress" => Vec::new(),
         "session.tool.success" | "session.tool.failed" => {
             let failed = kind == "session.tool.failed";
-            let output = if failed {
+            let name = data.get("_openCodeName").or_else(||data.get("name")).and_then(Value::as_str).unwrap_or("tool");
+            let raw = if failed {
                 data.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("Tool failed").to_string()
             } else {
                 data.get("content").and_then(Value::as_array).into_iter().flatten()
                     .filter_map(|part| (part.get("type").and_then(Value::as_str) == Some("text")).then(|| part.get("text").and_then(Value::as_str).unwrap_or("")))
                     .filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
             };
-            let details = delegation_details(&data, failed, &output).or_else(|| crate::opencode_messages::tool_details(data.get("metadata").unwrap_or(&Value::Null)));
+            // A completed render call carries its page on the marker line; the card shows the words.
+            let marked = (!failed && crate::render_token::is_html_render_call(name, &json!({}))).then(|| crate::render_token::split_render_marker(&raw));
+            let output = marked.as_ref().map(|(text, _)| text.clone()).unwrap_or_else(|| raw.clone());
+            let mut details = delegation_details(&data, name, failed, &output).or_else(|| crate::opencode_messages::tool_details(data.get("metadata").unwrap_or(&Value::Null)));
+            if let Some((_, Some(page))) = &marked {
+                let details = details.get_or_insert_with(|| json!({}));
+                details["htmlRender"] = json!(page);
+            }
             vec![HarnessEvent::ToolEnd {
                 tool_call_id: data.get("id").and_then(Value::as_str).unwrap_or("").to_string(), output,
                 is_error: failed || data.get("metadata").and_then(|metadata| metadata.get("exit")).and_then(Value::as_i64).is_some_and(|exit| exit != 0), details,
@@ -63,9 +71,8 @@ pub fn fold_event(event: &Value, session: &str, streamed: &mut String) -> Vec<Ha
 
 /// A child session is one run. Keep its output and any reported file patches;
 /// model and token figures are left to real usage events.
-fn delegation_details(data: &Value, failed: bool, output: &str) -> Option<Value> {
-    let name = data.get("_openCodeName").or_else(|| data.get("name")).and_then(Value::as_str).unwrap_or_default();
-    if !crate::subagents::is_agent_tool(&name.to_ascii_lowercase()) {
+fn delegation_details(data: &Value, name: &str, failed: bool, output: &str) -> Option<Value> {
+    if !crate::opencode_messages::is_agent_call(name) {
         return None;
     }
     let child = child(data.get("metadata"))?;
@@ -81,7 +88,7 @@ fn delegation_details(data: &Value, failed: bool, output: &str) -> Option<Value>
         fields.insert("results".to_string(), json!([{
             "id": child,
             "index": 0,
-            "agent": data.get("input").and_then(|input| input.get("agent").or_else(|| input.get("subagent_type"))).and_then(Value::as_str).unwrap_or("agent"),
+            "agent": data.get("_openCodeAgent").or_else(||data.get("input").and_then(|input| input.get("agent").or_else(|| input.get("subagent_type")))).and_then(Value::as_str).unwrap_or("agent"),
             "status": status,
             "output": output,
         }]));
@@ -121,6 +128,42 @@ mod tests {
         let folded = fold_event(&event, "ses_parent", &mut streamed);
         let [HarnessEvent::ToolEnd {details, ..}] = folded.as_slice() else { panic!("one completed tool end"); };
         assert_eq!(details, &Some(json!({"sessionID":"ses_child","truncated":false})));
+    }
+    /// The labelled agent the connection recorded wins over the result's input (which the result
+    /// event may not repeat), so the run row keeps its agent.
+    #[test]
+    fn a_relabelled_delegation_keeps_the_recorded_agent() {
+        let mut streamed = String::new();
+        let event = json!({
+            "type":"session.tool.success",
+            "data":{"sessionID":"ses_parent","id":"call_3","name":"subagent","_openCodeName":"subagent","_openCodeAgent":"explorer","input":{},
+                "content":[{"type":"text","text":"Found it"}],"metadata":{"sessionID":"ses_child"}}
+        });
+        let folded = fold_event(&event, "ses_parent", &mut streamed);
+        let [HarnessEvent::ToolEnd { details: Some(details),.. }] = folded.as_slice() else { panic!("one completed tool end"); };
+        assert_eq!(details["results"][0]["agent"], "explorer");
+    }
+    /// A render call's marker line becomes the page card and leaves the output.
+    #[test]
+    fn a_render_result_publishes_its_page() {
+        let mut streamed = String::new();
+        let event = json!({
+            "type":"session.tool.success",
+            "data":{"sessionID":"ses_a","id":"call_4","name":"awui-r-0123456789abcdef_render_html","_openCodeName":"awui-r-0123456789abcdef_render_html","input":{},
+                "content":[{"type":"text","text":"Rendered \"Probe\"\nawui-html-render: {\"id\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Probe\",\"height\":240}"}]}
+        });
+        let folded = fold_event(&event, "ses_a", &mut streamed);
+        let [HarnessEvent::ToolEnd { output, details: Some(details),.. }] = folded.as_slice() else { panic!("the tool end"); };
+        assert_eq!(output, "Rendered \"Probe\"");
+        assert_eq!(details["htmlRender"]["height"], 240);
+    }
+    /// Only the chat's own session's events fold; another session's are dropped.
+    #[test]
+    fn an_other_sessions_event_is_dropped() {
+        let mut streamed = String::new();
+        let event = json!({"type":"session.execution.succeeded","data":{"sessionID":"ses_other"}});
+        assert!(fold_event(&event,"ses_a",&mut streamed).is_empty());
+        assert!(matches!(fold_event(&json!({"type":"session.execution.succeeded","data":{"sessionID":"ses_a"}}),"ses_a",&mut streamed).as_slice(),[HarnessEvent::Settled]));
     }
 }
 

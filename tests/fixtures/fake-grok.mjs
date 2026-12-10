@@ -41,6 +41,7 @@ const record = (key, value) => {
   state[key] = [...(state[key] ?? []), value];
   writeFileSync(statePath, JSON.stringify(state));
 };
+record("launch", { argv, autoupdateDisabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
 
 const out = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 const respond = (id, result) => out({ jsonrpc: "2.0", id, result });
@@ -218,6 +219,17 @@ async function turn(id, text) {
     send({ sessionUpdate: "turn_completed", usage: usage() });
     writeSummary();
     setTimeout(() => respond(id, { stopReason: "end_turn" }), 3000);
+    return;
+  }
+
+  if (text.includes("lateanswer")) {
+    // Complete before its final words and answer, all in the same stdout burst. The adapter must
+    // not let its independent prompt task settle ahead of the notification reader's text.
+    send({ sessionUpdate: "tool_call", toolCallId: "late-tool", rawInput: { path: "file.txt" }, _meta: { "x.ai/tool": { name: "search_replace" } } });
+    send({ sessionUpdate: "tool_call_update", toolCallId: "late-tool", status: "completed", content: [{ type: "diff", path: "file.txt", oldText: "a\n", newText: "b\n" }] });
+    send({ sessionUpdate: "turn_completed", usage: usage() });
+    send({ sessionUpdate: "agent_message_chunk", content: [{ type: "text", text: "late words" }] });
+    respond(id, { stopReason: "end_turn" });
     return;
   }
 
