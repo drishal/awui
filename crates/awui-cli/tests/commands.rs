@@ -77,6 +77,33 @@ fn a_usage_error_does_not_try_a_server_or_start_the_web_service() {
 }
 
 #[test]
+fn doctor_reports_link_identity_mode_and_retired_mesh_without_contacting_a_server() {
+    let (dir, options, fake, cwd) = fixture();
+    let mut env = env(&dir, &fake);
+    env.set("AWUI_HARNESSES", "fake");
+    env.set("PI_BIN", "/nonexistent");
+    std::fs::write(dir.join("config/awui/config.yml"), format!("workspace_roots: ['{}']\nlink:\n  enabled: true\n  reachable_on: '127.0.0.1:4784'\n  port: 4784\nmesh:\n  enabled: false\n", dir.join("project").display())).unwrap();
+    std::fs::create_dir_all(dir.join("project").join(".git")).unwrap();
+    let identity = dir.join("state/link/identity.json");
+    std::fs::create_dir_all(identity.parent().unwrap()).unwrap();
+    std::fs::write(&identity, "{}").unwrap();
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_with_io(&["doctor".into(), "--json".into()], &env, CliContext { options: &options, current_exe: &fake, working_dir: &cwd }, &mut out, &mut err);
+    assert_eq!(code, 0, "stderr={} stdout={}", String::from_utf8_lossy(&err), String::from_utf8_lossy(&out));
+    let checks: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let identity_check = checks.as_array().unwrap().iter().find(|check| check["name"] == "Link identity").unwrap();
+    assert!(identity_check["detail"].as_str().unwrap().contains("mode 600"));
+    assert!(checks.as_array().unwrap().iter().any(|check| check["name"] == "Mesh" && check["ok"] == "warn" && check["detail"].as_str().unwrap().contains("retired")));
+    assert!(!dir.join("home/.config").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn setup_is_read_only_and_native_is_honest_about_missing_rune() {
     let (dir, options, fake, cwd) = fixture();
     let mut env = env(&dir, &fake);

@@ -15,7 +15,7 @@ pub struct RunOptions {
 
 /// The server's no-argument startup remains untouched and no unknown word falls through to it.
 pub fn is_subcommand(command: &str) -> bool {
-    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "inspect" | "logs" | "attach" | "doctor" | "install" | "uninstall" | "setup" | "desktop" | "tui" | "tern" | "--tern")
+    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "inspect" | "logs" | "attach" | "computer" | "peer" | "doctor" | "install" | "uninstall" | "setup" | "desktop" | "tui" | "tern" | "--tern")
 }
 
 /// Run a recognized command. Its exit code stays small and portable for std::process::ExitCode.
@@ -31,6 +31,8 @@ pub fn run_command(
     };
     let code = match name.as_str() {
         "run" | "send" | "wait" | "chats" | "inspect" | "logs" | "attach" => crate::headless::run(args, env, context, out, err)?,
+        "computer" => crate::computer::run(&args[1..], env, out, err)?,
+        "peer" => crate::computer::retired_peer(out)?,
         "doctor" => crate::doctor::run(&args[1..], env, out, err),
         "setup" => crate::mcp_setup::run(&args[1..], env, context.current_exe, out, err),
         "desktop" => crate::desktop::run(&args[1..], env, context.current_exe, out, err),

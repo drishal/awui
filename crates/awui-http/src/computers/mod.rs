@@ -114,13 +114,15 @@ impl Computers {
         let open = self.pairing_lock().as_ref().is_some_and(|window| window.is_open(now_ms()));
         if open { self.manager.pairing_window().open(); } else { self.manager.pairing_window().close(); }
     }
-    async fn open_pairing(self:&Arc<Self>, grant: Grant) -> Result<PairingResponse, ComputerError> {
+    async fn open_pairing(self:&Arc<Self>, grant: Grant, ttl: Option<u64>) -> Result<PairingResponse, ComputerError> {
         if self.pairing_lock().is_some() { return Err(ComputerError::new(StatusCode::CONFLICT,"pairing_open","Close the current linking code before making another")); }
         self.ensure_listener().await?;
         let mut pairing=self.pairing_lock();
         if pairing.is_some() { return Err(ComputerError::new(StatusCode::CONFLICT,"pairing_open","Close the current linking code before making another")); }
         let address = self.manager.address().ok_or_else(|| ComputerError::new(StatusCode::CONFLICT,"link_offline","The linked-computer listener is not running"))?;
-        let code = LinkCode::mint(self.owner_name.lock().expect("owner name lock poisoned").clone(), computer_fingerprint(self.manager.as_ref()), vec![address.to_string()], now_ms()+awui_link::pairing::PAIRING_WINDOW_MS).map_err(|_| ComputerError::new(StatusCode::BAD_REQUEST,"invalid_pairing","The linking settings cannot make a valid code"))?;
+        let ttl = ttl.unwrap_or(600);
+        if !(30..=86_400).contains(&ttl) { return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_pairing","The linking code lifetime must be between 30 seconds and 24 hours")); }
+        let code = LinkCode::mint(self.owner_name.lock().expect("owner name lock poisoned").clone(), computer_fingerprint(self.manager.as_ref()), vec![address.to_string()], now_ms()+(ttl*1000) as i64).map_err(|_| ComputerError::new(StatusCode::BAD_REQUEST,"invalid_pairing","The linking settings cannot make a valid code"))?;
         let response = PairingResponse { code: code.encoded(), expires_at: code.expires_at, qr_png: None };
         *pairing=Some(PairingState::open(code,grant));
         drop(pairing); self.update_pairing_window();
@@ -425,7 +427,7 @@ async fn patch_self(State(state):State<AppState>,req:Request)->Response{if let E
             *service.owner_name.lock().expect("owner name lock poisoned")=name;
         }
         Json(service.self_view()).into_response()}
-async fn mint_pairing(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let body=match object_body(req,MAX_REQUEST_BYTES).await{Ok(body)=>body,Err(error)=>return error};let request:PairingRequest=match serde_json::from_value(body){Ok(request)=>request,Err(_)=>return invalid("level and folders are required")};let grant=match make_grant(request.level,request.folders,&state){Ok(grant)=>grant,Err(error)=>return error.into_response()};match service.open_pairing(grant).await{Ok(pairing)=>Json(pairing).into_response(),Err(error)=>error.into_response()}}
+async fn mint_pairing(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let body=match object_body(req,MAX_REQUEST_BYTES).await{Ok(body)=>body,Err(error)=>return error};let request:PairingRequest=match serde_json::from_value(body){Ok(request)=>request,Err(_)=>return invalid("level and folders are required")};let grant=match make_grant(request.level,request.folders,&state){Ok(grant)=>grant,Err(error)=>return error.into_response()};match service.open_pairing(grant,request.ttl).await{Ok(pairing)=>Json(pairing).into_response(),Err(error)=>error.into_response()}}
 async fn close_pairing(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}match service(&state){Ok(service)=>{service.pairing_lock().take();service.update_pairing_window();service.retire_listener_if_unused().await;Json(json!({"closed":true})).into_response()},Err(error)=>error}}
 async fn link(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let body=match object_body(req,MAX_REQUEST_BYTES).await{Ok(body)=>body,Err(error)=>return error};let request:LinkRequest=match serde_json::from_value(body){Ok(request)=>request,Err(_)=>return invalid("code must be a linking code")};if request.code.len()>awui_link::pairing::MAX_CODE_BYTES{return invalid("code is too long")}match service.link_by_code(&request.code).await{Ok(record)=>Json(record).into_response(),Err(error)=>error.into_response()}}
 async fn patch_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let body=match object_body(req,MAX_REQUEST_BYTES).await{Ok(body)=>body,Err(error)=>return error};let patch:ComputerPatch=match serde_json::from_value(body){Ok(patch)=>patch,Err(_)=>return invalid("The computer patch is invalid")};match service.patch(&id,patch){Ok(record)=>Json(record).into_response(),Err(error)=>error.into_response()}}
@@ -508,7 +510,7 @@ struct ComputersResponse{#[serde(rename="self")]this_computer:SelfComputer,compu
 #[serde(rename_all="camelCase")]
 pub struct Computer{id:String,name:String,nickname:Option<String>,state:ComputerState,grant:GrantDto,paused:bool,created_at:i64,last_seen:Option<i64>,addresses:Vec<String>,extra:std::collections::BTreeMap<String,Value>}
 #[derive(Debug,serde::Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]struct SelfPatch{name:Option<String>,reachable_on:Option<String>}
-#[derive(Debug,serde::Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]struct PairingRequest{level:Level,#[serde(default)]folders:Vec<String>}
+#[derive(Debug,serde::Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]struct PairingRequest{level:Level,#[serde(default)]folders:Vec<String>,#[serde(default)]ttl:Option<u64>}
 #[derive(Debug,Serialize)]#[serde(rename_all="camelCase")]struct PairingResponse{code:String,expires_at:i64,#[serde(skip_serializing_if="Option::is_none")]qr_png:Option<String>}
 #[derive(Debug,serde::Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]struct LinkRequest{code:String}
 #[derive(Debug,Default,serde::Deserialize)]#[serde(rename_all="camelCase",default,deny_unknown_fields)]struct ComputerPatch{nickname:Option<String>,name:Option<String>,grant:Option<GrantPatch>,remote_grant:Option<GrantPatch>,paused:Option<bool>}

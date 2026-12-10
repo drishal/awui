@@ -4,6 +4,7 @@
 //! a harness, and ordinary server startup pays no CLI-specific work.
 mod clients;
 mod commands;
+mod computer;
 mod desktop;
 mod doctor;
 mod headless;

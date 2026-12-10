@@ -172,9 +172,14 @@ fn socket_address(ip: IpAddr, port: u16) -> String {
 
 #[derive(Debug, Deserialize)]
 #[allow(non_snake_case)]
-struct TailscaleStatus {
+pub struct TailscaleStatus {
     #[serde(default)]
     Peer: BTreeMap<String, TailscalePeer>,
+}
+
+impl TailscaleStatus {
+    /// Count local tailnet peers without making discovery's peer-address implementation public.
+    pub fn peer_count(&self) -> usize { self.Peer.len() }
 }
 
 #[derive(Debug, Deserialize)]

@@ -352,7 +352,7 @@ fn is_awui(base: &str) -> bool {
 }
 
 /// Probe every candidate with a short timeout. No endpoint file can launch a second server.
-fn find_server(env: &Env) -> Result<(String, Client), String> {
+pub(crate) fn find_server(env: &Env) -> Result<(String, Client), String> {
     let candidates = candidates(env);
     for base in &candidates {
         if is_awui(base) {
