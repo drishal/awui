@@ -134,3 +134,7 @@ pub const RAYS: Glyph = Glyph { stroke: "M8 1.5v3M12.6 3.4l-2.1 2.1M14.5 8h-3M12
 pub const ALERT_CIRCLE: Glyph = Glyph { stroke: "M1.75 8a6.25 6.25 0 1 0 12.5 0a6.25 6.25 0 1 0 -12.5 0M8 4.75v4M8 11.2v.05", fill: "" };
 /// `IconRooms`.
 pub const ROOMS: Glyph = Glyph { stroke: "M2.5 3.5h11v9h-11zM5 7.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2ZM11 7.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2ZM3.5 10.5c.5-1.2 2.5-1.2 3 0M9.5 10.5c.5-1.2 2.5-1.2 3 0", fill: "" };
+
+/// A desktop monitor on its stand, for Settings → Computers and a linked computer's mark. Rune draws it ahead of the web's
+/// `IconMonitor`; when the web adds that icon, the generator's copy replaces this one.
+pub const MONITOR: Glyph = Glyph { stroke: "M2.75 2.5h10.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1 -1 1h-10.5a1 1 0 0 1 -1 -1v-6.75a1 1 0 0 1 1 -1zM6.5 11.25l-.5 2.5M9.5 11.25l.5 2.5M4.75 13.75h6.5", fill: "" };
