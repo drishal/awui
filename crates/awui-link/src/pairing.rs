@@ -37,7 +37,7 @@ impl LinkSecret {
         Self(bytes)
     }
 
-    /// Accept the byte representation used by `link.redeem`, or a normalized twelve-word secret.
+    /// Accept the code's byte representation, or a normalized twelve-word secret.
     pub fn parse(input: &str) -> Result<Self, CodeError> {
         let normalized = input.trim();
         if normalized.split_whitespace().count() == 12 {
@@ -99,10 +99,13 @@ impl LinkSecret {
         output.join(" ")
     }
 
-    /// The one-time value sent over RPC. It is intentionally not a Display implementation.
+    /// The one-time code and nearby human-entry views. `link.redeem` sends only a channel-bound proof.
     pub fn as_standard_base64(&self) -> String {
         STANDARD.encode(self.0)
     }
+
+    /// The secret material stays on the pairing/code boundary; it is never a request parameter.
+    pub(crate) fn proof_bytes(&self) -> &[u8; 16] { &self.0 }
 
     pub fn matches(&self, candidate: &Self) -> bool {
         bool::from(self.0.ct_eq(&candidate.0))
@@ -266,13 +269,24 @@ impl PairingWindow {
         self.nearby.clear();
     }
 
+    /// A proof mismatch is an invalid candidate, but raw secret comparison remains constant-time.
+    pub fn redeem_proof(&mut self, proof: &crate::rpc::RedeemChannel, now_ms: i64) -> Result<Grant, RedeemError> {
+        let Some(code) = self.code.as_ref() else { return Err(RedeemError::Closed); };
+        self.redeem_decision(proof.matches(code.secret()), now_ms)
+    }
+
     pub fn redeem(&mut self, candidate: &LinkSecret, now_ms: i64) -> Result<Grant, RedeemError> {
+        let Some(code) = self.code.as_ref() else { return Err(RedeemError::Closed); };
+        self.redeem_decision(code.secret.matches(candidate), now_ms)
+    }
+
+    fn redeem_decision(&mut self, accepted: bool, now_ms: i64) -> Result<Grant, RedeemError> {
         let Some(code) = self.code.as_ref() else { return Err(RedeemError::Closed); };
         if now_ms < 0 || now_ms >= code.expires_at {
             self.close();
             return Err(RedeemError::Burned(BurnReason::Expired));
         }
-        if !code.secret.matches(candidate) {
+        if !accepted {
             self.attempts = self.attempts.saturating_add(1);
             if self.attempts >= MAX_CODE_ATTEMPTS {
                 self.close();

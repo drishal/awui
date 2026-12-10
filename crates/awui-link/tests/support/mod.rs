@@ -30,6 +30,14 @@ impl Host for TestHost {
     }
 }
 
+pub struct PeerTestHost(pub TestHost);
+impl awui_link::rpc::PeerHost for PeerTestHost {
+    fn call(&self, _peer: [u8; 32], method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> { self.0.call(method, params) }
+    fn redeem(&self, _channel: awui_link::rpc::RedeemChannel) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
+        Box::pin(async move { self.0.invocations.lock().unwrap().push(LinkMethod::LinkRedeem); Ok(json!({"echo": self.0.name})) })
+    }
+}
+
 pub struct TwoComputers {
     pub a: Arc<LinkManager>,
     pub b: Arc<LinkManager>,
@@ -53,8 +61,8 @@ impl TwoComputers {
         let b_directory = TestDirectory::new("b");
         let a_identity = Identity::load_or_create(a_directory.path()).unwrap();
         let b_identity = Identity::load_or_create(b_directory.path()).unwrap();
-        let a = Arc::new(LinkManager::new(a_identity.clone(), IdentityCertificate::for_identity(&a_identity).unwrap(), Arc::new(TestHost { name: "A", hanging: false, invocations: Arc::new(Mutex::new(vec![])) })).with_config(config.clone()));
-        let b = Arc::new(LinkManager::new(b_identity.clone(), IdentityCertificate::for_identity(&b_identity).unwrap(), Arc::new(TestHost { name: "B", hanging: false, invocations: Arc::new(Mutex::new(vec![])) })).with_config(config));
+        let a = Arc::new(LinkManager::with_peer_host(a_identity.clone(), IdentityCertificate::for_identity(&a_identity).unwrap(), Arc::new(PeerTestHost(TestHost { name: "A", hanging: false, invocations: Arc::new(Mutex::new(vec![])) }))).with_config(config.clone()));
+        let b = Arc::new(LinkManager::with_peer_host(b_identity.clone(), IdentityCertificate::for_identity(&b_identity).unwrap(), Arc::new(PeerTestHost(TestHost { name: "B", hanging: false, invocations: Arc::new(Mutex::new(vec![])) }))).with_config(config));
         tokio::time::timeout(Duration::from_millis(1500), a.listen("127.0.0.1:0".parse().unwrap())).await.unwrap().unwrap();
         tokio::time::timeout(Duration::from_millis(1500), b.listen("127.0.0.1:0".parse().unwrap())).await.unwrap().unwrap();
         Self { a, b, _a_directory: a_directory, _b_directory: b_directory }

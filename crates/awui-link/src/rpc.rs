@@ -1,13 +1,48 @@
 //! One framed link carries requests and push streams both ways, with one reader and one writer per socket.
 //! Request ids are scoped by direction. A pending request owns its semaphore permit until its reply, cancellation, or shutdown.
+//! Redemption sends a channel-bound proof rather than granting the host a raw secret parameter.
 //! Keepalive pings bypass application capacity: ordinary work cannot make a healthy link look dead, and incoming frames always count as traffic.
 
 use std::{collections::HashMap, future::Future, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
 use serde::{Serialize, de::DeserializeOwned};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hmac::{Hmac, Mac};
 use serde_json::Value;
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::{io::{AsyncRead, AsyncWrite, AsyncWriteExt, split}, sync::{Semaphore, mpsc, oneshot, watch}, task::JoinSet, time::{Instant, MissedTickBehavior, interval}};
-use crate::{frame::{FrameError, FrameReader, write_frame}, protocol::{Envelope, ErrorCode, LinkError, LinkMethod, LocalHost, MAX_CONCURRENT_STREAMS, MAX_REQUESTS_IN_FLIGHT}};
+use crate::{audit::AuditEvent, frame::{FrameError, FrameReader, write_frame}, pairing::LinkSecret, protocol::{Envelope, ErrorCode, LinkError, LinkMethod, LocalHost, MAX_CONCURRENT_STREAMS, MAX_REQUESTS_IN_FLIGHT}};
+
+/// Local persistence and fixed failure details never include the candidate proof or secret.
+pub type RedeemAudit = Arc<dyn Fn(AuditEvent) + Send + Sync>;
+
+/// A parsed candidate plus its channel keying material; only the verifier and peer identity are exposed.
+pub struct RedeemChannel {
+    rpc: Arc<RpcConnection>,
+    request: crate::protocol::LinkRedeem,
+    peer: [u8; 32],
+}
+impl RedeemChannel {
+    pub fn matches(&self, secret: &LinkSecret) -> bool {
+        self.rpc.redeem_key.is_some_and(|key| proof_matches(&proof_for(secret, &key), &self.request.proof))
+    }
+    pub fn peer(&self) -> [u8; 32] { self.peer }
+}
+
+fn hmac(key: &[u8], message: &[u8]) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(message);
+    mac
+}
+
+/// The 32-byte HMAC output is compared at once; the request type never carries raw linking-code bytes.
+pub(crate) fn proof_for(secret: &LinkSecret, key: &[u8; 32]) -> [u8; 32] { hmac(secret.proof_bytes(), key).finalize().into_bytes().into() }
+fn proof_matches(expected: &[u8; 32], candidate: &str) -> bool {
+    candidate.len() == 44 && STANDARD.decode(candidate).is_ok_and(|candidate| bool::from(expected.ct_eq(candidate.as_slice())))
+}
+
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust { Pinned, Pairing }
@@ -20,6 +55,11 @@ pub trait Host: Send + Sync + 'static {
 /// The target's request-level view of a TLS-authenticated caller. The default method keeps L1 hosts source-compatible.
 pub trait PeerHost: Send + Sync + 'static {
     fn call(&self, peer: [u8; 32], method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>>;
+    /// Pairing redemption only: the host holds the code secret and decides how to expose its pairing state.
+    /// Ordinary dispatch never receives channel keying material; the default keeps unsupported hosts explicit.
+    fn redeem(&self, _channel: RedeemChannel) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
+        Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "link redemption is not implemented by this host")) })
+    }
     /// L4 opens this after `session.attach` so the target, not a second writer, owns the replay and live frames.
     fn attach_chat(&self, _peer: [u8; 32], _session_id: String, _after_seq: Option<u64>, _stream:Option<String>, _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
         Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live chat attachment is not implemented by this host")) })
@@ -88,6 +128,9 @@ pub struct RpcConfig {
     pub pairing_open: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Set only after the peer certificate's SPKI fingerprint has been verified.
     pub peer: Option<[u8; 32]>,
+    /// Set at TLS establishment; the callback sees fingerprint/outcome only.
+    pub redeem_key: Option<[u8; 32]>,
+    pub redeem_audit: Option<RedeemAudit>,
 }
 impl std::fmt::Debug for RpcConfig {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -95,7 +138,7 @@ impl std::fmt::Debug for RpcConfig {
     }
 }
 impl Default for RpcConfig {
-    fn default() -> Self { Self { intervals: RpcIntervals::default(), bounds: RpcBounds::default(), trust: Trust::Pinned, pairing_open: Arc::new(|| false), peer: None } }
+    fn default() -> Self { Self { intervals: RpcIntervals::default(), bounds: RpcBounds::default(), trust: Trust::Pinned, pairing_open: Arc::new(|| false), peer: None, redeem_key: None, redeem_audit: None } }
 }
 impl RpcConfig {
     pub fn with_peer(mut self, peer: [u8; 32]) -> Self { self.peer = Some(peer); self }
@@ -133,6 +176,8 @@ pub struct RpcConnection {
     subscriptions: Mutex<PushReceivers>,
     writer: Mutex<Option<tokio::task::AbortHandle>>,
     peer_fingerprint: Option<[u8; 32]>,
+    redeem_key: Option<[u8; 32]>,
+    redeem_audit: Option<RedeemAudit>,
 }
 
 impl RpcConnection {
@@ -147,7 +192,7 @@ impl RpcConnection {
             next_id: AtomicU64::new(1), pending: Mutex::new(HashMap::new()), incoming: Mutex::new(HashMap::new()),
             write_tx, done_tx, close_tx, closed, activity: Mutex::new(Instant::now()), bounds: config.bounds, trust: config.trust,
             pairing_open: config.pairing_open.clone(), outgoing_permits: Arc::new(Semaphore::new(config.bounds.in_flight)), pending_ping: AtomicU64::new(0),
-            peer_fingerprint: config.peer,
+            peer_fingerprint: config.peer, redeem_key: config.redeem_key, redeem_audit: config.redeem_audit.clone(),
             streams: Mutex::new(HashMap::new()), subscriptions: Mutex::new(HashMap::new()), writer: Mutex::new(None),
         });
         let (reader, writer) = split(stream);
@@ -215,6 +260,10 @@ impl RpcConnection {
         let _ = self.close_tx.send(reason);
     }
     pub fn peer_fingerprint(&self) -> Option<[u8; 32]> { self.peer_fingerprint }
+    pub fn redeem_proof(&self, secret: &LinkSecret) -> Result<crate::protocol::LinkRedeem, LinkError> {
+        let key = self.redeem_key.ok_or_else(|| LinkError::new(ErrorCode::Unsupported, "this channel cannot bind a linking redemption"))?;
+        Ok(crate::protocol::LinkRedeem { proof: STANDARD.encode(proof_for(secret, &key)) })
+    }
     pub fn close_reason(&self) -> Option<CloseReason> { self.closed.borrow().clone() }
     pub fn is_closed(&self) -> bool { self.closed.borrow().is_some() }
     pub fn subscribe_closed(&self) -> watch::Receiver<Option<CloseReason>> { self.closed.subscribe() }
@@ -336,6 +385,11 @@ impl RpcConnection {
         let done = self.done_tx.clone();
         let host = host.clone();
         let peer = self.peer_fingerprint;
+        if method == LinkMethod::LinkRedeem {
+            let task = calls.spawn({ let this = self.clone(); async move { let result = this.redeem(params, &host).await; let _ = done.send(Finished { id, result }); id } });
+            self.incoming.lock().expect("rpc calls lock poisoned").insert(id, task);
+            return;
+        }
         let task = if self.trust == Trust::Pinned && let Some(peer) = peer {
             let rpc = self.clone();
             match method {
@@ -359,6 +413,31 @@ impl RpcConnection {
             calls.spawn(async move { let result = host.call(peer.unwrap_or([0; 32]), method, params).await; let _ = done.send(Finished { id, result }); id })
         };
         self.incoming.lock().expect("rpc calls lock poisoned").insert(id, task);
+    }
+
+    async fn redeem(self: &Arc<Self>, params: Value, host: &Arc<dyn PeerHost>) -> Result<Value, LinkError> {
+        let peer = self.peer_fingerprint.unwrap_or([0; 32]);
+        let request = match serde_json::from_value::<crate::protocol::LinkRedeem>(params) {
+            Ok(request) => request,
+            Err(_) => {
+                let error = LinkError::new(ErrorCode::InvalidParams, "redemption requires a channel-bound proof");
+                self.audit_redeem(peer, "deny", error.message.clone());
+                return Err(error);
+            }
+        };
+        let channel = RedeemChannel { rpc: self.clone(), request, peer };
+        match host.redeem(channel).await {
+            Ok(result) => { self.audit_redeem(peer, "allow", "linking code redeemed".into()); Ok(result) }
+            Err(error) => {
+                let outcome = if error.message.contains("burned") { "burn" } else { "deny" };
+                self.audit_redeem(peer, outcome, error.message.clone());
+                Err(error)
+            }
+        }
+    }
+
+    fn audit_redeem(&self, peer: [u8; 32], outcome: &'static str, detail: String) {
+        if let Some(record) = &self.redeem_audit { record(AuditEvent::new("link.redeem").computer(crate::tls::Fingerprint(peer).to_hex()).outcome(outcome).detail(detail)); }
     }
 
     async fn answer(&self, id: u64, result: Result<Value, LinkError>) {

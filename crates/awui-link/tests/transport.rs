@@ -56,6 +56,40 @@ async fn unpinned_client_cannot_connect_without_a_pairing_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_reconnect_requires_a_pin_while_pairing_is_open() {
+    let pair = TwoComputers::start().await;
+    let identity = Identity::generate();
+    let client = Arc::new(LinkManager::new(identity.clone(), IdentityCertificate::for_identity(&identity).unwrap(), Arc::new(TestHost { name: "reconnect", hanging: false, invocations: Arc::new(Mutex::new(vec![])) })));
+    client.pairing_window().open();
+    let computer = Computer::new(pair.b.fingerprint(), pair.b.address().unwrap());
+    assert!(client.dial_once(computer.addresses[0]).await.is_err(), "a pinned reconnect must reject an unpinned peer when no redemption is open");
+    pair.b.pairing_window().open();
+    assert!(client.dial_once(computer.addresses[0]).await.is_err(), "a target's pairing window cannot relax the ordinary reconnect verifier");
+    assert!(client.dial_pairing(computer.addresses[0]).await.is_ok(), "the explicit redemption path can still use pairing");
+    client.pairing_window().close();
+    pair.b.pairing_window().close();
+    let address = computer.addresses[0];
+    client.add_computer(computer);
+    pair.b.add_computer(Computer::new(client.fingerprint(), client.address().unwrap_or_else(||"127.0.0.1:1".parse().unwrap())));
+    assert!(client.dial_once(address).await.is_ok(), "a correctly pinned reconnect succeeds");
+    client.start().await;
+    assert_eq!(client.connection_count(), 1);
+    client.stop().await;
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pairing_dial_requires_the_owner_initiated_window() {
+    let pair = TwoComputers::start().await;
+    let identity = Identity::generate();
+    let client = Arc::new(LinkManager::new(identity.clone(), IdentityCertificate::for_identity(&identity).unwrap(), Arc::new(TestHost { name: "stranger", hanging: false, invocations: Arc::new(Mutex::new(vec![])) })));
+    assert!(client.dial_pairing(pair.b.address().unwrap()).await.is_err());
+    client.stop().await;
+    assert!(pair.b.connection_count() == 0);
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_three_prepin_methods_reach_an_open_window_and_none_after_it_closes() {
     let pair = TwoComputers::start().await;
     pair.b.pairing_window().open();
@@ -67,8 +101,14 @@ async fn only_the_three_prepin_methods_reach_an_open_window_and_none_after_it_cl
     assert_eq!(client.connection_count(), 0);
     assert_eq!(pair.b.connection_count(), 0);
     for method in [LinkMethod::LinkHello, LinkMethod::LinkRedeem, LinkMethod::LinkRequest] {
-        let answer = rpc.request(method, &json!({})).await.unwrap();
-        assert_eq!(answer["echo"], "B");
+        if method == LinkMethod::LinkRedeem {
+            let request = rpc.redeem_proof(&awui_link::pairing::LinkSecret::from_bytes([9; 16])).unwrap();
+            let answer = rpc.request(method, &request).await.unwrap();
+            assert_eq!(answer["echo"], "B");
+        } else {
+            let answer = rpc.request(method, &json!({})).await.unwrap();
+            assert_eq!(answer["echo"], "B");
+        }
     }
     for method in [LinkMethod::Ping, LinkMethod::LinkInfo, LinkMethod::SessionList] {
         assert!(matches!(rpc.request(method, &json!({})).await, Err(RpcError::Link(ref error)) if error.code == ErrorCode::NotLinked));

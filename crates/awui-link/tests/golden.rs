@@ -91,7 +91,7 @@ where
 #[test]
 fn every_v1_method_has_a_request_and_response_golden() {
     cases!(link_hello, LinkHelloResponse { name: "Desk".into(), fp: "cd".repeat(32) });
-    cases!(link_redeem, LinkRedeem { secret: "AAECAwQFBgcICQoLDA0ODw==".into() }, LinkRedeemResponse { name: "Desk".into(), grants_to_you: grant() });
+    cases!(link_redeem, LinkRedeem { proof: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=".into() }, LinkRedeemResponse { name: "Desk".into(), grants_to_you: grant() });
     cases!(link_request, LinkRequestResponse { words: ["amber".into(), "otter".into(), "river".into(), "nine".into()] });
     cases!(link_info, LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(), "tasks".into()], version: "0.1.0".into(), name: "Desk".into(), capabilities: vec![Capability::Discover, Capability::SessionsRead], folders: vec![workspace()], harnesses: catalog().harnesses, roles: catalog().roles, running: 2, asking: 1 });
     cases!(link_revoke, LinkRevoke {}, EmptyResponse {});
@@ -134,6 +134,13 @@ fn every_v1_method_has_a_request_and_response_golden() {
         [format!("{name}-request.json"), format!("{name}-response.json")]
     }).collect::<std::collections::BTreeSet<_>>();
     assert_eq!(names, expected, "fixture directory must have exactly one request and response for every method");
+}
+
+#[test]
+fn redemption_refuses_a_raw_secret_or_unknown_fields() {
+    for payload in [json!({"secret":"AAECAwQFBgcICQoLDA0ODw=="}), json!({"proof":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","secret":"AAECAwQFBgcICQoLDA0ODw=="}), json!({"proof":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","future":true})] {
+        assert!(serde_json::from_value::<LinkRedeem>(payload).is_err())
+    }
 }
 
 #[test]

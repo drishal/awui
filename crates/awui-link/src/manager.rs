@@ -35,10 +35,13 @@ impl Default for ReconnectIntervals {
     fn default() -> Self { Self { initial: Duration::from_secs(1), maximum: Duration::from_secs(30), ping: Duration::from_secs(20), dead: Duration::from_secs(60), unpinned_grace: Duration::from_secs(60) } }
 }
 
-#[derive(Debug, Clone)]
-pub struct ManagerConfig { pub reconnect: ReconnectIntervals, pub handshake_deadline: Duration, pub frame_deadline: Duration, pub max_connections: usize, pub max_connections_per_ip: usize, pub max_handshakes_per_ip: usize, pub rate_window: Duration }
+#[derive(Clone)]
+pub struct ManagerConfig { pub reconnect: ReconnectIntervals, pub handshake_deadline: Duration, pub frame_deadline: Duration, pub max_connections: usize, pub max_connections_per_ip: usize, pub max_handshakes_per_ip: usize, pub rate_window: Duration, pub redeem_audit: Option<crate::rpc::RedeemAudit> }
 impl Default for ManagerConfig {
-    fn default() -> Self { Self { reconnect: ReconnectIntervals::default(), handshake_deadline: Duration::from_secs(10), frame_deadline: Duration::from_secs(10), max_connections: 16, max_connections_per_ip: 4, max_handshakes_per_ip: 30, rate_window: Duration::from_secs(60) } }
+    fn default() -> Self { Self { reconnect: ReconnectIntervals::default(), handshake_deadline: Duration::from_secs(10), frame_deadline: Duration::from_secs(10), max_connections: 16, max_connections_per_ip: 4, max_handshakes_per_ip: 30, rate_window: Duration::from_secs(60), redeem_audit: None } }
+}
+impl std::fmt::Debug for ManagerConfig {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.debug_struct("ManagerConfig").field("reconnect", &self.reconnect).field("handshake_deadline", &self.handshake_deadline).field("frame_deadline", &self.frame_deadline).field("max_connections", &self.max_connections).field("max_connections_per_ip", &self.max_connections_per_ip).field("max_handshakes_per_ip", &self.max_handshakes_per_ip).field("rate_window", &self.rate_window).finish_non_exhaustive() }
 }
 
 struct Installed { rpc: Arc<RpcConnection>, generation: u64, direction: Direction }
@@ -135,6 +138,7 @@ impl LinkManager {
     /// An explicit pairing connection stays pair-only even when the other side is already pinned.
     /// The ordinary pinned dialer never uses it, so an unpinned stranger cannot claim an existing computer's identity.
     pub async fn dial_pairing(self: &Arc<Self>, address: SocketAddr) -> Result<(Arc<RpcConnection>, [u8; 32]), ManagerError> {
+        if !self.pairing_window().is_open() { return Err(ManagerError::Config("an owner-initiated linking redemption must open pairing before dialing".into())); }
         let rpc = self.dial(address, Trust::Pairing).await?;
         let fingerprint = rpc.peer_fingerprint();
         let fingerprint = fingerprint.ok_or_else(|| ManagerError::Config("paired connection has no authenticated peer identity".into()))?;
@@ -152,6 +156,7 @@ impl LinkManager {
 
     pub async fn dial(self: &Arc<Self>, address: SocketAddr, trust: Trust) -> Result<Arc<RpcConnection>, ManagerError> {
         if *self.stopping.borrow() { return Err(ManagerError::Stopped); }
+        if trust == Trust::Pairing && !self.pairing_window().is_open() { return Err(ManagerError::Config("pairing requires an owner-initiated redemption".into())); }
         if trust == Trust::Pinned
             && let Some(computer) = self.computers.lock().expect("link computers lock poisoned").values().find(|computer| computer.addresses.contains(&address)).cloned()
                 && let Some(rpc) = self.connection(&computer.id) { return Ok(rpc); }
@@ -162,12 +167,17 @@ impl LinkManager {
         let stream = timeout(self.config.handshake_deadline, tokio_rustls::TlsConnector::from(config).connect(name, stream)).await.map_err(|_| ManagerError::Io(io::ErrorKind::TimedOut.into()))??;
         let (_, connection) = stream.get_ref();
         if connection.alpn_protocol() != Some(ALPN) { return Err(ManagerError::WrongProtocol); }
-        let certificate = connection.peer_certificates().and_then(|chain| chain.first()).ok_or(TlsError::MissingIdentity)?;
-        let (fingerprint, _) = self.trust.authenticate_now(certificate).map_err(|_| TlsError::IdentityRejected)?;
+        let (fingerprint, actual) = {
+            let certificate = connection.peer_certificates().and_then(|chain| chain.first()).ok_or(TlsError::MissingIdentity)?;
+            self.trust.authenticate_now(certificate).map_err(|_| TlsError::IdentityRejected)?
+        };
+        let key = tls::redeem_key_before_rpc(connection, self.fingerprint, fingerprint.0)?;
+        // The verifier uses a shared pairing flag, but ordinary reconnects must still require an actual pin.
+        if trust == Trust::Pinned && actual != PeerTrust::Pinned { return Err(TlsError::IdentityRejected.into()); }
         if trust == Trust::Pairing {
-            return self.install_trust(tokio_rustls::TlsStream::Client(stream), fingerprint.0, trust, Direction::Dial).ok_or(ManagerError::Superseded);
+            return self.install_with_key(tokio_rustls::TlsStream::Client(stream), fingerprint.0, trust, Direction::Dial, key).ok_or(ManagerError::Superseded);
         }
-        self.install_trust(tokio_rustls::TlsStream::Client(stream), fingerprint.0, trust, Direction::Dial).ok_or(ManagerError::Superseded)
+        self.install_with_key(tokio_rustls::TlsStream::Client(stream), fingerprint.0, trust, Direction::Dial, key).ok_or(ManagerError::Superseded)
     }
 
     pub async fn listen(self: &Arc<Self>, address: SocketAddr) -> Result<SocketAddr, ManagerError> {
@@ -233,9 +243,10 @@ impl LinkManager {
         if connection.alpn_protocol() != Some(ALPN) { eprintln!("awui-link: accepted peer negotiated the wrong ALPN"); return; }
         let Some(certificate) = connection.peer_certificates().and_then(|chain| chain.first()) else { return; };
         let (fingerprint, trust) = match self.trust.authenticate_now(certificate) { Ok(authenticated) => authenticated, Err(error) => { eprintln!("awui-link: accepted peer identity refused: {error}"); return; } };
+        let key = match tls::redeem_key_before_rpc(connection, self.fingerprint, fingerprint.0) { Ok(key) => key, Err(error) => { eprintln!("awui-link: accepted channel could not derive a redemption key: {error}"); return; } };
         if *self.stopping.borrow() { return; }
         let mode = match trust { PeerTrust::Pinned => Trust::Pinned, PeerTrust::Pairing => Trust::Pairing };
-        self.install_trust(tokio_rustls::TlsStream::Server(stream), fingerprint.0, mode, Direction::Accept);
+        self.install_with_key(tokio_rustls::TlsStream::Server(stream), fingerprint.0, mode, Direction::Accept, key);
     }
 
     fn release_preparation(&self, ip: IpAddr) {
@@ -281,7 +292,7 @@ impl LinkManager {
         self.reconnect_tasks.lock().expect("link reconnect lock poisoned").remove(&computer.id);
     }
 
-    fn install_trust(self: &Arc<Self>, stream: tokio_rustls::TlsStream<TcpStream>, fingerprint: [u8; 32], trust: Trust, direction: Direction) -> Option<Arc<RpcConnection>> {
+    fn install_with_key(self: &Arc<Self>, stream: tokio_rustls::TlsStream<TcpStream>, fingerprint: [u8; 32], trust: Trust, direction: Direction, redeem_key: [u8; 32]) -> Option<Arc<RpcConnection>> {
         let fingerprint = Fingerprint(fingerprint);
         if fingerprint.0 == self.fingerprint { return None; }
         if trust == Trust::Pinned && !self.trust.is_pinned(fingerprint.0) { return None; }
@@ -290,7 +301,7 @@ impl LinkManager {
         if *self.stopping.borrow() { return None; }
         // Pairing sessions are deliberately not installed as pinned computers, even when a pin exists.
         if trust == Trust::Pairing {
-            return Some(RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0)));
+            return Some(RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust, redeem_key).with_peer(fingerprint.0)));
         }
         // A preferred incoming dial supersedes a losing dial that this peer already published.
         // The dialer stops its own losing connection when the preferred one appears.
@@ -299,7 +310,7 @@ impl LinkManager {
             if live.get(&fingerprint.to_hex()).is_some_and(|entry| !entry.rpc.is_closed())
                 && keep_direction(self.fingerprint, fingerprint.0) != direction { return None; }
             let generation = self.next_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let rpc = RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0));
+            let rpc = RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust, redeem_key).with_peer(fingerprint.0));
             let previous = live.insert(fingerprint.to_hex(), Installed { rpc: rpc.clone(), generation, direction });
             (generation, previous, rpc)
         };
@@ -312,9 +323,11 @@ impl LinkManager {
         Some(rpc)
     }
 
-    fn rpc_config(&self, trust: Trust) -> RpcConfig {
+    fn rpc_config(&self, trust: Trust, redeem_key: [u8; 32]) -> RpcConfig {
         RpcConfig {
             trust,
+            redeem_key: Some(redeem_key),
+            redeem_audit: self.config.redeem_audit.clone(),
             intervals: RpcIntervals { ping: self.config.reconnect.ping, dead: self.config.reconnect.dead, read: self.config.reconnect.dead + Duration::from_secs(5), write: self.config.frame_deadline, unpinned_grace: self.config.reconnect.unpinned_grace },
             pairing_open: Arc::new({ let window = self.trust.pairing().clone(); move || window.is_open() }),
             ..Default::default()

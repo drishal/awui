@@ -26,6 +26,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use crate::{cert::IdentityCertificate, identity::fingerprint_of_public_key_der};
 
 pub const ALPN: &[u8] = b"awui-link/1";
+pub(crate) const REDEEM_LABEL: &[u8] = b"awui-link redeem";
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
@@ -36,6 +37,8 @@ pub enum TlsError {
     WrongProtocol(String),
     #[error("the peer did not present an identity certificate")]
     MissingIdentity,
+    #[error("the TLS channel could not derive its redemption key")]
+    ExporterUnavailable,
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -279,6 +282,17 @@ pub async fn dial(address: SocketAddr, certificate: &IdentityCertificate, trust:
 
 /// Exposed for testing the framing cap with a raw socket after a normal authenticated handshake.
 pub type SecureTcpStream = TlsStream<TcpStream>;
+
+/// Both sides derive the same 32 bytes from the channel, with a role-independent fingerprint context.
+/// Lexical ordering avoids treating an inbound socket's client/server roles as different identities.
+pub(crate) fn redeem_key_before_rpc<S: rustls::SideData>(connection: &rustls::ConnectionCommon<S>, local: [u8; 32], remote: [u8; 32]) -> Result<[u8; 32], TlsError> {
+    let (first, second) = if local <= remote { (local, remote) } else { (remote, local) };
+    let mut context = [0_u8; 64];
+    context[..32].copy_from_slice(&first);
+    context[32..].copy_from_slice(&second);
+    let output = [0_u8; 32];
+    connection.export_keying_material(output, REDEEM_LABEL, Some(&context)).map_err(|_| TlsError::ExporterUnavailable)
+}
 
 #[cfg(test)]
 mod tests {

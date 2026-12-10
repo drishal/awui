@@ -1,5 +1,6 @@
 //! The closed `awui-link/1` method surface, its envelopes, and the target's local service boundary.
-//! Requests ignore additive fields; opaque snapshots and harness-specific answers stay JSON rather than importing higher crates.
+//! Ordinary requests ignore additive fields; opaque snapshots and harness-specific answers stay JSON rather than importing higher crates.
+//! `link.redeem` is closed instead: it carries a proof over this TLS channel, never the raw secret or legacy fields.
 
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
@@ -228,9 +229,10 @@ pub struct LinkHelloResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LinkRedeem {
-    /// Standard base64 encoding of the 16-byte, single-use linking secret.
-    pub secret: String,
+    /// Standard base64 encoding of HMAC-SHA256 over the TLS exporter, with both fingerprints as context.
+    pub proof: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ use axum::{Json, Router, extract::{Path as HttpPath, Request, State}, http::Stat
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use awui_core::user_config::UserConfig;
-use awui_link::{audit::{Audit,AuditEvent}, cert::IdentityCertificate, grants::Grant, identity::Identity, manager::{Computer as PeerComputer,LinkManager,ManagerConfig,ReconnectIntervals}, pairing::{LinkCode,LinkSecret,PairingWindow as PairingState}, protocol::*, rpc::{PeerHost,RpcConnection}, store::{ComputerRecord,ComputerStore,NewComputer}, tls::Fingerprint};
+use awui_link::{audit::{Audit,AuditEvent}, cert::IdentityCertificate, grants::Grant, identity::Identity, manager::{Computer as PeerComputer,LinkManager,ManagerConfig,ReconnectIntervals}, pairing::{LinkCode,PairingWindow as PairingState}, protocol::*, rpc::{PeerHost,RpcConnection}, store::{ComputerRecord,ComputerStore,NewComputer}, tls::Fingerprint};
 use awui_link::discovery::CommandRunner as _;
 use crate::app::{AppState, error_response, object_body, require_grant, trusted_of};
 
@@ -59,8 +59,9 @@ pub struct Computers {
     pub manager: Arc<LinkManager>,
     store: Mutex<ComputerStore>,
     pairing: Mutex<Option<PairingState>>,
+    outbound_pairing: tokio::sync::Mutex<()>,
     revoke_lock: tokio::sync::Mutex<()>,
-    audit: Mutex<Audit>,
+    audit: Arc<Mutex<Audit>>,
     pub remotes: remote_chats::RemoteChats,
     attachments: tokio::sync::Mutex<HashMap<(String,String),tokio::task::AbortHandle>>,
     stopping: tokio::sync::watch::Sender<bool>,
@@ -74,11 +75,12 @@ impl Computers {
         let certificate = IdentityCertificate::for_identity(&identity).map_err(|error| format!("linked-computer certificate: {error}"))?;
         let store = ComputerStore::load(directory.join("computers.json")).map_err(|error| format!("linked-computer store: {error}"))?;
         let audit = Audit::open(&directory).map_err(|error| format!("linked-computer audit: {error}"))?;
+        let transport_audit = Arc::new(Mutex::new(audit));
         let this = Arc::new_cyclic(|weak| {
             let host: Arc<dyn PeerHost> = Arc::new(ComputerPeerHost(weak.clone()));
-            let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, ..Default::default() });
+            let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, redeem_audit: Some({ let audit = transport_audit.clone(); Arc::new(move |event| audit.lock().expect("audit lock poisoned").record_best_effort(event)) }), ..Default::default() });
             let (stopping, _) = tokio::sync::watch::channel(false);
-            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), revoke_lock: tokio::sync::Mutex::new(()), audit: Mutex::new(audit), remotes: remote_chats::RemoteChats::new(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
+            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
         });
         for record in store_records(&this) { this.install(&record); }
         Ok(this)
@@ -139,16 +141,22 @@ impl Computers {
         let addresses = code.addresses.iter().map(|address| address.parse::<SocketAddr>().map_err(|_| ComputerError::new(StatusCode::BAD_REQUEST,"invalid_code","The linking code has an unreachable address"))).collect::<Result<Vec<_>,_>>()?;
         if addresses.is_empty() { return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_code","The linking code has no addresses")); }
         if self.store.lock().expect("computer store lock poisoned").by_fingerprint(&code.fingerprint).is_some() { return Err(ComputerError::new(StatusCode::CONFLICT,"already_linked","This computer is already linked; unlink it before redeeming another code")); }
-        self.manager.pin(expected);
+        // This is an owner action, not permission for an arbitrary background pairing dial.
+        let _attempt = self.outbound_pairing.lock().await;
+        self.manager.pairing_window().open();
         let mut last_error: Option<String> = None;
         for address in addresses {
             match self.manager.dial_pairing(address).await {
                 Ok((rpc,peer)) => {
-                    if peer != expected { rpc.close(awui_link::rpc::CloseReason::Closed); self.manager.remove_computer(&code.fingerprint); return Err(ComputerError::new(StatusCode::FORBIDDEN,"identity_changed","The computer's identity does not match the linking code")); }
-                    let response: Result<LinkRedeemResponse,_> = rpc.request_typed(LinkMethod::LinkRedeem,&LinkRedeem { secret: code.secret().as_standard_base64() }).await;
+                    if peer != expected { self.manager.pairing_window().close(); rpc.close(awui_link::rpc::CloseReason::Closed); self.manager.remove_computer(&code.fingerprint); return Err(ComputerError::new(StatusCode::FORBIDDEN,"identity_changed","The computer's identity does not match the linking code")); }
+                    let response = match rpc.redeem_proof(code.secret()) {
+                        Ok(proof) => rpc.request_typed::<_,LinkRedeemResponse>(LinkMethod::LinkRedeem,&proof).await.map_err(awui_link::rpc::RpcError::from),
+                        Err(error) => Err(error.into()),
+                    };
                     match response {
                         Ok(reply) => {
                             let record = ComputerRecord { id: code.fingerprint.clone(), name: code.name.clone(), fingerprint: code.fingerprint.clone(), grant: run_joiner_grant(), created_at: now_ms()/1000, last_seen: Some(now_ms()/1000), revoked: false, paused: false, addresses: vec![address.to_string()], outbound_grant: Some(reply.grants_to_you.into()) };
+                            self.manager.pairing_window().close();
                             self.insert(record.clone())?;
                             if let Some(service)=self.state.orchestration(){service.attach_computers(self);}
                             self.install(&record);
@@ -167,6 +175,7 @@ impl Computers {
                 Err(error) => { last_error=Some(error.to_string()); }
             }
         }
+        self.manager.pairing_window().close();
         self.manager.remove_computer(&code.fingerprint);
         self.record(AuditEvent::new("link.redeem").computer(code.fingerprint.clone()).outcome("deny"));
         let _=last_error; // Transport errors contain no code or credential; give the owner one stable refusal.
@@ -312,10 +321,9 @@ impl ComputerPeerHost {
         if !service.pairing_lock().as_ref().is_some_and(|pairing|pairing.is_open(now_ms())) {return Err(LinkError::new(ErrorCode::NotLinked,"No linking window is open"));}
         Ok(LinkHelloResponse{name:service.owner_name(),fp:computer_fingerprint(service.manager.as_ref())})
     }
-    async fn redeem(service:&Arc<Computers>,peer:[u8;32],request:LinkRedeem)->Result<LinkRedeemResponse,LinkError>{
-        let secret=LinkSecret::parse(&request.secret).map_err(|_|LinkError::new(ErrorCode::InvalidParams,"The linking secret is malformed"))?;
-        let fp=Fingerprint(peer).to_hex();
-        let redeemed={let mut pairing=service.pairing_lock();let Some(pairing)=pairing.as_mut()else{return Err(LinkError::new(ErrorCode::NotLinked,"The linking code is already closed"))};pairing.redeem(&secret,now_ms())};
+    async fn redeem(service:&Arc<Computers>,channel:awui_link::rpc::RedeemChannel)->Result<LinkRedeemResponse,LinkError>{
+        let fp=Fingerprint(channel.peer()).to_hex();
+        let redeemed={let mut pairing=service.pairing_lock();let Some(pairing)=pairing.as_mut()else{return Err(LinkError::new(ErrorCode::NotLinked,"The linking code is already closed"))};pairing.redeem_proof(&channel,now_ms())};
         let grant=match redeemed{Ok(grant)=>grant,Err(error)=>{service.update_pairing_window();return Err(LinkError::new(ErrorCode::Forbidden,error.to_string()));}};
         drop_grace(service);
         let record=ComputerRecord{id:fp.clone(),name:"Linked computer".into(),fingerprint:fp.clone(),grant,created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:None};
@@ -331,12 +339,15 @@ impl ComputerPeerHost {
     }
 }
 impl PeerHost for ComputerPeerHost {
+    fn redeem(&self,channel:awui_link::rpc::RedeemChannel)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        let this=self.0.clone();Box::pin(async move {let service=ComputerPeerHost(this).service()?;let peer=channel.peer();let result=Self::redeem(&service,channel).await?;serde_json::to_value(result).map_err(internal).inspect_err(|_|{service.record(AuditEvent::new("link.redeem").computer(Fingerprint(peer).to_hex()).outcome("deny").detail("could not encode redemption"));})})
+    }
     fn call(&self,peer:[u8;32],method:LinkMethod,params:Value)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
         let this=self.0.clone();Box::pin(async move {
             let service=ComputerPeerHost(this).service()?;
             match method {
                 LinkMethod::LinkHello=>return serde_json::to_value(Self::hello(&service)?).map_err(internal),
-                LinkMethod::LinkRedeem=>{let input:LinkRedeem=serde_json::from_value(params).map_err(|_|LinkError::new(ErrorCode::InvalidParams,"Malformed linking redemption"))?;return serde_json::to_value(Self::redeem(&service,peer,input).await?).map_err(internal);},
+                LinkMethod::LinkRedeem=>return Err(LinkError::new(ErrorCode::InvalidParams,"The redemption must be verified on its TLS channel")),
                 LinkMethod::LinkRequest=>return Err(LinkError::new(ErrorCode::Unsupported,"Nearby linking is implemented in a later package")),
                 LinkMethod::LinkRevoke=>{
                     let fp=Fingerprint(peer).to_hex();
