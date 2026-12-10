@@ -12,6 +12,8 @@ description = "awui's native client: the same chat, sidebar and composer as the 
 rune = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60", features = ["tooling"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60", features = ["markdown"] }
 rune-motion = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+# Decodes the harness marks (small embedded PNGs) into the alpha masks the session rows tint; already in Rune's own tree.
+png = "0.18"
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
 opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530" }
 # One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.

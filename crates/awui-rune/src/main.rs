@@ -5,6 +5,7 @@
 
 pub use awui_view::{fold, model, session};
 mod chat_ui;
+mod harness_mark;
 mod request_ui;
 mod composer_images;
 mod composer_keys;

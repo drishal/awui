@@ -244,6 +244,18 @@ pub fn row_title() -> TextStyle {
 pub fn small() -> TextStyle {
     TextStyle::new(13.0, 400.0).lh(19.5)
 }
+/// A session row's second line (project and branch), one step lighter than the title.
+pub fn subline() -> TextStyle {
+    TextStyle::new(12.0, 400.0).lh(16.0)
+}
+/// The age or state word that ends that line: smaller than the subline and in figures that do not shift.
+pub fn meta() -> TextStyle {
+    TextStyle::new(11.5, 400.0).lh(16.0)
+}
+/// The state word ("Needs you"): the meta size at 500, the one word on the line that is not quiet.
+pub fn meta_strong() -> TextStyle {
+    TextStyle::new(11.5, 500.0).lh(16.0)
+}
 pub fn label() -> TextStyle {
     TextStyle::new(11.5, 500.0).lh(16.0)
 }

@@ -1,8 +1,9 @@
 //! One sidebar session row, shared by the unified inbox, Recent, and Projects. Menus are siblings
 //! to the real button, not nested controls. This keeps pointer targets unambiguous and lets Shift+F10
 //! reach the same menu from the row's roving focus group.
-use rune::{El, col, el, row, text};
+use rune::{Color, El, SurfaceFit, col, el, row, text};
 use crate::{State, theme};
+use crate::theme::srgb_mix;
 
 use crate::feed::{Row, RowState};
 use crate::ui::{icon, icons};
@@ -11,20 +12,68 @@ pub const ROW_H: f32 = 56.0;
 const HEAD_H: f32 = 32.0;
 
 pub fn badge(t: &crate::theme::Theme, name: &str) -> El {
+    badge_sized(t, name, 16.0, 4.0, theme::monogram())
+}
+
+/// The project badge at another size: a session row's second line draws it at 12 (radius 3), under the avatar's own mark.
+fn badge_sized(t: &crate::theme::Theme, name: &str, size: f32, radius: f32, font: rune::TextStyle) -> El {
     let palette = [t.accent, t.ok, t.orange, t.info, t.thinking, t.danger, t.warn];
     let hash = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
     let hue = palette[(hash as usize) % palette.len()];
     let letter = name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
-    el().key("badge").size(16.0, 16.0).radius(4.0).center().fill(hue.alpha(0.22)).child(text(letter).font(theme::monogram()).color(hue))
+    el().key("badge").size(size, size).radius(radius).center().fill(hue.alpha(0.22)).child(text(letter).font(font).color(hue))
 }
 
+/// A harness's hue: the accent token the server gave it (`HarnessStatus.accent`, by its place in the configured list), as this
+/// theme has it. The web's `--rare` and `--brown` have no Rune token, so they borrow the nearest hue the theme does have.
+fn harness_hue(s: &State, id: &str) -> Color {
+    let t = &s.theme;
+    match s.harnesses.iter().find(|h| h.id == id).map(|h| h.accent.as_str()) {
+        Some("link") => t.link,
+        Some("thinking") => t.thinking,
+        Some("orange") => t.orange,
+        Some("info") => t.info,
+        Some("ok") => t.ok,
+        Some("rare") => srgb_mix(t.warn, t.text, 0.1),
+        Some("brown") => srgb_mix(t.orange, t.text_2, 0.4),
+        Some("accent") => t.accent,
+        _ => t.muted,
+    }
+}
+
+/// The 28px avatar tile spanning both lines: the harness's mark on a 16% wash of its hue, the run as a pulsing ring in that hue,
+/// a question as a still amber ring and wash. Selecting swaps the whole tile's content for the checkbox so no text moves.
+fn avatar(s: &State, r: &Row, index: usize) -> El {
+    let t = &s.theme;
+    let hue = harness_hue(s, &r.harness_id);
+    let ink = srgb_mix(hue, t.text, 0.18);
+    let mut tile = el().key("avatar").size(28.0, 28.0).radius(8.0).center().fill(if r.state == RowState::Asking { t.warn.alpha(0.18) } else { hue.alpha(0.16) }).motion(theme::SPRING);
+    if s.nav.selecting {
+        return tile.child(selection_checkbox(s, index));
+    }
+    tile = match crate::harness_mark::mark(&r.harness_id) {
+        Some(pixels) => tile.child(el().key("mark").size(16.0, 16.0).pixels_fit(&pixels, SurfaceFit::Fit).pixels_tint(ink)),
+        None => {
+            let letter = crate::inbox::harness_name(&r.harness_id).chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
+            tile.child(text(letter).font(theme::row_title()).color(ink))
+        }
+    };
+    match r.state {
+        RowState::Working => tile.child(el().key("ring").absolute(0.0, 0.0).size(28.0, 28.0).radius(8.0).border(1.5, ink).looping(crate::pulse())),
+        RowState::Asking => tile.child(el().key("ring").absolute(0.0, 0.0).size(28.0, 28.0).radius(8.0).border(1.5, t.warn)),
+        _ => tile,
+    }
+}
+
+/// The second line's end: the age, or the state's own word (the avatar carries the ring, so no icon or dot repeats it here).
 fn status(s: &State, r: &Row) -> (String, El) {
     let t = &s.theme;
+    let hue = harness_hue(s, &r.harness_id);
     let (word, end) = match r.state {
-        RowState::Working => ("working", row().key("end").gap(5.0).center_y().child(icon("rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(theme::PULSE_SECONDS))).child(text("Working").font(theme::label()).color(t.accent))),
-        RowState::Asking => ("needs you", row().key("end").gap(6.0).center_y().child(el().size(7.0, 7.0).radius(3.5).fill(t.warn).looping(crate::pulse())).child(text(r.time.as_str()).font(theme::label()).color(t.muted))),
-        RowState::Done => ("done", text(r.time.as_str()).font(theme::label()).color(t.muted)),
-        RowState::Idle => ("idle", text(r.time.as_str()).font(theme::label()).color(t.muted)),
+        RowState::Working => ("working", text("Working").key("end").font(theme::meta()).color(srgb_mix(hue, t.text, 0.18))),
+        RowState::Asking => ("needs you", text("Needs you").key("end").font(theme::meta_strong()).color(srgb_mix(t.warn, t.text, 0.15))),
+        RowState::Done => ("done", text(r.time.as_str()).key("end").font(theme::meta()).color(t.muted)),
+        RowState::Idle => ("idle", text(r.time.as_str()).key("end").font(theme::meta()).color(t.muted)),
     };
     (word.into(), end)
 }
@@ -34,7 +83,7 @@ fn selection_checkbox(s: &State, index: usize) -> El {
     let Some(row) = s.rows.get(index) else { return el() };
     let checked = s.nav.selection.contains(&row.id);
     let mark: El = if checked { icon("selection-check", icons::CHECK, 12.0, s.theme.accent) } else { el() };
-    el().key(format!("selection-{index}")).size(16.0, 16.0).mr(6.0).radius(6.0).fill(s.theme.surface).border(1.0, s.theme.accent).center().child(mark)
+    el().key(format!("selection-{index}")).size(16.0, 16.0).radius(5.0).fill(s.theme.surface).border(1.0, s.theme.accent).center().child(mark)
 }
 
 pub fn session_row(s: &State, position: usize, index: usize) -> El {
@@ -42,13 +91,20 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let Some(r) = s.rows.get(index) else { return el() };
     let open = index == s.active_tab_row();
     let (status, end) = status(s, r);
+    let hue = harness_hue(s, &r.harness_id);
     let marker_position = position;
+    // The ⋯ is for the pointer: it fades in over a hovered or menu-open row and is out of the tab order while it is not drawn
+    // (Shift+F10 on the row opens the same menu). It keeps its 28px (4px past the text, the row's 10px gap pulled in by 6), so a row never reflows on hover.
+    let shown = s.nav.hover == Some(index) || s.nav.row_menu == Some(index);
+    let project = r.subtitle.split(" · ").next().unwrap_or_default();
     let mut line = row()
         .key(format!("session-{marker_position}"))
         .w_full()
         .h(ROW_H - 2.0)
         .px(10.0)
-        .radius(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(8.0)
         .role("button")
         .label(format!("{} — {}, {}", r.title, r.subtitle, status))
         .description("Enter open, Shift F10 session actions")
@@ -70,16 +126,24 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
                 if !s.nav.selection.remove(&id) { s.nav.selection.insert(id); }
             } else { s.open_row(index); }
         })
-        .child(col().grow(1.0).min_w(0.0).gap(3.0).justify_center()
-            .child({ let title = text(r.title.as_str()).font(theme::row_title()).color(t.text).truncate(); if s.nav.selecting { row().gap(6.0).center_y().child(selection_checkbox(s, index)).child(title) } else { row().center_y().child(title) } })
-            .child(row().w_full().gap(6.0).center_y().child(badge(t, &r.subtitle)).child(text(r.subtitle.as_str()).font(theme::label()).color(t.muted).truncate().grow(1.0)).child(end)));
+        .child(avatar(s, r, index))
+        // Both lines start on one edge, 10px past the tile: the project badge sits in the second line's own flow, so the words
+        // above and below it never drift apart.
+        .child(col().grow(1.0).min_w(0.0).gap(4.0).justify_center()
+            .child(text(r.title.as_str()).font(theme::row_title()).color(if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
+            .child(row().w_full().gap(6.0).center_y()
+                .child(badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
+                .child(text(r.subtitle.as_str()).font(theme::subline()).color(t.muted).truncate().grow(1.0).min_w(0.0))
+                .child(end)));
     if !s.nav.selecting {
-        line = line.child(el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).role("button").label("Session actions").focusable(true).radius(8.0).hover(t.active()).motion(theme::SPRING).center()
+        line = line.child(el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).ml(-6.0).role("button").label("Session actions").focusable(shown).radius(8.0).hover(t.active()).motion(theme::SPRING).opacity(if shown { 1.0 } else { 0.0 }).center()
             .child(icon(format!("session-menu-{index}"), icons::MORE, 16.0, t.muted))
             .on_press(move |s: &mut State| s.nav.row_menu = Some(index)));
     }
     if open {
-        line = line.fill(t.accent.alpha(0.14)).child(el().key("rule").absolute(0.0, 10.0).w(2.0).h(ROW_H - 22.0).radius(1.0).fill(t.accent));
+        // The open row: a wash of its own harness's hue (the web's `--sidebar-active-wash`) and a free-standing 3 x 18 rule 3px in
+        // from the edge, never a sliver cut by the corner radius.
+        line = line.fill(srgb_mix(t.surface_2, hue, 0.12)).child(el().key("rule").absolute(3.0, (ROW_H - 2.0 - 18.0) / 2.0).size(3.0, 18.0).radius(1.5).fill(srgb_mix(hue, t.text, 0.15)));
     }
     let mut housing = col().key(format!("slot-{index}")).w_full().h(ROW_H).child(line);
     housing
