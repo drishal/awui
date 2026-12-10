@@ -1,0 +1,13 @@
+{
+  "remoteTaskId": "task-1",
+  "decision": {
+    "decisionId": "approach",
+    "question": "Which approach?",
+    "message": "Choose carefully",
+    "kind": "select",
+    "options": [
+      "keep",
+      "replace"
+    ]
+  }
+}

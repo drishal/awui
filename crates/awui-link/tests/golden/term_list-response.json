@@ -1,0 +1,13 @@
+{
+  "terminals": [
+    {
+      "termId": "term-1",
+      "cwd": "/work/awui",
+      "cols": 120,
+      "rows": 40,
+      "createdAt": 1700000000000,
+      "exited": false,
+      "lastSeq": 1
+    }
+  ]
+}

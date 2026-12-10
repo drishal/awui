@@ -1,0 +1,53 @@
+{
+  "proto": 1,
+  "features": [
+    "sessions",
+    "tasks"
+  ],
+  "version": "0.1.0",
+  "name": "Desk",
+  "capabilities": [
+    "discover",
+    "sessions.read"
+  ],
+  "folders": [
+    {
+      "id": "awui",
+      "path": "/work/awui",
+      "name": "awui"
+    }
+  ],
+  "harnesses": [
+    {
+      "id": "fake",
+      "displayName": "Fake",
+      "available": true,
+      "supportsReadOnlyOpen": true,
+      "permissionModes": [
+        "auto-edit"
+      ],
+      "models": [
+        {
+          "key": "fake/test",
+          "provider": "fake",
+          "name": "Test",
+          "levels": [
+            "high"
+          ]
+        }
+      ],
+      "thinkingLevels": [
+        "high"
+      ]
+    }
+  ],
+  "roles": [
+    {
+      "id": "implementer",
+      "label": "Implementer",
+      "description": "Writes the change"
+    }
+  ],
+  "running": 2,
+  "asking": 1
+}

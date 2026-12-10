@@ -1,0 +1,20 @@
+{
+  "computer": "lab",
+  "folder": "/work/awui",
+  "launch": {
+    "harnessId": "fake",
+    "workspacePath": "/work/awui",
+    "model": "fake/test",
+    "thinkingLevel": "high",
+    "role": "implementer",
+    "isolation": "worktree",
+    "readOnly": false,
+    "writeScope": [
+      "src/**"
+    ]
+  },
+  "brief": "Fix the parser",
+  "clientRequestId": "request-1",
+  "remainingDepth": 2,
+  "parentTitle": "Parent"
+}

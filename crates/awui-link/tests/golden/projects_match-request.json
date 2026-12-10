@@ -1,0 +1,6 @@
+{
+  "remoteUrls": [
+    "git@example.test:owner/awui.git"
+  ],
+  "basename": "awui"
+}

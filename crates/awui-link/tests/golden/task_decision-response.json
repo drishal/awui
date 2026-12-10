@@ -1,0 +1,9 @@
+{
+  "decisionId": "approach",
+  "answer": {
+    "kind": "select",
+    "value": "keep"
+  },
+  "outcome": "keep",
+  "denialReason": null
+}
