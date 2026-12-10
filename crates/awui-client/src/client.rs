@@ -877,7 +877,7 @@ impl Client {
         StreamConfig { base: self.inner.base.clone(), header: self.inner.header.clone(), agent }
     }
 
-    fn execute(&self, request: api::Req, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+    pub(crate) fn execute(&self, request: api::Req, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
         self.execute_at(request, &self.inner.base, key)
     }
 
@@ -938,12 +938,12 @@ impl Client {
         }
     }
 
-    fn decode<T: DeserializeOwned>(&self, result: Result<ureq::http::Response<ureq::Body>, ClientError>) -> Result<T, ClientError> {
+    pub(crate) fn decode<T: DeserializeOwned>(&self, result: Result<ureq::http::Response<ureq::Body>, ClientError>) -> Result<T, ClientError> {
         let (status, body) = read_response(result?)?;
         api::decode(Response { status, body })
     }
 
-    fn discard(&self, result: Result<ureq::http::Response<ureq::Body>, ClientError>) -> Result<(), ClientError> {
+    pub(crate) fn discard(&self, result: Result<ureq::http::Response<ureq::Body>, ClientError>) -> Result<(), ClientError> {
         let (status, body) = read_response(result?)?;
         if (200..300).contains(&status) {
             Ok(())

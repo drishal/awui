@@ -1,0 +1,21 @@
+//! Owner-only linked-computer calls. The server authenticates every mutation and response.
+use awui_api as api;
+use crate::client::{Client, ClientError};
+
+impl Client {
+    pub fn sessions_with_computers(&self) -> Result<api::SessionsOverview, ClientError> { self.decode(self.execute(api::endpoints::linked_sessions(), None)) }
+    pub fn computers(&self) -> Result<api::ComputersResponse, ClientError> { self.decode(self.execute(api::endpoints::computers(), None)) }
+    pub fn computer(&self, id: &str) -> Result<api::Computer, ClientError> { self.decode(self.execute(api::endpoints::computer(id), None)) }
+    pub fn patch_computer_self(&self, patch: &api::SelfPatch) -> Result<api::SelfComputer, ClientError> { self.decode(self.execute(api::endpoints::patch_self(patch)?, None)) }
+    pub fn open_pairing(&self, request: &api::PairingRequest) -> Result<api::PairingResponse, ClientError> { self.decode(self.execute(api::endpoints::open_pairing(request)?, None)) }
+    pub fn close_pairing(&self) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::close_pairing(), None)) }
+    pub fn link_computer(&self, code: &str) -> Result<api::Computer, ClientError> { self.decode(self.execute(api::endpoints::link_computer(&api::LinkRequest { code: code.into() })?, None)) }
+    pub fn patch_computer(&self, id: &str, patch: &api::ComputerPatch) -> Result<api::Computer, ClientError> { self.decode(self.execute(api::endpoints::patch_computer(id, patch)?, None)) }
+    pub fn unlink_computer(&self, id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::revoke_computer(id)?, None)) }
+    pub fn delete_computer(&self, id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::delete_computer(id), None)) }
+    pub fn computer_activity(&self, id: &str) -> Result<serde_json::Value, ClientError> { self.decode(self.execute(api::endpoints::computer_activity(id), None)) }
+    pub fn approve_link_request(&self, id: u64) -> Result<api::Computer, ClientError> { self.decode(self.execute(api::endpoints::approve_link_request(id)?, None)) }
+    pub fn reject_link_request(&self, id: u64) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::reject_link_request(id)?, None)) }
+    pub fn computer_presence(&self) -> Result<Vec<api::ComputerInfo>, ClientError> { self.decode(self.execute(api::endpoints::computer_presence(), None)) }
+    pub fn open_remote_session(&self, computer: &str, session: &str) -> Result<serde_json::Value, ClientError> { self.decode(self.execute(api::endpoints::open_remote_session(computer, session)?, None)) }
+}
