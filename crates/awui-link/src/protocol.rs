@@ -241,11 +241,15 @@ pub struct LinkRedeemResponse {
     pub grants_to_you: LinkGrant,
 }
 
-pub type LinkRequest = EmptyRequest;
+#[derive(Debug,Clone,Default,PartialEq,Eq,Serialize,Deserialize)]
+pub struct LinkRequest {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub name:Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkRequestResponse {
-    pub words: [String; 4],
+    pub words:[String;4],
 }
 
 /// The target reuses the request's mTLS connection for this additive approval call.

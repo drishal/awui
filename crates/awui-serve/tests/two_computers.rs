@@ -113,9 +113,45 @@ async fn nearby_request_displays_equal_comparison_words_and_approve_pins_both_si
     let (status,approved)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await;
     assert_eq!(status,200,"{approved}");
     assert!(computers.a_client.async_computers().await.unwrap().computers.iter().any(|c|c.name=="B"));
-    assert!(computers.b_client.async_computers().await.unwrap().computers.iter().any(|c|c.name=="Nearby computer"));
+    let local_fp=computers.a_client.async_computers().await.unwrap().this_computer.fingerprint;
+    assert_eq!(computers.b_client.async_computers().await.unwrap().computers[0].id,local_fp[..8]);
     let listed=get(&computers.a,"/api/computers/nearby").await;
     assert!(listed.1.as_array().is_some_and(|array|array.is_empty()),"closed B still answered hello: {listed:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn nearby_decline_leaves_no_pin_on_either_side_and_hello_stops() {
+    let computers=Box::new(TwoComputers::start("nearby-decline").await);
+    computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:None}).await.unwrap();
+    computers.near_by_computers().await;
+    assert_eq!(get(&computers.a,"/api/computers/nearby").await.1[0]["name"],json!("B"));
+    let fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let (status,_) = http(&computers.a,"POST",&format!("/api/computers/nearby/{fp}/link"),None).await;
+    assert_eq!(status,200);
+    let pending=get(&computers.b,"/api/computers").await.1;
+    assert_eq!(pending["pending"][0]["name"],json!("A"));
+    let id=pending["pending"][0]["id"].as_u64().unwrap();
+    let (status,answer)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/decline"),None).await;
+    assert_eq!(status,200,"{answer}");
+    assert!(computers.a_client.async_computers().await.unwrap().computers.is_empty());
+    assert!(computers.b_client.async_computers().await.unwrap().computers.is_empty());
+    assert!(get(&computers.b,"/api/computers").await.1["pending"].as_array().unwrap().is_empty());
+    let (status,again)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await;
+    assert_eq!(status,404,"expired or already-decided requests cannot be approved twice: {again}");
+    let listed=get(&computers.a,"/api/computers/nearby").await;
+    assert!(listed.1.as_array().is_some_and(|list|list.is_empty()),"closed window still answers hello: {listed:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn nearby_window_refuses_the_seventeenth_pending_request_without_pinning() {
+    let code=awui_link::pairing::LinkCode::mint("B","ab".repeat(32),vec!["127.0.0.1:4784".into()],1_000_000).unwrap();
+    let mut window=awui_link::pairing::PairingWindow::open(code,awui_link::grants::Grant::new(awui_link::protocol::Level::SeeSessions));
+    for index in 0..awui_link::pairing::MAX_NEARBY_REQUESTS {
+        window.nearby_request(format!("request-{index}"),format!("Computer {index}"),format!("{index:02x}").repeat(32),0).unwrap();
+    }
+    let error=window.nearby_request("seventeenth",format!("Out of space"),"cd".repeat(32),0).unwrap_err();
+    assert_eq!(error,awui_link::pairing::NearbyError::Full);
+    assert_eq!(window.nearby_requests().len(),awui_link::pairing::MAX_NEARBY_REQUESTS);
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]

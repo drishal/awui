@@ -31,7 +31,7 @@ pub trait PeerHost: Send + Sync + 'static {
     fn subscribe_overview(&self, _peer: [u8; 32], _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
         Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live overview subscription is not implemented by this host")) })
     }
-    fn nearby_request(&self, _peer:[u8;32], _rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+    fn nearby_request(&self, _peer:[u8;32], _params:Value, _rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
         Box::pin(async{Err(LinkError::new(ErrorCode::Unsupported,"nearby requests are not implemented by this target"))})
     }
     fn supports_nearby(&self)->bool {false}
@@ -348,7 +348,7 @@ impl RpcConnection {
         let done=self.done_tx.clone();let host=host.clone();let peer=self.peer_fingerprint;
         if self.trust==Trust::Pairing && method==LinkMethod::LinkRequest && host.supports_nearby() && let Some(peer)=peer {
             let rpc=self.clone();
-            let task=calls.spawn(async move {let result=host.nearby_request(peer,rpc).await;let _=done.send(Finished{id,result});id});
+            let task=calls.spawn(async move {let result=host.nearby_request(peer,params,rpc).await;let _=done.send(Finished{id,result});id});
             self.incoming.lock().expect("rpc calls poisoned").insert(id,task);
             return;
         }
@@ -370,7 +370,7 @@ impl RpcConnection {
             }
         } else if method==LinkMethod::LinkRequest && let Some(peer)=peer && self.discovery_connection() {
             let rpc=self.clone();
-            calls.spawn(async move {let result=host.nearby_request(peer,rpc).await;let _=done.send(Finished{id,result});id})
+            calls.spawn(async move {let result=host.nearby_request(peer,params,rpc).await;let _=done.send(Finished{id,result});id})
         } else if self.trust==Trust::Pairing && matches!(method,LinkMethod::LinkRequestReply|LinkMethod::LinkRequestDecision) && let Some(peer)=peer && self.discovery_connection() {
             calls.spawn(async move {
                 let result=match serde_json::from_value::<crate::protocol::LinkApprovalsRequest>(params) {Ok(request)=>host.nearby_decision(peer,request).await,Err(_)=>Err(LinkError::new(ErrorCode::InvalidParams,"the nearby decision payload does not match its method"))};

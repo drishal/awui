@@ -61,6 +61,7 @@ pub struct Computers {
     store: Mutex<ComputerStore>,
     pairing: Mutex<Option<PairingState>>,
     nearby:nearby::Nearby,
+    nearby_peers:Mutex<HashMap<[u8;32],String>>,
     revoke_lock: tokio::sync::Mutex<()>,
     audit: Mutex<Audit>,
     pub remotes: remote_chats::RemoteChats,
@@ -80,7 +81,7 @@ impl Computers {
             let host: Arc<dyn PeerHost> = Arc::new(ComputerPeerHost(weak.clone()));
             let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, ..Default::default() });
             let (stopping, _) = tokio::sync::watch::channel(false);
-            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)), revoke_lock: tokio::sync::Mutex::new(()), audit: Mutex::new(audit), remotes: remote_chats::RemoteChats::new(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
+            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: Mutex::new(audit), remotes: remote_chats::RemoteChats::new(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
         });
         for record in store_records(&this) { this.install(&record); }
         Ok(this)
@@ -319,8 +320,9 @@ impl ComputerPeerHost {
         if record.revoked || record.paused {return Err(LinkError::new(ErrorCode::Forbidden,"This computer is paused or unlinked"));}
         Ok(record.grant.clone())
     }
-    fn hello(service:&Arc<Computers>)->Result<LinkHelloResponse,LinkError>{
+    fn hello(service:&Arc<Computers>,peer:[u8;32])->Result<LinkHelloResponse,LinkError>{
         if !service.pairing_lock().as_ref().is_some_and(|pairing|pairing.is_open(now_ms())) {return Err(LinkError::new(ErrorCode::NotLinked,"No linking window is open"));}
+        service.nearby_peers.lock().expect("nearby peers lock poisoned").insert(peer,service.owner_name());
         Ok(LinkHelloResponse{name:service.owner_name(),fp:computer_fingerprint(service.manager.as_ref())})
     }
     async fn redeem(service:&Arc<Computers>,peer:[u8;32],request:LinkRedeem)->Result<LinkRedeemResponse,LinkError>{
@@ -343,14 +345,14 @@ impl ComputerPeerHost {
 }
 impl PeerHost for ComputerPeerHost {
 
-    fn nearby_request(&self,peer:[u8;32],rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
-        let service=self.service();Box::pin(async move {Computers::incoming(service?,peer,rpc).await})
+    fn nearby_request(&self,peer:[u8;32],params:Value,rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        let service=self.service();Box::pin(async move {Computers::incoming(service?,peer,rpc,params).await})
     }
     fn supports_nearby(&self)->bool { true }
     fn call(&self,peer:[u8;32],method:LinkMethod,params:Value)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {        let this=self.0.clone();Box::pin(async move {
             let service=ComputerPeerHost(this).service()?;
             match method {
-                LinkMethod::LinkHello=>return serde_json::to_value(Self::hello(&service)?).map_err(internal),
+                LinkMethod::LinkHello=>return serde_json::to_value(Self::hello(&service,peer)?).map_err(internal),
                 LinkMethod::LinkRedeem=>{let input:LinkRedeem=serde_json::from_value(params).map_err(|_|LinkError::new(ErrorCode::InvalidParams,"Malformed linking redemption"))?;return serde_json::to_value(Self::redeem(&service,peer,input).await?).map_err(internal);},
                 LinkMethod::LinkRequest=>return Err(LinkError::new(ErrorCode::Unsupported,"Nearby linking is implemented in a later package")),
                 LinkMethod::LinkRevoke=>{

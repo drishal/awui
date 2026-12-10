@@ -207,7 +207,6 @@ async fn killed_socket_reconnects_with_backoff_and_still_carries_both_directions
         let changed_b = pair.b.connection(&pair.a_id()).is_some_and(|current| !Arc::ptr_eq(&current, &first_b));
         (changed_a && changed_b && pair.a.connection_count() == 1 && pair.b.connection_count() == 1 && !pair.a_rpc().is_closed() && !pair.b_rpc().is_closed()).then_some(())
     }).await;
-    eprintln!("reconnect: A {:?} B {:?} directions {:?} {:?}",pair.a_rpc().close_reason(),pair.b_rpc().close_reason(),pair.a.direction(&pair.b_id()),pair.b.direction(&pair.a_id()));
     let answer = pair.a_rpc().request(LinkMethod::Ping, &empty()).await.unwrap();
     assert_eq!(answer, json!({}));
     let answer = pair.b_rpc().request(LinkMethod::SessionList, &json!({})).await.unwrap();

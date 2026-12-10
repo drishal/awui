@@ -2,7 +2,7 @@
 //! Untrusted discovery gives socket addresses; mTLS identities produce both screens' words.
 //! Each request stores the original pairing socket, so no later or unrelated caller can approve it.
 //! The module shares `Computers` because the actual pin store and grant validation live there.
-use std::{collections::BTreeMap,future::Future,net::SocketAddr,sync::{Arc,Mutex}};
+use std::{collections::BTreeMap,net::SocketAddr,sync::{Arc,Mutex}};
 use axum::{Json,Router,extract::{Path,Request,State},response::{IntoResponse,Response},routing::{get,post}};
 use awui_api::{NearbyComputerResponse,NearbyLinkResponse,NearbyRequest as NearbyView};
 use awui_link::{discovery::{DiscoveredComputer,Discovery,MdnsAdvertisement,MdnsRegistration},pairing::{NearbyRequest,sas_words},protocol::*,rpc::{CloseReason,RpcConnection},tls::Fingerprint};
@@ -78,7 +78,7 @@ impl Computers {
         let address=computer.address.parse::<SocketAddr>().map_err(|_|not_found())?;
         let (rpc,actual)=self.manager.dial_discovery(address).await.map_err(nearby_transport_error)?;
         if actual!=peer {rpc.close(CloseReason::Closed);return Err(ComputerError::new(StatusCode::FORBIDDEN,"identity_changed","The nearby computer's identity changed"));}
-        let response=rpc.request_typed::<_,LinkRequestResponse>(LinkMethod::LinkRequest,&EmptyRequest{}).await.map_err(nearby_rpc_error)?;
+        let response=        rpc.request_typed::<_,LinkRequestResponse>(LinkMethod::LinkRequest,&awui_link::protocol::LinkRequest{name:Some(self.owner_name())}).await.map_err(nearby_rpc_error)?;
         let expected=sas_words(&self.manager.fingerprint(),&peer);
         if response.words!=expected {rpc.close(CloseReason::Closed);return Err(ComputerError::new(StatusCode::FORBIDDEN,"words_mismatch","The comparison words changed"));};
         if self.manager.address().is_none() {self.manager.listen(self.settings.socket).await.map_err(|_|ComputerError::new(StatusCode::BAD_GATEWAY,"nearby_listener","Nearby discovery cannot start its temporary listener"))?;}
@@ -90,11 +90,14 @@ impl Computers {
         let ids={let mut pairing=self.pairing_lock();if let Some(pairing)=pairing.as_mut(){pairing.prune_nearby_requests(now_ms());pairing.nearby_requests().iter().map(|request|request.id).collect::<Vec<_>>()}else{Vec::new()}};
         self.nearby.incoming.lock().expect("nearby incoming lock poisoned").retain(|id,_|ids.contains(id));
     }
-    pub(crate) async fn incoming(service:Arc<Computers>,peer:[u8;32],rpc:Arc<RpcConnection>)->Result<Value,LinkError>{
+    pub(crate) async fn incoming(service:Arc<Computers>,peer:[u8;32],rpc:Arc<RpcConnection>,params:Value)->Result<Value,LinkError>{
         let fingerprint=Fingerprint(peer).to_hex();
         if fingerprint==service.local_fingerprint(){return Err(LinkError::new(ErrorCode::Conflict,"A computer cannot link to itself"))}
+        let greeting:awui_link::protocol::LinkRequest=serde_json::from_value(params).map_err(|_|LinkError::new(ErrorCode::InvalidParams,"The nearby request is malformed"))?;
+        if greeting.name.as_deref().is_some_and(|name|name.trim().is_empty()||name.chars().count()>128||name.chars().any(char::is_control)){return Err(LinkError::new(ErrorCode::InvalidParams,"Invalid computer name"))}
         let request={let mut pairing=service.pairing_lock();let Some(pairing)=pairing.as_mut()else{return Err(LinkError::new(ErrorCode::NotLinked,"No linking window is open"))};
-            pairing.nearby_request(fingerprint.clone(),"Nearby computer",fingerprint,now_ms()).map_err(|error|if error==awui_link::pairing::NearbyError::Full{LinkError::new(ErrorCode::Limit,error.to_string())}else{LinkError::new(ErrorCode::Conflict,error.to_string())})?.clone()};
+            let Some(name)=greeting.name.or_else(||service.nearby_peers.lock().expect("nearby peers lock poisoned").get(&peer).cloned()) else {return Err(LinkError::new(ErrorCode::NotLinked,"Discovery did not authenticate this requester"))};
+            pairing.nearby_request(fingerprint.clone(),name, fingerprint,now_ms()).map_err(|error|if error==awui_link::pairing::NearbyError::Full{LinkError::new(ErrorCode::Limit,error.to_string())}else{LinkError::new(ErrorCode::Conflict,error.to_string())})?.clone()};
         let words=sas_words(&service.manager.fingerprint(),&peer);
         service.nearby.incoming.lock().expect("nearby incoming lock poisoned").insert(request.id,(request,words.clone(),rpc));
         Ok(serde_json::to_value(LinkRequestResponse{words}).map_err(internal)?)
@@ -112,6 +115,13 @@ impl Computers {
         if !approve_now {
             let _=rpc.request(LinkMethod::LinkRequestDecision,&LinkApprovalsRequest{id,words,grant:LinkGrant::default(),grants_to_you:LinkGrant::default()}).await;
             self.record(AuditEvent::new("link.nearby.decline").computer(request.fingerprint).outcome("deny"));
+            rpc.close(CloseReason::Closed);
+            self.pairing_lock().take();
+            self.manager.pairing_window().close();
+            self.advertisement_close();
+            self.expire_nearby();
+            rpc.close(CloseReason::Closed);
+            self.expire_nearby();
             return Ok(());
         }
         let peer=awui_link::manager::parse_fingerprint(&request.fingerprint).ok_or_else(||not_found())?;
@@ -134,8 +144,5 @@ impl Computers {
     fn advertisement_close(&self){self.nearby.advertisement.lock().expect("nearby advertisement lock poisoned").take();}
 }
 
-pub(crate) fn incoming_host(service:Arc<Computers>,peer:[u8;32],rpc:Arc<RpcConnection>)->impl Future<Output=Result<Value,LinkError>>+Send {
-    Computers::incoming(service,peer,rpc)
-}
 fn nearby_transport_error(_:awui_link::manager::ManagerError)->ComputerError{ComputerError::new(StatusCode::BAD_GATEWAY,"nearby_unreachable","The nearby computer could not be reached")}
 fn nearby_rpc_error(error:awui_link::rpc::RpcError)->ComputerError{match error{awui_link::rpc::RpcError::Link(error) if error.code!=ErrorCode::InternalError =>ComputerError::new(StatusCode::CONFLICT,"nearby_refused",error.message),_=>ComputerError::new(StatusCode::BAD_GATEWAY,"nearby_unreachable","The nearby computer could not be reached")}}
