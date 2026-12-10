@@ -71,6 +71,14 @@ impl OpenCodeAdapter {
         let program = std::env::var("OPENCODE_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "opencode".to_string());
         Self { id:"opencode".to_string(), display_name:"OpenCode".to_string(), program, connection: Arc::new(Mutex::new(None)), env: Default::default() }
     }
+    /// An attached server for one test or caller, without mutating the process environment.
+    pub fn with_external(base_url:&str,password:&str)->Self {
+        let mut adapter=Self::new();
+        if let Ok(base)=http::parse_base(base_url){
+            adapter.connection=Arc::new(Mutex::new(Some(Connection { child:Arc::new(Mutex::new(None)),base,password:password.into() })));
+        }
+        adapter
+    }
     /// One shared server takes command and environment, but no per-chat argument list.
     pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> Self {
         let mut adapter = Self::new();
@@ -624,8 +632,7 @@ mod tests {
         std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
         let at = first.find("http://").expect("the stand-in announces a URL");
         let url = first[at..].trim().to_string();
-        unsafe { std::env::set_var("OPENCODE_URL",&url); std::env::set_var("OPENCODE_SERVER_PASSWORD",password); }
-        let adapter = OpenCodeAdapter::new();
+        let adapter = OpenCodeAdapter::with_external(&url,password);
         let chats = Chats::new();
         let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(), direnv: None });
         chat.send("delegate");
@@ -657,8 +664,7 @@ mod tests {
         std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
         let at = first.find("http://").expect("the stand-in announces a URL");
         let url = first[at..].trim().to_string();
-        unsafe { std::env::set_var("OPENCODE_URL",&url); std::env::set_var("OPENCODE_SERVER_PASSWORD","awui-test"); }
-        let adapter = OpenCodeAdapter::new();
+        let adapter = OpenCodeAdapter::with_external(&url,"awui-test");
         let chats = crate::chats::Chats::new();
         let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(), direnv: None });
         chat.send("hello opencode");
@@ -667,7 +673,6 @@ mod tests {
             if chat.items().iter().any(|item|item.get("text").and_then(Value::as_str)==Some("Echo: hello opencode")) && chat.status()==crate::chats::Status::Idle {break;}
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        unsafe {std::env::remove_var("OPENCODE_URL");std::env::remove_var("OPENCODE_SERVER_PASSWORD");}
         let _ = child.kill(); let _=child.wait();
         assert_eq!(chat.status(),crate::chats::Status::Idle);
         assert!(chat.session_id().unwrap_or_default().starts_with("opencode:ses_"));

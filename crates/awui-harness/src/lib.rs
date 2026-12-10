@@ -3,6 +3,9 @@
 //! drive. SDK and wire shapes stay inside an adapter.
 pub mod acp;
 pub mod acp_updates;
+
+pub mod dsh_transcript;
+pub mod opencode_tools;
 pub mod launch;
 pub mod chats;
 pub mod checkpoints;
