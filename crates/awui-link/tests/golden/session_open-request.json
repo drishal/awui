@@ -1,0 +1,11 @@
+{
+  "harnessId": "fake",
+  "workspaceId": "awui",
+  "workspacePath": "/work/awui",
+  "prompt": "Fix the parser",
+  "model": "fake/test",
+  "thinkingLevel": "high",
+  "permissionMode": "auto-edit",
+  "readOnly": false,
+  "clientRequestId": "open-1"
+}

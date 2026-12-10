@@ -1,0 +1,22 @@
+{
+  "cursor": 43,
+  "reset": false,
+  "replayed": [
+    {
+      "type": "session",
+      "id": "fake:one",
+      "nativeId": "native-1",
+      "harnessId": "fake",
+      "workspaceId": "awui",
+      "title": "Fix the parser",
+      "updatedAt": "2026-12-10T12:00:00Z",
+      "messageCount": 1,
+      "liveChatId": "chat-1",
+      "status": "running",
+      "asking": false,
+      "inbox": false,
+      "disposed": null,
+      "agentStatus": null
+    }
+  ]
+}

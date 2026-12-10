@@ -1,0 +1,40 @@
+{
+  "harnesses": [
+    {
+      "id": "fake",
+      "displayName": "Fake",
+      "available": true,
+      "supportsReadOnlyOpen": true,
+      "permissionModes": [
+        "auto-edit"
+      ],
+      "models": [
+        {
+          "key": "fake/test",
+          "provider": "fake",
+          "name": "Test",
+          "levels": [
+            "high"
+          ]
+        }
+      ],
+      "thinkingLevels": [
+        "high"
+      ]
+    }
+  ],
+  "roles": [
+    {
+      "id": "implementer",
+      "label": "Implementer",
+      "description": "Writes the change"
+    }
+  ],
+  "folders": [
+    {
+      "id": "awui",
+      "path": "/work/awui",
+      "name": "awui"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "remoteChatId": "desk-chat-1",
+  "command": {
+    "t": "answer",
+    "requestId": "approval-1",
+    "answer": {
+      "kind": "confirm",
+      "confirmed": true
+    },
+    "denialReason": null
+  },
+  "idempotencyKey": "command-1"
+}

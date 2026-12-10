@@ -1,0 +1,6 @@
+{
+  "sessionId": "fake:one",
+  "tail": true,
+  "headChars": 200,
+  "tailChars": 20000
+}

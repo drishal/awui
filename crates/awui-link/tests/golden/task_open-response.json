@@ -1,0 +1,31 @@
+{
+  "remoteTaskId": "task-1",
+  "chatId": "desk-chat-1",
+  "sessionId": "fake:one",
+  "isolated": null,
+  "config": {
+    "model": "fake/test"
+  },
+  "attach": {
+    "remoteChatId": "desk-chat-1",
+    "snapshot": {
+      "chatId": "chat-1",
+      "sessionId": "fake:one",
+      "harnessId": "fake",
+      "status": "running",
+      "capabilities": {
+        "supportsSteer": true
+      },
+      "items": [
+        {
+          "type": "assistant",
+          "text": "working"
+        }
+      ],
+      "title": "Fix the parser"
+    },
+    "seq": 981,
+    "reset": false
+  },
+  "deduplicated": false
+}

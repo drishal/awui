@@ -1,0 +1,15 @@
+{
+  "name": "Desk",
+  "grants_to_you": {
+    "level": "run_agents",
+    "folders": [
+      "/work"
+    ],
+    "harnesses": [
+      "fake"
+    ],
+    "ceiling": "auto-edit",
+    "maxTasks": 4,
+    "askFirst": false
+  }
+}

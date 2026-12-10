@@ -1,0 +1,24 @@
+{
+  "sessions": [
+    {
+      "id": "fake:one",
+      "harnessId": "fake",
+      "title": "Fix the parser",
+      "updatedAt": "2026-12-10T12:00:00Z",
+      "workspaceId": "awui",
+      "messageCount": 1,
+      "liveChatId": "chat-1",
+      "status": "running",
+      "asking": false,
+      "origin": "link:abcdef"
+    }
+  ],
+  "workspaces": [
+    {
+      "id": "awui",
+      "path": "/work/awui",
+      "name": "awui"
+    }
+  ],
+  "errors": []
+}
