@@ -43,7 +43,7 @@ impl TwoComputers {
     }
     async fn link(&self)->(String,String) {
         let folders=vec![self.root.join("b").to_string_lossy().into_owned()];
-        let code=self.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::RunAgents,folders}).await.unwrap();
+        let code=self.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::RunAgents,folders,ttl:None}).await.unwrap();
         let linked=self.a_client.async_link_computer(&code.code).await.unwrap();
         let remote=self.a_client.async_computers().await.unwrap();
         let id=remote.computers.iter().find(|computer|computer.name=="B").map(|computer|computer.id.clone()).unwrap_or_else(||panic!("B is not linked on A: {remote:?}"));
@@ -107,7 +107,7 @@ async fn linked_sessions_stream_read_only_and_apply_folder_grants() {
     let (replayed,mut stop2)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy,cursor);
     assert!(replayed.recv_timeout(Duration::from_secs(3)).is_ok());stop2.shutdown();
     let _=computers.b_client.async_close_pairing().await;
-    let burn_code=computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![]}).await.unwrap();
+    let burn_code=computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:None}).await.unwrap();
     let _=computers.a_client.async_link_computer(&burn_code.code).await;
     let burned=computers.a_client.async_link_computer(&burn_code.code).await;
     assert!(burned.is_err(),"used code was accepted");

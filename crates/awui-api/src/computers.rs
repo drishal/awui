@@ -110,6 +110,9 @@ pub struct PairingRequest {
     pub level: ComputerLevel,
     #[serde(default)]
     pub folders: Vec<String>,
+    /// Seconds the owner allows this single-use code to live; omitted keeps the default ten minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

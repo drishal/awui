@@ -8,8 +8,8 @@
 //! Two scoped, deliberate differences from the TypeScript report:
 //! * Node and Bun are replaced by one `Runtime` row for the native command. The terminal
 //!   client is a separate native executable, not a bundled Bun program.
-//! * The mesh is not reported: Rust's `UserConfig` has no `mesh:` block yet, and an
-//!   invented all-zero mesh row would be a fake unknown.
+//! * Link checks are local and read-only: its listener, identity file mode and, when it
+//!   uses Tailscale, its public status. A retired mesh block is a warning, not a trust record.
 //!
 //! MCP readiness uses the same report and Hermes entry scan as `setup mcp`.
 //! Gateway discovery probes Hermes's public control socket, read-only.
@@ -17,11 +17,31 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use std::time::Duration;
+use std::net::SocketAddr;
 
 use awui_core::config::{BindHost, Env, ServerConfig, config_dir, load_config};
 use awui_core::user_config::{ReadUserConfig, read_user_config};
 use awui_core::workspaces::Workspaces;
 use serde::Serialize;
+
+/// A link's configured reachability and what the local probes could establish. No identity key bytes cross this input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkReadiness {
+    pub enabled: bool,
+    pub reachable_on: Option<String>,
+    pub socket: Option<SocketAddr>,
+    /// `None` is an expected idle listener; with a pin or open pairing window, a bind failure is supplied instead.
+    pub listener: Result<Option<SocketAddr>, String>,
+    pub expected_listener: bool,
+    pub identity: Option<Result<u32, String>>,
+    pub mesh_retired: bool,
+    /// A successful `tailscale status` without peers is still proof that the local client answers.
+    pub tailscale: Option<Result<usize, String>>,
+}
+
+impl Default for LinkReadiness {
+    fn default() -> Self { Self { enabled: false, reachable_on: None, socket: None, listener: Ok(None), expected_listener: false, identity: None, mesh_retired: false, tailscale: None } }
+}
 
 /// A check's user-visible verdict. Unavailable harnesses warn only while another one works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +137,7 @@ pub struct DoctorInput {
     pub port: PortProbe,
     pub herdr: HerdrProbe,
     pub orchestration: OrchestrationReadiness,
+    pub link: LinkReadiness,
     /// The Hermes home's gateway discovery, when Hermes is configured at all.
     pub hermes_gateway: Option<GatewayProbe>,
     pub mcp: Vec<McpEntry>,
@@ -197,6 +218,11 @@ fn herdr_socket(env: &Env, home: &Path, config_file: Option<&Path>) -> PathBuf {
     base.join("herdr").join("herdr.sock")
 }
 
+/// A top-level YAML key is enough for the retired-mesh warning: its content is deliberately not parsed as link trust.
+fn top_level_key(file: &Path, key: &str) -> bool {
+    std::fs::read_to_string(file).ok().is_some_and(|text| text.lines().any(|line| !line.starts_with(char::is_whitespace) && line.strip_prefix(key).and_then(|rest| rest.strip_prefix(':')).is_some()))
+}
+
 /// A scalar top-level value from a small settings file, found without adding a YAML dependency;
 /// an unreadable file is simply absent. Only `herdr_socket` is read this way.
 fn top_level_value(file: &Path, key: &str) -> Option<String> {
@@ -215,6 +241,41 @@ fn top_level_value(file: &Path, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The link socket is separate from the web port. Connecting with TLS is unnecessary for doctor:
+/// the link port deliberately closes unauthenticated callers, and a TCP connect never grants trust.
+fn probe_link_listener(address: SocketAddr) -> Result<Option<SocketAddr>, String> {
+    match std::net::TcpStream::connect_timeout(&address, Duration::from_millis(1500)) {
+        Ok(_) => Ok(Some(address)),
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+async fn gather_link(env: &Env, config: &awui_core::user_config::UserConfig, config_file: Option<&Path>, state_dir: &Path) -> LinkReadiness {
+    let Some(settings) = config.link.as_ref() else { return LinkReadiness { mesh_retired: config_file.is_some_and(|file| top_level_key(file, "mesh")), ..Default::default() } };
+    let enabled = settings.enabled && env.get("AWUI_LINK") != Some("0");
+    let identity_file = state_dir.join("link").join("identity.json");
+    // Pin records never contain private key material; metadata alone tells whether an idle listener is expected.
+    let expected_listener = awui_link::store::ComputerStore::load(state_dir.join("link").join("computers.json")).ok().is_some_and(|store| store.records().iter().any(|record| !record.revoked));
+    let identity = if identity_file.exists() {
+        Some(std::fs::metadata(&identity_file).map(|metadata| {
+            #[cfg(unix)] { use std::os::unix::fs::PermissionsExt as _; metadata.permissions().mode() & 0o777 }
+            #[cfg(not(unix))] { let _ = metadata; 0o600 }
+        }).map_err(|error| format!("{}: {error}", identity_file.display())))
+    } else { None };
+    let socket = settings.socket_address();
+    let listener = if !enabled { Ok(None) } else if let Some(address) = socket { probe_link_listener(address) } else { Ok(None) };
+    let tailscale = if enabled && settings.reachable_on.as_deref() == Some("tailscale") {
+        use awui_link::discovery::{CommandRunner, TokioCommandRunner};
+        Some(TokioCommandRunner.run("tailscale", &["status", "--json"], Duration::from_secs(2), 256 * 1024).await.map_err(|error| error.to_string()).and_then(|result| {
+            if result.status != Some(0) { return Err(format!("tailscale status exited with status {:?}", result.status)); }
+            let status: awui_link::discovery::TailscaleStatus = serde_json::from_slice(&result.stdout).map_err(|error| format!("tailscale status is not valid JSON: {error}"))?;
+            Ok(status.peer_count())
+        }))
+    } else { None };
+    LinkReadiness { enabled, reachable_on: settings.reachable_on.clone(), socket, listener, expected_listener, identity, mesh_retired: config_file.is_some_and(|file| top_level_key(file, "mesh")), tailscale }
 }
 
 /// Where a chat's child would find an orchestration bridge: the server's materialized copy first,
@@ -305,6 +366,7 @@ pub async fn gather(env: &Env) -> DoctorInput {
         available: row.available,
         detail: row.version_detail.clone().or_else(|| row.version.clone()).or_else(|| row.reason.clone()).unwrap_or_else(|| "no gateway is running".into()),
     });
+    let link = gather_link(env, herdr_config.unwrap_or(&Default::default()), config_file.as_deref(), &config.state_dir).await;
     let mcp = crate::mcp_setup::report_for(env, std::env::current_exe().ok().as_deref()).map(|report| report.entries).unwrap_or_default();
     DoctorInput {
         config_error,
@@ -318,6 +380,7 @@ pub async fn gather(env: &Env) -> DoctorInput {
         port,
         herdr,
         orchestration,
+        link,
         hermes_gateway,
         mcp,
         windows: cfg!(windows),
@@ -390,6 +453,28 @@ pub fn evaluate(input: &DoctorInput) -> Vec<Check> {
             Check::new("herdr", CheckStatus::Warn, format!("enabled but no socket at {}", input.herdr.socket.display()))
         });
     }
+    // Linking can be idle by design. A row appears when configured even without a listening socket.
+    let link = &input.link;
+    if link.enabled {
+        match (&link.listener, link.socket) {
+            (Ok(Some(address)), _) => checks.push(Check::new("Link listener", CheckStatus::Ok, format!("bound on {address}; requires pinned mutual TLS"))),
+            (Ok(None), Some(address)) if link.expected_listener => checks.push(Check::new("Link listener", CheckStatus::Fail, format!("{address} is not bound, but a linked computer needs it"))),
+            (Ok(None), Some(address)) => checks.push(Check::new("Link listener", CheckStatus::Ok, format!("{address} is idle: it binds while a code window or a linked computer is active"))),
+            (Ok(None), None) => checks.push(Check::new("Link listener", CheckStatus::Ok, format!("enabled ({}); no idle listener", link.reachable_on.as_deref().unwrap_or("configured at startup")))),
+            (Err(error), Some(address)) => checks.push(Check::new("Link listener", CheckStatus::Fail, format!("cannot probe {address}: {error}"))),
+            (Err(error), None) => checks.push(Check::new("Link listener", CheckStatus::Fail, error)),
+        }
+        match &link.identity {
+            None => checks.push(Check::new("Link identity", CheckStatus::Warn, format!("{} does not exist yet; it will be created at 0600 on first use", input.config.state_dir.join("link/identity.json").display()))),
+            Some(Err(error)) => checks.push(Check::new("Link identity", CheckStatus::Fail, error)),
+            Some(Ok(mode)) if !input.windows && mode & 0o077 != 0 => checks.push(Check::new("Link identity", CheckStatus::Fail, format!("{} has mode {mode:o}; group/other can read it (chmod 600)", input.config.state_dir.join("link/identity.json").display()))),
+            Some(Ok(mode)) => checks.push(Check::new("Link identity", CheckStatus::Ok, format!("identity file is private (mode {mode:o})"))),
+        }
+        if let Some(result) = &link.tailscale {
+            checks.push(match result { Ok(count) => Check::new("Tailscale", CheckStatus::Ok, format!("reachable; {count} tailnet peer{}", if *count == 1 { "" } else { "s" })), Err(error) => Check::new("Tailscale", CheckStatus::Fail, format!("link.reachable_on is tailscale, but {error}")) });
+        }
+    }
+    if link.mesh_retired { checks.push(Check::new("Mesh", CheckStatus::Warn, "mesh: is retired: linked computers replace it (Settings → Computers; `awui computer`)")); }
     // The delegation surface: a chat's child reaches it through an extension awui loads, so a
     // missing one is a warning even though the server itself is fine.
     let orchestration = &input.orchestration;
@@ -500,6 +585,7 @@ mod tests {
             port: PortProbe::Free,
             herdr: HerdrProbe { enabled: false, socket: PathBuf::from("/h.sock"), exists: false },
             orchestration: OrchestrationReadiness { enabled: true, max_children_per_chat: 4, max_depth: 2, max_live_tasks: 12, missing_bridges: Vec::new() },
+            link: LinkReadiness::default(),
             hermes_gateway: None,
             mcp: vec![McpEntry { harness_id: "fake".into(), display_name: "fake".into(), installed: true, kind: McpKind::Automatic, detail: "in-process".into(), argv: Vec::new(), existing: None }],
             windows: false,
@@ -640,6 +726,44 @@ mod tests {
         assert!(crate::mcp_setup::is_awui_bridge_transport(Some("/opt/bin/awui mcp")));
         assert!(crate::mcp_setup::is_awui_bridge_transport(Some("awui.exe mcp")));
         assert!(!crate::mcp_setup::is_awui_bridge_transport(Some("node /x/orchestrate-mcp.mjs")));
+    }
+
+    #[test]
+    fn computer_checks_cover_listener_tailscale_identity_and_the_retired_mesh() {
+        let mut input = healthy();
+        input.link = LinkReadiness { enabled: true, reachable_on: Some("127.0.0.1:4784".into()), socket: Some("127.0.0.1:4784".parse().unwrap()), listener: Ok(Some("127.0.0.1:4784".parse().unwrap())), identity: Some(Ok(0o600)), ..Default::default() };
+        let checks = evaluate(&input);
+        assert_eq!(by(&checks, "Link listener").ok, CheckStatus::Ok);
+        assert_eq!(by(&checks, "Link identity").ok, CheckStatus::Ok);
+        input.link.listener = Ok(None);
+        input.link.expected_listener = true;
+        assert_eq!(by(&evaluate(&input), "Link listener").ok, CheckStatus::Fail);
+        input.link.expected_listener = false;
+        assert_eq!(by(&evaluate(&input), "Link listener").ok, CheckStatus::Ok);
+        input.link.listener = Err("connection timed out".into());
+        assert_eq!(by(&evaluate(&input), "Link listener").ok, CheckStatus::Fail);
+        input.link.identity = None;
+        assert_eq!(by(&evaluate(&input), "Link identity").ok, CheckStatus::Warn);
+        input.link.identity = Some(Ok(0o644));
+        assert_eq!(by(&evaluate(&input), "Link identity").ok, CheckStatus::Fail);
+        input.windows = true;
+        assert_eq!(by(&evaluate(&input), "Link identity").ok, CheckStatus::Ok);
+        input.windows = false;
+        input.link.identity = Some(Err("identity.json cannot be read".into()));
+        assert_eq!(by(&evaluate(&input), "Link identity").ok, CheckStatus::Fail);
+        input.link.reachable_on = Some("tailscale".into());
+        input.link.tailscale = Some(Ok(2));
+        let checks = evaluate(&input);
+        assert_eq!(by(&checks, "Tailscale").ok, CheckStatus::Ok);
+        assert!(by(&checks, "Tailscale").detail.contains("2 tailnet peers"));
+        input.link.tailscale = Some(Err("cannot run tailscale".into()));
+        assert_eq!(by(&evaluate(&input), "Tailscale").ok, CheckStatus::Fail);
+        input.link.mesh_retired = true;
+        let checks = evaluate(&input);
+        assert_eq!(by(&checks, "Mesh").ok, CheckStatus::Warn);
+        assert!(by(&checks, "Mesh").detail.contains("mesh: is retired"));
+        input.link = LinkReadiness::default();
+        assert!(evaluate(&input).iter().all(|check| !matches!(check.name.as_str(), "Mesh" | "Link listener" | "Link identity" | "Tailscale")));
     }
 
     #[test]
