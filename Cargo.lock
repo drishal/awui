@@ -186,6 +186,7 @@ dependencies = [
  "awui-cli",
  "awui-core",
  "awui-harness",
+ "awui-link",
  "awui-orchestrate",
  "awui-view",
  "axum",
