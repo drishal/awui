@@ -10,8 +10,14 @@ pub const MAX_OUTPUT: usize = 256 * 1024;
 
 /// A raw child output, with the same 256 KiB cap per stream on success and failure.
 pub fn bounded(program: &Path, args: &[String], timeout: Duration) -> Result<Output, String> {
+    bounded_with_environment(program, args, timeout, std::env::vars())
+}
+
+/// The same deadline and stream caps, with the adapter's saved variables applied over its
+/// inherited working environment. No harness account file is read or written by this helper.
+pub fn bounded_with_environment(program: &Path, args: &[String], timeout: Duration, environment: impl IntoIterator<Item = (String, String)>) -> Result<Output, String> {
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(args).env_clear().envs(environment).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)] {
         use std::os::unix::process::CommandExt;
         command.process_group(0);

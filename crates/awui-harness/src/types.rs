@@ -433,6 +433,9 @@ pub trait Adapter: Send + Sync {
     fn usage_limits(&self) -> Option<serde_json::Value> { None }
     /// Project-scoped models and primary agents for a start screen, before a chat exists.
     fn project_catalog(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
+    /// Stored provider accounts as opaque provider/index pairs, never identities or tokens.
+    /// None means this harness cannot select one; the live-chat pin gate then says unsupported.
+    fn accounts(&self, _cwd: &std::path::Path) -> Option<Vec<serde_json::Value>> { None }
     /// The harness's own default model and reasoning level, for those first choices.
     fn default_model(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
     /// One isolated session copy through `through_turns`, or through an explicit abandoned leaf.
@@ -487,6 +490,9 @@ pub trait LiveChat: Send + Sync {
     }
     /// Ask the harness to rename its own native session. False leaves the harness's title unchanged.
     fn rename(&self, _name: &str) -> bool { false }
+    /// Choose one already-stored provider account in this child's auth scope.
+    /// Unsupported sessions return an error; the adapter never edits auth files.
+    fn pin_account(&self, _index: u32) -> Result<(), String> { Err("This session cannot choose a stored provider account".into()) }
     /// The native session record as the harness lists it after the initial handshake.
     fn history(&self) -> Vec<serde_json::Value> { Vec::new() }
     /// Rewind through the loaded /rewind-to extension, then send `text`. False means no such
