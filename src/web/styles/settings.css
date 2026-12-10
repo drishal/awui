@@ -1059,6 +1059,60 @@
   color: var(--muted-text);
 }
 
+/* Delegation roles: an agent-row's inset and head, a Launch editor's fields underneath. Model chips reuse the
+   allowed/denied delegation list's exact shape; only the stack/flow missing here is new. */
+.role-list {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 8px;
+  min-width: 0;
+  contain: inline-size;
+}
+
+.role-row {
+  padding: 6px 12px;
+  animation: settle-in var(--dur-enter) var(--ease-out);
+}
+
+.role-editor {
+  margin-left: 0;
+}
+
+.role-editor .launch-field > .form-empty {
+  margin: 0;
+}
+
+.role-access > .switch {
+  align-self: flex-start;
+}
+
+.role-undo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--inset-well);
+  font-size: 12px;
+  animation: settle-in var(--dur-enter) var(--ease-out);
+}
+
+.role-undo > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.role-model-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
 /* Shared agent profiles: one block each, the seat's identity above its defaults. */
 .agent-profiles {
   display: flex;

@@ -22,6 +22,8 @@ import { api, errorText } from "../api.js";
 import { Dialog } from "./Dialog.js";
 import { FormRow } from "./FormRow.js";
 import { DelegationModelList } from "./DelegationModelList.js";
+import { RoleList, type RoleUndo } from "./RoleList.js";
+import { roleDraftOf, roleIssue, rolesChanged, rolesPatchOf, type RoleDraft } from "../role-draft.js";
 import { Segmented } from "./Segmented.js";
 import { Select } from "./Select.js";
 import { SlidingIndicator } from "./SlidingIndicator.js";
@@ -208,6 +210,7 @@ interface Draft {
   orchestrationEnabled: boolean;
   orchestrationAllowedModels: string[];
   orchestrationDeniedModels: string[];
+  orchestrationRoles: RoleDraft[];
   desktopBackground: boolean;
   /** config.yml's `harnesses.acp` entries as the form edits them (args and env one per line). */
   acpAgents: AcpAgentRow[];
@@ -269,6 +272,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     orchestrationEnabled: v.orchestrationEnabled,
     orchestrationAllowedModels: [...v.orchestrationAllowedModels],
     orchestrationDeniedModels: [...v.orchestrationDeniedModels],
+    orchestrationRoles: v.orchestrationRoles.map(roleDraftOf),
     desktopBackground: v.desktopBackground,
     acpAgents: v.acpAgents.map(settingsToAcpRow),
     agentProfiles: agentProfileRowsOf(v.agentProfiles),
@@ -333,6 +337,7 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   if (d.orchestrationEnabled !== v.orchestrationEnabled) p.orchestrationEnabled = d.orchestrationEnabled;
   if (!same(d.orchestrationAllowedModels, v.orchestrationAllowedModels)) p.orchestrationAllowedModels = [...d.orchestrationAllowedModels];
   if (!same(d.orchestrationDeniedModels, v.orchestrationDeniedModels)) p.orchestrationDeniedModels = [...d.orchestrationDeniedModels];
+  if (rolesChanged(d.orchestrationRoles, v.orchestrationRoles)) p.orchestrationRoles = rolesPatchOf(d.orchestrationRoles, v.orchestrationRoles);
   if (d.desktopBackground !== v.desktopBackground) p.desktopBackground = d.desktopBackground;
   // ACP agents compare as the form holds them: the argument and env lines are its own spelling.
   if (JSON.stringify(d.acpAgents) !== JSON.stringify(v.acpAgents.map(settingsToAcpRow))) p.acpAgents = d.acpAgents.map(acpRowToPatch);
@@ -488,6 +493,8 @@ export function SettingsDialog({
   const [normalizerTest, setNormalizerTest] = useState<{ busy: boolean; probe?: NormalizerProbe; error?: string } | null>(null);
   const [active, setActive] = useState<SectionId>(() => openingSection(section));
   const [query, setQuery] = useState("");
+  /** A removed role is reversible until the next save closes the form's intent to change it. */
+  const [roleUndo, setRoleUndo] = useState<RoleUndo | null>(null);
   /** A phone shows the rail, then the section it was sent to; a wide screen shows both at once. */
   const [detail, setDetail] = useState(isSection(section));
   const pane = useRef<HTMLDivElement>(null);
@@ -782,6 +789,14 @@ export function SettingsDialog({
     if (ids.some((id) => !/^[a-z0-9][a-z0-9-]{0,31}$/.test(id))) issues.acp = "An id is a lowercase slug: letters, digits, and - (at most 32), not starting with -.";
     else if (new Set(ids).size !== ids.length) issues.acp = "Two ACP agents share an id.";
     else if (draft.acpAgents.some((row) => !row.command.trim())) issues.acp = "An ACP agent needs the command that starts it.";
+  }
+  if (draft && editable) {
+    const issue = draft.orchestrationRoles.map((role, index, all) => roleIssue(role, all, { policy: {
+      allowedModels: draft.orchestrationAllowedModels.length > 0 ? draft.orchestrationAllowedModels : undefined,
+      deniedModels: draft.orchestrationDeniedModels,
+    } })).find(Boolean);
+    const named = draft.orchestrationRoles.find((role, index, all) => roleIssue(role, all, { policy: { allowedModels: draft.orchestrationAllowedModels.length > 0 ? draft.orchestrationAllowedModels : undefined, deniedModels: draft.orchestrationDeniedModels } }));
+    if (issue) issues.agents ??= `${named?.name.trim() || "New role"}: ${issue}`;
   }
   if (draft && editable && draft.agentProfiles.length > 1) {
     const names = draft.agentProfiles.map((row) => row.name.trim().toLowerCase()).filter(Boolean);
@@ -1383,6 +1398,35 @@ export function SettingsDialog({
                     issue={instanceIssue}
                     onChange={(rows) => update({ harnessInstances: rows })}
                     onAdd={(row, folder) => update({ harnessInstances: [...draft.harnessInstances, row], harnessLaunch: { ...draft.harnessLaunch, [row.id]: instanceLaunchDraft(row.of, folder) } })}
+                  />
+                </div>
+              </div>
+              <div className="form-card">
+                <div className="form-row is-stack" data-settings-row="delegation-roles" hidden={!shows("agents", "delegation-roles")}>
+                  <span className="form-row-text">
+                    <span className="form-label">Delegation roles</span>
+                    <span className="form-desc">Named starting points for a child: its description, harness, model and read-only access. Saved targets and prompts stay intact; applies when this server next reads its settings.</span>
+                  </span>
+                  <RoleList
+                    roles={draft.orchestrationRoles}
+                    saved={server?.values.orchestrationRoles ?? []}
+                    harnesses={harnesses}
+                    workspaceId={workspaceId}
+                    editable={editable && server?.launchEditable === true}
+                    issueFor={(index) => {
+                      const role = draft.orchestrationRoles[index];
+                      return role ? roleIssue(role, draft.orchestrationRoles, { policy: { allowedModels: draft.orchestrationAllowedModels.length > 0 ? draft.orchestrationAllowedModels : undefined, deniedModels: draft.orchestrationDeniedModels } }) : null;
+                    }}
+                    onChange={(orchestrationRoles) => update({ orchestrationRoles })}
+                    undo={roleUndo}
+                    onRemove={(undo) => { setRoleUndo(undo); update({ orchestrationRoles: draft.orchestrationRoles.filter((_, index) => index !== undo.at) }); }}
+                    onUndo={() => {
+                      if (!roleUndo) return;
+                      const roles = [...draft.orchestrationRoles];
+                      roles.splice(roleUndo.at, 0, roleUndo.role);
+                      update({ orchestrationRoles: roles });
+                      setRoleUndo(null);
+                    }}
                   />
                 </div>
               </div>
