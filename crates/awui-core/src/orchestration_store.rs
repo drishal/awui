@@ -73,6 +73,7 @@ impl awui_orchestrate::store::TaskStore for TaskStore {
 mod tests {
     use super::*;
     use awui_orchestrate::StoredTask;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn scratch() -> PathBuf {
