@@ -406,7 +406,8 @@ pub fn find_rollout_file(sessions_dir: &Path, native_id: &str) -> Option<PathBuf
             days.sort_by(|a, b| b.cmp(a));
             for day in days {
                 let dir = sessions_dir.join(&year).join(&month).join(&day);
-                let mut matches = std::fs::read_dir(&dir).ok()?.flatten().filter_map(|entry| {
+                let Ok(files) = std::fs::read_dir(&dir) else { continue };
+                let mut matches = files.flatten().filter_map(|entry| {
                     let name = entry.file_name().to_string_lossy().to_string();
                     (name.ends_with(".jsonl") && name.contains(native_id)).then(|| dir.join(name))
                 });
@@ -415,6 +416,28 @@ pub fn find_rollout_file(sessions_dir: &Path, native_id: &str) -> Option<PathBuf
         }
     }
     None
+}
+
+pub fn numeric_dirs(dir: &Path, digits: usize) -> Vec<String> {
+    let mut entries = names(dir, digits);
+    entries.sort_by(|a, b| b.cmp(a));
+    entries
+}
+
+pub fn numeric_paths(sessions_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for year in numeric_dirs(sessions_dir, 4) {
+        for month in numeric_dirs(&sessions_dir.join(&year), 2) {
+            for day in numeric_dirs(&sessions_dir.join(&year).join(&month), 2) {
+                let dir = sessions_dir.join(&year).join(&month).join(&day);
+                let Ok(entries) = std::fs::read_dir(dir) else { continue };
+                for entry in entries.flatten() {
+                    if entry.path().extension().and_then(|extension| extension.to_str()) == Some("jsonl") { out.push(entry.path()) }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn names(dir: &Path, digits: usize) -> Vec<String> {
@@ -441,6 +464,16 @@ pub fn read_rollout_text(file: &Path) -> Option<String> {
     let head = head.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
     let tail = tail.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
     Some(format!("{head}\n{tail}"))
+}
+
+/// Read only one native file's ownership and id, without requiring a harness CLI to discover it.
+pub fn read_rollout_metadata(file: &Path) -> Option<RolloutMeta> {
+    let name = file.file_name().and_then(|name| name.to_str())?;
+    let suffix = name.strip_suffix(".jsonl")?;
+    if !suffix.contains('-') { return None }
+    let meta = rollout_meta(&parse_rollout(&read_rollout_text(file)?))?;
+    if !name.contains(&meta.id) { return None }
+    (!meta.id.is_empty() && meta.id.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-')).then_some(meta)
 }
 
 /// History or usage, restricted to the rollout whose own cwd is this project's.

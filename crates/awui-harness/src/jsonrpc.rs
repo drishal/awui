@@ -45,6 +45,7 @@ pub enum In {
 #[derive(Default)]
 struct Pending {
     answered: Mutex<HashMap<String, Result<Value, String>>>,
+    closed: std::sync::atomic::AtomicBool,
     ready: Notify,
 }
 
@@ -92,8 +93,8 @@ impl Client {
             stdin: Mutex::new(stdin),
             child: Mutex::new(Some(child)),
             pending: Arc::clone(&pending),
-            // Child-issued requests (approvals) can also use ordinary integer ids such as 1000.
-            // A broad random namespace avoids one fixture's or agent's `srq`/`c` conventions.
+            // Client strings remain separate from server-issued numeric approval ids. Numeric
+            // responses normalize by decimal text; string responses never add JSON quotes.
             next_id: AtomicU64::new(u64::from(id_seed) << 20),
         });
         let writer = Arc::clone(&client);
@@ -115,6 +116,7 @@ impl Client {
             if let Some(answer) = answer {
                 return answer;
             }
+            if self.pending.closed.load(Ordering::SeqCst) { return Err(format!("{method} closed before the child answered")) }
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
                 return Err(format!("{method} was not answered in {}s", CALL_TIMEOUT.as_secs()));
@@ -133,6 +135,16 @@ impl Client {
         })
     }
 
+
+    /// Signal the owner that the child's transport is closed. One notify, not a normal settle.
+    pub fn on_exit(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+        let pending = Arc::clone(&self.pending);
+        std::thread::spawn(move || loop {
+            if pending.closed.load(Ordering::SeqCst) { callback(); return }
+            // EOF wakes this callback through the pending state's same notification edge.
+            std::thread::sleep(Duration::from_millis(50));
+        });
+    }
 
     /// A response to one of the agent's own requests.
     pub fn respond(&self, id: &Value, result: Value) {
@@ -180,7 +192,16 @@ impl Drop for Client {
     }
 }
 
+struct TransportClosed(Arc<Pending>);
+impl Drop for TransportClosed {
+    fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::SeqCst);
+        self.0.ready.notify_waiters();
+    }
+}
+
 fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: UnboundedSender<In>, _client: Arc<Client>) {
+    let _closed = TransportClosed(pending.clone());
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
@@ -249,6 +270,24 @@ fn read_bounded_line(reader: &mut impl BufRead, out: &mut String) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unexpected_child_exit_closes_pending_calls_and_reports_the_owner() {
+        let scratch = crate::testing::Scratch::new("jsonrpc-exit");
+        let script = scratch.path.join("exit.mjs");
+        std::fs::write(&script, "process.stdout.write(JSON.stringify({id:'srq-1',params:{},method:'approval'})+'\\n');process.exit(0);").unwrap();
+        let (client, mut incoming) = Client::spawn_with_env("node", &[script.to_string_lossy().to_string()], &scratch.path, &[]).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        client.on_exit(Arc::new(move || { sent.send(()).unwrap() }));
+        while let Some(frame) = incoming.recv().await {
+            if let In::Request { method, .. } = frame {
+                assert_eq!(method, "approval");
+                break;
+            }
+        }
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(3), client.call("never/answer",serde_json::json!({}))).await.unwrap().is_err());
+        tokio::time::timeout(Duration::from_secs(3), async { std::thread::spawn(move||received.recv()).join().unwrap() }).await.expect("the close is reported");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn interactive_answers_and_client_answers_use_distinct_ids() {

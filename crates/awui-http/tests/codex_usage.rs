@@ -62,7 +62,7 @@ async fn closed_native_codex_sessions_feed_usage_without_being_rewritten() {
     }).to_string()).unwrap();
     // Run the real adapter against the stand-in's isolated account, never the developer's CLI.
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
-    let launch = awui_core::user_config::LaunchSetting { command: Some("node".to_string()), args: Vec::new(), env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string())]) };
+    let launch = awui_core::user_config::LaunchSetting { command: Some("node".to_string()), args: Vec::new(), env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), root.join("codex-recorder.json").to_string_lossy().to_string())]) };
     let mut adapter = awui_harness::codex::CodexAdapter::with_launch(Some(&launch));
     adapter.args = vec![fixture.to_string_lossy().to_string(), "app-server".to_string()];
     let status = adapter.status();
@@ -84,11 +84,24 @@ async fn closed_native_codex_sessions_feed_usage_without_being_rewritten() {
     let cookie = state.security().issue_cookie("127.0.0.1:4783", false, None, awui_http::security::now_millis()).split(';').next().unwrap().to_string();
     let request = Request::builder().method("GET").uri("/api/usage?days=90").header("host", "127.0.0.1:4783").header("cookie", cookie)
         .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>("127.0.0.1:4567".parse().unwrap())).body(Body::empty()).unwrap();
-    let response = app.oneshot(request).await.unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let report: serde_json::Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(report["totals"]["calls"], 1, "report={report}");
     let session = report["top"].as_array().unwrap().iter().map(|row| &row["session"]).find(|session| session["id"] == format!("codex:{id}")).expect("the native rollout's session");
     assert_eq!(session["harnessId"], "codex");
     assert_eq!(std::fs::read_to_string(&rollout).unwrap(), before, "a usage read leaves a native session byte-identical");
+
+    let request = Request::builder().method("GET").uri("/api/limits").header("host", "127.0.0.1:4783").header("cookie", state.security().issue_cookie("127.0.0.1:4783", false, None, awui_http::security::now_millis()).split(';').next().unwrap().to_string())
+        .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>("127.0.0.1:4567".parse().unwrap())).body(Body::empty()).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let limits: serde_json::Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let account = limits["accounts"].as_array().unwrap().iter().find(|account| account["id"] == "codex").expect("the native account window");
+    assert_eq!(account["provider"], "OpenAI");
+    assert_eq!(account["plan"], "plus");
+    assert_eq!(account["windows"][0]["label"], "5 hours");
+    assert_eq!(account["windows"][0]["used"], 0.12);
+    assert!(account["windows"][0]["resetsAt"].as_i64().unwrap() > awui_http::security::now_millis());
+    assert_eq!(std::fs::read_to_string(&rollout).unwrap(), before, "a limits read leaves a native session byte-identical");
 }

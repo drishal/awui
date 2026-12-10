@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::io::Read;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -15,6 +16,7 @@ use crate::types::{Adapter, Capabilities, DeltaField, HarnessEvent, InteractionR
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const MODEL_CACHE: Duration = Duration::from_secs(300);
+const USAGE_CACHE_MS: i64 = 180_000;
 const ALLOW_ONCE: &str = "Allow once";
 const ALLOW_SESSION: &str = "Allow for this session";
 const DENY: &str = "Deny";
@@ -23,6 +25,18 @@ fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time| tim
 fn now_seconds() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs() as i64).unwrap_or(0) }
 fn string_field(value: Option<&Value>) -> String { value.and_then(Value::as_str).unwrap_or("").to_string() }
 fn bounded(text: &str, limit: usize) -> Option<String> { (!text.is_empty()).then(|| text.chars().take(limit).collect()) }
+fn user_input(text: String, images: &[Value]) -> Vec<Value> {
+    let mut input = Vec::new();
+    for image in images {
+        let mime = image.get("mimeType").and_then(Value::as_str).unwrap_or("");
+        let data = image.get("data").and_then(Value::as_str).unwrap_or("");
+        if matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") && data.len() <= 5 * 1024 * 1024 {
+            input.push(json!({ "type": "image", "url": format!("data:{mime};base64,{data}") }));
+        }
+    }
+    input.push(json!({ "type": "text", "text": text, "text_elements": [] }));
+    input
+}
 fn policy(mode: &str) -> Option<(Value, Value, Value)> {
     Some(match mode {
         "read-only" => (json!("on-request"), json!("read-only"), json!({ "type": "readOnly", "networkAccess": false })),
@@ -105,10 +119,11 @@ pub struct CodexChat {
     home: PathBuf,
     file: Arc<Mutex<Option<PathBuf>>>,
     detached: bool,
+    disposed: Arc<std::sync::atomic::AtomicBool>,
 }
 impl CodexChat {
     fn detached(events: UnboundedSender<HarnessEvent>) -> Self {
-        Self { client: RpcClient::detached(), state: Arc::new(Mutex::new(State::default())), requests: Default::default(), events, cwd: PathBuf::new(), home: PathBuf::new(), file: Default::default(), detached: true }
+        Self { client: RpcClient::detached(), state: Arc::new(Mutex::new(State::default())), requests: Default::default(), events, cwd: PathBuf::new(), home: PathBuf::new(), file: Default::default(), detached: true, disposed: Arc::new(std::sync::atomic::AtomicBool::new(true)) }
     }
     fn thread(&self) -> String { self.state.lock().map(|state| state.thread.clone()).unwrap_or_default() }
     fn call(&self, method: &'static str, fields: Value, on_error: bool) {
@@ -265,6 +280,29 @@ impl LiveChat for CodexChat {
         }
         self.send_config(); true
     }
+    fn prompt_with_images(&self, text: String, _source: Option<&'static str>, images: Vec<Value>) {
+        if self.detached { return }
+        let (_id, model, effort) = self.state.lock().map(|state| (state.thread.clone(), state.model.clone(), state.effort.clone())).unwrap_or_default();
+        let input = user_input(text, &images);
+        let mut fields = json!({ "input": input });
+        if let Some(model) = model { fields["model"] = json!(model) }
+        if let Some(effort) = effort { fields["effort"] = json!(effort) }
+        self.call("turn/start", fields, true);
+    }
+    fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool {
+        let expected = self.state.lock().ok().and_then(|state| state.turn.clone());
+        let Some(expected) = expected else { return false };
+
+        let input = user_input(text, &images);
+        self.call("turn/steer", json!({ "expectedTurnId": expected, "input": input }), true);
+        true
+    }
+    fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool {
+
+        let input = user_input(text, &images);
+        self.call("thread/queue/add", json!({ "input": input, "clientUserMessageId": crate::chats::uuid_v4() }), true);
+        true
+    }
     fn set_permission_mode(&self, mode: &str) -> bool { self.set_config(&json!({ "permissionMode": mode })) }
     fn respond(&self, request_id: &str, answer: Value) {
         let Some((id, kind)) = self.requests.lock().ok().and_then(|mut requests| requests.remove(request_id)) else { return; };
@@ -307,7 +345,10 @@ impl LiveChat for CodexChat {
         Some(json!({ "tokens": tokens, "window": window, "percent": tokens as f64 / window as f64 * 100.0 }))
     }
     fn raw_tool_names(&self) -> bool { true }
-    fn dispose(&self) { self.client.kill(); }
+    fn dispose(&self) {
+        self.disposed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.client.kill();
+    }
 }
 
 fn qid_from_request(id: &str) -> String {
@@ -486,6 +527,9 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                 }
             }
             "item/commandExecution/outputDelta" => folded.push(HarnessEvent::ToolUpdate { tool_call_id: string_field(params.get("itemId")), output: string_field(params.get("delta")), details: None }),
+            "account/rateLimits/updated" => {
+                if let Some(snapshot) = params.get("rateLimits") { folded.push(HarnessEvent::Limits(rate_limits_account(snapshot))); }
+            }
             "thread/tokenUsage/updated" => {
                 let total = params.get("tokenUsage").and_then(|usage| usage.get("total")).unwrap_or(&Value::Null);
                 let last = params.get("tokenUsage").and_then(|usage| usage.get("last")).unwrap_or(&Value::Null);
@@ -517,6 +561,56 @@ fn bump_usage(state: &mut State, key: &str) {
 /// Metadata calls use one child rather than spawning a fresh app-server per listing refresh.
 /// The guarded adapter lock is released before every blocking RPC.
 struct Probe { client: Arc<RpcClient>, used: i64 }
+fn codex_window_label(minutes: i64) -> String {
+    if minutes <= 0 { return "limit".to_string() }
+    if minutes < 60 { return format!("{minutes} minutes") }
+    let (number, singular, plural) = if minutes < 1440 { ((minutes + 30) / 60, "hour", "hours") } else { ((minutes + 720) / 1440, "day", "days") };
+    format!("{number} {}", if number == 1 { singular } else { plural })
+}
+
+fn rate_limits_account(snapshot: &Value) -> Value {
+    let timestamp = |value: Option<&Value>| value.and_then(Value::as_i64).filter(|at| *at > 0).map(|at| if at < 1_000_000_000_000 { at * 1000 } else { at });
+    let mut windows = Vec::new();
+    for key in ["primary", "secondary"] {
+        let Some(window) = snapshot.get(key).filter(|value| value.is_object()) else { continue };
+        if window.get("usedPercent").and_then(Value::as_f64).is_none() && window.get("windowDurationMins").and_then(Value::as_f64).is_none() { continue }
+        let minutes = window.get("windowDurationMins").and_then(Value::as_i64).unwrap_or(0);
+        windows.push(json!({
+            "label": codex_window_label(minutes),
+            "used": (window.get("usedPercent").and_then(Value::as_f64).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0),
+            "resetsAt": timestamp(window.get("resetsAt")),
+        }));
+    }
+    json!({
+        "id": "codex", "source": "Codex", "provider": "OpenAI", "plan": snapshot.get("planType").filter(|plan| !plan.as_str().unwrap_or_default().is_empty()),
+        "windows": windows, "limited": !string_field(snapshot.get("rateLimitReachedType")).is_empty() || snapshot.get("spendControlReached").and_then(Value::as_bool) == Some(true), "at": now_ms(),
+    })
+}
+
+fn native_rollout_rows(sessions_dir: &Path, limit: usize) -> Vec<SessionRow> {
+    let mut rows = crate::codex_transcript::numeric_paths(sessions_dir).into_iter().filter_map(|file| {
+        let stamp = file.metadata().and_then(|metadata| metadata.modified()).ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map(|time| time.as_millis() as i64);
+        let meta = crate::codex_transcript::read_rollout_metadata(&file)?;
+        Some((stamp, meta, file))
+    }).collect::<Vec<_>>();
+    rows.sort_by(|(stamp, _, _), (other, _, _)| other.cmp(stamp));
+    rows.truncate(limit);
+    rows.into_iter().map(|(stamp, meta, file)| {
+        let title = first_prompt_title(&file).unwrap_or_else(|| "Codex session".to_string());
+        SessionRow { native_id: meta.id, title, cwd: meta.cwd.map(|path| path.to_string_lossy().to_string()), updated_at: stamp.or(meta.at) }
+    }).collect()
+}
+
+fn first_prompt_title(path: &Path) -> Option<String> {
+    let text = crate::codex_transcript::read_rollout_text(path)?;
+    let items = crate::codex_transcript::items_to_chat_items(&crate::codex_transcript::rollout_items(&crate::codex_transcript::parse_rollout(&text)));
+    items.iter().find_map(|item| {
+        if item.get("kind").and_then(Value::as_str) != Some("user") { return None }
+        let title = one_line(item.get("text").and_then(Value::as_str).unwrap_or(""));
+        (!title.is_empty()).then_some(title)
+    })
+}
+
 pub struct CodexAdapter {
     pub id: String,
     pub display_name: String,
@@ -528,13 +622,14 @@ pub struct CodexAdapter {
     catalog: Arc<Mutex<Option<Catalog>>>,
     files: Mutex<HashMap<String, PathBuf>>,
     probe_idle: Duration,
+    limits_cache: Mutex<Option<(i64, Value)>>,
 }
 impl Default for CodexAdapter { fn default() -> Self { Self::new() } }
 impl CodexAdapter {
     pub fn new() -> Self {
         let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
         let program = std::env::var("CODEX_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "codex".to_string());
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120) }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default() }
     }
     pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> Self {
         let mut adapter = Self::new();
@@ -657,7 +752,13 @@ impl CodexAdapter {
         let cached_file = resume.and_then(|id| crate::codex_transcript::find_rollout_file(&self.agent_home().join("sessions"), id));
         let file = Arc::new(Mutex::new(cached_file));
         let file_task = Arc::clone(&file);
-        let chatter = CodexChat { client: Arc::clone(&client), state: Arc::clone(&state), requests, events: events.clone(), cwd: cwd.to_path_buf(), home: self.agent_home(), file, detached: false };
+        let disposed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let on_close = events.clone();
+        let intentional_close = Arc::clone(&disposed);
+        client.on_exit(Arc::new(move || {
+            if !intentional_close.load(std::sync::atomic::Ordering::SeqCst) { let _ = on_close.send(HarnessEvent::Fatal { message: "codex stopped unexpectedly".to_string() }); }
+        }));
+        let chatter = CodexChat { client: Arc::clone(&client), state: Arc::clone(&state), requests, events: events.clone(), cwd: cwd.to_path_buf(), home: self.agent_home(), file, detached: false, disposed };
         let resume_owned = resume.map(str::to_string);
         let cwd_owned = cwd.to_path_buf();
         let options_owned = options.clone();
@@ -718,8 +819,58 @@ impl Drop for CodexAdapter { fn drop(&mut self) { if let Ok(probe) = self.probe.
 impl Adapter for CodexAdapter {
     fn id(&self) -> &str { &self.id }
     fn display_name(&self) -> &str { &self.display_name }
+    fn status(&self) -> crate::types::HarnessStatus {
+        let mut status = crate::types::HarnessStatus {
+            id: self.id.clone(), display_name: self.display_name.clone(),
+            base_id: awui_core::user_config::instance_base_of(&self.id).map(str::to_string),
+            available: true, version: None, version_detail: None, reason: None, warnings: Vec::new(),
+            capabilities: self.capabilities(), overrides: serde_json::Map::new(), accent: "link".to_string(),
+        };
+        let child = child_env(&self.env, &OpenChat::default());
+        let home_is_set = child.iter().any(|(name, value)| name == "CODEX_HOME" && !value.is_empty());
+        status.overrides.insert("CODEX_HOME".to_string(), json!(if home_is_set { "set" } else { "unset" }));
+        let probe = (|| -> std::io::Result<(bool, String)> {
+            let mut child = std::process::Command::new(&self.program).arg("--version").current_dir(&self.home)
+                .envs(child).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn()?;
+            let start = std::time::Instant::now();
+            loop {
+                match child.try_wait()? {
+                    Some(status) => {
+                        let mut stdout = String::new(); let mut stderr = String::new();
+                        if let Some(mut pipe) = child.stdout.take() { let _ = pipe.read_to_string(&mut stdout); }
+                        if let Some(mut pipe) = child.stderr.take() { let _ = pipe.read_to_string(&mut stderr); }
+                        return Ok((status.success(), if stdout.trim().is_empty() { stderr } else { stdout }));
+                    }
+                    None if start.elapsed() >= Duration::from_secs(15) => { let _ = child.kill(); let _ = child.wait(); return Ok((false, "codex did not answer --version in time".to_string())) }
+                    None => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        })();
+        let Ok((success, text)) = probe else {
+            status.available = false;
+            status.reason = Some("The codex CLI is not installed. Install Codex, run `codex login`, and try again.".to_string());
+            return status;
+        };
+        if !success {
+            status.available = false;
+            status.reason = Some("The codex CLI is not installed. Install Codex, run `codex login`, and try again.".to_string());
+            return status;
+        }
+        let line = text.trim().lines().next().unwrap_or("");
+        let version = line.strip_prefix("codex-cli ").unwrap_or(line).trim().to_string();
+        let mut components = version.split(['.', '-']).filter_map(|part| part.parse::<u32>().ok());
+        let (major, minor) = (components.next().unwrap_or(0), components.next().unwrap_or(0));
+        if major == 0 && minor < 40 {
+            status.available = false;
+            status.reason = Some("Codex 0.40 or newer is needed (its app-server mode); run `codex update`".to_string());
+        }
+        status.version_detail = Some(line.to_string());
+        status.version = Some(version);
+        status
+    }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render: true, supports_queue_edit: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
+        let supports_html_render = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/render-html-mcp.mjs").is_file();
+        Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render, supports_queue_edit: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
     }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let Ok(listed) = self.probe_call("thread/list", json!({ "limit": limit, "sortKey": "updated_at" })) else { return Vec::new(); };
@@ -735,7 +886,13 @@ impl Adapter for CodexAdapter {
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         self.session_file(native_id).and_then(|file| crate::codex_transcript::read_rollout(&file, cwd)).map(|(_, history, _)| history).unwrap_or_default()
     }
-    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots, limit) }
+    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
+        let mut rows = native_rollout_rows(&self.agent_home().join("sessions"), limit);
+        if !roots.is_empty() { rows.retain(|row| row.cwd.as_ref().is_some_and(|cwd| roots.iter().any(|root| Path::new(cwd).starts_with(root)))) }
+        // Ordinary rollouts contain prompts and need no metadata child for a usage report.
+        if rows.iter().any(|row| row.title != "Codex session") { rows.truncate(limit); return rows }
+        if rows.is_empty() { self.recent_sessions(roots, limit) } else { rows.truncate(limit); rows }
+    }
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
         self.session_file(native_id).and_then(|file| crate::codex_transcript::read_rollout(&file, cwd)).map(|(_, _, usage)| usage).unwrap_or_default()
     }
@@ -743,6 +900,13 @@ impl Adapter for CodexAdapter {
         let file = self.session_file(native_id)?;
         crate::codex_transcript::read_rollout(&file, cwd)?;
         Some(vec!["codex".to_string(), "resume".to_string(), native_id.to_string()])
+    }
+    fn usage_limits(&self) -> Option<Value> {
+        if let Some((_, account)) = self.limits_cache.lock().ok()?.clone().filter(|(at, _)| now_ms() - *at < USAGE_CACHE_MS) { return Some(account) }
+        let snapshot = self.probe_call("account/rateLimits/read", json!({})).ok().and_then(|answer| answer.get("rateLimits").cloned())?;
+        let account = rate_limits_account(&snapshot);
+        if let Ok(mut held) = self.limits_cache.lock() { *held = Some((now_ms(), account.clone())); }
+        Some(account)
     }
     fn default_model(&self, _cwd: &Path) -> Option<Value> { let catalog = self.catalog()?; Some(json!({ "model": catalog.default_model, "thinkingLevel": catalog.default_effort })) }
     fn project_catalog(&self, cwd: &Path) -> Option<Value> { let catalog = self.catalog()?; Some(json!({ "models": catalog.models, "permissionModes": permission_modes(), "default": self.default_model(cwd) })) }
@@ -770,13 +934,16 @@ impl CodexAdapter {
     fn fixture(home: &Path, state: &Path) -> Self {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
         let codex_home = home.join(".codex");
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120) }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default() }
     }
 }
 
 fn one_line(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect() }
 fn child_env(own: &awui_core::user_config::EnvMap, options: &OpenChat) -> Vec<(String, String)> {
+    // This is a fresh client, not a continuation of the enclosing agent's thread or sandbox.
     let mut env = crate::launch::child_env(&own.0);
+    env.retain(|(name, _)| !matches!(name.as_str(), "CODEX_THREAD_ID" | "CODEX_SANDBOX" | "CODEX_SANDBOX_NETWORK_DISABLED"));
+    if let Some((_, originator)) = env.iter_mut().find(|(name, _)| name == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE") { *originator = "awui".to_string() } else { env.push(("CODEX_INTERNAL_ORIGINATOR_OVERRIDE".to_string(), "awui".to_string())) }
     for (name, value) in options.tool_env.clone().unwrap_or_default() {
         if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN") { continue; }
         if let Some(existing) = env.iter_mut().find(|(key, _)| key == &name) { existing.1 = value; } else { env.push((name, value)); }
@@ -970,6 +1137,66 @@ mod tests {
     fn approval_decisions_keep_session_permissions_and_one_deny() {
         let (request, _) = open_server_request(&json!(83), "item/commandExecution/requestApproval", &json!({"command":["ls"],"availableDecisions":[{"accept":{}},{"acceptForSession":{}}]})).unwrap();
         assert_eq!(request.options.unwrap(), [ALLOW_ONCE, ALLOW_SESSION, DENY]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_chat_layer_passes_modes_rename_images_and_read_only_to_codex() {
+        let fixture = Fixture::new();
+        let adapter = fixture.adapter();
+        assert!(!adapter.open_options(&fixture.project()).read_only, "ordinary chats keep their native mode");
+        let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: fixture.project().to_string_lossy().to_string(), name: "proj".into(), direnv: None };
+        let chats = crate::chats::Chats::new();
+        let chat = chats.create(&adapter, workspace);
+        fixture.until(|| chat.session_id().is_some()).await;
+        let start = fixture.record("calls").into_iter().find(|call| call["method"] == "thread/start").unwrap();
+        assert_eq!(start["params"]["sandbox"], "workspace-write");
+        chat.set_config(&json!({"permissionMode":"full-access"})).expect("native modes are accepted through this seam");
+        assert_eq!(chat.config_json()["permissionMode"], "full-access");
+        chat.rename("a native title");
+        chat.send_with_images("look at this", vec![json!({"mimeType":"image/png","data":"aGk="})]);
+        fixture.until(|| fixture.record("prompts").contains(&json!("look at this"))).await;
+        let input = fixture.record("calls").into_iter().find(|call| call["method"] == "turn/start" && call["params"]["input"][1]["text"] == "look at this").unwrap();
+        assert_eq!(input["params"]["input"][0], json!({"type":"image","url":"data:image/png;base64,aGk="}), "input was {input}");
+        assert_eq!(input["params"]["input"][1]["text"], "look at this");
+        assert_eq!(fixture.record("calls").into_iter().filter(|call| call["method"] == "thread/settings/update" && call["params"]["approvalPolicy"] == "never").count(), 1);
+        assert!(fixture.record("calls").into_iter().any(|call| call["method"] == "thread/name/set" && call["params"]["name"] == "a native title"));
+        chat.dispose("fixture complete");
+    }
+
+    #[test]
+    fn discovery_names_the_cli_and_says_what_a_missing_one_needs() {
+        let scratch = crate::testing::Scratch::new("codex-discovery");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
+        // Codex's version command and its private app-server command are separate invocations.
+        // A launcher is the executable for both; its argument list belongs only to app-server.
+        let launch = awui_core::user_config::LaunchSetting { command: Some(fixture.to_string_lossy().to_string()), args: vec![], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), scratch.path.join("codex").to_string_lossy().to_string())]) };
+        let mut adapter = CodexAdapter::with_launch(Some(&launch));
+        use std::os::unix::fs::PermissionsExt;
+        assert!(std::fs::metadata(&fixture).unwrap().permissions().mode() & 0o111 != 0);
+        assert_eq!(adapter.status().version.as_deref(), Some("0.167.0"));
+        assert_eq!(adapter.status().overrides.get("CODEX_HOME").and_then(Value::as_str), Some("set"));
+        assert!(adapter.status().available);
+        adapter.program = scratch.path.join("no-codex").to_string_lossy().to_string();
+        let missing = adapter.status();
+        assert!(!missing.available);
+        assert!(missing.reason.as_deref().unwrap_or_default().contains("run `codex login`"));
+    }
+
+    #[test]
+    fn codex_limits_follow_the_plan_windows_and_reset_units() {
+        let account = rate_limits_account(&json!({
+            "planType": "plus",
+            "primary": { "usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1_900_000_000_i64 },
+            "secondary": null,
+        }));
+        assert_eq!(account["id"], "codex");
+        assert_eq!(account["provider"], "OpenAI");
+        assert_eq!(account["plan"], "plus");
+        assert!(!account["limited"].as_bool().unwrap_or(true));
+        assert_eq!(account["windows"][0]["label"], "5 hours");
+        assert_eq!(account["windows"][0]["used"].as_f64(),Some(0.12));
+        assert!(account["windows"][0]["resetsAt"].as_i64().unwrap() > now_ms());
+        assert_eq!(codex_window_label(10_080), "7 days");
     }
 
     #[test]
