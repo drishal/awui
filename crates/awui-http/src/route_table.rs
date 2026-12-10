@@ -881,6 +881,12 @@ pub static ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/page-guest/redeem",
+        body: true,
+        local_only: false,
+    },
+    Route {
+        method: "POST",
         path: "/api/pages",
         body: true,
         local_only: false,

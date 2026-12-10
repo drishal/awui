@@ -639,6 +639,7 @@ pub fn build_app(
         .route("/api/rooms/{id}/export", get(room_export))
         .route("/api/rooms/{id}/stop", post(room_stop))
         .route("/api/rooms/{id}/queue/{turnId}", axum::routing::delete(room_cancel_queued))
+        .route("/api/rooms/{id}/members", post(room_add_member))
         .route("/api/rooms/{id}/members/{memberId}", axum::routing::delete(room_remove_member).patch(patch_room_member))
         .route("/api/rooms/{id}/members/{memberId}/reset", post(room_reset_member))
         .route("/api/workspaces/{id}/files", get(workspace_files))
@@ -5142,6 +5143,21 @@ async fn room_cancel_queued(
     }
 }
 
+/// Add a bounded enabled membership; the harness must be registered and available.
+async fn room_add_member(State(state):State<AppState>,axum::extract::Path(id):axum::extract::Path<String>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"boards.manage"){return refusal;}
+    let body=match object_body(req,64*1024).await{Ok(body)=>body,Err(response)=>return response};
+    let Some(bot_id)=body["botId"].as_str()else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","botId is required",None);};
+    let Some(handle)=body["handle"].as_str()else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","handle is required",None);};
+    let valid_harness=state.boards().bot(bot_id).and_then(|bot|state.adapter_for(&bot.harness_id)).is_some_and(|adapter|adapter.status().available);
+    if !valid_harness {return error_response(StatusCode::UNPROCESSABLE_ENTITY,"harness_unavailable","This bot's harness is unavailable",None);}
+    let patch=body.as_object().cloned().unwrap_or_default();
+    match state.boards().add_member(&id,bot_id,handle,&patch) {
+        Ok(room)=>Json(state.boards().snapshot(&room)).into_response(),
+        Err(error)=>board_refusal(error),
+    }
+}
+
 /// `PATCH /api/rooms/{id}/members/{memberId}`: a seat's consultants and flags.
 async fn patch_room_member(State(state): State<AppState>, axum::extract::Path((id, member_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
@@ -5369,16 +5385,22 @@ async fn room_events(
     let Some(room) = state.boards().room(&id) else {
         return error_response(StatusCode::NOT_FOUND, "no_room", "No such room", None);
     };
-    let snapshot = state.boards().snapshot(&room);
+    let cursor=last_event_id(&req);
+    let snapshot=state.boards().snapshot(&room);
+    let (replay,_,can_resume)=state.boards().room_replay(&id,cursor);
     let mut live = state.boards().subscribe_room(&id);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
-        let first = format!(
-            "retry: 2000\n\nevent: room\ndata: {}\n\n",
-            json!({ "type": "snapshot", "snapshot": snapshot })
-        );
-        if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() {
-            return;
+        if !can_resume {
+            let first = format!(
+                "retry: 2000\n\nevent: room\ndata: {}\n\n",
+                json!({ "type": "snapshot", "snapshot": snapshot })
+            );
+            if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() { return; }
+        }
+        for event in replay {
+            let text=format!("id: {}\nevent: room\ndata: {}\n\n",event["lastEventId"].as_u64().unwrap_or(0),event);
+            if tx.send(Ok(bytes::Bytes::from(text))).await.is_err(){return;}
         }
         let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -5386,7 +5408,7 @@ async fn room_events(
             tokio::select! {
                 frame = live.recv() => match frame {
                     Ok(event) => {
-                        let text = format!("event: room\ndata: {event}\n\n");
+                        let text = format!("id: {}\nevent: room\ndata: {event}\n\n",event["lastEventId"].as_u64().unwrap_or(0));
                         if tx.send(Ok(bytes::Bytes::from(text))).await.is_err() {
                             return;
                         }
@@ -9539,6 +9561,9 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     let turn_id = awui_harness::chats::uuid_v4();
     let mut turn = room_turn_view(&turn_id, text, &mentions, &direct, "queued");
     if let Some(client)=client {turn["clientId"]=json!(client);}
+    if let Err(error)=state.boards().check_turn_budgets(&id,&direct) {
+        return error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::TOO_MANY_REQUESTS),error.code,&error.message,None);
+    }
     if let Err(error)=state.boards().try_append_records(&id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":direct})]){
         return error_response(StatusCode::INTERNAL_SERVER_ERROR,error.code,&error.message,None);
     }

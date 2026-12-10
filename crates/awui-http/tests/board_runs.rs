@@ -92,6 +92,19 @@ async fn fixture() -> App {
         handle,
     }
 }
+async fn raw(app:&App,path:&str,headers:&[(&str,&str)])->(u16,String){
+    let url=format!("{}{}",app.base,path);let headers=headers.iter().map(|(name,value)|((*name).to_string(),(*value).to_string())).collect::<Vec<_>>();
+    tokio::task::spawn_blocking(move||{
+        let agent=ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+        let mut request=ureq::http::Request::builder().method("GET").uri(url).header("Host","127.0.0.1");
+        for (name,value) in headers {request=request.header(name,value);}
+        let response=agent.run(request.body("").unwrap()).unwrap();let status=response.status().as_u16();
+        let mut pending=Vec::new();let mut buf=[0u8;65536];
+        if let Ok(count) = std::io::Read::read(&mut response.into_body().into_reader(),&mut buf) {pending.extend_from_slice(&buf[..count]);}
+        (status,String::from_utf8_lossy(&pending).into_owned())
+    }).await.unwrap()
+}
+
 async fn call(app: &App, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
     let (status,body,_)=call_with_cookie(app,method,path,body,None).await;(status,body)
 }
@@ -106,6 +119,42 @@ async fn call_with_cookie(app:&App,method:&str,path:&str,body:Option<Value>,cook
         (status,serde_json::from_str(&text).unwrap_or(json!({"raw":text})),set_cookie)
     }).await.unwrap()
 }
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn room_spend_and_daily_bot_caps_refuse_new_work_before_recording_it(){
+    let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);let first=settle(&app,&id).await;let total=first["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run").map(|row|row["usage"]["cost"].as_f64().unwrap_or(0.0)).sum::<f64>();assert!(total>0.0,"{first:?}");assert!(total>0.0);
+    let patch=call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"maxCost":total}}))).await;assert_eq!(patch.0,200,"{patch:?}");
+    let refused=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await;assert_eq!(refused.0,429,"patch {patch:?} refused {refused:?}");assert_eq!(refused.1["code"],"budget_exceeded");
+    assert!(refused.1["raw"].as_str().is_none_or(|raw|!raw.contains("roomtwice")));
+    let rooms=call(&app,"GET",&format!("/api/rooms/{id}"),None).await;assert_eq!(rooms.1["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="user").count(),1,"no new user turn is recorded after the refusal: {rooms:?}");
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"maxCost":null}}))).await.0,200);
+    let patch=call(&app,"PATCH",&format!("/api/bots/{}",lead["id"].as_str().unwrap()),Some(json!({"maxInvocations":1}))).await;assert_eq!(patch.0,200,"{patch:?}");
+    let refused=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await;assert_eq!(refused.0,429,"{refused:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn adding_and_choosing_a_lead_is_validated_and_durable(){
+    let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
+    let added=call(&app,"POST",&format!("/api/rooms/{id}/members"),Some(json!({"botId":scout["id"],"handle":"reader","consultable":true,"canLead":true,"consultants":[created["room"]["members"][0]["id"]]}))).await;assert_eq!(added.0,200,"{added:?}");
+    let member=added.1["room"]["members"].as_array().unwrap().iter().find(|member|member["handle"]=="reader").unwrap();let id_of_member=member["id"].as_str().unwrap();
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/members"),Some(json!({"botId":scout["id"],"handle":"reader"}))).await.0,409);
+    let lead_id=call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"leadMemberId":id_of_member}))).await;assert_eq!(lead_id.0,200,"{lead_id:?}");assert_eq!(lead_id.1["room"]["leadMemberId"],id_of_member,"{lead_id:?}");
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"leadMemberId":"not-a-member"}))).await.1["code"],"unknown_member");
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}/members/{id_of_member}"),Some(json!({"canLead":false}))).await.0,200);
+    let view=app.state.boards().room(id).unwrap();assert!(view.lead_member_id.is_none(),"disabling the current lead must clear the lead id");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn room_events_use_event_ids_and_replay_missed_work_without_a_second_snapshot(){
+    let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
+    let (status,initial)=raw(&app,&format!("/api/rooms/{id}/events"),&[]).await;assert_eq!(status,200);assert!(initial.contains("\"type\":\"snapshot\""));
+    let cursor=initial.lines().filter_map(|line|line.strip_prefix("id: ")).filter_map(|id|id.parse::<u64>().ok()).max().unwrap_or(0);
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);
+    let snapshot=settle(&app,&id).await;assert!(snapshot["records"].as_array().unwrap().iter().any(|record|record["kind"]=="bot_run"&&record["status"]=="done"));
+    let (status,replayed)=raw(&app,&format!("/api/rooms/{id}/events?lastEventId={cursor}"),&[]).await;assert_eq!(status,200,"{replayed}");assert!(!replayed.contains("\"type\":\"snapshot\""));assert!(replayed.contains("\"type\":\"record\""));assert!(replayed.contains("bot_run"));assert!(!replayed.contains("\"kind\":\"user\",\"text\":\"# awui Board room"));assert!(!replayed.contains("\"type\":\"item\",\"item\":{\"kind\":\"user\""));
+    let (status,recovered)=raw(&app,&format!("/api/rooms/{id}/events?lastEventId=9999999"),&[]).await;assert_eq!(status,200);assert!(recovered.contains("\"type\":\"snapshot\""),"an invalid cursor must force a full snapshot");
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn busy_members_cannot_be_edited_and_retry_ids_replay_original_turns(){
     let app=fixture().await;

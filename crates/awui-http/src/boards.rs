@@ -178,6 +178,7 @@ pub struct RoomRuntime {
     pub active_chat: Option<Arc<awui_harness::chats::Chat>>,
     pub active_turn_id: Option<String>,
     pub client_turns: std::collections::BTreeMap<String,Value>,
+    pub frames:std::collections::VecDeque<(u64,Value)>,
     pub generation:u64,
 }
 
@@ -309,12 +310,24 @@ impl Board {
             .subscribe()
     }
 
+    pub fn room_replay(&self,room_id:&str,last:Option<u64>)->(Vec<Value>,u64,bool){
+        let Ok(runtime)=self.runtime.lock()else{return(Vec::new(),0,true)};
+        let (frames,head)=runtime.get(room_id).map_or((Vec::new(),0),|state|(state.frames.iter().map(|(_,event)|event.clone()).collect::<Vec<_>>(),state.last_event));
+        let Some(last)=last else{return(Vec::new(),head,false)};
+        let Some(first)=frames.first().and_then(|event|event["lastEventId"].as_u64())else{return(Vec::new(),head,last==head&&last==0)};
+        let replayable=last>=first.saturating_sub(1)&&last<=head;
+        (if replayable{frames.into_iter().filter(|event|event["lastEventId"].as_u64().is_some_and(|id|id>last)).collect()}else{Vec::new()},head,replayable)
+    }
+
     /// One frame to every viewer of a room; the log id rides the frame as `lastEventId`.
     pub fn emit_room(&self, room_id: &str, mut event: Value) {
         let id = {
             let mut runtime = self.runtime.lock().expect("the room runtime map");
             let state = runtime.entry(room_id.to_string()).or_default();
             state.last_event += 1;
+            if let Some(frame)=event.as_object_mut() {frame.insert("lastEventId".to_string(),json!(state.last_event));}
+            state.frames.push_back((state.last_event,event.clone()));
+            while state.frames.len()>512 {state.frames.pop_front();}
             state.last_event
         };
         if let Some(object) = event.as_object_mut() {
@@ -404,6 +417,38 @@ impl Board {
     }
     /// Persist a run before exposing it as settled to a reader.
     pub fn append_durable_record(&self, room_id:&str,record:&Value)->bool {if let Some(store)=&self.store{store.append_records(room_id,std::slice::from_ref(record)).is_ok()}else{true}}
+    fn bot_today(&self,bot_id:&str,since:i64)->(usize,Option<f64>){
+        let mut count=0;let mut cost=Some(0.0);
+        for room in self.rooms() {
+            let member_ids=room.members.iter().filter(|member|member.bot_id==bot_id).map(|member|member.id.as_str()).collect::<std::collections::BTreeSet<_>>();
+            if member_ids.is_empty() {continue;}
+            for record in self.runtime_of(&room.id).0 {
+                if record["kind"]!="bot_run"||!member_ids.contains(record["memberId"].as_str().unwrap_or(""))||record["at"].as_i64().unwrap_or(0)<since{continue;}
+            count+=1;
+            match record["usage"]["cost"].as_f64(){Some(value)=>{if let Some(cost)=cost.as_mut(){*cost+=value;}},None=>cost=None}
+        }
+        }
+        (count,cost)
+    }
+    pub fn check_turn_budgets(&self,room_id:&str,direct:&[String])->Result<(),BoardError>{
+        let Some(room)=self.room(room_id)else{return Err(BoardError{status:404,code:"no_room",message:"No such room".into()});};
+        let records=self.runtime_of(room_id).0;
+        if let Some(max)=room.budgets.max_cost {
+            let total=records.iter().filter(|record|record["kind"]=="bot_run").map(|record|record["usage"]["cost"].as_f64()).fold(Some(0.0),|total:Option<f64>,value|value.and_then(|value|total.map(|total|total+value)));
+            if let Some(total)=total.filter(|total|*total>=max) {self.budget_notice(room_id,&format!("room cost cap reached: ${total:.6} / ${max:.6}"));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Room \"{}\" has reached its ${max:.6} cost budget",room.name)});}
+        }
+        let since=now_ms().div_euclid(86_400_000).saturating_mul(86_400_000);
+        for member in room.members.iter().filter(|member|direct.contains(&member.id)) {
+            let Some(bot)=self.bot(&member.bot_id)else{continue;};
+            let (runs,cost)=self.bot_today(&bot.id,since);
+            if bot.max_invocations.is_some_and(|limit|runs>=limit as usize) {self.budget_notice(room_id,&format!("{} reached today's invocation cap",bot.name));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Bot \"{}\" has used all {} invocations today",bot.name,bot.max_invocations.unwrap_or(0))});}
+            if bot.max_cost.is_some_and(|limit|cost.is_some_and(|cost|cost>=limit)) {self.budget_notice(room_id,&format!("{} reached today's cost cap",bot.name));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Bot \"{}\" has reached today's ${:.6} cost budget",bot.name,bot.max_cost.unwrap_or(0.0))});}
+        }
+        Ok(())
+    }
+    fn budget_notice(&self,room_id:&str,text:&str){
+        if let Err(error)=self.try_append_records(room_id,vec![json!({"kind":"notice","id":uuid(),"turnId":Value::Null,"level":"error","text":text,"action":{"kind":"raise-budget","roomId":room_id}})]) {eprintln!("awui boards: budget notice could not be recorded: {}",error.message);}
+    }
 
     /// `PATCH /api/rooms/{id}/members/{memberId}`: a seat's own settings (its consultants
     /// today), answered with the room's fresh snapshot.
@@ -870,11 +915,19 @@ impl Board {
         if let Some(topic) = patch.get("topic") {
             room.topic = topic.as_str().map(str::to_string);
         }
+        if let Some(lead)=patch.get("leadMemberId") {
+            let member=lead.as_str().and_then(|id|room.members.iter().find(|member|member.id==id));
+            match member {
+                Some(member) if member.enabled && member.can_lead=>room.lead_member_id=Some(member.id.clone()),
+                Some(member)=>return Err(BoardError{status:400,code:"bad_lead",message:format!("@{} cannot be the lead",member.handle)}),
+                None=>return Err(BoardError{status:400,code:"unknown_member",message:"That bot is not a member of this room".into()}),
+            }
+        }
         if let Some(archived) = patch.get("archived").and_then(|v| v.as_bool()) {
             if archived && self.runtime_of(id).1.is_some(){return Err(BoardError{status:409,code:"busy",message:"Stop the room's turn before archiving it".into()});}
             room.archived = archived;
         }
-        if let Some(max_cost)=patch.get("maxCost") {
+        if let Some(max_cost)=patch.get("maxCost").or_else(||patch.get("budgets").and_then(|budgets|budgets.get("maxCost"))) {
             if !max_cost.is_null() && max_cost.as_f64().is_none_or(|cost|!cost.is_finite()||cost<0.0) {return Err(BoardError{status:400,code:"invalid_request",message:"maxCost must be a non-negative amount or null".into()});}
             room.budgets.max_cost=max_cost.as_f64();
         }
@@ -961,7 +1014,7 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
                 "workspaceId": room.workspace_id,
                 "workspaceName": room.workspace_name,
                 "archived": room.archived,
-                "leadMemberId": room.members.iter().find(|m| m.can_lead).map(|m| m.id.clone()),
+                "leadMemberId": room.lead_member_id,
                 "members": members,
                 "budgets": room.budgets,
             },
@@ -993,6 +1046,24 @@ pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!(
 
     /// `DELETE /api/rooms/{id}/members/{memberId}`: the seat leaves, and every
     /// other seat stops consulting it.
+    pub fn add_member(&self,room_id:&str,bot_id:&str,handle:&str,patch:&serde_json::Map<String,Value>)->Result<RoomRecord,BoardError>{
+        let mut room=self.require_room(room_id)?;
+        if room.archived{return Err(BoardError{status:409,code:"room_archived",message:"This room is archived; add members to an active room".into()});}
+        if room.members.len()>=12{return Err(BoardError{status:409,code:"room_full",message:"A room holds at most 12 bots".into()});}
+        let handle=handle.trim();
+        if handle.is_empty()||handle.chars().count()>32||!handle.chars().all(|c|c.is_ascii_alphanumeric()||matches!(c,'_'|'-')){return Err(invalid("handle uses 1-32 letters, digits, '_' or '-'"));}
+        if room.members.iter().any(|member|member.handle.eq_ignore_ascii_case(handle)){return Err(BoardError{status:409,code:"handle_taken",message:format!("@{handle} is already used in this room")});}
+        let bot=self.bot(bot_id).ok_or_else(||BoardError{status:404,code:"no_bot",message:"No such bot".into()})?;
+        let consultants=patch.get("consultants").and_then(Value::as_array).map(|rows|rows.iter().filter_map(Value::as_str).map(str::to_string).collect::<std::collections::BTreeSet<_>>()).unwrap_or_default();
+        if consultants.iter().any(|id|!room.members.iter().any(|member|member.id==*id)){return Err(BoardError{status:400,code:"bad_consultants",message:"A consultation allowlist names a member that is not in this room".into()});}
+        let next_rank=patch.get("rank").and_then(Value::as_i64).unwrap_or_else(||room.members.iter().map(|member|member.rank).max().unwrap_or(-1).saturating_add(1));
+        let can_lead=patch.get("canLead").and_then(Value::as_bool).unwrap_or(false);
+        room.members.push(MemberRecord{id:random_id(6),bot_id:bot.id,handle:handle.to_string(),rank:next_rank,can_lead,consultable:patch.get("consultable").and_then(Value::as_bool).unwrap_or(true),consultants:consultants.into_iter().collect(),enabled:true,native_session:None,delivered_seq:0,session_revision:0});
+        if room.lead_member_id.is_none() {room.lead_member_id=room.members.iter().find(|member|member.can_lead&&member.enabled).map(|member|member.id.clone());}
+        room.updated_at=now_ms();
+        self.write_room(room.clone())?;
+        Ok(room)
+    }
     pub fn remove_member(&self, room_id: &str, member_id: &str) -> Result<Value, BoardError> {
         if self.member_busy(room_id,member_id){return Err(BoardError{status:409,code:"member_busy",message:"This bot is running; stop the turn before removing it".into()});}
         let mut room = self.require_room(room_id)?;
