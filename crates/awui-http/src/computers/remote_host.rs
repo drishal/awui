@@ -73,16 +73,21 @@ impl RemoteChatHost {
     }
     fn watch_task(&self,proxy:&str) {
         let Some(task)=self.tasks.read().unwrap_or_else(|error|error.into_inner()).get(proxy).cloned() else{return};
+        let first_watch=match task.try_lock() {
+            Ok(mut task)=>{if task.watching {false}else{task.watching=true;true}},
+            Err(_)=>true,
+        };
+        if !first_watch {return;}
         let host=self.clone(); let proxy=proxy.to_string();
         tokio::spawn(async move {
             loop {
                 let (task_id,session,tx,after,brief) = {
-                    let mut task=task.lock().await;
-                    task.watching=true;
+                    let task=task.lock().await;
                     (task.data.remote_task.clone().unwrap_or_default(),task.session_id.clone(),task.settled.clone(),task.last_seq,task.brief.clone())
                 };
-                let result=host.attach_and_follow(&proxy,&task_id,&session,after,tx.clone()).await;
+                let result=host.attach_and_follow(&proxy,&task_id,&session,after,task.clone()).await;
                 if result { break; }
+                task.lock().await.watching=false;
                 let history=host.call::<_,SessionHistoryResponse>(LinkMethod::SessionHistory,&SessionHistoryRequest{session_id:session.clone(),tail:true,head_chars:None,tail_chars:None}).await;
                 if let Ok(history)=history {
                     if let Some(outcome)=settled(history.snapshot.status.as_str()) {host.notify_settled(&proxy,&tx,outcome);break;}
@@ -92,7 +97,8 @@ impl RemoteChatHost {
             }
         });
     }
-    async fn attach_and_follow(&self,proxy:&str,task_id:&str,session:&str,after:u64,tx:watch::Sender<Option<ChildSettled>>)->bool {
+    async fn attach_and_follow(&self,proxy:&str,task_id:&str,session:&str,after:u64,record:Arc<AsyncMutex<RemoteTask>>)->bool {
+        let tx=record.lock().await.settled.clone();
         let Some(rpc)=self.computers.manager.connection(&self.computer) else{return false};
         let stream=format!("task:{}:{proxy}",self.computers.local_fingerprint());
         let mut receiver=rpc.subscribe(&stream);
@@ -111,7 +117,8 @@ impl RemoteChatHost {
                 _=closed.changed()=>return false,
                 event=receiver.recv()=>match event {
                     None=>return false,
-                    Some((_seq,event))=>{
+                                        Some((seq,event))=>{
+                        {let mut task=record.lock().await;if seq>task.last_seq {task.last_seq=seq;}}
                         let payload=event.get("event").and_then(Value::as_object).map(|_|event.get("event").cloned().unwrap_or(event.clone())).unwrap_or(event);
                         let status=payload.get("status").or_else(||payload.get("snapshot").and_then(|snapshot|snapshot.get("status"))).or_else(||payload.get("event").and_then(|event|event.get("status"))).and_then(Value::as_str);
                         if let Some(outcome)=status.and_then(settled) {self.notify_settled(proxy,&tx,outcome);return true;}
