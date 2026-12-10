@@ -629,9 +629,9 @@ mod tests {
         let chats = Chats::new();
         let chat = chats.create(&adapter,awui_core::workspaces::WorkspaceInfo { id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(), direnv: None });
         chat.send("delegate");
-        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
         while std::time::Instant::now()<deadline {
-            if chat.status()==crate::chats::Status::Idle {break;}
+            if chat.status()==crate::chats::Status::Idle && chat.items().iter().any(|item| item["subagents"]["runs"][0]["status"] == "done") {break;}
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         let item = chat.items().into_iter().find(|item| item.get("subagents").and_then(|info|info.get("runs")).and_then(Value::as_array).is_some_and(|runs|!runs.is_empty())).expect("a finished delegation");
