@@ -65,6 +65,7 @@ pub struct LocalComputerHost {
     state: AppState,
     grant: Grant,
     name: Arc<String>,
+    caller: Option<String>,
 }
 
 impl LocalComputerHost {
@@ -72,8 +73,9 @@ impl LocalComputerHost {
 
     /// An explicit name is useful to the link manager once configuration and tests own it.
     pub fn named(state: AppState, grant: Grant, name: impl Into<String>) -> Self {
-        Self { state, grant, name: Arc::new(name.into()) }
+        Self { state, grant, name: Arc::new(name.into()), caller:None }
     }
+    pub fn with_caller(mut self,caller:String)->Self{self.caller=Some(caller);self}
 
     fn require(&self, capability: Capability) -> Result<(), LinkError> {
         self.grant.allows(capability).then_some(()).ok_or_else(|| forbidden(capability))
@@ -612,7 +614,8 @@ impl LocalHost for LocalComputerHost {
                 PathBuf::from(matches[0].path.clone())
             };
             let mut request=request;
-            request.launch.workspace_path=workspace.to_string_lossy().into_owned();            let mut opened=orchestration.task_open(request).await.map_err(orchestration_link)?;
+            request.launch.workspace_path=workspace.to_string_lossy().into_owned();
+            let mut opened=orchestration.task_open(request,self.caller.clone()).await.map_err(orchestration_link)?;
             let attached=self.task_attach(TaskAttachRequest{remote_task_id:opened.remote_task_id.clone(),after_seq:None,stream:None}).await?;
             opened.attach=attached;
             Ok(opened)

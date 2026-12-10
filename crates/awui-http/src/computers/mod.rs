@@ -348,7 +348,7 @@ impl PeerHost for ComputerPeerHost {
             }
             let grant=Self::grant(&service,peer)?;
             if let Some(cap)=method.capability()&&!grant.allows(cap){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow this call"));}
-            let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name());
+            let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name()).with_caller(Fingerprint(peer).to_hex());
             awui_link::rpc::dispatch_local(&host,method,params).await
         })
     }

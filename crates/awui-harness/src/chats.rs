@@ -2972,7 +2972,7 @@ impl Chats {
             let env=options.tool_env.get_or_insert_with(Vec::new);
             for (name,value) in hook {if let Some(existing)=env.iter_mut().find(|(own,_)|own==&name){existing.1=value}else{env.push((name,value));}}
         }
-        let orchestration_token = if bare_launch { None } else { options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone())) };
+        let orchestration_token = options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone()));
         options.deferred = resume.is_some() && !history.is_empty();
         let (live, mut rx) = adapter.open(resume,std::path::Path::new(&workspace.path),options.clone());
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);

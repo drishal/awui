@@ -173,6 +173,56 @@ async fn remote_delegation_report_and_cancel_round_trip() {
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn link_origin_hop_guard_local_fanout_decision_and_dedup() {
+    let computers=Box::new(TwoComputers::start("nested").await);
+    computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let parent=computers.parent(&computers.a).await;
+    let args=json!({"computer":"B","folder":computers.root.join("b/allowed").to_string_lossy(),"clientRequestId":"nested-root","brief":"delegate hop"});
+    let delegated=computers.tool(&computers.a,parent.clone(),"delegate_task",args.clone()).await;
+    let id=delegated.data["id"].as_str().unwrap().to_string();
+    let deadline=Instant::now()+Duration::from_secs(10);
+    let root=loop{
+        let roots=computers.b.app_state().chats().list().into_iter().filter(|chat|chat.lineage().is_some_and(|lineage|lineage["linkOrigin"].is_string())).collect::<Vec<_>>();
+        if roots.len()==1&&roots[0].status()==awui_harness::chats::Status::Idle{break roots[0].clone()}
+        assert!(Instant::now()<deadline,"remote root did not finish: {:?}",computers.b.app_state().chats().list().len());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let root_id=root.lineage().unwrap()["linkOrigin"].as_str().unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let nested=computers.b.app_state().chats().list().into_iter().filter(|chat|chat.lineage().is_some_and(|lineage|lineage["parentChatId"]==json!(root.chat_id))).collect::<Vec<_>>();
+    assert!(!nested.is_empty(),"B-local delegation inside remaining depth did not run: {:?}",computers.b.app_state().chats().list().iter().map(|chat|chat.lineage()).collect::<Vec<_>>());
+    let a_peer=computers.a_client.async_computers().await.unwrap().computers.first().expect("A records B").id.clone();
+    computers.a_client.async_patch_computer(&a_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    let grant=computers.b_client.async_computers().await.unwrap();
+    let b_peer=grant.computers.first().expect("B records A").id.clone();
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    let bh=computers.b.app_state().orchestration().unwrap();
+    let hop=bh.call(root.clone(),"delegate_task".into(),json!({"computer":"A","brief":"second hop","folder":computers.root.join("a/workspace").to_string_lossy()})).await.unwrap_err();
+    assert_eq!(hop.code,"no_second_hop");
+    let tool=bh.tools_for(&root.orchestration_token().unwrap()).into_iter().find(|tool|tool.name=="delegate_task").unwrap();
+    assert!(tool.parameters["properties"].get("computer").is_none(),"link-origin child was offered a second hop");
+    let ask=bh.call(root.clone(),"request_decision".into(),json!({"question":"Deploy from the linked computer?","decisionId":"link-approval"})).await.unwrap();
+    assert_eq!(ask.data["state"],"pending");
+    let pending=computers.a.app_state().orchestration().unwrap().all_decisions().await;
+    assert_eq!(pending.len(),1);assert_eq!(pending[0].question,"Deploy from the linked computer?");
+    assert!(bh.all_decisions().await.is_empty(),"the target stored a second decision instead of forwarding it");
+    let response=computers.a.app_state().orchestration().unwrap().task_decision_answer(awui_link::protocol::TaskDecisionAnswerRequest{remote_task_id:pending[0].task_id.to_string(),decision_id:"link-approval".into(),answer:awui_link::protocol::InteractionAnswer::Confirm{confirmed:true},outcome:Some("Approved for deployment".into()),denial_reason:None}).await.unwrap();
+    let answered=bh.call(root.clone(),"request_decision".into(),json!({"question":"Deploy from the linked computer?","decisionId":"link-approval"})).await.unwrap();
+    assert_eq!(answered.data["decision"]["answer"]["confirmed"],true);
+    assert!(bh.all_decisions().await.is_empty());
+    let before=computers.b.app_state().chats().list().into_iter().filter(|chat|chat.lineage().is_some_and(|lineage|lineage["linkOrigin"].is_string())).count();
+    let b_fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    computers.a.app_state().computers().unwrap().manager.disconnect(&b_fp);
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(10)).await;
+    let again=computers.tool(&computers.a,parent.clone(),"delegate_task",args).await;
+    assert_eq!(again.data["childChatId"],delegated.data["childChatId"]);
+    let after=computers.b.app_state().chats().list().into_iter().filter(|chat|chat.lineage().is_some_and(|lineage|lineage["linkOrigin"].is_string())).count();
+    assert_eq!(before,after,"clientRequestId spawned a second child after reconnection");
+    let _=id;let _=root_id;let _=response;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn dropped_listener_reconnects_and_replays_and_pause_is_reversible() {
     let computers=Box::new(TwoComputers::start("reconnect").await);
     let created=computers.session("b/allowed","Before link loss").await;let(id,_)=computers.link().await;
