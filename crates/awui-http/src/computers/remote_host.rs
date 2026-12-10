@@ -147,7 +147,7 @@ impl ChatHost for RemoteChatHost {
     fn spawn(&self,launch:ChildLaunch)->HostFuture<'_,ChildHandle> {
         Box::pin(async move {
             let request=TaskOpenRequest{
-                routing:TaskRouting{computer:None,folder:None},
+                routing:TaskRouting{computer:None,folder:launch.target_folder.clone()},
                 launch:TaskLaunch{harness_id:launch.harness_id.to_string(),workspace_path:launch.workspace_path.clone(),model:launch.model.clone(),thinking_level:launch.thinking_level.clone(),role:launch.role.clone(),isolation:match launch.isolation{awui_orchestrate::Isolation::None=>TaskIsolation::None,awui_orchestrate::Isolation::Worktree=>TaskIsolation::Worktree},read_only:launch.read_only,write_scope:launch.write_scope.clone()},
                 brief:launch.remote_brief.clone(),client_request_id:launch.client_request_id.clone().map(|id|id.to_string()).unwrap_or_else(||awui_harness::chats::uuid_v4()),remaining_depth:launch.remaining_depth,parent_title:launch.parent_chat_id.title.clone(),
             };

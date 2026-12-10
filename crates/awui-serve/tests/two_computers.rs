@@ -56,6 +56,22 @@ impl TwoComputers {
         let chat=self.b.app_state().chats().live_for("fake",&native).expect("live fake chat");settled(&chat).await;
         serde_json::to_value(response).unwrap()
     }
+    async fn parent(&self,side:&Server)->std::sync::Arc<awui_harness::chats::Chat>{
+        let state=side.app_state();
+        let service=state.orchestration().unwrap();
+        let (token,url)=service.mint();
+        service.write_catalogue().unwrap();
+        let adapter=state.adapters().into_iter().next().expect("fake adapter");
+        let workspace=adapter_workspace(&self.root,"a/workspace");
+        state.chats().create_with_options(&*adapter,workspace,None,Vec::new(),Some(awui_harness::types::OpenChat{read_only:false,deferred:false,tool_env:Some(vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())])}))
+    }
+    async fn tool(&self,side:&Server,chat:std::sync::Arc<awui_harness::chats::Chat>,name:&str,args:Value)->awui_orchestrate::tools::ToolOutput{
+        self.tool_call(side,chat,name,args).await.unwrap()
+    }
+    async fn tool_call(&self,side:&Server,chat:std::sync::Arc<awui_harness::chats::Chat>,name:&str,args:Value)->Result<awui_orchestrate::tools::ToolOutput,awui_orchestrate::lifecycle::OrchestrationError>{
+        side.app_state().orchestration().unwrap().call(chat,name.into(),args).await
+    }
+
 }
 async fn start(root:&PathBuf,side:&str)->Server{
     let state=root.join(side).join("state");let config_dir=root.join(side).join("config");let home=root.join(side).join("home");let workspace=root.to_path_buf();
@@ -115,6 +131,45 @@ async fn linked_sessions_stream_read_only_and_apply_folder_grants() {
     computers.a_client.async_unlink_computer(&id).await.unwrap();
     let after=computers.a_client.async_sessions_with_computers().await.unwrap();assert!(after.sessions.iter().all(|row|row.computer.is_none()));
     assert!(get(&computers.a,"/api/mesh").await.0==404);assert!(get(&computers.a,"/api/mesh/peers/desk").await.0==404);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn remote_delegation_report_and_cancel_round_trip() {
+    let computers=Box::new(TwoComputers::start("edge").await);
+    let _linked=computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let parent=computers.parent(&computers.a).await;
+    let folder=computers.root.join("b/allowed").to_string_lossy().into_owned();
+    let task=computers.tool(&computers.a,parent.clone(),"delegate_task",json!({"computer":"B","brief":"remote tool report","folder":folder,"clientRequestId":"whole-report"})).await;
+    let id=task.data["id"].as_str().unwrap().to_string();
+    let deadline=Instant::now()+Duration::from_secs(15);
+    loop {
+        let task=computers.tool(&computers.a,parent.clone(),"task_status",json!({"taskId":id})).await;
+        if task.data["tasks"][0]["state"]=="result_available"{break;}
+        assert!(Instant::now()<deadline,"remote task did not settle: {:?}",parent.items());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let status=computers.tool(&computers.a,parent.clone(),"task_status",json!({"taskId":id})).await;
+    assert_eq!(status.data["tasks"][0]["outcome"],"done");
+    let report=computers.tool(&computers.a,parent.clone(),"thread_read",json!({"taskId":id})).await;
+    assert!(report.text.contains("Echo: remote tool report"),"{report:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let wakes=parent.items().into_iter().filter(|item|item["kind"]=="user"&&item["text"].as_str().is_some_and(|text|text.contains("Echo: remote tool report"))).count();
+    assert_eq!(wakes,1,"the remote report woke the parent exactly once: {:?}",parent.items());
+    let target_running=computers.tool(&computers.a,parent.clone(),"list_profiles",json!({})).await;
+    assert!(target_running.text.contains("computer:B"),"{target_running:?}");
+    let cancelled=computers.tool(&computers.a,parent.clone(),"delegate_task",json!({"computer":"B","brief":"halfdone","folder":computers.root.join("b/allowed").to_string_lossy(),"clientRequestId":"cancel-remote"})).await;
+    let id=cancelled.data["id"].as_str().unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let result=computers.tool(&computers.a,parent.clone(),"task_cancel",json!({"taskId":id})).await;
+    assert_eq!(result.data["task"]["outcome"],"cancelled");
+    let session=computers.b.app_state().orchestration().unwrap().tasks_json(&computers.b.app_state().chats().list().into_iter().find(|chat|chat.is_hidden()).unwrap()).await;
+    let _=session;
+    let unknown=Box::new(TwoComputers::start("bad-role").await);
+    unknown.link().await;
+    let parent=unknown.parent(&unknown.a).await;
+    let error=unknown.tool_call(&unknown.a,parent,"delegate_task",json!({"computer":"B","brief":"unknown role","role":"missing-role","folder":unknown.root.join("b/allowed").to_string_lossy()})).await.unwrap_err();
+    assert!(error.message.contains("missing-role")&&error.message.contains("explorer")||error.message.contains("role"),"{error:?}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
@@ -199,6 +254,7 @@ async fn overview_stream(server:&Server)->String {
         String::new()
     }).await.unwrap()
 }
+fn adapter_workspace(root:&PathBuf,folder:&str)->awui_core::workspaces::WorkspaceInfo{let path=root.join(folder).canonicalize().unwrap();awui_core::workspaces::WorkspaceInfo{id:awui_core::workspaces::workspace_id(&path),name:path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default(),path:path.to_string_lossy().into_owned(),direnv:None}}
 fn session_handle(server:&Server,session:&str)->std::sync::Arc<awui_harness::chats::Chat>{
     let native=session.split_once(':').map(|(_,native)|native).unwrap_or(session);
     server.app_state().chats().live_for("fake",native).expect("target live chat")

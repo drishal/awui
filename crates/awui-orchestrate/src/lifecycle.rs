@@ -181,7 +181,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         self.ledger.tasks.insert(0, task.clone());
         self.ledger.runtime.launches.insert(id.clone(), launch.clone());
         self.persist().await?;
-        let mut child_launch=launch;child_launch.write_scope=request.write_scope.as_ref().map(|scope|scope.globs.clone());child_launch.remote_brief=Some(request.brief.clone());
+        let mut child_launch=launch;child_launch.write_scope=request.write_scope.as_ref().map(|scope|scope.globs.clone());child_launch.target_folder=request.folder.clone();child_launch.remote_brief=Some(request.brief.clone());
         let child = match self.host.spawn(child_launch).await {
             Ok(child) => child,
             Err(error) => {
@@ -483,6 +483,8 @@ pub struct ChildLaunch {
     pub client_request_id: Option<crate::RequestId>,
     /// Internal lineage for a task received by this target computer.
     #[serde(default)] pub link_origin: Option<String>,
+    /// The caller's requested target folder, not the local parent's project path.
+    #[serde(default)] pub target_folder: Option<String>,
     /// The remote adapter's task.open brief; not inherited by a local child.
     #[serde(default)] pub remote_brief: Option<String>,
     /// The number of local descendants still permitted below this child, across one link hop.
@@ -498,7 +500,7 @@ pub struct ChildLaunch {
 }
 impl ChildLaunch {
     pub fn new(harness_id: HarnessId, workspace_path: impl Into<String>, parent: CallContext) -> Self {
-        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None, link_origin: None, remote_brief: None, remaining_depth: 0, role: None, write_scope: None, remaining_depth_graph: None, computer: None }
+        Self { harness_id, workspace_path: workspace_path.into(), model: None, thinking_level: None, read_only: false,isolation:crate::Isolation::None, delegated: true, parent_chat_id: parent, client_request_id: None, link_origin: None, target_folder: None, remote_brief: None, remaining_depth: 0, role: None, write_scope: None, remaining_depth_graph: None, computer: None }
     }
 }
 
