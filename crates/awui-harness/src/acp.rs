@@ -69,7 +69,9 @@ struct Shared{
     events:UnboundedSender<HarnessEvent>,replay:Mutex<Vec<AcpFold>>,history:Mutex<Option<Vec<Value>>>,can_replay:AtomicBool,resumed:bool,display:String,
     config:Mutex<Value>,options:Mutex<HashMap<String,ConfigOption>>,modes:Mutex<Option<Value>>,commands:Mutex<Vec<Value>>,todos:Mutex<Vec<TodoItem>>,context:Mutex<Option<(f64,f64)>>,
     tools:Mutex<HashMap<String,(String,Value,String)>>,kinds:Mutex<HashMap<String,String>>,permissions:Mutex<HashMap<String,Permission>>,seen_wire:Mutex<BTreeSet<String>>,unknown:Mutex<BTreeSet<String>>,
-    subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,model:Mutex<Option<String>>,disposed:AtomicBool,
+    subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,model:Mutex<Option<String>>,
+    /// AcpChat::dispose sets this after it kills the child and answers every open request.
+    disposed:AtomicBool,
     probe:Mutex<AcpProbe>,auth_method:Option<String>,tool_env:Vec<(String,String)>,tool_http:AtomicBool,mcp_seen:AtomicBool,failed:Mutex<Option<String>>,
 }
 impl Shared{
@@ -143,7 +145,7 @@ struct ToolStart{tool_call_id:String,name:String,args:Value}struct ToolEnd{tool_
 impl Shared { fn emit(&self,group:HarnessEventGroup){match group{HarnessEventGroup::Start(t)=>self.send(HarnessEvent::ToolStart{tool_call_id:t.tool_call_id,name:t.name,args:t.args}),HarnessEventGroup::End(t)=>self.send(HarnessEvent::ToolEnd{tool_call_id:t.tool_call_id,output:t.output,is_error:t.is_error,details:t.details}),HarnessEventGroup::Nothing=>{}}} }
 
 /// One configured ACP agent. Fields stay compatible with the existing registry factory.
-pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<Arc<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>}
+pub struct AcpAdapter{pub id:String,pub display_name:String,pub program:String,pub args:Vec<String>,pub env:Vec<(String,String)>,pub auth_method:Option<String>,pub state_dir:Option<PathBuf>,pub home:Option<PathBuf>,live:Arc<Mutex<Vec<std::sync::Weak<Shared>>>>,listing:Arc<Mutex<Option<(std::time::Instant,Vec<SessionRow>)>>>}
 impl Default for AcpAdapter{fn default()->Self{Self::with_config("acp","ACP","")}}
 /// Discovery and listing run on the sidebar's request path; an agent that never answers `initialize` must cost seconds, not the
 /// transport's two-minute model-turn bound (a `dsh` that is not in ACP mode stalled every `/api/sessions` for 120 s).
@@ -156,6 +158,10 @@ impl AcpAdapter{
         Self::configured(&agent.id,name,&command,agent.args.clone(),agent.env.clone(),agent.auth_method.clone(),home.to_path_buf(),state_dir.join("acp").join(&agent.id))
     }
     pub fn configured(id:&str,name:&str,command:&str,args:Vec<String>,env:Vec<(String,String)>,auth_method:Option<String>,home:PathBuf,state_dir:PathBuf)->Self{Self{id:id.into(),display_name:if name.is_empty(){id.into()}else{name.into()},program:command.into(),args,env,auth_method,home:Some(home),state_dir:Some(state_dir),live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None))}}
+    pub fn same_agent(&self,agent:&awui_core::user_config::AcpAgentDef)->bool{
+        let command=awui_core::platform::expand_home(&agent.command,self.home.as_deref().unwrap_or_else(||Path::new(""))).to_string_lossy().into_owned();
+        command==self.program&&agent.args==self.args&&agent.env==self.env&&agent.auth_method==self.auth_method&&agent.name.as_deref().unwrap_or(&agent.id)==self.display_name
+    }
     pub fn child_env(&self)->Vec<(String,String)>{crate::launch::child_env(&self.env).into_iter().filter(|(key,_)|!key.starts_with("AWUI_")).collect()}
     pub async fn discover(&self)->HarnessStatus{let cwd=self.home.clone().unwrap_or_else(||PathBuf::from("."));let mut status=self.status();let Ok((client,_updates))=Client::spawn_with_env(&self.program,&self.args,&cwd,&self.child_env())else{status.available=false;status.reason=Some("The ACP agent did not answer initialize. Check its command and arguments under harnesses.acp in config.yml.".into());return status};match client.call_with_timeout("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"awui","version":"dev"}}),LISTING_BOUND).await{Ok(init)=>{let probe=probe_from(&init);status.version=probe.version.clone();status.version_detail=probe.agent_name.zip(probe.version).map(|(name,version)|format!("{name} {version}"));},Err(_)=>{status.available=false;status.reason=Some("The ACP agent did not answer initialize. Check its command and arguments under harnesses.acp in config.yml.".into());}}client.kill();status}
     pub async fn probe_agent(&self,cwd:&Path)->Result<(AcpProbe,bool,bool),String>{let(client,_updates)=Client::spawn_with_env(&self.program,&self.args,cwd,&self.child_env()).map_err(|_|"could not start ACP agent".to_string())?;let probe=match client.call_with_timeout("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"awui","version":"dev"}}),LISTING_BOUND).await{Ok(init)=>probe_from(&init),Err(error)=>{client.kill();return Err(error)}};if let Some(method)=self.auth_method.as_ref().filter(|method|probe.auth_methods.contains(method)){if let Err(error)=client.call_with_timeout("authenticate",json!({"methodId":method}),LISTING_BOUND).await{client.kill();return Err(error)}}let mut needs_sign_in=false;let mut handshake_error=None;match client.call_with_timeout("session/new",json!({"cwd":self.home.clone().unwrap_or_else(||cwd.to_path_buf()).to_string_lossy(),"mcpServers":[]}),LISTING_BOUND).await{Ok(_)=>{},Err(error)=>{let lower=error.to_ascii_lowercase();if lower.contains("authentication req")||lower.contains("authenticate req")||lower.contains("sign")&&lower.contains("in")&&lower.contains("req"){needs_sign_in=true}else{handshake_error=Some(error)}}}client.kill();if let Some(error)=handshake_error{return Err(error)}Ok((probe,!needs_sign_in,needs_sign_in))}
@@ -177,6 +183,9 @@ fn blank_shared(client:Arc<Client>,tx:UnboundedSender<HarnessEvent>,display:&str
 
 impl Adapter for AcpAdapter{
     fn id(&self)->&str{&self.id}fn display_name(&self)->&str{&self.display_name}
+    fn is_acp(&self)->bool{true}
+    fn same_acp_agent(&self,agent:&awui_core::user_config::AcpAgentDef)->Option<bool>{Some(self.same_agent(agent))}
+    fn acp_idle(&self)->Option<bool>{Some(self.live.lock().map(|live|live.iter().all(|child|child.upgrade().is_none_or(|child|child.disposed.load(Ordering::SeqCst)))).unwrap_or(false))}
     fn capabilities(&self)->Capabilities{Capabilities{supports_steer:false,supports_follow_up:false,supports_thinking_level:true,supports_compact:false,supports_extensions:false,supports_interactive_requests:true,supports_rename:false,supports_model_selection:true,supports_fork:false,supports_branches:false,supports_read_only_open:false,read_only_harness:false,supports_account_selection:false,supports_handoff:false,supports_rewind:false,supports_html_render:true,supports_queue_edit:false,supports_permission_mode:true,supports_thinking_default:false,supports_agent_selection:false,supports_resume_command:false,jobs_survive_restart:false,supports_project_folders:true,web_only:false}}
     fn replays_on_open(&self)->bool{true}
     fn recent_sessions(&self,roots:&[PathBuf],limit:usize)->Vec<SessionRow>{let Some(cwd)=roots.first()else{return vec![]};let Some(handle)=tokio::runtime::Handle::try_current().ok()else{return vec![]};let fresh=self.listing.lock().ok().and_then(|cached|cached.as_ref().filter(|(at,rows)|at.elapsed()<if rows.is_empty(){std::time::Duration::from_secs(120)}else{std::time::Duration::from_secs(30)}).map(|(_,rows)|rows.clone()));let rows=match fresh{Some(rows)=>rows,None=>{let rows=tokio::task::block_in_place(||handle.block_on(self.stored_sessions(cwd)));if let Ok(mut cached)=self.listing.lock(){*cached=Some((std::time::Instant::now(),rows.clone()))}rows}};rows.into_iter().take(limit).collect()}
@@ -186,6 +195,9 @@ impl Adapter for AcpAdapter{
             Ok((client,updates))=>{
                 let(tx,rx)=tokio::sync::mpsc::unbounded_channel();
                 let shared=blank_shared(client,tx,&self.display_name,resume,self.auth_method.clone(),options.tool_env.unwrap_or_default());
+                // A disposed child no longer owns a writer; discard it from the registry
+                // only then, even while a read task briefly retains the shared transport.
+                if let Ok(mut live)=self.live.lock(){live.push(Arc::downgrade(&shared))}
                 let resume=resume.map(str::to_string);let cwd=cwd.to_path_buf();start_handshake(Arc::clone(&shared),resume,cwd);
                 let read=Arc::clone(&shared);tokio::spawn(async move{read_updates(read,updates).await});
                 (Box::new(AcpChat{shared}),rx)

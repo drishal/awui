@@ -89,7 +89,7 @@ async fn an_acp_mark_is_private_raster_only_and_never_leaks_environment(){
     let (status,stored,_)=response_json(response).await;assert_eq!(status,StatusCode::OK,"{stored}");assert!(stored["icon"].as_str().unwrap().starts_with("/api/harness-marks/custom.png?v="));
     let response=app.clone().oneshot(local(Request::builder().method("GET").uri("/api/harness-marks/custom.png").header("host","127.0.0.1").body(axum::body::Body::empty()).unwrap())).await.unwrap();
     let (status,headers)=(response.status(),response.headers().clone());let loaded=response.into_body().collect().await.unwrap().to_bytes();assert_eq!(status,StatusCode::OK);assert_eq!(loaded.as_ref(),png);assert_eq!(headers["content-type"],"image/png");assert_eq!(headers["cache-control"],"private, max-age=3600");
-    let (status,bootstrap,_)=call(&app,"GET","/api/bootstrap",json!({})).await;assert_eq!(status,StatusCode::OK,"{bootstrap}");assert_eq!(bootstrap["harnesses"][0]["enabled"],false);assert_eq!(bootstrap["startHarness"],Value::Null);
+    let (status,bootstrap,_)=call(&app,"GET","/api/bootstrap",json!({})).await;assert_eq!(status,StatusCode::OK,"{bootstrap}");assert_eq!(bootstrap["harnesses"][0]["id"],"custom");assert_eq!(bootstrap["harnesses"].as_array().unwrap().iter().find(|row|row["id"]=="fake").unwrap()["enabled"],false);assert!(bootstrap["harnesses"][0]["icon"].as_str().unwrap().contains("custom.png"));assert_eq!(bootstrap["startHarness"],"custom");
     let (status,settings,_)=call(&app,"GET","/api/settings",json!({})).await;assert_eq!(status,StatusCode::OK,"{settings}");assert_eq!(settings["values"]["acpAgents"][0]["envNames"],json!(["PRIVATE_TOKEN"]));assert_eq!(settings["values"]["harnessOrder"],json!(["custom","fake"]));assert_eq!(settings["values"]["harnessesOff"],json!(["fake"]));assert_eq!(settings["values"]["harnessCheckMinutes"],30);assert!(!settings.to_string().contains("never-send-this"));
     let png_path=temporary.0.join("state/harness-marks/custom.png");assert!(png_path.exists());
     #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(&png_path).unwrap().permissions().mode()&0o777,0o600)}
@@ -103,8 +103,38 @@ async fn an_acp_mark_is_private_raster_only_and_never_leaks_environment(){
     assert_eq!(status,StatusCode::OK,"{replaced}");assert!(!replaced.to_string().contains("never-send-this"));
     let parsed=read_user_config(Some(&temporary.0.join("config"))).unwrap().unwrap().config;let agent=parsed.acp_agents.iter().find(|agent|agent.id=="custom").unwrap();assert_eq!(agent.command,"agent.sh");assert_eq!(agent.args,vec!["--probe"]);assert_eq!(agent.env[0].1,"never-send-this");
     let stored=std::fs::read_to_string(temporary.0.join("config/config.yml")).unwrap();assert!(stored.contains("order:\n    - custom"));assert!(!stored.contains("check_minutes:"));assert!(!stored.contains("disabled:"));
+    let other=agent_script(&temporary);
+    let patch=json!({"acpAgents":[{"id":"custom","name":"Custom agent","command":"agent.sh","args":["--probe"],"env":{"PRIVATE_TOKEN":""}},{"id":"another","name":"Another","command":other}]});
+    let (status,added,_)=call(&app,"PUT","/api/settings",patch).await;assert_eq!(status,StatusCode::OK,"{added}");
+    let (_status,harnesses,_)=call(&app,"GET","/api/harnesses",json!({})).await;
+    assert_eq!(harnesses.as_array().unwrap().iter().map(|row|row["id"].as_str().unwrap()).collect::<Vec<_>>(),vec!["custom","fake","another"]);
+    assert!(harnesses.as_array().unwrap().iter().find(|row|row["id"]=="another").unwrap()["available"].as_bool().unwrap());
     drop(state);
 }
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn saving_a_changed_acp_command_waits_for_an_active_chat(){
+    let temporary=Temporary::new();let (_app,state)=fixture(&temporary).await;
+    let workspace=state.workspaces().open(temporary.0.join("project").to_str().unwrap()).await.unwrap();
+    let chat=state.chats().create(state.adapter_for("custom").unwrap().as_ref(),workspace);
+    let adapter=state.adapter_for("custom").unwrap();
+    assert_eq!(adapter.acp_idle(),Some(false));
+    let agents=state.user_config().unwrap().config.acp_agents.clone();
+    let changed=agents.iter().map(|agent|awui_core::user_config::AcpAgentDef{command:"other-command".into(),..agent.clone()}).collect::<Vec<_>>();
+    let pending=state.sync_acp_agents(&changed);
+    assert_eq!(pending,vec!["custom"]);
+    assert!(std::sync::Arc::ptr_eq(&adapter,&state.adapter_for("custom").unwrap()));
+    assert!(!state.chats().list().is_empty());
+    drop(adapter);
+    chat.dispose("no live chats left");
+    drop(chat);
+    state.chats().remove(&state.chats().list().first().unwrap().chat_id);
+    assert_eq!(state.adapter_for("custom").unwrap().acp_idle(),Some(true));
+    let pending=state.sync_acp_agents(&changed);
+    assert!(pending.is_empty());
+    assert_eq!(state.adapter_for("custom").unwrap().display_name(),"Custom agent");
+    assert_eq!(state.adapter_for("custom").unwrap().display_name(),"Custom agent");
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn an_acp_test_finishes_the_real_empty_session_handshake(){
     let temporary=Temporary::new();let (app,state)=fixture(&temporary).await;

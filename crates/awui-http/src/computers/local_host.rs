@@ -135,12 +135,12 @@ impl LocalComputerHost {
         if let Some(chat) = self.state.chats().list().into_iter().find(|chat| chat.session_id().as_deref() == Some(session_id)) {
             if !self.visible_chat(&chat) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
             let native_id = Self::native_id(session_id, &chat.harness_id)?.to_string();
-            let adapter = self.state.adapter_for(&chat.harness_id).cloned().ok_or_else(|| refusal(ErrorCode::NotFound, "Session not found"))?;
+            let adapter = self.state.adapter_for(&chat.harness_id).ok_or_else(|| refusal(ErrorCode::NotFound, "Session not found"))?;
             return Ok(SessionRecord { adapter, workspace: chat.workspace.clone(), native_id, live: Some(chat) });
         }
         let (harness_id, native_id) = session_id.split_once(':').ok_or_else(|| refusal(ErrorCode::InvalidParams, "A session id names its harness"))?;
         if native_id.is_empty() { return Err(refusal(ErrorCode::InvalidParams, "A session id names its harness")); }
-        let adapter = self.state.adapter_for(harness_id).cloned().filter(|adapter| self.harness_granted(adapter.as_ref())).ok_or_else(|| refusal(ErrorCode::NotFound, "Session not found"))?;
+        let adapter = self.state.adapter_for(harness_id).filter(|adapter| self.harness_granted(adapter.as_ref())).ok_or_else(|| refusal(ErrorCode::NotFound, "Session not found"))?;
         if adapter.hidden_session_ids().contains(native_id) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
         // A cold harness read can include very large histories. Neither parsing nor filesystem IO
         // may occupy an async worker; also, its result exposes no local folder beyond the grant.

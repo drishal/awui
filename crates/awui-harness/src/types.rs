@@ -377,6 +377,11 @@ pub trait Adapter: Send + Sync {
     fn display_name(&self) -> &str;
     /// What it offers, declared honestly so clients hide what is absent.
     fn capabilities(&self) -> Capabilities;
+    /// An ACP adapter checks a saved agent without exposing its transport or child list.
+    fn is_acp(&self) -> bool { false }
+    fn same_acp_agent(&self, _agent: &awui_core::user_config::AcpAgentDef) -> Option<bool> { None }
+    /// Whether there is no live child to replace; only ACP adapters distinguish this.
+    fn acp_idle(&self) -> Option<bool> { None }
     /// The row the harness list shows. The default is an available harness that reports no
     /// version; one that can be discovered overrides it rather than the caller special-casing it.
     fn status(&self) -> HarnessStatus {
