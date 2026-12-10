@@ -241,6 +241,8 @@ pub struct ToolOutput {
 #[derive(Debug, Clone)]
 pub struct DispatchContext {
     pub caller: CallContext,
+    /// Linked computers currently offering delegated execution on their own target.
+    pub computers: Vec<ComputerProfile>,
     /// Stable current parent turn. A resumed chat may change this string, never its chat id.
     pub turn_id: String,
     pub caller_kind: OrchCallerKind,
@@ -253,10 +255,22 @@ pub struct DispatchContext {
     pub read_only_harnesses: Vec<HarnessId>,
     pub now: i64,
 }
+#[derive(Debug, Clone)]
+pub struct ComputerProfile {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    pub last_seen: Option<i64>,
+    pub running: u64,
+    pub harnesses: Vec<String>,
+    pub roles: Vec<String>,
+    pub folders: Vec<String>,
+}
+
 impl DispatchContext {
     pub fn new(caller: CallContext) -> Self {
         let launch = LaunchSpec { role: RoleId::parse("general").expect("caller role"), brief: String::new(), harness: caller.harness_id.clone(), model: None, thinking_level: None, access: crate::Access::Write, isolation: Isolation::None, fallback_harness: None };
-        Self { caller, turn_id: "turn".into(), caller_kind: OrchCallerKind::Normal, caller_launch: launch, models: Vec::new(), roles: Vec::new(), limits: OrchestrationLimits::default(), primary_harness_available: true, fallback_harness_available: true, read_only_harnesses: vec![HarnessId::parse("fake").expect("fake")], now: 10 }
+        Self { caller, turn_id: "turn".into(), computers: Vec::new(), caller_kind: OrchCallerKind::Normal, caller_launch: launch, models: Vec::new(), roles: Vec::new(), limits: OrchestrationLimits::default(), primary_harness_available: true, fallback_harness_available: true, read_only_harnesses: vec![HarnessId::parse("fake").expect("fake")], now: 10 }
     }
 }
 
@@ -302,7 +316,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                     brief: args.brief.clone(), title: args.title, harness: args.harness.clone().or_else(||Some(context.caller_launch.harness.clone())), model: args.model.clone(), thinking_level: args.thinking_level.clone(),
                     role: args.role.clone(), access: Some(access), isolation: args.isolation, write_scope: if scope.globs.is_empty() { None } else { Some(scope.clone()) },
                     client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now,
-                    computer: args.computer, folder: args.folder,
+                    computer: args.computer, folder: args.folder, link_origin: None,
                 }
             } else {
             let spec = RoleRegistry::new(&context.roles, &context.limits).map_err(|error| OrchestrationError::new("invalid_role", error.to_string()))?
@@ -310,7 +324,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             DelegateRequest {
                 brief: spec.brief.clone(), title: args.title, harness: Some(spec.harness.clone()), model: spec.model.clone(), thinking_level: spec.thinking_level.clone(),
                 role: args.role.clone().or_else(|| Some(spec.role.to_string())), access: Some(spec.access), isolation: Some(spec.isolation), write_scope: if scope.globs.is_empty() { None } else { Some(scope.clone()) },
-                client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, computer: None, folder: None,
+                client_request_id: args.client_request_id, completion_group: args.completion_group, notify: args.notify, now: context.now, computer: None, folder: None, link_origin: None,
             }
             };
             let started = engine.spawn(context.caller.clone(), &request).await?;
@@ -368,7 +382,8 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
             let remaining_depth = context.limits.max_depth.saturating_sub(context.caller.depth);
             let remaining_tasks = context.limits.max_live_tasks.saturating_sub(engine.status(&context.caller).iter().filter(|task| task.state.is_live()).count() as u32);
             let profiles = compact_profiles(context, engine);
-            let text = format!("{} profiles.\n{}\n{}", profiles.len(), profiles.join("\n"), budget_line(remaining_depth, remaining_tasks));
+            let computers = computer_profiles(context);
+            let text = format!("{} profiles.\n{}{}\n{}", profiles.len()+computers.len(), profiles.join("\n"), computers, budget_line(remaining_depth, remaining_tasks));
             let models = context.models.iter().map(|entry| format!("{}/{}", entry.harness, entry.id)).collect::<Vec<_>>();
             Ok(ToolOutput { text, data: serde_json::json!({ "profiles": profiles, "workspaceId": args.workspace_id, "models": models, "remainingDepth": remaining_depth, "remainingTasks": remaining_tasks }), truncated: false })
         },
@@ -460,7 +475,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                                 brief: draft.prompt.clone(), title: draft.title.clone().or_else(|| Some(draft.id.clone())), harness, model: draft.model.clone(), thinking_level: None, role: None, access: None,
                                 isolation: if draft.isolation.as_deref() == Some("worktree") { Some(Isolation::Worktree) } else { None }, write_scope,
                                 client_request_id: Some(crate::RequestId::parse(format!("plan:{plan_id}:{}", draft.id)).map_err(|error| OrchestrationError::new("invalid_plan", error.to_string()))?),
-                                completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now: context.now, computer: None, folder: None,
+                                completion_group: Some(format!("plan:{plan_id}")), notify: Some(Notify::None), now: context.now, computer: None, folder: None, link_origin: None,
                             };
                             let assigned = engine.spawn(context.caller.clone(), &request).await?;
                             assignments.insert(draft.id.clone(), assigned.task.id.to_string());
@@ -531,6 +546,22 @@ fn compact_profiles<H: ChatHost, S: crate::store::TaskStore>(context: &DispatchC
     }
     profiles
 }
+fn computer_profiles(context:&DispatchContext)->String {
+    let mut text=String::new();
+    for computer in context.computers.iter().take(32) {
+        let line=if computer.online {
+            format!("- computer:{} · online · {} running · harnesses {} · roles {} · folders {}",computer.name,computer.running,display_list(&computer.harnesses,"none advertised"),display_list(&computer.roles,"no named roles"),display_list(&computer.folders,"by folder name"))
+        } else if let Some(seen)=computer.last_seen {
+            let hours=(context.now.saturating_sub(seen)).max(0)/3_600_000;
+            format!("- computer:{} · offline (last seen {hours}h ago)",computer.name)
+        } else {format!("- computer:{} · offline",computer.name)};
+        text.push('\n');
+        text.push_str(&line.chars().take(300).collect::<String>());
+    }
+    text
+}
+fn display_list(values:&[String],empty:&str)->String {if values.is_empty(){empty.into()}else{values.join(", ")}}
+
 fn decision_id(store: &DecisionStore) -> String {
     for _ in 0..128 {
         let mut bytes = [0_u8; 8];

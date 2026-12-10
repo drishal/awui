@@ -183,6 +183,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     if let Some(settings)=awui_http::computers::LinkSettings::resolve(app_state.user_config().as_ref().map(|read|&read.config)).await.map_err(ServeError::new)? {
         let computers=awui_http::computers::Computers::open(app_state.clone(),settings).map_err(ServeError::new)?;
         computers.start().await.map_err(ServeError::new)?;
+        if let Some(service)=app_state.orchestration(){service.attach_computers(&computers);}
         app_state.set_computers(computers).map_err(ServeError::new)?;
     }
     let endpoint = serde_json::json!({

@@ -59,7 +59,7 @@ impl RemoteChats {
     async fn open(&self,service:&Arc<Computers>,cid:&str,sid:&str)->Result<(Arc<Proxy>,Value),ComputerError> {
         if sid.is_empty()||sid.len()>512 { return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_session","The linked session id is invalid")); }
         let record=service.record_remote(cid)?;
-        let id=format!("r-{}-{}",public_id(&record),stable_chat_id(&record.fingerprint,sid));
+        let id=proxy_id(&record.fingerprint,sid);
         let fresh={
             let mut map=self.inner.lock().await;
             if map.contains_key(&id) { false } else {
@@ -197,6 +197,7 @@ async fn reconnect(remotes:&RemoteChats,service:Arc<Computers>,chat:Arc<Proxy>,g
     }
 }
 
+pub fn proxy_id(computer:&str,session:&str)->String { format!("r-{}-{}",super::short_id(computer),stable_chat_id(computer,session)) }
 fn stable_chat_id(computer:&str,session:&str)->String { sha2::Sha256::digest(format!("{computer}\0{session}"))[..8].iter().map(|byte|format!("{byte:02x}")).collect() }
 fn computer_info(service:&Computers,id:&str)->Value { service.computer_info(id).map(|info|serde_json::to_value(info).unwrap_or(Value::Null)).unwrap_or_else(||json!({"id":super::short_id(id),"name":"Linked computer","state":"offline"})) }
 

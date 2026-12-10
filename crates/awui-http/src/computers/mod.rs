@@ -13,6 +13,7 @@ use crate::app::{AppState, error_response, object_body, require_grant, trusted_o
 
 pub mod local_host;
 pub mod remote_chats;
+pub mod remote_host;
 pub mod sessions_merge;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
@@ -147,6 +148,7 @@ impl Computers {
                         Ok(reply) => {
                             let record = ComputerRecord { id: code.fingerprint.clone(), name: code.name.clone(), fingerprint: code.fingerprint.clone(), grant: run_joiner_grant(), created_at: now_ms()/1000, last_seen: Some(now_ms()/1000), revoked: false, paused: false, addresses: vec![address.to_string()], outbound_grant: Some(reply.grants_to_you.into()) };
                             self.insert(record.clone())?;
+                            if let Some(service)=self.state.orchestration(){service.attach_computers(self);}
                             self.install(&record);
                             // The pairing-only transport cannot become an ordinary pinned session.
                             // Establish that explicitly once; thereafter the manager owns backoff and duplicate direction.
@@ -366,13 +368,33 @@ impl PeerHost for ComputerPeerHost {
             let key=(Fingerprint(peer).to_hex(),session_id.clone());
             // Viewer-scoped identifiers remain distinct when two computers link in both directions.
             let stream=stream.ok_or_else(||LinkError::new(ErrorCode::InvalidParams,"The attach request needs a stream identifier"))?;
-            if stream.len()>512 || !stream.starts_with("chat:") { return Err(LinkError::new(ErrorCode::InvalidParams,"The stream identifier is invalid")); }
+            if stream.len()>512 || (!stream.starts_with("chat:") && !stream.starts_with("task:")) { return Err(LinkError::new(ErrorCode::InvalidParams,"The stream identifier is invalid")); }
             let mut slots=service.attachments.lock().await;
             let guard=rpc.open_stream(stream.clone()).map_err(|_|LinkError::new(ErrorCode::Busy,"Too many live linked chats"))?;
             for frame in attachment.replay {rpc.push(stream.clone(),frame.id,serde_json::to_value(frame.event.as_ref()).map_err(internal)?).await.map_err(|_|LinkError::new(ErrorCode::InternalError,"Could not publish a replay frame"))?;}
             let mut live=attachment.live;let remote_chat_id=response.remote_chat_id.clone();
             let task=tokio::spawn(async move{let _guard=guard;while let Ok(frame)=live.recv().await{let payload=match serde_json::to_value(frame.event.as_ref()){Ok(payload)=>payload,Err(_)=>break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}}let request=SessionDetachRequest{remote_chat_id};let _=host.session_detach(request).await;});
             if let Some(previous)=slots.insert(key,task.abort_handle()) { previous.abort(); }
+            drop(slots);
+            serde_json::to_value(response).map_err(internal)
+        })
+    }
+    fn attach_task(&self,peer:[u8;32],task_id:String,after_seq:Option<u64>,stream:Option<String>,rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        let weak=self.0.clone();Box::pin(async move{
+            let service=ComputerPeerHost(weak).service()?;let grant=Self::grant(&service,peer)?;
+            if !grant.allows(Capability::TaskRun){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow task.run"));}
+            let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name());
+            let session=host.task_attachment(&task_id).await?;
+            let attachment=host.attach_stream(SessionAttachRequest{session_id:session,after_seq,stream:None}).await?;
+            let response=attachment.response;
+            let stream=stream.ok_or_else(||LinkError::new(ErrorCode::InvalidParams,"The attach request needs a stream identifier"))?;
+            if stream.len()>512||!stream.starts_with("task:"){return Err(LinkError::new(ErrorCode::InvalidParams,"The task stream identifier is invalid"));}
+            let guard=rpc.open_stream(stream.clone()).map_err(|_|LinkError::new(ErrorCode::Busy,"Too many linked task streams"))?;
+            for frame in attachment.replay {rpc.push(stream.clone(),frame.id,serde_json::to_value(frame.event.as_ref()).map_err(internal)?).await.map_err(|_|LinkError::new(ErrorCode::InternalError,"Could not publish a task frame"))?;}
+            let mut live=attachment.live;
+            let forward=tokio::spawn(async move{let _guard=guard;while let Ok(frame)=live.recv().await{let Ok(payload)=serde_json::to_value(frame.event.as_ref())else{break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break}}});
+            let mut slots=service.attachments.lock().await;
+            if let Some(previous)=slots.insert((Fingerprint(peer).to_hex(),task_id),forward.abort_handle()){previous.abort();}
             drop(slots);
             serde_json::to_value(response).map_err(internal)
         })
@@ -446,7 +468,7 @@ fn record_addresses(record:&ComputerRecord)->Vec<String>{record.addresses.clone(
 
 #[derive(Debug)]
 pub struct ComputerError{status:StatusCode,code:String,message:String}
-impl ComputerError{pub fn new(status:StatusCode,code:impl Into<String>,message:impl Into<String>)->Self{Self{status,code:code.into(),message:message.into()}}}
+impl ComputerError{pub fn new(status:StatusCode,code:impl Into<String>,message:impl Into<String>)->Self{Self{status,code:code.into(),message:message.into()}}pub fn code(&self)->&str{&self.code}pub fn message(&self)->&str{&self.message}}
 impl IntoResponse for ComputerError{fn into_response(self)->Response{crate::app::domain_error_response(self.status,self.code,&self.message)}}
 fn not_found()->ComputerError{ComputerError::new(StatusCode::NOT_FOUND,"computer_not_found","No such linked computer")}
 fn invalid(message:&str)->Response{ComputerError::new(StatusCode::BAD_REQUEST,"invalid_request",message).into_response()}

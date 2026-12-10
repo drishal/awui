@@ -631,6 +631,8 @@ pub struct WorktreeIsolation {
 pub struct TaskAttachRequest {
     pub remote_task_id: String,
     pub after_seq: Option<u64>,
+    #[serde(default)]
+    pub stream: Option<String>,
 }
 
 pub type TaskAttachResponse = SessionAttachResponse;
