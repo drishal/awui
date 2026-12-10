@@ -49,7 +49,10 @@ fn acp(default_name: &str, base: &str, args: Vec<String>, launch: Option<&Launch
             else { env.push((name.clone(), value.clone())); }
         }
     }
-    AcpAdapter { id: base.to_string(), display_name: default_name.to_string(), program, args: all_args, env }
+    let mut adapter = AcpAdapter::with_config(base, default_name, &program);
+    adapter.args = all_args;
+    adapter.env = env;
+    adapter
 }
 
 fn folder_refusal(instance: &HarnessInstance, config: &awui_core::config::ServerConfig, env: &Env) -> Option<String> {

@@ -29,6 +29,7 @@ impl DeferredChat {
 
 impl LiveChat for DeferredChat {
     fn native_id(&self) -> String { self.chat.native_id() }
+    fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
     fn prompt(&self, text: String, source: Option<&'static str>) {
         self.wait();
         let restarting = self.chat.state_is_running();

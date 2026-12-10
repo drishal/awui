@@ -148,6 +148,27 @@ pub struct StepUsage {
     pub cost: Option<f64>,
 }
 
+/// A native session's accumulated usage (`HarnessUsage`). Zero cost and unspecified cost are different.
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct HarnessUsage {
+    pub turns:u64,
+    pub steps:u64,
+    pub input:u64,
+    pub cached_input:u64,
+    pub cache_write:u64,
+    pub output:u64,
+    pub cost:Option<f64>,
+}
+impl HarnessUsage {
+    pub fn to_json(&self)->serde_json::Value {serde_json::json!({"turns":self.turns,"steps":self.steps,"input":self.input,"cachedInput":self.cached_input,"cacheWrite":self.cache_write,"output":self.output,"cost":self.cost})}
+    /// A later unpriced call makes the total unpriced. Every token line still contributes normally.
+    pub fn add_turn(&mut self,turns:u64,steps:u64,step:&StepUsage,cost:Option<f64>){
+        let first=self.turns==0;
+        self.turns+=turns;self.steps+=steps;self.input+=step.input;self.cached_input+=step.cache_read;self.cache_write+=step.cache_write;self.output+=step.output;
+        self.cost=if first&&cost.is_some(){cost}else if cost.is_none(){None}else{Some(self.cost.unwrap_or(0.0)+cost.unwrap_or(0.0))};
+    }
+}
+
 /// One session the harness's own store lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeSession {
@@ -458,6 +479,12 @@ pub trait LiveChat: Send + Sync {
     /// A prompt with already-stored image references, as the reference passes attachments.
     /// Ordinary adapters simply implement the text-only path unchanged.
     fn prompt_with_images(&self, text: String, source: Option<&'static str>, _images: Vec<serde_json::Value>) { self.prompt(text, source) }
+    /// An adapter rejecting content it cannot take must refuse before a prompt is sent. Existing
+    /// native harnesses keep their established attachment handling; ACP adapters override this.
+    fn prompt_images(&self, images: &[InlineImage]) -> Result<(), String> {
+        let _ = images;
+        Ok(())
+    }
     /// Ask the harness to rename its own native session. False leaves the harness's title unchanged.
     fn rename(&self, _name: &str) -> bool { false }
     /// The native session record as the harness lists it after the initial handshake.
@@ -541,6 +568,8 @@ pub trait LiveChat: Send + Sync {
     fn subagent_transcript(&self, _parent: &str, _child: &str) -> Option<Vec<serde_json::Value>> { None }
     /// Whether raw harness tool names reach the generic agent-card fold.
     fn raw_tool_names(&self) -> bool { false }
+    /// An ACP declared coarse category. Kept inside the adapter because not every harness states one.
+    fn tool_kind(&self, _tool_call_id: &str) -> Option<&'static str> { None }
 }
 
 /// One picture a harness's result carried, still base64 as its wire sent it.

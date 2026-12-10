@@ -146,7 +146,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     // A configured ACP agent is available even when AWUI_HARNESSES does not name it.
     let mut harness_ids = config.harnesses.clone();
     for agent in &config.acp_agents {
-        adapters.push(Arc::new(AcpAdapter { id: agent.id.clone(), display_name: agent.id.clone(), program: agent.command.clone(), args: agent.args.clone(), env: Vec::new() }));
+        adapters.push(Arc::new(AcpAdapter::from_agent(agent, &config.home, &config.state_dir)));
         if !harness_ids.contains(&agent.id) {
             harness_ids.push(agent.id.clone());
         }
