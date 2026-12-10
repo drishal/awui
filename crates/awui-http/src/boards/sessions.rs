@@ -105,7 +105,7 @@ fn bounded_items_for_record(items: &[Value], invocation: &str) -> Vec<Value> {
         return items;
     }
     let omitted = items.len() - MAX_RUN_ITEMS;
-    let mut tail = items.split_off(items.len() - (MAX_RUN_ITEMS - 101));
+    let tail = items.split_off(items.len() - (MAX_RUN_ITEMS - 101));
     let mut bounded = items;
     bounded.truncate(100);
     bounded.push(json!({"kind":"notice","id":format!("{invocation}:truncated"),"level":"warning","text":format!("{omitted} earlier run item{} were omitted so this run stays bounded.",if omitted==1{""}else{"s"})}));
@@ -343,7 +343,6 @@ impl Sessions {
             .boards()
             .remember_invocation(&context.invocation_id, chat.clone());
         let mut projected = Vec::<Value>::new();
-        let mut last_status = chat.status();
         loop {
             let event = tokio::time::timeout(std::time::Duration::from_millis(75), events.recv()).await;
             let timed_out=matches!(event,Err(_));
@@ -406,6 +405,15 @@ impl Sessions {
             if stop.load(Ordering::SeqCst) || std::time::Instant::now() > deadline {
                 chat.abort();
             }
+            // Some harnesses report a native session only after the prompt starts. Claim that
+            // assignment durably, then reuse the same Chat on the next invocation, never a second writer.
+            if let Some(native)=chat.session_id().and_then(|session|session.split_once(':').map(|(_,native)|native.to_string())) {
+                let current=state.boards().require_room(&context.room.id).ok().and_then(|room|room.members.into_iter().find(|member|member.id==context.member.id)).and_then(|member|member.native_session);
+                if current.as_ref().is_none_or(|native_ref|&native_ref.native_id!=native.as_str()) {
+                    state.boards().persist_native(&context.room.id,&context.member.id,NativeSessionRef{harness_id:bot.harness_id.clone(),native_id:native.clone()})?;
+                    adapter.hide_session(native.as_str());
+                }
+            }
             let status_now = chat.status();
             if matches!(
                 status_now,
@@ -417,7 +425,6 @@ impl Sessions {
                         turn["state"]=json!("waiting_for_user");state.boards().emit_turn(&context.room.id,turn);
                     }
                 }
-                last_status = status_now;
                 continue;
             }
             if matches!(status_now, Status::Idle | Status::Error) && (timed_out || terminal_status) {

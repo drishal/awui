@@ -169,6 +169,8 @@ fn invalid(message: &str) -> BoardError {
 #[derive(Default)]
 pub struct RoomRuntime {
     pub records: Vec<Value>,
+    /// Projected in-memory openings; only settled records append to the durable log.
+    pub live_runs:Vec<Value>,
     pub active: Option<Value>,
     pub queued: Vec<Value>,
     pub pending: Vec<Value>,
@@ -407,6 +409,8 @@ impl Board {
             let mut out=Vec::new();let at=now_ms();
             {
                 let state=runtime.entry(room_id.to_string()).or_default();
+                let ids=assigned.iter().filter_map(|record|record["id"].as_str()).collect::<std::collections::BTreeSet<&str>>();
+                state.live_runs.retain(|record|!ids.contains(record["id"].as_str().unwrap_or("")));
                 for mut record in assigned {state.next_seq+=1;if let Some(map)=record.as_object_mut(){map.insert("seq".into(),json!(state.next_seq));map.entry("at").or_insert(json!(at));}state.records.push(record.clone());out.push(record.clone());}
             }
             drop(runtime);
@@ -485,6 +489,7 @@ impl Board {
         compose_records(&mut records);
         let runtime = self.runtime.lock().expect("the room runtime map");
         let state = runtime.get(room_id);
+        if let Some(live)=state.map(|state|state.live_runs.clone()) {records.extend(live);compose_records(&mut records);}
         (records,state.and_then(|state| state.active.clone()),state.map(|state| state.queued.clone()).unwrap_or_default(),state.map(|state| state.pending.clone()).unwrap_or_default(),state.map(|state| state.last_event as i64).unwrap_or(0))
     }
     pub fn room_usage(&self, id:&str)->Result<Value,BoardError> {self.require_room(id)?;let records=self.runtime_of(id).0;let mut usage=usage_by_member(records.clone());let totals=usage_of_records(records);if let Some(map)=usage.as_object_mut(){for (key,value)in totals.as_object().into_iter().flat_map(|map|map.iter()){map.insert(key.clone(),value.clone());}}Ok(usage)}
@@ -961,8 +966,20 @@ impl Board {
             && active["id"]==turn["id"] {*active=turn.clone();}
         self.emit_room(room_id,json!({"type":"turn","turn":turn}));
     }
-pub fn start_live(&self,room_id:&str,record:Value){self.emit_room(room_id,json!({"type":"record","record":record}));}
-    pub fn append_settled(&self,room_id:&str,record:Value)->Result<Value,BoardError>{self.try_append_records(room_id,vec![record]).and_then(|records|records.into_iter().next().ok_or_else(||BoardError{status:500,code:"board_store_write",message:"The run was not recorded".into()}))}
+pub fn start_live(&self,room_id:&str,record:Value){
+        if let Ok(mut runtime)=self.runtime.lock()
+            && let Some(state)=runtime.get_mut(room_id) {
+            if let Some(index)=state.live_runs.iter().position(|other|other["id"]==record["id"]) {state.live_runs[index]=record.clone();}else{state.live_runs.push(record.clone());}
+            while state.live_runs.len()>100{state.live_runs.remove(0);}
+        }
+        self.emit_room(room_id,json!({"type":"record","record":record}));
+    }
+    pub fn append_settled(&self,room_id:&str,record:Value)->Result<Value,BoardError>{
+        let id=record["id"].as_str().unwrap_or("").to_string();
+        let result=self.try_append_records(room_id,vec![record]).and_then(|records|records.into_iter().next().ok_or_else(||BoardError{status:500,code:"board_store_write",message:"The run was not recorded".into()}));
+        if let Ok(mut runtime)=self.runtime.lock() {if let Some(state)=runtime.get_mut(room_id){state.live_runs.retain(|record|record["id"].as_str()!=Some(id.as_str()));}}
+        result
+    }
     pub fn history_after(&self,room_id:&str,seq:i64)->Result<Vec<Value>,BoardError>{let records=self.store.as_ref().map_or_else(||Ok(self.runtime_of(room_id).0),|store|store.read_records(room_id,None,100_000));records.map(|records|records.into_iter().filter(|record|record["kind"]!="user"&&record["seq"].as_i64().unwrap_or(0)>seq).collect())}
     pub fn summary(&self, room: &RoomRecord) -> Value {
         let lead = room

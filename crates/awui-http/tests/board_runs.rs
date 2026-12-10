@@ -133,6 +133,21 @@ async fn call_with_cookie(app:&App,method:&str,path:&str,body:Option<Value>,cook
     }).await.unwrap()
 }
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_running_projection_becomes_one_settled_record(){
+    let app=fixture().await;let id=scenario(&app,"slow").await;
+    let started=Instant::now();let seen=loop {
+        let snapshot=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1;
+        if let Some(run)=snapshot["records"].as_array().unwrap().iter().find(|row|row["kind"]=="bot_run"&&row["status"]=="running") {
+            assert!(!run["id"].as_str().unwrap_or("").is_empty());tokio::time::sleep(Duration::from_millis(10)).await;break run["id"].as_str().unwrap().to_string();
+        }
+        assert!(started.elapsed()<Duration::from_secs(5),"no opening projection: {snapshot:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let finished=settle(&app,&id).await;
+    let runs=finished["records"].as_array().unwrap().iter().filter(|row|row["id"]==seen).collect::<Vec<_>>();assert_eq!(runs.len(),1,"one id must settle in one record, not duplicate: {finished:?}");assert_eq!(runs[0]["status"],"done");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn render_route_bounds_documents_and_requires_its_own_chat_token(){
     let app=fixture().await;let opened=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await.1;
     let chat=call(&app,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":opened["id"]}))).await.1;let id=chat["chatId"].as_str().unwrap();
