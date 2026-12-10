@@ -92,6 +92,8 @@ struct GuestRecord {
     native_id: String,
     workspace: WorkspaceInfo,
     title: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    page: Option<crate::pinned_pages::PageTarget>,
     messages: Vec<PendingMessage>,
 }
 
@@ -108,6 +110,8 @@ pub struct GuestView {
     pub expires_at: i64,
     #[serde(rename = "browserSession")]
     pub browser_session: &'static str,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub page: Option<crate::pinned_pages::PageTarget>,
     pub pending: Vec<Value>,
 }
 
@@ -159,6 +163,7 @@ impl GuestStore {
             title: record.title.clone(),
             harness_id: record.harness_id.clone(),
             workspace_name: record.workspace.name.clone(),
+            page: record.page.clone(),
             expires_at: record.expires_at,
             browser_session: if record.browser_hash.is_some() {
                 "bound"
@@ -208,6 +213,7 @@ impl GuestStore {
             native_id: native_id.to_string(),
             workspace,
             title: title.to_string(),
+            page:None,
             messages: Vec::new(),
         };
         let view = self.view(&record);
@@ -215,6 +221,26 @@ impl GuestStore {
         drop(records);
         self.save();
         Ok((view, token))
+    }
+
+    /// A page-only invitation shares the existing bounded guest-record persistence.
+    pub fn create_page(&self,owner:&crate::pinned_pages::Owner,render_id:&str,title:&str)->Result<(GuestView,String),GuestError>{
+        if !crate::html_render::is_render_id(render_id){return Err(GuestError::new(400,"invalid_target","The page needs its stored render id"));}
+        let (mut view,token)=self.create("page","",WorkspaceInfo{id:String::new(),path:String::new(),name:String::new(),direnv:None},title)?;
+        self.prune();
+        let mut records=self.records.lock().map_err(|_|GuestError::new(500,"guest_failed","The guest list is unavailable"))?;
+        let target=crate::pinned_pages::PageTarget{owner:owner.clone(),render_id:render_id.into(),title:title.into()};
+        let Some(record)=records.iter_mut().find(|record|record.id==view.id)else{return Err(GuestError::new(500,"guest_failed","The page link could not be made"));};
+        record.page=Some(target.clone());view.page=Some(target);view.harness_id="page".into();record.harness_id="page".into();
+        drop(records);self.save();Ok((view,token))
+    }
+    pub fn page_target(&self,guest_id:&str)->Result<crate::pinned_pages::PageTarget,GuestError>{
+        let records=self.records.lock().map_err(|_|GuestError::new(500,"guest_failed","The guest list is unavailable"))?;
+        records.iter().find(|record|record.id==guest_id&&self.valid(record)).and_then(|record|record.page.clone()).ok_or_else(||GuestError::new(403,"wrong_guest","This guest link opens a chat, not a pinned page"))
+    }
+    pub fn list_for_page(&self,owner:&crate::pinned_pages::Owner,render_id:&str)->Vec<GuestView>{
+        self.prune();
+        self.records.lock().map(|records|records.iter().filter(|record|record.page.as_ref().is_some_and(|page|page.owner==*owner&&page.render_id==render_id)).map(|record|self.view(record)).collect()).unwrap_or_default()
     }
 
     /// Claim a link for one browser; a link already claimed by another is refused.
@@ -300,9 +326,9 @@ impl GuestStore {
         let record = records
             .iter()
             .find(|record| record.id == guest_id && self.valid(record));
-        record
+        record.filter(|record|record.page.is_none())
             .map(|record| (record.harness_id.clone(), record.native_id.clone()))
-            .ok_or_else(|| GuestError::new(410, "guest_expired", "This invitation has expired"))
+            .ok_or_else(|| GuestError::new(403, "wrong_guest", "This guest link opens a pinned page, not a chat"))
     }
 
     /// Queue one message for the owner's review, or replay an identical retry.
@@ -351,6 +377,7 @@ impl GuestStore {
                 "This guest session expired",
             ));
         }
+        if record.page.is_some() { return Err(GuestError::new(403,"wrong_guest","A page guest can only read the page")); }
         if record.messages.len() >= MAX_MESSAGES {
             return Err(GuestError::new(
                 429,
@@ -475,7 +502,8 @@ impl GuestStore {
         records
             .iter()
             .filter(|record| {
-                harness_id.is_none_or(|id| record.harness_id == id)
+                record.page.is_none()
+                    && harness_id.is_none_or(|id| record.harness_id == id)
                     && native_id.is_none_or(|id| record.native_id == id)
             })
             .map(|record| self.view(record))
@@ -509,6 +537,7 @@ fn trusted_record(record: &GuestRecord) -> bool {
             .as_ref()
             .is_none_or(|hash| hex(hash, 64))
         && !record.name_is_empty()
+        && record.page.as_ref().is_none_or(|page|crate::html_render::is_render_id(&page.render_id)&&page.title.len()<=200&&crate::pinned_pages::Owner::of(page.owner.label(),&page.owner.id).as_ref()==Some(&page.owner))
         && record.messages.iter().all(|message| {
             !message.text.is_empty()
                 && matches!(

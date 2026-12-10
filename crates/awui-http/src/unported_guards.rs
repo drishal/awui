@@ -37,19 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/mesh/tasks", get(mesh_tasks))
         .route("/api/mesh/terms", get(mesh_terms))
         .route("/api/mesh/peers/{name}", axum::routing::delete(mesh_remove_peer))
-        // Pages pinned to a bot or a room, and the guest view of one.
-        .route("/api/team-pages/{kind}/{ownerId}", get(team_pages))
-        .route("/api/pages/{kind}/{ownerId}/document/{renderId}", get(page_document))
-        .route(
-            "/api/pages/{kind}/{ownerId}/{renderId}",
-            axum::routing::delete(page_remove),
-        )
-        .route(
-            "/api/pages/{kind}/{ownerId}/{renderId}/guests/{guestId}",
-            axum::routing::delete(page_guest_remove),
-        )
-        .route("/api/page-guest", get(page_guest))
-        .route("/api/page-guest/document/{renderId}", get(page_guest_document))
+        // The stored page pins are implemented by app.rs.
         // A stored image, by id.
         // What the notifier has said recently: no notifier, so nothing.
         .route("/api/notifications", get(notifications))
@@ -59,7 +47,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chats/{id}/accounts", get(chat_empty_accounts))
         .route("/api/chats/{id}/plans", get(chat_empty_plans))
         .route("/api/chats/{id}/second-opinion", get(chat_empty_opinion))
-        .route("/api/chats/{id}/html-render/{renderId}", get(chat_render_page))
         .route("/api/chats/{id}/rotate", post(chat_rotate))
 }
 
@@ -173,97 +160,6 @@ async fn orchestration_tools(State(state): State<AppState>) -> Response {
         "bad_orch_token",
         "Not a live chat's orchestration token",
     )
-}
-
-// --- pinned pages -----------------------------------------------------------
-
-/// The bot or room a page is pinned to, and whether it exists here.
-fn page_owner_exists(state: &AppState, kind: &str, owner_id: &str) -> bool {
-    match kind {
-        "bot" => state.boards().bot(owner_id).is_some(),
-        "room" => state.boards().room(owner_id).is_some(),
-        _ => false,
-    }
-}
-
-/// `GET /api/team-pages/{kind}/{ownerId}`: the pages pinned to a bot or a room's
-/// team. Pin storage is not ported, so a known owner has none.
-async fn team_pages(
-    State(state): State<AppState>,
-    axum::extract::Path((kind, owner_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    if !page_owner_exists(&state, &kind, &owner_id) {
-        return refusal(404, "no_owner", "No such bot or room");
-    }
-    Json(json!({ "pages": [] })).into_response()
-}
-
-/// `GET /api/pages/{kind}/{ownerId}/document/{renderId}`: one pinned page's document.
-async fn page_document(
-    State(state): State<AppState>,
-    axum::extract::Path((kind, owner_id, _render_id)): axum::extract::Path<(String, String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    if !page_owner_exists(&state, &kind, &owner_id) {
-        return refusal(404, "no_owner", "No such bot or room");
-    }
-    refusal(404, "page_not_pinned", "That page is not pinned")
-}
-
-/// `DELETE /api/pages/{kind}/{ownerId}/{renderId}`: unpin one page.
-async fn page_remove(
-    State(state): State<AppState>,
-    axum::extract::Path((kind, owner_id, _render_id)): axum::extract::Path<(String, String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "boards.manage") {
-        return refusal;
-    }
-    if !page_owner_exists(&state, &kind, &owner_id) {
-        return refusal(404, "no_owner", "No such bot or room");
-    }
-    refusal(404, "page_not_pinned", "That page is not pinned")
-}
-
-/// `DELETE /api/pages/{kind}/{ownerId}/{renderId}/guests/{guestId}`: revoke a
-/// page-only link.
-async fn page_guest_remove(
-    State(state): State<AppState>,
-    axum::extract::Path((kind, owner_id, _render_id, _guest_id)): axum::extract::Path<(
-        String,
-        String,
-        String,
-        String,
-    )>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "boards.manage") {
-        return refusal;
-    }
-    if !page_owner_exists(&state, &kind, &owner_id) {
-        return refusal(404, "no_owner", "No such bot or room");
-    }
-    refusal(404, "guest_not_found", "No such guest link")
-}
-
-/// `GET /api/page-guest`: the page a page-only link shows. This request carries no
-/// guest token, so it is refused the way the reference refuses it.
-async fn page_guest(State(state): State<AppState>) -> Response {
-    let _ = &state;
-    refusal(401, "guest_required", "That link needs its guest token")
-}
-
-/// `GET /api/page-guest/document/{renderId}`: the same, for a document.
-async fn page_guest_document(State(state): State<AppState>) -> Response {
-    let _ = &state;
-    refusal(401, "guest_required", "That link needs its guest token")
 }
 
 // --- images and notices -----------------------------------------------------
@@ -473,18 +369,6 @@ async fn chat_empty_opinion(
     }
     // A list, never a null: the page reads `.some` on it and blanks the screen otherwise.
     empty_chat_read(&state, &id, json!({ "opinions": [] }))
-}
-
-/// `GET /api/chats/{id}/html-render/{renderId}`: a page that chat published.
-async fn chat_render_page(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _render_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    with_live_chat(&state, &id, || refusal(404, "no_page", "No such page"))
 }
 
 /// `POST /api/chats/{id}/models/refresh`: re-read the harness's model list.

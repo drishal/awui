@@ -313,6 +313,12 @@ impl Manager {
                     }
                 };
                 state.boards().emit_turn(&room.id, live.turn.clone());
+                for page in saved["items"].as_array().into_iter().flatten().filter(|item|item["kind"]=="tool") {
+                    let Some(reference)=page.get("htmlRender").cloned()else{continue;};
+                    let owner=crate::pinned_pages::Owner{kind:crate::pinned_pages::OwnerKind::Room,id:room.id.clone()};
+                    let at=saved["at"].as_i64().unwrap_or_else(now);
+                    if let Err(error)=state.pages().add(&owner,reference,"room",at,false).await{eprintln!("awui boards: page version could not be saved: {}",error.message);}
+                }
                 if let Err(error) =
                     state
                         .boards()

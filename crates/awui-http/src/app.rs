@@ -86,6 +86,7 @@ struct Inner {
     terminals: Arc<Terminals>,
     invites: InviteStore,
     guests: GuestStore,
+    pages: crate::pinned_pages::PinnedPages,
     boards: std::sync::Arc<Board>,
     prompts: SavedPrompts,
     security: Arc<Security>,
@@ -242,6 +243,7 @@ impl AppState {
                 terminals,
                 invites,
                 guests,
+                pages:crate::pinned_pages::PinnedPages::open(Some(state_dir.join("pinned-pages.json"))),
                 boards:std::sync::Arc::new(boards),
                 prompts,
                 security,
@@ -456,6 +458,9 @@ impl AppState {
     pub fn guests(&self) -> &GuestStore {
         &self.inner.guests
     }
+    pub fn pages(&self) -> &crate::pinned_pages::PinnedPages {
+        &self.inner.pages
+    }
 
     pub fn boards(&self) -> &Board {
         &self.inner.boards
@@ -612,6 +617,16 @@ pub fn build_app(
             "/api/bots/{id}",
             axum::routing::patch(patch_bot).delete(delete_bot),
         )
+        .route("/api/team-pages/{kind}/{ownerId}", get(crate::page_routes::list))
+        .route("/api/pages", post(crate::page_routes::pin))
+        .route("/api/pages/{kind}/{ownerId}/{renderId}", axum::routing::delete(crate::page_routes::unpin))
+        .route("/api/pages/{kind}/{ownerId}/document/{renderId}", get(crate::page_routes::document))
+        .route("/api/pages/{kind}/{ownerId}/{renderId}/guests", post(crate::page_routes::create_guest))
+        .route("/api/pages/{kind}/{ownerId}/{renderId}/guests/{guestId}", axum::routing::delete(crate::page_routes::revoke_guest))
+        .route("/api/page-guest/redeem", post(crate::page_routes::redeem))
+        .route("/api/page-guest", get(crate::page_routes::guest))
+        .route("/api/page-guest/document/{renderId}", get(crate::page_routes::guest_document))
+        .route("/api/chats/{id}/html-render/{renderId}", get(crate::page_routes::chat_document))
         .route("/api/rooms", get(list_rooms).post(create_room))
         .route("/api/rooms/{id}", get(get_room).patch(patch_room))
         .route("/api/rooms/{id}/usage", get(room_usage))
@@ -867,11 +882,12 @@ pub fn public_api_path(path: &str) -> bool {
             | "/api/orchestration/prompts"
             | "/api/orchestration/mcp"
             | "/api/page-guest/redeem"
+            | "/api/page-guest"
             | "/api/guests/redeem"
             | "/api/guest"
             | "/api/guest/history"
             | "/api/guest/messages"
-    ) || path.starts_with("/api/hooks/")
+    ) || path.starts_with("/api/hooks/") || path.starts_with("/api/page-guest/document/")
 }
 
 /// Host trust, then the sign-in gate, then a no-store cache rule on `/api` answers.
@@ -944,6 +960,9 @@ fn is_own_csp_document(path: &str) -> bool {
         // `default-src 'none'; sandbox` is the point of the proxy, so the global policy must
         // not replace it.
         || path.starts_with("/api/settings/acp/registry/icons/")
+        || path.starts_with("/api/pages/")
+        || path.starts_with("/api/page-guest/document/")
+        || path.starts_with("/api/chats/") && path.contains("/html-render/")
 }
 
 /// The headers helmet sets, plus the Date express always sends.
@@ -3206,16 +3225,12 @@ async fn guest_history_route(State(state): State<AppState>, req: Request) -> Res
         Ok(view) => view,
         Err(error) => return guest_refusal(error),
     };
+    let (harness,native)=match state.guests().target(&view.id){Ok(target)=>target,Err(error)=>return guest_refusal(error)};
     let items = state
         .chats()
         .live_for(
-            &view.harness_id,
-            state
-                .guests()
-                .target(&view.id)
-                .map(|(_, native)| native)
-                .unwrap_or_default()
-                .as_str(),
+            &harness,
+            native.as_str(),
         )
         .map(|chat| chat.with_items(guest_history))
         .unwrap_or_default();

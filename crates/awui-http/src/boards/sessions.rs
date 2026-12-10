@@ -75,6 +75,9 @@ pub fn project_item(item: &Value, invocation: &str) -> Value {
         if let Some(map) = projected.as_object_mut() {
             map.remove("images");
         }
+        if let Some(render)=awui_harness::render_token::html_render_ref(&json!({"htmlRender":projected["htmlRender"].clone()})) {
+            projected["htmlRender"]=render;
+        } else if let Some(map)=projected.as_object_mut() {map.remove("htmlRender");}
     }
     projected["id"] = json!(format!("{invocation}:{raw_id}"));
     if projected["kind"] == "request" {

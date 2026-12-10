@@ -1126,7 +1126,6 @@ mod tests {
 fn restarting_persists_an_interruption_without_resuming_the_turn(){
     let root=std::env::temp_dir().join(format!("awui-board-restart-{}",rand::random::<u64>()));
     let board=Board::open(Some(root.join("boards.json")));
-    let room=serde_json::from_value::<RoomRecord>(json!({"id":"room1","name":"Research","workspaceId":"ws","workspaceName":"project","workspacePath":root,"archived":false,"leadMemberId":"member1","members":[{"id":"member1","botId":"bot1","handle":"atlas","rank":0,"canLead":true,"consultable":true,"consultants":[],"enabled":true,"nativeSession":null,"deliveredSeq":0,"sessionRevision":0}],"budgets":{"maxDirectResponders":4,"maxConsultRequests":4,"maxInvocations":8,"maxInvocationsPerMember":3,"turnWallClockMs":180000,"queueMax":20,"maxCost":null},"tombstones":[],"createdAt":1,"updatedAt":1})).unwrap();
     let member=MemberRecord{id:"member1".into(),bot_id:"bot1".into(),handle:"atlas".into(),rank:0,can_lead:true,consultable:true,consultants:vec![],enabled:true,native_session:None,delivered_seq:0,session_revision:0};
     let room=board.create_room("Research",None,"ws","project",root.to_str().unwrap(),&[member]).unwrap();
     let id=room.id.clone();

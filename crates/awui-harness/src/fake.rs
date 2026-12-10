@@ -54,6 +54,8 @@ pub struct FakeAdapter {
     hidden_sessions: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Test-only credential capture, skipped in production.
     pub credential_recorder: Option<std::sync::Arc<std::sync::Mutex<Vec<Vec<(String,String)>>>>>,
+    /// Stand-in render tool's private state root, set by the fixture as the extension's server does.
+    pub render_root: Option<std::path::PathBuf>,
 }
 
 impl Default for FakeAdapter {
@@ -65,6 +67,7 @@ impl Default for FakeAdapter {
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
             credential_recorder: None,
+            render_root:None,
         }
     }
 }
@@ -104,8 +107,12 @@ impl FakeAdapter {
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
             credential_recorder: None,
+            render_root:None,
         }
     }
+
+    /// The stand-in's render extension stores under this server's state directory.
+    pub fn with_render_root(mut self, root: impl Into<std::path::PathBuf>) -> Self { self.render_root=Some(root.into()); self }
 
     /// The status row: always available, and the accent the registry gives the first adapter.
     pub fn status(&self) -> HarnessStatus {
@@ -748,6 +755,7 @@ impl FakeChat {
         let answers = std::sync::Arc::clone(&self.answers);
         let forms = std::sync::Arc::clone(&self.forms);
         let board_forms=forms.clone();
+        let board_state=self.adapter.render_root.clone();
         let interactive = self.adapter.capabilities().supports_interactive_requests;
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -774,8 +782,28 @@ impl FakeChat {
                 interjected: false,
             });
             send(HarnessEvent::Busy);
+            if let Some(root)=board_state.as_ref().filter(|_|word(&text,"htmlrender")) {
+                if let Ok(page)=awui_core::html_render::save(root,"<html><body><h1>Team report</h1></body></html>","Team report",400.0) {
+                    let id="fake-render-1".to_string();
+                    send(HarnessEvent::ToolStart{tool_call_id:id.clone(),name:"render_html".into(),args:serde_json::json!({"title":"Team report"})});
+                    send(HarnessEvent::ToolEnd{tool_call_id:id,output:"Published Team report".into(),is_error:false,details:Some(serde_json::json!({"htmlRender":page}))});
+                    board_say(&send,&model_name,"Published Team report.".into());send(HarnessEvent::Settled);return;
+                }
+            }
             if let Some(task)=board_task(&text).map(str::to_string){
                 let (name,handle,permitted)=board_identity(&text);
+                if word(&task,"roomwork") {
+                    if let Some(root)=board_state.as_ref()
+                        && let Ok(page)=awui_core::html_render::save(root,"<html><body><h1>Team report</h1></body></html>","Team report",400.0)
+                    {
+                        let id="board-render-1".to_string();
+                        send(HarnessEvent::ToolStart{tool_call_id:id.clone(),name:"render_html".into(),args:serde_json::json!({"title":"Team report"})});
+                        send(HarnessEvent::ToolEnd{tool_call_id:id,output:"Published Team report".into(),is_error:false,details:Some(serde_json::json!({"htmlRender":page}))});
+                    }
+                    board_say(&send,&model_name,format!("{name} (@{handle}) read the report; nothing blocks the plan."));
+                    send(HarnessEvent::Settled);
+                    return;
+                }
                 let body=if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("formquestion")) {
                     let id="fake-form-1";
                     let form=r#"<form><p><b>Which models are safe to delete?</b></p><label>Notes <input type="text" name="notes"></label><label>Count <input type="number" name="count" min="1" max="10" value="2"></label></form>"#;

@@ -1790,6 +1790,10 @@ impl Chat {
                     }
                     // A plan handed over for review is shown as a card, not as a tool row
                     // with JSON arguments: its Markdown lives apart from the 4 KB cut.
+                    // Never trust tool output alone to name a page: render_token checks the tool and shape.
+                    if let Some(render)=crate::render_token::html_render_from_details(&name,&args,&json!({"htmlRender":details.as_ref().and_then(|details|details.get("htmlRender").cloned()).unwrap_or(Value::Null)})) {
+                        item["htmlRender"]=render;
+                    }
                     if let Some(plan) = crate::tool_kind::plan_from_args(&name, Some(&args))
                         .or_else(|| crate::tool_kind::plan_from_details(details.as_ref()))
                     {

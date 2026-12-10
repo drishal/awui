@@ -41,8 +41,8 @@ async fn fixture() -> App {
     let chats = Arc::new(Chats::new());
     chats.set_self();
     let adapters: Vec<Arc<dyn Adapter>> = vec![
-        Arc::new(FakeAdapter::default()),
-        Arc::new(FakeAdapter::new(Some("fake-b"), Some("fake-b"))),
+        Arc::new(FakeAdapter::default().with_render_root(&state)),
+        Arc::new(FakeAdapter::new(Some("fake-b"),Some("fake-b")).with_render_root(&state)),
     ];
     let (workspaces, _) =
         awui_core::workspaces::Workspaces::create(&[root.clone()], root.clone()).await;
@@ -93,34 +93,40 @@ async fn fixture() -> App {
     }
 }
 async fn call(app: &App, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-    let url = format!("{}{}", app.base, path);
-    let method = method.to_string();
-    let body = body.map(|value| value.to_string());
-    tokio::task::spawn_blocking(move || {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
-        let response = agent
-            .run(
-                ureq::http::Request::builder()
-                    .method(ureq::http::Method::from_bytes(method.as_bytes()).unwrap())
-                    .uri(url)
-                    .header("Host", "127.0.0.1")
-                    .header("Content-Type", "application/json")
-                    .body(body.unwrap_or_else(|| "{}".into()))
-                    .unwrap(),
-            )
-            .unwrap();
-        let status = response.status().as_u16();
-        let text = response.into_body().read_to_string().unwrap_or_default();
-        (
-            status,
-            serde_json::from_str(&text).unwrap_or(json!({"raw":text})),
-        )
-    })
-    .await
-    .unwrap()
+    let (status,body,_)=call_with_cookie(app,method,path,body,None).await;(status,body)
+}
+async fn call_with_cookie(app:&App,method:&str,path:&str,body:Option<Value>,cookie:Option<&str>)->(u16,Value,Option<String>){
+    let url=format!("{}{}",app.base,path);let method=method.to_string();let body=body.map(|value|value.to_string());let cookie=cookie.map(str::to_string);
+    tokio::task::spawn_blocking(move||{
+        let agent=ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+        let mut request=ureq::http::Request::builder().method(ureq::http::Method::from_bytes(method.as_bytes()).unwrap()).uri(url).header("Host","127.0.0.1").header("Content-Type","application/json");
+        if let Some(cookie)=cookie.as_deref(){request=request.header("Cookie",cookie);}
+        let response=agent.run(request.body(body.unwrap_or_else(||"{}".into())).unwrap()).unwrap();
+        let status=response.status().as_u16();let set_cookie=response.headers().get("set-cookie").and_then(|value|value.to_str().ok()).map(str::to_string);let text=response.into_body().read_to_string().unwrap_or_default();
+        (status,serde_json::from_str(&text).unwrap_or(json!({"raw":text})),set_cookie)
+    }).await.unwrap()
+}
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn pinned_pages_survive_restart_and_page_guests_cannot_reach_chats(){
+    let app=fixture().await;
+    let lead=bot(&app,"Atlas","fake").await;let opened=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await.1;let workspace=opened["id"].as_str().unwrap();
+    let chat=call(&app,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":workspace}))).await.1;let chat_id=chat["chatId"].as_str().unwrap();
+    let sent=call(&app,"POST",&format!("/api/chats/{chat_id}/messages"),Some(json!({"text":"htmlrender"}))).await;assert_eq!(sent.0,202,"{sent:?}");
+    let started=Instant::now();let render_id=loop{if let Some(id)=app.state.chats().get(chat_id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<Duration::from_secs(10),"no rendered page: {:?}",app.state.chats().get(chat_id).map(|chat|chat.items()));tokio::time::sleep(Duration::from_millis(20)).await;};
+    let pin=call(&app,"POST","/api/pages",Some(json!({"owner":{"kind":"bot","id":lead["id"]},"renderId":render_id,"chatId":chat_id}))).await;assert_eq!(pin.0,201,"{pin:?}");
+    let pages=call(&app,"GET",&format!("/api/team-pages/bot/{}",lead["id"].as_str().unwrap()),None).await;assert_eq!(pages.1["pages"][0]["renderId"],render_id);
+    let doc=call(&app,"GET",&format!("/api/pages/bot/{}/document/{render_id}",lead["id"].as_str().unwrap()),None).await;assert_eq!(doc.0,200,"{doc:?}");assert!(doc.1["raw"].as_str().unwrap_or("").contains("Team report"));
+    let share=call(&app,"POST",&format!("/api/pages/bot/{}/{render_id}/guests",lead["id"].as_str().unwrap()),None).await;assert_eq!(share.0,201,"{share:?}");
+    let guest_id=share.1["guest"]["id"].as_str().unwrap();let token=share.1["url"].as_str().unwrap().trim_start_matches("/page-guest/");
+    let redeem=call_with_cookie(&app,"POST","/api/page-guest/redeem",Some(json!({"token":token})),None).await;assert_eq!(redeem.0,200,"{redeem:?}");
+    let cookie=redeem.2.unwrap().split(';').next().unwrap().to_string();
+    let guest=call_with_cookie(&app,"GET","/api/page-guest",None,Some(&cookie)).await;assert_eq!(guest.0,200,"{guest:?}");assert_eq!(guest.1["page"]["renderId"],render_id);
+    let guest_history=call_with_cookie(&app,"GET","/api/guest/history",None,Some(&cookie)).await;assert_eq!(guest_history.0,403,"a page guest must never be redirected to a chat");
+    let doc_guest=call_with_cookie(&app,"GET",&format!("/api/page-guest/document/{render_id}"),None,Some(&cookie)).await;assert_eq!(doc_guest.0,200);
+    let before=std::fs::read_to_string(app.state.config().state_dir.join("pinned-pages.json")).unwrap();assert!(before.contains("Team report"));
+    let revoked=call(&app,"DELETE",&format!("/api/pages/bot/{}/{render_id}/guests/{guest_id}",lead["id"].as_str().unwrap()),None).await;assert_eq!(revoked.0,200);assert!(call_with_cookie(&app,"GET","/api/page-guest",None,Some(&cookie)).await.0==410);
+    let removed=call(&app,"DELETE",&format!("/api/pages/bot/{}/{render_id}",lead["id"].as_str().unwrap()),None).await;assert_eq!(removed.0,200,"{removed:?}");assert!(call(&app,"GET",&format!("/api/team-pages/bot/{}",lead["id"].as_str().unwrap()),None).await.1["pages"].as_array().unwrap().is_empty());
+    assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(app.state.config().state_dir.join("pinned-pages.json")).unwrap()).unwrap()["pages"].as_array().unwrap().len(),0);
 }
 async fn scenario(app:&App,text:&str)->String{
     let lead=bot(app,"Atlas","fake").await;let scout=bot(app,"Scout","fake-b").await;
@@ -323,6 +329,24 @@ async fn stop_aborts_live_work_and_clears_the_queue(){
     assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);
     let stopped=call(&app,"POST",&format!("/api/rooms/{id}/stop"),None).await;assert_eq!(stopped.0,200,"{stopped:?}");
     let snapshot=settle(&app,&id).await;assert!(snapshot["queued"].as_array().unwrap().is_empty());assert!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run").all(|row|row["status"]=="stopped"),"{snapshot:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn room_run_adds_a_render_to_its_existing_pin(){
+    let app=fixture().await;
+    let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
+    let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
+    let opened=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await.1;
+    let chat=call(&app,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":opened["id"]}))).await.1;let chat_id=chat["chatId"].as_str().unwrap();
+    call(&app,"POST",&format!("/api/chats/{chat_id}/messages"),Some(json!({"text":"htmlrender"}))).await;
+    let started=Instant::now();let render_id=loop{if let Some(id)=app.state.chats().get(chat_id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<Duration::from_secs(10));tokio::time::sleep(Duration::from_millis(20)).await;};
+    let pinned=call(&app,"POST","/api/pages",Some(json!({"owner":{"kind":"room","id":id},"renderId":render_id,"chatId":chat_id}))).await;assert_eq!(pinned.0,201,"{pinned:?}");
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomwork","mentions":[]}))).await.0,202);
+    let snapshot=settle(&app,&id).await;assert!(snapshot["records"].as_array().unwrap().iter().all(|row|row["status"]!="failed"),"{snapshot:?}");
+    let page=call(&app,"GET",&format!("/api/team-pages/room/{id}"),None).await;assert_eq!(page.1["pages"][0]["versions"].as_array().unwrap().len(),2,"a room render joins its existing title-bound pin: {page:?}");
+    assert_eq!(page.1["pages"][0]["versions"][1]["source"],"room");
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);settle(&app,&id).await;
+    let page=call(&app,"GET",&format!("/api/team-pages/room/{id}"),None).await;assert_eq!(page.1["pages"][0]["versions"].as_array().unwrap().len(),2,"ordinary work must not add versions");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
