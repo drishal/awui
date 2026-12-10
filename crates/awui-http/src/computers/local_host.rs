@@ -1,0 +1,694 @@
+//! The target side of linked-computer session reads.
+//! A `LocalComputerHost` binds the trusted caller's grant to this application's state: the wire's
+//! `LocalHost` trait deliberately receives no grant. There is no networking or transcript store here;
+//! live chats and harness adapters remain the only sources of sessions and their events.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use awui_core::workspaces::{WorkspaceInfo, workspace_id};
+use awui_harness::chats::{Chat, Frame};
+use awui_harness::types::Adapter;
+use awui_link::grants::Grant;
+use awui_link::protocol::*;
+
+use crate::app::AppState;
+
+const MAX_SESSION_ID_CHARS: usize = 512;
+const MAX_MODEL_KEY_CHARS: usize = 512;
+const MAX_ROLE_DESCRIPTION_CHARS: usize = 2_000;
+
+fn refusal(code: ErrorCode, message: impl Into<String>) -> LinkError { LinkError::new(code, message) }
+fn forbidden(capability: Capability) -> LinkError { refusal(ErrorCode::Forbidden, format!("This computer's grant does not allow {}", capability_name(capability))) }
+fn unsupported(method: &str) -> LinkError { refusal(ErrorCode::Unsupported, format!("{method} is not implemented on this computer")) }
+fn internal() -> LinkError { refusal(ErrorCode::InternalError, "This computer could not read the session") }
+
+fn capability_name(capability: Capability) -> &'static str {
+    match capability {
+        Capability::Discover => "discover", Capability::SessionsRead => "sessions.read", Capability::SessionsWrite => "sessions.write",
+        Capability::TaskRun => "task.run", Capability::FsRead => "fs.read", Capability::FsWrite => "fs.write", Capability::TermOpen => "term.open",
+    }
+}
+
+/// Everything the transport needs after an attach but the fixed L0 response has no fields for:
+/// its ordered replay, its live receiver, and whether the caller may send commands.
+/// `snapshot` is empty on a successful cursor resume, because replay carries that state instead.
+#[derive(Debug)]
+pub struct ChatAttachment {
+    pub response: SessionAttachResponse,
+    pub replay: Vec<Frame>,
+    pub live: broadcast::Receiver<Frame>,
+    pub read_only: bool,
+}
+
+/// The live half of an overview subscription, including the replay cursor already registered.
+/// No background task is needed: dropping the receiver disconnects this viewer.
+#[derive(Debug)]
+pub struct OverviewAttachment {
+    pub response: OverviewSubscribeResponse,
+    pub live: broadcast::Receiver<Frame>,
+}
+
+struct SessionRecord {
+    adapter: Arc<dyn Adapter>,
+    workspace: WorkspaceInfo,
+    native_id: String,
+    live: Option<Arc<Chat>>,
+}
+
+#[derive(Clone)]
+pub struct LocalComputerHost {
+    state: AppState,
+    grant: Grant,
+    name: Arc<String>,
+}
+
+impl LocalComputerHost {
+    pub fn new(state: AppState, grant: Grant) -> Self { Self::named(state, grant, computer_name()) }
+
+    /// An explicit name is useful to the link manager once configuration and tests own it.
+    pub fn named(state: AppState, grant: Grant, name: impl Into<String>) -> Self {
+        Self { state, grant, name: Arc::new(name.into()) }
+    }
+
+    fn require(&self, capability: Capability) -> Result<(), LinkError> {
+        self.grant.allows(capability).then_some(()).ok_or_else(|| forbidden(capability))
+    }
+
+    fn folder_granted(&self, workspace: &WorkspaceInfo) -> bool {
+        self.grant.resolve_path(Path::new(&workspace.path), &self.state.config().workspace_roots).is_ok()
+    }
+
+    fn harness_granted(&self, adapter: &dyn Adapter) -> bool { self.grant.harnesses.is_empty() || self.grant.harnesses.iter().any(|id| id == adapter.id()) }
+
+    fn adapter_workspace(&self, real: PathBuf) -> WorkspaceInfo {
+        WorkspaceInfo {
+            id: workspace_id(&real),
+            name: real.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            path: real.to_string_lossy().into_owned(), direnv: None,
+        }
+    }
+
+    fn visible_chat(&self, chat: &Arc<Chat>) -> bool {
+        self.state.adapter_for(&chat.harness_id).is_some_and(|adapter|self.harness_granted(adapter.as_ref()))
+            && self.folder_granted(&chat.workspace)
+            && chat.side_id().is_none()
+            && (!chat.is_hidden() || chat.lineage().is_some())
+    }
+
+    fn parse_id(request: &SessionHistoryRequest) -> Result<&str, LinkError> { Self::session_id(&request.session_id) }
+    fn session_id(session_id: &str) -> Result<&str, LinkError> {
+        if session_id.is_empty() || session_id.chars().count() > MAX_SESSION_ID_CHARS || session_id.contains('\0') {
+            return Err(refusal(ErrorCode::InvalidParams, "sessionId must be a non-empty, bounded id"));
+        }
+        Ok(session_id)
+    }
+
+    fn native_id<'a>(session_id: &'a str, harness_id: &str) -> Result<&'a str, LinkError> {
+        let (prefix, native_id) = session_id.split_once(':').ok_or_else(|| refusal(ErrorCode::InvalidParams, "A session id names its harness"))?;
+        if prefix != harness_id || native_id.is_empty() { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
+        Ok(native_id)
+    }
+
+    fn known_root(&self, folder: &std::path::Path) -> bool {
+        self.state.workspaces().root_list().iter().any(|root| folder.starts_with(root))
+    }
+
+    fn lookup_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.grant.folders.iter().filter_map(|folder|std::fs::canonicalize(folder).ok()).filter(|root|self.known_root(root) && {
+            let workspace = self.adapter_workspace(root.clone());
+            self.folder_granted(&workspace)
+        }).collect::<Vec<_>>();
+        roots.dedup();
+        roots
+    }
+
+    /// Search only the caller's intersection of harness allow-list, grants, and workspace roots.
+    /// The listing root is narrowed before an adapter can enumerate history in another project.
+    async fn find_record(&self, session_id: &str) -> Result<SessionRecord, LinkError> {
+        let session_id = Self::session_id(session_id)?;
+        self.require(Capability::SessionsRead)?;
+        if let Some(chat) = self.state.chats().list().into_iter().find(|chat| chat.session_id().as_deref() == Some(session_id)) {
+            if !self.visible_chat(&chat) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
+            let native_id = Self::native_id(session_id, &chat.harness_id)?.to_string();
+            let adapter = self.state.adapter_for(&chat.harness_id).cloned().ok_or_else(|| refusal(ErrorCode::NotFound, "Session not found"))?;
+            return Ok(SessionRecord { adapter, workspace: chat.workspace.clone(), native_id, live: Some(chat) });
+        }
+        let (harness_id, native_id) = session_id.split_once(':').ok_or_else(|| refusal(ErrorCode::InvalidParams, "A session id names its harness"))?;
+        if native_id.is_empty() { return Err(refusal(ErrorCode::InvalidParams, "A session id names its harness")); }
+        let adapter = self.state.adapter_for(harness_id).cloned().filter(|adapter| self.harness_granted(adapter.as_ref())).ok_or_else(|| refusal(ErrorCode::NotFound, "Session not found"))?;
+        if adapter.hidden_session_ids().contains(native_id) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
+        // A cold harness read can include very large histories. Neither parsing nor filesystem IO
+        // may occupy an async worker; also, its result exposes no local folder beyond the grant.
+        let roots = self.lookup_roots();
+        let lookup = native_id.to_string();
+        let reader = adapter.clone();
+        let row = tokio::task::spawn_blocking(move || {
+            reader.recent_sessions(&roots, MAX_SESSION_ROWS).into_iter().find(|session| session.native_id == lookup)
+        }).await.map_err(|_| internal())?;
+        let Some(row) = row else { return Err(refusal(ErrorCode::NotFound, "Session not found")); };
+        let Some(folder) = row.cwd else { return Err(refusal(ErrorCode::NotFound, "Session not found")); };
+        let real = tokio::fs::canonicalize(folder).await.map_err(|_| refusal(ErrorCode::NotFound, "Session not found"))?;
+        if !self.known_root(&real) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
+        let workspace = self.adapter_workspace(real);
+        if !self.folder_granted(&workspace) { return Err(refusal(ErrorCode::NotFound, "Session not found")); }
+        Ok(SessionRecord { adapter, workspace, native_id: native_id.to_string(), live: None })
+    }
+
+    fn read_snapshot(chat_id: String, workspace: &WorkspaceInfo, session_id: &str, status: &str) -> Value {
+        json!({
+            "chatId": chat_id, "sessionId": session_id, "harnessId": session_id.split_once(':').map(|(id,_)|id).unwrap_or(""),
+            "workspace": json!({"id":workspace.id,"name":workspace.name,"path":workspace.path}), "title": "New chat", "status": status, "items": [], "capabilities": {},
+        })
+    }
+
+    fn permitted_capabilities(capabilities: Value, writable: bool, handed: bool) -> BTreeMap<String, bool> {
+        let mut projected = capabilities.as_object().cloned().unwrap_or_default().into_iter().filter_map(|(key, value)| value.as_bool().map(|allowed| (key, allowed))).collect::<BTreeMap<_,_>>();
+        // Project folders choose the target rather than check out a folder. Cross-computer forks,
+        // rewinds, handoffs and branch operations are a separate protocol, not local attachments.
+        for key in ["supportsFork", "supportsBranches", "supportsHandoff", "supportsRewind"] { projected.insert(key.into(), false); }
+        if !writable || handed {
+            for key in ["supportsSteer","supportsFollowUp","supportsCompact","supportsExtensions","supportsInteractiveRequests","supportsRename","supportsModelSelection","supportsQueueEdit"] {
+                projected.insert(key.into(), false);
+            }
+        }
+        projected.insert("readOnly".into(), !writable || handed);
+        projected
+    }
+
+    fn bounded_snapshot(&self, source: &mut Value, writable: bool, handed: bool) -> Result<ChatSnapshot, LinkError> {
+        // Keep caller-visible chat metadata, but not workspace roots, shell launch details, or tool credentials.
+        // An absolute path on a recognised file field is reduced to a project-relative label, never a host path.
+        let root = source.get("workspace").and_then(|w|w.get("path")).and_then(Value::as_str).map(str::to_string);
+        if let Some(items) = source.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items { redact_paths(item, root.as_deref()); }
+        }
+        let workspace = source.get("workspace").cloned().unwrap_or_else(|| json!({}));
+        source["workspace"] = json!({"id":workspace.get("id").cloned().unwrap_or(Value::Null),"name":workspace.get("name").cloned().unwrap_or(Value::Null)});
+        if let Some(config) = source.get("config").cloned()
+            && let Some(object) = source.as_object_mut()
+        {
+            let config = config.as_object().map(|config| config.iter().filter(|(key,_)| matches!(key.as_str(), "model"|"models"|"thinkingLevel"|"thinkingLevels"|"permissionMode"|"permissionModes")).map(|(key,value)|(key.clone(),value.clone())).collect::<serde_json::Map<_,_>>()).unwrap_or_default();
+            object.insert("config".into(), Value::Object(config));
+        }
+        // These fields can contain file paths, a process command or a launch environment. Session
+        // commands do not yet cross a link, so a read-only remote view needs none of them.
+        if let Some(object) = source.as_object_mut() {
+            for field in ["checkpoints","lineage","chain","chainPaused","sideChats","side"] { object.remove(field); }
+        }
+        let mut snapshot: ChatSnapshot = serde_json::from_value(source.clone()).map_err(|_| internal())?;
+        snapshot.title = bounded_text(&snapshot.title, MAX_TITLE_CHARS);
+        let (items, truncated) = bound_items(source.get("items").cloned().unwrap_or_else(||json!([])));
+        snapshot.items = items;
+        if truncated { snapshot.extra.insert("truncated".into(), json!(true)); }
+        let capabilities = Self::permitted_capabilities(source.get("capabilities").cloned().unwrap_or_else(||json!({})), writable, handed);
+        if handed { snapshot.extra.insert("readOnly".into(), json!(true)); }
+        snapshot.capabilities = capabilities;
+        if serde_json::to_vec(&snapshot).map_err(|_| internal())?.len() > MAX_HISTORY_BYTES { return Err(refusal(ErrorCode::Limit,"History payload exceeds its 8 MiB bound")); }
+        Ok(snapshot)
+    }
+
+    fn session_summary(&self, mut row: Value) -> SessionSummary {
+        let title = bounded_text(row.get("title").and_then(Value::as_str).unwrap_or("New chat"), MAX_TITLE_CHARS);
+        let id = row.get("id").and_then(Value::as_str).unwrap_or("").into();
+        let harness_id = row.get("harnessId").and_then(Value::as_str).unwrap_or("").into();
+        let workspace_id = row.get("workspaceId").and_then(Value::as_str).unwrap_or("").into();
+        SessionSummary {
+            id, harness_id, title, workspace_id,
+            updated_at: row.get("updatedAt").and_then(Value::as_str).map(str::to_string).filter(|value|!value.is_empty()),
+            message_count: row.get("messageCount").and_then(Value::as_u64),
+            live_chat_id: row.get("liveChatId").and_then(Value::as_str).map(str::to_string),
+            status: row.get("status").and_then(Value::as_str).map(str::to_string),
+            asking: row.get("asking").and_then(Value::as_bool),
+            origin: row.get("origin").and_then(Value::as_str).map(str::to_string),
+            extra: row.as_object_mut().map(|row| {
+                let mut extra = BTreeMap::new();
+                for key in ["inbox","handover","agentStatus"] {
+                    if let Some(value) = row.remove(key) { extra.insert(key.into(), value); }
+                }
+                extra
+            }).unwrap_or_default(),
+        }
+    }
+
+    fn record_row(&self, row: awui_harness::types::SessionRow, adapter: &dyn Adapter) -> Option<(SessionSummary, WorkspaceInfo)> {
+        let real = std::fs::canonicalize(row.cwd.as_deref()?).ok()?;
+        self.known_root(&real).then_some(())?;
+        let workspace = self.adapter_workspace(real);
+        self.folder_granted(&workspace).then_some(())?;
+        let id = format!("{}:{}",adapter.id(),row.native_id);
+        let row = json!({"id":id,"harnessId":adapter.id(),"title":row.title,"updatedAt":row.updated_at.map(awui_harness::chats::iso_of),"status":"idle","workspaceId":workspace.id,"handover":self.state.handovers().has(&id)});
+        Some((self.session_summary(row), workspace))
+    }
+
+    /// Open through the ordinary resume contract unless the live registry already owns the writer.
+    async fn open_record(&self, record: &SessionRecord) -> Result<Arc<Chat>, LinkError> {
+        if let Some(chat) = self.state.chats().live_for(record.adapter.id(), &record.native_id) {
+            return Ok(chat);
+        }
+        // Native CLI ownership does not change lookup permission: history is readable, but even a
+        // deferred `Adapter::open` would be a second writer. Return its file-backed record instead.
+        if self.state.handovers().has(&format!("{}:{}",record.adapter.id(),record.native_id)) {
+            return Err(refusal(ErrorCode::Conflict, "This session is handed to a terminal; its transcript is available read-only"));
+        }
+        if let Some(herdr) = self.state.herdr()
+            && herdr.by_session().await.contains_key(&format!("{}:{}",record.adapter.id(),record.native_id))
+        {
+            return Err(refusal(ErrorCode::Conflict, "This session is open elsewhere and can only be read from its saved transcript"));
+        }
+        let adapter = record.adapter.clone();
+        let native_id = record.native_id.clone();
+        let history = tokio::task::spawn_blocking({
+            let folder = record.workspace.path.clone();
+            move || adapter.history(Path::new(&folder), &native_id)
+        }).await.map_err(|_|internal())?;
+        if history.is_empty() && !record.adapter.replays_on_open() {
+            return Err(refusal(ErrorCode::NotFound, "Session not found in this harness's own store"));
+        }
+        Ok(self.state.chats().create_with(record.adapter.as_ref(), record.workspace.clone(), Some(&record.native_id), history))
+    }
+
+    /// The replay stream and initial snapshot for L1/L4. Attaching never creates a command writer
+    /// for an already-open session; all command capability flags are masked by this caller's grant.
+    pub async fn attach_stream(&self, request: SessionAttachRequest) -> Result<ChatAttachment, LinkError> {
+        let record = self.find_record(&request.session_id).await?;
+        let session_id = request.session_id.clone();
+        let handed = self.state.handovers().has(&session_id);
+        let chat = match self.open_record(&record).await {
+            Ok(chat) => chat,
+            // An external lease blocks even a deferred Adapter::open. Its normal resume history
+            // remains readable without spurious claims about a live chat held by this process.
+            Err(error) if error.code==ErrorCode::Conflict => return self.attach_external(record,request).await,
+            Err(error) => return Err(error),
+        };
+        self.attach_live(chat, &record, request, handed).await
+    }
+}
+
+impl LocalComputerHost {
+    async fn attach_external(&self, record:SessionRecord,request:SessionAttachRequest) -> Result<ChatAttachment,LinkError> {
+        // Repeat the registry lookup after any external lease check. A session that just became live
+        // always wins, so a reader never replaces an ordinary writer with a synthetic offline record.
+        if let Some(chat) = self.state.chats().live_for(record.adapter.id(), &record.native_id) { return self.attach_live(chat, &record, request, true).await; }
+        let folder = record.workspace.path.clone();
+        let items = tokio::task::spawn_blocking({
+            let adapter=record.adapter.clone();let native_id=record.native_id.clone();
+            move || adapter.history(Path::new(&folder), &native_id)
+        }).await.map_err(|_|internal())?;
+        let mut raw = Self::read_snapshot(format!("read-only:{}",request.session_id), &record.workspace, &request.session_id, "idle");
+        raw["title"] = items_title(&items);
+        raw["items"] = json!(items);
+        let snapshot = self.bounded_snapshot(&mut raw, false, true)?;
+        Ok(ChatAttachment { response: SessionAttachResponse { remote_chat_id: snapshot.chat_id.clone(), snapshot, seq: 0, reset: true }, replay: Vec::new(), live: new_detached_receiver(), read_only: true })
+    }
+
+    async fn attach_live(&self, chat: Arc<Chat>, record: &SessionRecord, request: SessionAttachRequest, handed: bool) -> Result<ChatAttachment, LinkError> {
+        let (replay, live, resumable) = chat.subscribe(request.after_seq);
+        let live_head = chat.subscribe(None).0.last().map(|frame|frame.id).unwrap_or(0);
+        let resumed = request.after_seq.is_some() && resumable;
+        // Replay is complete on its own. It may begin mid-turn, so it must not be folded into a
+        // fabricated transcript snapshot; `items` stays empty until the first snapshot resets it.
+        let items = if resumed { Vec::new() } else { chat.items() };
+        let mut raw = if resumed {
+            Self::read_snapshot(chat.chat_id.clone(), &record.workspace, &request.session_id, chat.status().as_str())
+        } else {
+            let mut raw = chat.snapshot();
+            // Fresh attaches use the snapshot's coherent event cursor, acquired before its item
+            // serialization. Replay never shares this snapshot with a subsequently appended event.
+            raw["lastEventId"] = json!(live_head);
+            raw
+        };
+        raw["title"] = items_title(&items);
+        if !chat.title().is_empty() { raw["title"] = json!(chat.title()); }
+        raw["capabilities"] = serde_json::to_value(record.adapter.capabilities()).map_err(|_|internal())?;
+        raw["items"] = json!(items);
+        let snapshot = self.bounded_snapshot(&mut raw, self.grant.allows(Capability::SessionsWrite), handed)?;
+        let seq = live_head;
+
+        Ok(ChatAttachment { response: SessionAttachResponse { remote_chat_id: chat.chat_id.clone(), snapshot, seq, reset: !resumed }, replay, live, read_only: handed || !self.grant.allows(Capability::SessionsWrite) })
+    }
+
+    pub fn project_overview(&self, event: &Value) -> Option<OverviewEvent> { overview_event(event, self) }
+
+    pub async fn subscribe_overview_stream(&self) -> Result<OverviewAttachment, LinkError> {
+        self.require(Capability::Discover)?;
+        // A subscribe with no cursor requests only the live socket, never replay. L3 starts at the
+        // current head and replays it as its initial metadata, rather than mistaking that for an
+        // empty overview. `reset` stays true because the fixed request cannot specify a cursor.
+        let head=self.state.chats().overview_head();
+        let (frames, live, _) = self.state.chats().subscribe_overview(Some(head.saturating_sub(OVERVIEW_REPLAY_ROWS as u64)));
+        let mut projected = BTreeMap::new();
+        let cursor = frames.iter().rev().take(OVERVIEW_REPLAY_ROWS).rev().map(|frame|frame.id).next_back().unwrap_or(0);
+        for frame in frames.iter().rev().take(OVERVIEW_REPLAY_ROWS).rev() {
+            let Some(event) = overview_event(&frame.event, self) else { continue };
+            projected.insert(event.id.clone(),event);
+        }
+        let replayed = projected.into_values().take(OVERVIEW_REPLAY_ROWS).collect();
+        // The protocol's subscribe request has no cursor. Its initial metadata is one delta per
+        // session; `project_overview` keeps subsequent pushes subject to the same rule.
+        Ok(OverviewAttachment { response: OverviewSubscribeResponse { cursor, reset: true, replayed }, live })
+    }
+
+    fn roles(&self) -> Vec<RoleInfo> {
+        self.user_roles().into_iter().filter(|role| role.harness.as_ref().is_none_or(|harness|self.grant.harnesses.is_empty() || self.grant.harnesses.iter().any(|id|id==harness.as_str()))).map(|role| RoleInfo {
+            label: role.id.as_str().split('-').map(|word| { let mut chars=word.chars();chars.next().map(|first|first.to_uppercase().collect::<String>()+chars.as_str()).unwrap_or_default() }).collect::<Vec<_>>().join(" "),
+            id: role.id.as_str().to_string(), description: bounded_text(&role.route, MAX_ROLE_DESCRIPTION_CHARS),
+        }).collect()
+    }
+
+    fn user_roles(&self) -> Vec<awui_orchestrate::roles::DelegationRole> {
+        self.state.user_config().map(|config| config.config.orchestration.map(|settings|settings.delegation_roles()).unwrap_or_else(||self.state.config().roles.clone())).unwrap_or_else(||self.state.config().roles.clone())
+    }
+
+    fn folders(&self) -> Vec<WorkspaceInfo> {
+        let mut folders = Vec::new();
+        for root in self.grant.folders.iter().filter_map(|folder|std::fs::canonicalize(folder).ok()) {
+            if !self.known_root(&root) { continue; }
+            let workspace = self.adapter_workspace(root);
+            if self.folder_granted(&workspace) && !folders.iter().any(|known: &WorkspaceInfo|known.id==workspace.id) { folders.push(workspace); }
+        }
+        folders.sort_by(|a,b|a.name.cmp(&b.name));
+        folders
+    }
+
+    fn harnesses(&self) -> Vec<HarnessInfo> {
+        let folders = self.folders();
+        self.state.adapters().iter().filter(|adapter|self.harness_granted(adapter.as_ref())).map(|adapter| {
+            let capabilities = adapter.capabilities();
+            let mut models = BTreeMap::new();
+            let mut modes = Vec::new();
+            let mut levels = Vec::new();
+            for workspace in &folders {
+                for catalog in [adapter.project_catalog(Path::new(&workspace.path)), adapter.default_model(Path::new(&workspace.path))].into_iter().flatten() {
+                    for model in catalog.get("models").and_then(Value::as_array).into_iter().flatten() {
+                        let key = model.get("key").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or("");
+                        if key.is_empty() || key.chars().count()>MAX_MODEL_KEY_CHARS { continue; }
+                        let provider = model.get("provider").and_then(Value::as_str).unwrap_or(key.split_once('/').map(|(provider,_)|provider).unwrap_or("")).to_string();
+                        let name = model.get("name").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or(key).to_string();
+                        let model_levels = string_list(model.get("levels").or_else(||model.get("thinkingLevels")));
+                        for level in &model_levels { if !levels.contains(level) { levels.push(level.clone()); } }
+                        models.entry(key.to_string()).or_insert(ModelInfo { key: key.to_string(), provider, name, levels: model_levels });
+                    }
+                    for mode in catalog.get("permissionModes").and_then(Value::as_array).into_iter().flatten() {
+                        let id = mode.as_str().or_else(||mode.get("id").and_then(Value::as_str)).unwrap_or("");
+                        if !id.is_empty() && !modes.contains(&id.to_string()) { modes.push(id.to_string()); }
+                    }
+                    for level in string_list(catalog.get("thinkingLevels")) { if !levels.contains(&level) { levels.push(level); } }
+                }
+            }
+            HarnessInfo { id: adapter.id().into(), display_name: adapter.display_name().into(), available: self.state.harnesses().iter().find(|status|status.id==adapter.id()).is_none_or(|status|status.available), supports_read_only_open: capabilities.supports_read_only_open, permission_modes: modes, models: models.into_values().collect(), thinking_levels: levels }
+        }).collect()
+    }
+}
+
+const OVERVIEW_REPLAY_ROWS: usize = 500;
+
+
+fn new_detached_receiver() -> broadcast::Receiver<Frame> {
+    let (sender, receiver) = broadcast::channel(1);
+    drop(sender);
+    receiver
+}
+
+fn bounded_text(text: &str, count: usize) -> String { text.chars().take(count).collect() }
+
+fn relative_path(raw: &str, workspace: Option<&str>) -> String {
+    let path = Path::new(raw);
+    if !path.is_absolute() { return raw.to_string(); }
+    if let Some(workspace) = workspace
+        && let Ok(relative) = path.strip_prefix(workspace)
+    {
+        return relative.to_string_lossy().into_owned();
+    }
+    path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_else(||"external path".into())
+}
+
+fn redact_paths(value: &mut Value, workspace: Option<&str>) {
+    match value {
+        Value::Array(values) => for value in values { redact_paths(value, workspace); },
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match key.as_str() {
+                    "path"|"cwd"|"worktree"|"worktreePath"|"workspacePath"|"folder"|"projectPath"|"file"|"filePath"|"absolutePath" if value.as_str().is_some() => {
+                        if let Some(raw) = value.as_str() { *value = json!(relative_path(raw, workspace)); }
+                    },
+                    "paths"|"filenames" if value.is_array() => for path in value.as_array_mut().into_iter().flatten() {
+                        if let Some(raw) = path.as_str() { *path = json!(relative_path(raw, workspace)); }
+                    },
+                    _ => redact_paths(value, workspace),
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Return one contiguous item page within the snapshot's global byte bound; there is no transcript gap.
+fn page_items(value: Value, budget: usize, tail: bool) -> (Vec<Value>,bool) {
+    let items=value.as_array().cloned().unwrap_or_default();
+    let mut kept=VecDeque::new();
+    let mut bytes: usize=0;
+    let ordered: Box<dyn Iterator<Item=Value>>=if tail {Box::new(items.into_iter().rev())}else{Box::new(items.into_iter())};
+    let mut truncated=false;
+    for item in ordered {
+        let encoded=serde_json::to_vec(&item).unwrap_or_default();
+        if bytes.saturating_add(encoded.len())>budget { truncated=true;break; }
+        bytes+=encoded.len();if tail{kept.push_front(item)}else{kept.push_back(item)}
+    }
+    (kept.into_iter().collect(),truncated)
+}
+
+fn bound_items(value: Value) -> (Vec<Value>, bool) { page_items(value, MAX_HISTORY_BYTES, true) }
+
+fn items_title(items: &[Value]) -> Value {
+    items.iter().find(|item|item.get("kind").and_then(Value::as_str)==Some("user")).and_then(|item|item.get("text").and_then(Value::as_str)).map(|text|json!(bounded_text(text,MAX_TITLE_CHARS))).unwrap_or_else(||json!("New chat"))
+}
+
+fn overview_event(event: &Value, host: &LocalComputerHost) -> Option<OverviewEvent> {
+    if event.get("type").and_then(Value::as_str)!=Some("session") || !host.grant.allows(Capability::SessionsRead) { return None; }
+    let chat_id=event.get("liveChatId").and_then(Value::as_str)?;
+    let chat=host.state.chats().get(chat_id).filter(|chat|host.visible_chat(chat));
+    let chat=chat?;
+    let row={
+        let mut row=chat.session_meta();
+        row["type"]=json!("session");
+        row["nativeId"]=chat.session_id().and_then(|id|id.split_once(':').map(|(_,native)|json!(native))).unwrap_or(Value::Null);
+        row["workspaceId"]=json!(chat.workspace.id);
+        row
+    };
+    let native_id=row.get("id").and_then(Value::as_str)?;
+    Some(OverviewEvent { kind:"session".into(), id:Some(native_id.into()), summary:SessionSummaryDelta {
+        native_id:row.get("nativeId").and_then(Value::as_str).map(str::to_string), harness_id:row.get("harnessId").and_then(Value::as_str).map(str::to_string),
+        workspace_id:row.get("workspaceId").and_then(Value::as_str).map(str::to_string), title:row.get("title").and_then(Value::as_str).map(|title|bounded_text(title,MAX_TITLE_CHARS)),
+        updated_at:row.get("updatedAt").and_then(Value::as_str).map(str::to_string), message_count:row.get("messageCount").and_then(Value::as_u64),
+        live_chat_id:row.get("liveChatId").and_then(Value::as_str).map(str::to_string), status:row.get("status").and_then(Value::as_str).map(str::to_string),
+        asking:row.get("asking").and_then(Value::as_bool), inbox:row.get("inbox").and_then(Value::as_bool), disposed:row.get("disposed").and_then(Value::as_bool),
+        agent_status:host.state.agent_statuses().get(native_id), extra:BTreeMap::new(),
+    }})
+}
+
+fn computer_name() -> String {
+    let name = std::fs::read_to_string("/etc/hostname").ok().map(|name|name.trim().chars().take(128).filter(|c|!c.is_control()).collect::<String>()).filter(|name|!name.is_empty()).unwrap_or_else(||"This computer".into());
+    let mut chars = name.chars();
+    chars.next().map(|first|first.to_uppercase().collect::<String>()+chars.as_str()).unwrap_or_else(||"This computer".into())
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value.and_then(Value::as_array).into_iter().flatten().filter_map(|item|item.as_str().or_else(||item.get("id").and_then(Value::as_str))).filter(|id|!id.is_empty()).map(str::to_string).collect()
+}
+
+
+macro_rules! unimplemented_method {
+    ($name:ident, $request:ty, $result:ty) => {
+        fn $name(&self, _request: $request) -> HostFuture<'_, $result> { Box::pin(async { Err(unsupported(stringify!($name))) }) }
+    };
+    ($name:ident, $result:ty) => {
+        fn $name(&self) -> HostFuture<'_, $result> { Box::pin(async { Err(unsupported(stringify!($name))) }) }
+    };
+}
+
+impl LocalHost for LocalComputerHost {
+    unimplemented_method!(link_hello, LinkHello, LinkHelloResponse);
+    unimplemented_method!(link_redeem, LinkRedeem, LinkRedeemResponse);
+    unimplemented_method!(link_request, LinkRequest, LinkRequestResponse);
+    unimplemented_method!(link_revoke, LinkRevoke, EmptyResponse);
+    unimplemented_method!(ping, PingResponse);
+    unimplemented_method!(catalog_get, CatalogGetResponse);
+    unimplemented_method!(projects_match, ProjectsMatchRequest, ProjectsMatchResponse);
+    unimplemented_method!(task_open, TaskOpenRequest, TaskOpenResponse);
+    unimplemented_method!(task_attach, TaskAttachRequest, TaskAttachResponse);
+    unimplemented_method!(task_cancel, TaskCancelRequest, EmptyResponse);
+    unimplemented_method!(task_decision, TaskDecisionRequest, TaskDecisionResponse);
+    unimplemented_method!(task_decision_answer, TaskDecisionAnswerRequest, EmptyResponse);
+    unimplemented_method!(session_open, SessionOpenRequest, SessionOpenResponse);
+    unimplemented_method!(session_command, SessionCommandRequest, SessionCommandResponse);
+    unimplemented_method!(session_upload, SessionUploadRequest, SessionUploadResponse);
+    unimplemented_method!(fs_stat, FsStatRequest, FsStatResponse);
+    unimplemented_method!(fs_list, FsListRequest, FsListResponse);
+    unimplemented_method!(fs_read, FsReadRequest, FsReadResponse);
+    unimplemented_method!(fs_write, FsWriteRequest, FsWriteResponse);
+    unimplemented_method!(handoff_export, HandoffExportRequest, HandoffExportResponse);
+    unimplemented_method!(handoff_read, HandoffReadRequest, HandoffReadResponse);
+    unimplemented_method!(handoff_begin, HandoffBeginRequest, HandoffBeginResponse);
+    unimplemented_method!(handoff_chunk, HandoffChunkRequest, EmptyResponse);
+    unimplemented_method!(handoff_finish, HandoffFinishRequest, HandoffFinishResponse);
+    unimplemented_method!(handoff_abort, HandoffAbortRequest, EmptyResponse);
+    unimplemented_method!(term_open, TermOpenRequest, TermOpenResponse);
+    unimplemented_method!(term_input, TermInputRequest, EmptyResponse);
+    unimplemented_method!(term_resize, TermResizeRequest, EmptyResponse);
+    unimplemented_method!(term_close, TermCloseRequest, EmptyResponse);
+    unimplemented_method!(term_attach, TermAttachRequest, TermAttachResponse);
+    unimplemented_method!(term_list, TermListResponse);
+
+    fn link_info(&self) -> HostFuture<'_, LinkInfo> {
+        Box::pin(async move {
+            self.require(Capability::Discover)?;
+            let chats = self.state.chats().list();
+            let mut running = 0;
+            let mut asking = 0;
+            for chat in chats.into_iter().filter(|chat|self.visible_chat(chat)) {
+                running += u64::from(matches!(chat.status(), awui_harness::chats::Status::Running|awui_harness::chats::Status::Starting|awui_harness::chats::Status::Compacting));
+                asking += u64::from(chat.session_meta().get("asking").and_then(Value::as_bool)==Some(true));
+            }
+            let folders = self.folders();
+            let folders = folders.into_iter().map(workspace_link).collect();
+            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
+        })
+    }
+
+    fn overview_subscribe(&self, _request: OverviewSubscribe) -> HostFuture<'_, OverviewSubscribeResponse> {
+        Box::pin(async move { Ok(self.subscribe_overview_stream().await?.response) })
+    }
+
+    fn session_list(&self, request: SessionListRequest) -> HostFuture<'_, SessionListResponse> {
+        Box::pin(async move {
+            self.require(Capability::SessionsRead)?;
+            request.validate()?;
+            let hidden = crate::routines::RoutineRuns::read(&self.state.config().state_dir);
+            let mut rows = Vec::<SessionSummary>::new();
+            let mut workspaces = Vec::<WorkspaceInfo>::new();
+            let mut live = HashSet::new();
+            for chat in self.state.chats().list().into_iter().filter(|chat|self.visible_chat(chat)) {
+                let Some(id) = chat.session_id() else { continue };
+                if chat.session_meta().get("status").and_then(Value::as_str)==Some("disposed") { continue; }
+                live.insert(id);
+                let mut row = chat.session_meta();
+                row["workspaceId"] = json!(chat.workspace.id);
+                if let Some(marks) = self.state.session_marks().json_of(row["id"].as_str().unwrap_or(""))
+                    && let (Some(row),Some(marks))=(row.as_object_mut(),marks.as_object()) { for (key,value) in marks { row.insert(key.clone(),value.clone()); } }
+                if let Some(status)=self.state.agent_statuses().get(row["id"].as_str().unwrap_or("")) { row["agentStatus"]=status; }
+                rows.push(self.session_summary(row));
+                if !workspaces.iter().any(|known|known.id==chat.workspace.id) { workspaces.push(chat.workspace.clone()); }
+            }
+            let roots = self.lookup_roots();
+            let mut listings = tokio::task::JoinSet::new();
+            for adapter in self.state.adapters().iter().filter(|adapter|self.harness_granted(adapter.as_ref())).cloned() {
+                let roots = roots.clone();
+                listings.spawn_blocking(move || { let rows = adapter.recent_sessions(&roots,MAX_SESSION_ROWS); (adapter,rows) });
+            }
+            let mut errors = Vec::new();
+            while let Some(result)=listings.join_next().await {
+                let Ok((adapter,history))=result else { errors.push("One harness's session list could not be read".into());continue };
+                for row in history {
+                    let id = format!("{}:{}",adapter.id(),row.native_id);
+                    if live.contains(&id) || self.state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&row.native_id) { continue; }
+                    if let Some((summary,workspace))=self.record_row(row,adapter.as_ref()) {
+                        rows.push(summary);
+                        if !workspaces.iter().any(|known|known.id==workspace.id) { workspaces.push(workspace); }
+                    }
+                }
+            }
+            rows.sort_by(|a,b|b.updated_at.cmp(&a.updated_at));
+            rows.truncate(request.effective_limit());
+            workspaces.sort_by(|a,b|a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+            Ok(SessionListResponse { sessions: rows, workspaces: workspaces.into_iter().map(workspace_link).collect::<Vec<_>>(), errors })
+        })
+    }
+
+    fn session_history(&self, request: SessionHistoryRequest) -> HostFuture<'_, SessionHistoryResponse> {
+        Box::pin(async move {
+            let session_id = Self::parse_id(&request)?.to_string();
+            if request.head_chars==Some(0) || request.tail_chars==Some(0) { return Err(refusal(ErrorCode::InvalidParams,"History character bounds must be positive")); }
+            if request.head_chars.is_some_and(|chars|chars>MAX_HISTORY_BYTES) || request.tail_chars.is_some_and(|chars|chars>MAX_HISTORY_BYTES) { return Err(refusal(ErrorCode::Limit,"A history page cannot exceed 8 MiB")); }
+            let record = self.find_record(&session_id).await?;
+            let Some(chat)=record.live.clone() else {
+                let adapter = record.adapter.clone();
+                let native_id = record.native_id.clone();
+                let folder = record.workspace.path.clone();
+                let items = tokio::task::spawn_blocking(move ||adapter.history(Path::new(&folder),&native_id)).await.map_err(|_|internal())?;
+                if items.is_empty() && !record.adapter.replays_on_open() { return Err(refusal(ErrorCode::NotFound,"Session not found in this harness's own store")); }
+                let mut raw = Self::read_snapshot(format!("history:{session_id}"),&record.workspace,&session_id,"idle");
+                raw["title"]=items_title(&items);raw["items"]=json!(items);
+                let snapshot = self.bounded_snapshot(&mut raw,false,self.state.handovers().has(&session_id))?;
+                // An unopened, cold record has no event ring to resume. `replays_on_open` means its
+                // next attach can still fetch the canonical history instead of making a silent substitute.
+                return Ok(SessionHistoryResponse { session_id, history: ChatHistory { items: snapshot.items.clone(), truncated: snapshot.extra.get("truncated").and_then(Value::as_bool).unwrap_or(false), reset: true, seq: 0, extra: BTreeMap::new() }, snapshot });
+            };
+            if chat.status()==awui_harness::chats::Status::Disposed { return Err(refusal(ErrorCode::NotFound,"Session not found")); }
+            let events = chat.subscribe(None).0;
+            let mut raw = chat.snapshot();
+            let raw_items = raw.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+            let (raw_items,truncated)=head_tail_chars(raw_items,request.head_chars,request.tail_chars,request.tail);
+            raw["items"]=json!(raw_items);
+            // Bounding items happens before previewing the snapshot below; the output-cap check is
+            // repeated at return because the snapshot's own metadata also occupies the payload.
+            let seq=raw.get("lastEventId").and_then(Value::as_u64).unwrap_or_else(||if request.tail {events.last().map(|event|event.id).unwrap_or(0)} else {0});
+            let snapshot=self.bounded_snapshot(&mut raw,self.grant.allows(Capability::SessionsWrite),self.state.handovers().has(&session_id))?;
+            Ok(SessionHistoryResponse { session_id, history: ChatHistory { items:snapshot.items.clone(),truncated,reset:false,seq,extra:BTreeMap::new() },snapshot })
+        })
+    }
+
+    fn session_attach(&self, request: SessionAttachRequest) -> HostFuture<'_, SessionAttachResponse> {
+        Box::pin(async move {
+            self.require(Capability::SessionsRead)?;
+            let attachment=self.attach_stream(request).await?;
+            if !attachment.response.reset && !attachment.replay.is_empty() {
+                // L0 has no replay field in this response. The adapter's `attach_stream` supplies it;
+                // never pretend that an empty latest-events page is the whole session transcript.
+                return Err(refusal(ErrorCode::Conflict,"Replay requires the local attachment stream"));
+            }
+            Ok(attachment.response)
+        })
+    }
+
+    fn session_detach(&self, request: SessionDetachRequest) -> HostFuture<'_, EmptyResponse> {
+        Box::pin(async move {
+            self.require(Capability::SessionsRead)?;
+            let Some(chat)=self.state.chats().get(&request.remote_chat_id) else { return Ok(EmptyResponse {}); };
+            if !self.visible_chat(&chat) { return Err(refusal(ErrorCode::NotFound,"Chat not found")); }
+            // Receiver ownership is cancellation: `Chat::subscribe` has no global unsubscribe call,
+            // and closing a remote viewer must never stop or dispose the user's run.
+            let _ = chat; // It stays live; dropping `ChatAttachment::live` removes its receiver.
+            Ok(EmptyResponse {})
+        })
+    }
+}
+
+fn head_tail_chars(items: Vec<Value>, head: Option<usize>, tail: Option<usize>, prefer_tail: bool) -> (Vec<Value>, bool) {
+    if head.is_none() && tail.is_none() { return page_items(Value::Array(items),MAX_HISTORY_BYTES,prefer_tail); }
+    // An explicit budget applies to characters across item text, then to whole item pages. Both
+    // bounds are independent: two specified 10k budgets cannot silently become one 10k budget.
+    let mut budget = if prefer_tail { tail.or(head).unwrap_or(MAX_HISTORY_BYTES) } else { head.or(tail).unwrap_or(MAX_HISTORY_BYTES) };
+    let mut selected = Vec::new();
+    let mut remaining = items.clone();
+    while let Some(item)=if prefer_tail {remaining.pop()} else if remaining.is_empty(){None}else{Some(remaining.remove(0))} {
+        let required=item.get("text").or_else(||item.get("output")).and_then(Value::as_str).unwrap_or("").chars().count();
+        if required>budget { return (selected,true); }
+        if prefer_tail {selected.insert(0,item)} else {selected.push(item)}
+        budget=budget.saturating_sub(required);
+        if budget==0 { break; }
+    }
+    let truncated=selected.len()<items.len();
+    let (selected,overflow)=page_items(json!(selected),MAX_HISTORY_BYTES,prefer_tail);
+    (selected,truncated||overflow)
+}
+
+// Aliases keep the public wire type and the server's workspace type unmistakable at conversion sites.
+use awui_link::protocol::WorkspaceInfo as WorkspaceInfoLink;
+use std::collections::VecDeque;
+
+fn workspace_link(workspace: WorkspaceInfo) -> WorkspaceInfoLink { WorkspaceInfoLink { id: workspace.id, path: workspace.path, name: workspace.name } }

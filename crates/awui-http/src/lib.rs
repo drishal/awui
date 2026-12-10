@@ -10,6 +10,7 @@ pub mod assets;
 pub mod attribution;
 pub mod boards;
 pub mod compress;
+pub mod computers;
 pub mod guests;
 pub mod handover;
 pub mod herdr;
