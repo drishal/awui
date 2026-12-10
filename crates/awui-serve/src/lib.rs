@@ -204,6 +204,17 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         _ => {}
     }
 
+    let scheduled_state = app_state.clone();
+    let scheduled = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let now = now_ms();
+            awui_http::runtime_runs::start_due(&scheduled_state, now).await;
+            awui_http::runtime_runs::start_due_heartbeats(&scheduled_state, now).await;
+        }
+    });
     let pressure = app_state.pressure().clone();
     let sampler = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
@@ -224,6 +235,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
             }
         }).await;
         sampler.abort();
+        scheduled.abort();
         // A stopped server leaves no endpoint for a client to attach to.
         let _ = tokio::fs::remove_file(&endpoint_file).await;
         println!("awui: stopped");

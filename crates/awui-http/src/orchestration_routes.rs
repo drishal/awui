@@ -60,7 +60,6 @@ pub async fn tools(State(state):State<AppState>, req:Request)->Response {
 
 pub async fn prompts(State(state):State<AppState>, req:Request)->Response {
     let service=match service_for(&state,&req) {Ok(service)=>service,Err(refusal)=>return refusal};
-    let token=req.headers().get(ORCH_TOKEN_HEADER).and_then(|s|s.to_str().ok()).unwrap_or("");
     let only=req.uri().query().and_then(|query|query.strip_prefix("name="));
     match service.prompts(only).await {
         Ok(prompts) => axum::Json(json!({"prompts":prompts.into_iter().map(|prompt|json!({"name":prompt.name,"description":prompt.description,"text":prompt.text})).collect::<Vec<_>>() })).into_response(),
@@ -75,11 +74,47 @@ pub async fn call(State(state):State<AppState>, req:Request)->Response {
     };
     let name=input.get("tool").and_then(Value::as_str).unwrap_or("");
     if name.is_empty()||name.len()>64||input.as_object().is_none_or(|object|object.keys().any(|key|!matches!(key.as_str(),"tool"|"args"))) {return refusal(StatusCode::BAD_REQUEST,"invalid_request","tool must contain 1-64 characters; only tool and args are accepted")}
+    if name=="schedule_heartbeat" {
+        return heartbeat_call(&state, &chat, &input.get("args").cloned().unwrap_or(json!({}))).await;
+    }
     match state.orchestration().expect("caller implies service").call(chat,name.to_string(),input.get("args").cloned().unwrap_or(json!({}))).await {
         Ok(result)=>axum::Json(json!({"ok":true,"text":result.text,"data":result.data,"truncated":result.truncated})).into_response(),
         Err(error)=>failure(error),
     }
 }
+
+/// Scheduling is side-effecting server state, so validate it here. The validated
+/// caller chat supplies ownerHarnessId/ownerNativeId and workspacePath; the input
+/// cannot redirect the heartbeat into a different session.
+async fn heartbeat_call(state:&AppState,chat:&std::sync::Arc<awui_harness::chats::Chat>,input:&Value)->Response{
+    if let Some(lineage)=chat.lineage()
+        && lineage.get("kind").and_then(Value::as_str)==Some("delegate") {
+        return refusal(StatusCode::FORBIDDEN,"delegated_caller","A delegated worker cannot schedule a heartbeat; the chat that delegated this task can schedule one for itself")
+    }
+    let Some(object)=input.as_object() else{return refusal(StatusCode::BAD_REQUEST,"invalid_request","Expected a JSON object")};
+    if object.keys().any(|key|!matches!(key.as_str(),"name"|"prompt"|"intervalMs"|"maxRuns"|"cancelId")){return refusal(StatusCode::BAD_REQUEST,"invalid_request","Unknown heartbeat field")}
+    let Some(session_id)=chat.session_id() else{return refusal(StatusCode::CONFLICT,"no_session","Start the chat before creating a heartbeat")};
+    let prefix=format!("{}:",chat.harness_id);
+    let Some(native)=session_id.strip_prefix(&prefix) else{return refusal(StatusCode::NOT_FOUND,"unknown_task","No such heartbeat in this chat")};
+    if let Some(id)=object.get("cancelId").and_then(Value::as_str){
+        if id.is_empty()||id.len()>64{return refusal(StatusCode::BAD_REQUEST,"invalid_request","cancelId: at most 64 characters")}
+        if !state.heartbeats().lock().await.cancel(id,&chat.harness_id,native).await{return refusal(StatusCode::NOT_FOUND,"unknown_task","No such heartbeat in this chat")}
+        return (StatusCode::OK,axum::Json(json!({"ok":true,"text":"Heartbeat cancelled.","data":{"cancelled":true}}))).into_response()
+    }
+    let Some(name)=object.get("name").and_then(Value::as_str).map(str::trim).filter(|name|!name.is_empty()&&name.chars().count()<=80) else {return refusal(StatusCode::BAD_REQUEST,"invalid_request","name: 1-80 characters")};
+    let Some(prompt)=object.get("prompt").and_then(Value::as_str).map(str::trim).filter(|prompt|!prompt.is_empty()&&prompt.chars().count()<=32000) else {return refusal(StatusCode::BAD_REQUEST,"invalid_request","prompt: 1-32000 characters")};
+    let Some(interval)=object.get("intervalMs").and_then(Value::as_i64).filter(|value|(5*60_000..=24*60*60_000).contains(value)) else {return refusal(StatusCode::BAD_REQUEST,"invalid_request","intervalMs: 5 minutes to 24 hours")};
+    let max_runs=object.get("maxRuns").and_then(Value::as_i64).filter(|value|(1..=10_000).contains(value));
+    match state.heartbeats().lock().await.save((&chat.harness_id,native,&chat.workspace.path),name,prompt,interval,max_runs,now_ms()).await {
+        Ok(beat)=>{
+            let body=json!({"id":beat.id,"name":beat.name,"prompt":beat.prompt,"intervalMs":beat.interval_ms,"maxRuns":beat.max_runs,"nextRunAt":beat.next_run_at,"ownerSessionId":session_id,"source":"runtime","kind":"heartbeat"});
+            (StatusCode::OK,axum::Json(json!({"ok":true,"text":"Heartbeat scheduled.","data":body}))).into_response()
+        }
+        Err(reason)=>refusal(StatusCode::CONFLICT,"heartbeat_limit",&reason)
+    }
+}
+
+fn now_ms()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration|duration.as_millis()as i64).unwrap_or(0)}
 
 pub async fn list_tasks(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response {
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}

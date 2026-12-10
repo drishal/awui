@@ -125,6 +125,15 @@ struct Inner {
     orchestration: crate::orchestration::ChatCredentials,
     /// Agent presets (atui's named harness + model + level bundles), written whole.
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
+    /// Recent notifications, subscription keys, and quota readings for the whole app.
+    notifier: crate::notify::Notifier,
+    limits: std::sync::Arc<crate::limits::Limits>,
+    /// One process-owned history: a routine's session is hidden before and after settlement.
+    routine_runs: crate::routines::SharedRoutineRuns,
+    /// Slot ownership is shared by the timer, manual triggers, and webhook launches.
+    routines: std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>>,
+    /// A heartbeat prompts only the saved native session that scheduled it.
+    heartbeats: std::sync::Arc<tokio::sync::Mutex<crate::routines::Heartbeats>>,
 }
 
 /// The router's shared state.
@@ -148,6 +157,7 @@ impl AppState {
         prompts: SavedPrompts,
     ) -> Self {
         let state_dir = options.config.state_dir.clone();
+        let state_dir_for_recovery=state_dir.clone();
         let security = Arc::new(Security::new(SecurityOptions {
             port: options.config.port,
             allowed_hosts: options.config.allowed_hosts.clone(),
@@ -233,7 +243,17 @@ impl AppState {
         };
         chats.set_normalizer(normalizer.clone());
         let orchestration = options.orchestration.clone();
-        let chats = options.chats.clone();
+        let _chats = options.chats.clone();
+        let notifier = crate::notify::Notifier::open(&options.config.state_dir);
+        let limits = std::sync::Arc::new(crate::limits::Limits::open(&options.config.state_dir));
+        let routine_runs = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::RoutineRuns::read(&options.config.state_dir)));
+        // Unfinished runs failed once at application construction; ordinary reads never rewrite history.
+        let state_dir=state_dir_for_recovery.clone();
+        let replacing=routine_runs.clone();
+        let recovery_dir=state_dir.clone();
+        tokio::spawn(async move { *replacing.lock().await = crate::routines::RoutineRuns::open(&recovery_dir).await; });
+        let routines = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Routines::open(&options.config.state_dir)));
+        let heartbeats = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Heartbeats::open(&options.config.state_dir)));
         let state = Self {
             inner: Arc::new(Inner {                options,
                 normalizer,
@@ -264,9 +284,22 @@ impl AppState {
                 project_config_trust,
                 races,
                 presets: std::sync::Mutex::new(loaded_presets),
+                notifier,
+                limits,
+                routine_runs,
+                routines,
+                heartbeats,
             }),
         };
         state.ensure_pr_watch_polling();
+        let recovered=state.routine_runs().clone();
+        let state_dir=state.config().state_dir.clone();
+        if let Ok(handle)=tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let restored=crate::routines::RoutineRuns::open(&state_dir).await;
+                *recovered.lock().await=restored;
+            });
+        }
         state.install_orchestration_hooks();
         if let Some(service)=state.orchestration(){service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
@@ -535,6 +568,12 @@ impl AppState {
         &self.inner.options.adapters
     }
 
+    pub fn notifier(&self) -> &crate::notify::Notifier { &self.inner.notifier }
+    pub fn limits(&self) -> &std::sync::Arc<crate::limits::Limits> { &self.inner.limits }
+
+    pub fn routines(&self)->&std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>> { &self.inner.routines }
+    pub fn routine_runs(&self)->&crate::routines::SharedRoutineRuns { &self.inner.routine_runs }
+    pub fn heartbeats(&self)->&std::sync::Arc<tokio::sync::Mutex<crate::routines::Heartbeats>> { &self.inner.heartbeats }
     pub fn version(&self) -> &str {
         &self.inner.options.version
     }
@@ -699,6 +738,9 @@ pub fn build_app(
             get(race_member_diff),
         )
         .route("/api/push/key", get(push_key))
+        .route("/api/push/subscribe", post(push_subscribe))
+        .route("/api/push/unsubscribe", post(push_unsubscribe))
+        .route("/api/push/test", post(push_test))
         .route("/api/settings/restart", post(restart))
         .route("/api/settings/normalizer/test", post(normalizer_test))
         .route(
@@ -837,6 +879,7 @@ pub fn build_app(
         .route("/theme.css", get(theme_css))
         // Each area's own routes: they state their grants, shapes, and refusals.
         .merge(crate::routines::routes())
+        .merge(crate::notify::routes())
         .merge(crate::unported_guards::routes());
     let router = Router::new()
         .merge(api)
@@ -8286,24 +8329,11 @@ async fn limits(State(state): State<AppState>, req: Request) -> Response {
         return refusal;
     }
     // Native queries run on the blocking pool; they read the harness's own account state, never
-    // an awui store that could invent token use. No answer means the harness has no limits reader.
-    let mut accounts = Vec::new(); let mut errors = Vec::new(); let mut waiting = Vec::new();
-    for adapter in state.adapters().iter().cloned() {
-        waiting.push(tokio::task::spawn_blocking(move || {
-            let status = adapter.status();
-            if !status.available { return Err(format!("{}: {}", adapter.display_name(), status.reason.unwrap_or_else(|| "not available".to_string()))) }
-            Ok::<_, String>((adapter.id().to_string(), adapter.usage_limits()))
-        }));
-    }
-    for task in waiting {
-        match task.await {
-            Ok(Ok((id, Some(account)))) => accounts.push((id, account)),
-            Ok(Ok((_, None))) => {}
-            Ok(Err(error)) => errors.push(error),
-            Err(error) => errors.push(format!("Harness limit read failed: {error}")),
-        }
-    }
-    Json(json!({ "accounts": accounts.into_iter().map(|(_, account)| account).collect::<Vec<_>>(), "errors": errors })).into_response()
+    // an awui store that could invent token use. A forced refresh waits, a route reader just asks.
+    let service = state.limits().clone();
+    let adapters = state.adapters().to_vec();
+    let result = tokio::spawn(async move { service.get_refresh(&adapters, true).await }).await.unwrap_or_default();
+    Json(json!({ "accounts": result.accounts, "errors": result.errors })).into_response()
 }
 
 async fn list_races(State(state): State<AppState>, req: Request) -> Response {
@@ -8691,12 +8721,46 @@ fn read_options() -> awui_core::git::Options<'static> { awui_core::git::Options 
 fn read_detach() -> awui_core::git::Options<'static> { awui_core::git::Options { ok_exit: &[1], ..read_options() } }
 
 
-/// `GET /api/push/key`: the VAPID public key a browser subscribes with (not ported yet).
+/// `GET /api/push/key`: the VAPID public key a browser subscribes with.
 async fn push_key(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(json!({ "key": null })).into_response()
+    Json(json!({ "key": state.notifier().public_key() })).into_response()
+}
+
+async fn push_body(req: Request) -> Result<Value, Response> { read_json_body(req, 16 * 1024).await }
+async fn push_subscribe(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match push_body(req).await { Ok(body) => body, Err(response) => return response };
+    let Some(endpoint) = body.get("endpoint").and_then(Value::as_str).filter(|endpoint| endpoint.len() <= 2048) else { return error_response(StatusCode::BAD_REQUEST,"invalid_request","endpoint: a URL of at most 2048 characters is required",None); };
+    if let Some(problem) = crate::notify::push_endpoint_problem(endpoint) { return error_response(StatusCode::UNPROCESSABLE_ENTITY, "bad_push_endpoint", problem, None); }
+    match state.notifier().subscribe(endpoint) {
+        Ok(()) => Json(json!({"ok":true})).into_response(),
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "push_subscription_failed", message, None),
+    }
+}
+async fn push_unsubscribe(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match push_body(req).await { Ok(body) => body, Err(response) => return response };
+    let Some(endpoint) = body.get("endpoint").and_then(Value::as_str).filter(|endpoint| endpoint.len() <= 2048) else { return error_response(StatusCode::BAD_REQUEST,"invalid_request","endpoint: a URL of at most 2048 characters is required",None); };
+    match state.notifier().unsubscribe(endpoint) {
+        Ok(()) => Json(json!({"ok":true})).into_response(),
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "push_subscription_failed", message, None),
+    }
+}
+async fn push_test(State(state): State<AppState>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") { return refusal; }
+    let body = match push_body(req).await { Ok(body) => body, Err(response) => return response };
+    let endpoint = match body.get("endpoint") {
+        None => None,
+        Some(Value::String(endpoint)) if endpoint.len() <= 2048 => Some(endpoint.as_str()),
+        _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "endpoint: an optional URL of at most 2048 characters", None),
+    };
+    match state.notifier().notify(crate::notify::NewNote::done("", None, "awui", "Notifications work on this device"), endpoint) {
+        Some(note) => Json(note).into_response(),
+        None => error_response(StatusCode::BAD_REQUEST, "bad_push_test", "Cannot record that notification", None),
+    }
 }
 
 /// `POST /api/settings/restart`: only a supervisor can bring the server back.
@@ -9489,6 +9553,30 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     let started_turn = turn.clone();
     tokio::spawn(async move { run_room_turn(runner, room_id, started_turn).await });
     (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": [] }))).into_response()
+}
+
+/// Routine work uses the same room-turn inbox: a validated lead turn is either
+/// enqueued behind an active one or started on the existing Board serial scheduler.
+pub(crate) async fn post_room_turn(state:&AppState,id:&str,text:&str,direct_member_id:&str,turn_id:&str)->Result<(),axum::response::Response>{
+    let direct=vec![direct_member_id.to_string()];
+    if direct.is_empty(){return Err(error_response(StatusCode::CONFLICT,"no_lead","This room has no lead: pick one in its members",None))}
+    if text.trim().is_empty()||text.chars().count()>100_000{return Err(error_response(StatusCode::BAD_REQUEST,"invalid_request","text: must not be empty",None))}
+    let turn=room_turn_view(turn_id,text,&[],&direct,"queued");
+    state.boards().append_records(id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":Vec::<String>::new()})]);
+    if state.boards().runtime_of(id).1.is_some(){
+        let mut queued=state.boards().queue_of(id);
+        queued.push(turn.clone());
+        let queued=state.boards().set_queue(id,queued);
+        state.boards().emit_room(id,json!({"type":"queue","queued":queued}));
+        return Ok(())
+    }
+    let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.boards().set_active(id,Some(turn.clone()),Some(stop));
+    emit_turn(state,id,&turn);
+    let cloned=state.clone();
+    let room=id.to_string();
+    tokio::spawn(async move {run_room_turn(cloned,room,turn).await});
+    Ok(())
 }
 
 /// One turn: its direct responders in rank order, serially; then the next queued turn.

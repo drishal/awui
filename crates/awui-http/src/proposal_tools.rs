@@ -94,7 +94,7 @@ impl Proposals {
         let id=awui_harness::chats::uuid_v4().replace('-',"")[..16].to_string();
         let proposal=Proposal{id,name:name.into(),prompt:prompt.into(),cadence,bot_id,room_id,harness_id:harness,workspace_id:workspace,chat_id:chat.chat_id.clone(),session_id:chat.session_id(),created_at:now(),state:State::Pending,routine_id:None,routine_enabled:None,answered_at:None};
         // Check the real scheduler before the card promises a routine that cannot run.
-        if let Some(reason)=crate::routines::cadence_problem(&save_cadence(&proposal.cadence),now()) {return Err(error("invalid_request",reason))}
+        if let Some(reason)=crate::routines::cadence_problem(&save_cadence(&proposal.cadence),now(),"") {return Err(error("invalid_request",reason))}
         // The answer endpoint is the only saver; a proposal stores no routine.
         {self.store.lock().await}.add(proposal.clone())?;
         let card=awui_orchestrate::propose::card(&proposal,own.as_ref().map(|bot|bot.name.as_str()));
