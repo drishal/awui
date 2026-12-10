@@ -118,6 +118,47 @@ async fn heartbeat_call(state:&AppState,chat:&std::sync::Arc<awui_harness::chats
 
 fn now_ms()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration|duration.as_millis()as i64).unwrap_or(0)}
 
+/// The browser edits the same durable proposal as `plan_workers`; confirmation alone runs it.
+pub async fn get_plan(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
+    let Some(chat)=state.chats().get(&id)else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration()else{return axum::Json(json!({"plan":null})).into_response()};
+    match service.latest_plan(chat).await{Ok(plan)=>axum::Json(json!({"plan":plan})).into_response(),Err(error)=>failure(error)}
+}
+async fn plan_body(req:Request)->Result<Value,Response>{
+    let bytes=body(req).await?;
+    let input:Value=serde_json::from_slice(&bytes).map_err(|_|refusal(StatusCode::BAD_REQUEST,"invalid_request","Expected a JSON object"))?;
+    if input.as_object().is_none_or(|object|object.keys().any(|key|!matches!(key.as_str(),"planId"|"title"|"tasks"|"maxParallel"))){return Err(refusal(StatusCode::BAD_REQUEST,"invalid_request","Only planId, title, tasks and maxParallel are accepted"))}
+    Ok(input)
+}
+pub async fn save_plan(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response{
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.write"){return refusal}
+    let input=match plan_body(req).await{Ok(input)=>input,Err(response)=>return response};
+    let Some(chat)=state.chats().get(&id)else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration()else{return refusal(StatusCode::NOT_IMPLEMENTED,"orchestration_off","Plans are not wired on this server")};
+    let mut args=input;args["action"]=json!("save");
+    match service.call(chat,"plan_workers".into(),args).await{Ok(output)=>(StatusCode::CREATED,axum::Json(json!({"state":output.data["state"],"planId":output.data["planId"],"plan":output.data["plan"]}))).into_response(),Err(error)=>plan_failure(error)}
+}
+pub async fn act_plan(State(state):State<AppState>,Path((id,action)):Path<(String,String)>,req:Request)->Response{
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.write"){return refusal}
+    if !matches!(action.as_str(),"confirm"|"cancel"){return refusal(StatusCode::NOT_FOUND,"not_found","No such plan action")}
+    let bytes=match body(req).await{Ok(bytes)=>bytes,Err(response)=>return response};
+    let input:Value=match serde_json::from_slice(&bytes){Ok(input)=>input,Err(_)=>return refusal(StatusCode::BAD_REQUEST,"invalid_request","Expected a JSON object")};
+    if input.as_object().is_none_or(|object|object.keys().any(|key|key!="planId")){return refusal(StatusCode::BAD_REQUEST,"invalid_request","Only planId is accepted")}
+    let Some(chat)=state.chats().get(&id)else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};
+    let Some(service)=state.orchestration()else{return refusal(StatusCode::NOT_IMPLEMENTED,"orchestration_off","Plans are not wired on this server")};
+    match service.call(chat,"plan_workers".into(),json!({"action":action,"planId":input.get("planId")})).await{Ok(output)=>axum::Json(json!({"state":output.data["state"],"plan":output.data["plan"],"taskIds":output.data["taskIds"]})).into_response(),Err(error)=>plan_failure(error)}
+}
+fn plan_failure(error:OrchestrationError)->Response{
+    let status=match error.code.as_str(){
+        "invalid_plan"|"scope_collision"| "cycle" =>StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown_plan"=>StatusCode::NOT_FOUND,
+        "plan_not_draft"|"plan_failed"=>StatusCode::CONFLICT,
+        _=>return failure(error),
+    };
+    refusal(status,if error.code=="cycle"{"invalid_plan"}else{&error.code},&error.message)
+}
+
 pub async fn list_tasks(State(state):State<AppState>,Path(id):Path<String>,req:Request)->Response {
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
     let Some(chat)=state.chats().get(&id) else{return refusal(StatusCode::NOT_FOUND,"chat_not_found","No such chat")};

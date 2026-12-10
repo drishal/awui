@@ -117,7 +117,7 @@ impl ChatHost for ServerChatHost {
             let session_id = child.session_id().map(SessionId::parse).transpose().map_err(|error| OrchestrationError::new("invalid_session", error.to_string()))?;
             let chat_id = ChatId::parse(&child.chat_id).map_err(|error| OrchestrationError::new("invalid_chat", error.to_string()))?;
             let (settle_tx, settle_rx) = watch::channel(None);
-            self.waiting.lock().unwrap_or_else(|error| error.into_inner()).insert(child.chat_id.clone(), settle_rx);
+            self.waiting.lock().unwrap_or_else(|error| error.into_inner()).insert(child.chat_id.clone(), settle_rx.clone());
             // Subscribe before the engine sends. An immediately-settling fake cannot lose its end.
             let mut events = child.subscribe(None).1;
             tokio::spawn(async move {
@@ -161,6 +161,9 @@ impl ChatHost for ServerChatHost {
                 Some(ChildItem { kind, text: item.get("text").and_then(Value::as_str).unwrap_or("").to_string(), error: item.get("error").and_then(Value::as_str).map(str::to_string) })
             }).collect())
         })
+    }
+    fn settled_status(&self, child: &ChatId) -> Option<ChildSettled> {
+        self.get(child).ok().and_then(|chat|match chat.status(){Status::Idle=>Some(ChildSettled::Done),Status::Error|Status::Disposed=>Some(ChildSettled::Failed),_=>None})
     }
     fn subscribe_settled(&self, child: &ChatId) -> HostFuture<'_, watch::Receiver<Option<ChildSettled>>> {
         let receiver = self.waiting.lock().unwrap_or_else(|error| error.into_inner()).get(child.as_str()).cloned();
@@ -482,6 +485,7 @@ impl OrchestrationService {
         chat.replace_delegated(views,false);
     }
     pub async fn sync_chat(&self, chat: &Arc<Chat>) { self.announce().await; let _ = chat; }
+    pub async fn latest_plan(&self,chat:Arc<Chat>)->Result<Option<awui_orchestrate::plan_store::StoredPlan>,OrchestrationError>{let context=self.context(chat).await;Ok(self.inner.plans.lock().await.latest_for(&context.caller).cloned())}
     pub async fn tasks_json(&self, chat: &Arc<Chat>) -> Vec<Value> {
         let context = self.context(chat.clone()).await;
         let engine = self.inner.engine.lock().await;

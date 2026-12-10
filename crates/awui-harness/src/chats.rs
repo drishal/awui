@@ -2866,7 +2866,17 @@ impl Chats {
 
     /// A hidden reader must run read-only, even though it is not shown as a side chat.
     pub fn create_read_only(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo) -> Arc<Chat> {
-        self.create_with_options(adapter, workspace, None, Vec::new(), Some(crate::types::OpenChat { read_only: adapter.capabilities().supports_read_only_open, ..Default::default() }))
+        self.create_bare(adapter,workspace,true)
+    }
+
+    /// Open a seed the adapter has already saved as a distinct native session. There is one writer:
+    /// if another chat claimed it while the seed was written, attach to that chat instead.
+    pub fn create_seeded(&self,adapter:&dyn Adapter,workspace:WorkspaceInfo,native:&str,read_only:bool)->Arc<Chat>{
+        if let Some(existing)=self.live_for(adapter.id(),native) {return existing;}
+        let history=adapter.history(std::path::Path::new(&workspace.path),native);
+        let mut options=adapter.open_options(std::path::Path::new(&workspace.path));
+        options.read_only=read_only&&adapter.capabilities().supports_read_only_open;
+        self.create_with_options(adapter,workspace,Some(native),history,Some(options))
     }
 
     /// A side question receives no awui tools and uses read-only mode when the harness supports it.
@@ -3022,15 +3032,23 @@ impl Chats {
         chat
     }
 
-    /// Continue a chat in a fresh one, carrying its whole record across.
-    ///
-    /// The reference's rotation opens a new harness session from a seed transcript
-    /// (`adapter.seedChat`). This port's only adapter is the in-process fake, whose
-    /// "session" is the item list itself, so carrying every item over is the same
-    /// rotation: the conversation continues and nothing is dropped. A real harness
-    /// would need the seed writer, and this must be revisited when one is ported.
-    pub fn rotate(&self, source: &Arc<Chat>) -> Arc<Chat> {
-        self.fork(source, u32::MAX)
+    /// Continue in a fresh native session. Only the adapter writes its own new store; the source
+    /// session remains untouched. A snapshot is read before the new prompt can change anything.
+    pub fn rotate(&self, source: &Arc<Chat>, adapter: &dyn Adapter) -> Result<Arc<Chat>,String> {
+        let snapshot = source.snapshot();
+        let seed = crate::handoff::to_seed(&source.items(),Some(source.title()),snapshot.get("todos").and_then(Value::as_array).cloned().unwrap_or_default(),None,None,false);
+        if seed.is_empty() { return Err("There is nothing to carry over yet".into()); }
+        let native = adapter.seed_session(std::path::Path::new(&source.workspace.path),&seed)?;
+        let history = adapter.history(std::path::Path::new(&source.workspace.path),&native);
+        let fresh = self.create_with(adapter,source.workspace.clone(),Some(&native),history);
+        let mut patch = serde_json::Map::new();
+        let config = source.config_json();
+        let capabilities = adapter.capabilities();
+        if capabilities.supports_model_selection && let Some(model) = config.get("model").and_then(Value::as_str) { patch.insert("model".into(),json!(model)); }
+        if capabilities.supports_thinking_level && let Some(level) = config.get("thinkingLevel").and_then(Value::as_str) { patch.insert("thinkingLevel".into(),json!(level)); }
+        if !patch.is_empty() { let _ = fresh.set_config(&Value::Object(patch)); }
+        if capabilities.supports_rename && let Some(title) = seed.title { fresh.rename(&title); }
+        Ok(fresh)
     }
 
     /// The newest overview id, which a lagging receiver resubscribes from.
@@ -3081,25 +3099,6 @@ impl Chats {
     /// row, not from a refetch: without it the room exists and never appears.
     pub fn announce_room(&self, room: serde_json::Value) {
         self.overview.emit_room(room);
-    }
-
-    /// Branch a chat at user turn `through` into a new session of the same project.
-    pub fn fork(&self, source: &Arc<Chat>, through: u32) -> Arc<Chat> {
-        let mut kept = Vec::new();
-        let mut turn = 0;
-        for item in source.items() {
-            if item.get("kind").and_then(|k| k.as_str()) == Some("user") {
-                turn += 1;
-                if turn > through {
-                    break;
-                }
-            }
-            kept.push(item);
-        }
-        let adapter = FakeAdapter::new(Some(&source.harness_id), Some(&source.harness_id));
-        let chat = self.create(&adapter, source.workspace.clone());
-        chat.seed(kept);
-        chat
     }
 
     pub fn get(&self, chat_id: &str) -> Option<Arc<Chat>> {
@@ -3706,7 +3705,7 @@ mod tests {
         let kept = chat.items();
         assert!(kept.len() >= 2, "a prompt and an answer: {}", kept.len());
 
-        let fresh = chats.rotate(&chat);
+        let fresh = chats.rotate(&chat,&FakeAdapter::default()).expect("the fake accepts a native seed");
         assert_ne!(fresh.chat_id, chat.chat_id, "a rotation is a new chat");
         assert_eq!(fresh.workspace.id, chat.workspace.id, "same project");
         assert_eq!(fresh.harness_id, chat.harness_id, "same harness");

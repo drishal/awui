@@ -263,9 +263,6 @@ impl DispatchContext {
 #[derive(Default)]
 pub struct ToolServices {
     pub decisions: Option<DecisionStore>,
-    /// Live task ids to observe until each one settles, supplied by a ChatHost-aware adapter.
-    /// No native negotiation or harness child management is hidden in this pure dispatcher.
-    pub wait_tasks: Option<fn(Vec<crate::TaskId>, u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), OrchestrationError>> + Send + 'static>>>,
     pub plans: PlanStore,
     pub residents: Option<ResidentStore>,
     /// awui-http resumes the named ordinary chat by its stored native session. There is no
@@ -462,8 +459,7 @@ pub async fn dispatch<H: ChatHost, S: crate::store::TaskStore>(
                             if assigned.task.outcome != Some(crate::TaskOutcome::Done) { wave_ids.push(assigned.task.id.clone()); }
                         }
                         if !wave_ids.is_empty() {
-                            let wait_tasks = services.wait_tasks.ok_or_else(|| OrchestrationError::new("unsupported", "The adapter must supply settled-task observation for a live plan worker"))?;
-                            wait_tasks(wave_ids.clone(), MAX_WAIT_MS).await?;
+                            for id in &wave_ids{engine.observe_settled(id,MAX_WAIT_MS).await?;}
                             for id in wave_ids {
                                 if engine.ledger.task(&id).is_some_and(|task| task.state.is_live() || task.outcome != Some(crate::TaskOutcome::Done)) {
                                     let failed = services.plans.own_mut(&context.caller, &plan_id)?;

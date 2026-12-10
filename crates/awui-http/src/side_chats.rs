@@ -349,9 +349,13 @@ impl SideChats {
         let records: Vec<SideChatRecord> = self.records.lock().map(|records| records.clone()).unwrap_or_default();
         let hidden: Vec<String> = self.hidden.lock().map(|hidden| hidden.iter().cloned().collect()).unwrap_or_default();
         let text = serde_json::to_string(&json!({ "records": records, "hidden": hidden })).unwrap_or_default();
-        let tmp = file.with_extension("json.tmp");
-        if std::fs::write(&tmp, text.as_bytes()).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
+        let tmp = file.with_extension(format!("json.{}.tmp",std::process::id()));
+        if let Some(parent)=file.parent(){let _=std::fs::create_dir_all(parent);}
+        let mut options=std::fs::OpenOptions::new();options.write(true).create(true).truncate(true);
+        #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+        if let Ok(mut held)=options.open(&tmp){
+            use std::io::Write as _;
+            if held.write_all(text.as_bytes()).and_then(|_|held.sync_all()).is_ok(){let _=std::fs::rename(&tmp,file);}else{let _=std::fs::remove_file(&tmp);}
         }
     }
 }

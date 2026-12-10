@@ -22,7 +22,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::Json;
 use axum::extract::Request;
 use serde_json::{Value, json};
@@ -44,9 +44,7 @@ pub fn routes() -> Router<AppState> {
     // The review pair is implemented by orchestration_routes; the other guards stay.
         // The chat's own reads whose store this server does not keep yet.
         .route("/api/chats/{id}/accounts", get(chat_empty_accounts))
-        .route("/api/chats/{id}/plans", get(chat_empty_plans))
         .route("/api/chats/{id}/second-opinion", get(chat_empty_opinion))
-        .route("/api/chats/{id}/rotate", post(chat_rotate))
 }
 
 /// The refusal shape, for the guards below.
@@ -323,20 +321,6 @@ async fn chat_empty_commands(
     empty_chat_read(&state, &id, json!({ "commands": [] }))
 }
 
-/// `GET /api/chats/{id}/plans`: the plans this chat's calls handed over.
-async fn chat_empty_plans(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    // The reference answers one worker proposal, not a list: `plan: null` is "none".
-    empty_chat_read(&state, &id, json!({ "plan": null }))
-}
-
-
 
 /// `GET /api/chats/{id}/second-opinion`: the other harness this chat asked.
 async fn chat_empty_opinion(
@@ -363,36 +347,6 @@ async fn chat_models_refresh(
     empty_chat_read(&state, &id, json!({ "ok": true }))
 }
 
-/// `POST /api/chats/{id}/rotate`: continue this chat in a fresh one, carrying its
-/// whole record across. Only a settled chat with something in it can be carried.
-async fn chat_rotate(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    let Some(chat) = state.chats().get(&id) else {
-        return chat_not_found();
-    };
-    // A running chat would rotate mid-answer.
-    if !matches!(chat.status(), awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error) {
-        return refusal(409, "busy", "Wait until the agent is idle");
-    }
-    if chat.items().is_empty() {
-        return refusal(400, "empty_seed", "There is nothing to carry over yet");
-    }
-    let fresh = state.chats().rotate(&chat);
-    state.chats().announce(&fresh);
-    (
-        StatusCode::CREATED,
-        Json(json!({ "snapshot": fresh.snapshot() })),
-    )
-        .into_response()
-}
-
-
 // --- conversations this server cannot continue ------------------------------
 
 /// A chat route whose feature is not ported: a live chat says so, a disposed one
@@ -401,65 +355,6 @@ fn not_ported_for_chat(state: &AppState, id: &str, code: &'static str, message: 
     with_live_chat(state, id, || refusal(501, code, message))
 }
 
-/// `DELETE /api/chats/{id}/handoff`: take back a session handed to a native CLI.
-async fn chat_handoff(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    not_ported_for_chat(&state, &id, "handoff_not_ported", "Handing a session to a native CLI is not ported")
-}
-
-/// `POST /api/chats/{id}/restart`: start the harness child again.
-async fn chat_restart(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    not_ported_for_chat(&state, &id, "restart_not_ported", "Restarting a chat's harness is not ported")
-}
-
-/// `GET /api/chats/{id}/side`: the side chats asked beside this one.
-async fn chat_side(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    not_ported_for_chat(&state, &id, "side_not_ported", "Side chats are not ported")
-}
-
-/// `DELETE /api/chats/{id}/side`: discard the side chat this pane shows.
-async fn chat_side_delete(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    not_ported_for_chat(&state, &id, "side_not_ported", "Side chats are not ported")
-}
-
-/// `DELETE /api/chats/{id}/side/{sideId}`: discard one named side chat.
-async fn chat_side_delete_one(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _side_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    not_ported_for_chat(&state, &id, "side_not_ported", "Side chats are not ported")
-}
 
 #[cfg(test)]
 mod tests {

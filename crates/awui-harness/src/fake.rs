@@ -96,6 +96,7 @@ fn fake_capabilities(id: &str) -> Capabilities {
     // Both stand-ins resume from their session file in the reference; Fake B is the one the
     // suite switches to for its missing features, this among them.
     caps.supports_resume_command = id != "fake-b";
+    if matches!(id,"fake-brief"|"fake-no-seed") { caps.supports_fork = false; caps.supports_handoff = false; }
     if id == "awui" {
         caps.read_only_harness = true;
         caps.web_only = true;
@@ -438,6 +439,14 @@ impl Adapter for FakeAdapter {
         rows.sort_by(|a, b| b.updated_at.unwrap_or(0).cmp(&a.updated_at.unwrap_or(0)));
         rows.truncate(limit);
         rows
+    }
+    /// A portable record becomes a separate fake session, exactly as a real adapter's seed file does.
+    fn seed_session(&self, cwd: &std::path::Path, seed: &crate::handoff::Seed) -> Result<String,String> {
+        let id = new_session_id();
+        let records = crate::history::messages_items(&crate::handoff::session_entries(seed).into_iter().filter_map(|entry| entry.get("message").cloned()).collect::<Vec<_>>());
+        self.sessions.lock().map_err(|_| "session lock poisoned".to_string())?.insert(id.clone(),records);
+        self.meta.lock().map_err(|_| "session lock poisoned".to_string())?.insert(id.clone(),(cwd.to_string_lossy().to_string(),now_millis()));
+        Ok(id)
     }
     /// Copy a prefix of the native transcript into a new session, leaving the source unchanged.
     fn fork_session(&self, cwd: &std::path::Path, native_id: &str, through_turns: u32) -> Result<String,String> {
