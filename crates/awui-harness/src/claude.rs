@@ -388,6 +388,8 @@ struct Rpc {
     exited: AtomicBool,
     stderr: Mutex<String>,
     exit_listeners: Mutex<Vec<Arc<dyn Fn(String) + Send + Sync>>>,
+    /// Retained until all callers read the exit. A receiver disconnect must not hide this failure.
+    exit_message: Mutex<Option<String>>,
 }
 impl Rpc {
     fn write(&self, frame: &Value) -> Result<(), String> {
@@ -413,7 +415,7 @@ impl Rpc {
                 self.pending.lock().ok().map(|mut pending| pending.remove(&id));
                 Err(format!("claude did not answer {}", request.get("subtype").and_then(Value::as_str).unwrap_or("the request")))
             }
-            Err(RecvTimeoutError::Disconnected) => Err("claude stopped before answering".to_string()),
+            Err(RecvTimeoutError::Disconnected) => Err(self.exit_message.lock().ok().and_then(|message| message.clone()).unwrap_or_else(|| "claude stopped before answering".to_string())),
         }
     }
 
@@ -436,6 +438,7 @@ impl Rpc {
         }
         let reason = self.reason();
         let message = if reason.is_empty() { detail } else { format!("{detail}: {reason}") };
+        if let Ok(mut exit_message) = self.exit_message.lock() { *exit_message = Some(message.clone()); }
         if let Ok(mut pending) = self.pending.lock() {
             for (_, tx) in pending.drain() {
                 let _ = tx.send(Err(message.clone()));
@@ -1171,6 +1174,7 @@ impl Adapter for ClaudeAdapter {
             exited: AtomicBool::new(false),
             stderr: Mutex::new(String::new()),
             exit_listeners: Mutex::new(Vec::new()),
+            exit_message: Mutex::new(None),
         });
         let fold = Arc::new(Fold {
             state: Mutex::new(State { session: session.clone(), model: Some("default".to_string()), permission_mode: "default".to_string(), ..State::default() }),
@@ -1535,6 +1539,7 @@ impl ClaudeChat {
             exited: AtomicBool::new(true),
             stderr: Mutex::new(String::new()),
             exit_listeners: Mutex::new(Vec::new()),
+            exit_message: Mutex::new(None),
         });
         let fold = Arc::new(Fold { state: Mutex::new(State { session: session.clone(), permission_mode: "default".to_string(), ..State::default() }), events: events.clone(), compact: Mutex::new(None) });
         ClaudeChat { native_id: Arc::new(Mutex::new(session)), rpc, fold, events, cwd: PathBuf::new(), env: Default::default(), cache_file: Mutex::new(None) }
@@ -1905,6 +1910,12 @@ fn start(chat: &ClaudeChat, rpc: &Rpc, fold: &Fold, resumed: Option<Resumed>, se
     }
     read_context(rpc, fold);
     let _ = session;
+    // A child may exit after initialize, settings, or the context request. Never hand out a live
+    // session on a closed control wire merely because startup's earlier RPC replies looked valid.
+    if rpc.exited.load(Ordering::SeqCst) {
+        let error = rpc.exit_message.lock().ok().and_then(|message| message.clone()).unwrap_or_else(|| "claude stopped during startup".to_string());
+        return Err(error);
+    }
     fold.emit(HarnessEvent::Session { native_id: chat.session() });
     Ok(())
 }
@@ -2010,6 +2021,7 @@ mod tests {
         chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant")
             && item.get("text").and_then(Value::as_str).is_some_and(|said| said.contains(text)))
     }
+
 
     /// Open through the registry: a real child whose events the chat folds into awui's own items.
     async fn open(adapter: &ClaudeAdapter, cwd: &Path, options: crate::types::OpenChat) -> Arc<Chat> {
