@@ -40,6 +40,23 @@ fn chunk_delay() -> Duration {
     }
 }
 
+/// A fixture runs its render extension against the same real HTTP endpoint the extension uses.
+fn post_render(endpoint:&str,token:&str,body:&serde_json::Value)->Result<serde_json::Value,String>{
+    use std::io::{Read,Write};
+    let rest=endpoint.strip_prefix("http://").ok_or_else(||"The render endpoint is not loopback HTTP".to_string())?;
+    let (authority,path)=rest.split_once('/').ok_or_else(||"The render endpoint has no route".to_string())?;
+    let path=format!("/{path}");
+    let mut stream=std::net::TcpStream::connect(authority).map_err(|error|error.to_string())?;
+    let options=serde_json::json!({"html":body["html"],"title":body["title"],"height":body["height"]});
+    let request=format!("POST {path} HTTP/1.1\r\nHost: {authority}\r\nX-Awui-Render-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{options}",options.to_string().len());
+    stream.write_all(request.as_bytes()).map_err(|error|error.to_string())?;
+    let mut response=String::new();stream.read_to_string(&mut response).map_err(|error|error.to_string())?;
+    let status=response.split_once(' ').and_then(|(_,rest)|rest.split_once(' ')).map(|(status,_)|status).unwrap_or("");
+    let body=response.split_once("\r\n\r\n").map(|(_,body)|body).unwrap_or("");
+    if status!="200" {return Err(format!("render endpoint returned {status}"));}
+    serde_json::from_str(body).map_err(|error|error.to_string())
+}
+
 /// A harness whose chats run scripts.
 #[derive(Debug, Clone)]
 pub struct FakeAdapter {
@@ -151,6 +168,7 @@ impl FakeAdapter {
             FakeChat {
                 adapter: self.clone(),
                 native_id,
+                render_endpoint:None,
                 tx,
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 forms: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -324,6 +342,7 @@ const CODEMODE_SOURCE: &str = "// Find where the session list is sorted, then ch
 pub struct FakeChat {
     pub adapter: FakeAdapter,
     pub native_id: String,
+    render_endpoint:Option<(String,String)>,
     tx: mpsc::UnboundedSender<HarnessEvent>,
     /// The list a "todo" run writes, and the list a chat reads back.
     todos: std::sync::Arc<std::sync::Mutex<Vec<TodoItem>>>,
@@ -457,6 +476,10 @@ impl Adapter for FakeAdapter {
             let _=&options;
         }
         let (mut chat, rx) = FakeAdapter::open(self, resume);
+        chat.render_endpoint=options.tool_env.as_ref().and_then(|env| {
+            let get=|name:&str|env.iter().find(|(key,_)|key==name).map(|(_,value)|value.to_string());
+            Some((get("AWUI_RENDER_URL")?,get("AWUI_RENDER_TOKEN")?))
+        });
         chat.cwd = cwd.to_string_lossy().to_string();
         if let Ok(mut meta) = self.meta.lock() {
             meta.insert(chat.native_id.clone(), (chat.cwd.clone(), now_millis()));
@@ -756,6 +779,7 @@ impl FakeChat {
         let forms = std::sync::Arc::clone(&self.forms);
         let board_forms=forms.clone();
         let board_state=self.adapter.render_root.clone();
+        let board_render=self.render_endpoint.clone();
         let interactive = self.adapter.capabilities().supports_interactive_requests;
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -782,24 +806,20 @@ impl FakeChat {
                 interjected: false,
             });
             send(HarnessEvent::Busy);
-            if let Some(root)=board_state.as_ref().filter(|_|word(&text,"htmlrender")) {
-                if let Ok(page)=awui_core::html_render::save(root,"<html><body><h1>Team report</h1></body></html>","Team report",400.0) {
+            if word(&text,"htmlrender")||word(&text,"roomwork") {
+                let document=serde_json::json!({"html":"<html><body><h1>Team report</h1></body></html>","title":"Team report","height":400});
+                let page=board_render.as_ref().and_then(|(url,token)|post_render(url,token,&document).ok()).or_else(||board_state.as_ref().and_then(|root|awui_core::html_render::save(root,document["html"].as_str().unwrap_or(""),"Team report",400.0).ok()));
+                if let Some(page)=page {
+                    let reference=serde_json::json!({"id":page["id"],"title":"Team report","height":400});
                     let id="fake-render-1".to_string();
                     send(HarnessEvent::ToolStart{tool_call_id:id.clone(),name:"render_html".into(),args:serde_json::json!({"title":"Team report"})});
-                    send(HarnessEvent::ToolEnd{tool_call_id:id,output:"Published Team report".into(),is_error:false,details:Some(serde_json::json!({"htmlRender":page}))});
-                    board_say(&send,&model_name,"Published Team report.".into());send(HarnessEvent::Settled);return;
+                    send(HarnessEvent::ToolEnd{tool_call_id:id,output:"Published Team report".into(),is_error:false,details:Some(serde_json::json!({"htmlRender":reference}))});
                 }
+                if word(&text,"htmlrender") {board_say(&send,&model_name,"Published Team report.".into());send(HarnessEvent::Settled);return;}
             }
             if let Some(task)=board_task(&text).map(str::to_string){
                 let (name,handle,permitted)=board_identity(&text);
                 if word(&task,"roomwork") {
-                    if let Some(root)=board_state.as_ref()
-                        && let Ok(page)=awui_core::html_render::save(root,"<html><body><h1>Team report</h1></body></html>","Team report",400.0)
-                    {
-                        let id="board-render-1".to_string();
-                        send(HarnessEvent::ToolStart{tool_call_id:id.clone(),name:"render_html".into(),args:serde_json::json!({"title":"Team report"})});
-                        send(HarnessEvent::ToolEnd{tool_call_id:id,output:"Published Team report".into(),is_error:false,details:Some(serde_json::json!({"htmlRender":page}))});
-                    }
                     board_say(&send,&model_name,format!("{name} (@{handle}) read the report; nothing blocks the plan."));
                     send(HarnessEvent::Settled);
                     return;

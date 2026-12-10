@@ -13,6 +13,7 @@ pub use awui_orchestrate::lifecycle::DelegateRequest;
 /// An in-process harness's only delegation transport: the server turns the event into the
 /// same stored task its token-gated endpoint creates, rather than a shadow in-memory row.
 pub type ToolEnvHook = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
+pub type RenderEnvHook = Arc<dyn Fn(&str) -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 use crate::types::{Adapter, LiveChat};
@@ -2730,6 +2731,7 @@ pub struct Chats {
     self_ref: std::sync::OnceLock<std::sync::Weak<Chats>>,
     delegate_hook: std::sync::OnceLock<DelegateHook>,
     tool_env_hook: std::sync::OnceLock<ToolEnvHook>,
+    render_env_hook:std::sync::OnceLock<RenderEnvHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
 }
 
@@ -2766,6 +2768,7 @@ impl Chats {
             self_ref: std::sync::OnceLock::new(),
             delegate_hook: std::sync::OnceLock::new(),
             tool_env_hook: std::sync::OnceLock::new(),
+            render_env_hook:std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
         }
     }
@@ -2801,6 +2804,7 @@ impl Chats {
     }
     /// Mint credentials for an ordinary open; a bare internal open never invokes this hook.
     pub fn set_tool_env_hook(&self, hook: ToolEnvHook) { let _ = self.tool_env_hook.set(hook); }
+    pub fn set_render_env_hook(&self, hook: RenderEnvHook) { let _=self.render_env_hook.set(hook); }
     /// Attach the exact reserved token to its just-created chat, rather than guessing a caller.
     pub fn set_chat_open_hook(&self, hook: ChatOpenHook) { let _ = self.chat_open_hook.set(hook); }
     /// Bind the exact reserved token to the registry's own chat id after registration.
@@ -2868,6 +2872,10 @@ impl Chats {
             }
             options
         });
+        if let Some(hook)=self.render_env_hook.get().and_then(|hook|hook(&chat_id)) {
+            let env=options.tool_env.get_or_insert_with(Vec::new);
+            for (name,value) in hook {if let Some(existing)=env.iter_mut().find(|(own,_)|own==&name){existing.1=value}else{env.push((name,value));}}
+        }
         let orchestration_token = if bare_launch { None } else { options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone())) };
         options.deferred = resume.is_some() && !history.is_empty();
         let (live, mut rx) = adapter.open(resume,std::path::Path::new(&workspace.path),options.clone());

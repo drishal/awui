@@ -16,6 +16,7 @@ struct App {
     base: String,
     state: AppState,
     project: std::path::PathBuf,
+    render_env:std::sync::Arc<std::sync::Mutex<Vec<Vec<(String,String)>>>>,
     handle: tokio::task::JoinHandle<()>,
 }
 impl Drop for App {
@@ -40,8 +41,10 @@ async fn fixture() -> App {
     let config = awui_core::config::load_config(&env, None).unwrap();
     let chats = Arc::new(Chats::new());
     chats.set_self();
+    let render_env=std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut fake=FakeAdapter::default().with_render_root(&state);fake.credential_recorder=Some(render_env.clone());
     let adapters: Vec<Arc<dyn Adapter>> = vec![
-        Arc::new(FakeAdapter::default().with_render_root(&state)),
+        Arc::new(fake),
         Arc::new(FakeAdapter::new(Some("fake-b"),Some("fake-b")).with_render_root(&state)),
     ];
     let (workspaces, _) =
@@ -89,6 +92,7 @@ async fn fixture() -> App {
         base,
         state,
         project,
+        render_env,
         handle,
     }
 }
@@ -102,6 +106,15 @@ async fn raw(app:&App,path:&str,headers:&[(&str,&str)])->(u16,String){
         let mut pending=Vec::new();let mut buf=[0u8;65536];
         if let Ok(count) = std::io::Read::read(&mut response.into_body().into_reader(),&mut buf) {pending.extend_from_slice(&buf[..count]);}
         (status,String::from_utf8_lossy(&pending).into_owned())
+    }).await.unwrap()
+}
+
+async fn token_call(app:&App,path:&str,body:Value,token:&str)->(u16,Value){
+    let url=format!("{}{}",app.base,path);let body=body.to_string();let token=token.to_string();
+    tokio::task::spawn_blocking(move||{
+        let agent=ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+        let response=agent.run(ureq::http::Request::builder().method("POST").uri(url).header("Host","127.0.0.1").header("Content-Type","application/json").header("X-Awui-Render-Token",token).body(body).unwrap()).unwrap();
+        let status=response.status().as_u16();let body=response.into_body().read_to_string().unwrap_or_default();(status,serde_json::from_str(&body).unwrap_or(json!({"raw":body})))
     }).await.unwrap()
 }
 
@@ -119,6 +132,23 @@ async fn call_with_cookie(app:&App,method:&str,path:&str,body:Option<Value>,cook
         (status,serde_json::from_str(&text).unwrap_or(json!({"raw":text})),set_cookie)
     }).await.unwrap()
 }
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn render_route_bounds_documents_and_requires_its_own_chat_token(){
+    let app=fixture().await;let opened=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await.1;
+    let chat=call(&app,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":opened["id"]}))).await.1;let id=chat["chatId"].as_str().unwrap();
+    let request=app.render_env.lock().unwrap().last().unwrap().clone();
+    let token=request.iter().find(|(name,_)|name=="AWUI_RENDER_TOKEN").unwrap().1.clone();
+    let url=request.iter().find(|(name,_)|name=="AWUI_RENDER_URL").unwrap().1.clone();assert!(url.ends_with(&format!("/api/render/{id}")));
+    assert_eq!(token_call(&app,&format!("/api/render/{id}"),json!({"html":"<html><h1>Saved</h1></html>","title":"Saved","height":400}),"invalid").await.0,403);
+    let saved=token_call(&app,&format!("/api/render/{id}"),json!({"html":"<html><h1>Saved</h1></html>","title":"Saved","height":400}),&token).await;
+    assert_eq!(saved.0,200,"{saved:?}");let render=saved.1["id"].as_str().unwrap();assert_eq!(render.len(),32);
+    assert_eq!(call(&app,"POST",&format!("/api/chats/{id}/messages"),Some(json!({"text":"htmlrender"}))).await.0,202);
+    let started=Instant::now();let render=loop{if let Some(id)=app.state.chats().get(id).and_then(|chat|chat.items().into_iter().find(|item|item["htmlRender"]["id"].is_string())).and_then(|item|item["htmlRender"]["id"].as_str().map(str::to_string)){break id;}assert!(started.elapsed()<Duration::from_secs(10),"no saved render link");tokio::time::sleep(Duration::from_millis(20)).await;};
+    let (status,doc)=raw(&app,&format!("/api/chats/{id}/html-render/{render}"),&[]).await;assert_eq!(status,200,"doc body {doc}");assert!(doc.contains("Team report"));
+    let oversized=token_call(&app,&format!("/api/render/{id}"),json!({"html":"x".repeat(512*1024+1),"title":"Too large","height":400}),&token).await;assert_eq!(oversized.0,400);
+    let (status,_not_yours)=raw(&app,&format!("/api/chats/{}/html-render/{render}",awui_harness::chats::uuid_v4()),&[]).await;assert_eq!(status,404);
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn room_spend_and_daily_bot_caps_refuse_new_work_before_recording_it(){
     let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();

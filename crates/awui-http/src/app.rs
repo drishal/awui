@@ -86,6 +86,7 @@ struct Inner {
     terminals: Arc<Terminals>,
     invites: InviteStore,
     guests: GuestStore,
+    render_tokens:std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String,String>>>,
     pages: crate::pinned_pages::PinnedPages,
     boards: std::sync::Arc<Board>,
     prompts: SavedPrompts,
@@ -236,6 +237,7 @@ impl AppState {
         let orchestration = options.orchestration.clone();
         let chats = options.chats.clone();
         boards.attach_chats(chats.clone());
+        let render_tokens=std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<String,String>::new()));
         let state = Self {
             inner: Arc::new(Inner {                options,
                 normalizer,
@@ -243,6 +245,7 @@ impl AppState {
                 terminals,
                 invites,
                 guests,
+                render_tokens:render_tokens.clone(),
                 pages:crate::pinned_pages::PinnedPages::open(Some(state_dir.join("pinned-pages.json"))),
                 boards:std::sync::Arc::new(boards),
                 prompts,
@@ -270,23 +273,30 @@ impl AppState {
             }),
         };
         state.ensure_pr_watch_polling();
-        state.install_orchestration_hooks();
+        state.install_chat_hooks();
         if let Some(service)=state.orchestration(){service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
     }
 
-    fn install_orchestration_hooks(&self) {
+    fn install_chat_hooks(&self) {
         let credentials = self.inner.orchestration.clone();
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
-        let Some(service) = self.inner.orchestration.as_ref().cloned() else { return };
-        let launch = service.clone();
+        let render_tokens=self.inner.render_tokens.clone();
+        let port=self.inner.options.config.port;
+        self.chats().set_render_env_hook(std::sync::Arc::new(move |chat_id| {
+            let token=rand::random::<[u8;32]>().iter().map(|byte|format!("{byte:02x}")).collect::<String>();
+            if let Ok(mut tokens)=render_tokens.lock(){tokens.insert(token.clone(),chat_id.to_string());}
+            Some(vec![("AWUI_RENDER_TOKEN".into(),token),("AWUI_RENDER_URL".into(),format!("http://127.0.0.1:{port}/api/render/{chat_id}"))])
+        }));
+        let Some(launch) = self.inner.orchestration.as_ref().cloned() else { return };
+        let delegate=launch.clone();
         self.chats().set_tool_env_hook(std::sync::Arc::new(move || {
             if !launch.enabled() { return None; }
             if let Err(error) = launch.write_catalogue() { eprintln!("awui orchestration catalogue: {error}"); }
             let (token, url) = launch.mint();
             Some(vec![("AWUI_ORCH_TOKEN".into(), token), ("AWUI_ORCH_URL".into(), url), ("AWUI_ORCH_TOOLS_FILE".into(), launch.catalogue_file().to_string_lossy().into_owned())])
         }));
-        self.chats().set_delegate_hook(std::sync::Arc::new(move |parent, request| service.handle_delegate(parent, request)));
+        self.chats().set_delegate_hook(std::sync::Arc::new(move |parent, request| delegate.handle_delegate(parent, request)));
     }
 
     pub fn build(&self) -> &str { &self.inner.build }
@@ -811,6 +821,8 @@ pub fn build_app(
         .route("/api/chats/{id}", get(get_chat))
         .route("/api/chats/{id}/events", get(chat_events))
         .route("/api/presence", post(presence))
+        .route("/api/render", post(render_document))
+        .route("/api/render/{id}", post(render_document))
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/chats/{id}/fork",post(fork_chat))
         .route("/api/chats/{id}/branches",get(chat_branches))
@@ -2730,6 +2742,26 @@ async fn get_chat(
 }
 
 /// `POST /api/chats/{id}/messages { text }`: accepted, then streamed.
+/// The render tool saves a bounded immutable document to this chat's own store.
+async fn render_document(State(state):State<AppState>,path:Option<axum::extract::Path<String>>,req:Request)->Response {
+    let token=req.headers().get("x-awui-render-token").and_then(|value|value.to_str().ok()).unwrap_or("");
+    let chat_id=path.map(|path|path.0);
+    let chat=state.inner.render_tokens.lock().ok().and_then(|tokens|tokens.get(token).cloned()).and_then(|id|{
+        if chat_id.as_deref().is_some_and(|expected|expected!=id) {None} else {state.chats().get(&id)}
+    });
+    let Some(chat)=chat else{return error_response(StatusCode::FORBIDDEN,"bad_render_token","Not a live chat's render token",None);};
+    let body=match object_body(req,600*1024).await{Ok(body)=>body,Err(response)=>return response};
+    let title=body.get("title").and_then(Value::as_str).unwrap_or("HTML").trim().to_string();
+    let Some(html)=body.get("html").and_then(Value::as_str)else{return error_response(StatusCode::BAD_REQUEST,"bad_render","Empty or oversized HTML document",None);};
+    let Some(height)=body.get("height").and_then(Value::as_f64)else{return error_response(StatusCode::BAD_REQUEST,"bad_render","The page height must be numeric",None);};
+    let reference=match crate::html_render::save(&state.config().state_dir,html,&title,height){Ok(reference)=>reference,Err(error)=>return error_response(StatusCode::BAD_REQUEST,"bad_render",error.as_str(),None)};
+    if let Some((bot_id,_,_))=chat.bot_identity() {
+        let owner=crate::pinned_pages::Owner{kind:crate::pinned_pages::OwnerKind::Bot,id:bot_id.clone()};
+        if let Err(error)=state.pages().add(&owner,reference.clone(),"chat",crate::security::now_ms(),true).await {eprintln!("awui pages: page version could not be saved: {}",error.message);}
+    }
+    Json(json!({"id":reference["id"],"url":format!("/api/chats/{}/html-render/{}",chat.chat_id,reference["id"].as_str().unwrap_or(""))})).into_response()
+}
+
 async fn send_message(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
