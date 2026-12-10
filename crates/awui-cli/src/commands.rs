@@ -15,7 +15,7 @@ pub struct RunOptions {
 
 /// The server's no-argument startup remains untouched and no unknown word falls through to it.
 pub fn is_subcommand(command: &str) -> bool {
-    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "inspect" | "logs" | "attach" | "doctor" | "install" | "uninstall")
+    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "inspect" | "logs" | "attach" | "doctor" | "install" | "uninstall" | "setup" | "desktop" | "tui" | "tern" | "--tern")
 }
 
 /// Run a recognized command. Its exit code stays small and portable for std::process::ExitCode.
@@ -32,6 +32,12 @@ pub fn run_command(
     let code = match name.as_str() {
         "run" | "send" | "wait" | "chats" | "inspect" | "logs" | "attach" => crate::headless::run(args, env, context, out, err)?,
         "doctor" => crate::doctor::run(&args[1..], env, out, err),
+        "setup" => crate::mcp_setup::run(&args[1..], env, context.current_exe, out, err),
+        "desktop" => crate::desktop::run(&args[1..], env, context.current_exe, out, err),
+        "tui" | "tern" | "--tern" => {
+            let Some(request) = crate::clients::client_command(args, "awui") else { return Err("cannot select the native client".into()) };
+            crate::clients::run(&request, context.current_exe, env, &mut crate::clients::ProcessSpawner, err)
+        }
         "mcp" => crate::mcp::run_stdio(),
         "install" | "uninstall" => crate::service::run(args, env, context.options, context.current_exe, out, err),
         _ => return Err(format!("unknown command {name}")),

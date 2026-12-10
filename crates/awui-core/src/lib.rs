@@ -9,6 +9,7 @@ pub mod platform;
 pub mod git;
 pub mod git_status;
 pub mod pressure;
+pub mod process;
 pub mod github;
 pub mod image_store;
 pub mod pr_shared;

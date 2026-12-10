@@ -2,10 +2,14 @@
 //! Each family has its own parsing and IO boundary; `awui-serve` dispatches to
 //! this library before constructing a server, so a client command never starts
 //! a harness, and ordinary server startup pays no CLI-specific work.
+mod clients;
 mod commands;
+mod desktop;
 mod doctor;
 mod headless;
 mod mcp;
+pub mod mcp_inventory;
+mod mcp_setup;
 mod service;
 mod system;
 
@@ -15,7 +19,7 @@ use std::path::{Path, PathBuf};
 use awui_core::config::Env;
 pub use commands::{RunOptions, is_subcommand, run_command};
 pub use doctor::{Check, CheckStatus, DoctorContext, DoctorInput, evaluate as evaluate_doctor, gather as gather_doctor, render as render_doctor, run as run_doctor};
-pub use headless::{Command, DEFAULT_WAIT_SECONDS, EXIT_FAILED, EXIT_OK, EXIT_TIMEOUT, EXIT_USAGE, Outcome, live_chats, outcome_of, parse_command};
+pub use headless::{Command, DEFAULT_WAIT_SECONDS, EXIT_FAILED, EXIT_OK, EXIT_TIMEOUT, EXIT_USAGE, Outcome, is_health, live_chats, outcome_of, parse_command};
 pub use service::{InstallOptions, Systemctl, UninstallOptions, default_unit_dir, install_service, uninstall_service, unit_for};
 
 /// A separate unit directory keeps a test or a staging install away from the person's services.
@@ -59,8 +63,12 @@ fn with_streams(exit: impl FnOnce(&mut dyn Write, &mut dyn Write) -> u8) -> u8 {
 /// Only the dispatcher calls this: its argument is already known to be a CLI command.
 pub fn run_from_process(args: &[String], options: &CliOptions) -> u8 {
     let env = Env::from_process();
+
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("awui-serve"));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Some(request) = clients::client_command(args, std::env::args().next().as_deref().unwrap_or("awui")) {
+        return clients::run(&request, &exe, &env, &mut clients::ProcessSpawner, &mut std::io::stderr());
+    }
     let context = CliContext { options, current_exe: &exe, working_dir: &cwd };
     with_streams(|out, err| match run_command(args, &env, context, out, err) {
         Ok(code) => code,

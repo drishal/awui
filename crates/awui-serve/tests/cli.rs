@@ -220,9 +220,10 @@ fn doctor_and_service_use_only_their_temporary_machine() {
         .unwrap();
     assert_eq!(install.status.code(), Some(0), "{}", String::from_utf8_lossy(&install.stderr));
     let unit = std::fs::read_to_string(unit_dir.join("awui.service")).unwrap();
-    assert!(unit.contains(&format!("ExecStart={binary}")));
+    assert!(unit.contains(&format!("ExecStart={}", temporary.path.join("home/.local/bin/awui").display())));
+    assert_eq!(std::fs::read_link(temporary.path.join("home/.local/bin/atui")).unwrap(), Path::new("awui"));
     let calls = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(calls, "--user daemon-reload\n--user enable awui.service\n");
+    assert_eq!(calls, "--user daemon-reload\n--user enable --now awui.service\n");
     std::fs::write(unit_dir.join("awui.service"), "[Service]\nExecStart=/someone-else\n").unwrap();
     let refused = isolated(&mut Command::new(binary), &temporary)
         .env("AWUI_SERVICE_UNIT_DIR", &unit_dir)

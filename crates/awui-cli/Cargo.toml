@@ -9,10 +9,12 @@ publish.workspace = true
 [dependencies]
 awui-client = { workspace = true }
 awui-core = { workspace = true }
+awui-harness = { workspace = true }
 awui-proto = { workspace = true }
 rand = "0.9"
 serde.workspace = true
 serde_json.workspace = true
+serde_norway.workspace = true
 ureq = { version="3", default-features=false, features=["rustls"] }
 tokio.workspace = true
 

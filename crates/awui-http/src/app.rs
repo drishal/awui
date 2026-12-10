@@ -7535,32 +7535,15 @@ async fn mcp_inventory(State(state): State<AppState>, req: Request) -> Response 
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    // The reference reads each harness's user-level MCP config. This port does not yet, so
-    // every group says so and stays empty; the shape is the protocol's, because the Settings
-    // panel dereferences `awui` and a wrong shape took the whole dialog down with it.
-    let note = "This port does not read this harness's MCP config yet";
-    let group = |id: &str, name: &str, installed: bool| {
-        json!({
-            "harnessId": id,
-            "displayName": name,
-            "installed": installed,
-            "source": Value::Null,
-            "note": note,
-            "servers": [],
-        })
-    };
-    let groups: Vec<Value> = state
-        .harnesses()
-        .iter()
-        .filter(|harness| harness.id != "awui")
-        .map(|harness| group(&harness.id, &harness.display_name, harness.available))
-        .collect();
-    Json(json!({
-        "scope": "Read-only: harness MCP config is not ported yet, so every list below is empty.",
-        "groups": groups,
-        "awui": group("awui", "Awui harness", false),
-    }))
-    .into_response()
+    // Inventory reads only a bounded, confined user-level file per harness. Secret arguments,
+    // environment values and headers never enter the answer.
+    let harnesses = state.harnesses().iter().map(|row| awui_cli::mcp_inventory::McpHarnessInput {
+        id: row.id.clone(), display_name: row.display_name.clone(), installed: row.available,
+    }).collect();
+    let report = awui_cli::mcp_inventory::gather(awui_cli::mcp_inventory::McpInventoryInput {
+        home: state.inner.options.config.home.clone(), state_dir: Some(state.inner.options.config.state_dir.clone()), harnesses,
+    });
+    Json(report).into_response()
 }
 
 async fn devices(State(state): State<AppState>, req: Request) -> Response {

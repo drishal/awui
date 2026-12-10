@@ -9,6 +9,8 @@ pub mod grok_transcript;
 pub mod grok;
 pub mod dsh;
 pub mod opencode_tools;
+pub mod registry;
+pub mod discovery;
 pub mod launch;
 pub mod chats;
 pub mod checkpoints;
