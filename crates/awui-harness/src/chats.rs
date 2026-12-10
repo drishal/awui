@@ -325,6 +325,22 @@ impl Chat {
 
     /// Accept a prompt with attached images: the user item holds references, never the bytes.
     pub fn send_with_images(&self, text: &str, images: Vec<Value>) {
+        // An image is not converted into text. Ask the transport before accepting this prompt:
+        // ACP advertises this capability, and refused images never reach session/prompt.
+        let inline = images.iter().filter_map(|image| {
+            let data = image.get("data").and_then(Value::as_str).unwrap_or("").to_string();
+            let mime_type = image.get("mimeType").and_then(Value::as_str).unwrap_or("application/octet-stream").to_string();
+            (!data.is_empty()).then_some(crate::types::InlineImage { mime_type, data })
+        }).collect::<Vec<_>>();
+        if let Err(message) = self.live.prompt_images(&inline) {
+            if let Ok(mut state) = self.state.lock() {
+                state.next_item += 1;
+                let id = format!("{}-i{}-unsupported-image",self.chat_id,state.next_item);
+                let text = format!("Image rejected: {message}");
+                state.items.push(json!({"kind":"notice","id":id,"level":"error","text":text,"at":now_ms()}));
+            }
+            return;
+        }
         self.send_as(text, None);
         if images.is_empty() {
             return;
@@ -1548,8 +1564,9 @@ impl Chat {
                     (llm, ttft, tps)
                 };
                 let Some(item) = self.edit_item(at, |item| {
-                    item["text"] = json!(text);
-                    item["thinking"] = json!(thinking);
+                    // A turn ending carries no new message when all text streamed first.
+                    if !text.is_empty() || item["text"].as_str().unwrap_or("").is_empty() { item["text"] = json!(text); }
+                    if !thinking.is_empty() || item["thinking"].as_str().unwrap_or("").is_empty() { item["thinking"] = json!(thinking); }
                     item["streaming"] = json!(false);
                     item["endedAt"] = json!(ended);
                     if let Some(error) = &error {
@@ -3789,6 +3806,19 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(chat.snapshot()["continueAt"],Value::Null);
+    }
+    #[tokio::test]
+    async fn an_empty_turn_close_keeps_the_text_that_already_streamed() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("reply");
+        chat.apply(HarnessEvent::AssistantDelta { field:crate::types::DeltaField::Text, delta:"committed".into() });
+        chat.apply(HarnessEvent::AssistantDelta { field:crate::types::DeltaField::Thinking, delta:"thought".into() });
+        chat.apply(HarnessEvent::AssistantEnd { text:String::new(), thinking:String::new(), error:None, usage:None });
+        let item = chat.items().into_iter().find(|item|item["kind"]=="assistant").unwrap();
+        assert_eq!(item["text"],"committed");
+        assert_eq!(item["thinking"],"thought");
+        assert_eq!(item["streaming"],false);
     }
     async fn a_prompt_becomes_a_user_item_and_an_answer() {
         let chats = Chats::new();

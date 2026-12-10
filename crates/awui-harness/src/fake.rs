@@ -591,6 +591,7 @@ impl LiveChat for FakeChat {
     fn native_id(&self) -> String {
         self.native_id.clone()
     }
+    fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
     fn prompt(&self, text: String, source: Option<&'static str>) {
         FakeChat::prompt(self, text, source);
     }

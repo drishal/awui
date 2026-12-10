@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,11 +35,13 @@ pub enum In {
 struct Pending {
     answered: Mutex<HashMap<String, Result<Value, String>>>,
     ready: Notify,
+    closed: AtomicBool,
 }
 
 /// One child: requests out, notifications and requests in.
 pub struct Client {
     stdin: Mutex<Option<ChildStdin>>,
+    stderr: Mutex<Option<std::process::ChildStderr>>,
     child: Mutex<Option<Child>>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
@@ -51,7 +53,7 @@ impl Client {
         args: &[String],
         cwd: &std::path::Path,
     ) -> std::io::Result<(Arc<Client>, tokio::sync::mpsc::UnboundedReceiver<In>)> {
-        Client::spawn_with_env(program, args, cwd, &[])
+        Client::spawn_with_stderr(program, args, cwd, &[], false)
     }
 
     /// The same, with variables this chat's child needs.
@@ -60,6 +62,16 @@ impl Client {
         args: &[String],
         cwd: &std::path::Path,
         env: &[(String, String)],
+    ) -> std::io::Result<(Arc<Client>, tokio::sync::mpsc::UnboundedReceiver<In>)> {
+        Self::spawn_with_stderr(program, args, cwd, env, false)
+    }
+    /// A specialized adapter may read its own child's stderr to catch a failed boot before RPC timeout.
+    pub fn spawn_with_stderr(
+        program: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        stderr: bool,
     ) -> std::io::Result<(Arc<Client>, tokio::sync::mpsc::UnboundedReceiver<In>)> {
         let mut command = Command::new(program);
         for (key, value) in env {
@@ -70,14 +82,16 @@ impl Client {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if stderr { Stdio::piped() } else { Stdio::null() })
             .spawn()?;
         let stdout = child.stdout.take();
         let stdin = child.stdin.take();
+        let stderr = child.stderr.take();
         let (frames, incoming) = tokio::sync::mpsc::unbounded_channel();
         let pending = Arc::new(Pending::default());
         let client = Arc::new(Client {
             stdin: Mutex::new(stdin),
+            stderr: Mutex::new(stderr),
             child: Mutex::new(Some(child)),
             pending: Arc::clone(&pending),
             next_id: AtomicU64::new(1),
@@ -91,17 +105,25 @@ impl Client {
 
     /// One request, answered or refused.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_with_timeout(method, params, CALL_TIMEOUT).await
+    }
+
+    /// A bounded handshake or discovery call, distinct from a model turn that may run for hours.
+    pub async fn call_with_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
         let id = format!("c{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let frame = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         self.write(&frame)?;
-        let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if let Some(answer) = self.pending.answered.lock().ok().and_then(|mut map| map.remove(&id)) {
                 return answer;
             }
+            if self.pending.closed.load(Ordering::SeqCst) {
+                return Err(format!("the child stopped before answering {method}"));
+            }
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
-                return Err(format!("{method} was not answered in {}s", CALL_TIMEOUT.as_secs()));
+                return Err(format!("{method} was not answered in {}s", timeout.as_secs()));
             }
             let _ = tokio::time::timeout(left, self.pending.ready.notified()).await;
         }
@@ -112,9 +134,15 @@ impl Client {
         Arc::new(Client {
             stdin: Mutex::new(None),
             child: Mutex::new(None),
+            stderr: Mutex::new(None),
             pending: Arc::new(Pending::default()),
             next_id: AtomicU64::new(1),
         })
+    }
+
+    /// The caller drains a requested stderr pipe; the ordinary transport discards it.
+    pub fn take_stderr(&self) -> Option<std::process::ChildStderr> {
+        self.stderr.lock().ok().and_then(|mut stderr| stderr.take())
     }
 
     /// A response to one of the agent's own requests.
@@ -163,11 +191,12 @@ impl Drop for Client {
 
 fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: UnboundedSender<In>, _client: Arc<Client>) {
     let mut reader = BufReader::new(stdout);
+    let _closed = ClosedOnDrop(pending.clone());
     let mut line = String::new();
     loop {
         line.clear();
         match read_bounded_line(&mut reader, &mut line) {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
         if line.len() > MAX_FRAME_CHARS {
@@ -181,7 +210,7 @@ fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: Unboun
             match frame.get("id") {
                 Some(id) => {
                     if frames.send(In::Request { id: id.clone(), method: method.to_string(), params }).is_err() {
-                        return;
+                        break;
                     }
                 }
                 None => {
@@ -204,8 +233,18 @@ fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: Unboun
     }
 }
 
+/// Closing stdout must wake a pending RPC; otherwise an agent that fails to boot waits out the
+/// request timeout even though it can never answer.
+struct ClosedOnDrop(Arc<Pending>);
+impl Drop for ClosedOnDrop {
+    fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::SeqCst);
+        self.0.ready.notify_waiters();
+    }
+}
+
 /// One line, refusing to grow past the frame bound.
-fn read_bounded_line(reader: &mut impl BufRead, out: &mut String) -> std::io::Result<usize> {
+pub(crate) fn read_bounded_line(reader: &mut impl BufRead, out: &mut String) -> std::io::Result<usize> {
     let mut total = 0;
     let mut byte = [0u8; 1];
     loop {

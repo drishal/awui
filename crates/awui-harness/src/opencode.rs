@@ -352,6 +352,7 @@ impl LiveChat for OpenCodeChat {
         if info.get("data").and_then(|s| s.get("parentID")).and_then(Value::as_str) != Some(parent) { return None; }
         Some(messages::transcript_of(&read_messages(&self.shared.conn, child)))
     }
+    fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
     fn prompt(&self, text:String,_source:Option<&'static str>) { self.send(text,None); }
     fn steer(&self,text:String)->bool { self.send(text,Some("steer"));true }
     fn follow_up(&self,text:String)->bool { self.send(text,Some("queue"));true }

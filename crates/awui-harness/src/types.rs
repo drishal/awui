@@ -449,6 +449,12 @@ pub trait LiveChat: Send + Sync {
     fn native_id(&self) -> String;
     /// Send a prompt. Returns once the harness accepted it; the events follow.
     fn prompt(&self, text: String, source: Option<&'static str>);
+    /// An adapter rejecting content it cannot take must refuse before a prompt is sent. Existing
+    /// native harnesses keep their established attachment handling; ACP adapters override this.
+    fn prompt_images(&self, images: &[InlineImage]) -> Result<(), String> {
+        let _ = images;
+        Ok(())
+    }
     /// Ask the harness to rename its own native session. False leaves the harness's title unchanged.
     fn rename(&self, _name: &str) -> bool { false }
     /// The native session record as the harness lists it after the initial handshake.

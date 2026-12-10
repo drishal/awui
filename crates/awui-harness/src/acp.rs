@@ -214,6 +214,10 @@ impl LiveChat for AcpChat{
     fn context(&self)->Option<Value>{self.shared.context.lock().unwrap().map(|(tokens,window)|json!({"tokens":tokens,"window":window,"percent":(tokens/window*100.0).round()}))}
     fn commands(&self)->Vec<Value>{self.shared.commands.lock().unwrap().clone()}
     fn todos(&self)->Vec<TodoItem>{self.shared.todos.lock().unwrap().clone()}
+    fn prompt_images(&self,images:&[InlineImage])->Result<(),String>{
+        let probe=self.shared.probe.lock().unwrap().clone();
+        if images.is_empty()||probe.image {Ok(())}else{Err(format!("{} cannot take images in this build",self.shared.display))}
+    }
     fn prompt(&self,text:String,_:Option<&'static str>){let shared=Arc::clone(&self.shared);tokio::spawn(async move{if shared.native_id.lock().unwrap().is_empty(){shared.ready.notified().await;}let session=shared.native_id.lock().unwrap().clone();if session.is_empty(){shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:"ACP has no session".into()});shared.send(HarnessEvent::Settled);return}{let mut held=shared.turn_id.lock().unwrap();*held+=1;}shared.turn_open.store(true,Ordering::SeqCst);let result=shared.client.call("session/prompt",json!({"sessionId":session,"prompt":[{"type":"text","text":text}]})).await;match result{Ok(value)=>{if value.get("stopReason").and_then(Value::as_str).is_some_and(|s|s!="end_turn"&&s!="cancelled"){shared.send(HarnessEvent::Notice{level:NoticeLevel::Warning,text:format!("the agent stopped: {}",value["stopReason"])});}},Err(error)=>shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:error})}shared.turn_open.store(false,Ordering::SeqCst);shared.send(HarnessEvent::Settled);});}
     fn stop(&self){let session=self.shared.native_id.lock().unwrap().clone();let _=self.shared.client.write(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}));self.shared.answer_all();let id=*self.shared.turn_id.lock().unwrap();self.shared.cancelled.lock().unwrap().insert(id);}
     fn respond(&self,id:&str,answer:Value){self.shared.respond_with(id,answer)}
