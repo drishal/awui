@@ -2714,6 +2714,46 @@ export type Tour = { pr: number; title: string; files: TourFile[]; head: string;
 
 export type SendMode = z.infer<typeof sendMessageSchema>["mode"];
 
+/** One configured delegation role as the Rust executor defines it (`orchestration.roles`). Unset optional fields stay unset. */
+export interface DelegationRoleSettings {
+  /** Stable id chosen in Settings and supplied as a delegation's `role`. */
+  id: string;
+  /** The description a delegating agent reads when choosing the role. */
+  route: string;
+  /** Extra instructions; empty is none. */
+  prompt?: string;
+  /** The execution contract: a read-only child is refused where the selected harness cannot open one. */
+  access?: "read-only" | "write";
+  isolation?: "none" | "worktree";
+  harness?: string | null;
+  model?: string | null;
+  thinkingLevel?: string | null;
+  fallbackHarness?: string | null;
+  maxPerTask?: number;
+  maxConcurrent?: number;
+  maxPerSession?: number;
+  maxDepth?: number;
+}
+
+export type DelegationRolePatch = DelegationRoleSettings;
+
+/** Strict checking for the editor's fields; preserved execution-only fields still pass the saved-config validator. */
+export const delegationRolePatchSchema = z.object({
+  id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,63}$/),
+  route: z.string().trim().min(1).max(2_000),
+  prompt: z.string().trim().max(16_000).optional(),
+  access: z.enum(["read-only", "write"]).optional(),
+  isolation: z.enum(["none", "worktree"]).optional(),
+  harness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).nullable().optional(),
+  model: z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a provider/model id").nullable().optional(),
+  thinkingLevel: z.string().trim().min(1).max(64).nullable().optional(),
+  fallbackHarness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).nullable().optional(),
+  maxPerTask: z.number().int().min(1).max(64).optional(),
+  maxConcurrent: z.number().int().min(1).max(64).optional(),
+  maxPerSession: z.number().int().min(1).max(500).optional(),
+  maxDepth: z.number().int().min(0).max(4).optional(),
+}).strict();
+
 /** config.yml's settings as the Settings dialog shows them; the password itself never leaves the server. */
 export interface ServerSettingsValues {
   port: number;
@@ -2752,6 +2792,8 @@ export interface ServerSettingsValues {
   /** Full `harness/model` glob lists for agent orchestration. Empty allowedModels means no allowlist. */
   orchestrationAllowedModels: string[];
   orchestrationDeniedModels: string[];
+  /** Named execution defaults under `orchestration.roles`. */
+  orchestrationRoles: DelegationRoleSettings[];
   /** The desktop app: closing its window hides it to the tray (notes keep coming) instead of quitting. */
   desktopBackground: boolean;
   /** config.yml's own ACP agents, as the Settings dialog lists them (environment values never leave the server). */
@@ -3161,6 +3203,7 @@ export const settingsPatchSchema = z
     orchestrationEnabled: z.boolean().optional(),
     orchestrationAllowedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
     orchestrationDeniedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
+    orchestrationRoles: z.array(delegationRolePatchSchema).max(64).optional(),
     desktopBackground: z.boolean().optional(),
     /** The whole list, in order: what is missing is removed. A blank env value keeps the stored one. */
     acpAgents: z.array(acpAgentPatchSchema).max(16).optional(),

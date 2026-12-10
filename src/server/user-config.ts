@@ -429,6 +429,21 @@ const schema = z
         /** Optional full `harness/model` glob lists; denial wins, and an allowlist is an outer ceiling. */
         allowedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
         deniedModels: z.array(z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a harness/model glob")).max(64).optional(),
+        roles: z.array(z.object({
+          id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,63}$/),
+          route: z.string().trim().min(1).max(2_000),
+          prompt: z.string().trim().max(16_000).optional(),
+          access: z.enum(["read-only", "write"]).optional(),
+          isolation: z.enum(["none", "worktree"]).optional(),
+          harness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).nullable().optional(),
+          model: z.string().trim().min(1).max(512).regex(/^\S+\/\S+$/, "must be a provider/model id").nullable().optional(),
+          thinkingLevel: z.string().trim().min(1).max(64).nullable().optional(),
+          fallbackHarness: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).nullable().optional(),
+          maxPerTask: z.number().int().min(1).max(64).optional(),
+          maxConcurrent: z.number().int().min(1).max(64).optional(),
+          maxPerSession: z.number().int().min(1).max(500).optional(),
+          maxDepth: z.number().int().min(0).max(4).optional(),
+        }).strict()).max(64).optional(),
         prTools: z.enum(["ask", "auto"]).optional(),
       })
       .strict()

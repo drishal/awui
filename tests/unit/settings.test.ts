@@ -60,6 +60,7 @@ describe("settings", () => {
       orchestrationEnabled: true,
       orchestrationAllowedModels: [],
       orchestrationDeniedModels: [],
+      orchestrationRoles: [],
       agentProfiles: [],
       harnessOrder: [],
       harnessesOff: [],
@@ -188,6 +189,22 @@ describe("settings", () => {
     // Clearing lists does not implicitly turn delegation on or remove the user's other switch.
   });
 
+  it("round-trips delegation roles without disturbing the rest of orchestration", () => {
+    const role = { id: "explorer", route: "Find concrete evidence and cite file:line.", prompt: "Read only.", access: "read-only" as const, isolation: "none" as const, harness: "fake", model: "acme/gpt", thinkingLevel: "low", fallbackHarness: "fake-b", maxPerTask: 3, maxConcurrent: 1, maxPerSession: 8, maxDepth: 0 };
+    const { ctx, file } = setup(`${FILE}orchestration:\n  enabled: false\n  maxDepth: 2\n  allowedModels: [fake/acme/**]\n`);
+    const saved = writeSettings(ctx, { orchestrationRoles: [role] });
+    expect(saved.values.orchestrationRoles).toEqual([role]);
+    expect(saved.values.orchestrationEnabled).toBe(false);
+    expect(readFileSync(file, "utf8")).toContain("enabled: false");
+    expect(readFileSync(file, "utf8")).toContain("roles:\n    - id: explorer\n      route: Find concrete evidence and cite file:line.");
+    expect(readFileSync(file, "utf8")).toContain("maxDepth: 2");
+    expect(readFileSync(file, "utf8")).toContain("allowedModels: [ fake/acme/** ]");
+    // No fields the editor does not know are necessary for an unchanged role: the Rust and TS wire shapes agree.
+    expect(writeSettings(ctx, { orchestrationRoles: [{ id: "reviewer", route: "Review changes." }] }).values.orchestrationRoles).toEqual([{ id: "reviewer", route: "Review changes." }]);
+    expect(writeSettings(ctx, { orchestrationRoles: [] }).values.orchestrationRoles).toEqual([]);
+    expect(readFileSync(file, "utf8")).not.toContain("roles:");
+    expect(settingsPatchSchema.safeParse({ orchestrationRoles: [{ id: "not valid", route: "No." }] }).success).toBe(false);
+  });
 
   it("keeps the password write-only and refuses to listen beyond this machine without a login", () => {
     const { ctx, file } = setup(FILE);

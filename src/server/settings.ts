@@ -110,6 +110,7 @@ function valuesOf(c: UserConfig, ctx: SettingsContext): ServerSettingsValues {
     orchestrationEnabled: c.orchestration?.enabled ?? true,
     orchestrationAllowedModels: c.orchestration?.allowedModels ?? [],
     orchestrationDeniedModels: c.orchestration?.deniedModels ?? [],
+    orchestrationRoles: c.orchestration?.roles ?? [],
     // The values never leave the server: a device learns which variables an entry sets, not their secrets.
     acpAgents: (c.harnesses?.acp ?? []).map((entry) => ({
       id: entry.id,
@@ -425,6 +426,21 @@ export function writeSettings(ctx: SettingsContext, patch: SettingsPatch, who: R
   // On is the default: the switch saves as no key at all, and the block goes when nothing else is in it.
   if (patch.orchestrationAllowedModels !== undefined) set(["orchestration", "allowedModels"], patch.orchestrationAllowedModels);
   if (patch.orchestrationDeniedModels !== undefined) set(["orchestration", "deniedModels"], patch.orchestrationDeniedModels);
+  if (patch.orchestrationRoles !== undefined) set(["orchestration", "roles"], patch.orchestrationRoles.map((role) => ({
+    id: role.id,
+    route: role.route,
+    ...(role.prompt ? { prompt: role.prompt } : {}),
+    ...(role.access ? { access: role.access } : {}),
+    ...(role.isolation ? { isolation: role.isolation } : {}),
+    ...(role.harness ? { harness: role.harness } : {}),
+    ...(role.model ? { model: role.model } : {}),
+    ...(role.thinkingLevel ? { thinkingLevel: role.thinkingLevel } : {}),
+    ...(role.fallbackHarness ? { fallbackHarness: role.fallbackHarness } : {}),
+    ...(role.maxPerTask !== undefined ? { maxPerTask: role.maxPerTask } : {}),
+    ...(role.maxConcurrent !== undefined ? { maxConcurrent: role.maxConcurrent } : {}),
+    ...(role.maxPerSession !== undefined ? { maxPerSession: role.maxPerSession } : {}),
+    ...(role.maxDepth !== undefined ? { maxDepth: role.maxDepth } : {}),
+  })));
   if (patch.orchestrationEnabled !== undefined) {
     if (patch.orchestrationEnabled) doc.deleteIn(["orchestration", "enabled"]);
     else doc.setIn(["orchestration", "enabled"], false);
