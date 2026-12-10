@@ -34,6 +34,7 @@ pub trait PeerHost: Send + Sync + 'static {
     fn nearby_request(&self, _peer:[u8;32], _rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
         Box::pin(async{Err(LinkError::new(ErrorCode::Unsupported,"nearby requests are not implemented by this target"))})
     }
+    fn supports_nearby(&self)->bool {false}
     fn nearby_decision(&self,_peer:[u8;32],_request:crate::protocol::LinkApprovalsRequest)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>>{
         Box::pin(async{Err(LinkError::new(ErrorCode::Unsupported,"nearby decisions are not implemented by this requester"))})
     }
@@ -345,6 +346,12 @@ impl RpcConnection {
             return self.answer(id,Err(LinkError::new(ErrorCode::Busy,"request capacity is exhausted"))).await;
         }
         let done=self.done_tx.clone();let host=host.clone();let peer=self.peer_fingerprint;
+        if self.trust==Trust::Pairing && method==LinkMethod::LinkRequest && host.supports_nearby() && let Some(peer)=peer {
+            let rpc=self.clone();
+            let task=calls.spawn(async move {let result=host.nearby_request(peer,rpc).await;let _=done.send(Finished{id,result});id});
+            self.incoming.lock().expect("rpc calls poisoned").insert(id,task);
+            return;
+        }
         let task=if self.trust==Trust::Pinned && let Some(peer)=peer {
             let rpc=self.clone();
             match method {
@@ -361,7 +368,7 @@ impl RpcConnection {
                 LinkMethod::OverviewSubscribe => calls.spawn(async move {let result=host.subscribe_overview(peer,rpc).await;let _=done.send(Finished{id,result});id}),
                 _ => calls.spawn(async move {let result=host.call(peer,method,params).await;let _=done.send(Finished{id,result});id}),
             }
-        } else if self.trust==Trust::Pairing && method==LinkMethod::LinkRequest && let Some(peer)=peer && self.discovery_connection() {
+        } else if method==LinkMethod::LinkRequest && let Some(peer)=peer && self.discovery_connection() {
             let rpc=self.clone();
             calls.spawn(async move {let result=host.nearby_request(peer,rpc).await;let _=done.send(Finished{id,result});id})
         } else if self.trust==Trust::Pairing && matches!(method,LinkMethod::LinkRequestReply|LinkMethod::LinkRequestDecision) && let Some(peer)=peer && self.discovery_connection() {

@@ -141,9 +141,23 @@ impl LinkManager {
     /// An explicit pairing connection stays pair-only even when the other side is already pinned.
     /// The ordinary pinned dialer never uses it, so an unpinned stranger cannot claim an existing computer's identity.
     pub async fn dial_discovery(self: &Arc<Self>, address: SocketAddr) -> Result<(Arc<RpcConnection>, [u8; 32]), ManagerError> {
-        let (rpc, fingerprint)=self.dial_pairing(address).await?;
+        let (rpc, fingerprint)=self.dial_discovery_probe(address).await?;
         self.discovered.write().expect("discovered lock poisoned").insert(fingerprint);
         Ok((rpc,fingerprint))
+    }
+
+    async fn dial_discovery_probe(self: &Arc<Self>, address: SocketAddr) -> Result<(Arc<RpcConnection>, [u8; 32]), ManagerError> {
+        let stream=timeout(self.config.handshake_deadline,TcpStream::connect(address)).await.map_err(|_|ManagerError::Io(io::ErrorKind::TimedOut.into()))??;
+        stream.set_nodelay(true)?;
+        let config=tls::nearby_client_config_for_manager(self.certificate.clone(),self.trust.clone());
+        let name=tokio_rustls::rustls::pki_types::ServerName::try_from("awui-link").map_err(|_|ManagerError::Config("invalid fixed link SNI".into()))?;
+        let stream=timeout(self.config.handshake_deadline,tokio_rustls::TlsConnector::from(config).connect(name,stream)).await.map_err(|_|ManagerError::Io(io::ErrorKind::TimedOut.into()))??;
+        let (_,connection)=stream.get_ref();
+        if connection.alpn_protocol()!=Some(ALPN) {return Err(ManagerError::WrongProtocol)}
+        let certificate=connection.peer_certificates().and_then(|chain|chain.first()).ok_or(TlsError::MissingIdentity)?;
+        let fingerprint=tls::certificate_fingerprint(certificate).ok_or(TlsError::MissingIdentity)?;
+        let rpc=self.install_trust(tokio_rustls::TlsStream::Client(stream),fingerprint.0,Trust::Pairing,Direction::Dial).ok_or(ManagerError::Superseded)?;
+        Ok((rpc,fingerprint.0))
     }
 
     pub async fn dial_pairing(self: &Arc<Self>, address: SocketAddr) -> Result<(Arc<RpcConnection>, [u8; 32]), ManagerError> {

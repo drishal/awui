@@ -1,5 +1,5 @@
 //! The L4 two-computer slice: real HTTP owners, mTLS code redemption and read-only remote SSE.
-use std::{path::PathBuf, time::{Duration, Instant}, future::Future};
+use std::{path::PathBuf, time::{Duration, Instant}, future::Future,sync::Arc,pin::Pin};
 use awui_client::{Client, ComputerLevel, PairingRequest, ComputerPatch, StreamEvent};
 use awui_core::config::{Env, load_config};
 use awui_serve::{Server, serve};
@@ -35,7 +35,7 @@ impl AsyncClient for Client {
 }
 impl TwoComputers {
     async fn start(name:&str)->Self {
-        let root=std::env::temp_dir().join(format!("awui-two-{name}-{}",rand::random::<u64>()));
+        let root=std::env::temp_dir().join(format!("awui-two-{name}-{}-{}",std::process::id(),rand::random::<u64>()));
         for dir in ["a/workspace","b/allowed","outside/private"]{std::fs::create_dir_all(root.join(dir)).unwrap();}
         let a=start(&root,"a").await;let b=start(&root,"b").await;
         let a_client=client(&a).await;let b_client=client(&b).await;
@@ -49,6 +49,17 @@ impl TwoComputers {
         let id=remote.computers.iter().find(|computer|computer.name=="B").map(|computer|computer.id.clone()).unwrap_or_else(||panic!("B is not linked on A: {remote:?}"));
         assert_eq!(linked.name,"B");
         (id,code.code)
+    }
+    async fn near_by_computers(&self){
+        let b_address=self.b.app_state().computers().unwrap().manager.address().unwrap();
+        struct StaticDiscovery{hint:Option<awui_link::discovery::DiscoveredComputer>}
+        impl awui_link::discovery::Discovery for StaticDiscovery {
+            fn discover(&self)->Pin<Box<dyn Future<Output=Result<Vec<awui_link::discovery::DiscoveredComputer>,awui_link::discovery::DiscoveryError>>+Send+'_>>{
+                let hint=self.hint.clone();Box::pin(async{Ok(hint.into_iter().collect())})
+            }
+        }
+        let source=Arc::new(StaticDiscovery{hint:Some(awui_link::discovery::DiscoveredComputer::new("B",b_address.to_string()))});
+        self.a.app_state().computers().unwrap().replace_discovery(source);
     }
     async fn session(&self,project:&str,text:&str)->Value{
         let folder=self.root.join(project);let response=self.b_client.async_create_chat_with_message(&folder.to_string_lossy(),&json!({"harnessId":"fake"}),text).await.unwrap();
@@ -83,6 +94,28 @@ async fn start(root:&PathBuf,side:&str)->Server{
     let server=serve(config,settings,env).await.unwrap();
     let deadline=Instant::now()+Duration::from_secs(5);loop{let healthy={let server=Client::new(format!("http://{}",server.local_addr())).unwrap();call(move||server.health().is_ok()).await};if healthy{break;}assert!(Instant::now()<deadline,"health");tokio::time::sleep(Duration::from_millis(10)).await;}
     server
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn nearby_request_displays_equal_comparison_words_and_approve_pins_both_sides() {
+    let computers=Box::new(TwoComputers::start("nearby-approve").await);
+    computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:None}).await.unwrap();
+    computers.near_by_computers().await;
+    let listed=get(&computers.a,"/api/computers/nearby").await;
+    assert_eq!(listed.0,200,"{listed:?}");
+    assert_eq!(listed.1[0]["name"],"B","{listed:?}");
+    let fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let (status,answer)=http(&computers.a,"POST",&format!("/api/computers/nearby/{fp}/link"),None).await;
+    assert_eq!(status,200,"{answer}");
+    let pending=get(&computers.b,"/api/computers").await.1;
+    assert_eq!(pending["pending"][0]["words"],answer["words"],"{pending} {answer}");
+    let id=pending["pending"][0]["id"].as_u64().unwrap();
+    let (status,approved)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await;
+    assert_eq!(status,200,"{approved}");
+    assert!(computers.a_client.async_computers().await.unwrap().computers.iter().any(|c|c.name=="B"));
+    assert!(computers.b_client.async_computers().await.unwrap().computers.iter().any(|c|c.name=="Nearby computer"));
+    let listed=get(&computers.a,"/api/computers/nearby").await;
+    assert!(listed.1.as_array().is_some_and(|array|array.is_empty()),"closed B still answered hello: {listed:?}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
