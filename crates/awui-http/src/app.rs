@@ -281,7 +281,7 @@ impl AppState {
             if !launch.enabled() { return None; }
             if let Err(error) = launch.write_catalogue() { eprintln!("awui orchestration catalogue: {error}"); }
             let (token, url) = launch.mint();
-            Some(vec![("AWUI_ORCH_TOKEN".into(), token), ("AWUI_ORCH_URL".into(), url)])
+            Some(vec![("AWUI_ORCH_TOKEN".into(), token), ("AWUI_ORCH_URL".into(), url), ("AWUI_ORCH_TOOLS_FILE".into(), launch.catalogue_file().to_string_lossy().into_owned())])
         }));
         self.chats().set_delegate_hook(std::sync::Arc::new(move |parent, request| service.handle_delegate(parent, request)));
     }
