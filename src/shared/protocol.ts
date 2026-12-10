@@ -1805,7 +1805,7 @@ export type Density = z.infer<typeof densitySchema>;
 export const sidebarStyleSchema = z.enum(["separated", "compact"]);
 export type SidebarStyle = z.infer<typeof sidebarStyleSchema>;
 /** How a turn's work is drawn: the card that groups a run's calls as one tile, or the flat line list older versions drew. */
-export const toolStyleSchema = z.enum(["cards", "lines"]);
+export const toolStyleSchema = z.enum(["cards", "lines", "zen"]);
 export type ToolStyle = z.infer<typeof toolStyleSchema>;
 /**
  * Where the composer's status pills sit (git, direnv, the queue, todos, jobs, delegated work, the chain): `auto` puts

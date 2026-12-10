@@ -213,8 +213,8 @@
 }
 
 /* The flat line skin keeps its rows' square corners: it draws no card and no tile to round. */
-:root:not([data-tool-style="lines"]) .process-card .process-body > .tool-row:last-child.is-open,
-:root:not([data-tool-style="lines"]) .process-card .process-body > .tool-row:last-child.is-open > .tool-line {
+:root:not([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > .tool-row:last-child.is-open,
+:root:not([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > .tool-row:last-child.is-open > .tool-line {
   border-bottom-left-radius: var(--card-r);
   border-bottom-right-radius: var(--card-r);
 }
@@ -255,8 +255,8 @@
   border-radius: 0;
 }
 
-:root[data-tool-style="lines"] .process-card .process-body > .drow > .drow-head,
-:root[data-tool-style="lines"] .process-card .process-body > :is(.process-step, .notice-row, .request-row) > .drow > .drow-head {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > .drow > .drow-head,
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > :is(.process-step, .notice-row, .request-row) > .drow > .drow-head {
   margin-inline: -2px;
   width: calc(100% + 4px);
   padding-inline: 2px;
@@ -917,18 +917,18 @@
    its pictures. What it drops is the card: no surface, no corner, no kind stack.
    The header names what the run ran ("Worked for 11s · 4 commands") over a plain
    list of lines, the way versions before the card drew it. */
-:root[data-tool-style="lines"] .process-card {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card {
   overflow: visible;
   border-radius: 0;
   background: none;
 }
 
 /* The card's edge is gone with the card, so its ring is too: the lines start where the header's words do. */
-:root[data-tool-style="lines"] .process-card::after {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card::after {
   display: none;
 }
 
-:root[data-tool-style="lines"] .process-card .process-head {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-head {
   /* The same 10px a tool row's head uses, so a live run's mark shares the rows' status column. */
   gap: 10px;
   min-height: 30px;
@@ -939,42 +939,42 @@
   color: var(--text-2);
 }
 
-:root[data-tool-style="lines"] .process-card .process-head:hover {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-head:hover {
   background: none;
   color: var(--text);
 }
 
-:root[data-tool-style="lines"] .process-card .process-head .process-chevron {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-head .process-chevron {
   margin-left: 0;
 }
 
-:root[data-tool-style="lines"] .process-card .process-body {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body {
   border-top: 0;
   padding: 4px 0 0;
 }
 
 /* The card's gutter goes with it: the lines start where the header's words do. */
-:root[data-tool-style="lines"] .process-card .process-body > .drow,
-:root[data-tool-style="lines"] .process-card .process-body > .process-step,
-:root[data-tool-style="lines"] .process-card .process-body > .notice-row,
-:root[data-tool-style="lines"] .process-card .process-body > .request-row {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > .drow,
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > .process-step,
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > .notice-row,
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .process-body > .request-row {
   padding-inline: 2px;
 }
 
 /* An opened line does not become a tile; its hover fill is the only change. */
-:root[data-tool-style="lines"] .tool-row.is-open > .tool-line,
-:root[data-tool-style="lines"] .drow.is-open > .drow-head {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .tool-row.is-open > .tool-line,
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .drow.is-open > .drow-head {
   background: none;
 }
 
 /* The old list's line reads as one sentence: the facts and the time follow the words, a dot apart,
    instead of being pushed to the tile's far edge. The status column stays on the right, in line. */
-:root[data-tool-style="lines"] .tool-head .tool-sentence {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .tool-head .tool-sentence {
   flex: 0 1 auto;
   min-width: 0;
 }
 
-:root[data-tool-style="lines"] .tool-head .tool-facts {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .tool-head .tool-facts {
   /* Follow the words; the head's gap is the only space between them. */
   margin-left: 0;
   justify-content: flex-start;
@@ -982,7 +982,7 @@
   text-align: left;
 }
 
-:root[data-tool-style="lines"] .tool-status {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .tool-status {
   margin-left: auto;
 }
 
@@ -991,13 +991,13 @@
    inset is the header's. The head's own 10px gap is the space a thought's lead margin already
    uses, so the sentence starts where "Thought" does — an extra margin on the icon would stack
    on that gap and shove the sentence right. */
-:root[data-tool-style="lines"] .process-card .tool-head {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .process-card .tool-head {
   padding: 3px 2px;
   justify-content: flex-start;
 }
 
 /* The bare icon takes the chip's slot, so the sentences still line up in one column. */
-:root[data-tool-style="lines"] .tool-plain-lead {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .tool-plain-lead {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -1009,13 +1009,13 @@
 
 /* An opened call's output keeps its code surface, inset under the sentence it belongs to
    (2px of head padding, the 20px icon, the 10px gap). */
-:root[data-tool-style="lines"] .tool-body {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .tool-body {
   margin: 2px 0 6px 32px;
   border-radius: var(--r-sm);
 }
 
 /* The body is already under the sentence, so the card's side padding would shift a picture. */
-:root[data-tool-style="lines"] .tool-images {
+:root:is([data-tool-style="lines"], [data-tool-style="zen"]) .tool-images {
   padding-inline: 0;
 }
 
@@ -1179,4 +1179,349 @@
 
 .script-changes > .diff {
   padding-block: 6px;
+}
+
+
+/* ---- the zen skin: one quiet line per call ------------------------------------------------
+   `tool_style: zen` (Settings → Tool calls) keeps the line skin's folds and rows and takes away everything that
+   is not words. A run is its header's one muted sentence ("Worked for 11s · 4 commands ›"), flush with the reply,
+   its chevron right behind the words. Opened, its calls hang from a hairline rail just under the header's first letter:
+   one 24px line each, a bare muted glyph, the sentence (the verb quiet, the file or command a step firmer), the
+   facts a step smaller behind it. No hairlines between lines, no status column, no tint, and no chevron until the
+   pointer or the keyboard is on the line, where it slides in on the open spring and turns as the body unfurls.
+   State lives on the rail: a short rounded segment beside a line lights in the accent under the pointer, holds
+   in the harness's colour (breathing on the working clock) while the call runs, in the failure ink when it
+   failed, and in the quiet ink while it is open, where it runs down beside the opened output. A glyph wakes to
+   its category's hue under the pointer and while open. Every colour, clock and curve is a token; reduced motion
+   (tokens.css) leaves each state drawn and still.
+
+   Geometry: the header's words start at the column's edge (0); the rail is the body's 1px left border at 2px;
+   a line's content starts at 14px, its head reaches 6px back for the hover wash, so the glyph sits in 14-30px,
+   the sentence starts at 38px, and an opened body hangs from 38px (24px into the line). The selectors repeat the
+   card's and the line skin's structure so they outrank them; nothing here reaches the cards or lines skins. */
+:root[data-tool-style="zen"] .process-card .process-head {
+  gap: 6px;
+  min-height: 26px;
+  padding: 0;
+  border-bottom: 0;
+  color: var(--muted-text);
+}
+
+:root[data-tool-style="zen"] .process-card .process-head .process-label {
+  flex: 0 1 auto;
+  color: var(--text-2);
+  font-weight: 500;
+  transition: color var(--dur-hover) var(--ease-out);
+}
+
+:root[data-tool-style="zen"] .process-card .process-head:hover .process-label {
+  color: var(--text);
+}
+
+/* The header's chevron is the run's one affordance, so it always shows, right behind the words: shut it points at
+   them, open it points down at the lines. */
+:root[data-tool-style="zen"] .process-card .process-head .process-chevron {
+  margin-left: 0;
+  opacity: 0.7;
+  transform: rotate(-90deg);
+}
+
+:root[data-tool-style="zen"] .process-card.is-open .process-head .process-chevron {
+  transform: none;
+}
+
+:root[data-tool-style="zen"] .process-card .process-head:hover .process-chevron {
+  opacity: 1;
+}
+
+/* The rail. A single settled call has no header to hang from, so it draws none. */
+:root[data-tool-style="zen"] .process-card .process-body {
+  gap: 0;
+  margin-left: 2px;
+  padding: 2px 0 6px 11px;
+  border-top: 0;
+  border-left: 1px solid var(--hairline);
+  mask-image: none;
+}
+
+:root[data-tool-style="zen"] .process-card.is-single .process-body {
+  margin-left: 0;
+  padding: 0;
+  border-left: 0;
+}
+
+:root[data-tool-style="zen"] .process-card .process-body > * + * {
+  border-top: 0;
+}
+
+:root[data-tool-style="zen"] .process-card .process-body > :is(.drow, .process-step, .notice-row, .request-row) {
+  padding-inline: 0;
+}
+
+/* The rail's segment: one per line, drawn on the rail itself. Hidden it waits
+   short and clear; it grows to the line's height on the spring as it lights. */
+:root[data-tool-style="zen"] .process-card:not(.is-single) .process-body > :is(.tool-row, .drow, .process-step, .notice-row, .request-row) {
+  position: relative;
+}
+
+:root[data-tool-style="zen"] .process-card:not(.is-single) .process-body > :is(.tool-row, .drow, .process-step, .notice-row, .request-row)::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  /* Centred on the rail (2-3px), from the line's content edge at 14px. */
+  left: -13px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleY(0.3);
+  transition:
+    opacity var(--dur-hover) var(--ease-out),
+    transform var(--dur-spring) var(--spring),
+    background-color var(--dur-hover) var(--ease-out);
+  pointer-events: none;
+}
+
+:root[data-tool-style="zen"] .process-card:not(.is-single) .process-body > :is(.tool-row.is-open, :has(> .drow.is-open), .drow.is-open)::before {
+  background: var(--muted-text);
+  opacity: 0.55;
+  transform: none;
+}
+
+:root[data-tool-style="zen"] .process-card:not(.is-single) .process-body > :is(.tool-row, .drow, .process-step, .notice-row, .request-row):is(:hover, :has(:focus-visible))::before {
+  background: var(--accent);
+  opacity: 1;
+  transform: none;
+}
+
+:root[data-tool-style="zen"] .process-card:not(.is-single) .process-body > .tool-row:is(.is-failed, [data-outcome="fail"])::before {
+  background: var(--tool-fail-ink);
+  opacity: 1;
+  transform: none;
+}
+
+:root[data-tool-style="zen"] .process-card:not(.is-single) .process-body > .tool-row[data-status="running"]::before {
+  background: var(--harness, var(--accent));
+  opacity: 1;
+  transform: none;
+  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
+}
+
+/* A line: 24px, its head reaching 6px back so the hover wash has room before the glyph, rounded, see-through. */
+:root[data-tool-style="zen"] .process-card .process-body > .drow > .drow-head,
+:root[data-tool-style="zen"] .process-card .process-body > :is(.process-step, .notice-row, .request-row) > .drow > .drow-head,
+:root[data-tool-style="zen"] .process-card .tool-row .tool-head {
+  gap: 8px;
+  width: calc(100% + 6px);
+  min-height: 24px;
+  margin-inline: -6px 0;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  box-shadow: none;
+  font-size: var(--chat-small);
+}
+
+:root[data-tool-style="zen"] .process-card .process-body .drow-head:not(:disabled):hover,
+:root[data-tool-style="zen"] .process-card .tool-row .tool-head:hover {
+  background: var(--hover);
+  box-shadow: none;
+}
+
+/* No running tint and no edge rule: the rail's segment says it. */
+:root[data-tool-style="zen"] .process-card .tool-row[data-status="running"] {
+  background: none;
+  box-shadow: none;
+}
+
+/* The glyph: a size down, in the quiet ink, waking to its category's hue under the pointer or while open. */
+:root[data-tool-style="zen"] .process-card .tool-plain-lead,
+:root[data-tool-style="zen"] .process-card .process-body .drow-lead {
+  width: 16px;
+  height: 16px;
+  color: var(--muted-text);
+  transition: color var(--dur-hover) var(--ease-out);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-plain-lead svg,
+:root[data-tool-style="zen"] .process-card .process-body .drow-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+:root[data-tool-style="zen"] .process-card .process-body .drow-icon {
+  color: inherit;
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row:is(:hover, .is-open) .tool-plain-lead {
+  color: var(--cat-run);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row:is([data-category="read"], [data-category="search"], [data-category="fetch"]):is(:hover, .is-open) .tool-plain-lead {
+  color: var(--cat-look);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row:is([data-category="edit"], [data-category="write"]):is(:hover, .is-open) .tool-plain-lead {
+  color: var(--cat-write);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row[data-category="web"]:is(:hover, .is-open) .tool-plain-lead {
+  color: var(--cat-web);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row[data-category="agent"]:is(:hover, .is-open) .tool-plain-lead {
+  color: var(--cat-agent);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row[data-category="other"]:is(:hover, .is-open) .tool-plain-lead {
+  color: var(--cat-plan);
+}
+
+:root[data-tool-style="zen"] .process-card .process-body .drow:is(:hover, .is-open)[data-testid="thought-row"] .drow-lead {
+  color: var(--cat-agent);
+}
+
+/* A failed call's glyph keeps the failure ink, hovered or not: with the rail's segment it is the whole alarm. */
+:root[data-tool-style="zen"] .process-card .tool-row:is(.is-failed, [data-outcome="fail"]) .tool-plain-lead {
+  color: var(--tool-fail-ink);
+}
+
+/* The sentence: the verb in the quiet ink, its subject (the file, the command) a step firmer, so the eye finds the
+   nouns down the rail; both wake one step under the pointer and while open. No weight anywhere. */
+:root[data-tool-style="zen"] .process-card .tool-row .tool-sentence,
+:root[data-tool-style="zen"] .process-card .process-body .drow-title {
+  color: var(--muted-text);
+  font-weight: 400;
+  transition: color var(--dur-hover) var(--ease-out);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row .tool-target {
+  color: var(--text-2);
+  font-weight: 400;
+  transition: color var(--dur-hover) var(--ease-out);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row:is(:hover, .is-open) > .tool-line .tool-sentence,
+:root[data-tool-style="zen"] .process-card .process-body .drow:is(:hover, .is-open) > .drow-head .drow-title {
+  color: var(--text-2);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row:is(:hover, .is-open) > .tool-line .tool-target {
+  color: var(--text);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row[data-status="running"] .tool-verb {
+  font-weight: 400;
+}
+
+:root[data-tool-style="zen"] .process-card .process-body .drow-summary {
+  color: var(--muted-text);
+}
+
+/* Open, the line keeps its whole sentence: the other skins hand the command or path to the tile's head and leave a
+   gap, but a zen line is its sentence, and it stays put while its output unfurls under it. */
+:root[data-tool-style="zen"] .process-card .tool-row.is-open:has(> .tool-line > .collapse > .collapse-inner > .drow-body > .tool-body > .names-target) > .tool-line > .tool-row-line > .tool-head .tool-target {
+  visibility: visible;
+}
+
+/* Why it failed rides the sentence in the failure ink, as quiet as the facts. */
+:root[data-tool-style="zen"] .process-card .tool-row .tool-error {
+  color: var(--tool-fail-ink);
+}
+
+/* The facts: a step smaller, right behind the words; a diff's counts keep their hues, muted toward the ink. */
+:root[data-tool-style="zen"] .process-card .tool-row .tool-facts {
+  gap: 6px;
+  color: var(--muted-text);
+  font-size: calc(var(--chat-small) - 1px);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row .tool-facts .diff-added {
+  color: color-mix(in srgb, var(--ok) 75%, var(--muted-text));
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row .tool-facts .diff-removed {
+  color: color-mix(in srgb, var(--danger) 75%, var(--muted-text));
+}
+
+/* No status column: a running call spins in its glyph's slot, a failed one wears the failure ink, and a finished one
+   needs no mark. The button's label still says each state. */
+:root[data-tool-style="zen"] .process-card .tool-row .tool-status {
+  display: none;
+}
+
+/* The chevron: absent until the line is the pointer's or the keyboard's, then it slides in on the spring pointing at
+   the words, and turns down as the body opens. Open, it stays. A finger has no hover to find it by, so it shows. */
+:root[data-tool-style="zen"] .process-card .tool-row .tool-chevron,
+:root[data-tool-style="zen"] .process-card .process-body .drow-chevron {
+  margin-left: auto;
+  opacity: 0;
+  transform: translateX(-4px) rotate(-90deg);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row .tool-head:is(:hover, :focus-visible) .tool-chevron,
+:root[data-tool-style="zen"] .process-card .process-body .drow-head:not(:disabled):is(:hover, :focus-visible) .drow-chevron {
+  opacity: 0.7;
+  transform: rotate(-90deg);
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row.is-open > .tool-line .tool-chevron,
+:root[data-tool-style="zen"] .process-card .process-body .drow.is-open > .drow-head .drow-chevron {
+  opacity: 0.7;
+  transform: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  :root[data-tool-style="zen"] .process-card .tool-row .tool-chevron,
+  :root[data-tool-style="zen"] .process-card .process-body .drow-chevron {
+    opacity: 0.5;
+    transform: rotate(-90deg);
+  }
+}
+
+/* Opened: the output hangs under its sentence (24px into the line), on the code surface with a hairline ring so it
+   holds its edge on a light page too, and a little air before the next line. */
+:root[data-tool-style="zen"] .process-card .tool-row .tool-body {
+  margin: 2px 0 8px 24px;
+  border-radius: var(--r-sm);
+  /* An outline, not an inset ring: a diff's full-bleed line washes paint over a ring and leave the tile's sides
+     open exactly where they run. Drawn inside, and it follows the radius. */
+  outline: 1px solid var(--hairline);
+  outline-offset: -1px;
+}
+
+:root[data-tool-style="zen"] .process-card .process-body > .process-step .drow-body,
+:root[data-tool-style="zen"] .process-card .process-body > .drow .drow-body,
+:root[data-tool-style="zen"] .process-card .process-body > .notice-row .drow-body {
+  padding: 2px 0 8px 24px;
+}
+
+:root[data-tool-style="zen"] .process-card .process-body > .process-step .process-text {
+  padding: 2px 0 4px 24px;
+}
+
+:root[data-tool-style="zen"] .process-card .tool-line > .test-meter {
+  padding: 2px 6px 8px 24px;
+}
+
+/* A phone keeps its 44px row for the thumb, but still one line: the sentence ellipsises rather than wrapping, and
+   the facts stay behind it. */
+@media (pointer: coarse), (max-width: 640px) {
+  :root[data-tool-style="zen"] .process-card .process-body > .drow > .drow-head,
+  :root[data-tool-style="zen"] .process-card .process-body > :is(.process-step, .notice-row, .request-row) > .drow > .drow-head,
+  :root[data-tool-style="zen"] .process-card .tool-row .tool-head {
+    flex-wrap: nowrap;
+    min-height: 44px;
+  }
+
+  :root[data-tool-style="zen"] .process-card .tool-row .tool-sentence {
+    display: block;
+    flex: 0 1 auto;
+    white-space: nowrap;
+  }
+
+  :root[data-tool-style="zen"] .process-card .tool-row .tool-facts {
+    flex: none;
+    margin-left: 0;
+  }
 }

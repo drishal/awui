@@ -39,7 +39,7 @@ open_string_enum!(ThemeChoice, "lowercase", { System => "system", Light => "ligh
 open_string_enum!(ChatWidth, "lowercase", { Comfortable => "comfortable", Wide => "wide", Full => "full" });
 open_string_enum!(Density, "lowercase", { Comfortable => "comfortable", Compact => "compact" });
 open_string_enum!(SidebarStyle, "lowercase", { Separated => "separated", Compact => "compact" });
-open_string_enum!(ToolStyle, "lowercase", { Cards => "cards", Lines => "lines" });
+open_string_enum!(ToolStyle, "lowercase", { Cards => "cards", Lines => "lines", Zen => "zen" });
 open_string_enum!(StatusPlace, "lowercase", { Auto => "auto", Panel => "panel", Composer => "composer" });
 open_string_enum!(UiFont, "lowercase", { Bundled => "bundled", System => "system" });
 open_string_enum!(NormalizerBackend, "kebab-case", {

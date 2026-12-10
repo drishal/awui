@@ -917,3 +917,33 @@
 @keyframes picker-loading {
   50% { opacity: 0.45; }
 }
+
+/* The zen tool skin (tool-card.css): a running line's sentence carries the working sheen the line skin gives a
+   running title, on the same clock and the same shallow band (its subject's firmer ink goes see-through so the one
+   sheen paints the whole sentence). When the call settles in view, its glyph pops back in on the spring as the
+   spinner gives way. Simple bars leave the words still in the second ink; reduced motion stops both (tokens.css). */
+:root[data-tool-style="zen"] .process-card .tool-row[data-status="running"] > .tool-line .tool-sentence {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 35%, var(--text-2) 50%, var(--muted) 65%, var(--muted) 100%) 0 0 / 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer var(--dur-pulse) linear infinite;
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row[data-status="running"] > .tool-line .tool-sentence .tool-target {
+  color: transparent;
+}
+
+:root[data-tool-style="zen"]:not([data-fluid-effects]) .process-card .tool-row[data-status="running"] > .tool-line .tool-sentence {
+  background: none;
+  color: var(--text-2);
+  animation: none;
+}
+
+:root[data-tool-style="zen"]:not([data-fluid-effects]) .process-card .tool-row[data-status="running"] > .tool-line .tool-sentence .tool-target {
+  color: inherit;
+}
+
+:root[data-tool-style="zen"] .process-card .tool-row.is-live:not([data-status="running"]) .tool-plain-lead > svg {
+  animation: icon-in var(--dur-spring) var(--spring);
+}

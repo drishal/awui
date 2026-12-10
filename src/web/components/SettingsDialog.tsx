@@ -1113,7 +1113,7 @@ export function SettingsDialog({
                   row="tools"
                   hidden={!shows("look", "tools")}
                   label="Tool calls"
-                  desc={draft.toolStyle === "lines" ? "Each call its own line under the run's counts, with no card around them." : "A run's calls grouped as one card, with a mark per call and an opened call's output under it."}
+                  desc={draft.toolStyle === "zen" ? "One quiet line per call and nothing more: no card, a hairline rail, and a call's detail only when you open it." : draft.toolStyle === "lines" ? "Each call its own line under the run's counts, with no card around them." : "A run's calls grouped as one card, with a mark per call and an opened call's output under it."}
                 >
                   <Segmented<ToolStyle>
                     label="Tool calls"
@@ -1122,6 +1122,7 @@ export function SettingsDialog({
                     options={[
                       { value: "cards", label: "Cards", title: "One card per run" },
                       { value: "lines", label: "Lines", title: "A line per call" },
+                      { value: "zen", label: "Zen", title: "The quietest line per call" },
                     ]}
                     onChange={(toolStyle) => update({ toolStyle })}
                   />

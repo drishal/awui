@@ -236,7 +236,7 @@ function KindChip({ kind, running = false }: { kind: ToolKindChip; running?: boo
 const STATUS_WORD = { running: "running", done: "done", error: "failed" } as const;
 
 const ToolRow = memo(function ToolRow({ item, workspace }: { item: ToolItem; workspace: string }) {
-  const lines = useToolStyle() === "lines";
+  const lines = useToolStyle() !== "cards";
   const failed = item.status === "error";
   const running = item.status === "running";
   // Stopwatch: ticks while the call runs and stays as the call's duration once
@@ -1157,7 +1157,7 @@ function ProcessFold({
   place?: "first" | "middle" | "last";
 }) {
   const folds = useContext(FoldContext);
-  const lines = useToolStyle() === "lines";
+  const lines = useToolStyle() !== "cards";
   // Keyed by the stretch of work it holds; a turn's only fold is the turn (Find opens it by that id).
   const foldId = segment?.key ?? turn.id;
   const items = segment?.items ?? turn.process;

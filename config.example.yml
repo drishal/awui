@@ -41,7 +41,8 @@ auth:
 # composer, and tab strip; phones keep their touch sizes); sidebar_style is
 # separated (a line between sessions) or compact (the tight rows older versions
 # drew); tool_style is cards
-# (a run's calls grouped as one card) or lines (the flat list older versions drew);
+# (a run's calls grouped as one card), lines (the flat list older versions drew) or zen
+# (one quiet line per call, a chevron only under the pointer);
 # status_place is auto (the composer's status pills — git, direnv, the queue,
 # todos, jobs — sit in the context panel's sheet on a phone and above the
 # composer elsewhere), panel (in the context panel on every screen), or composer;

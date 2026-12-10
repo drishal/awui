@@ -545,7 +545,7 @@ export function App() {
   const statusPlace = boot?.ui.statusPlace ?? null;
   useLayoutEffect(() => setStatusPlace(statusPlace), [statusPlace]);
   useEffect(() => {
-    if (toolStyle === "lines") document.documentElement.setAttribute("data-tool-style", "lines");
+    if (toolStyle === "lines" || toolStyle === "zen") document.documentElement.setAttribute("data-tool-style", toolStyle);
     else document.documentElement.removeAttribute("data-tool-style");
   }, [toolStyle]);
   // The system font is an attribute as well: tokens.css points the font stacks back at the device's own.
