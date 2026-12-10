@@ -642,8 +642,8 @@ fn read_messages(connection:&Connection,native_id:&str)->Vec<Value> {
 /// chat's token. Called on open, before each turn, and for a session this chat resumes.
 fn wire_tools(shared: &Arc<ChatState>, session_id: &str) {
     if session_id.is_empty() { return }
-    // With no awui tools the reference writes no rule, preserving OpenCode's ordinary approval policy.
-    let rules = crate::opencode_tools::open_code_tools(&shared.tool_env).map(|(_,rules)|rules).unwrap_or_default();
+    let rules = crate::opencode_tools::open_code_tools(&shared.tool_env).map(|(_,rules)|rules)
+        .unwrap_or_else(||vec![crate::opencode_tools::deny_rule()]);
     // Recorded before the rules go on the wire, so the server's guard on created sessions never
     // narrows the rules this chat is about to write.
     shared.server.note_session(session_id,Some(rules.clone()));
