@@ -88,7 +88,7 @@ impl PiFold {
                     "assistant" => vec![HarnessEvent::AssistantStart { model: message.get("model").and_then(Value::as_str).map(str::to_string) }],
                     "user" => {
                         let count = message.get("content").and_then(Value::as_array).map_or(0, |blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count()) as u32;
-                        vec![HarnessEvent::UserMessage { text: text_of(message.get("content")), image_count: Some(count), images: Vec::new(), source: None }]
+                        vec![HarnessEvent::UserMessage { text: text_of(message.get("content")), image_count: Some(count), images: Vec::new(), source: None, interjected: false }]
                     }
                     "custom" => {
                         let mut reports = (message.get("customType").and_then(Value::as_str) == Some("async-result")).then(|| crate::pi_jobs::task_reports(message)).unwrap_or_default();

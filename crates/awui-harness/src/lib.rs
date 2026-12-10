@@ -8,6 +8,8 @@ pub mod checkpoints;
 pub mod deferred;
 pub mod fake;
 pub mod hermes;
+pub mod hermes_canonical;
+pub mod hermes_gateway;
 pub mod http;
 pub mod jobs;
 pub mod pi_jobs;

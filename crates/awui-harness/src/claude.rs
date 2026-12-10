@@ -617,6 +617,7 @@ fn user_message(text: &str, images: usize) -> Vec<HarnessEvent> {
         image_count: if images > 0 { Some(images as u32) } else { None },
         images: Vec::new(),
         source: None,
+        interjected: false,
     }]
 }
 

@@ -410,7 +410,7 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                         let text = content.iter().filter_map(|row| row.get("text").and_then(Value::as_str)).filter(|row| !row.is_empty()).collect::<Vec<_>>().join("\n");
                         let images = content.iter().filter(|row| matches!(row.get("type").and_then(Value::as_str), Some("image" | "localImage"))).count();
                         if !state.running { state.running = true; folded.push(HarnessEvent::Busy); }
-                        folded.push(HarnessEvent::UserMessage { text, image_count: (images > 0).then_some(images as u32), images: Vec::new(), source: None });
+                        folded.push(HarnessEvent::UserMessage { text, image_count: (images > 0).then_some(images as u32), images: Vec::new(), source: None, interjected: false });
                     }
                     Some("reasoning" | "agentMessage") if !id.is_empty() => { state.drafts.insert(id, Default::default()); }
                     Some("commandExecution") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "shell".to_string(), args: json!({ "command": crate::codex_transcript::shell_command(&string_field(item.get("command"))), "cwd": string_field(item.get("cwd")) }) }),
