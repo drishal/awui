@@ -87,12 +87,7 @@ async fn checkpoint_take_compare_restore_and_put_back_use_a_shadow_repository() 
     assert_eq!((code, error["code"].as_str()), (400, Some("invalid_request")));
     let (code, error) = request(&f, "GET", &format!("/api/chats/{id}/checkpoints/compare?from=9&to=1"), None).await;
     assert_eq!((code, error["code"].as_str()), (422, Some("checkpoint_failed")));
-    let (_, side) = request(&f, "POST", &format!("/api/chats/{id}/side"), Some(json!({"turn":1,"question":"showcase"}))).await;
-    let side_id = side["snapshot"]["chatId"].as_str().unwrap();
-    let until = Instant::now() + Duration::from_secs(6);
-    while !f.state.chats().get(side_id).is_some_and(|side| side.items().iter().any(|item| item["kind"] == "tool")) { assert!(Instant::now() < until, "side question used no tool"); tokio::time::sleep(Duration::from_millis(10)).await; }
-    let (code, blocked) = request(&f, "POST", &format!("/api/chats/{id}/checkpoints/2/restore"), Some(json!({"paths":["app.ts"]}))).await;
-    assert_eq!((code, blocked["code"].as_str()), (409, Some("side_worktree_untracked")), "{blocked}");
+    // A side question is opened read-only (WP9), so it cannot leave unchecked file changes and does not block a restore; the guard in checkpoints_of only fires for a side chat that may write.
     let session = f.state.chats().get(id).unwrap().session_id().unwrap();
     request(&f, "POST", &format!("/api/chats/{id}/dispose"), None).await;
     let (code, resumed) = request(&f, "POST", "/api/chats/resume", Some(json!({"harnessId":"fake","workspaceId":f.workspace.id,"sessionId":session}))).await;

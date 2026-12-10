@@ -136,6 +136,8 @@ pub fn seed_session_text(id: &str, cwd: &str, now_ms: i64, seed_entries: &[Value
         next["id"] = json!(entry_id);
         next["parentId"] = parent;
         next["timestamp"] = json!(iso_time(timestamp));
+        // Pi-family message entries carry an epoch timestamp in the nested message too, unlike
+        // the RFC-3339 entry timestamp. Usage and handoff attribution read these native fields.
         if let Some(message) = next.get_mut("message") { message["timestamp"] = json!(timestamp); }
         parent = json!(entry_id);
         lines.push(serde_json::to_string(&next).unwrap_or_default());
@@ -144,6 +146,25 @@ pub fn seed_session_text(id: &str, cwd: &str, now_ms: i64, seed_entries: &[Value
 }
 
 /// Create one new session file, keeping the source untouched. The caller chooses its private dir.
+/// omp's native `seedChat` names a new file, then links the seed into that exact name. The helper
+/// below owns the same private, exclusive-creation guarantee for Pi/omp, never overwrites a source.
+pub fn link_new_session(target:&Path,body:&str)->std::io::Result<()>{
+    let Some(dir)=target.parent()else{return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"a session file needs a directory"))};
+    std::fs::create_dir_all(dir)?;
+    let tmp=target.with_extension(format!("jsonl.{}.tmp",std::process::id()));
+    {
+        #[allow(unused_imports)]
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options=std::fs::OpenOptions::new();options.write(true).create_new(true);
+        #[cfg(unix)]options.mode(0o600);
+        let mut file=options.open(&tmp)?;file.write_all(body.as_bytes())?;file.sync_all()?;
+    }
+    // Hard link holds the sole native name; replacing an already-existing target is forbidden.
+    let linked=std::fs::hard_link(&tmp,target).and_then(|_|std::fs::remove_file(&tmp));
+    if linked.is_err(){let _=std::fs::remove_file(&tmp);}
+    linked
+}
+
 pub fn write_new_session(dir: &Path, prefix: &str, id: &str, body: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)] {

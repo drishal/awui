@@ -347,7 +347,7 @@ impl PiAdapter {
     }
     fn session_override(&self, cwd: &Path) -> Option<PathBuf> {
         if let Some(agent) = &self.isolated_agent { return crate::launch::session_dir(cwd,Some(&agent.to_string_lossy())) }
-        if self.is_omp() { return None }
+        if self.is_omp() { return Some(self.session_root()?.join(crate::pi_sessions::sessions_dir_name(&cwd.to_string_lossy()))) }
         let explicit = self.own("PI_CODING_AGENT_SESSION_DIR");
         if let Some(dir) = explicit { return Some(PathBuf::from(dir)) }
         self.agent_root().and_then(|root| crate::launch::session_dir(cwd,Some(&root.to_string_lossy())))
@@ -523,6 +523,22 @@ impl Adapter for PiAdapter {
         let entries = crate::session_files::read_entries(&file).ok()?;
         Some(crate::session_branches::session_branches(&entries))
     }
+    fn seed_session(&self, cwd: &Path, seed: &crate::handoff::Seed) -> Result<String,String> {
+        if !self.capabilities().supports_handoff { return Err("This harness cannot start a session from a transcript".into()); }
+        // Pi's override is a project bucket (<agent>/sessions/--cwd--). The open path resolves
+        // existing sessions below the sessions root; new seeds use the same bucket, never a flat root.
+        let dir=self.session_override(cwd).or_else(||self.session_root()).ok_or_else(||"The harness has no native session directory".to_string())?;
+        let id=crate::session_files::uuidv7(crate::chats::now_ms());
+        let body=crate::session_files::seed_session_text(&id,&cwd.to_string_lossy(),crate::chats::now_ms(),&crate::handoff::session_entries(seed));
+        if self.is_omp(){
+            let file=dir.join(format!("{}_{}.jsonl",crate::session_files::session_file_timestamp(crate::chats::now_ms()),id));
+            crate::session_files::link_new_session(&file,&body).map_err(|error|error.to_string())?;
+            if let Ok(mut paths)=self.resume_paths.lock(){paths.insert((cwd.to_path_buf(),id.clone()),file);}
+            return Ok(id);
+        }
+        crate::session_files::write_new_session(&dir,&crate::session_files::session_file_timestamp(crate::chats::now_ms()),&id,&body).map_err(|error| error.to_string())?;
+        Ok(id)
+    }
     fn fork_session(&self, cwd: &Path, native_id: &str, through_turns: u32) -> Result<String,String> { self.fork_impl(cwd,native_id,through_turns,None) }
     fn fork_branch(&self, cwd: &Path, native_id: &str, leaf_id: &str) -> Result<String,String> { self.fork_impl(cwd,native_id,0,Some(leaf_id)) }
     fn open_options(&self, _cwd: &Path) -> OpenChat {
@@ -697,6 +713,30 @@ mod tests {
         assert!(args.iter().any(|arg| arg.ends_with("render-html.ts")));
         assert!(args.iter().any(|arg| arg.ends_with("eval-python.ts")));
         assert!(!args.iter().any(|arg| arg.ends_with("rewind-to.ts")));
+    }
+
+    #[test]
+    fn an_omp_seed_records_the_portable_record_in_its_native_store() {
+        let scratch=crate::testing::Scratch::new("seeded-omp");
+        let adapter=omp_adapter(&scratch);
+        let seed=crate::handoff::Seed{title:Some("Carry this".into()),turns:vec![crate::handoff::SeedTurn{prompt:"inspect the tree".into(),steps:vec![crate::handoff::SeedStep::Text{text:"inspected".into(),thinking:String::new()}],..Default::default()}],count:1,..Default::default()};
+        let id=adapter.seed_session(&scratch.path,&seed).unwrap_or_else(|error|panic!("omp did not accept the native seed: {error}"));
+        let native=crate::pi_sessions::session_file(&adapter.session_root().unwrap(),&id).expect("omp indexes its per-project seed");
+        let history=adapter.history(&scratch.path,&id);let text=serde_json::to_string(&history).unwrap_or_default();
+        assert!(text.contains("inspect the tree")&&text.contains("inspected"),"native seed {history:?} from {}",native.display());
+        #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(native).unwrap().permissions().mode()&0o777,0o600);}
+
+    }
+
+    #[test]
+    fn pi_writes_a_seed_as_a_private_new_session_and_reads_it_whole() {
+        let scratch=crate::testing::Scratch::new("seeded-pi");
+        let adapter=PiAdapter::with_launch("pi",Some(&awui_core::user_config::LaunchSetting{command:Some("node".into()),args:vec![fixture("fake-omp.mjs")],env:awui_core::user_config::EnvMap(vec![("PI_CODING_AGENT_DIR".into(),scratch.path.join("agent").to_string_lossy().to_string())])}));
+        let seed=crate::handoff::Seed{title:Some("Read me".into()),turns:vec![crate::handoff::SeedTurn{prompt:"native".into(),steps:vec![crate::handoff::SeedStep::Text{text:"carried".into(),thinking:String::new()}],..Default::default()}],count:1,..Default::default()};
+        let id=adapter.seed_session(&scratch.path,&seed).unwrap();
+        let native=crate::pi_sessions::session_file(&adapter.session_root().unwrap(),&id).expect("seed is indexed");
+        assert!(adapter.history(&scratch.path,&id).iter().any(|item|item["text"]=="carried"));
+        #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(native).unwrap().permissions().mode()&0o777,0o600);}
     }
 
     #[test]

@@ -179,16 +179,20 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         };
         task.child_chat_id = Some(child.chat_id.clone()); task.child_session_id = child.session_id.clone();task.isolation=child.isolated;
         self.ledger.tasks[0] = task.clone(); self.persist().await?;
+
         let mut settled = self.host.subscribe_settled(&child.chat_id).await.ok();
+
         let initial = settled.as_ref().and_then(|receiver| receiver.borrow().to_owned());
         if initial.is_none() && settled.is_some() {
             let _ = settled.as_mut().expect("checked receiver").has_changed();
         }
         self.host.send(&child.chat_id, &request.brief).await.map_err(|error| OrchestrationError::new("send_failed", error.message))?;
+
         if settled.is_some() {
             let update = settled.as_mut().expect("subscribed").changed();
             let _ = tokio::time::timeout(Duration::ZERO, update).await;
         }
+
         let after = settled.as_ref().and_then(|receiver| receiver.borrow().clone());
         if let Some(outcome) = after {
             self.settle(&id, outcome.outcome(), None, None).await?;
@@ -215,6 +219,33 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
         if outcome != TaskOutcome::Cancelled && task.notify == crate::Notify::Wake { self.queue_wake(&task); }
         self.persist().await?; Ok(task)
     }
+    /// Wait on the child's own status watch and fold its settled transcript through this engine.
+    /// This is used while the plan dispatcher has `&mut self`: no service-layer engine lock is
+    /// reacquired, so a child can finish under its parent plan without a self-deadlock.
+    pub async fn observe_settled(&mut self,id:&TaskId,wait_ms:u64)->Result<(),OrchestrationError>{
+        let Some(child)=self.ledger.task(id).and_then(|task|task.child_chat_id.clone())else{return Ok(())};
+        if self.ledger.task(id).is_some_and(|task|!task.state.is_live()){return Ok(())}
+        let mut settled=self.host.subscribe_settled(&child).await?;
+        tokio::time::timeout(Duration::from_millis(wait_ms),async{
+            loop {
+                if self.ledger.task(id).is_some_and(|task|!task.state.is_live()){return Ok(());}
+                // The event receiver may not have woken yet. The normalized current state is the
+                // same fact in a direct read, so an already-idle child does not miss its settlement.
+                if settled.borrow().is_none()
+                    && let Some(outcome)=self.host.settled_status(&child)
+                {
+                    self.settle(id,outcome.outcome(),(outcome!=ChildSettled::Done).then(||"the harness's run did not settle successfully".into()),None).await?;
+                    return Ok(())
+                }
+                settled.changed().await.map_err(|_|OrchestrationError::new("subscription_failed","The child's settlement subscription closed"))?;
+                if let Some(outcome)={*settled.borrow()}{
+                    self.settle(id,outcome.outcome(),(outcome!=ChildSettled::Done).then(||"the harness's run did not settle successfully".into()),None).await?;
+                    return Ok(());
+                }
+            }
+        }).await.map_err(|_|OrchestrationError::new("plan_failed",format!("Worker {id} did not settle within {} ms",wait_ms)))?
+    }
+
     pub async fn cancel(&mut self, caller: &CallContext, id: &TaskId) -> Result<StoredTask, OrchestrationError> {
         let existing = self.ledger.task(id).cloned().ok_or_else(|| OrchestrationError::new("unknown_task", id.to_string()))?;
         if existing.parent_chat_id != caller.chat_id && !(caller.session_id.is_some() && existing.parent_session_id == caller.session_id) { return Err(OrchestrationError::new("not_your_task", "Task belongs to another chat")); }
@@ -422,6 +453,8 @@ pub trait ChatHost: Send + Sync + 'static {
     fn send(&self, child: &ChildChatId, prompt: &str) -> HostFuture<'_, ()>;
     fn interrupt(&self, child: &ChildChatId) -> HostFuture<'_, ()>;
     fn items(&self, child: &ChildChatId) -> HostFuture<'_, Vec<ChildItem>>;
+    /// Current normalized status when a status frame is still on its way.
+    fn settled_status(&self, child: &ChatId) -> Option<ChildSettled> { let _=child;None }
     /// A receiver yields only settled outcomes (never mere idle/message-end events).
     /// A closed channel is an adapter failure, not a successful child settle.
     fn subscribe_settled(&self, child: &ChildChatId) -> HostFuture<'_, watch::Receiver<Option<ChildSettled>>>;

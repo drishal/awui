@@ -133,7 +133,11 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                     let (text, thinking) = assistant_parts(message);
                     let mut items = Vec::new();
                     if message.get("model").and_then(Value::as_str) == Some("handoff") && thinking.is_empty() {
-                        if let Some(item) = handoff_record(&text, at) { items.push(item); }
+                        if let Some(item) = handoff_record(&text, at) { items.push(item); } else if !text.is_empty() {
+                            // An ordinary assistant message from the previous harness is still conversation.
+                            // Only the tool marker becomes a foreign tool row, never the whole seed.
+                            items.push(Item::Assistant { text, thinking, at, model: message.get("model").and_then(Value::as_str).map(str::to_string), error:None });
+                        }
                     } else {
                         let error = match message.get("stopReason").and_then(Value::as_str) {
                             Some("error") => Some(message.get("errorMessage").and_then(Value::as_str).filter(|text| !text.is_empty()).unwrap_or("Request failed").to_string()),

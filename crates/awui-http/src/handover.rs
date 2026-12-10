@@ -77,7 +77,17 @@ impl Handovers {
         for (id, mark) in held.iter() {
             object.insert(id.clone(), serde_json::json!({ "command": mark.command, "at": mark.at }));
         }
-        let _ = std::fs::write(file, serde_json::to_string(&serde_json::Value::Object(object)).unwrap_or_default());
+        if let Some(parent)=file.parent(){let _=std::fs::create_dir_all(parent);}
+        let tmp=file.with_extension(format!("json.{}.tmp",std::process::id()));
+        // Atomic and private from creation: a lease must never be exposed in another account's reads.
+        if let Ok(text)=serde_json::to_vec(&serde_json::Value::Object(object)){
+            let mut options=std::fs::OpenOptions::new();options.write(true).create(true).truncate(true);
+            #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+            if let Ok(mut held)=options.open(&tmp){
+                use std::io::Write as _;
+                if held.write_all(&text).and_then(|_|held.sync_all()).is_ok(){let _=std::fs::rename(&tmp,file);}else{let _=std::fs::remove_file(&tmp);}
+            }
+        }
     }
 
     /// The session's handover: the line that took it over, or None.

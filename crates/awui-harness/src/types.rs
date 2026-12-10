@@ -443,6 +443,11 @@ pub trait Adapter: Send + Sync {
     fn fork_session(&self, _cwd: &std::path::Path, _native_id: &str, _through_turns: u32) -> Result<String, String> {
         Err("This harness cannot fork a native session".to_string())
     }
+    /// A normalized portable transcript, written only as a new native session. Adapters return
+    /// the new id; the manager opens it with `history` and never receives a second live seed.
+    fn seed_session(&self, _cwd: &std::path::Path, _seed: &crate::handoff::Seed) -> Result<String, String> {
+        Err("This harness cannot start a session from a transcript".to_string())
+    }
     fn branches(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<Vec<serde_json::Value>> { None }
     fn fork_branch(&self, _cwd: &std::path::Path, _native_id: &str, _leaf_id: &str) -> Result<String, String> {
         Err("This harness cannot fork a native branch".to_string())
