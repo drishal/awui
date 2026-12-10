@@ -41,6 +41,9 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "normalizerCache" => "normalizer.cache",
         "normalizerTimeoutMs" => "normalizer.timeout_ms",
         "normalizerAllowFreeText" => "normalizer.allow_free_text",
+        "linkName" => "link.name",
+        "linkReachableOn" => "link.reachable_on",
+        "linkEnabled" => "link.enabled",
         "orchestrationEnabled" => "orchestration.enabled",
         "orchestrationAllowedModels" => "orchestration.allowedModels",
         "orchestrationDeniedModels" => "orchestration.deniedModels",
@@ -674,6 +677,16 @@ fn check_normalizer_patch(name: &str, value: &serde_json::Value) -> Result<(), S
                 return Err(schema());
             }
         }
+        "linkName" => {
+            if !value.as_str().is_some_and(|text| !text.trim().is_empty() && text.chars().count()<=128) { return Err(schema()); }
+        }
+        "linkEnabled" => {
+            if !value.is_boolean() { return Err(schema()); }
+        }
+        "linkReachableOn" => {
+            let valid=value.as_str().is_some_and(|text| text=="tailscale"||text=="network"||text.parse::<std::net::SocketAddr>().is_ok());
+            if !valid { return Err(schema()); }
+        }
         _ => {}
     }
     Ok(())
@@ -1250,6 +1263,19 @@ mod tests {
                 "  password: \"pw\"".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn linked_computer_scalars_are_saved_by_the_config_writer() {
+        let file = scratch("link");
+        std::fs::write(&file, "link:\n  enabled: true\n  port: 4784\n").unwrap();
+        let saved=write_patch(&file,serde_json::json!({"linkName":"Desk","linkReachableOn":"tailscale"}).as_object().unwrap()).unwrap();
+        assert_eq!(saved.link.as_ref().unwrap().name.as_deref(),Some("Desk"));
+        let text=std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("link:")&&text.contains("name: Desk")&&text.contains("reachable_on: tailscale"),"{text}");
+        let saved=write_patch(&file,serde_json::json!({"linkEnabled":false}).as_object().unwrap()).unwrap();
+        assert!(!saved.link.unwrap().enabled);
+        assert!(write_patch(&file,serde_json::json!({"linkReachableOn":"https://elsewhere.test"}).as_object().unwrap()).is_err());
     }
 
     fn scratch(name: &str) -> PathBuf {

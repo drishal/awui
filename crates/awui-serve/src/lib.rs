@@ -60,6 +60,7 @@ impl std::error::Error for ServeError {}
 /// Dropping it requests shutdown; await it to wait for cleanup and server.json removal.
 pub struct Server {
     address: SocketAddr,
+    app_state: awui_http::app::AppState,
     stop: tokio::sync::watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<Result<(), ServeError>>>,
 }
@@ -67,6 +68,9 @@ pub struct Server {
 impl Server {
     /// The actual socket address, including the OS-assigned port when configured with port zero.
     pub fn local_addr(&self) -> SocketAddr { self.address }
+
+    /// The process's state, for embedders and in-process fixtures; no extra HTTP authority is implied.
+    pub fn app_state(&self) -> &awui_http::app::AppState { &self.app_state }
 
     /// Ask the listener to drain existing requests. This never terminates the process.
     pub fn shutdown(&self) { self.stop.send_replace(true); }
@@ -175,6 +179,12 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     };
     options.orchestration = Some(awui_http::orchestration::OrchestrationService::open(options.chats.clone(), options.adapters.clone(), &config.state_dir, address.port(), std::sync::Arc::new(service_settings), options.log.clone()).await.map_err(|error|ServeError::new(format!("awui: orchestration could not start: {error}")))?);
     let (router, app_state) = build_app(options, invites, boards, prompts);
+    // Arm linked computers only after the router owns AppState; absent config keeps the socket closed.
+    if let Some(settings)=awui_http::computers::LinkSettings::resolve(app_state.user_config().as_ref().map(|read|&read.config)).await.map_err(ServeError::new)? {
+        let computers=awui_http::computers::Computers::open(app_state.clone(),settings).map_err(ServeError::new)?;
+        computers.start().await.map_err(ServeError::new)?;
+        app_state.set_computers(computers).map_err(ServeError::new)?;
+    }
     let endpoint = serde_json::json!({
         "port": address.port(),
         "host": config.host.as_str(),
@@ -225,6 +235,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         }
     });
     let (stop, mut stopping) = tokio::sync::watch::channel(false);
+    let task_app_state=app_state.clone();
     let task = tokio::spawn(async move {
         let _owner_lock = owner_lock;
         let result = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
@@ -236,12 +247,14 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         }).await;
         sampler.abort();
         scheduled.abort();
+        // End remote subscriptions before removing the HTTP endpoint or session state.
+        if let Some(computers) = task_app_state.computers() { computers.drain().await; }
         // A stopped server leaves no endpoint for a client to attach to.
         let _ = tokio::fs::remove_file(&endpoint_file).await;
         println!("awui: stopped");
         result.map_err(|error| ServeError::new(format!("awui: server stopped: {error}")))
     });
-    Ok(Server { address, stop, task: Some(task) })
+    Ok(Server { address, app_state, stop, task: Some(task) })
 }
 
 async fn prepare_state_dir(dir: &Path) -> std::io::Result<()> {

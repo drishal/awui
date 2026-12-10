@@ -1,6 +1,7 @@
 //! Blocking native HTTP and SSE client for terminal and headless interfaces.
 //! Protocol and stream policy belongs to `awui-api`; this crate owns ureq and its reader thread.
 mod client;
+mod computer_calls;
 mod stream;
 
 pub use awui_api::*;

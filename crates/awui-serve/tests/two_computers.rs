@@ -1,0 +1,219 @@
+//! The L4 two-computer slice: real HTTP owners, mTLS code redemption and read-only remote SSE.
+use std::{path::PathBuf, time::{Duration, Instant}, future::Future};
+use awui_client::{Client, ComputerLevel, PairingRequest, ComputerPatch, StreamEvent};
+use awui_core::config::{Env, load_config};
+use awui_serve::{Server, serve};
+use serde_json::{Value, json};
+
+struct TwoComputers { root:PathBuf, a:Server, b:Server, a_client:Client, b_client:Client }
+impl Drop for TwoComputers {fn drop(&mut self){self.a.shutdown();self.b.shutdown();let _=std::fs::remove_dir_all(&self.root);}}
+async fn client(server:&Server)->Client{Client::builder(format!("http://{}",server.local_addr())).with_timeout(Duration::from_secs(15)).build().unwrap()}
+async fn call<T:Send+'static>(work:impl FnOnce()->T+Send+'static)->T{tokio::task::spawn_blocking(work).await.unwrap()}
+trait AsyncClient {
+    fn async_open_pairing<'a>(&'a self,request:&'a PairingRequest)->impl Future<Output=Result<awui_client::PairingResponse,awui_client::ClientError>>+Send+'a;
+    fn async_link_computer<'a>(&'a self,code:&'a str)->impl Future<Output=Result<awui_client::Computer,awui_client::ClientError>>+Send+'a;
+    fn async_computers<'a>(&'a self)->impl Future<Output=Result<awui_client::ComputersResponse,awui_client::ClientError>>+Send+'a;
+    fn async_sessions_with_computers<'a>(&'a self)->impl Future<Output=Result<awui_client::SessionsOverview,awui_client::ClientError>>+Send+'a;
+    fn async_open_remote_session<'a>(&'a self,cid:&'a str,sid:&'a str)->impl Future<Output=Result<Value,awui_client::ClientError>>+Send+'a;
+    fn async_close_pairing<'a>(&'a self)->impl Future<Output=Result<(),awui_client::ClientError>>+Send+'a;
+    fn async_unlink_computer<'a>(&'a self,id:&'a str)->impl Future<Output=Result<(),awui_client::ClientError>>+Send+'a;
+    fn async_patch_computer<'a>(&'a self,id:&'a str,patch:&'a ComputerPatch)->impl Future<Output=Result<awui_client::Computer,awui_client::ClientError>>+Send+'a;
+    fn async_create_chat_with_message<'a>(&'a self,folder:&'a str,choices:&'a Value,text:&'a str)->impl Future<Output=Result<awui_client::ChatSnapshot,awui_client::StartChatError>>+Send+'a;
+}
+impl AsyncClient for Client {
+    fn async_open_pairing<'a>(&'a self,request:&'a PairingRequest)->impl Future<Output=Result<awui_client::PairingResponse,awui_client::ClientError>>+Send+'a{
+        async move{let this=self.clone();let request=request.clone();call(move||this.open_pairing(&request)).await}
+    }
+    fn async_link_computer<'a>(&'a self,code:&'a str)->impl Future<Output=Result<awui_client::Computer,awui_client::ClientError>>+Send+'a{async move{let this=self.clone();let code=code.to_string();call(move||this.link_computer(&code)).await}}
+    fn async_computers<'a>(&'a self)->impl Future<Output=Result<awui_client::ComputersResponse,awui_client::ClientError>>+Send+'a{async move{let this=self.clone();call(move||this.computers()).await}}
+    fn async_sessions_with_computers<'a>(&'a self)->impl Future<Output=Result<awui_client::SessionsOverview,awui_client::ClientError>>+Send+'a{async move{let this=self.clone();call(move||this.sessions_with_computers()).await}}
+    fn async_open_remote_session<'a>(&'a self,cid:&'a str,sid:&'a str)->impl Future<Output=Result<Value,awui_client::ClientError>>+Send+'a{async move{let this=self.clone();let (cid,sid)=(cid.to_string(),sid.to_string());call(move||this.open_remote_session(&cid,&sid)).await}}
+    fn async_close_pairing<'a>(&'a self)->impl Future<Output=Result<(),awui_client::ClientError>>+Send+'a{async move{let this=self.clone();call(move||this.close_pairing()).await}}
+    fn async_unlink_computer<'a>(&'a self,id:&'a str)->impl Future<Output=Result<(),awui_client::ClientError>>+Send+'a{async move{let this=self.clone();let id=id.to_string();call(move||this.unlink_computer(&id)).await}}
+    fn async_patch_computer<'a>(&'a self,id:&'a str,patch:&'a ComputerPatch)->impl Future<Output=Result<awui_client::Computer,awui_client::ClientError>>+Send+'a{async move{let this=self.clone();let (id,patch)=(id.to_string(),patch.clone());call(move||this.patch_computer(&id,&patch)).await}}
+    fn async_create_chat_with_message<'a>(&'a self,folder:&'a str,choices:&'a Value,text:&'a str)->impl Future<Output=Result<awui_client::ChatSnapshot,awui_client::StartChatError>>+Send+'a{async move{let this=self.clone();let (folder,choices,text)=(folder.to_string(),choices.clone(),text.to_string());call(move||this.create_chat_with_message(&folder,&choices,&text)).await}}
+}
+impl TwoComputers {
+    async fn start(name:&str)->Self {
+        let root=std::env::temp_dir().join(format!("awui-two-{name}-{}",rand::random::<u64>()));
+        for dir in ["a/workspace","b/allowed","outside/private"]{std::fs::create_dir_all(root.join(dir)).unwrap();}
+        let a=start(&root,"a").await;let b=start(&root,"b").await;
+        let a_client=client(&a).await;let b_client=client(&b).await;
+        Self{root,a,b,a_client,b_client}
+    }
+    async fn link(&self)->(String,String) {
+        let folders=vec![self.root.join("b").to_string_lossy().into_owned()];
+        let code=self.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::RunAgents,folders}).await.unwrap();
+        let linked=self.a_client.async_link_computer(&code.code).await.unwrap();
+        let remote=self.a_client.async_computers().await.unwrap();
+        let id=remote.computers.iter().find(|computer|computer.name=="B").map(|computer|computer.id.clone()).unwrap_or_else(||panic!("B is not linked on A: {remote:?}"));
+        assert_eq!(linked.name,"B");
+        (id,code.code)
+    }
+    async fn session(&self,project:&str,text:&str)->Value{
+        let folder=self.root.join(project);let response=self.b_client.async_create_chat_with_message(&folder.to_string_lossy(),&json!({"harnessId":"fake"}),text).await.unwrap();
+        let native=response.session_id.as_deref().and_then(|id|id.split_once(':').map(|(_,native)|native.to_string())).expect("fake session");
+        let chat=self.b.app_state().chats().live_for("fake",&native).expect("live fake chat");settled(&chat).await;
+        serde_json::to_value(response).unwrap()
+    }
+}
+async fn start(root:&PathBuf,side:&str)->Server{
+    let state=root.join(side).join("state");let config_dir=root.join(side).join("config");let home=root.join(side).join("home");let workspace=root.to_path_buf();
+    for dir in [&state,&config_dir,&home]{std::fs::create_dir_all(dir).unwrap();}
+    if side=="b"{std::fs::write(config_dir.join("config.yml"),"link:\n  enabled: true\n  name: B\n  reachable_on: 127.0.0.1:0\n  port: 0\n").unwrap();}
+    if side=="a"{std::fs::write(config_dir.join("config.yml"),"link:\n  enabled: true\n  name: A\n  reachable_on: 127.0.0.1:0\n  port: 0\n").unwrap();}
+    let env=Env::from_pairs(&[("HOST","127.0.0.1"),("PORT","0"),("HOME",home.to_str().unwrap()),("AWUI_CONFIG_DIR",config_dir.to_str().unwrap()),("AWUI_STATE_DIR",state.to_str().unwrap()),("WORKSPACE_ROOTS",workspace.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0"),("AWUI_HARNESSES","fake"),("AWUI_TESTING","1")]);
+    let config=load_config(&env,None).unwrap();let settings=awui_core::user_config::read_user_config(Some(&config_dir)).unwrap();
+    let server=serve(config,settings,env).await.unwrap();
+    let deadline=Instant::now()+Duration::from_secs(5);loop{let healthy={let server=Client::new(format!("http://{}",server.local_addr())).unwrap();call(move||server.health().is_ok()).await};if healthy{break;}assert!(Instant::now()<deadline,"health");tokio::time::sleep(Duration::from_millis(10)).await;}
+    server
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_sessions_stream_read_only_and_apply_folder_grants() {
+    let computers=Box::new(TwoComputers::start("sessions").await);
+    let allowed=computers.session("b/allowed","Visible session").await;
+    computers.session("outside/private","Hidden session").await;
+    let (id,_)=computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let listed=computers.a_client.async_sessions_with_computers().await.unwrap();
+    let remote=listed.sessions.iter().filter(|row|row.computer.is_some()).collect::<Vec<_>>();
+    assert!(remote.iter().any(|row|allowed["sessionId"].as_str().is_some_and(|id|row.id.ends_with(id))),"rows={remote:?} overview_errors={:?}",listed.errors);
+        let hidden=computers.b_client.async_sessions_with_computers().await.unwrap();
+    let hidden_id=hidden.sessions.iter().find(|row|row.title=="Hidden session").map(|row|row.id.clone()).unwrap();
+    assert!(remote.iter().all(|row|row.id!=hidden_id),"folder grant leaked");
+    assert!(remote.iter().all(|row|row.id.starts_with('@')),"{remote:?}");
+    let row=remote.first().expect("one remote row");let session=row.id.strip_prefix(&format!("@{id}/")).unwrap().to_string();
+    let opened=computers.a_client.async_open_remote_session(&id,&session).await.unwrap();
+    let proxy=opened["chatId"].as_str().unwrap().to_string();
+    assert_eq!(opened["snapshot"]["readOnly"],json!(true), "{opened}");
+    assert_eq!(opened["snapshot"]["sessionId"],json!(format!("@{id}/{session}")));
+    let refused=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"a remote write"}))).await;
+    assert_eq!(refused.0,403,"{refused:?}");assert_eq!(refused.1["code"],"remote_chat_read_only");
+    let b=session_handle(&computers.b,&session);
+    let (events,mut stop1)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.clone(),None);
+    let deadline=Instant::now()+Duration::from_secs(5);let mut streamed=String::new();let mut cursor=None;
+    b.send("Remote prompt after open");settled(&b).await;
+    while !streamed.contains("Remote prompt after open"){
+        assert!(Instant::now()<deadline,"remote stream had no response: {streamed}");
+        match events.recv_timeout(Duration::from_secs(2)){
+            Ok(StreamEvent::Event{event,id})=>{cursor=id;let encoded=serde_json::to_string(&event).unwrap();if let Some(text)=encoded_text(&encoded){streamed.push_str(&text);}},
+            Ok(StreamEvent::Snapshot{snapshot,..})=>{streamed.push_str("snapshot");for item in snapshot.items{if let Some(text)=item_text(&item){streamed.push_str(&text);}}},
+            Ok(StreamEvent::Finished)=>{eprintln!("remote SSE finished");},Ok(StreamEvent::Error(error))=>{eprintln!("remote stream error: {error}");},Ok(StreamEvent::Reconnecting{delay})=>{eprintln!("stream reconnect {delay:?}");},Ok(_)=>{},
+            Err(_)=>{}
+        }
+    }
+    stop1.shutdown();
+    let (replayed,mut stop2)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy,cursor);
+    assert!(replayed.recv_timeout(Duration::from_secs(3)).is_ok());stop2.shutdown();
+    let _=computers.b_client.async_close_pairing().await;
+    let burn_code=computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![]}).await.unwrap();
+    let _=computers.a_client.async_link_computer(&burn_code.code).await;
+    let burned=computers.a_client.async_link_computer(&burn_code.code).await;
+    assert!(burned.is_err(),"used code was accepted");
+    for code in ["awui-link:1:not-json", "garbage"]{assert!(computers.a_client.async_link_computer(code).await.is_err());}
+    computers.a_client.async_unlink_computer(&id).await.unwrap();
+    let after=computers.a_client.async_sessions_with_computers().await.unwrap();assert!(after.sessions.iter().all(|row|row.computer.is_none()));
+    assert!(get(&computers.a,"/api/mesh").await.0==404);assert!(get(&computers.a,"/api/mesh/peers/desk").await.0==404);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn dropped_listener_reconnects_and_replays_and_pause_is_reversible() {
+    let computers=Box::new(TwoComputers::start("reconnect").await);
+    let created=computers.session("b/allowed","Before link loss").await;let(id,_)=computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let row=computers.a_client.async_sessions_with_computers().await.unwrap().sessions.into_iter().find(|row|row.computer.is_some()).unwrap();
+    let sid=row.id.split_once('/').unwrap().1.to_string();
+    let opened=computers.a_client.async_open_remote_session(&id,&sid).await.unwrap();let proxy=opened["chatId"].as_str().unwrap();
+    let root=computers.root.clone();
+    let b_fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    computers.a.app_state().computers().unwrap().manager.disconnect(&b_fp);
+    let address=computers.b.app_state().computers().unwrap().manager.stop_listener().await.unwrap();
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Offline)),Duration::from_secs(10)).await;
+    computers.b.app_state().computers().unwrap().manager.listen(address).await.unwrap();
+    computers.b.app_state().computers().unwrap().manager.start().await;
+    let session=session_handle(&computers.b,&sid);session.send("After link loss");settled(&session).await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(10)).await;
+    let deadline=Instant::now()+Duration::from_secs(8);
+    let mut seen=false;
+    while Instant::now()<deadline {
+        let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(30)),proxy.to_string(),None);
+        while let Ok(event)=events.recv_timeout(Duration::from_secs(2)) {if matches!(event,StreamEvent::Snapshot{snapshot,..} if snapshot.items.iter().any(|item|item_text(item).as_deref()==Some("After link loss"))){seen=true;break;}}
+        stop.shutdown();if seen{break;}
+    }
+    assert!(seen,"reconnect did not replay the remote answer");
+    let patched=computers.a_client.async_patch_computer(&id,&ComputerPatch{paused:Some(true),..Default::default()}).await.unwrap();assert!(patched.paused);
+    let resumed=computers.a_client.async_patch_computer(&id,&ComputerPatch{paused:Some(false),..Default::default()}).await.unwrap();assert!(!resumed.paused);
+    let _=root;
+    let _=created;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn invalid_codes_grant_patch_and_overview_delta_are_enforced() {
+    let computers=Box::new(TwoComputers::start("guards").await);
+    use base64::Engine as _;
+    computers.session("b/allowed","Overview payload").await;
+    let (id,valid_code)=computers.link().await;
+    let b_fp=computers.b.app_state().computers().unwrap().manager.identity().fingerprint();
+    let address=computers.b.app_state().computers().unwrap().manager.address().unwrap().to_string();
+    let expired=awui_link::pairing::LinkCode::mint("B",&b_fp,vec![address.clone()],0).unwrap();
+    assert!(computers.a_client.async_link_computer(&expired.encoded()).await.is_err(),"expired code accepted");
+        let prefix=valid_code.strip_prefix("awui-link:1:").unwrap();
+    let payload=base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(prefix).unwrap();
+    let mut value:std::collections::BTreeMap<String,Value>=serde_json::from_slice(&payload).unwrap();
+    value.insert("secret".into(),json!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0u8;16])));
+    let wrong=format!("awui-link:1:{}",base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value).unwrap()));
+    assert!(computers.a_client.async_link_computer(&wrong).await.is_err(),"wrong code accepted");
+    for code in ["awui-link:1:not-json", "garbage"] { assert!(computers.a_client.async_link_computer(code).await.is_err(),"malformed code accepted"); }
+    let narrowed=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::SeeSessions),folders:Some(vec![]),..Default::default()}),..Default::default()}).await.unwrap();
+    assert_eq!(narrowed.grant.level,ComputerLevel::SeeSessions);
+    let no_read=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::NotAllowed),folders:Some(vec![]),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::NotAllowed),folders:Some(vec![]),..Default::default()}),..Default::default()}).await.unwrap();
+    assert_eq!(no_read.grant.level,ComputerLevel::NotAllowed);
+    let listed=computers.a_client.async_sessions_with_computers().await.unwrap();
+    assert!(listed.sessions.iter().all(|row|row.computer.is_none()),"Not allowed still listed the remote session");
+    let see_again=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),folders:Some(vec![]),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),folders:Some(vec![]),..Default::default()}),paused:Some(false),..Default::default()}).await.unwrap();
+    assert_eq!(see_again.grant.level,ComputerLevel::RunAgents);
+    assert!(computers.a_client.async_sessions_with_computers().await.unwrap().sessions.iter().any(|row|row.computer.is_some()));
+    let changed=computers.b.app_state().chats().list()[0].clone();changed.send("overview update");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let stream=overview_stream(&computers.a).await;
+
+    assert!(stream.contains("computer"),"{stream}");assert!(stream.contains("fake:"),"{stream}");
+}
+async fn overview_stream(server:&Server)->String {
+    let origin=server.local_addr();
+    tokio::task::spawn_blocking(move|| {
+        let agent:ureq::Agent=ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).build().into();
+        let response=agent.get(format!("http://{origin}/api/overview/events")).call().unwrap();
+        let buffer=&mut [0u8;8192];
+        let mut parser=awui_api::FrameParser::new();
+        let mut read=response.into_body().into_reader();
+        loop {
+            while let awui_api::ParseOutcome::Frame(frame)=parser.next().unwrap() {
+                if frame.data.contains("computer")&&frame.data.contains("fake:") { return frame.data; }
+            }
+            let count=std::io::Read::read(&mut read,buffer).unwrap_or(0);
+            if count==0 { break; }
+            parser.push(&buffer[..count]).unwrap();
+        }
+        String::new()
+    }).await.unwrap()
+}
+fn session_handle(server:&Server,session:&str)->std::sync::Arc<awui_harness::chats::Chat>{
+    let native=session.split_once(':').map(|(_,native)|native).unwrap_or(session);
+    server.app_state().chats().live_for("fake",native).expect("target live chat")
+}
+async fn settled(chat:&std::sync::Arc<awui_harness::chats::Chat>){let until=Instant::now()+Duration::from_secs(5);while chat.status()!=awui_harness::chats::Status::Idle{assert!(Instant::now()<until);tokio::time::sleep(Duration::from_millis(10)).await;}}
+fn item_text(item:&awui_client::ChatItem)->Option<String>{match item{awui_client::ChatItem::User(user)=>Some(user.text.clone()),_=>None}}
+fn encoded_text(value:&str)->Option<String>{let value:Value=serde_json::from_str(value).ok()?;value.pointer("/item/text").or_else(||value.pointer("/text")).and_then(Value::as_str).map(str::to_string)}
+async fn wait_for(mut predicate:impl FnMut()->Result<bool,awui_client::ClientError>,timeout:Duration){let deadline=Instant::now()+timeout;loop{if predicate().unwrap_or(false){return;}assert!(Instant::now()<deadline,"condition did not settle");tokio::time::sleep(Duration::from_millis(20)).await;}}
+async fn http(server:&Server,method:&str,path:&str,body:Option<Value>)->(u16,Value){request(server,method,path,body).await}
+async fn get(server:&Server,path:&str)->(u16,Value){request(server,"GET",path,None).await}
+async fn request(server:&Server,method:&str,path:&str,body:Option<Value>)->(u16,Value){
+    let url=format!("http://{}{}",server.local_addr(),path);let method=method.to_string();let body=body.map(|body|body.to_string());
+    tokio::task::spawn_blocking(move||{
+                let agent:ureq::Agent=ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let answer=match method.as_str(){"POST"=>agent.post(&url).header("Content-Type","application/json").send(body.unwrap_or_else(||"{}".into())),"GET"=>agent.get(&url).call(),_=>unreachable!()}.unwrap();
+        let status=answer.status().as_u16();let text=answer.into_body().read_to_string().unwrap();(status,serde_json::from_str(&text).unwrap_or_else(|_|json!({"raw":text})))
+    }).await.unwrap()
+}

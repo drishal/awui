@@ -115,7 +115,7 @@ fn malformed_store_is_a_hard_error_not_a_silent_empty_store() {
     assert!(matches!(ComputerStore::load(&file), Err(StoreError::Parse { .. })));
     let record = ComputerRecord {
         id: "desk".into(), name: "Desk".into(), fingerprint: "ab".repeat(32), grant: Grant::default(),
-        created_at: 10, last_seen: Some(9), revoked: false,
+        created_at: 10, last_seen: Some(9), revoked: false, paused: false, addresses: Vec::new(), outbound_grant: None,
     };
     std::fs::write(&file, serde_json::to_vec(&vec![record]).unwrap()).unwrap();
     assert!(matches!(ComputerStore::load(&file), Err(StoreError::InvalidRecord(_))));

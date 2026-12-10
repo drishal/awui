@@ -139,6 +139,8 @@ struct Inner {
     /// A heartbeat prompts only the saved native session that scheduled it.
     heartbeats: std::sync::Arc<tokio::sync::Mutex<crate::routines::Heartbeats>>,
     opinions: crate::second_opinions::SecondOpinions,
+    /// Linked computers are armed once by awui-serve after building the router.
+    computers: std::sync::OnceLock<std::sync::Arc<crate::computers::Computers>>,
 }
 
 /// The router's shared state.
@@ -306,6 +308,7 @@ impl AppState {
                 routines,
                 heartbeats,
                 opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
+                computers: std::sync::OnceLock::new(),
             }),
         };
         state.ensure_pr_watch_polling();
@@ -372,6 +375,9 @@ impl AppState {
     pub fn config(&self) -> &ServerConfig {
         &self.inner.options.config
     }
+
+    pub fn computers(&self) -> Option<&std::sync::Arc<crate::computers::Computers>> { self.inner.computers.get() }
+    pub fn set_computers(&self, computers: std::sync::Arc<crate::computers::Computers>) -> Result<(), String> { self.inner.computers.set(computers).map_err(|_| "linked computers were already armed".into()) }
 
     pub fn github(&self) -> &awui_core::github::Runner {
         &self.inner.options.github
@@ -955,7 +961,7 @@ pub fn build_app(
         // Each area's own routes: they state their grants, shapes, and refusals.
         .merge(crate::routines::routes())
         .merge(crate::notify::routes())
-        .merge(crate::unported_guards::routes());
+        .merge(crate::computers::routes());
     let router = Router::new()
         .merge(api)
         .fallback(fallback)
@@ -1001,6 +1007,12 @@ async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Re
         Err(refusal) => return error_response(refusal.status, refusal.code, refusal.message, None),
     };
     let path = req.uri().path().to_string();
+    if req.method() != axum::http::Method::GET
+        && let Some(id) = path.strip_prefix("/api/chats/").and_then(|rest|rest.split('/').next())
+        && let Some(refusal) = crate::computers::remote_refusal(&state, &req, id)
+    {
+        return refusal;
+    }
     let needs_auth = path == "/theme.css" || (path.starts_with("/api") && !public_api_path(&path));
     if needs_auth {
         if state
@@ -2438,15 +2450,21 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             icons.insert(project.id.clone(), value);
         }
     }
-    Json(json!({
+    let mut body=json!({
         "workspaces": projects,
         "sessions": sessions,
         "errors": [],
         "checkouts": checkouts_json(&projects).await,
         "orders": state.session_orders(),
         "icons": Value::Object(icons),
-    }))
-    .into_response()
+    });
+    if query_param(&req,"computers").as_deref()==Some("1")
+        && let Some(computers)=state.computers()
+    {
+        let (remote,workspaces,errors)=crate::computers::sessions_merge::sessions(computers).await;
+        crate::computers::sessions_merge::append_sessions(&mut body,remote,workspaces,errors);
+    }
+    Json(body).into_response()
 }
 
 fn chrono_now_iso() -> String {
@@ -3123,6 +3141,11 @@ async fn chat_events(
 ) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
+    }
+    if id.starts_with("r-")
+        && state.computers().is_some_and(|computers|computers.remotes.contains(&id))
+    {
+        return crate::computers::remote_chats::events(State(state),axum::extract::Path(id),req).await;
     }
     let chat = match chat_or_404(&state, &id) {
         Ok(chat) => chat,
@@ -5017,14 +5040,6 @@ async fn unported_response(state: &AppState, req: Request) -> Response {
     if path.starts_with("/api/hooks/") && method == "POST" {
         return error_response(StatusCode::NOT_FOUND, "no_hook", "No such hook", None);
     }
-    if path.starts_with("/api/mesh/") && method == "POST" {
-        return error_response(
-            StatusCode::CONFLICT,
-            "mesh_off",
-            "The mesh is turned off",
-            None,
-        );
-    }
     if let Some(rest) = path.strip_prefix("/api/races/") {
         let parts: Vec<&str> = rest.split('/').collect();
         if parts.len() == 2 && parts[1] == "cleanup" && method == "POST" {
@@ -5576,15 +5591,10 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
     let last = last_event_id(&req);
     let (replay, mut live, marker) = state.chats().subscribe_overview(last);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
+    let remote = state.computers().map(|computers| computers.remotes.subscribe_overview());
+    let remote_replay = state.computers().map(|computers| computers.remotes.initial_overview()).unwrap_or_default();
     tokio::spawn(async move {
-        if tx
-            .send(Ok(bytes::Bytes::from_static(b"retry: 2000\n\n")))
-            .await
-            .is_err()
-        {
-            return;
-        }
-        // A cursor the log can no longer replay needs the same recovery as no cursor: the
+        if tx.send(Ok(bytes::Bytes::from_static(b"retry: 2000\n\n"))).await.is_err() { return; }
         // client reloads the ordinary lists once, rather than applying deltas it never saw.
         // `subscribe_overview` reports that with a nonzero cursor; zero is the newest id.
         if last.is_none() || marker != 0 {
@@ -5607,6 +5617,15 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
         }
         let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut remote = remote;
+        let mut remote_seq = marker;
+        if last.unwrap_or(0) == 0 {
+            for event in remote_replay {
+                remote_seq=remote_seq.saturating_add(1);
+                let frame=format!("id: {remote_seq}\nevent: chat\ndata: {event}\n\n");
+                if tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() { return; }
+            }
+        }
         loop {
             tokio::select! {
                 frame = live.recv() => match frame {
@@ -5636,6 +5655,21 @@ async fn overview_events(State(state): State<AppState>, req: Request) -> Respons
                 _ = heartbeat.tick() => {
                     if tx.send(Ok(bytes::Bytes::from_static(b"event: heartbeat\ndata: {}\n\n"))).await.is_err() {
                         return;
+                    }
+                }
+                event = async { match remote.as_mut() { Some(remote) => remote.recv().await, None => std::future::pending().await } } => {
+                    match event {
+                        Ok(event) => {
+                            remote_seq = remote_seq.saturating_add(1);
+                            let frame = format!("id: {remote_seq}\nevent: chat\ndata: {event}\n\n");
+                            if tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() { return; }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            remote_seq = remote_seq.saturating_add(1);
+                            let frame = format!("id: {remote_seq}\nevent: chat\ndata: {}\n\n", json!({"type":"snapshot"}));
+                            if tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() { return; }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => { remote = None; }
                     }
                 }
             }

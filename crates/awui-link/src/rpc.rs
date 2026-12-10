@@ -17,6 +17,24 @@ pub trait Host: Send + Sync + 'static {
     fn call(&self, method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>>;
 }
 
+/// The target's request-level view of a TLS-authenticated caller. The default method keeps L1 hosts source-compatible.
+pub trait PeerHost: Send + Sync + 'static {
+    fn call(&self, peer: [u8; 32], method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>>;
+    /// L4 opens this after `session.attach` so the target, not a second writer, owns the replay and live frames.
+    fn attach_chat(&self, _peer: [u8; 32], _session_id: String, _after_seq: Option<u64>, _stream:Option<String>, _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
+        Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live chat attachment is not implemented by this host")) })
+    }
+    /// The subscription receiver's owner forwards projected metadata only, bounded by the RPC queues.
+    fn subscribe_overview(&self, _peer: [u8; 32], _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
+        Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live overview subscription is not implemented by this host")) })
+    }
+}
+
+struct FixedPeerHost(Arc<dyn Host>);
+impl PeerHost for FixedPeerHost {
+    fn call(&self, _peer: [u8; 32], method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> { self.0.call(method, params) }
+}
+
 /// L1 implements the transport only. Unknown wire names fail before this handler is called.
 pub struct UnsupportedHost;
 impl Host for UnsupportedHost {
@@ -86,7 +104,7 @@ struct Outbound {
 }
 struct Finished { id: u64, result: Result<Value, LinkError> }
 
-/// Cancellation must be armed before serialization can fail or the writer can stop accepting work.
+    /// Cancellation must be armed before serialization can fail or the writer can stop accepting work.
 struct RequestGuard { id: u64, connection: Arc<RpcConnection>, armed: bool }
 impl Drop for RequestGuard {
     fn drop(&mut self) { if self.armed { self.connection.cancel(self.id); } }
@@ -115,7 +133,9 @@ pub struct RpcConnection {
 }
 
 impl RpcConnection {
-    pub fn start<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: T, host: Arc<dyn Host>, config: RpcConfig) -> Arc<Self> {
+    pub fn start<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: T, host: Arc<dyn Host>, config: RpcConfig) -> Arc<Self> { Self::start_peer(stream, Arc::new(FixedPeerHost(host)), config) }
+
+    pub fn start_peer<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: T, host: Arc<dyn PeerHost>, config: RpcConfig) -> Arc<Self> {
         let (write_tx, write_rx) = mpsc::channel((config.bounds.in_flight + 1) * 2);
         let (done_tx, done_rx) = mpsc::unbounded_channel();
         let (close_tx, close_rx) = mpsc::unbounded_channel();
@@ -186,6 +206,7 @@ impl RpcConnection {
         receiver
     }
 
+
     pub fn close(&self, reason: CloseReason) {
         if self.close_reason().is_none() { let _ = self.closed.send(Some(reason.clone())); }
         let _ = self.close_tx.send(reason);
@@ -224,7 +245,7 @@ impl RpcConnection {
         self.close(reason);
     }
 
-    async fn reader<T: AsyncRead + Unpin>(self: Arc<Self>, input: T, host: Arc<dyn Host>, config: RpcConfig,
+    async fn reader<T: AsyncRead + Unpin>(self: Arc<Self>, input: T, host: Arc<dyn PeerHost>, config: RpcConfig,
         mut completions: mpsc::UnboundedReceiver<Finished>, mut stop: mpsc::UnboundedReceiver<CloseReason>,
     ) {
         let mut frames = FrameReader::new(input);
@@ -270,7 +291,7 @@ impl RpcConnection {
         self.finish(reason, &mut calls).await;
     }
 
-    async fn dispatch(self: &Arc<Self>, envelope: Envelope, host: &Arc<dyn Host>, calls: &mut JoinSet<u64>) {
+    async fn dispatch(self: &Arc<Self>, envelope: Envelope, host: &Arc<dyn PeerHost>, calls: &mut JoinSet<u64>) {
         match envelope {
             Envelope::Response { id, ok, r, e } => {
                 if self.pending_ping.swap(0, Ordering::Relaxed) != id
@@ -283,7 +304,8 @@ impl RpcConnection {
                 if let Some(abort) = self.incoming.lock().expect("rpc calls lock poisoned").remove(&id) { abort.abort(); }
             }
             Envelope::Push { s, seq, p } => {
-                if let Some(receivers) = self.subscriptions.lock().expect("rpc subscriptions lock poisoned").get_mut(&s) {
+                let mut subscriptions = self.subscriptions.lock().expect("rpc subscriptions lock poisoned");
+                if let Some(receivers) = subscriptions.get_mut(&s) {
                     receivers.retain(|receiver| match receiver.try_send((seq, p.clone())) {
                         Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => !receiver.is_closed(),
                         Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -294,7 +316,7 @@ impl RpcConnection {
         }
     }
 
-    async fn answer_request(self: &Arc<Self>, id: u64, method: String, params: Value, host: &Arc<dyn Host>, calls: &mut JoinSet<u64>) {
+    async fn answer_request(self: &Arc<Self>, id: u64, method: String, params: Value, host: &Arc<dyn PeerHost>, calls: &mut JoinSet<u64>) {
         let Ok(method) = serde_json::from_value::<LinkMethod>(Value::String(method)) else {
             return self.answer(id, Err(LinkError::new(ErrorCode::MethodNotFound, "unknown link method"))).await;
         };
@@ -310,11 +332,24 @@ impl RpcConnection {
         if full { return self.answer(id, Err(LinkError::new(ErrorCode::Busy, "request capacity is exhausted"))).await; }
         let done = self.done_tx.clone();
         let host = host.clone();
-        let task = calls.spawn(async move {
-            let result = host.call(method, params).await;
-            let _ = done.send(Finished { id, result });
-            id
-        });
+        let peer = self.peer_fingerprint;
+        let task = if self.trust == Trust::Pinned && let Some(peer) = peer {
+            let rpc = self.clone();
+            match method {
+                LinkMethod::SessionAttach => calls.spawn(async move {
+                    let request = serde_json::from_value::<crate::protocol::SessionAttachRequest>(params).map_err(|_| LinkError::new(ErrorCode::InvalidParams, "the request payload does not match its method"));
+                    let result = match request { Ok(request) => host.attach_chat(peer, request.session_id.clone(), request.after_seq, request.stream.clone(), rpc).await, Err(error) => Err(error) };
+                    let _ = done.send(Finished { id, result }); id
+                }),
+                LinkMethod::OverviewSubscribe => calls.spawn(async move {
+                    let result = host.subscribe_overview(peer, rpc).await;
+                    let _ = done.send(Finished { id, result }); id
+                }),
+                _ => calls.spawn(async move { let result = host.call(peer, method, params).await; let _ = done.send(Finished { id, result }); id }),
+            }
+        } else {
+            calls.spawn(async move { let result = host.call(peer.unwrap_or([0; 32]), method, params).await; let _ = done.send(Finished { id, result }); id })
+        };
         self.incoming.lock().expect("rpc calls lock poisoned").insert(id, task);
     }
 
@@ -347,7 +382,10 @@ impl Drop for PushStream {
     }
 }
 
-async fn dispatch(host: &dyn LocalHost, method: LinkMethod, params: Value) -> Result<Value, LinkError> {
+async fn dispatch(host: &dyn LocalHost, method: LinkMethod, params: Value) -> Result<Value, LinkError> { dispatch_local(host, method, params).await }
+
+/// A peer-aware application may dispatch ordinary target reads after resolving its own caller's grant.
+pub async fn dispatch_local(host: &dyn LocalHost, method: LinkMethod, params: Value) -> Result<Value, LinkError> {
     use crate::protocol::*;
     fn input<T: DeserializeOwned>(params: Value) -> Result<T, LinkError> { serde_json::from_value(params).map_err(|_| LinkError::new(ErrorCode::InvalidParams, "the request payload does not match its method")) }
     fn output(value: impl Serialize) -> Result<Value, LinkError> { serde_json::to_value(value).map_err(|_| LinkError::new(ErrorCode::InternalError, "could not encode the local response")) }

@@ -41,7 +41,7 @@ async fn settled(chat:&Arc<Chat>) {
     let start=Instant::now();
     while chat.status()!=Status::Idle {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
 }
-fn attach(session_id:&str,after_seq:Option<u64>)->SessionAttachRequest {SessionAttachRequest{session_id:session_id.into(),after_seq}}
+fn attach(session_id:&str,after_seq:Option<u64>)->SessionAttachRequest {SessionAttachRequest{session_id:session_id.into(),after_seq,stream:None}}
 fn list(limit:Option<usize>)->SessionListRequest {SessionListRequest{limit}}
 fn history(session_id:&str,tail:bool)->SessionHistoryRequest {SessionHistoryRequest{session_id:session_id.into(),tail,head_chars:None,tail_chars:None}}
 

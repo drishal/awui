@@ -227,6 +227,43 @@ impl NormalizerFileConfig {
     }
 }
 
+/// config.yml's `link:` block. Identity, pins and grants never live in this file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct LinkFileConfig {
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+    pub name: Option<String>,
+    pub reachable_on: Option<String>,
+    #[serde(default = "default_link_port")]
+    pub port: u16,
+}
+
+fn enabled_by_default() -> bool { true }
+fn default_link_port() -> u16 { 4784 }
+
+impl LinkFileConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self.name.as_ref().is_some_and(|name| name.trim().is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control)) { return Err("link.name must be 1-128 printable characters".into()); }
+        if self.port == 0 && self.reachable_on.as_deref().is_none_or(|address| matches!(address, "tailscale" | "network")) { return Err("link.port must be between 1 and 65535, unless reachable_on is an explicit socket address".into()); }
+        if let Some(address) = self.reachable_on.as_deref()
+            && !matches!(address, "tailscale" | "network")
+        {
+            let socket = address.parse::<std::net::SocketAddr>().map_err(|_| "link.reachable_on must be tailscale, network, or a numeric host:port socket address".to_string())?;
+            if socket.port() == 0 && self.port != 0 { return Err("an explicit reachable_on socket with port 0 requires link.port: 0".into()); }
+            if socket.port() != 0 && socket.port() != self.port { return Err("link.port must match an explicit reachable_on socket's port".into()); }
+        }
+        Ok(())
+    }
+}
+
+/// Resolve the socket address only for an explicit numeric socket; named reachability belongs to discovery.
+impl LinkFileConfig {
+    pub fn socket_address(&self) -> Option<std::net::SocketAddr> {
+        self.reachable_on.as_deref().filter(|address| !matches!(*address, "tailscale" | "network")).and_then(|address| address.parse().ok())
+    }
+}
+
 /// config.yml's `orchestration:` block, serialized through the same camelCase wire
 /// types the new pure crate accepts. Every number remains optional until resolution.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -372,6 +409,8 @@ pub struct UserConfig {
     pub normalizer: Option<NormalizerFileConfig>,
     /// `orchestration:`: delegation on or off, and its model globs.
     pub orchestration: Option<OrchestrationBlock>,
+    /// `link:`: reachability for linked computers. Their trust records stay in the state folder.
+    pub link: Option<LinkFileConfig>,
 }
 
 /// A parsed config.yml, the file it came from, and whether its mode was tightened to 0600.
@@ -525,6 +564,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.agent_profiles = agent_profiles(file, doc)?;
     config.normalizer = normalizer(file, doc)?;
     config.orchestration = orchestration(file, doc)?;
+    config.link = link(file, doc)?;
     match doc.get("auth") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(auth)) => {
@@ -559,6 +599,16 @@ fn harnesses_list(doc: &Value, key: &str) -> Vec<String> {
         if is_harness_id(id) && !out.iter().any(|seen|seen==id) { out.push(id.to_string()); }
     }
     out
+}
+
+/// `link:` configures only this computer's display name and listening socket.
+fn link(file: &Path, doc: &Value) -> Result<Option<LinkFileConfig>, UserConfigError> {
+    let Some(value) = doc.get("link") else { return Ok(None) };
+    if value.is_null() { return Ok(None); }
+    let Some(map) = value.as_mapping() else { return Err(type_error(file, "link", "Expected object")); };
+    let parsed: LinkFileConfig = serde_norway::from_value(Value::Mapping(map.clone())).map_err(|error| type_error(file, "link", &error.to_string()))?;
+    parsed.validate().map_err(|error| type_error(file, "link", &error))?;
+    Ok(Some(parsed))
 }
 
 /// A trimmed command: nonempty, bounded, and with no control characters.
@@ -1361,6 +1411,30 @@ mod tests {
         assert_eq!(config.theme_scheme.as_deref(), Some("dracula"));
         let env = config_env_of(&config);
         assert!(env.contains(&("PORT".to_string(), "4800".to_string())));
+    }
+
+    #[test]
+    fn link_config_is_validated_without_storing_identity_or_grants() {
+        let parsed = check_user_config(&serde_norway::from_str("link:\n  enabled: true\n  name: Desk\n  reachable_on: 127.0.0.1:0\n  port: 0\n").unwrap(), &file()).unwrap();
+        let link = parsed.link.expect("link config");
+        assert!(link.enabled);
+        assert_eq!(link.socket_address().expect("socket").port(), 0);
+        let default = check_user_config(&serde_norway::from_str("link: {}\n").unwrap(), &file()).unwrap().link.unwrap();
+        assert_eq!(default.port, 4784);
+        assert!(default.reachable_on.is_none());
+        for yaml in [
+            "link: true\n",
+            "link:\n  unknown: true\n",
+            "link:\n  name: ''\n",
+            "link:\n  reachable_on: example.com:4784\n",
+            "link:\n  reachable_on: 127.0.0.1:0\n",
+            "link:\n  reachable_on: tailscale\n  port: 0\n",
+            "link:\n  reachable_on: 127.0.0.1:4784\n  port: 4785\n",
+        ] {
+            let error = check_user_config(&serde_norway::from_str(yaml).expect("valid YAML"), &file());
+            assert!(error.is_err(), "invalid link config was accepted: {yaml}");
+        }
+        assert!(check_user_config(&serde_norway::from_str("mesh:\n  enabled: true\n").unwrap(), &file()).is_ok(), "the retired mesh block is ignored");
     }
 
     #[test]
