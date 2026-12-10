@@ -175,6 +175,8 @@ struct Inner {
     host: ServerChatHost,
     settings: Settings,
     plans: AsyncMutex<awui_orchestrate::plan_store::PlanStore>,
+    proposals: OnceLock<crate::proposal_tools::Proposals>,
+    pr: OnceLock<crate::pr_tools::PrOperationTools>,
     review: OnceLock<crate::review_tools::ReviewTools>,
     base_url: String,
     catalogue: PathBuf,
@@ -196,6 +198,8 @@ impl OrchestrationService {
             plans:AsyncMutex::new(awui_orchestrate::plan_store::PlanStore::open(Some(state_dir.join("orchestration").join("plans.json")),now_ms())),
             credentials: Mutex::new(HashMap::new()),
             review: OnceLock::new(),
+            pr: OnceLock::new(),
+            proposals: OnceLock::new(),
             host, settings, base_url, catalogue: state_dir.join("orchestration").join("tools.json"), log,
         });
         let service = Self { inner };
@@ -243,13 +247,16 @@ impl OrchestrationService {
         let credentials = self.inner.credentials.lock().unwrap_or_else(|error| error.into_inner());
         let credential = credentials.get(token)?;
         if credential.expires_at <= now_ms() { return None; }
+        if credential.chat.as_deref().is_none(){return None;}
         let chat_id = credential.chat.as_ref()?;
         self.inner.host.chats.get(chat_id).filter(|chat| !chat.is_hidden() && chat.side_id().is_none())
     }
     pub fn register_chat(&self, chat_id: &str) {
-        let Some(chat) = self.inner.host.chats.get(chat_id) else { return };
-        let Some(token) = chat.orchestration_token() else { return };
+        let Some(chat) = self.inner.host.chats.get(chat_id)else{return};
+        let Some(token) = chat.orchestration_token() else{return};
         if !self.reserved(&token) || chat.is_hidden() || chat.side_id().is_some() { return; }
+        let service=self.clone();
+        tokio::spawn(async move {service.restore_proposals(&chat).await;});
         if let Some(mut credentials) = self.inner.credentials.lock().ok()
             && let Some(credential) = credentials.get_mut(&token) {
             credential.chat = Some(chat_id.to_string());
@@ -258,6 +265,7 @@ impl OrchestrationService {
     }
     fn caller_kind(&self, chat: &Arc<Chat>) -> OrchCallerKind {
         if chat.config_json().get("permissionMode").and_then(Value::as_str).is_some_and(|mode| tools::is_read_only_permission_mode(Some(mode))) { OrchCallerKind::ReadOnlyPermission }
+        else if chat.read_only_harness() { OrchCallerKind::ReadOnlyHarness }
         else { OrchCallerKind::Normal }
     }
     pub fn tools_for(&self, token: &str) -> Vec<awui_orchestrate::tools::OrchTool> {
@@ -291,6 +299,12 @@ impl OrchestrationService {
     }
 
     pub async fn call(&self, chat: Arc<Chat>, name: String, arguments: Value) -> Result<ToolOutput, OrchestrationError> {
+        let caller_kind=self.caller_kind(&chat);
+        if tools::OrchTool::find_tool(&name,&tools::orch_tools()).is_none(){return Err(OrchestrationError::new("unknown_tool",format!("No such tool: {name}")))}
+        if tools::known_but_refused_for_caller(&name,caller_kind){return Err(OrchestrationError::new("caller_read_only",format!("{name} is not available to a read-only caller")))}
+        // Keep the large debug-mode PR future off the worker's poll stack, especially after a card resumes into git.
+        if matches!(name.as_str(),"pr_read"|"ci_logs"|"pr_watch"|"pr_unwatch"|"pr_create"|"ci_rerun"){return Box::pin(self.pr_call(chat,&name,arguments)).await;}
+        if name=="routine_propose"{return self.proposals()?.propose(chat,arguments).await;}
         if name=="task_review" {
             let task=arguments.get("taskId").and_then(Value::as_str).ok_or_else(||OrchestrationError::new("invalid_request","taskId is required"))?;
             return self.review_of(chat,task).await;
@@ -394,9 +408,7 @@ impl OrchestrationService {
         if let Some(task)=task && task.isolation.is_some() {
             let Some(parent)=self.inner.host.chats.get(task.parent_chat_id.as_str()) else{return};
             let Some(isolation)=task.isolation else{return};
-            let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Reviews are not wired on this server"));
             let load = async {
-                let operations=operations?;
                 let owner=self.reviews()?;
                 let lead=owner.git_runner().git(Path::new(&parent.workspace.path),&["rev-parse","HEAD"],Default::default()).await.map_err(|error|OrchestrationError::new("git_failed",error.message))?;
                 owner.track(awui_orchestrate::review::IntegrationRecord {task_id:task.id.to_string(),workspace_id:parent.workspace.id.clone(),workspace_path:parent.workspace.path.clone(),worktree_id:isolation.worktree_id,branch:isolation.branch,fork:isolation.fork,lead_head:lead.trim().to_string(),created_at:now_ms(),review:None,applied_at:None,discarded_at:None}).await
@@ -453,6 +465,20 @@ impl OrchestrationService {
         let engine = self.inner.engine.lock().await;
         engine.caller_owned_tasks(&context.caller).into_iter().map(|task| serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect()
     }
+    fn pr(&self)->Result<&crate::pr_tools::PrOperationTools,OrchestrationError>{
+        let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","PR tools are not wired on this server"))?;
+        let settings=self.inner.settings.clone();
+        Ok(self.inner.pr.get_or_init(||crate::pr_tools::PrOperationTools::new(&operations.runner,Arc::new(move||settings().0.pr_tools),operations.pr_watches,operations.wake_pr_watches)))
+    }
+    pub async fn pr_answer(&self,chat:&Chat,id:&str,answer:&Value)->bool {match self.pr(){Ok(pr)=>pr.answer(chat,id,answer).await,Err(_)=>false}}
+    pub async fn pr_call(&self,chat:Arc<Chat>,name:&str,arguments:Value)->Result<ToolOutput,OrchestrationError>{self.pr()?.call(chat,name,arguments).await}
+    fn proposals(&self)->Result<&crate::proposal_tools::Proposals,OrchestrationError>{
+        let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Routines are not wired on this server"))?;
+        let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));
+        Ok(self.inner.proposals.get_or_init(||crate::proposal_tools::Proposals::new(root,operations.board)))
+    }
+    pub async fn answer_proposal(&self,chat:Arc<Chat>,request_id:&str,answer:&Value)->bool {match self.proposals(){Ok(proposals)=>proposals.answer(chat,request_id,answer).await,Err(_)=>false}}
+    pub async fn restore_proposals(&self,chat:&Arc<Chat>){if let Ok(proposals)=self.proposals(){proposals.restore(chat).await;}}
     fn reviews(&self) -> Result<&crate::review_tools::ReviewTools,OrchestrationError> {
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Reviews are not wired on this server"))?;
         let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));

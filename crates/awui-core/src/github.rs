@@ -110,7 +110,7 @@ impl Runner {
 
     /// Run gh without prompting, within 30 seconds and a 4 MiB output bound.
     /// Exit 8 from `pr checks` means no reported checks, not a credential fault.
-    pub(crate) async fn gh(&self, cwd: &Path, args: &[&str]) -> Result<String, crate::git::Error> {
+    pub async fn gh(&self, cwd: &Path, args: &[&str]) -> Result<String, crate::git::Error> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
         let output = crate::git::run_gh(
             &self.gh,

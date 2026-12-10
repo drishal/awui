@@ -85,7 +85,7 @@ struct Inner {
     terminals: Arc<Terminals>,
     invites: InviteStore,
     guests: GuestStore,
-    boards: Board,
+    boards: std::sync::Arc<Board>,
     prompts: SavedPrompts,
     security: Arc<Security>,
     compression: CompressionCache,
@@ -97,7 +97,7 @@ struct Inner {
     /// Saved review guides: navigation reads only the current PR head.
     pr_tours: awui_core::pr_tour::PrTours,
     /// The opt-in, native-session-owned PR watches and their repair records.
-    pr_watches: awui_core::pr_watches::PrWatches,
+    pr_watches: Arc<awui_core::pr_watches::PrWatches>,
     /// Stop the one timer without making the AppState itself a timer-owned strong ref.
     pr_watch_stop: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     /// Writers a summary handoff asked for, by the source chat's id: a Stop sets the flag
@@ -201,7 +201,7 @@ impl AppState {
         }
         let review_threads = crate::review_threads::ReviewThreads::open(&options.config.state_dir);
         let pr_tours = awui_core::pr_tour::PrTours::new(options.github.clone());
-        let pr_watches = awui_core::pr_watches::PrWatches::open(options.github.clone(), Some(&options.config.state_dir));
+        let pr_watches = std::sync::Arc::new(awui_core::pr_watches::PrWatches::open(options.github.clone(), Some(&options.config.state_dir)));
         let terminals = options.terminals.clone();
         let loaded_presets = std::fs::read_to_string(options.config.state_dir.join("agent-presets.json"))
             .ok()
@@ -237,7 +237,7 @@ impl AppState {
                 terminals,
                 invites,
                 guests,
-                boards,
+                boards:std::sync::Arc::new(boards),
                 prompts,
                 security,
                 compression: CompressionCache::new(),
@@ -249,6 +249,7 @@ impl AppState {
                 pr_tours,
                 pr_watches,
                 pr_watch_stop: std::sync::Mutex::new(None),
+
                 handoff_writers: std::sync::Mutex::new(std::collections::HashMap::new()),
                 session_orders: std::sync::Mutex::new(std::collections::HashMap::new()),
                 handovers,
@@ -262,6 +263,7 @@ impl AppState {
         };
         state.ensure_pr_watch_polling();
         state.install_orchestration_hooks();
+        if let Some(service)=state.orchestration(){service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
     }
 
@@ -298,7 +300,7 @@ impl AppState {
     pub fn github(&self) -> &awui_core::github::Runner {
         &self.inner.options.github
     }
-    pub fn pr_watches(&self) -> &awui_core::pr_watches::PrWatches {
+    pub fn pr_watches(&self) -> &Arc<awui_core::pr_watches::PrWatches> {
         &self.inner.pr_watches
     }
 
@@ -307,6 +309,7 @@ impl AppState {
         self.inner.pr_watches.tick_with(self.workspaces(), |watch, report| async move { deliver_watch(self, &watch, report).await }).await;
     }
 
+    pub fn pr_watch_signal(&self) { self.stop_pr_watch_polling(); self.ensure_pr_watch_polling(); }
     fn ensure_pr_watch_polling(&self) {
         if self.inner.pr_watches.list(None).is_empty() {
             self.stop_pr_watch_polling();
@@ -711,7 +714,10 @@ pub fn build_app(
         .route("/api/chats/{id}/git/stage", post(git_stage))
         .route("/api/chats/{id}/git/unstage", post(git_unstage))
         .route("/api/chats/{id}/git/commit", post(git_commit))
-        .route("/api/chats/{id}/tasks/{taskId}/review", get(crate::unported_guards::chat_task_review).post(task_review))
+        .route("/api/chats/{id}/tasks/{taskId}/review", get(crate::orchestration_routes::review_check).post(crate::orchestration_routes::review_decide))
+        .route("/api/chats/{id}/tasks/{taskId}/review/diff",get(crate::orchestration_routes::review_diff))
+        .route("/api/chats/{id}/tasks/{taskId}/review/cleanup",post(crate::orchestration_routes::review_cleanup))
+        .route("/api/chats/{id}/tasks/{taskId}/unreview",post(crate::orchestration_routes::unreview))
         .route("/api/chats/{id}/tasks/{taskId}/cancel", post(crate::orchestration_routes::cancel_task))
         .route("/api/chats/{id}/tasks", get(crate::orchestration_routes::list_tasks))
         .route("/api/races/{id}/winner", post(race_winner))
@@ -2378,7 +2384,7 @@ async fn open_workspace(State(state): State<AppState>, req: Request) -> Response
 
 /// One query parameter as text: a pair without `=` is skipped, and a value is
 /// decoded as UTF-8 bytes (not one character per byte).
-fn query_param(req: &Request, name: &str) -> Option<String> {
+pub(crate) fn query_param(req: &Request, name: &str) -> Option<String> {
     let query = req.uri().query()?;
     for pair in query.split('&') {
         let Some((key, value)) = pair.split_once('=') else {
@@ -2469,6 +2475,10 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
         Err(error) => return workspace_refusal(error),
     };
     let chat = state.chats().create(adapter.as_ref(), workspace);
+    if let Some(id)=body.get("botId").and_then(Value::as_str){
+        let Some(bot)=state.boards().bot(id).filter(|bot|bot.harness_id==adapter.id())else{return error_response(StatusCode::FORBIDDEN,"bot_mismatch","This bot does not run on the selected harness",None)};
+        chat.attach_bot(&bot.id,&bot.name,&bot.harness_id);
+    }
     // The start screen's own picks apply before any model call, through the same patch a running
     // chat takes — so a pick the harness refuses refuses the chat, and no chat is left claiming a
     // model it never got.
@@ -3329,7 +3339,7 @@ fn on_this_machine(trusted: Option<&Trusted>) -> bool {
     })
 }
 
-fn require_this_machine(trusted: Option<&Trusted>, message: &str) -> Option<Response> {
+pub(crate) fn require_this_machine(trusted: Option<&Trusted>, message: &str) -> Option<Response> {
     if on_this_machine(trusted) {
         return None;
     }
@@ -3341,7 +3351,7 @@ fn require_this_machine(trusted: Option<&Trusted>, message: &str) -> Option<Resp
     ))
 }
 
-const MACHINE_CHECKOUT: &str =
+pub(crate) const MACHINE_CHECKOUT: &str =
     "Changing this machine's git checkout or pull requests needs the machine itself";
 
 /// A feature whose machine-only gate is ported but whose work is not: the local
@@ -3896,6 +3906,25 @@ async fn answer_request(
     let Some(chat) = state.chats().get(&id) else {
         return error_response(StatusCode::NOT_FOUND, "not_found", "Chat not found", None);
     };
+    if request_id.starts_with("dc-pr-") {
+        if let Some(service)=state.orchestration(){
+            if service.pr_answer(&chat,&request_id,&answer).await{
+                return match chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref()){Ok(result)=>Json(json!({"outcome":result})).into_response(),Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None)};
+            }
+        }
+    }
+    if request_id.starts_with("rtn-") {
+        if let Some(service)=state.orchestration() {
+            let handled=service.answer_proposal(chat.clone(),&request_id,&answer).await;
+            if handled {
+                let outcome=chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref());
+                return match outcome {
+                    Ok(result)=>{let replay=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string)).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
+                    Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),
+                };
+            }
+        }
+    }
     match chat.answer(&request_id, answer.clone(), denial_reason.as_deref()) {
         Ok(outcome) => Json(json!({ "outcome": outcome })).into_response(),
         Err((status, code, message)) => {
@@ -4099,27 +4128,6 @@ async fn cancel_task(State(state): State<AppState>, axum::extract::Path((id, tas
         Some(task) => Json(json!({ "task": task })).into_response(),
         None => error_response(StatusCode::NOT_FOUND, "no_task", "No such delegated task", None),
     }
-}
-
-async fn task_review(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _task)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    let trusted = trusted_of(&req);
-    if let Some(refusal) = require_grant(&state, trusted.as_ref(), "chat.write") {
-        return refusal;
-    }
-    if let Err(response) = object_body(req, 256 * 1024).await {
-        return response;
-    }
-    if let Some(refusal) = require_this_machine(trusted.as_ref(), MACHINE_CHECKOUT) {
-        return refusal;
-    }
-    if let Err(response) = chat_of(&state, &id) {
-        return response;
-    }
-    not_ported("Reviewing a delegated task")
 }
 
 async fn github_push(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {

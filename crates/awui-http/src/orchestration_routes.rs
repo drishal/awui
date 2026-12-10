@@ -34,9 +34,9 @@ fn caller(state:&AppState,req:&Request)->Result<std::sync::Arc<awui_harness::cha
 fn failure(error:OrchestrationError)->Response {
     let status=match error.code.as_str() {
         "bad_orch_token"|"orch_token_expired"=>StatusCode::UNAUTHORIZED,
-        "caller_read_only"|"mode_escalation_denied"|"not_your_task"=>StatusCode::FORBIDDEN,
-        "unknown_task"|"unknown_tool"|"chat_not_found"|"no_integration"=>StatusCode::NOT_FOUND,
-        "busy"|"cannot_send"|"send_failed"|"task_not_running"|"already_settled"|"lead_moved"|"worker_changed"|"head_moved"|"dirty_checkout"|"wrong_workspace"|"unreviewed"|"uncommitted"|"unapplied"|"moved"|"worktree_refused"|"apply_failed"|"changed_since_apply"=>StatusCode::CONFLICT,
+        "caller_read_only"|"mode_escalation_denied"|"not_your_task"|"not_your_bot"|"not_minebot"=>StatusCode::FORBIDDEN,
+        "unknown_task"|"unknown_tool"|"chat_not_found"|"no_integration"|"no_pr"|"no_watch"|"no_bot"=>StatusCode::NOT_FOUND,
+        "busy"|"cannot_send"|"send_failed"|"task_not_running"|"already_settled"|"lead_moved"|"worker_changed"|"head_moved"|"dirty_checkout"|"wrong_workspace"|"unreviewed"|"uncommitted"|"unapplied"|"moved"|"worktree_refused"|"apply_failed"|"changed_since_apply"|"watch_exists"|"watch_limit"|"no_failure"|"no_session"=>StatusCode::CONFLICT,
         "workspace_gone"|"worktree_gone"=>StatusCode::GONE,
         "patch_too_large"=>StatusCode::PAYLOAD_TOO_LARGE,
         "review_off"|"unsupported"=>StatusCode::NOT_IMPLEMENTED,

@@ -312,6 +312,7 @@ impl Chat {
             .unwrap_or_default()
     }
 
+    pub fn read_only_harness(&self) -> bool { self.capabilities.read_only_harness }
     pub fn has_session(&self, native_id: &str) -> bool {
         self.session_id()
             .is_some_and(|id| id == format!("{}:{native_id}", self.harness_id))
