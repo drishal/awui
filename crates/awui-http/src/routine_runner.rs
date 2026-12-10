@@ -5,9 +5,18 @@ use std::sync::Arc;
 use awui_harness::chats::{Chat, Status};
 use serde_json::Value;
 
-use crate::routines::{Outcome, SharedRoutineRuns};
+
+use crate::routines::{Outcome,SharedRoutineRuns};
 
 pub const PRECHECK_TIMEOUT_MS: u64=30_000;
+
+/// A missed slot reads as "5 h", "40 min", or "2 days" in the run's history.
+pub fn late_words(ms:i64)->String{
+    let minutes=((ms as f64)/60_000.0).round() as i64;
+    if minutes<60{return format!("{minutes} min")}
+    let hours=((minutes as f64)/60.0).round() as i64;
+    if hours<48{format!("{hours} h")}else{format!("{} days",((hours as f64)/24.0).round() as i64)}
+}
 
 /// Fail this slot rather than opening an agent when the guard has no work.
 pub async fn precheck(command:&str,cwd:&str,timeout_ms:u64)->Result<(),String>{

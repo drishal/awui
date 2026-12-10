@@ -1,12 +1,7 @@
 //! Saved routines, their bounded run history, and agent heartbeats (`src/server/routines.ts`,
-//! `routine-runs.ts`, and `heartbeats.ts`). These six HTTP routes read the same three state-folder
-//! JSON files as the TypeScript server; mutations go through the shared temp-file-and-rename writer.
-//!
-//! The timer and runner are not ported. A known routine therefore answers `routine_no_runner`
-//! with 501 rather than opening a chat or recording a fictitious run. `PUT /api/routines`, the
-//! scheduling tool, timezone/cron calculation, and live run production belong to their later
-//! workstreams. The internal routine store accepts a future one-time cadence; it deliberately
-//! rejects other new schedules instead of silently computing the wrong local or zoned time.
+//! `routine-runs.ts`, and `heartbeats.ts`). The HTTP routes and background runtime share these
+//! stores and the state-folder JSON files; mutations go through the shared temp-file writer.
+//! The cadence clock includes local, named-zone, and five-field cron schedules.
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -422,7 +417,7 @@ impl Routines {
         routine.last_run_at = previous.as_ref().and_then(|record| record.last_run_at);
         routine.last_run_outcome = previous.as_ref().and_then(|record| record.last_run_outcome);
         routine.last_run_detail = previous.as_ref().and_then(|record| record.last_run_detail.clone());
-        if let Some(problem) = cadence_problem(&routine.cadence, now) {
+        if let Some(problem) = cadence_problem(&routine.cadence, now, &routine.timezone) {
             return Err(problem);
         }
         // An empty secret asks the server to mint one: 24 random bytes, hex.
@@ -435,7 +430,7 @@ impl Routines {
         if routine.max_runs.is_some_and(|cap| routine.runs >= cap) {
             routine.next_run_at = None;
             routine.halted = Some(format!("stopped after {} run{} (its maxRuns)", routine.runs, if routine.runs == 1 { "" } else { "s" }));
-        } else if let Some(next) = next_run_at(&routine.cadence, now) {
+        } else if let Some(next) = next_run_at(&routine.cadence, now, &routine.timezone) {
             routine.next_run_at = Some(next);
             routine.halted = if routine.until.is_some_and(|until| next > until) {
                 return Err("that schedule has no run before its expiry".to_string());
@@ -483,10 +478,10 @@ impl Routines {
             record.next_run_at=None;
             record.halted=Some(format!("stopped after {} run{} (its maxRuns)",record.runs,if record.runs==1{""}else{"s"}));
         }else{
-            let next=next_run_at(&record.cadence,at);
+            let next=next_run_at(&record.cadence,at,&record.timezone);
             let expired=record.until.is_some_and(|until| next.is_some_and(|next|next>until));
             if next.is_none(){record.halted=Some(if matches!(record.cadence,Cadence::Once{..}){"ran its one time".to_string()}else{"has no further run".to_string()});}
-            else if expired{record.halted=Some("stopped at its expiry".to_string());}
+            else if expired{record.halted=Some(format!("stopped at its expiry ({})",utc_stamp(record.until.unwrap_or_default())));}
             record.next_run_at=if record.halted.is_some(){None}else{next};
         }
         let next=record.clone();
@@ -919,6 +914,26 @@ impl Heartbeats {
         let heartbeats: Map<String, Value> = self.records.iter().map(|beat| (beat.id.clone(), json!(beat))).collect();
         json!({ "heartbeats": heartbeats })
     }
+    pub fn due(&self,now:i64)->Vec<Heartbeat>{self.all().into_iter().filter(|beat|beat.cancelled_at.is_none()&&beat.halted.is_none()&&beat.next_run_at.is_some_and(|at|at<=now)).collect()}
+
+    /// Claim this heartbeat before resolving its owner. Its next interval is
+    /// persisted whether the target is live, known-but-closed, busy, or missing.
+    pub async fn mark_ran(&mut self,id:&str,slot:Option<i64>,at:i64)->Option<Heartbeat>{
+        let beat=self.records.iter_mut().find(|beat|beat.id==id&&beat.cancelled_at.is_none()&&beat.halted.is_none()&&beat.next_run_at==slot&&slot.is_some_and(|due|due<=at))?;
+        beat.runs+=1;beat.last_run_at=Some(at);
+        if beat.runs>=beat.max_runs{
+            beat.next_run_at=None;
+            beat.halted=Some(format!("stopped after {} run{} (its maxRuns)",beat.runs,if beat.runs==1{""}else{"s"}));
+        }else{beat.next_run_at=Some(at+beat.interval_ms)}
+        let next=beat.clone();let _=awui_core::state::write_json(&self.file,&self.stored()).await;Some(next)
+    }
+
+    pub async fn outcome(&mut self,id:&str,outcome:Outcome,detail:Option<&str>)->Option<Heartbeat>{
+        let beat=self.records.iter_mut().find(|beat|beat.id==id)?;
+        beat.last_run_outcome=Some(outcome);beat.last_run_detail=crate::routines::detail(detail);let next=beat.clone();let _=awui_core::state::write_json(&self.file,&self.stored()).await;Some(next)
+    }
+
+    pub fn from_chat(&self,harness:&str,native:&str)->Vec<Heartbeat>{self.all().into_iter().filter(|beat|beat.owner_harness_id==harness&&beat.owner_native_id==native).collect()}
 }
 
 /// Every route this module owns; PUT, hooks, and the timer's runner remain outside this slice.
@@ -1146,6 +1161,36 @@ mod tests {
         assert_eq!(store.get(&routine.id).unwrap().runs,1);
     }
 
+    #[test]
+    fn named_zones_and_calendar_cadences_match_the_reference_clock() {
+        let utc=|year,month,day,hour,minute|chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+            chrono::NaiveDate::from_ymd_opt(year,month,day).unwrap().and_hms_opt(hour,minute,0).unwrap(),chrono::Utc,
+        ).timestamp_millis();
+        assert_eq!(next_run_at(&Cadence::Daily{hour:9,minute:0},utc(2026,1,15,6,0),"Europe/Berlin"),Some(utc(2026,1,15,8,0)));
+        assert_eq!(next_run_at(&Cadence::Daily{hour:9,minute:0},utc(2026,7,15,5,30),"Europe/Berlin"),Some(utc(2026,7,15,7,0)));
+        assert_eq!(next_run_at(&Cadence::Weekly{weekday:1,hour:9,minute:0},utc(2026,10,12,9,30),"UTC"),Some(utc(2026,10,19,9,0)));
+        assert_eq!(next_run_at(&Cadence::Weekdays{hour:9,minute:0},utc(2026,10,10,10,0),"UTC"),Some(utc(2026,10,12,9,0)));
+        assert_eq!(next_run_at(&Cadence::Cron{expr:"0 12 1 * 0".into()},utc(2026,10,9,8,7),"UTC"),Some(utc(2026,10,11,12,0)));
+        assert_eq!(cadence_problem(&Cadence::Cron{expr:"0 9 30 2 *".into()},utc(2026,10,9,8,7),""),Some("that schedule has no run in the next year".into()));
+        assert_eq!(cadence_problem(&Cadence::Cron{expr:"0 9 * * 1-9".into()},utc(2026,10,9,8,7),""),Some("cron field 5 is not one of *, n, a-b, */n, a-b/n, or a comma list".into()));
+        assert!(cadence_problem(&Cadence::Daily{hour:9,minute:0},utc(2026,10,9,8,7),"Mars/Olympus").unwrap().contains("not a timezone name"));
+        assert_eq!(utc_stamp(4_000_000_000_000),"2096-10-02T07:06:40.000Z");
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_claim_is_for_one_exact_slot_and_cancellation_closes_the_schedule() {
+        let dir=TestDir::new("heartbeat-slot");
+        let mut store=Heartbeats::open(dir.path());
+        let beat=store.save(("fake","native","/project"),"Pulse","Go",MIN_HEARTBEAT_INTERVAL_MS,Some(1),0).await.unwrap();
+        let claimed=store.mark_ran(&beat.id,beat.next_run_at,beat.next_run_at.unwrap()).await.unwrap();
+        assert_eq!(claimed.runs,1);
+        assert!(claimed.halted.as_deref().is_some_and(|reason|reason.contains("after 1 run")));
+        assert!(store.mark_ran(&beat.id,beat.next_run_at,beat.next_run_at.unwrap()+1000).await.is_none());
+        let cancelled=store.save(("fake","native","/project"),"Cancel","Go",MIN_HEARTBEAT_INTERVAL_MS,None,0).await.unwrap();
+        assert!(store.cancel(&cancelled.id,"fake","native").await);
+        assert!(store.mark_ran(&cancelled.id,cancelled.next_run_at,cancelled.next_run_at.unwrap()).await.is_none());
+    }
+
     #[tokio::test]
     async fn removal_distinguishes_a_missing_routine() {
         let dir = TestDir::new("remove");
@@ -1239,30 +1284,6 @@ mod tests {
 
 // ---- schedule ---------------------------------------------------------------------------
 
-/// Local wall-clock parts, as the machine reads them (libc's localtime; the reference's Intl
-/// default). `tm_wday` follows 0 = Sunday.
-fn local_parts(epoch: i64) -> libc::tm {
-    let at = epoch as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::localtime_r(&at, &mut tm);
-    }
-    tm
-}
-
-/// The epoch of one wall-clock reading on the machine's own clock; out-of-range fields roll
-/// over the way a calendar does (day 32 is the first of the next month).
-fn wall_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> i64 {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = year - 1900;
-    tm.tm_mon = month - 1;
-    tm.tm_mday = day;
-    tm.tm_hour = hour;
-    tm.tm_min = minute;
-    tm.tm_isdst = -1;
-    (unsafe { libc::mktime(&mut tm) }) as i64
-}
-
 /// Why a cron expression cannot run, or None. Five fields (`*`, `n`, `a-b`, `*/n`, `a-b/n`,
 /// comma lists), as the shared schedule states them.
 fn cron_problem(expr: &str) -> Option<String> {
@@ -1308,14 +1329,15 @@ fn cron_field(field: &str, min: i64, max: i64) -> Option<Vec<bool>> {
     allowed.iter().any(|set| *set).then_some(allowed)
 }
 
-/// Whether this minute's wall clock matches a parsed expression; when both day fields are
+/// Whether this wall-clock minute matches a parsed expression; when both day fields are
 /// restricted, either matching runs (Vixie cron's rule).
-fn cron_matches(tm: &libc::tm, fields: &[Vec<bool>]) -> bool {
-    if !fields[0][tm.tm_min as usize] || !fields[1][tm.tm_hour as usize] || !fields[3][(tm.tm_mon + 1) as usize] {
+fn cron_matches(tm: &chrono::DateTime<chrono::Utc>, fields: &[Vec<bool>]) -> bool {
+    use chrono::{Datelike,Timelike};
+    if !fields[0][tm.minute() as usize] || !fields[1][tm.hour() as usize] || !fields[3][tm.month() as usize] {
         return false;
     }
-    let dom = fields[2][tm.tm_mday as usize];
-    let dow = fields[4][tm.tm_wday as usize];
+    let dom = fields[2][tm.day() as usize];
+    let dow = fields[4][tm.weekday().num_days_from_sunday() as usize];
     let dom_any = fields[2].iter().skip(1).all(|set| *set);
     let dow_any = fields[4].iter().all(|set| *set);
     if dom_any && dow_any {
@@ -1330,77 +1352,102 @@ fn cron_matches(tm: &libc::tm, fields: &[Vec<bool>]) -> bool {
     dom || dow
 }
 
-/// The next epoch this cadence runs at, strictly after `now`. A named timezone is accepted and
-/// kept for display; the wall clock is this machine's (the reference reads the named zone).
-pub fn next_run_at(cadence: &Cadence, now: i64) -> Option<i64> {
+/// The next epoch this cadence runs at, strictly after `now`.
+///
+/// Calendar arithmetic happens on a timezone's wall reading. Converting it back
+/// through the local offset on the wall, then at that instant, mirrors the
+/// reference's DST-fold/gap behavior. Empty timezone names use the host's clock.
+pub fn next_run_at(cadence: &Cadence, now: i64, timezone: &str) -> Option<i64> {
+    if let Cadence::Once { at }=cadence {
+        return (*at>now).then_some(*at);
+    }
+    let zone = if timezone.is_empty() { None } else { Some(timezone.parse::<chrono_tz::Tz>().ok()?) };
+    let mut cursor=now;
+    for _ in 0..4 {
+        let wall=wall_now(cursor,zone)?;
+        let at=wall_epoch(wall_next(cadence,wall)?,zone)?;
+        if at>cursor {return Some(at)}
+        cursor=at.checked_add(60_000)?;
+    }
+    None
+}
+
+/// Milliseconds are relevant only for comparing strictly after the tick.
+fn wall_now(now:i64,zone:Option<chrono_tz::Tz>)->Option<i64>{
+    use chrono::{TimeZone,Timelike};
+    let instant=chrono::DateTime::<chrono::Utc>::from_timestamp(now.div_euclid(1000),0)?;
+    let local=match zone {Some(zone)=>instant.with_timezone(&zone).naive_local(),None=>chrono::Local.from_utc_datetime(&instant.naive_utc()).naive_local()};
+    let minute=local.checked_sub_signed(chrono::TimeDelta::try_seconds(i64::from(local.second())).unwrap())?;
+    Some(minute.and_utc().timestamp().checked_mul(1000)?)
+}
+fn wall_epoch(wall:i64,zone:Option<chrono_tz::Tz>)->Option<i64>{
+    // Read the wall as UTC twice, just like wallToEpoch. This also carries the
+    // reference's gap choice and handles folds without using an arbitrary offset.
+    let offset=|at:i64|wall_now(at,zone).and_then(|local|local.checked_sub(at));
+    let guess=wall.checked_sub(offset(wall)?)?;
+    wall.checked_sub(offset(guess)?)
+}
+
+fn wall_next(cadence:&Cadence,wall:i64)->Option<i64>{
+    use chrono::Datelike;
     match cadence {
-        Cadence::Once { at } => (*at > now).then_some(*at),
-        Cadence::Hourly { minute } => {
-            let now_minute = now.div_euclid(60) + 1;
-            let mut candidate = now_minute;
-            loop {
-                let tm = local_parts(candidate * 60);
-                if tm.tm_min as i64 == *minute {
-                    return Some(candidate * 60);
-                }
-                if candidate > now_minute + 120 {
-                    return None;
-                }
-                candidate += 1;
-            }
+        Cadence::Once{at}=>Some(*at),
+        Cadence::Hourly{minute}=>{
+            let same=(wall.div_euclid(3_600_000)*3_600_000).checked_add(minute.checked_mul(60_000)?)?;
+            if same>wall{Some(same)}else{same.checked_add(3_600_000)}
         }
-        Cadence::Daily { hour, minute } | Cadence::Weekdays { hour, minute } => {
-            let weekly = matches!(cadence, Cadence::Weekdays { .. });
-            let start = local_parts(now);
-            for offset in 0..=8 {
-                let epoch = wall_epoch(start.tm_year + 1900, start.tm_mon + 1, start.tm_mday + offset, *hour as i32, *minute as i32);
-                if epoch <= now {
-                    continue;
-                }
-                if weekly && !(1..=5).contains(&local_parts(epoch).tm_wday) {
-                    continue;
-                }
-                return Some(epoch);
-            }
-            None
-        }
-        Cadence::Weekly { weekday, hour, minute } => {
-            let start = local_parts(now);
-            for offset in 0..=14 {
-                let epoch = wall_epoch(start.tm_year + 1900, start.tm_mon + 1, start.tm_mday + offset, *hour as i32, *minute as i32);
-                if epoch > now && local_parts(epoch).tm_wday as i64 == *weekday {
-                    return Some(epoch);
+        Cadence::Daily{hour,minute}|Cadence::Weekdays{hour,minute}|Cadence::Weekly{hour,minute,..}=>{
+            let next_time=(hour.checked_mul(60)?.checked_add(*minute)?).checked_mul(60_000)?;
+            let midnight=wall-wall.rem_euclid(86_400_000);
+            for offset in 0i64..=8 {
+                let day=midnight.checked_add(offset.checked_mul(86_400_000)?)?;
+                let date=chrono::DateTime::<chrono::Utc>::from_timestamp(day.div_euclid(1000),0)?;
+                if cadence.valid_weekday(date.weekday().num_days_from_sunday() as i64) && day.checked_add(next_time)?>wall {
+                    return Some(day.checked_add(next_time)?)
                 }
             }
             None
         }
-        Cadence::Cron { expr } => {
-            let fields: Vec<Vec<bool>> = {
-                let mut sets = Vec::new();
-                let bounds = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)];
-                for (index, part) in expr.split_whitespace().enumerate() {
-                    sets.push(cron_field(part, bounds[index].0, bounds[index].1)?);
+        Cadence::Cron{expr}=>{
+            let bounds=[(0,59),(0,23),(1,31),(1,12),(0,6)];
+            let fields:Vec<Vec<bool>>=expr.split_whitespace().enumerate().map(|(index,part)|cron_field(part,bounds[index].0,bounds[index].1)).collect::<Option<_>>()?;
+            if fields.len()!=5{return None}
+            let mut candidate=wall.div_euclid(60_000).checked_add(1)?.checked_mul(60_000)?;
+            let horizon=candidate.checked_add(366*86_400_000)?;
+            while candidate<=horizon {
+                let clock=chrono::DateTime::<chrono::Utc>::from_timestamp(candidate.div_euclid(1000),0)?;
+                if cron_matches(&clock,&fields){return Some(candidate)}
+                // Skip disallowed months, then disallowed days, and hours that cannot match.
+                if !fields[3][(clock.month0()+1)as usize] {
+                    candidate=chrono::NaiveDate::from_ymd_opt(clock.year(),clock.month(),1)?.checked_add_months(chrono::Months::new(1))?.and_hms_opt(0,0,0)?.and_utc().timestamp().checked_mul(1000)?;
+                }else{
+                    candidate=candidate.checked_add(60_000)?;
                 }
-                sets
-            };
-            if fields.len() != 5 {
-                return None;
-            }
-            let mut candidate = (now.div_euclid(60) + 1) * 60;
-            let horizon = candidate + 366 * 86_400;
-            while candidate <= horizon {
-                if cron_matches(&local_parts(candidate), &fields) {
-                    return Some(candidate);
-                }
-                candidate += 60;
             }
             None
         }
     }
 }
 
+trait CadenceWeekday {
+    fn valid_weekday(&self,weekday:i64)->bool;
+}
+impl CadenceWeekday for Cadence {
+    fn valid_weekday(&self,weekday:i64)->bool{
+        match self {Cadence::Weekdays{..}=> (1..=5).contains(&weekday),Cadence::Weekly{weekday:wanted,..}=>weekday==*wanted,_=>true}
+    }
+}
+
+/// The instance-stop message spells the exact UTC expiry, not the current date.
+fn utc_stamp(at:i64)->String{
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at).map(|instant|instant.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default()
+}
+
 /// The cadence's problem in words, or None: a shape and a next run that exist.
-pub fn cadence_problem(cadence: &Cadence, now: i64) -> Option<String> {
+pub fn cadence_problem(cadence: &Cadence, now: i64, timezone: &str) -> Option<String> {
+    if !timezone.is_empty()&&timezone.parse::<chrono_tz::Tz>().is_err() {
+        return Some(format!("\"{timezone}\" is not a timezone name this machine knows (try Europe/Berlin)"));
+    }
     if !cadence.valid() {
         return Some("that schedule's values are outside their ranges".to_string());
     }
@@ -1409,10 +1456,10 @@ pub fn cadence_problem(cadence: &Cadence, now: i64) -> Option<String> {
     {
         return Some(problem);
     }
-    if matches!(cadence, Cadence::Once { .. }) && next_run_at(cadence, now).is_none() {
-        return Some("a one-time run has to be in the future".to_string());
+    if matches!(cadence, Cadence::Once { .. }) {
+        return (next_run_at(cadence,now,timezone).is_none()).then(||"a one-time run has to be in the future".to_string());
     }
-    None
+    (next_run_at(cadence,now,timezone).is_none()).then(||"that schedule has no run in the next year".to_string())
 }
 
 // ---- running ----------------------------------------------------------------------------
@@ -1447,7 +1494,7 @@ async fn save_routine(State(state): State<AppState>, req: Request<axum::body::Bo
         return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_cadence", "a timezone name is at most 64 characters", None);
     }
     let now = epoch_ms();
-    if let Some(problem) = cadence_problem(&input.cadence, now) {
+    if let Some(problem) = cadence_problem(&input.cadence, now, &input.timezone) {
         return crate::app::error_response(StatusCode::BAD_REQUEST, "bad_cadence", &problem, None);
     }
     if input.until.is_some_and(|until| until <= now) {
@@ -1475,57 +1522,10 @@ async fn read_body(req: Request<axum::body::Body>, limit: usize) -> Result<Value
         .map_err(|_| crate::app::error_response(StatusCode::BAD_REQUEST, "invalid_request", "Expected a JSON body", None))
 }
 
-/// Open the routine's chat and send its prompt; record the run and mark it when the chat settles.
-async fn launch_routine(state: &AppState, routine: &Routine, prompt: &str) -> Result<(String, String), Response> {
-    let Some(adapter) = state.adapter_for(&routine.harness_id) else {
-        return Err(crate::app::error_response(StatusCode::NOT_FOUND, "unknown_harness", "The routine's harness is not available", None));
-    };
-    let workspace = state.workspaces().get(&routine.workspace_id).await.map_err(crate::app::workspace_refusal)?;
-    if !routine.precheck.trim().is_empty() {
-        match crate::routine_runner::precheck(&routine.precheck,&workspace.path,crate::routine_runner::PRECHECK_TIMEOUT_MS).await {
-            Ok(())=>{},
-            Err(reason)=>{
-                let mut history=state.routine_runs().lock().await;
-                let run=history.start(routine,epoch_ms()).await.map_err(|message|crate::app::error_response(StatusCode::CONFLICT,"routine_failed",&message,None))?;
-                history.finish(&run.id,Outcome::Skipped,Some(&reason),epoch_ms()).await;
-                drop(history);
-                Routines::open(&state.config().state_dir).mark_outcome(&routine.id,Outcome::Skipped,Some(&reason),epoch_ms()).await;
-                return Err(crate::app::error_response(StatusCode::CONFLICT,"routine_skipped",&reason,None));
-            }
-        }
-    }
-    let chats = state.chats().clone();
-    let chat = chats.create_with(adapter.as_ref(), workspace, None, Vec::new());
-    chat.hide();
-    let now = epoch_ms();
-    let runs=state.routine_runs().clone();
-    let run = runs.lock().await.start(routine, now).await.map_err(|message| {
-        crate::app::error_response(StatusCode::CONFLICT, "routine_failed", &message, None)
-    })?;
-    chat.send(prompt);
-    let chat_id = chat.chat_id.clone();
-    let session = chat.session_id();
-    runs.lock().await.attach(&run.id, &chat_id, session.as_deref()).await;
-    // The run's verdict is posted when its chat settles, as the reference's run posts it.
-    let state = state.clone();
-    let routine_id = routine.id.clone();
-    let run_id = run.id.clone();
-    let routine = routine.clone();
-    let records = runs.clone();
-    let observing = state.clone();
-    let task_chat = chat.clone();
-    tokio::spawn(async move {
-        crate::routine_runner::observe_sessions(&task_chat, &records, &run_id, |session| {
-            observing.session_marks().set_origin(session, "routine");
-        }).await;
-        let (outcome, detail) = crate::routine_runner::settle(&task_chat, &records, &run_id).await;
-        let mut routines = Routines::open(&observing.config().state_dir);
-        routines.mark_outcome(&routine_id, outcome, detail.as_deref(), epoch_ms()).await;
-        if outcome == Outcome::Posted && let Some(text) = detail {
-            observing.notifier().notify(crate::notify::NewNote::done(&task_chat.chat_id, task_chat.session_id(), &routine.name, &text), None);
-        }
-    });
-    Ok((chat_id, run.id))
+/// One target runtime for the direct run button and an external webhook.
+/// A room routine returns its room; ordinary routines return their hidden chat.
+async fn launch_routine(state: &AppState, routine: &Routine, prompt: &str) -> Result<crate::runtime_runs::LaunchResult, Response> {
+    crate::runtime_runs::run_now(state, routine, prompt).await
 }
 
 /// `POST /api/routines/:id/run`: the same run the next slot would make, outside its cadence.
@@ -1537,7 +1537,13 @@ async fn run_routine(State(state): State<AppState>, AxumPath(id): AxumPath<Strin
         return crate::app::error_response(StatusCode::NOT_FOUND, "no_routine", "No such routine", None);
     };
     match launch_routine(&state, &routine, &routine.prompt).await {
-        Ok((chat_id, run_id)) => (StatusCode::ACCEPTED, Json(json!({ "chatId": chat_id, "routineId": routine.id, "runId": run_id }))).into_response(),
+        Ok(launched) => {
+            (StatusCode::ACCEPTED,Json(json!({
+                "runId":launched.run_id,
+                "chatId":launched.chat_id,
+                "roomId":launched.room_id,
+            })) ).into_response()
+        },
         Err(response) => response,
     }
 }
@@ -1618,7 +1624,7 @@ async fn routine_hook(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
     }
     let prompt = routine.prompt.replace("{{webhook}}", &serde_json::to_string(&body).unwrap_or_default());
     match launch_routine(&state, &routine, &prompt).await {
-        Ok((chat_id, run_id)) => (StatusCode::ACCEPTED, Json(json!({ "ok": true, "chatId": chat_id, "runId": run_id }))).into_response(),
+        Ok(launched) => (StatusCode::ACCEPTED, Json(json!({ "ok": true, "chatId": launched.chat_id, "runId": launched.run_id, "roomId":launched.room_id }))).into_response(),
         Err(response) => response,
     }
 }

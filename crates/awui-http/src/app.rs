@@ -132,6 +132,8 @@ struct Inner {
     routine_runs: crate::routines::SharedRoutineRuns,
     /// Slot ownership is shared by the timer, manual triggers, and webhook launches.
     routines: std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>>,
+    /// A heartbeat prompts only the saved native session that scheduled it.
+    heartbeats: std::sync::Arc<tokio::sync::Mutex<crate::routines::Heartbeats>>,
 }
 
 /// The router's shared state.
@@ -155,6 +157,7 @@ impl AppState {
         prompts: SavedPrompts,
     ) -> Self {
         let state_dir = options.config.state_dir.clone();
+        let state_dir_for_recovery=state_dir.clone();
         let security = Arc::new(Security::new(SecurityOptions {
             port: options.config.port,
             allowed_hosts: options.config.allowed_hosts.clone(),
@@ -244,7 +247,13 @@ impl AppState {
         let notifier = crate::notify::Notifier::open(&options.config.state_dir);
         let limits = std::sync::Arc::new(crate::limits::Limits::open(&options.config.state_dir));
         let routine_runs = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::RoutineRuns::read(&options.config.state_dir)));
+        // Unfinished runs failed once at application construction; ordinary reads never rewrite history.
+        let state_dir=state_dir_for_recovery.clone();
+        let replacing=routine_runs.clone();
+        let recovery_dir=state_dir.clone();
+        tokio::spawn(async move { *replacing.lock().await = crate::routines::RoutineRuns::open(&recovery_dir).await; });
         let routines = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Routines::open(&options.config.state_dir)));
+        let heartbeats = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Heartbeats::open(&options.config.state_dir)));
         let state = Self {
             inner: Arc::new(Inner {                options,
                 normalizer,
@@ -279,6 +288,7 @@ impl AppState {
                 limits,
                 routine_runs,
                 routines,
+                heartbeats,
             }),
         };
         state.ensure_pr_watch_polling();
@@ -563,6 +573,7 @@ impl AppState {
 
     pub fn routines(&self)->&std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>> { &self.inner.routines }
     pub fn routine_runs(&self)->&crate::routines::SharedRoutineRuns { &self.inner.routine_runs }
+    pub fn heartbeats(&self)->&std::sync::Arc<tokio::sync::Mutex<crate::routines::Heartbeats>> { &self.inner.heartbeats }
     pub fn version(&self) -> &str {
         &self.inner.options.version
     }
@@ -9500,32 +9511,6 @@ fn emit_turn(state: &AppState, room_id: &str, turn: &Value) {
     state.boards().emit_room(room_id, json!({ "type": "turn", "turn": turn }));
 }
 
-async fn start_room_turn(state:AppState,id:String,turn:Value){
-    tokio::spawn(async move{run_room_turn(state,id,turn).await});
-}
-
-/// Called by the routine target without an HTTP request. It queues behind any
-/// existing active turn exactly like the person-facing route below.
-async fn routine_room_post(state:&AppState,id:&str,text:&str)->Result<(),String>{
-    let Some(room)=state.boards().room(id) else{return Err("No such room".to_string())};
-    if room.archived{return Err("This room is archived; its transcript stays readable".to_string())}
-    let direct=room.members.iter().find(|member|member.can_lead).or_else(||room.members.iter().min_by_key(|member|member.rank)).map(|member|member.id.clone()).into_iter().collect::<Vec<_>>();
-    if direct.is_empty(){return Err("This room has no lead: pick one in its members".to_string())}
-    let turn_id=awui_harness::chats::uuid_v4();
-    let turn=room_turn_view(&turn_id,text,&[],&direct,"queued");
-    state.boards().append_records(id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":Vec::<String>::new()})]);
-    if state.boards().runtime_of(id).1.is_some(){
-        let mut queue=state.boards().queue_of(id);queue.push(turn);let queue=state.boards().set_queue(id,queue);
-        state.boards().emit_room(id,json!({"type":"queue","queued":queue}));
-        return Ok(())
-    }
-    let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));
-    state.boards().set_active(id,Some(turn.clone()),Some(stop));
-    emit_turn(state,id,&turn);
-    start_room_turn(state.clone(),id.to_string(),turn).await;
-    Ok(())
-}
-
 /// `POST /api/rooms/{id}/messages { text, mentions, clientId }`: the turn runs asynchronously.
 async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "boards.manage") {
@@ -9585,6 +9570,30 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     let started_turn = turn.clone();
     tokio::spawn(async move { run_room_turn(runner, room_id, started_turn).await });
     (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": [] }))).into_response()
+}
+
+/// Routine work uses the same room-turn inbox: a validated lead turn is either
+/// enqueued behind an active one or started on the existing Board serial scheduler.
+pub(crate) async fn post_room_turn(state:&AppState,id:&str,text:&str,direct_member_id:&str,turn_id:&str)->Result<(),axum::response::Response>{
+    let direct=vec![direct_member_id.to_string()];
+    if direct.is_empty(){return Err(error_response(StatusCode::CONFLICT,"no_lead","This room has no lead: pick one in its members",None))}
+    if text.trim().is_empty()||text.chars().count()>100_000{return Err(error_response(StatusCode::BAD_REQUEST,"invalid_request","text: must not be empty",None))}
+    let turn=room_turn_view(turn_id,text,&[],&direct,"queued");
+    state.boards().append_records(id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":Vec::<String>::new()})]);
+    if state.boards().runtime_of(id).1.is_some(){
+        let mut queued=state.boards().queue_of(id);
+        queued.push(turn.clone());
+        let queued=state.boards().set_queue(id,queued);
+        state.boards().emit_room(id,json!({"type":"queue","queued":queued}));
+        return Ok(())
+    }
+    let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.boards().set_active(id,Some(turn.clone()),Some(stop));
+    emit_turn(state,id,&turn);
+    let cloned=state.clone();
+    let room=id.to_string();
+    tokio::spawn(async move {run_room_turn(cloned,room,turn).await});
+    Ok(())
 }
 
 /// One turn: its direct responders in rank order, serially; then the next queued turn.

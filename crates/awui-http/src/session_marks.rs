@@ -308,6 +308,14 @@ impl SessionMarks {
         self.store(session_id, next);
     }
 
+    /// A first-marked bot owns the session; later calls cannot retag ownership.
+    pub fn set_bot(&self,session_id:&str,bot_id:&str){
+        let mut next=self.get(session_id).unwrap_or_default();
+        if next.bot.is_some() {return;}
+        next.bot=Some(bot_id.to_string());
+        self.store(session_id,next);
+    }
+
     /// A person ran a turn in this session here: it joins the inbox and stays.
     pub fn note_worked(&self, session_id: &str) {
         let current = self.get(session_id).unwrap_or_default();
