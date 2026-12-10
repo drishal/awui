@@ -2186,8 +2186,8 @@ mod tests {
         until(|| chat.session_id().is_some()).await;
         chat.send("ask first");
         until(|| chat.pending_requests().len() == 1).await;
-        chat.send_mode("also this", "steer").expect("a steer is taken");
-        chat.send_mode("and then that", "followUp").expect("a follow-up is queued");
+        chat.send_mode("also this", "steer").await.expect("a steer is taken");
+        chat.send_mode("and then that", "followUp").await.expect("a follow-up is queued");
         let queue = json!({"steering": ["also this"], "followUp": ["and then that"]});
         until(|| chat.snapshot().get("queue") == Some(&queue)).await;
         let id = chat.pending_requests()[0].get("id").and_then(Value::as_str).unwrap().to_string();
@@ -2208,7 +2208,7 @@ mod tests {
         chat.send("slow please");
         until(|| chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant")
             && item.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty()))).await;
-        chat.send_mode("never run", "followUp").expect("queued");
+        chat.send_mode("never run", "followUp").await.expect("queued");
         chat.abort();
         assert_eq!(chat.status(), Status::Idle);
         assert_eq!(fixture.record("cancelled").len(), 1);

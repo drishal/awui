@@ -100,13 +100,17 @@ async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Optio
         use tokio::io::AsyncWriteExt;
         if let Some(mut stdin)=child.stdin.take(){stdin.write_all(&input).await.map_err(|error|Error {code:None,message:error.to_string()})?;}
     }
-    let collected = tokio::time::timeout(options.timeout, collect(child, options.max_output)).await;
+    // Output collection is itself a future, but it must not become additional stack inside a
+    // caller's future. A JoinTask keeps its child and both readers bounded on the Tokio heap.
+    let collecting = tokio::spawn(collect(child, options.max_output));
+    let collected = tokio::time::timeout(options.timeout, collecting).await;
     match collected {
-        Ok(Ok((status, stdout, stderr))) if status.success() || status.code().is_some_and(|code| options.ok_exit.contains(&code)) => {
+        Ok(Ok(Ok((status, stdout, stderr)))) if status.success() || status.code().is_some_and(|code| options.ok_exit.contains(&code)) => {
             Ok(Output { stdout, stderr, code: status.code() })
         }
-        Ok(Ok((status, _, stderr))) => Err(Error { message: failure_text(&String::from_utf8_lossy(&stderr), status.code()), code: status.code() }),
-        Ok(Err(message)) => Err(Error { message, code: None }),
+        Ok(Ok(Ok((status, _, stderr)))) => Err(Error { message: failure_text(&String::from_utf8_lossy(&stderr), status.code()), code: status.code() }),
+        Ok(Ok(Err(message))) => Err(Error { message, code: None }),
+        Ok(Err(error)) => Err(Error { message: error.to_string(), code: None }),
         // kill_on_drop reaps a timed-out direct child when the collection future is dropped.
         Err(_) => Err(Error { message: format!("{} did not finish in {:.0} s", program.display(), options.timeout.as_secs_f64()), code: None }),
     }
@@ -185,6 +189,12 @@ pub fn failure_text(stderr: &str, code: Option<i32>) -> String {
 /// branch names and diagnostics (patch operations use the `Vec<u8>` instead).
 pub fn text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+/// Text plus both captured streams: a caller deliberately tolerating an exit can
+/// inspect warnings, while this boundary still bounds and hardens the command.
+pub fn detailed_text(output: &Output) -> (String, String) {
+    (String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
 }
 
 #[cfg(test)]

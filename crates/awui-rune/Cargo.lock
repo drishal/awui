@@ -542,6 +542,7 @@ dependencies = [
  "awui-cli",
  "awui-core",
  "awui-harness",
+ "awui-link",
  "awui-orchestrate",
  "axum",
  "base64 0.22.1",
@@ -565,6 +566,20 @@ dependencies = [
  "tokio-stream",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "awui-link"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rand",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

@@ -136,6 +136,7 @@ struct Inner {
     routines: std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>>,
     /// A heartbeat prompts only the saved native session that scheduled it.
     heartbeats: std::sync::Arc<tokio::sync::Mutex<crate::routines::Heartbeats>>,
+    opinions: crate::second_opinions::SecondOpinions,
 }
 
 /// The router's shared state.
@@ -295,6 +296,7 @@ impl AppState {
                 routine_runs,
                 routines,
                 heartbeats,
+                opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
             }),
         };
         state.ensure_pr_watch_polling();
@@ -313,6 +315,17 @@ impl AppState {
 
     fn install_chat_hooks(&self) {
         let credentials = self.inner.orchestration.clone();
+        for adapter in self.inner.options.adapters.iter().cloned() { self.chats().install_adapter(adapter); }
+        let opposite = self.inner.clone();
+        self.chats().set_structural_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |weak| {
+            let (Some(chat), Some(inner)) = (weak.upgrade(), inner.upgrade()) else { return };
+            let Some(meta) = chat.side_meta() else { return };
+            let pending = chat.pending_requests().len();
+            let status = if pending > 0 { "needs_attention" } else { match chat.status() { awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => "running", awui_harness::chats::Status::Error => "error", _ => "done" } };
+            let title = chat.title();
+            let tool = chat.items().iter().any(|item| item["kind"] == "tool") && !meta.read_only;
+            inner.side_chats.note(&meta.id, crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool), interrupted: Some(false) });
+        } }));
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
         let render_tokens=self.inner.render_tokens.clone();
         let port=self.inner.options.config.port;
@@ -551,6 +564,8 @@ impl AppState {
     pub fn normalizer(&self) -> &Arc<awui_harness::normalizer::service::NormalizerService> {
         &self.inner.normalizer
     }
+
+    pub fn opinions(&self) -> &crate::second_opinions::SecondOpinions { &self.inner.opinions }
 
     pub fn chats(&self) -> &Arc<Chats> {
         &self.inner.options.chats
@@ -852,6 +867,9 @@ pub fn build_app(
         .route("/api/chats/{id}/restart", axum::routing::post(restart_chat))
         .route("/api/chats/{id}/models/refresh", axum::routing::post(chat_models_refresh))
         .route("/api/chats/{id}/commands", get(chat_commands))
+        .route("/api/chats/{id}/accounts", get(crate::chat_features::accounts))
+        .route("/api/chats/{id}/account", post(crate::chat_features::pin_account))
+        .route("/api/chats/{id}/second-opinion", get(crate::chat_features::list_opinions).post(crate::chat_features::create_opinion))
         .route("/api/chats/{id}/checkpoints", get(chat_checkpoints))
         .route("/api/chats/{id}/checkpoints/compare", get(chat_checkpoints_compare))
         .route("/api/chats/{id}/checkpoints/{turn}", get(chat_checkpoint_preview))
@@ -2881,7 +2899,7 @@ async fn send_message(
     // Steering and a follow-up are prompts inside or after a run, not new turns: a chat takes
     // them through its own queue, and a harness without one says so.
     if mode != "normal" {
-        match chat.send_mode(&text, &mode) {
+        match chat.send_mode(&text, &mode).await {
             Ok(()) => {
                 state.chats().announce(&chat);
                 return (StatusCode::ACCEPTED, Json(json!({ "accepted": true, "mode": mode }))).into_response();
@@ -3723,19 +3741,27 @@ async fn git_unstage(
 
 /// The chat's checkpoints, or the reference's refusal: a project that is not a repository, or a
 /// server that keeps none, has no timeline to draw.
-fn checkpoints_of(chat: &Chat) -> Result<Arc<awui_harness::checkpoints::ChatCheckpoints>, Response> {
-    chat.checkpoints
-        .clone()
-        .ok_or_else(|| error_response(StatusCode::NOT_FOUND, "no_checkpoints", "This chat keeps no file checkpoints", None))
+fn checkpoints_of(state: &AppState, chat: &Chat, write: bool) -> Result<Arc<awui_harness::checkpoints::ChatCheckpoints>, Response> {
+    if write && let Some(response) = require_rest_idle(chat) { return Err(response); }
+    if write && let Some(session) = chat.session_id() {
+        let untracked: Vec<_> = state.side_chats().of(&session).into_iter().filter_map(|record| {
+            let live = state.chats().list().into_iter().find(|candidate| candidate.side_id().as_deref() == Some(record.id.as_str()));
+            let running = matches!(live.as_ref().map(|side| side.status()), Some(awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting));
+            let tools = live.is_some_and(|side| side.items().iter().any(|item| item["kind"] == "tool"));
+            if record.last_status == "running" || running || (!record.read_only && tools) { Some((record.id, record.title)) } else { None }
+        }).collect();
+        if !untracked.is_empty() {
+            let children = untracked.into_iter().map(|(id, title)| json!({"id": id, "title": title})).collect::<Vec<_>>();
+            return Err(error_response(StatusCode::CONFLICT, "side_worktree_untracked", "A side chat may have changed files that are not checkpointed. Discard it from the Side chats list in the web app, then try again.", Some(("sideChats", json!(children)))));
+        }
+    }
+    chat.checkpoints.clone().ok_or_else(|| error_response(StatusCode::NOT_FOUND, "no_checkpoints", "This chat keeps no file checkpoints", None))
 }
 
 fn checkpoint_failure(error: awui_core::project::ProjectError) -> Response {
-    error_response(
-        StatusCode::from_u16(error.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY),
-        error.code,
-        &error.message,
-        None,
-    )
+    let _ = &error;
+    // ts app.ts maps any generic failure from the checkpoint object to this code.
+    error_response(StatusCode::UNPROCESSABLE_ENTITY, "checkpoint_failed", &error.message, None)
 }
 
 /// `GET /api/chats/{id}/checkpoints`: the file timeline — each prompt's checkpoint.
@@ -3747,7 +3773,7 @@ async fn chat_checkpoints(State(state): State<AppState>, axum::extract::Path(id)
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let checkpoints = match checkpoints_of(&chat) {
+    let checkpoints = match checkpoints_of(&state, &chat, false) {
         Ok(checkpoints) => checkpoints,
         Err(response) => return response,
     };
@@ -3768,7 +3794,7 @@ async fn chat_checkpoints_compare(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let checkpoints = match checkpoints_of(&chat) {
+    let checkpoints = match checkpoints_of(&state, &chat, false) {
         Ok(checkpoints) => checkpoints,
         Err(response) => return response,
     };
@@ -3778,7 +3804,7 @@ async fn chat_checkpoints_compare(
         match raw.as_deref() {
             // Both ends are required, as `checkpointCompareSchema` requires them: "now" is the
             // work tree as it is, a turn is a 1-based ordinal.
-            None => Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "from and to: two points are required", None)),
+            None => Err(error_response(StatusCode::BAD_REQUEST, "invalid_request", "from and to are required", None)),
             Some("now") => Ok(None),
             Some(text) => text
                 .parse::<u32>()
@@ -3792,6 +3818,7 @@ async fn chat_checkpoints_compare(
         (Ok(from), Ok(to)) => (from, to),
         (Err(response), _) | (_, Err(response)) => return response,
     };
+    checkpoints.start().await;
     match checkpoints.compare(from, to).await {
         Ok(comparison) => Json(comparison).into_response(),
         Err(error) => checkpoint_failure(error),
@@ -3811,13 +3838,14 @@ async fn chat_checkpoint_preview(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let checkpoints = match checkpoints_of(&chat) {
+    let checkpoints = match checkpoints_of(&state, &chat, false) {
         Ok(checkpoints) => checkpoints,
         Err(response) => return response,
     };
-    let Ok(turn) = turn.parse::<u32>() else {
+    let Some(turn) = turn.parse::<u32>().ok().filter(|turn| *turn >= 1) else {
         return error_response(StatusCode::BAD_REQUEST, "bad_turn", "Not a turn", None);
     };
+    checkpoints.start().await;
     match checkpoints.preview(turn).await {
         Ok(preview) => Json(json!({ "files": preview.get("files").cloned().unwrap_or_else(|| json!([])) })).into_response(),
         Err(error) => checkpoint_failure(error),
@@ -3846,20 +3874,21 @@ async fn chat_checkpoint_restore(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let checkpoints = match checkpoints_of(&chat) {
+    let checkpoints = match checkpoints_of(&state, &chat, true) {
         Ok(checkpoints) => checkpoints,
         Err(response) => return response,
     };
-    if let Some(response) = require_rest_idle(&chat) {
-        return response;
-    }
-    let Ok(turn) = turn.parse::<u32>() else {
+    checkpoints.start().await;
+    let Some(turn) = turn.parse::<u32>().ok().filter(|turn| *turn >= 1) else {
         return error_response(StatusCode::BAD_REQUEST, "bad_turn", "Not a turn", None);
     };
-    let body = match object_body(req, 256 * 1024).await {
+    let body = match object_body(req, 24 * 1024 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
+    if body.get("paths").is_some_and(|paths| paths.as_array().is_none_or(|paths| !(1..=5000).contains(&paths.len()) || paths.iter().any(|path| path.as_str().is_none_or(|text| text.is_empty() || text.encode_utf16().count() > 4096)))) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "paths: 1-5000 nonempty file paths are required", None);
+    }
     let paths: Vec<String> = body
         .get("paths")
         .and_then(|v| v.as_array())
@@ -3880,18 +3909,19 @@ async fn chat_checkpoint_put_back(State(state): State<AppState>, axum::extract::
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let checkpoints = match checkpoints_of(&chat) {
+    let checkpoints = match checkpoints_of(&state, &chat, true) {
         Ok(checkpoints) => checkpoints,
         Err(response) => return response,
     };
-    if let Some(response) = require_rest_idle(&chat) {
-        return response;
-    }
-    let body = match object_body(req, 256 * 1024).await {
+    checkpoints.start().await;
+    let body = match object_body(req, 24 * 1024 * 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let Some(tree) = body.get("tree").and_then(|v| v.as_str()) else {
+    if body.get("paths").is_some_and(|paths| paths.as_array().is_none_or(|paths| !(1..=5000).contains(&paths.len()) || paths.iter().any(|path| path.as_str().is_none_or(|text| text.is_empty() || text.encode_utf16().count() > 4096)))) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "paths: 1-5000 nonempty file paths are required", None);
+    }
+    let Some(tree) = body.get("tree").and_then(|v| v.as_str()).filter(|tree| matches!(tree.len(), 40 | 64) && tree.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "tree: a checkpoint is required", None);
     };
     let paths: Option<Vec<String>> = body
@@ -6199,7 +6229,7 @@ async fn deliver_watch(state: &AppState, watch: &awui_core::pr_watches::PrWatch,
         let Some(mode) = mode else {
             return Err(awui_core::pr_shared::Error::new(409, "chat_busy", "The owner chat has no queue: retain the activity for a later poll"));
         };
-        chat.send_mode(&report, mode).map_err(|(status, code)| awui_core::pr_shared::Error::new(status, code, "The owner chat refused the activity"))?;
+        chat.send_mode(&report, mode).await.map_err(|(status, code)| awui_core::pr_shared::Error::new(status, code, "The owner chat refused the activity"))?;
     } else {
         chat.send_as(&report, Some("agent"));
     }

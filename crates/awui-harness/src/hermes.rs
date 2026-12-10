@@ -2338,7 +2338,7 @@ mod tests {
         let chat = open_chat(&adapter, &scratch, None);
         chat.send("hold please");
         assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Running, 15_000));
-        assert!(chat.send_mode("use the other file", "steer").is_ok());
+        assert!(chat.send_mode("use the other file", "steer").await.is_ok());
         let interjected = wait_for(&chat, || chat.items().into_iter().any(|item| {
             item.get("kind").and_then(Value::as_str) == Some("user") && item.get("text").and_then(Value::as_str) == Some("use the other file") && item.get("interjected").and_then(Value::as_bool) == Some(true)
         }), 15_000);
@@ -2358,7 +2358,7 @@ mod tests {
         let chat = open_chat(&adapter, &scratch, None);
         chat.send("hold please");
         assert!(wait_for(&chat, || chat.items().iter().any(|item| item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("holding"))), 15_000));
-        assert!(chat.send_mode("reject this", "steer").is_ok());
+        assert!(chat.send_mode("reject this", "steer").await.is_ok());
         // A queued submission can finish this short fake turn before its caller returns. Assert the
         // transport and resulting turn, as the reference does, rather than that transient state.
         assert!(wait_for(&chat, || chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant") && item.get("text").and_then(Value::as_str) == Some("hermes says reject this")), 15_000));
@@ -2369,7 +2369,7 @@ mod tests {
         assert!(recorded["busySubmits"].as_array().into_iter().flatten().any(|submit| submit["queued"] == true && submit["text"] == "reject this"));
         chat.send("hold please");
         assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Running, 15_000));
-        assert!(chat.send_mode("and then this", "followUp").is_ok());
+        assert!(chat.send_mode("and then this", "followUp").await.is_ok());
         assert!(wait_for(&chat, || chat.items().iter().any(|item| item.get("text").and_then(Value::as_str) == Some("hermes says and then this")), 15_000));
         assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000));
         assert_eq!(chat.snapshot()["queue"], json!({ "steering": [], "followUp": [] }));
@@ -2551,7 +2551,7 @@ mod attach_tests {
         let chat = chats.create(&adapter, workspace);
         chat.send("hold please");
         assert!(until(|| chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant") && str_of(item.get("text")).starts_with("holding")), 15_000));
-        assert!(chat.send_mode("use the other file", "steer").is_ok());
+        assert!(chat.send_mode("use the other file", "steer").await.is_ok());
         assert!(until(|| canonical_calls(&owner).iter().any(|call| str_of(call.get("name")) == "session.steer"), 5_000));
         let calls = canonical_calls(&owner);
         let steer = calls.iter().find(|call| str_of(call.get("name")) == "session.steer").unwrap();

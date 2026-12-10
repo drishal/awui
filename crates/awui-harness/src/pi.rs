@@ -111,6 +111,9 @@ impl LiveChat for PiChat {
         true
     }
     fn rename(&self, name: &str) -> bool { self.method("set_session_name",json!({"name":name})).is_ok() }
+    fn pin_account(&self, index: u32) -> Result<(), String> {
+        self.method("prompt",json!({"message":format!("/session pin {index}")})).map(|_| ())
+    }
     fn config(&self) -> Option<Value> {
         Some(self.fold.lock().ok()?.config())
     }
@@ -388,6 +391,25 @@ impl PiAdapter {
         }
         args
     }
+    fn omp_accounts(&self, cwd: &Path) -> Option<Vec<Value>> {
+        if !self.is_omp() { return None }
+        if self.program.is_empty() { return Some(Vec::new()) }
+        let catalog = self.project_catalog(cwd)?;
+        let mut providers = std::collections::BTreeSet::new();
+        for provider in catalog.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(|model| model.get("provider").and_then(Value::as_str)) {
+            if !provider.is_empty() && provider.chars().count() <= 64 && provider.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && provider.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { providers.insert(provider.to_string()); }
+        }
+        let environment = crate::launch::child_env(&self.env.0);
+        let mut result = Vec::new();
+        for provider in providers {
+            let args = vec!["token".to_string(), provider.clone(), "--list".to_string()];
+            let output = match awui_core::process::bounded_with_environment(&Path::new(&self.program), &args, std::time::Duration::from_secs(15), environment.iter().cloned()) { Ok(output) => output, Err(_) => continue };
+            if !output.status.success() { continue }
+            result.extend(awui_core::accounts::parse_provider_list(&provider, &String::from_utf8_lossy(&output.stdout)));
+        }
+        Some(result)
+    }
+
     pub fn spawn_env(&self, cwd: &Path, options: &OpenChat) -> Vec<(String,String)> {
         let mut own: Vec<(String,String)> = self.env.0.clone().into_iter().filter(|(name,_)| {
             if name.starts_with("PI_CODING_AGENT_") { return false }
@@ -508,6 +530,7 @@ impl Adapter for PiAdapter {
         OpenChat { read_only: self.is_awui(), tool_env: Some([("AWUI_RENDER_URL".to_string(),url),("AWUI_RENDER_TOKEN".to_string(),token)].into_iter().filter(|(_,value)| !value.is_empty()).collect()), ..OpenChat::default() }
     }
     fn project_catalog(&self, cwd: &Path) -> Option<Value> { self.probe_catalog(cwd) }
+    fn accounts(&self, cwd: &Path) -> Option<Vec<Value>> { self.omp_accounts(cwd) }
     fn default_model(&self, cwd: &Path) -> Option<Value> { self.probe_catalog(cwd)?.get("defaultModel").cloned() }
     fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let mut options = options;

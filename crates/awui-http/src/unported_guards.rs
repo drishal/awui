@@ -41,11 +41,8 @@ pub fn routes() -> Router<AppState> {
         // A stored image, by id.
 // --- held forms ---
         // A held interaction form, and the tasks and runs a chat's calls produced.
-    // The review pair is implemented by orchestration_routes; the other guards stay.
-        // The chat's own reads whose store this server does not keep yet.
-        .route("/api/chats/{id}/accounts", get(chat_empty_accounts))
+    // The chat's own reads whose store this server does not keep yet.
         .route("/api/chats/{id}/plans", get(chat_empty_plans))
-        .route("/api/chats/{id}/second-opinion", get(chat_empty_opinion))
         .route("/api/chats/{id}/rotate", post(chat_rotate))
 }
 
@@ -233,22 +230,6 @@ async fn chat_task_action(
 
 
 
-// --- checkpoints ------------------------------------------------------------
-
-/// `GET /api/chats/{id}/checkpoints/compare`: a comparison needs both ends.
-async fn checkpoints_compare(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    with_live_chat(&state, &id, || {
-        refusal(400, "invalid_request", "from and to are required")
-    })
-}
-
 // --- chat reads whose store this server does not keep ------------------------
 
 /// One chat read that answers an empty collection of the shape its client draws.
@@ -256,72 +237,13 @@ fn empty_chat_read(state: &AppState, id: &str, body: Value) -> Response {
     with_live_chat(state, id, || Json(body).into_response())
 }
 
-/// `GET /api/chats/{id}/accounts`: the harness's signed-in accounts.
-async fn chat_empty_accounts(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    empty_chat_read(&state, &id, json!({ "accounts": [] }))
-}
 
-/// `GET /api/chats/{id}/checkpoints`: this chat's saved work-tree points.
-async fn chat_empty_checkpoints(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    // The reference names this list `points`, not `checkpoints`.
-    empty_chat_read(&state, &id, json!({ "points": [] }))
-}
 
-/// `GET /api/chats/{id}/checkpoints/{turn}`: one turn's checkpoint preview.
-///
-/// The reference has two answers: the turn's files when it saved a point, and
-/// `422 checkpoint_failed` when it did not (`checkpointFailure`). Checkpoints are not
-/// ported, so this server can only tell whether the turn exists — the one piece of
-/// evidence it has. A turn that ran is `200` with no files; a turn that did not is the
-/// refusal, because claiming a point exists for a turn nobody ran would be worse.
-async fn chat_empty_checkpoint(
-    State(state): State<AppState>,
-    axum::extract::Path((id, turn)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    let Some(chat) = state.chats().get(&id) else {
-        return chat_not_found();
-    };
-    let prompts = chat
-        .items()
-        .iter()
-        .filter(|item| item.get("kind").and_then(|kind| kind.as_str()) == Some("user"))
-        .count() as u64;
-    let wanted = turn.parse::<u64>().unwrap_or(0);
-    if wanted == 0 || wanted > prompts {
-        return refusal(422, "checkpoint_failed", "No checkpoint is saved for that turn");
-    }
-    Json(json!({ "files": [] })).into_response()
-}
 
-/// `GET /api/chats/{id}/commands`: the slash commands the harness offers.
-async fn chat_empty_commands(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    empty_chat_read(&state, &id, json!({ "commands": [] }))
-}
+
+
+
+
 
 /// `GET /api/chats/{id}/plans`: the plans this chat's calls handed over.
 async fn chat_empty_plans(
@@ -338,30 +260,9 @@ async fn chat_empty_plans(
 
 
 
-/// `GET /api/chats/{id}/second-opinion`: the other harness this chat asked.
-async fn chat_empty_opinion(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    // A list, never a null: the page reads `.some` on it and blanks the screen otherwise.
-    empty_chat_read(&state, &id, json!({ "opinions": [] }))
-}
 
-/// `POST /api/chats/{id}/models/refresh`: re-read the harness's model list.
-async fn chat_models_refresh(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    empty_chat_read(&state, &id, json!({ "ok": true }))
-}
+
+
 
 /// `POST /api/chats/{id}/rotate`: continue this chat in a fresh one, carrying its
 /// whole record across. Only a settled chat with something in it can be carried.

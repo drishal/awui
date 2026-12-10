@@ -1,0 +1,151 @@
+//! Checkpoint turns, account/commands/models responses, and second-opinion persistence
+//! through the real HTTP router and deterministic fake harness. No model CLI or fixed port.
+use std::{io::{Read, Write}, net::SocketAddr, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+use awui_core::{config::{Env, load_config}, workspaces::{WorkspaceInfo, Workspaces}};
+use awui_harness::{chats::{Chats, Status}, fake::FakeAdapter, types::Adapter};
+use awui_http::{app::{AppOptions, AppState, build_app}, boards::Board, invites::InviteStore};
+use serde_json::{Value, json};
+
+struct Fixture { root: PathBuf, base: String, state: AppState, workspace: WorkspaceInfo, handle: tokio::task::JoinHandle<()> }
+impl Drop for Fixture { fn drop(&mut self) { self.handle.abort(); let _ = std::fs::remove_dir_all(&self.root); } }
+fn runner() -> awui_core::github::Runner { awui_core::github::Runner::new("gh", "git") }
+async fn fixture() -> Fixture {
+    let root = std::env::temp_dir().join(format!("awui-chat-features-{}", rand::random::<u64>()));
+    let project = root.join("repo");
+    for dir in [&project, &root.join("home"), &root.join("state")] { std::fs::create_dir_all(dir).unwrap(); }
+    let env = Env::from_pairs(&[("HOME", root.join("home").to_str().unwrap()), ("AWUI_CONFIG_DIR", ""), ("AWUI_STATE_DIR", root.join("state").to_str().unwrap()), ("WORKSPACE_ROOTS", project.to_str().unwrap()), ("AWUI_HERDR", "0"), ("AWUI_FAKE_DELAY_MS", "0")]);
+    let config = load_config(&env, None).unwrap();
+    let (workspaces, warnings) = Workspaces::create(&[project.clone()], root.join("home")).await;
+    assert!(warnings.is_empty());
+    let workspace = workspaces.open(project.to_str().unwrap()).await.unwrap();
+    let a: Arc<dyn Adapter> = Arc::new(FakeAdapter::new(Some("fake"), Some("Fake")));
+    let b: Arc<dyn Adapter> = Arc::new(FakeAdapter::new(Some("fake-b"), Some("Other")));
+    let mut registry = Chats::new(); registry.checkpoint_service = Some(Arc::new(awui_harness::checkpoints::CheckpointRoot::new(config.state_dir.join("checkpoints")))); let chats = Arc::new(registry); chats.set_self();
+    let (router, state) = build_app(AppOptions { config: config.clone(), web: Default::default(), secret: vec![4; 32], password: None, user_config: None, env, version: "test".into(), terminals: Arc::new(awui_http::terminal::Terminals::new()), workspaces: Arc::new(workspaces), chats, harnesses: vec![a.status(), b.status()], adapters: vec![a, b], github: runner(), trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())), stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("pr-stacks.json"))), orchestration: None, normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport), log: Arc::new(|_| {}) }, InviteStore::open(None), Board::open(None), awui_core::saved_prompts::SavedPrompts::open(None));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move { let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await; });
+    Fixture { root, base, state, workspace, handle }
+}
+fn git(root: &Path, args: &[&str]) { assert!(std::process::Command::new("git").args(args).current_dir(root).status().unwrap().success()); }
+async fn request(f: &Fixture, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let (address, method, path) = (f.base.clone(), method.to_string(), path.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut tcp = std::net::TcpStream::connect(address.strip_prefix("http://").unwrap()).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let body = body.map_or(String::new(), |body| body.to_string());
+        write!(tcp, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut text = String::new(); tcp.read_to_string(&mut text).unwrap();
+        let status = text.lines().next().unwrap_or("").split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
+        (status, serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap_or(json!({"transport":text})))
+    }).await.unwrap()
+}
+async fn chat(f: &Fixture) -> Value {
+    let answer = request(f, "POST", "/api/chats", Some(json!({"harnessId":"fake","workspaceId":f.workspace.id}))).await;
+    assert_eq!(answer.0, 201, "{answer:?}"); answer.1
+}
+async fn send(f: &Fixture, id: &str, text: &str) {
+    let answer = request(f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":text}))).await;
+    assert_eq!(answer.0, 202, "{answer:?}");
+    let until = Instant::now() + Duration::from_secs(6);
+    while f.state.chats().get(id).is_none_or(|chat| chat.status() != Status::Idle) { assert!(Instant::now() < until, "fake harness did not settle"); tokio::time::sleep(Duration::from_millis(10)).await; }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn checkpoint_take_compare_restore_and_put_back_use_a_shadow_repository() {
+    let f = fixture().await; let repo = f.root.join("repo");
+    git(&repo, &["-c","user.name=Test","-c","user.email=test@invalid","init","-q"]);
+    std::fs::write(repo.join("app.ts"), "const a = 1;\n").unwrap();
+    let chat = chat(&f).await; let id = chat["chatId"].as_str().unwrap();
+    send(&f, id, "first").await;
+    std::fs::write(repo.join("app.ts"), "const a = 2;\n").unwrap();
+    send(&f, id, "second").await;
+    std::fs::write(repo.join("app.ts"), "const a = 3;\n").unwrap();
+    std::fs::write(repo.join("extra.ts"), "new\n").unwrap();
+    send(&f, id, "/fake-status").await;
+    let (status, points) = request(&f, "GET", &format!("/api/chats/{id}/checkpoints"), None).await;
+    assert_eq!(status, 200, "{points}");
+    assert_eq!(points["points"].as_array().unwrap().iter().map(|point| point["turn"].as_u64()).collect::<Vec<_>>(), vec![Some(1),Some(2)]);
+    let (_, compare) = request(&f, "GET", &format!("/api/chats/{id}/checkpoints/compare?from=1&to=2"), None).await;
+    assert_eq!(compare["files"][0]["path"], "app.ts"); assert_eq!(compare["files"][0]["diff"]["added"], 1);
+    let (_, preview) = request(&f, "GET", &format!("/api/chats/{id}/checkpoints/2"), None).await;
+    assert!(preview["files"].as_array().unwrap().contains(&json!({"path":"app.ts","change":"restore"})));
+    let (code, restored) = request(&f, "POST", &format!("/api/chats/{id}/checkpoints/2/restore"), Some(json!({"paths":["app.ts"]}))).await;
+    assert_eq!(code, 200, "{restored}");
+    assert_eq!(std::fs::read_to_string(repo.join("app.ts")).unwrap(), "const a = 2;\n");
+    assert!(repo.join("extra.ts").exists());
+    let (code, undone) = request(&f, "POST", &format!("/api/chats/{id}/checkpoints/put-back"), Some(json!({"tree":restored["undo"], "paths":["app.ts"]}))).await;
+    assert_eq!(code, 200, "{undone}");
+    assert_eq!(std::fs::read_to_string(repo.join("app.ts")).unwrap(), "const a = 3;\n");
+    let (code, error) = request(&f, "POST", &format!("/api/chats/{id}/checkpoints/0/restore"), Some(json!({"paths":[]}))).await;
+    assert_eq!((code, error["code"].as_str()), (400, Some("bad_turn")));
+    let (code, error) = request(&f, "GET", &format!("/api/chats/{id}/checkpoints/9"), None).await;
+    assert_eq!((code, error["code"].as_str()), (422, Some("checkpoint_failed")));
+    let (code, error) = request(&f, "POST", &format!("/api/chats/{id}/checkpoints/2/restore"), Some(json!({"paths":[]}))).await;
+    assert_eq!((code, error["code"].as_str()), (400, Some("invalid_request")));
+    let (code, error) = request(&f, "GET", &format!("/api/chats/{id}/checkpoints/compare"), None).await;
+    assert_eq!((code, error["code"].as_str()), (400, Some("invalid_request")));
+    let (code, error) = request(&f, "GET", &format!("/api/chats/{id}/checkpoints/compare?from=9&to=1"), None).await;
+    assert_eq!((code, error["code"].as_str()), (422, Some("checkpoint_failed")));
+    let (_, side) = request(&f, "POST", &format!("/api/chats/{id}/side"), Some(json!({"turn":1,"question":"showcase"}))).await;
+    let side_id = side["snapshot"]["chatId"].as_str().unwrap();
+    let until = Instant::now() + Duration::from_secs(6);
+    while !f.state.chats().get(side_id).is_some_and(|side| side.items().iter().any(|item| item["kind"] == "tool")) { assert!(Instant::now() < until, "side question used no tool"); tokio::time::sleep(Duration::from_millis(10)).await; }
+    let (code, blocked) = request(&f, "POST", &format!("/api/chats/{id}/checkpoints/2/restore"), Some(json!({"paths":["app.ts"]}))).await;
+    assert_eq!((code, blocked["code"].as_str()), (409, Some("side_worktree_untracked")), "{blocked}");
+    let session = f.state.chats().get(id).unwrap().session_id().unwrap();
+    request(&f, "POST", &format!("/api/chats/{id}/dispose"), None).await;
+    let (code, resumed) = request(&f, "POST", "/api/chats/resume", Some(json!({"harnessId":"fake","workspaceId":f.workspace.id,"sessionId":session}))).await;
+    assert_eq!(code, 201, "{resumed}");
+    let resumed_id = resumed["chatId"].as_str().unwrap();
+    let (_, points) = request(&f, "GET", &format!("/api/chats/{resumed_id}/checkpoints"), None).await;
+    assert_eq!(points["points"].as_array().unwrap().len(), 2, "{points}");
+    assert!(!std::fs::read_to_string(repo.join(".git/HEAD")).unwrap().contains("awui"));
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn account_commands_and_model_refresh_are_the_adapter_not_empty_stubs() {
+    let f = fixture().await; let chat = chat(&f).await; let id = chat["chatId"].as_str().unwrap();
+    let (code, accounts) = request(&f, "GET", &format!("/api/chats/{id}/accounts"), None).await;
+    assert_eq!(code, 200); assert_eq!(accounts["accounts"], json!([{"provider":"fake","index":1,"id":"fake:1","supported":true,"current":true}]));
+    let (_, commands) = request(&f, "GET", &format!("/api/chats/{id}/commands"), None).await;
+    assert_eq!(commands["commands"][0]["name"], "fake-status"); assert_eq!(commands["commands"][1]["source"], "skill");
+    let (_, models) = request(&f, "POST", &format!("/api/chats/{id}/models/refresh"), None).await;
+    assert!(models["models"].is_array());
+    let (_, pin) = request(&f, "POST", &format!("/api/chats/{id}/account"), Some(json!({"id":"fake:1"}))).await;
+    assert_eq!(pin["ok"], true);
+    let (_, other) = request(&f, "POST", "/api/chats", Some(json!({"harnessId":"fake-b","workspaceId":f.workspace.id}))).await;
+    let (_, refused) = request(&f, "POST", &format!("/api/chats/{}/account", other["chatId"].as_str().unwrap()), Some(json!({"id":"fake-b:1"}))).await;
+    assert_eq!(refused["code"], "unsupported");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn second_opinion_requests_one_review_and_reads_its_bounded_opening() {
+    let f = fixture().await; let chat = chat(&f).await; let id = chat["chatId"].as_str().unwrap();
+    send(&f, id, "hello opinion").await;
+    let (code, asked) = request(&f, "POST", &format!("/api/chats/{id}/second-opinion"), Some(json!({"turn":1,"harness":"fake-b","ask":"Was that right?"}))).await;
+    assert_eq!(code, 201, "{asked}");
+    assert_eq!(asked["opinion"]["ask"], "Was that right?");
+    let child = asked["snapshot"]["chatId"].as_str().unwrap().to_string();
+    let until = Instant::now() + Duration::from_secs(4);
+    while f.state.chats().get(&child).is_none_or(|chat| chat.status() != Status::Idle) { assert!(Instant::now() < until); tokio::time::sleep(Duration::from_millis(10)).await; }
+    let prompt = f.state.chats().get(&child).unwrap().items().into_iter().find(|item| item["kind"] == "user").unwrap();
+    assert!(prompt["text"].as_str().unwrap().starts_with("A second opinion on one turn"));
+    assert!(prompt["text"].as_str().unwrap().contains("hello opinion"));
+    assert!(prompt["text"].as_str().unwrap().ends_with("Was that right?"));
+    let (_, list) = request(&f, "GET", &format!("/api/chats/{id}/second-opinion"), None).await;
+    assert_eq!(list["opinions"][0]["id"], asked["opinion"]["id"]);
+    assert!(list["opinions"][0]["report"].is_string(), "{list}");
+    let stored = std::fs::read(f.root.join("state/second-opinions.json")).unwrap();
+    let persisted: Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(persisted[id][0]["chatId"], child);
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(f.root.join("state/second-opinions.json")).unwrap().permissions().mode() & 0o777, 0o600); }
+    let (code, bad) = request(&f, "POST", &format!("/api/chats/{id}/second-opinion"), Some(json!({"turn":9,"harness":"fake-b"}))).await;
+    assert_eq!((code, bad["code"].as_str()), (400, Some("no_turn")));
+    let (code, bad) = request(&f, "POST", &format!("/api/chats/{id}/second-opinion"), Some(json!({"turn":1,"harness":"fake"}))).await;
+    assert_eq!((code, bad["code"].as_str()), (400, Some("same_harness")));
+    let (code, bad) = request(&f, "POST", &format!("/api/chats/{id}/second-opinion"), Some(json!({"turn":1,"harness":"fake-b","ask":"x".repeat(2_001)}))).await;
+    assert_eq!((code, bad["code"].as_str()), (400, Some("invalid_request")));
+    let (_, unanswered) = request(&f, "GET", &format!("/api/chats/not-live/second-opinion"), None).await;
+    assert_eq!(unanswered["code"], "chat_not_found");
+}

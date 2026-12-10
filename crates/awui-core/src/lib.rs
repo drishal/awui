@@ -2,6 +2,7 @@
 //! resolved configuration, the state folder's JSON files, and the theme a page
 //! boots with. None of it knows about HTTP.
 pub mod chat_search;
+pub mod accounts;
 pub mod checkpoints;
 pub mod config;
 pub mod direnv;

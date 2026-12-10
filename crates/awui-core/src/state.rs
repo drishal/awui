@@ -1,6 +1,7 @@
 //! Small JSON files in the state folder (endpoint, signed-out list, theme picks):
 //! read leniently, written whole through a temp file and a rename with mode 0600.
 use std::path::Path;
+use std::io::Write;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -20,9 +21,35 @@ pub async fn write_json<T: Serialize + ?Sized>(file: &Path, data: &T) -> std::io
         set_dir_private(parent).await;
     }
     let text = serde_json::to_string(data).map_err(std::io::Error::other)?;
-    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), rand::random::<u64>()));
     write_private(&tmp, text.as_bytes()).await?;
     tokio::fs::rename(&tmp, file).await
+}
+
+/// The synchronous small-state stores already tolerate blocking on a short disk write.
+/// It uses the same atomic path, random sibling temporary name, and private mode as `write_json`.
+pub fn write_json_sync<T: Serialize + ?Sized>(file: &Path, data: &T) -> std::io::Result<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let text = serde_json::to_string(data).map_err(std::io::Error::other)?;
+    let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), rand::random::<u64>()));
+    #[cfg(unix)] {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?.write_all(text.as_bytes())?;
+        std::fs::rename(&tmp, file)?;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, file)?;
+    }
+    Ok(())
 }
 
 /// Create or replace a file whose content only this account may read.

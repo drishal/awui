@@ -33,9 +33,16 @@ const MAX_TURNS_KEPT: usize = 200;
 const PENDING_TTL_MS: i64 = 10 * 60_000;
 const MAX_PENDING: usize = 8;
 
+/// TypeScript counts UTF-16 units, including the possible trailing unpaired low surrogate.
+pub(crate) fn prompt_key_for_start(text: &str) -> String {
+    let mut kept = Vec::new();
+    for unit in text.trim().encode_utf16().take(80) { kept.push(unit); }
+    String::from_utf16_lossy(&kept)
+}
+
 /// The prompt's own words, trimmed and cut, are the key that ties a snapshot to a turn.
 fn prompt_key(text: &str) -> String {
-    text.trim().chars().take(80).collect()
+    prompt_key_for_start(text)
 }
 
 fn is_tree(text: &str) -> bool {
@@ -70,11 +77,18 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct CheckpointRoot {
     dir: PathBuf,
+    /// The app installs the state-backed service after this registry is constructed.
+    service: std::sync::OnceLock<std::sync::Arc<Checkpoints>>,
 }
 
 impl CheckpointRoot {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self { dir: dir.into(), service: std::sync::OnceLock::new() }
+    }
+
+    /// All chats and all repositories share these per-repository snapshot queues.
+    pub fn service(&self) -> std::sync::Arc<Checkpoints> {
+        self.service.get_or_init(|| std::sync::Arc::new(Checkpoints::new(self.dir.clone()))).clone()
     }
 
     pub fn dir(&self) -> PathBuf {
@@ -89,78 +103,75 @@ impl CheckpointRoot {
 
 /// One chat's checkpoints. Cheap to clone through an `Arc`; the chat owns one.
 pub struct ChatCheckpoints {
-    service: Checkpoints,
+    service: std::sync::Arc<Checkpoints>,
     /// Where a session's list is kept: `<state>/checkpoints/sessions`.
     sessions_dir: PathBuf,
     harness_id: String,
-    native_id: Mutex<Option<String>>,
+    native_id: std::sync::Arc<Mutex<Option<String>>>,
     workspace: PathBuf,
     inner: Mutex<Inner>,
+    /// The host's genuine non-command user turns, supplied at each load and echo.
+    about_texts: Mutex<Vec<String>>,
+    start_lock: tokio::sync::Mutex<()>,
 }
 
 impl ChatCheckpoints {
-    pub fn new(service: Checkpoints, sessions_dir: PathBuf, harness_id: &str, workspace: PathBuf) -> Self {
+    pub fn new(service: std::sync::Arc<Checkpoints>, sessions_dir: PathBuf, harness_id: &str, workspace: PathBuf, native_id: std::sync::Arc<Mutex<Option<String>>>) -> Self {
         Self {
             service,
             sessions_dir,
             harness_id: harness_id.to_string(),
-            native_id: Mutex::new(None),
+            native_id,
             workspace,
             inner: Mutex::new(Inner::default()),
+            about_texts: Mutex::new(Vec::new()),
+            start_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// The session got its id: what was taken before it can now be kept.
-    pub fn session_assigned(&self, native_id: &str) {
-        if let Ok(mut held) = self.native_id.lock() {
-            *held = Some(native_id.to_string());
-        }
+    fn user_texts(&self) -> Vec<String> {
+        self.about_texts.lock().map(|texts| texts.clone()).unwrap_or_default()
+    }
+
+    /// The harness's session id is best-effort state, never a reason to discard a transcript.
+    pub fn set_native_id(&self, native_id: &str) {
+        if native_id.is_empty() { return; }
+        if let Ok(mut held) = self.native_id.lock() { *held = Some(native_id.to_string()); }
         self.persist();
     }
 
+
     fn file(&self) -> Option<PathBuf> {
         let native = self.native_id.lock().ok()?.clone()?;
-        let safe = |s: &str| -> String {
-            s.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '.' || c == '-' { c } else { '_' }).collect()
-        };
+        let safe = |text: &str| text.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '.' || c == '-' { c } else { '_' }).collect::<String>();
         Some(self.sessions_dir.join(safe(&self.harness_id)).join(format!("{}.json", safe(&native))))
     }
 
-    /// Find the repository and read the session's stored checkpoints. Idempotent: a prompt waits
-    /// for it once.
+    /// Empty history from the same fresh session must still start; facts are updated beforehand.
+    pub fn update_turns(&self, texts: Vec<String>) { if let Ok(mut held) = self.about_texts.lock() { *held = texts; } }
+
     pub async fn start(&self) {
-        let already = self.inner.lock().map(|inner| inner.started).unwrap_or(false);
-        if already {
-            return;
-        }
+        let _once = self.start_lock.lock().await;
+        if self.inner.lock().map(|inner| inner.started).unwrap_or(true) { return; }
+        // A fresh chat may receive its id only after this prompt has been accepted. Loading
+        // before then would permanently cache "no stored checkpoints" for the session.
+        if !self.native_id.lock().map(|native| native.is_some()).unwrap_or(false) { return; }
         let repo = awui_core::checkpoints::repo_of(&self.workspace).await;
-        let stored = match self.file() {
-            Some(file) => tokio::fs::read_to_string(&file).await.ok(),
-            None => None,
-        };
+        let stored = match self.file() { Some(file) => tokio::fs::read_to_string(&file).await.ok(), None => None };
+        let texts = self.user_texts();
         let Ok(mut inner) = self.inner.lock() else { return };
+        if inner.started { return; }
         inner.repo = repo;
         inner.started = true;
         let Some(text) = stored else { return };
         let Ok(raw) = serde_json::from_str::<Value>(&text) else { return };
-        if raw.get("repo").and_then(Value::as_str).map(str::to_string) != inner.repo.as_ref().map(|p| p.to_string_lossy().to_string()) {
-            return;
-        }
+        if raw.get("repo").and_then(Value::as_str).map(str::to_string) != inner.repo.as_ref().map(|path| path.to_string_lossy().to_string()) { return; }
         let Some(turns) = raw.get("turns").and_then(Value::as_object) else { return };
         for (key, value) in turns {
             let Ok(ordinal) = key.parse::<u32>() else { continue };
             let (Some(tree), Some(text)) = (value.get("tree").and_then(Value::as_str), value.get("text").and_then(Value::as_str)) else { continue };
-            if !is_tree(tree) {
-                continue;
-            }
-            inner.turns.insert(
-                ordinal,
-                TurnCheckpoint {
-                    tree: tree.to_string(),
-                    text: text.to_string(),
-                    at: value.get("at").and_then(Value::as_i64).unwrap_or(0),
-                },
-            );
+            if !is_tree(tree) || texts.get(ordinal as usize - 1).map(|text| prompt_key(text)).as_deref() != Some(text) { continue; }
+            inner.turns.insert(ordinal, TurnCheckpoint { tree: tree.to_string(), text: text.to_string(), at: value.get("at").and_then(Value::as_i64).unwrap_or(0) });
             inner.known.insert(tree.to_string());
         }
     }
@@ -271,7 +282,7 @@ impl ChatCheckpoints {
     /// What restoring `turn` over the files as they are now would do, file by file.
     pub async fn preview(&self, turn: u32) -> Result<Value, awui_core::project::ProjectError> {
         let (Some(repo), Some(tree)) = (self.repo(), self.tree_of(turn)) else {
-            return Err(awui_core::project::ProjectError::new(404, "no_checkpoint", "This turn has no checkpoint"));
+            return Err(awui_core::project::ProjectError::new(422, "checkpoint_failed", "This turn has no checkpoint"));
         };
         let (now, files) = self.service.preview(&repo, &tree).await?;
         Ok(json!({ "now": now, "files": files }))
@@ -285,12 +296,12 @@ impl ChatCheckpoints {
         let target = match turn {
             Some(turn) => self
                 .tree_of(turn)
-                .ok_or_else(|| awui_core::project::ProjectError::new(404, "no_checkpoint", "This turn has no checkpoint"))?,
+                .ok_or_else(|| awui_core::project::ProjectError::new(422, "checkpoint_failed", "This turn has no checkpoint"))?,
             None => {
                 let tree = tree.unwrap_or_default();
                 let known = self.inner.lock().map(|inner| inner.known.contains(tree)).unwrap_or(false);
                 if !known {
-                    return Err(awui_core::project::ProjectError::new(404, "no_checkpoint", "Not a checkpoint of this chat"));
+                    return Err(awui_core::project::ProjectError::new(422, "checkpoint_failed", "Not a checkpoint of this chat"));
                 }
                 tree.to_string()
             }
@@ -314,7 +325,7 @@ impl ChatCheckpoints {
             match point {
                 Some(turn) => ends.push(
                     self.tree_of(turn)
-                        .ok_or_else(|| awui_core::project::ProjectError::new(404, "no_checkpoint", "This turn has no checkpoint"))?,
+                        .ok_or_else(|| awui_core::project::ProjectError::new(422, "checkpoint_failed", "This turn has no checkpoint"))?,
                 ),
                 None => ends.push(self.service.snapshot(&repo).await?),
             }
@@ -331,7 +342,7 @@ impl ChatCheckpoints {
             .ok_or_else(|| awui_core::project::ProjectError::new(404, "no_checkpoints", "This chat keeps no file checkpoints"))?;
         let known = self.inner.lock().map(|inner| inner.known.contains(tree)).unwrap_or(false);
         if !known {
-            return Err(awui_core::project::ProjectError::new(404, "no_checkpoint", "Not a checkpoint of this chat"));
+            return Err(awui_core::project::ProjectError::new(422, "checkpoint_failed", "Not a checkpoint of this chat"));
         }
         let (now, files) = self.service.preview(&repo, tree).await?;
         Ok(json!({ "now": now, "files": files }))
@@ -362,16 +373,10 @@ impl ChatCheckpoints {
             })
             .collect();
         let body = json!({ "repo": repo.to_string_lossy(), "turns": turns });
-        let text = serde_json::to_string_pretty(&body).unwrap_or_default();
         drop(inner);
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // Written through a temporary file so a reader never sees half a list.
-        let temp = file.with_extension("json.tmp");
-        if std::fs::write(&temp, text).is_ok() {
-            let _ = std::fs::rename(&temp, &file);
-        }
+        // One small file per native session. The state helper private-writes a temporary sibling
+        // then renames it atomically, so a disposing client cannot read a half list.
+        if let Err(error) = awui_core::state::write_json_sync(&file, &body) { eprintln!("awui: could not save checkpoints: {error}"); }
     }
 }
 

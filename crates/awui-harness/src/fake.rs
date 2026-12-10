@@ -93,6 +93,8 @@ impl Default for FakeAdapter {
 /// (no steering, no rewind, no permission picker, no resume command), as the reference's is.
 fn fake_capabilities(id: &str) -> Capabilities {
     let mut caps = Capabilities::default();
+    // Account parsing/pinning is a deliberate stand-in: this is not claiming every live adapter can pin.
+    caps.supports_account_selection = id != "fake-b";
     // Both stand-ins resume from their session file in the reference; Fake B is the one the
     // suite switches to for its missing features, this among them.
     caps.supports_resume_command = id != "fake-b";
@@ -378,6 +380,12 @@ pub struct FakeChat {
 /// The stand-in behind the registry's trait, so a real adapter and this one are opened the
 /// same way.
 impl Adapter for FakeAdapter {
+    /// Only a test adapter, deliberately scoped to its project: opaque ids, never auth state.
+    fn accounts(&self, _cwd: &std::path::Path) -> Option<Vec<serde_json::Value>> {
+        // Opaque fixture only. Other harnesses default to no account-selection capability.
+        Some(vec![serde_json::json!({"provider":"fake","index":1,"id":"fake:1","supported":true,"current":true})])
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -602,6 +610,9 @@ impl LiveChat for FakeChat {
     fn refresh_models(&self) -> bool {
         // The stand-in always answers a refresh; the chat remembers that it took one.
         true
+    }
+    fn pin_account(&self, index: u32) -> Result<(), String> {
+        (index > 0).then_some(()).ok_or_else(|| "no such stored account".to_string())
     }
     /// The stand-in keeps a queue while it runs, as the reference's fake does.
     fn follow_up(&self, text: String) -> bool {

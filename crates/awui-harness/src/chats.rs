@@ -15,6 +15,7 @@ pub use awui_orchestrate::lifecycle::DelegateRequest;
 pub type ToolEnvHook = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type RenderEnvHook = Arc<dyn Fn(&str) -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+pub type ChatStructuralHook = Arc<dyn Fn(std::sync::Weak<Chat>) + Send + Sync>;
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 use crate::types::{Adapter, LiveChat};
 use crate::types::{Capabilities,HarnessEvent,NoticeLevel,StepUsage};
@@ -190,12 +191,15 @@ pub struct Chat {
     /// Optional late decisions for settled calls. Shared by every chat on this server;
     /// the service's own config switch makes a disabled server inert before any request.
     normalizer: Option<Arc<crate::normalizer::service::NormalizerService>>,
+    adapter: Option<std::sync::Weak<dyn Adapter>>,
     orchestration_token: Mutex<Option<String>>,
     /// Server-assigned bot ownership. A tool argument can ask whose proposal this chat may create,
     /// but only the bot actually bound here can receive it.
     bot: Mutex<Option<(String, String, String)>>,
     /// A late normalizer update needs this chat alive until it applies. Weak, never a cycle.
     self_ref: std::sync::OnceLock<std::sync::Weak<Chat>>,
+    /// Registry for lifecycle callbacks; the reference itself remains a Weak link.
+    registry: Option<std::sync::Weak<Chats>>,
 }
 
 /// A side chat's attachment: what its own pane labels it with, and its durable store key.
@@ -449,7 +453,7 @@ impl Chat {
 
     /// Send a prompt in one of the modes a client may ask for. A mode the chat cannot take is
     /// refused with the reference's own codes, so the page can word the refusal.
-    pub fn send_mode(&self, text: &str, mode: &str) -> Result<(), (u16, &'static str)> {
+    pub async fn send_mode(&self, text: &str, mode: &str) -> Result<(), (u16, &'static str)> {
         let capabilities = &self.capabilities;
         let running = matches!(self.status(), Status::Running);
         match mode {
@@ -460,6 +464,7 @@ impl Chat {
                 if !running {
                     return Err((409, "not_running"));
                 }
+                self.checkpoint_before(text).await;
                 if !self.live.steer(text.to_string()) {
                     return Err((400, "unsupported"));
                 }
@@ -472,12 +477,14 @@ impl Chat {
                 if !running {
                     return Err((409, "not_running"));
                 }
+                self.checkpoint_before(text).await;
                 if !self.live.follow_up(text.to_string()) {
                     return Err((400, "unsupported"));
                 }
                 Ok(())
             }
             "stopAndSend" => {
+                self.checkpoint_before(text).await;
                 if running {
                     self.abort();
                 }
@@ -488,10 +495,32 @@ impl Chat {
                 if running {
                     return Err((409, "busy"));
                 }
+                self.checkpoint_before(text).await;
                 self.send_as(text, None);
                 Ok(())
             }
         }
+    }
+
+    /// The opaque accounts offered only by this session's own adapter.
+    pub fn accounts(&self) -> Vec<Value> {
+        if !self.capabilities.supports_account_selection { return Vec::new(); }
+        self.adapter.as_ref().and_then(std::sync::Weak::upgrade).and_then(|adapter| Adapter::accounts(&*adapter, std::path::Path::new(&self.workspace.path))).unwrap_or_default()
+    }
+
+    /// A pin belongs to this chat's live session, never to a harness-global auth file.
+    pub fn pin_account(&self, id: &str) -> Result<(), (u16, &'static str, String)> {
+        if !matches!(self.status(), Status::Idle | Status::Error) { return Err((409, "busy", "Wait until this session is idle to choose an account".into())); }
+        if !self.capabilities.supports_account_selection { return Err((400, "unsupported", "This session cannot choose a stored provider account".into())); }
+        let Some(account) = self.accounts().into_iter().find(|account| account.get("id").and_then(Value::as_str) == Some(id) && account.get("supported").and_then(Value::as_bool) == Some(true)) else {
+            return Err((404, "unknown_account", "That account is not offered by this session".into()));
+        };
+        let provider = account.get("provider").and_then(Value::as_str).unwrap_or_default();
+        if let Some(current) = self.config_json().get("model").and_then(Value::as_str).and_then(|model| model.split('/').next())
+            && current != provider
+        { return Err((409, "different_provider", format!("This session has a {current} model; its account must match"))); }
+        let index = account.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+        self.live.pin_account(index).map_err(|_| (422, "account_rejected", "The harness refused that stored provider account".into()))
     }
 
     /// The slash commands the harness offers, as the chat's own list.
@@ -512,20 +541,29 @@ impl Chat {
     /// Take the checkpoint a prompt is about to need. A chat with no checkpoints does nothing.
     pub async fn checkpoint_before(&self, text: &str) {
         if let Some(checkpoints) = &self.checkpoints {
+            checkpoints.update_turns(self.user_turn_texts());
             checkpoints.before_prompt(text).await;
         }
     }
 
     /// The prompt was recorded as a user turn: give its snapshot to that turn. A command's own
     /// turn takes none — the harness never ran it.
+    fn user_turn_texts(&self) -> Vec<String> {
+        self.state.lock().map(|state| state.items.iter().filter(|item| item.get("kind").and_then(Value::as_str) == Some("user") && item.get("command").and_then(Value::as_bool) != Some(true)).filter_map(|item| item.get("text").and_then(Value::as_str).map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    fn sync_checkpoint_turns(&self) {
+        let texts = self.user_turn_texts();
+        if let Some(checkpoints) = &self.checkpoints { checkpoints.update_turns(texts); }
+    }
+
     fn tie_checkpoint(&self, text: &str, command: bool) {
         let Some(checkpoints) = &self.checkpoints else { return };
-        let ordinal = self
-            .state
-            .lock()
-            .map(|state| state.items.iter().filter(|item| item.get("kind").and_then(|k| k.as_str()) == Some("user")).count() as u32)
-            .unwrap_or(0);
+        checkpoints.update_turns(self.user_turn_texts());
+        // Commands appear as records, but fork/point ordinals count only genuine prompts.
+        let ordinal = self.user_turn_texts().len() as u32;
         checkpoints.on_user_turn(text, command, ordinal);
+        // A later load may run after the harness's Session event: keep the prompts it must validate.
         // The page keeps its own copy of the turns: without this frame a chat opened before its
         // first prompt would offer no timeline until it was reloaded.
         let turns: Vec<Value> = checkpoints
@@ -1243,6 +1281,7 @@ impl Chat {
                 .unwrap_or_default();
             state.items = items;
         }
+        self.sync_checkpoint_turns();
     }
 
     fn publish(&self, event: Value) {
@@ -1251,9 +1290,7 @@ impl Chat {
             log.next += 1;
             let frame = Frame::new(log.next, event);
             log.frames.push_back(frame.clone());
-            while log.frames.len() > LOG_CAPACITY {
-                log.frames.pop_front();
-            }
+            while log.frames.len() > LOG_CAPACITY { log.frames.pop_front(); }
             frame
         };
         let _ = self.tx.send(frame);
@@ -1416,7 +1453,13 @@ impl Chat {
         }
         let before = self.status();
         let pending_before = self.pending_requests().len();
+        let structural = matches!(event, HarnessEvent::Session { .. } | HarnessEvent::Title { .. } | HarnessEvent::Request { .. } | HarnessEvent::RequestCancelled { .. } | HarnessEvent::ToolStart { .. } | HarnessEvent::Settled);
         self.apply_event(event);
+        if structural
+            && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
+            && let Some(callback) = registry.structural_hook.lock().ok().and_then(|hook| hook.clone())
+            && let Some(this) = self.self_ref.get()
+        { callback(this.clone()); }
         // A sidebar draws the row by its status, and its Needs you mark by the requests waiting:
         // a run that settled must say so, and so must a harness that starts (or stops) asking,
         // which leaves the status running. Without the second the dot only appeared on a reload.
@@ -1996,9 +2039,10 @@ impl Chat {
                 if let Ok(mut state) = self.state.lock() {
                     state.session_id = Some(session_id.clone());
                 }
-                self.publish(
-                    json!({ "type": "title", "title": self.title(), "sessionId": session_id }),
-                );
+                if let Some(checkpoints) = &self.checkpoints {
+                    checkpoints.set_native_id(&native_id);
+                }
+                self.publish(json!({ "type": "title", "title": self.title(), "sessionId": session_id }));
             }
             HarnessEvent::Rejected { message } => {
                 // The harness refused the prompt before running it: take back the row `send_as`
@@ -2749,6 +2793,8 @@ pub struct Chats {
     pub normalizer: std::sync::OnceLock<Arc<crate::normalizer::service::NormalizerService>>,
     /// Where file checkpoints are kept, when the server keeps them at all.
     pub checkpoint_service: Option<Arc<crate::checkpoints::CheckpointRoot>>,
+    /// App-owned adapters provide their live, read-only account listing to their own chats.
+    adapters: Mutex<std::collections::HashMap<String, Arc<dyn Adapter>>>,
     by_id: Mutex<Vec<Arc<Chat>>>,
     overview: Arc<OverviewSink>,
     /// The server's own handle, set once it has one: a chat that delegates starts its child
@@ -2758,6 +2804,7 @@ pub struct Chats {
     tool_env_hook: std::sync::OnceLock<ToolEnvHook>,
     render_env_hook:std::sync::OnceLock<RenderEnvHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
+    structural_hook: Mutex<Option<ChatStructuralHook>>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -2783,6 +2830,7 @@ impl Chats {
         let (overview, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self {
             checkpoint_service: None,
+            adapters: Mutex::new(Default::default()),
             normalizer: std::sync::OnceLock::new(),
             by_id: Mutex::new(Vec::new()),
             overview: Arc::new(OverviewSink {
@@ -2795,6 +2843,7 @@ impl Chats {
             tool_env_hook: std::sync::OnceLock::new(),
             render_env_hook:std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
+            structural_hook: Mutex::new(None),
         }
     }
 
@@ -2818,6 +2867,11 @@ impl Chats {
         let _ = self.self_ref.set(Arc::downgrade(self));
     }
 
+    /// Owned by the application, not the child; a Weak link cannot create an ownership cycle.
+    pub fn install_adapter(&self, adapter: Arc<dyn Adapter>) {
+        if let Ok(mut adapters) = self.adapters.lock() { adapters.entry(adapter.id().to_string()).or_insert(adapter); }
+    }
+
     /// Install the shared normalizer once before any chat can settle a call.
     pub fn set_normalizer(&self, service: Arc<crate::normalizer::service::NormalizerService>) {
         let _ = self.normalizer.set(service);
@@ -2832,6 +2886,8 @@ impl Chats {
     pub fn set_render_env_hook(&self, hook: RenderEnvHook) { let _=self.render_env_hook.set(hook); }
     /// Attach the exact reserved token to its just-created chat, rather than guessing a caller.
     pub fn set_chat_open_hook(&self, hook: ChatOpenHook) { let _ = self.chat_open_hook.set(hook); }
+    /// Side metadata is attached only when a harness announces structure, never transcript text.
+    pub fn set_structural_hook(&self, hook: ChatStructuralHook) { if let Ok(mut current) = self.structural_hook.lock() { *current = Some(hook); } }
     /// Bind the exact reserved token to the registry's own chat id after registration.
 
 
@@ -2905,19 +2961,23 @@ impl Chats {
         options.deferred = resume.is_some() && !history.is_empty();
         let (live, mut rx) = adapter.open(resume,std::path::Path::new(&workspace.path),options.clone());
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let checkpoint_native = std::sync::Arc::new(Mutex::new(resume.map(str::to_string)));
         let checkpoints = self.checkpoint_service.as_ref().map(|service| {
             Arc::new(crate::checkpoints::ChatCheckpoints::new(
-                awui_core::checkpoints::Checkpoints::new(service.dir()),
+                service.service(),
                 service.sessions_dir(),
                 adapter.id(),
                 std::path::PathBuf::from(&workspace.path),
+                checkpoint_native.clone(),
             ))
         });
         let chat = Arc::new(Chat {
+            adapter: self.adapters.lock().ok().and_then(|adapters| adapters.get(adapter.id()).map(std::sync::Arc::downgrade)),
             normalizer: self.normalizer.get().cloned(),
             orchestration_token: Mutex::new(orchestration_token.clone()),
             bot: Mutex::new(None),
             self_ref: std::sync::OnceLock::new(),
+            registry: self.self_ref.get().cloned(),
             checkpoints: checkpoints.clone(),
             refreshed: std::sync::atomic::AtomicBool::new(false),
             viewers_said: std::sync::atomic::AtomicUsize::new(0),
@@ -2984,6 +3044,7 @@ impl Chats {
             // "harness:" prefix as a session; the real Session event supplies it.
             state.session_id = (!native.is_empty()).then(|| format!("{}:{native}", adapter.id()));
         }
+        if !native.is_empty() { *checkpoint_native.lock().unwrap() = Some(native); }
         // An adapter that already read its own context during startup belongs in the initial
         // snapshot. Seed directly: publishing here adds a frame to an otherwise empty log.
         if let Ok(mut state) = chat.state.lock() {
@@ -3837,9 +3898,9 @@ mod tests {
     async fn a_replaced_queue_is_the_one_the_harness_drains() {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(),workspace());
-        chat.send_mode("slow", "prompt").unwrap();
-        chat.send_mode("one", "followUp").unwrap();
-        chat.send_mode("two", "followUp").unwrap();
+        chat.send_mode("slow", "prompt").await.unwrap();
+        chat.send_mode("one", "followUp").await.unwrap();
+        chat.send_mode("two", "followUp").await.unwrap();
         assert_eq!(chat.replace_queue(vec!["steer".into()],vec!["edited".into()]).unwrap()["followUp"],json!(["edited"]));
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(4);
         while chat.status()==Status::Running && std::time::Instant::now()<deadline {
