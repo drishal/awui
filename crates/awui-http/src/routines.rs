@@ -1009,7 +1009,7 @@ async fn list_heartbeats(State(state): State<AppState>, req: Request<axum::body:
     if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "routines.manage") {
         return refusal;
     }
-    let heartbeats: Vec<Value> = Heartbeats::open(&state.config().state_dir).all().iter().map(heartbeat_view).collect();
+    let heartbeats: Vec<Value> = state.heartbeats().lock().await.all().iter().map(heartbeat_view).collect();
     Json(json!({ "heartbeats": heartbeats })).into_response()
 }
 
@@ -1018,11 +1018,9 @@ async fn cancel_heartbeat(State(state): State<AppState>, AxumPath(id): AxumPath<
     if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "routines.manage") {
         return refusal;
     }
-    let mut heartbeats = Heartbeats::open(&state.config().state_dir);
-    let Some(beat) = heartbeats.get(&id) else {
-        return crate::app::error_response(StatusCode::NOT_FOUND, "no_heartbeat", "No such heartbeat", None);
-    };
-    let _ = heartbeats.cancel(&id, &beat.owner_harness_id, &beat.owner_native_id).await;
+        let mut heartbeats=state.heartbeats().lock().await;
+        let Some(beat)=heartbeats.get(&id) else {return crate::app::error_response(StatusCode::NOT_FOUND,"no_heartbeat","No such heartbeat",None)};
+        let _=heartbeats.cancel(&id,&beat.owner_harness_id,&beat.owner_native_id).await;
     Json(json!({ "cancelled": true })).into_response()
 }
 
