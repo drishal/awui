@@ -1111,6 +1111,8 @@
   gap: 8px;
   min-width: 0;
   width: 100%;
+  /* Existing ModelPicker/home wrappers are height:100%; a Launch field must still end at its controls. */
+  height: auto;
 }
 
 /* Shared agent profiles: one block each, the seat's identity above its defaults. */
@@ -1568,4 +1570,11 @@
 .delegation-model-note {
   margin: 0;
   font-size: 12px;
+}
+
+/* The wider glob list grows sideways; a column field must never treat that flex basis as a 16rem height. */
+.role-editor .launch-field > .delegation-model-custom {
+  /* The reusable row's flex-basis is horizontal in its own list but becomes a 256px cross-axis height here. */
+  flex: 0 1 auto;
+  height: auto;
 }

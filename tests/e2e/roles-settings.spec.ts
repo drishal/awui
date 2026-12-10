@@ -66,6 +66,9 @@ test("delegation roles add, edit, save, reload, remove and undo by accessible na
   await card.getByRole("button", { name: "Choose role model", exact: true }).click();
   await page.getByRole("dialog", { name: "Choose a model" }).getByRole("option", { name: /GPT-5\.5 Mini/ }).click();
   await expect(card.getByText("fake/acme/gpt-5.5-mini", { exact: true })).toBeVisible();
+  await expect(card.getByText("fake/acme/gpt-5.5-mini", { exact: true })).toBeVisible();
+  // A flex basis is not a 256px tall field in this column: keep the model custom row at its single-line height.
+  await expect(card.locator(".delegation-model-custom")).toHaveCSS("height", "34px");
   await expect(card.getByRole("switch", { name: "Role 1 read-only", exact: true })).toBeChecked();
   await card.getByRole("button", { name: "Remove fake/acme/gpt-5.5-mini from role 1", exact: true }).click();
   await card.getByRole("textbox", { name: "Custom role model pattern", exact: true }).fill("fake/acme/gpt-5.5-mini");
