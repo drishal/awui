@@ -1,20 +1,21 @@
-//! Claude Code's session files (`src/server/harness/claude-sessions.ts`), as far as a listing
-//! needs them.
+//! Claude Code's session files (`src/server/harness/claude-sessions.ts`), read-only.
 //!
 //! The CLI writes one JSONL file per session under `$CLAUDE_CONFIG_DIR/projects/<dashed-cwd>/`.
-//! A sidebar row needs four things from it: the session's own id, the folder it ran in, a title,
-//! and when it was last touched. This module folds exactly those, and nothing else — no
-//! transcript, no usage, no branch ordering, which are separate ports.
+//! Conversation entries form a tree through `uuid`/`parentUuid`; the active branch is the walk
+//! from the last one. Between the messages sit entries the transcript never shows (attachments,
+//! hook output, titles, cost snapshots). This module folds a listing row, the transcript, the
+//! usage baseline, each call's usage, the branches a retry left behind, and a fork cut after the
+//! Nth prompt.
 //!
 //! Two rules matter for a title to be honest: a prompt is a `user` entry that is not a tool
 //! result, not a slash command's own stdout, not a hidden marker and not an interruption; and a
 //! session with no prompt at all is not listed, because a row titled "Untitled" with nothing in
 //! it is worse than no row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A session the CLI wrote to disk, as a listing shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub struct ClaudeSession {
     pub id: String,
     pub cwd: Option<String>,
     pub title: String,
+    /// The first prompt, kept so a caller can tell a derived title from the prompt itself.
+    pub first_prompt: String,
     pub updated_at: Option<i64>,
     pub prompts: u32,
 }
@@ -89,6 +92,7 @@ pub fn finish_meta(fold: ClaudeMetaFold, fallback_id: &str) -> Option<ClaudeSess
         id: fold.session_id.unwrap_or_else(|| fallback_id.to_string()),
         cwd: fold.cwd,
         title,
+        first_prompt: first.clone(),
         updated_at: fold.last,
         prompts: fold.prompts,
     })
@@ -158,25 +162,280 @@ fn map_files(cache: &mut crate::jsonl::FoldStore<ClaudeMetaFold>, files: impl It
     }).collect()
 }
 
+const CONVERSATION_TYPES: [&str; 4] = ["user", "assistant", "system", "attachment"];
+
+/// The active branch, root first: from the last conversation entry back through parentUuid.
+///
+/// A later compaction starts a fresh chain at its boundary, but print mode keeps appending to the
+/// old leaf; the visible branch cuts at the last boundary, so history starts where the model's
+/// context does. `head` is the boundary and its summary, which a copy keeps to preserve context.
+pub fn visible_branch(entries: &[Value]) -> (Vec<Value>, bool, Vec<Value>) {
+    let boundary = entries.iter().rposition(|entry| {
+        entry.get("type").and_then(Value::as_str) == Some("system")
+            && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+            && entry.get("isSidechain").and_then(Value::as_bool) != Some(true)
+    });
+    let branch = active_branch(entries);
+    let Some(boundary) = boundary else { return (branch, false, Vec::new()) };
+    let Some(boundary_entry) = entries.get(boundary) else { return (branch, false, Vec::new()) };
+    let boundary_uuid = boundary_entry.get("uuid").and_then(Value::as_str).unwrap_or("");
+    let mut head = vec![boundary_entry.clone()];
+    head.extend(
+        entries[boundary + 1..]
+            .iter()
+            .filter(|entry| {
+                entry.get("type").and_then(Value::as_str) == Some("user")
+                    && entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+                    && entry.get("parentUuid").and_then(Value::as_str) == Some(boundary_uuid)
+            })
+            .cloned(),
+    );
+    let position: HashMap<String, usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| Some((entry.get("uuid")?.as_str()?.to_string(), at)))
+        .collect();
+    let head_ids: HashSet<String> = head.iter().filter_map(|entry| entry.get("uuid").and_then(Value::as_str).map(str::to_string)).collect();
+    let chain = branch
+        .into_iter()
+        .filter(|entry| {
+            entry.get("uuid").and_then(Value::as_str).and_then(|uuid| position.get(uuid)).is_some_and(|at| *at > boundary)
+                && !entry.get("uuid").and_then(Value::as_str).is_some_and(|uuid| head_ids.contains(uuid))
+        })
+        .collect();
+    (chain, true, head)
+}
+
+fn active_branch(entries: &[Value]) -> Vec<Value> {
+    let mut by_id: HashMap<String, &Value> = HashMap::new();
+    let mut leaf: Option<&Value> = None;
+    for entry in entries {
+        let Some(uuid) = entry.get("uuid").and_then(Value::as_str) else { continue };
+        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { continue }
+        let ty = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        if !CONVERSATION_TYPES.contains(&ty) { continue }
+        by_id.insert(uuid.to_string(), entry);
+        leaf = Some(entry);
+    }
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = leaf;
+    while let Some(entry) = current {
+        let uuid = entry.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
+        if !seen.insert(uuid.clone()) { break }
+        chain.push(entry.clone());
+        current = entry.get("parentUuid").and_then(Value::as_str).and_then(|parent| by_id.get(parent).copied());
+    }
+    chain.reverse();
+    chain
+}
+
 /// One session file's transcript as awui's own items, in the order it was written.
 ///
-/// The reference folds these entries into a Pi-family transcript and then into items; this goes
-/// straight to items, which is the same shape one step shorter. What it keeps: the person's
-/// prompts, each assistant message once (the CLI writes one entry per content block, so entries
-/// sharing a message id are one item), and every tool call with the result that closed it.
+/// What it keeps: the person's prompts, each assistant message once (the CLI writes one entry per
+/// content block, so entries sharing a message id are one item), and every tool call with the
+/// result that closed it, plus a notice where a compaction cut history.
 ///
 /// What it drops, honestly: subagent turns (`isSidechain`), compact summaries and the CLI's own
 /// markers — none of them are things either side said to the other.
 pub fn session_items(text: &str) -> Vec<Value> {
-    let mut fold = SessionFold::default();
-    for line in text.lines() { fold.line(line.trim()); }
-    fold.items
+    // File reads select the active branch; a bare text fixture has no uuid chain, so it is already
+    // in the reference's written transcript order and needs the id-less projection.
+    let entries: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok()).filter(|entry| entry.get("isSidechain").and_then(Value::as_bool) != Some(true)).collect();
+    session_items_in_order(&entries)
 }
 
 pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> {
+    Ok(session_items_of(&read_entries(file)))
+}
+
+/// Every entry of one file; a torn last line while the CLI appends still leaves the rest.
+pub fn read_entries(file: &Path) -> Vec<Value> {
+    let mut entries = Vec::new();
+    let _ = crate::jsonl::stream_lines(file, |line| {
+        if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(line) { entries.push(value) }
+    });
+    entries
+}
+
+/// The branch's branches: the active path and each abandoned leaf beside it.
+///
+/// Claude's tree is `uuid`/`parentUuid`, not Pi's `id`/`parentId`; each leaf becomes the row
+/// `session_branches::session_branches` builds, so one client draws both harnesses alike.
+pub fn session_branches(entries: &[Value]) -> Vec<Value> {
+    let mut tree = Vec::new();
+    for entry in entries {
+        let Some(uuid) = entry.get("uuid").and_then(Value::as_str) else { continue };
+        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { continue }
+        let ty = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        if !CONVERSATION_TYPES.contains(&ty) { continue }
+        let mut copy = entry.clone();
+        copy["id"] = Value::String(uuid.to_string());
+        if let Some(parent) = entry.get("parentUuid").cloned() { copy["parentId"] = parent }
+        // The shared Pi-family tree reader expects `type: message` and a role/content payload.
+        // Claude's attachment is promoted to its queued prompt; its `system` marker is not a message.
+        let ty = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        copy["type"] = json!("message");
+        if ty == "attachment" {
+            let Some(prompt) = queued_prompt(entry) else { continue };
+            copy["message"] = json!({ "role": "user", "content": prompt });
+        }
+        tree.push(copy);
+    }
+    crate::session_branches::session_branches(&tree)
+}
+
+/// One fork's new file text: the visible branch through the Nth prompt, entries keeping their own
+/// uuids and the new session id. A compacted session's copy starts at its boundary and summary.
+pub fn fork_session_text(entries: &[Value], through_turns: u32, new_id: &str) -> Result<String, String> {
+    let (branch, _, head) = visible_branch(entries);
+    // A later compaction starts a new parent chain. Print mode can append the next prompt to the
+    // pre-compaction leaf, which is unreachable from the new head: keep those later visible rows too.
+    let chain = if head.is_empty() { branch } else {
+        let last_boundary = entries.iter().rposition(|entry| {
+            let boundary = head.first().and_then(|head| head.get("uuid")).and_then(Value::as_str);
+            boundary.is_some() && boundary == entry.get("uuid").and_then(Value::as_str)
+        }).unwrap_or(entries.len());
+        let head_ids: HashSet<String> = head.iter().filter_map(|entry| entry.get("uuid").and_then(Value::as_str).map(str::to_string)).collect();
+        let mut appended = branch;
+        appended.extend(entries.iter().skip(last_boundary + 1).filter(|entry| !entry.get("uuid").and_then(Value::as_str).is_some_and(|id| head_ids.contains(id))
+            && entry.get("isSidechain").and_then(Value::as_bool) != Some(true)
+            && CONVERSATION_TYPES.contains(&entry.get("type").and_then(Value::as_str).unwrap_or(""))).cloned());
+        appended
+    };
+    let mut cut = chain.len();
+    let mut prompts = 0;
+    for (at, entry) in chain.iter().enumerate() {
+        if prompt_text(entry).is_none() { continue }
+        prompts += 1;
+        if prompts > through_turns { cut = at; break }
+    }
+    let kept = &chain[..cut];
+    if !kept.iter().any(|entry| prompt_text(entry).is_some()) {
+        return Err("There is nothing before that turn to fork".to_string());
+    }
+    let head_last = head.last().and_then(|entry| entry.get("uuid").and_then(Value::as_str)).map(str::to_string);
+    let lines = head.iter().chain(kept.iter()).enumerate().map(|(at, entry)| {
+        let mut copy = entry.clone();
+        if at == head.len() && head_last.is_some()
+            && let Some(object) = copy.as_object_mut()
+        {
+            object.insert("parentUuid".to_string(), json!(head_last));
+        }
+        copy["sessionId"] = json!(new_id);
+        serde_json::to_string(&copy).unwrap_or_default()
+    }).collect::<Vec<_>>();
+    Ok(format!("{}\n", lines.join("\n")))
+}
+
+/// Session totals so far: tokens from each call's own usage (one message spans several entries,
+/// so each id counts once at its largest output), cost from the CLI's snapshots, turns on the branch.
+pub fn usage_baseline(entries: &[Value]) -> UsageBaseline {
+    let mut base = UsageBaseline::default();
+    let mut calls: HashMap<String, Value> = HashMap::new();
+    for entry in entries {
+        if entry.get("type").and_then(Value::as_str) == Some("cost-state") {
+            base.cost = entry.get("totalCostUSD").and_then(Value::as_f64).unwrap_or(base.cost);
+        }
+        if entry.get("type").and_then(Value::as_str) != Some("assistant")
+            || entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        { continue }
+        let Some(message) = entry.get("message") else { continue };
+        let Some(id) = message.get("id").and_then(Value::as_str) else { continue };
+        let Some(usage) = message.get("usage").filter(|usage| usage.is_object()) else { continue };
+        if message.get("model").and_then(Value::as_str) == Some("<synthetic>") { continue }
+        let output = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+        match calls.get(id) {
+            Some(seen) if seen.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) > output => {}
+            _ => { calls.insert(id.to_string(), usage.clone()); }
+        }
+    }
+    for usage in calls.values() {
+        base.input += usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        base.cached_input += usage.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        base.cache_write += usage.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        base.output += usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+    }
+    base.steps = calls.len() as u64;
+    for entry in visible_branch(entries).0 {
+        if prompt_text(&entry).is_some() { base.turns += 1 }
+    }
+    base
+}
+
+/// Session totals, as the live chat accumulates them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UsageBaseline {
+    pub turns: u64,
+    pub steps: u64,
+    pub input: u64,
+    pub cached_input: u64,
+    pub cache_write: u64,
+    pub output: u64,
+    pub cost: f64,
+}
+
+/// One entry's call into `calls`, keyed by the API message id (the file repeats it per block).
+pub fn fold_usage_entry(calls: &mut HashMap<String, crate::types::UsageEntry>, entry: &Value) {
+    if entry.get("type").and_then(Value::as_str) != Some("assistant") { return }
+    let Some(message) = entry.get("message") else { return };
+    let Some(id) = message.get("id").and_then(Value::as_str) else { return };
+    let Some(usage) = message.get("usage").filter(|usage| usage.is_object()) else { return };
+    if message.get("model").and_then(Value::as_str) == Some("<synthetic>") { return }
+    let call = crate::types::UsageEntry {
+        at: entry.get("timestamp").and_then(timestamp).unwrap_or(0),
+        model: message.get("model").and_then(Value::as_str).map(str::to_string),
+        input: usage.get("input_tokens").and_then(Value::as_i64).unwrap_or(0),
+        cached_input: usage.get("cache_read_input_tokens").and_then(Value::as_i64).unwrap_or(0),
+        cache_write: usage.get("cache_creation_input_tokens").and_then(Value::as_i64).unwrap_or(0),
+        output: usage.get("output_tokens").and_then(Value::as_i64).unwrap_or(0),
+        cost: None,
+    };
+    if calls.get(id).is_none_or(|seen| call.output >= seen.output) { calls.insert(id.to_string(), call); }
+}
+
+/// Every call in the file, on any branch: the usage report's per-session rows.
+pub fn usage_of_entries(entries: &[Value]) -> Vec<crate::types::UsageEntry> {
+    let mut calls = HashMap::new();
+    for entry in entries { fold_usage_entry(&mut calls, entry) }
+    calls.into_values().collect()
+}
+
+/// The newest `TodoWrite` list on the branch.
+pub fn latest_todos(entries: &[Value]) -> Option<Vec<crate::types::TodoItem>> {
+    let mut found = None;
+    for entry in visible_branch(entries).0 {
+        let Some(blocks) = entry.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else { continue };
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) == Some("tool_use") && block.get("name").and_then(Value::as_str) == Some("TodoWrite") {
+                if let Some(list) = block.get("input").and_then(|input| input.get("todos")) {
+                    let list = crate::todos::normalize(list);
+                    if !list.is_empty() { found = Some(list) }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The items of already-parsed entries: the visible branch, boundary notice first.
+pub fn session_items_of(entries: &[Value]) -> Vec<Value> {
+    let (chain, compacted, _) = visible_branch(entries);
     let mut fold = SessionFold::default();
-    crate::jsonl::stream_lines(file, |line| fold.line(line))?;
-    Ok(fold.items)
+    if compacted {
+        let id = fold.new_id();
+        fold.items.push(json!({ "kind": "notice", "id": id, "level": "info", "text": "Earlier conversation was compacted", "at": 0 }));
+    }
+    for entry in &chain { fold.entry(entry); }
+    fold.items
+}
+
+/// Pi-style messages use their uuid when they have one. A bare transcript keeps its own message
+/// numbering: gaps from tool calls and hidden rows leave no hole in its item ids.
+fn session_items_in_order(entries: &[Value]) -> Vec<Value> {
+    let mut fold = SessionFold::default();
+    for entry in entries { fold.entry(entry); }
+    fold.items
 }
 
 #[derive(Default)]
@@ -197,12 +456,23 @@ impl SessionFold {
     fn line(&mut self, line: &str) {
         let Ok(entry) = serde_json::from_str::<Value>(line) else { return };
         if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { return; }
-        let at = entry.get("timestamp").and_then(timestamp).unwrap_or(0);
-        self.entry(&entry, at);
+        self.entry(&entry);
     }
 
-    fn entry(&mut self, entry: &Value, at: i64) {
-
+    fn entry(&mut self, entry: &Value) {
+        let at = entry.get("timestamp").and_then(timestamp).unwrap_or(0);
+        if let Some(prompt) = queued_prompt(entry) {
+            self.open_message = None;
+            self.assistant_index = None;
+            let id = self.new_id();
+            self.items.push(json_item(id, "user", at, prompt));
+            return;
+        }
+        if let Some(summary) = task_notice(entry) {
+            let id = self.new_id();
+            self.items.push(json!({ "kind": "notice", "id": id, "title": "Background task", "level": "info", "text": summary, "at": at }));
+            return;
+        }
         match entry.get("type").and_then(Value::as_str).unwrap_or("") {
             "user" => {
                 let Some(content) = entry.get("message").and_then(|message| message.get("content")) else { return };
@@ -228,6 +498,11 @@ impl SessionFold {
                     self.assistant_index = None;
                     let id = self.new_id();
                     self.items.push(json_item(id, "user", at, prompt));
+                } else if let Some(stdout) = user_command_output(entry) {
+                    self.open_message = None;
+                    self.assistant_index = None;
+                    let id = self.new_id();
+                    self.items.push(json_item(id, "assistant", at, format!("```text\n{stdout}\n```")));
                 }
             }
             "assistant" => {
@@ -266,6 +541,7 @@ impl SessionFold {
                             item["args"] = Value::String(crate::chats::stringify_args(&args));
                             item["status"] = Value::String("running".to_string());
                             item["category"] = Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
+                            if let Some(plan) = crate::tool_kind::plan_from_args(name, Some(&args)) { item["plan"] = Value::String(plan); }
                             self.tools.insert(call_id.to_string(), self.items.len());
                             self.items.push(item);
                         }
@@ -295,21 +571,43 @@ fn json_item(id: String, kind: &str, at: i64, text: String) -> Value {
     serde_json::json!({ "kind": kind, "id": id, "text": text, "at": if at == 0 { 0 } else { at } })
 }
 
-/// The text of a prompt the person sent: typed, a slash command, or injected mid-turn.
-fn prompt_text(entry: &Value) -> Option<String> {
-    // A message sent while the turn ran is stored as a `queued_command` attachment; Claude
-    // Code's own "a background task finished" note is the same shape and is not a prompt.
-    if entry.get("type").and_then(Value::as_str) == Some("attachment") {
-        let attachment = entry.get("attachment")?;
-        if attachment.get("type").and_then(Value::as_str) != Some("queued_command") {
-            return None;
-        }
-        let prompt = attachment.get("prompt").and_then(Value::as_str)?;
-        if prompt.trim().is_empty() || prompt.trim_start().starts_with("<task-notification>") {
-            return None;
-        }
-        return Some(prompt.to_string());
-    }
+/// A queued attachment's text. Claude records both mid-turn prompts and task notices this way.
+fn queued_text(entry: &Value) -> Option<String> {
+    if entry.get("type").and_then(Value::as_str) != Some("attachment") { return None }
+    let attachment = entry.get("attachment")?;
+    if attachment.get("type").and_then(Value::as_str) != Some("queued_command") { return None }
+    entry_text(attachment.get("prompt")).filter(|prompt| !prompt.trim().is_empty())
+}
+
+fn entry_text(value: Option<&Value>) -> Option<String> { value.and_then(Value::as_str).map(str::to_string) }
+
+fn task_notification(text: &str) -> bool { text.trim_start().starts_with("<task-notification>") }
+
+/// A queued task completion is a notice, not a new turn.
+fn task_notice(entry: &Value) -> Option<String> {
+    let text = queued_text(entry)?;
+    if !task_notification(&text) { return None }
+    Some(tag(&text, "summary").filter(|summary| !summary.is_empty()).unwrap_or_else(|| "A background task finished".to_string()))
+}
+
+/// A queued mid-turn prompt, but never a task completion.
+fn queued_prompt(entry: &Value) -> Option<String> {
+    queued_text(entry).filter(|text| !task_notification(text))
+}
+
+/// The CLI's stdout for a slash command is an assistant message, not the person's prompt.
+fn user_command_output(entry: &Value) -> Option<String> {
+    if entry.get("isMeta").and_then(Value::as_bool) == Some(true)
+        || entry.get("isVisibleInTranscriptOnly").and_then(Value::as_bool) == Some(true)
+        || entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+    { return None }
+    let text = text_of(entry.get("message")?.get("content")?);
+    tag(text.trim(), "local-command-stdout").filter(|text| !text.is_empty()).map(|text| text.trim().to_string())
+}
+
+/// A prompt's own text, typed, a slash command, or injected mid-turn; `None` when the entry is not a prompt.
+pub fn prompt_text(entry: &Value) -> Option<String> {
+    if let Some(prompt) = queued_prompt(entry) { return Some(prompt) }
     if entry.get("type").and_then(Value::as_str) != Some("user") {
         return None;
     }
@@ -420,6 +718,62 @@ fn rfc3339_ms(text: &str) -> Option<i64> {
     Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis.unwrap_or(0))
 }
 
+/// The timestamp value of one entry, as milliseconds (a CLI RFC 3339 string or a number).
+pub fn timestamp_ms(value: &Value) -> Option<i64> { timestamp(value) }
+
+/// A file's listing metadata from parsed entries, `None` when it holds no prompt.
+pub fn entries_meta(entries: &[Value], fallback_id: &str) -> Option<ClaudeSession> {
+    let mut fold = ClaudeMetaFold::default();
+    for entry in entries { fold_meta_entry(&mut fold, entry) }
+    finish_meta(fold, fallback_id)
+}
+
+/// The prompt count of the path that ends at `leaf_id`, `0` when the leaf is not in this file.
+pub fn branch_turns(entries: &[Value], leaf_id: &str) -> u32 {
+    let Some(leaf) = entries.iter().rposition(|entry| entry.get("uuid").and_then(Value::as_str) == Some(leaf_id)) else { return 0 };
+    let by_id: HashMap<String, &Value> = entries.iter().filter_map(|entry| Some((entry.get("uuid")?.as_str()?.to_string(), entry))).collect();
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = entries.get(leaf);
+    while let Some(entry) = current {
+        let uuid = entry.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
+        if !seen.insert(uuid.clone()) { break }
+        chain.push(entry.clone());
+        current = entry.get("parentUuid").and_then(Value::as_str).and_then(|parent| by_id.get(parent).copied());
+    }
+    chain.iter().filter(|entry| prompt_text(entry).is_some()).count() as u32
+}
+
+/// A fork's file text through one abandoned leaf: the whole path to it, its own prompts kept.
+pub struct BranchFork {
+    pub id: String,
+    pub body: String,
+}
+
+pub fn fork_branch_text(entries: &[Value], leaf_id: &str, new_id: &str) -> Result<BranchFork, String> {
+    let by_id: HashMap<String, &Value> = entries.iter().filter_map(|entry| Some((entry.get("uuid")?.as_str()?.to_string(), entry))).collect();
+    let Some(mut current) = by_id.get(leaf_id).copied() else { return Err("That branch is not in the session".to_string()) };
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    while let Some(entry) = Some(current) {
+        let uuid = entry.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
+        if !seen.insert(uuid.clone()) { break }
+        chain.push(entry.clone());
+        current = match entry.get("parentUuid").and_then(Value::as_str).and_then(|parent| by_id.get(parent).copied()) {
+            Some(entry) => entry,
+            None => break,
+        };
+    }
+    chain.reverse();
+    if !chain.iter().any(|entry| prompt_text(entry).is_some()) { return Err("There is nothing before that turn to fork".to_string()) }
+    let lines = chain.iter().map(|entry| {
+        let mut copy = entry.clone();
+        copy["sessionId"] = json!(new_id);
+        serde_json::to_string(&copy).unwrap_or_default()
+    }).collect::<Vec<_>>();
+    Ok(BranchFork { id: new_id.to_string(), body: format!("{}\n", lines.join("\n")) })
+}
+
 /// One line, whitespace collapsed: a title never wraps in a sidebar row.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -428,9 +782,232 @@ fn collapse(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn lines(entries: &[&str]) -> String {
-        entries.join("\n")
+    fn lines(entries: &[&str]) -> String { entries.join("\n") }
+
+    /// The reference's `entry()` helper: each entry chained to the last, unless `chain` is false.
+    /// A chain of entries: each hangs off the last, with its own uuid and timestamp.
+    struct Chain { n: u32, uuid: u64, parent: Option<String>, entries: Vec<Value> }
+    impl Chain {
+        fn new() -> Self { Chain { n: 0, uuid: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 1000, parent: None, entries: Vec::new() } }
+        fn at(&self, s: i64) -> String {
+            let day = 1 + s / 86_400;
+            let rest = s % 86_400;
+            format!("2026-10-{day:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, (rest % 3600) / 60, rest % 60)
+        }
+        fn entry(&mut self, mut fields: serde_json::Map<String, Value>, chain: bool) -> Value {
+            if !chain {
+                fields.insert("sessionId".to_string(), json!("s1"));
+                return Value::Object(fields);
+            }
+            self.n += 1;
+            self.uuid += 1;
+            let uuid = format!("u{}", self.uuid);
+            fields.insert("uuid".to_string(), json!(uuid));
+            fields.insert("parentUuid".to_string(), self.parent.clone().map(Value::String).unwrap_or(Value::Null));
+            fields.insert("sessionId".to_string(), json!("s1"));
+            fields.insert("cwd".to_string(), json!("/work/proj"));
+            fields.insert("isSidechain".to_string(), json!(false));
+            fields.insert("timestamp".to_string(), json!(self.at(self.n as i64)));
+            self.parent = Some(uuid);
+            let entry = Value::Object(fields);
+            self.entries.push(entry.clone());
+            entry
+        }
+        fn user(&mut self, content: Value, extra: Value) -> Value {
+            let mut fields = object(json!({"type": "user", "message": {"role": "user", "content": content}}));
+            merge(&mut fields, &extra);
+            self.entry(fields, true)
+        }
+        fn assistant(&mut self, id: &str, block: Value) -> Value {
+            let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 7, "output_tokens": 9});
+            self.entry(object(json!({"type": "assistant", "message": {"id": id, "model": "claude-opus-5-5", "role": "assistant", "content": [block], "usage": usage}})), true)
+        }
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    fn object(value: Value) -> serde_json::Map<String, Value> { value.as_object().cloned().unwrap_or_default() }
+    fn merge(fields: &mut serde_json::Map<String, Value>, extra: &Value) {
+        if let Some(extra) = extra.as_object() { for (key, value) in extra { fields.insert(key.clone(), value.clone()); } }
+    }
+    fn unchain(entry: Value) -> Value { let mut map = object(entry); map.insert("sessionId".to_string(), json!("s1")); Value::Object(map) }
+
+    fn session() -> Vec<Value> {
+        let mut c = Chain::new();
+        let mut out = vec![
+            unchain(c.entry(object(json!({"type": "queue-operation", "operation": "enqueue", "content": "hello"})), false)),
+            c.user(json!("hello"), json!({})),
+            unchain(c.entry(object(json!({"type": "attachment", "attachment": {"type": "skill_listing"}})), true)),
+            c.user(json!("<system-reminder>be nice</system-reminder>"), json!({"isMeta": true})),
+            c.assistant("m1", json!({"type": "thinking", "thinking": "let me look"})),
+            c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "README.md"}})),
+            c.user(json!([{"type": "tool_result", "tool_use_id": "t1", "content": "readme text", "is_error": false}]), json!({})),
+            unchain(c.entry(object(json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "also check the tests", "source_uuid": "q1"}})), true)),
+            c.entry(object(json!({"type": "assistant", "message": {"id": "m2", "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "text", "text": "Done."}], "usage": {"input_tokens": 6, "cache_read_input_tokens": 60, "cache_creation_input_tokens": 0, "output_tokens": 3}}})), true),
+        ];
+        // A subagent's entry (sidechain, off the main chain) and the interrupted marker never show.
+        out.push(json!({"type": "user", "uuid": "side1", "parentUuid": c.parent, "sessionId": "s1", "isSidechain": true, "message": {"role": "user", "content": "subagent prompt"}}));
+        out.push(c.user(json!("<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args>auth module</command-args>"), json!({})));
+        out.push(c.user(json!("<local-command-stdout>Reviewed 3 files</local-command-stdout>"), json!({})));
+        out.push(c.user(json!([{"type": "text", "text": "[Request interrupted by user]"}]), json!({})));
+        out.push(json!({"type": "ai-title", "aiTitle": "Reading the readme", "sessionId": "s1"}));
+        out.push(json!({"type": "custom-title", "customTitle": "My title", "sessionId": "s1"}));
+        out.push(json!({"type": "cost-state", "totalCostUSD": 0.42, "modelUsage": {}, "sessionId": "s1"}));
+        out
+    }
+
+    fn items_of(entries: &[Value]) -> Vec<Value> { session_items_of(entries) }
+
+    #[test]
+    fn project_folders_are_named_the_way_claude_code_names_them() {
+        assert_eq!(project_dir_name("/home/me/.config/my_app"), "-home-me--config-my-app");
+    }
+
+    #[test]
+    fn the_active_branch_reads_as_a_transcript_with_one_thought_per_message() {
+        let items = items_of(&session());
+        let rows: Vec<(String, String)> = items.iter().map(|item| {
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+            let text = match kind.as_str() {
+                "user" => item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+                "assistant" => item.get("text").and_then(Value::as_str).filter(|t| !t.is_empty())
+                    .or_else(|| item.get("thinking").and_then(Value::as_str)).unwrap_or("").to_string(),
+                "tool" => item.get("output").and_then(Value::as_str).unwrap_or("").to_string(),
+                _ => kind.clone(),
+            };
+            (kind, text)
+        }).collect();
+        assert_eq!(rows, vec![
+            ("user".to_string(), "hello".to_string()),
+            ("assistant".to_string(), "let me look".to_string()),
+            ("tool".to_string(), "readme text".to_string()),
+            ("user".to_string(), "also check the tests".to_string()),
+            ("assistant".to_string(), "Done.".to_string()),
+            ("user".to_string(), "/review auth module".to_string()),
+            ("assistant".to_string(), "```text\nReviewed 3 files\n```".to_string()),
+        ], "items were {items:?}");
+    }
+
+    #[test]
+    fn a_background_task_notification_is_a_notice_not_a_prompt_or_a_turn() {
+        let mut entries = session();
+        let notification = "<task-notification>\n<task-id>b8</task-id>\n<status>completed</status>\n<summary>Background command \"Build\" completed (exit code 0)</summary>\n</task-notification>";
+        let last = entries.iter().rev().find_map(|entry| entry.get("uuid").cloned()).unwrap_or(Value::Null);
+        entries.push(json!({"type": "attachment", "uuid": "notify1", "parentUuid": last, "sessionId": "s1", "cwd": "/work/proj", "isSidechain": false, "attachment": {"type": "queued_command", "prompt": notification}}));
+        let items = items_of(&entries);
+        let last = items.last().expect("a row");
+        assert_eq!(last.get("kind").and_then(Value::as_str), Some("notice"));
+        assert_eq!(last.get("level").and_then(Value::as_str), Some("info"));
+        assert_eq!(last.get("title").and_then(Value::as_str), Some("Background task"));
+        assert_eq!(last.get("text").and_then(Value::as_str), Some("Background command \"Build\" completed (exit code 0)"));
+        assert!(!items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("user")
+            && item.get("text").and_then(Value::as_str).is_some_and(|t| t.contains("task-notification"))));
+        // The same prompts and turns as without it: titles, forks and usage count only what was sent.
+        assert_eq!(session_meta_of(&entries).unwrap().prompts, 3);
+        assert_eq!(usage_baseline(&entries).turns, 3);
+    }
+
+    #[test]
+    fn a_title_comes_from_the_custom_title_then_claudes_then_the_first_prompt() {
+        let entries = session();
+        let meta = session_meta_of(&entries);
+        let meta = meta.expect("a session with prompts");
+        assert_eq!(meta.id, "s1");
+        assert_eq!(meta.cwd.as_deref(), Some("/work/proj"));
+        assert_eq!(meta.title, "My title");
+        assert_eq!(meta.prompts, 3);
+        let untitled: Vec<Value> = entries.into_iter().filter(|e| e.get("type").and_then(Value::as_str) != Some("custom-title") && e.get("type").and_then(Value::as_str) != Some("ai-title")).collect();
+        assert_eq!(session_meta_of(&untitled).unwrap().title, "hello");
+        assert!(session_meta_of(&[json!({"type": "attachment", "attachment": {}})]).is_none());
+    }
+
+    #[test]
+    fn usage_totals_each_model_call_and_takes_cost_from_the_cli_snapshot() {
+        let baseline = usage_baseline(&session());
+        assert_eq!(baseline.turns, 3);
+        assert_eq!(baseline.steps, 2);
+        assert_eq!(baseline.input, 11);
+        assert_eq!(baseline.cached_input, 110);
+        assert_eq!(baseline.cache_write, 7);
+        assert_eq!(baseline.output, 12);
+        assert_eq!(baseline.cost, 0.42);
+    }
+
+    #[test]
+    fn a_fork_keeps_the_nth_turn_and_nothing_past_it() {
+        let text = fork_session_text(&session(), 1, "s2").unwrap();
+        let entries: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(entries.iter().all(|entry| entry.get("sessionId").and_then(Value::as_str) == Some("s2")));
+        let items = items_of(&entries);
+        assert_eq!(items.iter().map(|item| item.get("kind").and_then(Value::as_str).unwrap_or("")).collect::<Vec<_>>(), vec!["user", "assistant", "tool"]);
+        assert!(fork_session_text(&[], 1, "s3").unwrap_err().contains("nothing"));
+    }
+
+    #[test]
+    fn a_compacted_session_starts_at_the_compaction() {
+        let mut c = Chain::new();
+        let before = vec![c.user(json!("old prompt"), json!({})), c.assistant("m0", json!({"type": "text", "text": "old answer"}))];
+        let mut d = Chain::new();
+        let after = vec![
+            d.entry(object(json!({"type": "system", "subtype": "compact_boundary"})), true),
+            d.user(json!("summary text"), json!({"isCompactSummary": true})),
+            d.user(json!("new prompt"), json!({})),
+        ];
+        let mut entries = before;
+        entries.extend(after);
+        let items = items_of(&entries);
+        let kinds: Vec<&str> = items.iter().map(|item| {
+            match item.get("kind").and_then(Value::as_str) {
+                Some("notice") => "notice",
+                Some("user") => item.get("text").and_then(Value::as_str).unwrap_or(""),
+                other => other.unwrap_or(""),
+            }
+        }).collect();
+        assert_eq!(kinds, vec!["notice", "new prompt"]);
+    }
+
+    #[test]
+    fn the_cut_is_the_last_compaction_even_when_print_mode_appends_to_the_old_leaf() {
+        let mut c = Chain::new();
+        let old = vec![c.user(json!("old prompt"), json!({})), c.assistant("m0", json!({"type": "text", "text": "old answer"}))];
+        let old_leaf = c.parent.clone();
+        let mut b = Chain::new();
+        let boundary = b.entry(object(json!({"type": "system", "subtype": "compact_boundary"})), true);
+        let summary = b.user(json!("summary text"), json!({"isCompactSummary": true}));
+        // Print mode: the next entries hang off the pre-compaction leaf.
+        let mut d = Chain::new();
+        d.parent = old_leaf;
+        let after = vec![
+            d.user(json!("<command-name>/compact</command-name>"), json!({})),
+            d.user(json!("<local-command-stdout>Compacted </local-command-stdout>"), json!({})),
+            d.user(json!("new prompt"), json!({})),
+            d.assistant("m1", json!({"type": "text", "text": "new answer"})),
+        ];
+        let mut entries = old;
+        entries.push(boundary.clone());
+        entries.push(summary.clone());
+        entries.extend(after.clone());
+        let items = items_of(&entries);
+        let texts: Vec<String> = items.iter().map(|item| match item.get("kind").and_then(Value::as_str) {
+            Some("notice") => "notice".to_string(),
+            Some("user") | Some("assistant") => item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+            other => other.unwrap_or("").to_string(),
+        }).collect();
+        assert_eq!(texts, vec!["notice", "/compact", "```text\nCompacted\n```", "new prompt", "new answer"]);
+        // A fork keeps the boundary and summary, re-linked into one chain, so the copy has the same context.
+        let fork: Vec<Value> = fork_session_text(&entries, 2, "s9").unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let uuids: Vec<&str> = fork.iter().filter_map(|entry| entry.get("uuid").and_then(Value::as_str)).collect();
+        let expected = vec![
+            boundary.get("uuid").and_then(Value::as_str).unwrap(),
+            summary.get("uuid").and_then(Value::as_str).unwrap(),
+            after[0].get("uuid").and_then(Value::as_str).unwrap(),
+            after[1].get("uuid").and_then(Value::as_str).unwrap(),
+            after[2].get("uuid").and_then(Value::as_str).unwrap(),
+            after[3].get("uuid").and_then(Value::as_str).unwrap(),
+        ];
+        assert_eq!(uuids, expected);
+        assert_eq!(fork[2].get("parentUuid").and_then(Value::as_str), summary.get("uuid").and_then(Value::as_str));
+        assert_eq!(items_of(&fork).iter().map(|i| i.get("kind").and_then(Value::as_str).unwrap_or("")).collect::<Vec<_>>(), vec!["notice", "user", "assistant", "user", "assistant"]);
     }
 
     #[test]
@@ -444,7 +1021,6 @@ mod tests {
         assert_eq!(session.cwd.as_deref(), Some("/w/alpha"));
         assert_eq!(session.title, "Fix the sidebar filters", "whitespace collapses in a title");
         assert_eq!(session.prompts, 1);
-        // 2026-12-06T10:00:30.000Z, checked against the interpreter's own clock conversion.
         assert_eq!(session.updated_at, Some(1_796_551_230_000), "the newest entry's own time");
     }
 
@@ -460,16 +1036,11 @@ mod tests {
     #[test]
     fn what_is_not_a_prompt_is_not_counted() {
         let cases = [
-            // A tool's own result.
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
-            // The CLI's own markers.
             r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}"#,
             r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary"}}"#,
-            // A slash command's stdout.
             r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Compacted </local-command-stdout>"}}"#,
-            // An interruption.
             r#"{"type":"user","message":{"role":"user","content":"[Request interrupted by user for tool use]"}}"#,
-            // A background task's notification, which is a queued attachment.
             r#"{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification><summary>done</summary></task-notification>"}}"#,
         ];
         for case in cases {
@@ -505,12 +1076,12 @@ mod tests {
     #[test]
     fn a_session_file_reads_back_as_items_in_the_order_it_was_written() {
         let file = lines(&[
-            r#"{"type":"user","timestamp":"2026-12-06T10:00:00.000Z","message":{"role":"user","content":"fix the tests"}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-06T10:00:01.000Z","message":{"id":"m1","content":[{"type":"thinking","thinking":"look first"}]}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-06T10:00:02.000Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.test.ts"}}]}}"#,
-            r#"{"type":"user","timestamp":"2026-12-06T10:00:03.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"3 tests"}]}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-06T10:00:04.000Z","message":{"id":"m1","content":[{"type":"text","text":"One is"}]}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-06T10:00:05.000Z","message":{"id":"m1","content":[{"type":"text","text":" failing."}]}}"#,
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-12-06T10:00:00.000Z","message":{"role":"user","content":"fix the tests"}}"#,
+            r#"{"type":"assistant","uuid":"u2","parentUuid":"u1","timestamp":"2026-12-06T10:00:01.000Z","message":{"id":"m1","content":[{"type":"thinking","thinking":"look first"}]}}"#,
+            r#"{"type":"assistant","uuid":"u3","parentUuid":"u2","timestamp":"2026-12-06T10:00:02.000Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.test.ts"}}]}}"#,
+            r#"{"type":"user","uuid":"u4","parentUuid":"u3","timestamp":"2026-12-06T10:00:03.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"3 tests"}]}}"#,
+            r#"{"type":"assistant","uuid":"u5","parentUuid":"u4","timestamp":"2026-12-06T10:00:04.000Z","message":{"id":"m1","content":[{"type":"text","text":"One is"}]}}"#,
+            r#"{"type":"assistant","uuid":"u6","parentUuid":"u5","timestamp":"2026-12-06T10:00:05.000Z","message":{"id":"m1","content":[{"type":"text","text":" failing."}]}}"#,
         ]);
         let items = session_items(&file);
         let path = std::env::temp_dir().join(format!("awui-claude-history-{}.jsonl", rand::random::<u64>()));
@@ -518,8 +1089,6 @@ mod tests {
         assert_eq!(session_items_file(&path).unwrap(), items);
         let _ = std::fs::remove_file(path);
         let kinds: Vec<&str> = items.iter().filter_map(|item| item.get("kind").and_then(|k| k.as_str())).collect();
-        // The answer, then the calls it made: the order the live path folds them in, and the CLI
-        // keeps one message id across the tool result, so its text stays in one item.
         assert_eq!(kinds, vec!["user", "assistant", "tool"], "items were {items:?}");
         assert_eq!(items[0].get("text").and_then(|t| t.as_str()), Some("fix the tests"));
         assert_eq!(items[1].get("text").and_then(|t| t.as_str()), Some("One is failing."));
@@ -527,7 +1096,6 @@ mod tests {
         assert_eq!(items[2].get("name").and_then(|n| n.as_str()), Some("Read"));
         assert_eq!(items[2].get("output").and_then(|o| o.as_str()), Some("3 tests"));
         assert_eq!(items[2].get("status").and_then(|s| s.as_str()), Some("done"));
-        // Ids are the chat's own, and a tool item keeps the harness's call id so a result finds it.
         assert_eq!(items[0].get("id").and_then(|i| i.as_str()), Some("h1"));
         assert_eq!(items[2].get("id").and_then(|i| i.as_str()), Some("t1"));
     }
@@ -535,15 +1103,64 @@ mod tests {
     #[test]
     fn a_subagents_turn_and_the_clis_own_markers_stay_out_of_the_transcript() {
         let file = lines(&[
-            r#"{"type":"user","message":{"role":"user","content":"mine"}}"#,
-            r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"a subagent's"}}"#,
-            r#"{"type":"assistant","isSidechain":true,"message":{"id":"m2","content":[{"type":"text","text":"subagent answer"}]}}"#,
-            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}"#,
-            r#"{"type":"user","message":{"role":"user","content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"mine"}}"#,
+            r#"{"type":"user","uuid":"s1","parentUuid":"u1","isSidechain":true,"message":{"role":"user","content":"a subagent's"}}"#,
+            r#"{"type":"assistant","uuid":"s2","parentUuid":"s1","isSidechain":true,"message":{"id":"m2","content":[{"type":"text","text":"subagent answer"}]}}"#,
+            r#"{"type":"user","uuid":"u2","parentUuid":"u1","isMeta":true,"message":{"role":"user","content":"meta"}}"#,
+            r#"{"type":"user","uuid":"u3","parentUuid":"u2","message":{"role":"user","content":"[Request interrupted by user]"}}"#,
         ]);
         let items = session_items(&file);
         assert_eq!(items.len(), 1, "items were {items:?}");
         assert_eq!(items[0].get("text").and_then(|t| t.as_str()), Some("mine"));
+    }
+
+    #[test]
+    fn branches_list_the_abandoned_leaf_beside_the_active_one() {
+        let mut c = Chain::new();
+        let first = c.user(json!("first"), json!({}));
+        let old = c.assistant("m-old", json!({"type": "text", "text": "old answer"}));
+        // The retry appends beside the old answer, off the same prompt.
+        let mut r = Chain::new();
+        r.parent = first.get("uuid").and_then(Value::as_str).map(str::to_string);
+        let new = r.assistant("m-new", json!({"type": "text", "text": "new answer"}));
+        let mut s = Chain::new();
+        s.parent = new.get("uuid").and_then(Value::as_str).map(str::to_string);
+        let second = s.user(json!("second"), json!({}));
+        let entries = vec![first, old, new, second];
+        let branches = session_branches(&entries);
+        assert_eq!(branches.len(), 2);
+        assert_eq!(branches[0].get("active").and_then(Value::as_bool), Some(true));
+        assert_eq!(branches[0].get("turns").and_then(Value::as_u64), Some(2));
+        assert_eq!(branches[1].get("shared").and_then(Value::as_u64), Some(1));
+        assert_eq!(branches[1].get("answer").and_then(Value::as_str), Some("old answer"));
+    }
+
+    #[test]
+    fn the_newest_todo_write_list_on_the_branch_is_the_chats_list() {
+        let mut c = Chain::new();
+        c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {"todos": [{"content": "Old", "status": "pending"}]}}));
+        c.assistant("m2", json!({"type": "tool_use", "id": "t2", "name": "TodoWrite", "input": {"todos": [{"content": "Ship", "status": "in_progress"}]}}));
+        let list = latest_todos(&c.entries).expect("a list");
+        assert_eq!(list[0].text, "Ship");
+        assert_eq!(list[0].status, "in_progress");
+    }
+
+    #[test]
+    fn usage_entries_are_one_per_message_id_at_its_fullest_output() {
+        let mut c = Chain::new();
+        let first = c.assistant("m1", json!({"type": "text", "text": "a"}));
+        let mut second = first.clone();
+        second["message"]["usage"]["output_tokens"] = json!(30);
+        let entries = vec![first, second];
+        let usage = usage_of_entries(&entries);
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].output, 30);
+    }
+
+    fn session_meta_of(entries: &[Value]) -> Option<ClaudeSession> {
+        let mut fold = ClaudeMetaFold::default();
+        for entry in entries { fold_meta_entry(&mut fold, entry) }
+        finish_meta(fold, "fallback")
     }
 
     #[test]
@@ -554,16 +1171,8 @@ mod tests {
         let outside = root.join("proj-b");
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(
-            inside.join("one.jsonl"),
-            r#"{"type":"user","sessionId":"one","cwd":"/w/code/one","message":{"role":"user","content":"inside the root"}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            outside.join("two.jsonl"),
-            r#"{"type":"user","sessionId":"two","cwd":"/somewhere/else","message":{"role":"user","content":"outside it"}}"#,
-        )
-        .unwrap();
+        std::fs::write(inside.join("one.jsonl"), r#"{"type":"user","sessionId":"one","cwd":"/w/code/one","message":{"role":"user","content":"inside the root"}}"#).unwrap();
+        std::fs::write(outside.join("two.jsonl"), r#"{"type":"user","sessionId":"two","cwd":"/somewhere/else","message":{"role":"user","content":"outside it"}}"#).unwrap();
         let mut cache = crate::jsonl::FoldStore::new("claude-meta-test", META_FOLD_SHAPE);
         let recent = list_recent_sessions(&mut cache, &root, &[std::path::PathBuf::from("/w/code")], 10);
         assert_eq!(recent.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["inside the root"]);
@@ -576,22 +1185,9 @@ mod tests {
         let dir = root.join(project_dir_name("/w/alpha"));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("a.jsonl"),
-            r#"{"type":"user","sessionId":"a","cwd":"/w/alpha","timestamp":"2026-12-06T10:00:00.000Z","message":{"role":"user","content":"older"}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("b.jsonl"),
-            r#"{"type":"user","sessionId":"b","cwd":"/w/alpha","timestamp":"2026-12-06T11:00:00.000Z","message":{"role":"user","content":"newer"}}"#,
-        )
-        .unwrap();
-        // A file the folder name suggests belongs here, but says it ran elsewhere.
-        std::fs::write(
-            dir.join("c.jsonl"),
-            r#"{"type":"user","sessionId":"c","cwd":"/w/beta","timestamp":"2026-12-06T12:00:00.000Z","message":{"role":"user","content":"elsewhere"}}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.join("a.jsonl"), r#"{"type":"user","sessionId":"a","cwd":"/w/alpha","timestamp":"2026-12-06T10:00:00.000Z","message":{"role":"user","content":"older"}}"#).unwrap();
+        std::fs::write(dir.join("b.jsonl"), r#"{"type":"user","sessionId":"b","cwd":"/w/alpha","timestamp":"2026-12-06T11:00:00.000Z","message":{"role":"user","content":"newer"}}"#).unwrap();
+        std::fs::write(dir.join("c.jsonl"), r#"{"type":"user","sessionId":"c","cwd":"/w/beta","timestamp":"2026-12-06T12:00:00.000Z","message":{"role":"user","content":"elsewhere"}}"#).unwrap();
         let mut cache = crate::jsonl::FoldStore::new("claude-meta-test", META_FOLD_SHAPE);
         let sessions = list_sessions(&mut cache, &root, "/w/alpha");
         assert_eq!(sessions.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["newer", "older"]);
