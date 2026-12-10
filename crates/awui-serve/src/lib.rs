@@ -24,6 +24,8 @@ use awui_http::invites::{InviteStore, invites_file_of};
 use awui_http::terminal::Terminals;
 use awui_proto::desktop::{parse_endpoint, parse_health};
 mod registry;
+#[doc(hidden)]
+pub use registry::adapters as registry_adapters_for_test;
 /// The release version, baked from package.json at build time.
 pub const VERSION: &str = match option_env!("AWUI_VERSION") {
     Some(version) => version,

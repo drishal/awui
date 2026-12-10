@@ -1079,9 +1079,7 @@ impl Chat {
     }
 
     pub fn answer(&self,request_id:&str,answer:Value,denial_reason:Option<&str>)->Result<String,(u16,&'static str,&'static str)>{
-        let result=self.answer_local(request_id,answer.clone(),denial_reason);
-        if result.is_ok(){self.live.respond(request_id,answer)}
-        result
+        self.answer_local(request_id,answer,denial_reason)
     }
     pub fn answer_local(
         &self,

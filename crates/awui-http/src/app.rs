@@ -5435,11 +5435,11 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
             can_lead: member
                 .get("canLead")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+                .unwrap_or(true),
             consultable: member
                 .get("consultable")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+                .unwrap_or(true),
             enabled: true, native_session: None, delivered_seq: 0, session_revision: 0,
             consultants: member
                 .get("consultants")
@@ -5455,8 +5455,11 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
     // The editor picks the lead separately from the add order: the member it names is the
     // one that leads, and nobody else does.
     if let Some(lead) = body.get("leadBotId").and_then(Value::as_str) {
-        for member in records.iter_mut() {
-            member.can_lead = member.bot_id == lead;
+        // `canLead` is eligibility; this field selects the actual lead among eligible members.
+        if records.iter().filter(|member| member.bot_id == lead).count() != 1
+            || !records.iter().any(|member| member.bot_id == lead && member.can_lead)
+        {
+            return error_response(StatusCode::BAD_REQUEST, "bad_lead", "Name exactly one eligible member as the lead", None);
         }
     }
     let workspace = match state.workspaces().get(workspace_id).await {
@@ -5468,7 +5471,13 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
         .boards()
         .create_room(name, topic, workspace_id, &workspace.name, &workspace.path, &records)
     {
-        Ok(room) => {
+        Ok(mut room) => {
+            if let Some(selected) = body.get("leadBotId").and_then(Value::as_str).and_then(|lead| {
+                room.members.iter().find(|member| member.bot_id == lead).map(|member| member.id.clone())
+            }) {
+                room.lead_member_id = Some(selected);
+                if let Err(error) = state.boards().write_room(room.clone()) { return board_refusal(error); }
+            }
             // A sidebar learns about a new room from the overview stream; without this row
             // the room exists and never appears in the list the editor returns to.
             state.chats().announce_room(state.boards().summary(&room));
@@ -6975,20 +6984,25 @@ async fn handoff_chat(
     if let Some(model)=body.get("model").and_then(Value::as_str){let _=fresh.set_config(&json!({"model":model}));}
     if target.capabilities().supports_rename&&let Some(title)=&seed.title{fresh.rename(title);}
     let model_name=model_name_of(&fresh);
-    let (done,writer_name)=if how=="copy"{("copied",String::new())}else if let Some(text)=written{
+    let done=if how=="copy"{"copied"}else if let Some(text)=written{
         let writer_name=writer_used.as_ref().map(|(harness,_)|target_display(&state,harness)).unwrap_or_else(||target_display(&state,""));
         let model=writer_used.as_ref().and_then(|(_,model)|model.clone());
 
         let prompt=awui_harness::handoff::written_brief(&seed,&text,&source_name,&writer_name,model.as_deref(),&project,draft.as_deref());
+        // The notice belongs to the brief, not its run: attach it before sending so the handoff snapshot carries it.
+        fresh.note(&handoff_notice(&source_name,turns,"written",model_name.as_deref(),Some(writer_name.as_str()).filter(|name|!name.is_empty()),fallback.as_deref()),None);
         fresh.send(&prompt);
-        ("written",writer_name)
+        "written"
     }else{
         let(prompt,images)=awui_harness::handoff::code_brief(&seed,&source_name,&project,draft.as_deref());
         if prompt.chars().count()>awui_harness::handoff::MAX_MESSAGE_CHARS{return error_response(StatusCode::PAYLOAD_TOO_LARGE,"message_too_long",&format!("The request leaves no room for the handoff's record ({} characters at most)",awui_harness::handoff::MAX_MESSAGE_CHARS),None);}
+        fresh.note(&handoff_notice(&source_name,turns,"summary",model_name.as_deref(),None,fallback.as_deref()),None);
         fresh.send_with_images(&prompt,images);
-        ("summary",String::new())
+        "summary"
     };
-    fresh.note(&handoff_notice(&source_name,turns,done,model_name.as_deref(),Some(writer_name.as_str()).filter(|name|!name.is_empty()),fallback.as_deref()),None);
+    if done=="copied" {
+        fresh.note(&handoff_notice(&source_name,turns,done,model_name.as_deref(),None,fallback.as_deref()),None);
+    }
     source.note(&format!("Continued in {}",target.display_name()),Some(&fresh.chat_id));
     let writer_payload=writer_used.map(|(harness,model)|json!({"harness":harness,"model":model}));
     state.chats().announce(&fresh);state.chats().announce(&source);

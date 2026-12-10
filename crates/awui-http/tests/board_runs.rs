@@ -190,6 +190,17 @@ async fn adding_and_choosing_a_lead_is_validated_and_durable(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn creating_a_room_keeps_the_selected_bot_as_its_lead(){
+    let app=fixture().await;let first=bot(&app,"First Pick","fake").await;let marked=bot(&app,"Marked Lead","fake-b").await;
+    let (_,workspace)=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await;
+    let created=call(&app,"POST","/api/rooms",Some(json!({"name":"Lead Room","workspaceId":workspace["id"],"leadBotId":marked["id"],"members":[{"botId":first["id"],"handle":"first-pick"},{"botId":marked["id"],"handle":"marked-lead"}]}))).await;
+    assert_eq!(created.0,201,"{created:?}");
+    let selected=created.1["room"]["members"].as_array().unwrap().iter().find(|member|member["botId"]==marked["id"]).unwrap()["id"].clone();
+    assert_eq!(created.1["room"]["leadMemberId"],selected,"{created:?}");
+    assert_eq!(app.state.boards().room(created.1["room"]["id"].as_str().unwrap()).unwrap().lead_member_id.as_deref(),selected.as_str());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn room_events_use_event_ids_and_replay_missed_work_without_a_second_snapshot(){
     let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
     let (status,initial)=raw(&app,&format!("/api/rooms/{id}/events"),&[]).await;assert_eq!(status,200);assert!(initial.contains("\"type\":\"snapshot\""));
@@ -462,8 +473,12 @@ async fn queued_turns_run_one_at_a_time_even_when_two_writers_race(){
 async fn stop_aborts_live_work_and_clears_the_queue(){
     let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;
     let room=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=room["room"]["id"].as_str().unwrap();
-    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","mentions":[]}))).await.0,202);
+    let sent=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","mentions":[]}))).await;assert_eq!(sent.0,202,"{sent:?}; stored room {:?}",app.state.boards().room(id));
+    let started=Instant::now();
+    loop { if call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1["activeTurn"]["state"]=="running" { break; } assert!(started.elapsed()<Duration::from_secs(2),"the slow Board scenario must remain observable");tokio::time::sleep(Duration::from_millis(10)).await; }
     assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await.0,202);
+    let queued=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1;assert_eq!(queued["queued"].as_array().unwrap().len(),1,"{queued:?}");
+    assert!(app.state.boards().active_room_chat(id).is_some_and(|chat|chat.status()==awui_harness::chats::Status::Running),"streaming response keeps a running chat until stopped or settled");
     let stopped=call(&app,"POST",&format!("/api/rooms/{id}/stop"),None).await;assert_eq!(stopped.0,200,"{stopped:?}");
     let snapshot=settle(&app,&id).await;assert!(snapshot["queued"].as_array().unwrap().is_empty());assert!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run").all(|row|row["status"]=="stopped"),"{snapshot:?}");
 }

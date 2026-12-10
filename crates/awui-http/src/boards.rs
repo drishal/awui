@@ -523,6 +523,8 @@ impl Board {
         let Ok(mut runtime)=self.runtime.lock()else{return false;};
         // Begin only the turn queue_or_start claimed.
         let Some(state)=runtime.get_mut(room_id)else{return false;};
+        // The driver is starting this turn now: snapshots and SSE must agree before its bot starts.
+        state.active=Some(turn.clone());
         state.stop=Some(stop.clone());state.active_turn_id=turn["id"].as_str().map(str::to_string);true
     }
     fn finish_client_turn(&self,room_id:&str,turn:&Value){
@@ -877,7 +879,8 @@ impl Board {
             workspace_name: workspace_name.to_string(),
             workspace_path: workspace_path.to_string(),
             archived: false,
-            lead_member_id: members.first().filter(|member|member.can_lead).map(|member|member.id.clone()),
+            // The first member leads by default; otherwise the first member eligible to lead does.
+            lead_member_id: members.first().filter(|member|member.can_lead).map(|member|member.id.clone()).or_else(||members.iter().find(|member|member.can_lead).map(|member|member.id.clone())),
             budgets: RoomBudgets::default(),
             tombstones: Vec::new(),
             members,

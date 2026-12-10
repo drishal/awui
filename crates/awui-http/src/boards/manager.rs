@@ -56,6 +56,7 @@ impl Manager {
             turn["startedAt"] = json!(now());
             turn["state"] = json!("running");
             let _=state.boards().begin_turn(&room_id,&turn,stop.clone());
+            state.boards().emit_turn(&room_id,turn.clone());
             let outcome = manager
                 .run_turn(&state, &room_id, &mut turn, stop.clone())
                 .await;

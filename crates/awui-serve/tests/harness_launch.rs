@@ -15,6 +15,23 @@ impl Temporary {
 }
 impl Drop for Temporary { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 
+/// Fake B is a stand-in with a person-facing name, not a harness named by its id.
+#[test]
+fn fake_b_keeps_its_display_name() {
+    let root = std::env::temp_dir().join(format!("awui-fake-display-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&root).unwrap();
+    let config_path = root.join("config.yml");
+    std::fs::write(&config_path, "harnesses:\n  fake-b: {}\n").unwrap();
+    let env = Env::from_pairs(&[("AWUI_CONFIG_DIR", root.to_str().unwrap()), ("AWUI_HARNESSES", "fake,fake-b")]);
+    let settings = read_user_config(Some(&root)).unwrap();
+    let config = load_config(&env, settings.as_ref().map(|read| &read.config)).unwrap();
+    let (adapters, _) = awui_serve::registry_adapters_for_test(&config, &env);
+    assert_eq!(adapters.len(), 2);
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(adapters[0].display_name(), "Fake");
+    assert_eq!(adapters[1].display_name(), "Fake B");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_configured_command_args_and_environment_reach_the_child() {
     let temporary = Temporary::new();
