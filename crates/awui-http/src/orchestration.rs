@@ -448,7 +448,7 @@ impl OrchestrationService {
         let busy = matches!(chat.status(), Status::Running | Status::Starting | Status::Compacting);
         let capabilities = chat.snapshot().get("capabilities").cloned().unwrap_or(Value::Null);
         let mode = if busy && capabilities["supportsSteer"] == true { "steer" } else if busy && capabilities["supportsFollowUp"] == true { "followUp" } else { "normal" };
-        match chat.send_mode(&text, mode) {
+        match chat.send_mode(&text, mode).await {
             Ok(()) => { let mut engine = self.inner.engine.lock().await; let _ = engine.mark_wake_delivered(&ids, now_ms()).await; },
             Err((_, message)) => {
                 (self.inner.log)(&format!("orchestration: could not wake parent {}: {message}", parent.chat_id));
