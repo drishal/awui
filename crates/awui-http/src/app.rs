@@ -96,6 +96,8 @@ struct Inner {
     pressure: SharedPressure,
     idempotency: Idempotency,
     session_marks: crate::session_marks::SessionMarks,
+    /// The adapters Settings may replace while idle; live chats hold their own Arc.
+    adapters: std::sync::RwLock<Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>>,
     agent_statuses: crate::agent_status::AgentStatuses,
     review_threads: crate::review_threads::ReviewThreads,
     /// Saved review guides: navigation reads only the current PR head.
@@ -259,8 +261,15 @@ impl AppState {
         tokio::spawn(async move { *replacing.lock().await = crate::routines::RoutineRuns::open(&recovery_dir).await; });
         let routines = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Routines::open(&options.config.state_dir)));
         let heartbeats = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Heartbeats::open(&options.config.state_dir)));
+        let mut initial_adapters = options.adapters.clone();
+        for agent in &options.config.acp_agents {
+            if !initial_adapters.iter().any(|adapter| adapter.id() == agent.id) {
+                initial_adapters.push(Arc::new(awui_harness::acp::AcpAdapter::from_agent(agent, &options.config.home, &options.config.state_dir)));
+            }
+        }
         let state = Self {
             inner: Arc::new(Inner {                options,
+                adapters: std::sync::RwLock::new(initial_adapters),
                 normalizer,
             orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
@@ -583,23 +592,36 @@ impl AppState {
         &self.inner.terminals
     }
 
-    pub fn harnesses(&self) -> &[HarnessStatus] {
-        &self.inner.options.harnesses
+    pub fn harnesses(&self) -> Vec<HarnessStatus> {
+        let adapters = self.adapters();
+        adapters.iter().map(|adapter| self.inner.options.harnesses.iter().find(|row| row.id == adapter.id()).cloned().unwrap_or_else(|| adapter.status())).collect()
     }
 
     /// The harness a route names, when this server runs one by that id.
-    pub fn adapter_for(&self, id: &str) -> Option<&std::sync::Arc<dyn awui_harness::types::Adapter>> {
-        self.inner.options.adapters.iter().find(|adapter| adapter.id() == id)
+    pub fn adapter_for(&self, id: &str) -> Option<std::sync::Arc<dyn awui_harness::types::Adapter>> {
+        self.inner.adapters.read().ok()?.iter().find(|adapter| adapter.id() == id).cloned()
     }
 
     /// The first harness: every route that names none uses it.
-    pub fn adapter(&self) -> Option<&std::sync::Arc<dyn awui_harness::types::Adapter>> {
-        self.inner.options.adapters.first()
+    pub fn adapter(&self) -> Option<std::sync::Arc<dyn awui_harness::types::Adapter>> {
+        let saved = self.user_config().map(|read| read.config).unwrap_or_default();
+        self.inner.adapters.read().ok()?.iter()
+            .min_by_key(|adapter| saved.harness_order.iter().position(|id| id == adapter.id()).unwrap_or(usize::MAX))
+            .filter(|adapter| !saved.harnesses_off.iter().any(|id| id == adapter.id())).cloned()
     }
 
     /// Every harness this server runs.
-    pub fn adapters(&self) -> &[std::sync::Arc<dyn awui_harness::types::Adapter>] {
-        &self.inner.options.adapters
+    pub fn adapters(&self) -> Vec<std::sync::Arc<dyn awui_harness::types::Adapter>> {
+        self.inner.adapters.read().map(|adapters| adapters.clone()).unwrap_or_default()
+    }
+
+    /// A saved ACP list replaces idle adapters only; live chats never lose their writer.
+    pub fn sync_acp_agents(&self, saved: &[awui_core::user_config::AcpAgentDef]) -> Vec<String> {
+        let mut adapters = self.adapters();
+        let pending = crate::settings_runtime::sync_acp_agents(self.config(), &mut adapters, saved);
+        for adapter in &adapters { adapter.bind_state_dir(&self.config().state_dir); }
+        if let Ok(mut current) = self.inner.adapters.write() { *current = adapters; }
+        pending
     }
 
     pub fn notifier(&self) -> &crate::notify::Notifier { &self.inner.notifier }
@@ -1933,10 +1955,11 @@ fn guest_refusal(error: GuestError) -> Response {
 /// An uploaded custom harness icon rides on every status projection, with its content hash.
 fn harness_views(state: &AppState) -> Vec<Value> {
     let config=state.user_config().map(|read|read.config).unwrap_or_default();
-    let mut rows=state.harnesses().iter().map(|harness| {
+    let mut rows = state.harnesses().iter().map(|harness| {
         let mut row = serde_json::to_value(harness).unwrap_or(Value::Null);
-        if config.harnesses_off.iter().any(|id|id==&harness.id) { row["enabled"]=json!(false); }
-        if let Some(icon) = crate::harness_marks::icon_url(&state.config().state_dir, &harness.id) { row["icon"] = json!(icon); }
+        let harness_id = harness.id.as_str();
+        if config.harnesses_off.iter().any(|id| id == harness_id) { row["enabled"] = json!(false); }
+        if let Some(icon) = crate::harness_marks::icon_url(&state.config().state_dir, harness_id) { row["icon"] = json!(icon); }
         row
     }).collect::<Vec<_>>();
     rows.sort_by_key(|row|config.harness_order.iter().position(|id|Some(id.as_str())==row["id"].as_str()).unwrap_or(usize::MAX));
@@ -2575,6 +2598,9 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     };
+    if state.user_config().is_some_and(|config| config.config.harnesses_off.iter().any(|id| id == &harness_id)) {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", "Turned off in Settings", None);
+    }
     if let Some(status) = state.harnesses().iter().find(|status| status.id == harness_id && !status.available) {
         return error_response(StatusCode::UNPROCESSABLE_ENTITY, "harness_unavailable", status.reason.as_deref().unwrap_or("The selected harness is not available"), None);
     }
@@ -3602,6 +3628,11 @@ async fn put_settings(State(state): State<AppState>, req: Request) -> Response {
             &error.message,
             None,
         );
+    }
+    if patch.contains_key("acpAgents") {
+        let saved = state.user_config().map(|config| config.config.acp_agents).unwrap_or_default();
+        let pending = state.sync_acp_agents(&saved);
+        if !pending.is_empty() { state.log(&format!("ACP agents still in use wait for a restart: {}", pending.join(", "))); }
     }
     let values = settings_values(&state);
     // The file has just been rewritten, so the lists are read against what this server
@@ -6178,7 +6209,7 @@ async fn pr_repair(State(state): State<AppState>, axum::extract::Path(id): axum:
     let Some(adapter) = state.adapter_for(harness_id) else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
     };
-    let Some(status) = state.harnesses().iter().find(|status| status.id == harness_id) else {
+    let Some(status) = state.harnesses().into_iter().find(|status| status.id == harness_id) else {
         return error_response(StatusCode::NOT_FOUND, "unknown_harness", "Unknown harness", None);
     };
     if !status.available {
@@ -7360,8 +7391,8 @@ async fn chat_link(State(state): State<AppState>, req: Request) -> Response {
     )
 }
 
-fn harness_by_id<'a>(state: &'a AppState, id: &str) -> Option<&'a HarnessStatus> {
-    state.harnesses().iter().find(|harness| harness.id == id)
+fn harness_by_id(state: &AppState, id: &str) -> Option<HarnessStatus> {
+    state.harnesses().into_iter().find(|harness| harness.id == id)
 }
 
 async fn harness_status(
