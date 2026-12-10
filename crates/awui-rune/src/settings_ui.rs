@@ -60,6 +60,9 @@ pub struct SettingsState {
     pub launch_open: Option<String>,
     /// config.yml's instances as typed, and the form that adds one.
     pub instances: Vec<crate::instances_ui::InstanceEdit>,
+    /// Delegation roles' text fields, and which role's card is unfurled.
+    pub roles: Vec<crate::roles_ui::RoleEdit>,
+    pub role_open: Option<usize>,
     pub add: crate::instances_ui::AddForm,
     /// A buffer for a keystroke that arrives after its field went away.
     pub spare: TextEdit,
@@ -139,6 +142,8 @@ impl SettingsState {
         self.fields = self.draft.as_ref().map(Fields::of).unwrap_or_default();
         self.launches = self.draft.as_ref().map(|d| crate::launch_ui::seed(&d.view().server.values.harness_launch)).unwrap_or_default();
         self.instances = self.draft.as_ref().map(|d| crate::instances_ui::seed(&d.view().server.values.harness_instances)).unwrap_or_default();
+        self.roles = self.draft.as_ref().map(|d| crate::roles_ui::seed(&d.values.orchestration_roles)).unwrap_or_default();
+        self.role_open = None;
         self.add = Default::default();
     }
 
@@ -150,7 +155,7 @@ impl SettingsState {
 
     /// The first reason Save must wait: an instance or a launch that cannot be saved.
     pub fn issue(&self) -> Option<String> {
-        crate::instances_ui::issue(&self.instances).or_else(|| crate::launch_ui::first_issue(&self.launches))
+        crate::instances_ui::issue(&self.instances).or_else(|| crate::launch_ui::first_issue(&self.launches)).or_else(|| crate::roles_ui::issue(self))
     }
 
     /// Whether Save has anything to send: the draft's own keys, a typed credential, or a launch.
@@ -177,12 +182,17 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
+        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
     }
 }
 
 /// A server's settings and its harnesses as a window with no server shows them: the layout's sample, not a claim about this machine.
 pub fn sample_draft() -> SettingsDraft {
+    sample_draft_with(usize::MAX)
+}
+
+/// The sample with only its first `harnesses` harnesses, so a scene can show what sits below the list without scrolling to it.
+pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
     let statuses: Vec<HarnessStatus> = [
         ("pi", "Pi", true, Some("1.8.0")),
         ("omp", "omp", true, Some("14.2.1")),
@@ -194,6 +204,7 @@ pub fn sample_draft() -> SettingsDraft {
         ("dsh", "DeepSeek Harness", false, None),
     ]
     .iter()
+    .take(harnesses)
     .map(|(id, name, available, version)| {
         serde_json::from_value(serde_json::json!({
             "id": id, "displayName": name, "available": available, "version": version,
@@ -212,6 +223,7 @@ pub fn sample_draft() -> SettingsDraft {
             "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
+            "orchestrationRoles": [{"id": "explorer", "route": "Find concrete evidence and cite file:line.", "prompt": "Read only; report unknowns.", "access": "read-only", "isolation": "none", "harness": "pi", "model": "acme/mini"}, {"id": "implementer", "route": "Make the change in its own worktree and run the tests.", "access": "write", "isolation": "worktree", "harness": "claude"}],
             "harnessOrder": [], "harnessesOff": [], "harnessCheckMinutes": 0,
             "harnessInstances": [{"id": "claude-work", "of": "claude", "name": "Claude (work)"}],
             "harnessLaunch": [
@@ -239,7 +251,7 @@ fn view_of(s: &State) -> (SettingsView, bool) {
 }
 
 /// Change the draft and clear the Save bar's last answer. With no draft (no server) a change has nowhere to go.
-fn edit(s: &mut State, change: impl FnOnce(&mut SettingsDraft)) {
+pub(crate) fn edit(s: &mut State, change: impl FnOnce(&mut SettingsDraft)) {
     if let Some(d) = s.settings.draft.as_mut() {
         change(d);
         s.settings.saved = false;
@@ -517,6 +529,14 @@ fn section(s: &State) -> El {
                     "Instances",
                     "An agent started again under a name of its own, on a folder of its own: a second Claude Code account, a Codex with another home. Its sessions and sign-in live in that folder; once running, its gear above sets the rest of its launch. Applies after a restart.",
                     crate::instances_ui::editor(s, editable),
+                    false,
+                )))
+                .chain(std::iter::once(stack_row(
+                    t,
+                    "roles-row".into(),
+                    "Delegation roles",
+                    "Named kinds of work an agent can hand to a child, with the harness, model and access the child gets. A delegating agent chooses one by name.",
+                    crate::roles_ui::editor(s, editable),
                     true,
                 )))
                 .collect()

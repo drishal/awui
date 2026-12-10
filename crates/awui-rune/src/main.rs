@@ -36,6 +36,7 @@ mod desktop;
 mod ripple;
 mod instances_ui;
 mod launch_ui;
+mod roles_ui;
 mod settings_ui;
 mod shortcuts_ui;
 mod usage_ui;
@@ -3677,6 +3678,22 @@ fn main() {
                 if let Some(l) = s.settings.launches.iter_mut().find(|l| l.saved.id == "claude") {
                     l.env.push(launch_ui::EnvEdit { name: rune::TextEdit::new("ANTHROPIC_BASE_URL"), value: rune::TextEdit::new("http://127.0.0.1:8080"), stored: false });
                 }
+            }),
+            ("settings-roles", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 2;
+                s.settings.draft = Some(settings_ui::sample_draft_with(2));
+                s.settings.reseed();
+                s.settings.role_open = Some(0);
+            }),
+            ("settings-roles-b", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 2;
+                s.settings.draft = Some(settings_ui::sample_draft_with(0));
+                s.settings.reseed();
+                s.settings.role_open = Some(1);
             }),
             ("settings-instances", |s| {
                 s.load_fixture("showcase");
