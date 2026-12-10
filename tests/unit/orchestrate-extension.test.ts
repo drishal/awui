@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { RegisteredTool } from "../../extensions/orchestrate.js";
 import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../../src/server/orchestration/tools.js";
 import { DELEGATION_RULE } from "../../src/server/orchestration/guidance.js";
 import { orchestrateExtension, orchestrateExtensionArgs, orchestrateMcpServer, ORCH_MCP_SERVER } from "../../src/server/harness/render-extension.js";
@@ -14,15 +15,6 @@ import { orchestrationMcpToolNames } from "../../src/server/harness/render-token
 const extensions = path.join(import.meta.dirname, "..", "..", "extensions");
 
 const catalogue = fs.realpathSync(path.join(import.meta.dirname, "..", "..", "crates", "awui-orchestrate", "tests", "fixtures", "tools.json"));
-
-interface RegisteredTool {
-  name: string;
-  description: string;
-  exposure?: string;
-  promptSnippet?: string;
-  promptGuidelines?: string[];
-  execute(toolCallId: string, params: Record<string, unknown>): Promise<{ content: Array<{ type: string; text: string }>; details: unknown; structuredContent?: unknown; isError?: boolean }>;
-}
 
 /** Load the extension once with the real server-written catalogue, isolating its one-load guard. */
 async function registerFromCatalogue(): Promise<RegisteredTool[]> {
@@ -116,9 +108,11 @@ describe("how the Pi/omp extension introduces the tools", () => {
   });
 
   it("registers the server-written catalogue synchronously as direct, awui-first tools", async () => {
-    const doc = JSON.parse(fs.readFileSync(catalogue, "utf8")) as { tools: Array<{ name: string; description: string }> };
+    const doc = JSON.parse(fs.readFileSync(catalogue, "utf8")) as { tools: Array<{ name: string; description: string }>; instructions: string };
     const registered = await registerFromCatalogue();
     expect(registered.map((tool) => tool.name)).toEqual(doc.tools.map((tool) => tool.name));
+    expect(registered.map((tool) => tool.description)).toEqual(doc.tools.map((tool) => tool.description));
+    expect(registered[0]?.promptGuidelines).toEqual([doc.instructions]);
     for (const tool of registered) {
       expect(tool.exposure).toBe("direct");
       expect(String(tool.promptSnippet)).toMatch(/^awui: /);

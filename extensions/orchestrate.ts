@@ -2,8 +2,8 @@
 // thread_read, thread_wait, list_profiles): hand a self-contained task to another
 // agent chat, watch it, talk to it, and read the result back. awui loads this
 // into every Pi and omp child with -e (it speaks only the extension API both
-// share, and imports nothing) and points it at its own orchestration endpoint
-// with two environment variables:
+// share, and imports only node:fs) and points it at its own orchestration endpoint
+// with these environment variables:
 //
 //   AWUI_ORCH_URL    base, e.g. http://127.0.0.1:4783/api/orchestration
 //   AWUI_ORCH_TOKEN  the chat's orchestration token, sent as X-Awui-Orch-Token
@@ -16,7 +16,7 @@
 // loadout; the older TypeScript server supplies only GET <url>/tools as a fallback.
 // Every registration is explicitly `exposure: "direct"`, never search-dependent.
 // A call is forwarded to POST <url>/call and the answer's `text` is what the model
-// reads; its `data` stays structured in the result's `details`. The server's
+// reads; its `data` stays structured in `details.data` and `structuredContent`. The server's
 // `{ ok: false, code, message }` becomes an error result reading `code: message`.
 
 import { readFileSync } from "node:fs";
@@ -51,7 +51,7 @@ interface OrchAnswer {
   truncated?: boolean;
 }
 
-interface Api {
+export interface Api {
   registerTool(tool: {
     name: string;
     label: string;
@@ -64,6 +64,9 @@ interface Api {
     execute(toolCallId: string, params: Record<string, unknown>): Promise<ToolResult>;
   }): void;
 }
+
+/** A registered tool's public shape, mirrored without repeating Pi/omp's SDK imports in tests. */
+export type RegisteredTool = Parameters<Api["registerTool"]>[0];
 
 // Loaded twice (from a project's extensions folder and again with -e), it registers once.
 const LOADED = Symbol.for("awui-orchestrate.loaded");
