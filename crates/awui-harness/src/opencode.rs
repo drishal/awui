@@ -569,7 +569,7 @@ impl LiveChat for OpenCodeChat {
         let forms = Arc::clone(&self.shared.forms);
         let request_id = request.to_string();
         tokio::task::spawn_blocking(move || {
-            let Some((id,field_key)) = request_id.split_once(':') else {
+            let Some((id,field_key)) = request_id.rsplit_once(':').and_then(|(id,key)|(!id.is_empty()&&!key.is_empty()).then_some((id,key))) else {
                 let decision = updates::permission_reply(&answer);
                 let message = (decision=="reject").then(||"Denied in awui");
                 let _=connection.call("POST",&format!("/api/session/{sid}/permission/{request_id}/reply"),Some(json!({"decision":decision,"message":message})));
@@ -577,23 +577,25 @@ impl LiveChat for OpenCodeChat {
             };
             let Some(form)=forms.lock().ok().and_then(|forms|forms.get(id).cloned()) else { return };
             let Some(field) = form.get("fields").and_then(Value::as_array).into_iter().flatten().find(|field|field.get("key").and_then(Value::as_str)==Some(field_key)) else { return };
-            let value = if answer.get("kind").and_then(Value::as_str)==Some("confirm") { Value::Bool(answer.get("confirmed").and_then(Value::as_bool).unwrap_or(false)) }
+            let value = if answer.get("kind").and_then(Value::as_str)==Some("cancel") {
+                let _=connection.call("DELETE",&format!("/api/session/{sid}/form/{id}"),None);
+                if let Ok(mut forms)=forms.lock() {forms.remove(id);}
+                return;
+            } else if answer.get("kind").and_then(Value::as_str)==Some("confirm") { Value::Bool(answer.get("confirmed").and_then(Value::as_bool).unwrap_or(false)) }
             else {
                 let selected = answer.get("value").and_then(Value::as_str).unwrap_or("");
                 match field.get("options").and_then(Value::as_array).into_iter().flatten().find(|option|option.get("label").or_else(||option.get("value")).and_then(Value::as_str)==Some(selected)) {
                     Some(option)=>option.get("value").cloned().unwrap_or_else(||json!(selected)),None=>json!(selected)
                 }
             };
-            if let Ok(mut answers)=forms.lock() {
-                let stored = answers.entry(id.to_string()).or_insert_with(||json!({"form":form.clone(),"answers":{}}));
-                if let Some(values)=stored.get_mut("answers").and_then(Value::as_object_mut) { values.insert(field_key.to_string(),value.clone()); }
-                let complete = form.get("fields").and_then(Value::as_array).into_iter().flatten().all(|field| stored["answers"].as_object().is_some_and(|values|values.contains_key(field.get("key").and_then(Value::as_str).unwrap_or(""))));
-                let values = stored.get("answers").cloned().unwrap_or_else(||json!({}));
-                if complete {
-                    let _=connection.call("POST",&format!("/api/session/{sid}/form/{id}/reply"),Some(json!({"answer":values})));
-                    answers.remove(id);
-                }
-            }
+            let values = form.get("answers").cloned().unwrap_or_else(||json!({}));
+            let Some(values)=values.as_object().cloned() else {return};
+            let mut values=values;
+            values.insert(field_key.to_string(),value);
+            let complete = form.get("fields").and_then(Value::as_array).into_iter().flatten().all(|field| values.contains_key(field.get("key").and_then(Value::as_str).unwrap_or("")));
+            let values=complete.then_some(values);
+            if let Some(values)=values && connection.call("POST",&format!("/api/session/{sid}/form/{id}/reply"),Some(json!({"answer":values}))).is_ok()
+                && let Ok(mut forms)=forms.lock() { forms.remove(id); }
         });
     }
     fn context(&self)->Option<Value> {
@@ -810,14 +812,28 @@ fn start_events(shared:Arc<ChatState>) {
                     event["data"]["name"]=json!(name);
                 }
                 if kind=="permission.asked" {let _=shared.events.send(HarnessEvent::Request(updates::permission(&data,now)));continue;}
-                if kind=="permission.replied" {continue;}
+                if kind=="permission.replied" {
+                    // Permission responses resolve in the response task; the harness's event is its ack.
+                    continue;
+                }
                 if kind=="form.created" {
                     let form=data.get("form").cloned().unwrap_or(Value::Null);
                     if let Some(id)=form.get("id").and_then(Value::as_str) {if let Ok(mut forms)=shared.forms.lock() {forms.insert(id.to_string(),form.clone());}}
                     for (request,_) in updates::form_questions(&form,now) {let _=shared.events.send(HarnessEvent::Request(request));}
                     continue;
                 }
-                if kind=="permission.replied"||kind=="form.replied"||kind=="form.cancelled" {continue;}
+                if kind=="form.replied" {
+                    if let Some(id)=data.get("id").and_then(Value::as_str)
+                        && let Ok(mut forms)=shared.forms.lock() {forms.remove(id);}
+                    continue;
+                }
+                if kind=="form.cancelled" {
+                    if let Some(id)=data.get("id").and_then(Value::as_str) {
+                        if let Ok(mut forms)=shared.forms.lock() {forms.remove(id);}
+                        for at in 0..16 { let _=shared.events.send(HarnessEvent::RequestCancelled { request_id:format!("{id}:q{at}") }); }
+                    }
+                    continue;
+                }
                 let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
                 let mut streamed=shared.streamed.lock().unwrap_or_else(|error|error.into_inner());
                 if kind=="session.tool.progress" {
@@ -854,7 +870,7 @@ fn start_events(shared:Arc<ChatState>) {
 
 fn belongs(shared:&Arc<ChatState>,event:&Value)->bool {
     let kind=event.get("type").and_then(Value::as_str).unwrap_or("");
-    if !["session.created","session.execution.succeeded","session.execution.failed","session.execution.interrupted","session.usage.updated","session.step.started","session.step.ended","session.step.failed","session.text.delta","session.text.ended","session.reasoning.delta","session.reasoning.ended","session.tool.progress","session.tool.called","session.tool.success","session.tool.failed","permission.asked","form.created","session.inbox.enqueued","session.inbox.delivered","session.tool.input.started","session.renamed","session.model.selected","session.agent.selected"].contains(&kind) {return false;}
+    if !["session.created","session.execution.succeeded","session.execution.failed","session.execution.interrupted","session.usage.updated","session.step.started","session.step.ended","session.step.failed","session.text.delta","session.text.ended","session.reasoning.delta","session.reasoning.ended","session.tool.progress","session.tool.called","session.tool.success","session.tool.failed","permission.asked","permission.replied","form.created","form.replied","form.cancelled","session.inbox.enqueued","session.inbox.delivered","session.tool.input.started","session.renamed","session.model.selected","session.agent.selected"].contains(&kind) {return false;}
     let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
     if id.is_empty() {return false;}
     let data=event.get("data").unwrap_or(&Value::Null);
@@ -1129,6 +1145,38 @@ mod tests {
         assert_eq!(distinct_removes.len(),2);
         assert!(state["mcpAdds"].as_array().unwrap().iter().all(|entry|entry["config"]["type"]=="local"&&entry["config"]["codemode"]==false));
         let session=state["sessions"].as_object().unwrap().values().next().unwrap();assert_eq!(session["permissions"][0]["action"],"awui-*");assert!(session["permissions"][1]["effect"]=="allow");
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn an_answered_permission_from_a_handoff_reaches_the_harness_and_the_run_settles() {
+        let scene=Scene::new("opencode-handoff-permission");
+        let chat=scene.chat(None);
+        let seed=crate::handoff::Seed { count:1, title:Some("first tool question".into()), turns:vec![crate::handoff::SeedTurn { prompt:"first tool question".into(), steps:vec![crate::handoff::SeedStep::Text { text:"Fake: all done".into(), thinking:String::new() }], images:Vec::new() }], todos:Vec::new(), summary:None };
+        let (brief,_)=crate::handoff::code_brief(&seed,"Fake","alpha",None);
+        chat.send(&brief);
+        until(|| !chat.pending_requests().is_empty()).await;
+        let request=chat.pending_requests().first().cloned().expect("form question");
+        let id=request["id"].as_str().expect("request id");
+        let value=request["options"].as_array().and_then(|options|options.first().and_then(Value::as_str).map(str::to_string)).unwrap_or_else(||"Spaces".into());
+        chat.answer(id,json!({"kind":"select","value":value}),None).expect("answer accepted");
+        until(|| chat.pending_requests().is_empty() && chat.status()==crate::chats::Status::Idle).await;
+        assert_eq!(scene.state()["replies"].as_array().map_or(0,|answers|answers.len()),1);
+        assert!(!scene.state()["replies"].to_string().contains("\"cancelled\":true"));
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn an_answered_form_reaches_the_harness_and_the_run_settles() {
+        let scene=Scene::new("opencode-form-response");
+        let chat=scene.chat(None);
+        chat.send("question");
+        until(|| !chat.pending_requests().is_empty()).await;
+        let request=chat.pending_requests().first().cloned().expect("form question");
+        let id=request["id"].as_str().expect("request id");
+        chat.answer(id,json!({"kind":"select","value":"Spaces"}),None).expect("answer accepted");
+        until(|| scene.state()["replies"].as_array().is_some_and(|answers|answers.iter().any(|answer|answer["kind"]=="form"))).await;
+        until(|| chat.status()==crate::chats::Status::Idle && answered(&chat,"You chose Spaces")).await;
+        assert_eq!(scene.state()["replies"].as_array().map_or(0,|answers|answers.iter().filter(|answer|answer["kind"]=="form").count()),1,"one user answer produces one native reply");
+        assert_eq!(chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==id).and_then(|item|item["outcome"].as_str().map(str::to_string)).as_deref(),Some("Chose “Spaces”"));
     }
 
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
