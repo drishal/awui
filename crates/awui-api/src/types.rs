@@ -135,6 +135,8 @@ pub type Timestamp = i64;
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub id: String,
+    /// Remote linked snapshots deliberately redact this path; an empty value means project-relative files only.
+    #[serde(default)]
     pub path: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,6 +384,8 @@ pub struct SessionSummary {
     pub agent_status: Option<Value>,
     #[serde(default)]
     pub delegated_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<crate::computers::ComputerInfo>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

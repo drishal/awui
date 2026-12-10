@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod endpoints;
+pub mod computers;
 mod delegation;
 mod http;
 mod pr;
@@ -15,6 +16,7 @@ mod stream;
 mod types;
 mod work;
 
+pub use computers::*;
 pub use pr::*;
 pub use start::{BrowseResult, DefaultModel, DirEntry, ModelCatalog};
 pub use stack::*;

@@ -9,6 +9,23 @@ use serde_json::{Value, json};
 
 pub fn health() -> Req { Req::get("/api/health") }
 pub fn sessions() -> Req { Req::get("/api/sessions") }
+/// Remote rows are opt-in so an older native client sees only its own sessions.
+pub fn linked_sessions() -> Req { sessions().with_query("computers", "1") }
+
+pub fn computers() -> Req { Req::get("/api/computers") }
+pub fn computer(id: &str) -> Req { Req::get(format!("/api/computers/{}", path_segment(id))) }
+pub fn patch_self(body: &crate::computers::SelfPatch) -> Result<Req, ApiError> { Req::json(Method::Patch, "/api/computers/self", body) }
+pub fn open_pairing(body: &crate::computers::PairingRequest) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/computers/pairing", body) }
+pub fn close_pairing() -> Req { Req::delete("/api/computers/pairing") }
+pub fn link_computer(body: &crate::computers::LinkRequest) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/computers/link", body) }
+pub fn patch_computer(id: &str, body: &crate::computers::ComputerPatch) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/computers/{}", path_segment(id)), body) }
+pub fn revoke_computer(id: &str) -> Result<Req, ApiError> { Req::json(Method::Delete, format!("/api/computers/{}", path_segment(id)), &serde_json::json!({})) }
+pub fn delete_computer(id: &str) -> Req { Req::delete(format!("/api/computers/{}/delete", path_segment(id))) }
+pub fn computer_activity(id: &str) -> Req { Req::get(format!("/api/computers/{}/activity", path_segment(id))) }
+pub fn approve_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/approve"), &serde_json::json!({})) }
+pub fn reject_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/decline"), &serde_json::json!({})) }
+pub fn computer_presence() -> Req { Req::get("/api/computers/presence") }
+pub fn open_remote_session(computer: &str, session: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/sessions/@{}/{}/open", path_segment(computer), path_segment(session)), &serde_json::json!({})) }
 /// Read prompts and replies from the live transcript or the harness's own file, never by starting a harness.
 pub fn session_search(query: &str, harness_id: Option<&str>) -> Req {
     let req = Req::get("/api/sessions/search").with_query("q", query);
