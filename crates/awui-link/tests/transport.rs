@@ -1,0 +1,280 @@
+//! The first transport proof uses actual loopback TCP and two independent identities.
+//! Loopback is deliberately not trusted: every rejection goes through the production TLS verifier.
+
+mod support;
+
+use std::{sync::{Arc, Mutex}, time::Duration};
+use tokio::io::AsyncWriteExt;
+use awui_link::{cert::IdentityCertificate, identity::Identity, manager::{Computer, Direction, LinkManager, ManagerConfig, ReconnectIntervals, keep_direction}, protocol::{ErrorCode, LinkMethod, MAX_CONCURRENT_STREAMS, MAX_FRAME_BYTES, MAX_REQUESTS_IN_FLIGHT}, rpc::{RpcConfig, RpcConnection, RpcError}};
+use serde_json::{Value, json};
+use support::{TestDirectory, TestHost, TwoComputers, empty, until};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinned_link_is_bidirectional_on_one_connection() {
+    let pair = TwoComputers::start().await;
+    pair.pair().await;
+    let a_rpc = pair.a_rpc();
+    let b_rpc = pair.b_rpc();
+    let welcome: Value = a_rpc.request(LinkMethod::LinkHello, &empty()).await.unwrap();
+    assert_eq!(welcome["echo"], "B");
+    let reverse: Value = b_rpc.request(LinkMethod::SessionList, &json!({})).await.unwrap();
+    assert_eq!(reverse["echo"], "A");
+    assert_eq!(pair.a.connection_count(), 1);
+    assert_eq!(pair.b.connection_count(), 1);
+    let one = pair.a.generation(&pair.b_id());
+    let again: Value = b_rpc.request(LinkMethod::LinkInfo, &empty()).await.unwrap();
+    assert_eq!(again["echo"], "A");
+    assert_eq!(pair.a.generation(&pair.b_id()), one);
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrong_server_key_is_refused_at_the_right_address() {
+    let pair = TwoComputers::start().await;
+    let dir = TestDirectory::new("wrong-pin");
+    let identity = Identity::load_or_create(dir.path()).unwrap();
+    let manager = LinkManager::new(identity.clone(), IdentityCertificate::for_identity(&identity).unwrap(), Arc::new(TestHost { name: "attacker", hanging: false, invocations: Arc::new(Mutex::new(vec![])) }));
+    let manager = Arc::new(manager);
+    manager.add_computer(Computer::new([7; 32], pair.b.address().unwrap()));
+    let result = manager.dial_once(pair.b.address().unwrap()).await;
+    assert!(result.is_err());
+    assert_eq!(pair.b.connection_count(), 0);
+    manager.stop().await;
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unpinned_client_cannot_connect_without_a_pairing_window() {
+    let pair = TwoComputers::start().await;
+    let identity = Identity::generate();
+    let client = Arc::new(LinkManager::new(identity.clone(), IdentityCertificate::for_identity(&identity).unwrap(), Arc::new(TestHost { name: "stranger", hanging: false, invocations: Arc::new(Mutex::new(vec![])) })));
+    let outcome = client.dial_once(pair.b.address().unwrap()).await;
+    assert!(outcome.is_err());
+    assert_eq!(pair.b.connection_count(), 0);
+    client.stop().await;
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_three_prepin_methods_reach_an_open_window_and_none_after_it_closes() {
+    let pair = TwoComputers::start().await;
+    pair.b.pairing_window().open();
+    let identity = Identity::generate();
+    let client = Arc::new(LinkManager::new(identity.clone(), IdentityCertificate::for_identity(&identity).unwrap(), Arc::new(TestHost { name: "stranger", hanging: false, invocations: Arc::new(Mutex::new(vec![])) })));
+    client.pairing_window().open();
+    let (rpc, peer) = client.dial_pairing(pair.b.address().unwrap()).await.unwrap();
+    assert_eq!(peer, pair.b.fingerprint());
+    assert_eq!(client.connection_count(), 0);
+    assert_eq!(pair.b.connection_count(), 0);
+    for method in [LinkMethod::LinkHello, LinkMethod::LinkRedeem, LinkMethod::LinkRequest] {
+        let answer = rpc.request(method, &json!({})).await.unwrap();
+        assert_eq!(answer["echo"], "B");
+    }
+    for method in [LinkMethod::Ping, LinkMethod::LinkInfo, LinkMethod::SessionList] {
+        assert!(matches!(rpc.request(method, &json!({})).await, Err(RpcError::Link(ref error)) if error.code == ErrorCode::NotLinked));
+    }
+    pair.b.pairing_window().close();
+    let answer = rpc.request(LinkMethod::LinkHello, &json!({})).await;
+    assert!(matches!(answer, Err(RpcError::Link(ref error)) if error.code == ErrorCode::NotLinked));
+    client.stop().await;
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_dials_keep_the_lower_fingerprint_connection() {
+    let pair = TwoComputers::fast().await;
+    pair.a.add_computer(Computer::new(pair.b.fingerprint(), pair.b.address().unwrap()));
+    pair.b.add_computer(Computer::new(pair.a.fingerprint(), pair.a.address().unwrap()));
+    let (left, right) = tokio::join!(pair.a.dial_once(pair.b.address().unwrap()), pair.b.dial_once(pair.a.address().unwrap()));
+    let (left, right) = match (left, right) {
+        (Ok(left), Ok(right)) => (left, right),
+        (Ok(left), Err(awui_link::manager::ManagerError::Superseded)) => {
+            let right = until(async || pair.b.connection(&pair.a_id())).await;
+            (left, right)
+        }
+        (Err(awui_link::manager::ManagerError::Superseded), Ok(right)) => {
+            let left = until(async || pair.a.connection(&pair.b_id())).await;
+            (left, right)
+        }
+        (left, right) => panic!("duplicate dial was not resolved: left={} right={}", left.err().map(|error| error.to_string()).unwrap_or("ok".into()), right.err().map(|error| error.to_string()).unwrap_or("ok".into())),
+    };
+    assert!(Arc::ptr_eq(&left, &pair.a_rpc()));
+    assert!(Arc::ptr_eq(&right, &pair.b_rpc()));
+    until(async || {
+        let expected_a = keep_direction(pair.a.fingerprint(), pair.b.fingerprint());
+        let expected_b = keep_direction(pair.b.fingerprint(), pair.a.fingerprint());
+        (pair.a.connection_count() == 1 && pair.b.connection_count() == 1
+            && pair.a.direction(&pair.b_id()) == Some(expected_a) && pair.b.direction(&pair.a_id()) == Some(expected_b)
+            && !pair.a_rpc().is_closed() && !pair.b_rpc().is_closed()).then_some(())
+    }).await;
+    let a_direction = pair.a.direction(&pair.b_id()).unwrap();
+    let b_direction = pair.b.direction(&pair.a_id()).unwrap();
+    assert_eq!(a_direction, keep_direction(pair.a.fingerprint(), pair.b.fingerprint()));
+    assert_eq!(b_direction, keep_direction(pair.b.fingerprint(), pair.a.fingerprint()));
+    let first_a = pair.a_rpc();
+    let first_b = pair.b_rpc();
+    // The losing answer may be Superseded: concurrent acceptance still leaves exactly one usable link.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(pair.a.connection_count(), 1);
+    assert_eq!(pair.b.connection_count(), 1);
+    assert!(Arc::ptr_eq(&first_a, &pair.a_rpc()));
+    assert!(Arc::ptr_eq(&first_b, &pair.b_rpc()));
+    assert!(!pair.a_rpc().is_closed());
+    assert!(!pair.b_rpc().is_closed());
+    assert_eq!(pair.a.direction(&pair.b_id()), Some(a_direction));
+    assert_eq!(pair.b.direction(&pair.a_id()), Some(b_direction));
+    let answer: Value = pair.a_rpc().request(LinkMethod::SessionList, &json!({})).await.unwrap();
+    assert_eq!(answer["echo"], "B");
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_higher_fingerprint_computer_can_be_the_only_dialer() {
+    'attempt: for _ in 0..32 {
+        let pair = TwoComputers::fast().await;
+        if pair.a.fingerprint() <= pair.b.fingerprint() { pair.stop().await; continue 'attempt; }
+        pair.pair().await;
+        assert_eq!(pair.a.direction(&pair.b_id()), Some(Direction::Dial));
+        assert_eq!(pair.b.direction(&pair.a_id()), Some(Direction::Accept));
+        let answer: Value = pair.a_rpc().request(LinkMethod::SessionList, &empty()).await.unwrap();
+        assert_eq!(answer["echo"], "B");
+        pair.stop().await;
+        return;
+    }
+    panic!("failed to generate the requested fingerprint order in 32 attempts");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_recovers_after_bounded_slow_socket_handshakes() {
+    let config = ManagerConfig {
+        reconnect: ReconnectIntervals { initial: Duration::from_millis(20), maximum: Duration::from_millis(100), ping: Duration::from_millis(30), dead: Duration::from_millis(80), unpinned_grace: Duration::from_secs(1) },
+        max_connections: 2,
+        max_connections_per_ip: 1,
+        handshake_deadline: Duration::from_millis(100),
+        ..Default::default()
+    };
+    let pair = TwoComputers::with_config(config).await;
+    let mut parked = Vec::new();
+    for _ in 0..4 {
+        parked.push(tokio::time::timeout(Duration::from_millis(200), tokio::net::TcpStream::connect(pair.b.address().unwrap())).await.unwrap().unwrap());
+    }
+    // Let every handshake's injected deadline expire, including admission attempts queued behind it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    drop(parked);
+    pair.pair().await;
+    let answer: Value = pair.a_rpc().request(LinkMethod::SessionList, &empty()).await.unwrap();
+    assert_eq!(answer["echo"], "B");
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn killed_socket_reconnects_with_backoff_and_still_carries_both_directions() {
+    let pair = TwoComputers::fast().await;
+    pair.pair().await;
+    pair.a.start().await;
+    pair.b.start().await;
+    let first_a = pair.a.connection(&pair.b_id()).unwrap();
+    let first_b = pair.b.connection(&pair.a_id()).unwrap();
+    pair.b.connection(&pair.a_id()).unwrap().close(awui_link::rpc::CloseReason::Closed);
+    until(async || {
+        let changed_a = pair.a.connection(&pair.b_id()).is_some_and(|current| !Arc::ptr_eq(&current, &first_a));
+        let changed_b = pair.b.connection(&pair.a_id()).is_some_and(|current| !Arc::ptr_eq(&current, &first_b));
+        (changed_a && changed_b && pair.a.connection_count() == 1 && pair.b.connection_count() == 1 && !pair.a_rpc().is_closed() && !pair.b_rpc().is_closed()).then_some(())
+    }).await;
+    let answer = pair.a_rpc().request(LinkMethod::Ping, &empty()).await.unwrap();
+    assert_eq!(answer, json!({}));
+    let answer = pair.b_rpc().request(LinkMethod::SessionList, &json!({})).await.unwrap();
+    assert_eq!(answer["echo"], "A");
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_129th_remote_request_is_busy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host: Arc<dyn awui_link::rpc::Host> = Arc::new(TestHost { name: "park", hanging: true, invocations: Arc::new(Mutex::new(vec![])) });
+    let input = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let server_socket = listener.accept().await.unwrap().0;
+    let server_rpc = RpcConnection::start(server_socket, host, RpcConfig { bounds: awui_link::rpc::RpcBounds { in_flight: MAX_REQUESTS_IN_FLIGHT, streams: MAX_CONCURRENT_STREAMS }, ..Default::default() });
+    let (reader, mut writer) = input.into_split();
+    for id in 0..129 {
+        awui_link::frame::write_frame(&mut writer, &awui_link::protocol::Envelope::Request { id, m: "session.list".into(), p: json!({}) }, Duration::from_millis(200)).await.unwrap();
+    }
+    let mut reader = awui_link::frame::FrameReader::new(reader);
+    let response = tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            if let response @ awui_link::protocol::Envelope::Response { .. } = reader.read::<awui_link::protocol::Envelope>(Duration::from_millis(100)).await.unwrap() { return response; }
+        }
+    }).await.unwrap();
+    match response {
+        awui_link::protocol::Envelope::Response { id: 128, ok: false, e: Some(error), .. } => assert_eq!(error.code, ErrorCode::Busy),
+        other => panic!("unexpected overflow response: {other:?}"),
+    }
+    server_rpc.shutdown();
+}
+
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_byte_over_the_frame_cap_closes_the_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let accepting = listener.accept();
+    let mut socket = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let output = accepting.await.unwrap().0;
+    let rpc = RpcConnection::start(output, Arc::new(support::TestHost { name: "raw", hanging: false, invocations: Arc::new(Mutex::new(vec![])) }), RpcConfig::default());
+    socket.write_all(&(MAX_FRAME_BYTES + 1).to_be_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_millis(1500), rpc.closed()).await.unwrap();
+    assert!(matches!(rpc.close_reason(), Some(awui_link::rpc::CloseReason::Io(_))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_link_is_dead_after_the_injected_keepalive_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+    let server = listener.accept();
+    let _client = client.await.unwrap();
+    let (server, _) = server.await.unwrap();
+    let rpc = RpcConnection::start(server, Arc::new(support::TestHost { name: "unresponsive", hanging: true, invocations: Arc::new(Mutex::new(vec![])) }), RpcConfig { intervals: awui_link::rpc::RpcIntervals { ping: Duration::from_millis(10), dead: Duration::from_millis(35), ..Default::default() }, ..Default::default() });
+    let reason = tokio::time::timeout(Duration::from_millis(500), rpc.closed()).await.unwrap();
+    assert_eq!(reason, awui_link::rpc::CloseReason::Deadline);
+    drop(_client);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_request_drops_remote_work_and_restores_capacity() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let server = listener.accept().await.unwrap().0;
+    let host: Arc<dyn awui_link::rpc::Host> = Arc::new(TestHost { name: "park", hanging: true, invocations: Arc::new(Mutex::new(vec![])) });
+    let left = RpcConnection::start(client, host.clone(), RpcConfig::default());
+    let right = RpcConnection::start(server, host, RpcConfig::default());
+    let task = tokio::spawn({ let left = left.clone(); async move { left.request(LinkMethod::SessionList, &json!({})).await } });
+    until(async || (left.outbound_count() == 1 && right.inbound_count() == 1).then_some(())).await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(left.outstanding_capacity(), MAX_REQUESTS_IN_FLIGHT);
+    until(async || right.inbound_count().eq(&0).then_some(())).await;
+    let answer: Value = left.request(LinkMethod::Ping, &empty()).await.unwrap();
+    assert_eq!(answer, json!({}));
+    left.shutdown(); right.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn push_frame_reaches_named_stream_subscribers_and_stream_names_are_bounded() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connect = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+    let (client, accepted) = tokio::join!(connect, listener.accept());
+    let (server, _) = accepted.unwrap();
+    let client = client.unwrap();
+    let host: Arc<dyn awui_link::rpc::Host> = Arc::new(TestHost { name: "push", hanging: false, invocations: Arc::new(Mutex::new(vec![])) });
+    let left = RpcConnection::start(client, host.clone(), RpcConfig::default());
+    let right = RpcConnection::start(server, host, RpcConfig::default());
+    let mut receiver = right.subscribe("chat:r123");
+    let stream = left.open_stream("chat:r123".into()).unwrap();
+    left.push("chat:r123".into(), 981, json!({"answer":"done"})).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_millis(400), receiver.recv()).await.unwrap().unwrap(), (981, json!({"answer":"done"})));
+    drop(stream);
+    let streams = (0..64).map(|id| left.open_stream(format!("stream:{id}")).unwrap()).collect::<Vec<_>>();
+    assert!(matches!(left.open_stream("overflow".into()), Err(RpcError::Busy)));
+    drop(streams);
+    assert!(left.open_stream("another".into()).is_ok());
+    left.shutdown(); right.shutdown();
+}
