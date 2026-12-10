@@ -748,7 +748,6 @@
   position: absolute;
   border-radius: var(--r-control);
   background: var(--sidebar-active-wash);
-  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--harness, var(--accent)) 75%, transparent);
   transition:
     left var(--dur-lag) var(--spring-indicator),
     top var(--dur-lag) var(--spring-indicator),
@@ -779,6 +778,25 @@ body.is-resizing .session-active-bg {
 .session-sublist:has(.session-active-bg) .session.is-active {
   background: transparent;
   box-shadow: none;
+}
+
+/* The open row's rule: a free-standing rounded pill 3px in from the row's edge, never a sliver clipped by the row's radius. It rides
+   the wash (so it glides with it) or, with no wash to follow, the row itself. */
+.session-active-bg::before,
+.session.is-active::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 3px;
+  height: 18px;
+  margin-top: -9px;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--harness, var(--accent)) 85%, var(--text));
+}
+
+.session-sublist:has(.session-active-bg) .session.is-active::before {
+  content: none;
 }
 
 @keyframes session-wash-in {
@@ -1487,7 +1505,6 @@ body.is-resizing .session-active-bg {
    wash is `--sidebar-active-wash` (the panel's own, a step quieter in light). */
 .session.is-active {
   background: var(--sidebar-active-wash);
-  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--harness, var(--accent)) 75%, transparent);
 }
 
 /* Title over subline: both start at the row's top edge, because the age on the right is pinned to the
@@ -1532,7 +1549,7 @@ body.is-resizing .session-active-bg {
    title's line, and the line below it (project badge, branch, the agent's words, the age) starts where the mark does, so no
    empty column sits beneath the logo. The body steps out of the way (`display: contents`) and the row becomes a two-column grid:
    mark | title on the first line, the subline across both on the second. A row with no mark at all has one column. */
-.session:has(> .session-body.has-sub) {
+:root:not([data-sidebar="compact"]) .session:has(> .session-body.has-sub) {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: 18px 16px;
@@ -1541,31 +1558,56 @@ body.is-resizing .session-active-bg {
   align-items: start;
 }
 
-.session:has(> .session-body.has-sub) > .session-body {
+:root:not([data-sidebar="compact"]) .session:has(> .session-body.has-sub) > .session-body {
   display: contents;
 }
 
-.session:has(> .session-body.has-sub) > :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot) {
+:root:not([data-sidebar="compact"]) .session:has(> .session-body.has-sub) > :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot) {
   grid-column: 1;
   grid-row: 1;
 }
 
-.session:has(> .session-body.has-sub) .session-title-line {
+:root:not([data-sidebar="compact"]) .session:has(> .session-body.has-sub) .session-title-line {
   grid-column: 2;
   grid-row: 1;
 }
 
-.session:has(> .session-body.has-sub) .session-sub {
+:root:not([data-sidebar="compact"]) .session:has(> .session-body.has-sub) .session-sub {
   grid-column: 1 / -1;
   grid-row: 2;
 }
 
-.session:has(> .session-body.has-sub):not(:has(> :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot))) {
+:root:not([data-sidebar="compact"]) .session:has(> .session-body.has-sub):not(:has(> :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot))) {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.session:has(> .session-body.has-sub):not(:has(> :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot))) .session-title-line {
+:root:not([data-sidebar="compact"]) .session:has(> .session-body.has-sub):not(:has(> :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot))) .session-title-line {
   grid-column: 1;
+}
+
+/* Avatar rows (the harness-led list, a row with a subline): the harness is a 28px tile (r-sm, 16% of its hue, a 16px mark) that
+   spans both lines, so identity reads at a glance down the left edge and both lines' words start on one edge, 10px past the tile.
+   The padding is 8/8 (8 + 18 + 4 + 16 + 8 = 54px) so the tile sits 8px clear of the row's top and bottom. The run's ring and the
+   question's amber ring live on the tile (unified-navigation.css), so the meta keeps just the age and the words. The compact
+   sidebar style (one 28px line, no tile) keeps the ring and the dot in the meta, as before. */
+:root:not([data-sidebar="compact"]) .session.has-avatar:has(> .session-body.has-sub) {
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: 10px;
+  padding-block: 8px;
+  align-items: center;
+}
+
+:root:not([data-sidebar="compact"]) .session.has-avatar:has(> .session-body.has-sub) > .session-harness {
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+
+:root:not([data-sidebar="compact"]) .session.has-avatar:has(> .session-body.has-sub) .session-sub {
+  grid-column: 2;
+}
+
+:root[data-density="compact"]:not([data-sidebar="compact"]) .session.has-avatar:has(> .session-body.has-sub) {
+  padding-block: 5px 3px;
 }
 
 /* One line at most, at the weight a name reads at: the row's words are the list's content, not its

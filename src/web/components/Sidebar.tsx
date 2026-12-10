@@ -526,6 +526,10 @@ function SessionRow({
   const sub = rowSubline(s, { tag, branch, groupBranch });
   // Inside its own state section, the leading mark says the state; the meta line keeps the age.
   const state = rowState(s, { working, showHarness: harnessLogo === undefined && (showHarness || bot !== null), section: stateTone, ...(bot ? { lead: "bot" as const } : {}) });
+  // A harness-led row with a subline draws its harness as a 28px tile spanning both lines, and the tile carries the run (a ring
+  // in the harness's hue) or the question (an amber ring). The meta keeps its own marks in the DOM: the compact sidebar style
+  // has no tile and states the run there, so the avatar's CSS (not this markup) hides them when the tile is drawn.
+  const avatar = harnessLogo !== undefined && sub !== null && bot === null;
   const meta = (
     <span className="session-meta">
       {state.metaMark === "working" ? (
@@ -584,7 +588,7 @@ function SessionRow({
       <button
         ref={rowRef}
         type="button"
-        className={`session${active ? " is-active" : ""}${selection.ids.has(s.id) ? " is-selected" : ""}${working ? " is-working" : ""}${state.unread ? " is-unread" : ""}${s.archived || s.settled || (s.snoozedUntil ?? 0) > Date.now() ? " is-archived" : ""}`}
+        className={`session${active ? " is-active" : ""}${selection.ids.has(s.id) ? " is-selected" : ""}${working && !s.asking ? " is-working" : ""}${s.asking ? " is-asking" : ""}${avatar ? " has-avatar" : ""}${state.unread ? " is-unread" : ""}${s.archived || s.settled || (s.snoozedUntil ?? 0) > Date.now() ? " is-archived" : ""}`}
         data-session-id={s.id}
         onClick={(e) => {
           // Menu interactions have no session-press; otherwise a reordered DOM row cannot steal an already captured click.
@@ -663,7 +667,7 @@ function SessionRow({
           <span className="session-bot-slot" aria-hidden="true" />
         ) : harnessLogo !== undefined ? (
           <span className="session-harness" style={harnessColor(s.harnessId)} role="img" aria-label={harnessName}>
-            <HarnessMark harness={harnessLogo} size={14} />
+            <HarnessMark harness={harnessLogo} size={avatar ? 16 : 14} />
           </span>
         ) : state.mark === "working" ? (
           <WorkingRing harnessId={s.harnessId} colored />

@@ -176,6 +176,67 @@
   color: color-mix(in oklab, var(--harness, var(--muted-text)) 82%, var(--text));
 }
 
+/* The avatar tile (a row with a subline, sidebar.css): its hue's 16% wash is the tile, and a still ring on ::after is the state. A run
+   swells the ring on the working clock (not the mark: the mark stays legible), a question holds an amber ring and wash. The ring
+   arrives over --dur-enter and leaves over --dur-hover; Simple bars and reduced motion draw it still. */
+:root:not([data-sidebar="compact"]) .session.has-avatar > .session-harness {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  box-sizing: border-box;
+  border-radius: var(--r-sm);
+  background: color-mix(in oklab, var(--harness, var(--muted-text)) 16%, transparent);
+  transition: background-color var(--dur-hover) var(--ease-out);
+}
+
+:root:not([data-sidebar="compact"]) .session.has-avatar > .session-harness::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in oklab, var(--harness, var(--accent)) 85%, var(--text));
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-hover) var(--ease-out), border-color var(--dur-hover) var(--ease-out);
+}
+
+:root:not([data-sidebar="compact"]) .session.has-avatar.is-working > .session-harness::after {
+  opacity: 1;
+  transition-duration: var(--dur-enter);
+  animation: working-pulse var(--dur-pulse) ease-in-out infinite;
+}
+
+:root:not([data-sidebar="compact"]) .session.has-avatar.is-asking > .session-harness {
+  background: color-mix(in oklab, var(--warn) 18%, transparent);
+  transition-duration: var(--dur-enter);
+}
+
+:root:not([data-sidebar="compact"]) .session.has-avatar.is-asking > .session-harness::after {
+  opacity: 1;
+  border-color: var(--warn);
+  transition-duration: var(--dur-enter);
+}
+
+:root:not([data-fluid-effects]):not([data-sidebar="compact"]) .session.has-avatar.is-working > .session-harness::after {
+  animation: none;
+}
+
+/* The tile carries the state, so the meta's ring and dot would say it twice. */
+:root:not([data-sidebar="compact"]) .session.has-avatar .session-meta > :is(.working-ring, .session-asking-dot) {
+  display: none;
+}
+
+/* Compact sidebar style: no tile. The 16px mark the avatar asks for is scaled back to the 14px the one-line row draws (a scale
+   leaves the box alone, so the title does not move). */
+:root[data-sidebar="compact"] .session.has-avatar > .session-harness .harness-mark {
+  scale: 0.875;
+}
+
 /* A settled or snoozed row is out of the way, so its logo steps back with its words. */
 .session.is-archived .session-harness {
   opacity: 0.6;

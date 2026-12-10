@@ -925,8 +925,13 @@ test("the open row's wash takes one step less on a light page", async ({ page })
     document.documentElement.dataset.theme = "light";
   });
   await expect.poll(async () => wash.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(dark);
-  // The 2px rule is what carries the state either way, so it stays in both schemes.
-  await expect(wash).toHaveCSS("box-shadow", /2px 0px 0px 0px inset$/);
+  // The rule is what carries the state either way, so it stays in both schemes: a free-standing 3 x 18 pill inside the row's padding,
+  // never a sliver cut by the row's radius.
+  const rule = await wash.evaluate((el) => {
+    const style = getComputedStyle(el, "::before");
+    return { content: style.content, width: style.width, height: style.height, left: style.left, radius: style.borderTopLeftRadius };
+  });
+  expect(rule).toEqual({ content: '""', width: "3px", height: "18px", left: "3px", radius: "2px" });
 });
 
 test("the open row's second rank clears 4.5:1 on its own wash, in both schemes", async ({ page }) => {
@@ -996,27 +1001,31 @@ test("a run's mark holds still and swells on the one working clock", async ({ pa
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "slow working mark");
-  const ring = page.locator(".session .working-ring").first();
+  // A harness-led row with a subline draws the run on its avatar tile's ring (::after); any other row draws the 10px working ring.
+  const tile = page.locator(".session.has-avatar.is-working > .session-harness").first();
+  const onTile = (await tile.count()) > 0;
+  const ring = onTile ? tile : page.locator(".session .working-ring").first();
   await expect(ring).toBeVisible();
-  const marks = await page.evaluate(() => {
+  const marks = await page.evaluate((onTile) => {
     const pulse = getComputedStyle(document.documentElement).getPropertyValue("--dur-pulse").trim();
-    const ring = document.querySelector(".session .working-ring");
+    const ring = onTile ? document.querySelector(".session.has-avatar.is-working > .session-harness") : document.querySelector(".session .working-ring");
+    const pseudo = onTile ? "::after" : undefined;
     const dot = document.querySelector(".status.status-running");
     const stop = document.querySelector(".round-btn.is-stop");
-    const read = (el: Element | null) => (el ? { name: getComputedStyle(el).animationName, duration: getComputedStyle(el).animationDuration } : null);
+    const read = (el: Element | null, part?: string) => (el ? { name: getComputedStyle(el, part).animationName, duration: getComputedStyle(el, part).animationDuration } : null);
     const readDot = dot ? { name: getComputedStyle(dot, "::before").animationName, duration: getComputedStyle(dot, "::before").animationDuration } : null;
-    return { pulse, ring: read(ring), dot: readDot, stop: read(stop) };
-  });
+    return { pulse, ring: read(ring, pseudo), dot: readDot, stop: read(stop) };
+  }, onTile);
   expect(marks.ring, "the sidebar row has a working ring").not.toBeNull();
   // One language: a still mark swelling on the app's working clock, never a spinner beside it.
   expect(marks.ring!.name).toBe("working-pulse");
   expect(marks.ring!.duration).toBe(marks.pulse);
   // The whole ring pulses: a bright quarter over a faint track only said "moving" while the quarter moved, and this
   // swell never turns it, so a still arc read as the letter C.
-  const drawn = await ring.evaluate((el) => {
-    const style = getComputedStyle(el);
+  const drawn = await ring.evaluate((el, onTile) => {
+    const style = getComputedStyle(el, onTile ? "::after" : undefined);
     return [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor];
-  });
+  }, onTile);
   expect(new Set(drawn).size, "every side of the ring takes the same ink").toBe(1);
   expect(drawn[0], "and that ink is the mark's own colour").not.toBe("rgba(0, 0, 0, 0)");
   expect(marks.dot, "the header's running dot").not.toBeNull();
