@@ -59,7 +59,46 @@ open_string_enum!(RestartSetting, "camelCase", {
     AcpAgents => "acpAgents",
     HarnessLaunch => "harnessLaunch",
     HarnessInstances => "harnessInstances",
+    // Reserved protocol words. TS applies role and limit edits while the server runs.
+    Orchestration => "orchestration",
+    OrchestrationRoles => "orchestrationRoles",
 });
+
+/// One delegation role under `orchestration.roles`. Optional fields absent in config.yml stay absent;
+/// native clients can seed a role editor without inventing execution defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DelegationRoleSettings {
+    pub id: String,
+    pub route: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<RoleAccess>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<RoleIsolation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_harness: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_per_task: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_concurrent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_per_session: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
+}
+
+pub type DelegationRolePatch = DelegationRoleSettings;
+
+open_string_enum!(RoleAccess, "kebab-case", { ReadOnly => "read-only", Write => "write" });
+open_string_enum!(RoleIsolation, "snake_case", { None => "none", Worktree => "worktree" });
 
 /// An ACP agent's command and variable names. Variable values never cross this boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +218,8 @@ pub struct SettingsValues {
     pub orchestration_allowed_models: Vec<String>,
     #[serde(default)]
     pub orchestration_denied_models: Vec<String>,
+    #[serde(default)]
+    pub orchestration_roles: Vec<DelegationRoleSettings>,
     #[serde(default = "default_true")]
     pub desktop_background: bool,
     #[serde(default)]
@@ -259,6 +300,7 @@ mod tests {
                 "sidebarStyle": "separated", "toolStyle": "lines", "statusPlace": "panel", "font": "system",
                 "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
                 "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
+                "orchestrationRoles": [{"id":"explorer","route":"Read paths.","access":"read-only","isolation":"none","harness":"pi","model":"acme/good","maxDepth":0}],
                 "acpAgents": [{"id":"gemini","name":"Gemini","command":"gemini","args":["--acp"],"envNames":["GEMINI_API_KEY"],"authMethod":null,"futureAgent":1}],
                 "harnessLaunch": [{"id":"claude","command":"/opt/claude","args":[],"envNames":["ANTHROPIC_API_KEY"],"commandFromEnv":null,"takesArgs":true,"takesEnv":true}],
                 "harnessInstances": [{"id":"claude-work","of":"claude","name":"Work"}],
@@ -278,6 +320,11 @@ mod tests {
         assert_eq!(settings.extra["futureServer"], json!({"kept":true}));
         assert_eq!(settings.values.extra["futureValue"], json!([1,2]));
         assert_eq!(settings.values.acp_agents[0].extra["futureAgent"], json!(1));
+        assert_eq!(settings.values.orchestration_roles[0].id, "explorer");
+        assert_eq!(settings.values.orchestration_roles[0].access, Some(RoleAccess::ReadOnly));
+        assert_eq!(settings.values.orchestration_roles[0].max_depth, Some(0));
+        let minimal = DelegationRolePatch { id: "reviewer".into(), route: "Review changes.".into(), ..Default::default() };
+        assert_eq!(serde_json::to_value(minimal).unwrap(), json!({"id":"reviewer","route":"Review changes."}), "the editor never invents executor defaults");
         let instance: HarnessInstancePatch = serde_json::from_value(json!({"id":"claude-work", "of":"claude", "name":"Work"})).unwrap();
         assert_eq!(instance, HarnessInstanceSettings { id: "claude-work".into(), of: "claude".into(), name: "Work".into(), extra: Default::default() });
         assert_eq!(serde_json::to_value(instance).unwrap(), json!({"id":"claude-work", "of":"claude", "name":"Work"}));
@@ -305,6 +352,7 @@ mod tests {
             serde_json::to_value(NormalizerBackend::Jev).unwrap(),
             serde_json::to_value(NormalizerBackend::WorkersAiClefFlash).unwrap(),
             serde_json::to_value(RestartSetting::AllowedTailscaleUsers).unwrap(),
+            serde_json::to_value(RestartSetting::OrchestrationRoles).unwrap(),
         ];
         for value in values {
             match value.as_str().unwrap() {
@@ -320,6 +368,7 @@ mod tests {
                 "jev" => assert_eq!(serde_json::from_value::<NormalizerBackend>(value).unwrap(), NormalizerBackend::Jev),
                 "workers-ai-clef-flash" => assert_eq!(serde_json::from_value::<NormalizerBackend>(value).unwrap(), NormalizerBackend::WorkersAiClefFlash),
                 "allowedTailscaleUsers" => assert_eq!(serde_json::from_value::<RestartSetting>(value).unwrap(), RestartSetting::AllowedTailscaleUsers),
+                "orchestrationRoles" => assert_eq!(serde_json::from_value::<RestartSetting>(value).unwrap(), RestartSetting::OrchestrationRoles),
                 word => panic!("missing round-trip case for {word}"),
             }
         }

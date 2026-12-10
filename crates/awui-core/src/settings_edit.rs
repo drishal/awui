@@ -319,6 +319,59 @@ fn replace_launch_blocks(lines: &mut Vec<String>, launch: &[(String, crate::user
     }
     Ok(())
 }
+/// Replace `orchestration.roles` in its own block. The reference YAML writer re-renders every key
+/// in this block (including spacing in inline lists); siblings keep their order and all keys outside
+/// `roles` keep their parsed values. Empty roles leave no key, and an empty block disappears.
+fn replace_orchestration_roles(lines: &mut Vec<String>, roles: &[awui_api::DelegationRoleSettings]) -> Result<(), SettingsError> {
+    let Some((section_start, section_end)) = block_range(lines, "orchestration") else {
+        if roles.is_empty() { return Ok(()); }
+        let rendered = rendered_key("orchestration", serde_json::json!({"roles": roles}))?;
+        lines.extend(rendered.lines().map(str::to_string));
+        normalize_orchestration_inline_lists(lines);
+        return Ok(());
+    };
+    let roles_at = (section_start + 1..section_end).find_map(|at| {
+        (lines[at].trim_end() == "  roles:" || lines[at].starts_with("  roles: ")).then_some(at)
+    });
+    if let Some(from) = roles_at {
+        let mut end = from + 1;
+        // Sequence entries under the two-space key are also nested content; stop only at the next sibling key.
+        while end < section_end && (lines[end].starts_with("  ") || lines[end].trim().is_empty()) { end += 1; }
+        lines.drain(from..end);
+    }
+    let (current_start, current_end) = block_range(lines, "orchestration").expect("the orchestration block still exists");
+    if roles.is_empty() {
+        if !lines[current_start + 1..current_end].iter().any(|line| !line.trim().is_empty()) { lines.drain(current_start..current_end); }
+        return Ok(());
+    }
+    let rendered = rendered_key("roles", serde_json::to_value(roles).map_err(|error| SettingsError::schema(error.to_string()))?)?;
+    let added = rendered.lines().map(|line| if line.trim().is_empty() { String::new() } else { format!("  {line}") }).collect::<Vec<_>>();
+    // Insert after the existing members, which have all survived the removal above.
+    lines.splice(current_end..current_end, added);
+    normalize_orchestration_inline_lists(lines);
+    Ok(())
+}
+
+/// Inline model globs in this block correspond to YAML flow nodes that `yaml` puts through JSON.
+/// Keep the form inline, including its conventional spaces, without treating values as YAML text.
+fn normalize_orchestration_inline_lists(lines: &mut [String]) {
+    for line in lines {
+        let Some((key, after)) = line.split_once(':') else { continue };
+        if key != "  allowedModels" && key != "  deniedModels" { continue; }
+        let text = after.trim();
+        if !(text.starts_with('[') && text.ends_with(']')) { continue; }
+        let parsed = serde_norway::from_str::<serde_json::Value>(text).ok();
+        let Some(entries) = parsed.and_then(|value| value.as_array().cloned()) else { continue };
+        let values = entries.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>();
+        if values.len() != entries.len() { continue; }
+        let joined = values.iter().map(|value| {
+            let needs_quotes = value.is_empty() || value.contains([':', '#', ',', '[', ']', '{', '}', '"', '\'']) || value.trim() != *value || value.starts_with(['-', '?', '!', '&', '*']);
+            if needs_quotes { serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\"")) } else { (*value).to_string() }
+        }).collect::<Vec<_>>();
+        *line = format!("{key}: [ {} ]", joined.join(", "));
+    }
+}
+
 /// Replace `harnesses.instances` without disturbing its siblings, and render the list
 /// exactly as config.yml holds it, without disturbing the other members of `harnesses:`.
 fn replace_instances(lines: &mut Vec<String>, entries: &[crate::user_config::HarnessInstance]) -> Result<(), SettingsError> {
@@ -707,13 +760,9 @@ pub fn write_patch(
             continue;
         }
         if name == "orchestrationRoles" {
-            let roles = serde_json::from_value::<Vec<awui_orchestrate::roles::DelegationRole>>(value.clone()).map_err(|error| SettingsError::schema(format!("orchestrationRoles: {error}")))?;
-            let mut block = working.orchestration.clone().unwrap_or_default();
-            block.roles = roles;
-            working.orchestration = Some(block.clone());
-            let json = serde_json::to_value(block).map_err(|error| SettingsError::schema(error.to_string()))?;
-            let rendered = rendered_key("orchestration", json)?;
-            replace_block(&mut lines, "orchestration", Some(rendered));
+            let roles = awui_api::delegation_roles_patch(value).map_err(SettingsError::schema)?;
+            let roles = serde_json::from_value::<Vec<awui_api::DelegationRoleSettings>>(serde_json::Value::Array(roles)).map_err(|error| SettingsError::schema(error.to_string()))?;
+            replace_orchestration_roles(&mut lines, &roles)?;
             continue;
         }
         if let Some(key) = normalizer_secret(name) {
@@ -941,9 +990,8 @@ pub fn needs_restart(
         out.push("harnessLaunch");
     }
     if crate::user_config::instance_settings(after) != running.harness_instances { out.push("harnessInstances"); }
-    // The current Rust HTTP process receives these only on its startup snapshot, as it does launches.
-    if crate::user_config::orchestration_limits(Some(after)) != running.orchestration { out.push("orchestration"); }
-    if after.orchestration.as_ref().map_or(&[] as &[awui_orchestrate::roles::DelegationRole], |block| &block.roles) != running.roles.as_slice() { out.push("orchestrationRoles"); }
+    // The orchestration service reads limits and roles from config.yml for each invocation,
+    // so neither a role nor a limit edit waits for a restart (as `pending` in settings.ts).
     out
 }
 
@@ -1330,7 +1378,7 @@ mod tests {
         let saved = crate::user_config::read_user_config(file.parent()).expect("read").expect("file").config;
         let roles = &saved.orchestration.as_ref().expect("block").roles;
         assert_eq!(roles.len(), 1);
-        assert_eq!(roles[0].access, awui_orchestrate::types::Access::ReadOnly);
+        assert_eq!(roles[0].access, Some(awui_api::RoleAccess::ReadOnly));
         let updated = write_patch(&file, &serde_json::from_value(serde_json::json!({"orchestrationEnabled": false})).expect("patch")).expect("save preserves roles");
         assert_eq!(updated.orchestration.as_ref().expect("block").roles, *roles);
         assert_eq!(updated.launch[0].1.command.as_deref(), Some("pi-dev"));

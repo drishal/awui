@@ -191,7 +191,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         let read = awui_core::user_config::read_user_config(service_settings.as_deref()).ok().flatten();
         let config = read.as_ref().map(|read|&read.config);
         (awui_core::user_config::orchestration_limits(config),
-         config.and_then(|config|config.orchestration.as_ref()).map(|orch|orch.roles.clone()).unwrap_or_default())
+         config.and_then(|config|config.orchestration.as_ref()).map(|orch|orch.delegation_roles()).unwrap_or_default())
     };
     options.orchestration = Some(awui_http::orchestration::OrchestrationService::open(options.chats.clone(), options.adapters.clone(), &config.state_dir, address.port(), std::sync::Arc::new(service_settings), options.log.clone()).await.map_err(|error|ServeError::new(format!("awui: orchestration could not start: {error}")))?);
     let (router, app_state) = build_app(options, invites, boards, prompts);

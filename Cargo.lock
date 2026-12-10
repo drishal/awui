@@ -126,6 +126,7 @@ dependencies = [
 name = "awui-core"
 version = "0.1.0"
 dependencies = [
+ "awui-api",
  "awui-orchestrate",
  "base64 0.22.1",
  "libc",

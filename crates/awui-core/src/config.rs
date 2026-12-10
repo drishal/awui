@@ -436,7 +436,7 @@ pub fn load_config(env: &Env, file: Option<&UserConfig>) -> Result<ServerConfig,
         config_dir,
         state_dir,
         orchestration: crate::user_config::orchestration_limits(file),
-        roles: file.map(|config| config.orchestration.as_ref().map(|orchestration| orchestration.roles.clone()).unwrap_or_default()).unwrap_or_default(),
+        roles: file.map(|config| config.orchestration.as_ref().map(|orchestration| orchestration.delegation_roles()).unwrap_or_default()).unwrap_or_default(),
         home,
     })
 }

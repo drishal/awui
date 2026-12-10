@@ -1683,6 +1683,7 @@ fn settings_values(state: &AppState) -> serde_json::Value {
         "orchestrationEnabled": c.orchestration.as_ref().and_then(|o| o.enabled).unwrap_or(true),
         "orchestrationAllowedModels": c.orchestration.as_ref().and_then(|o| o.allowed_models.clone()).unwrap_or_default(),
         "orchestrationDeniedModels": c.orchestration.as_ref().and_then(|o| o.denied_models.clone()).unwrap_or_default(),
+        "orchestrationRoles": c.orchestration.as_ref().map(|o| o.roles.clone()).unwrap_or_default(),
         "acpAgents": [],
         "harnessLaunch": awui_core::user_config::launch_settings_values(&c, &state.inner.options.env),
         "harnessInstances": awui_core::user_config::instance_settings(&c),

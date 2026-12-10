@@ -247,11 +247,29 @@ pub struct OrchestrationBlock {
     pub denied_models: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_tools: Option<awui_orchestrate::limits::PrTools>,
+    // The public wire type keeps absent fields absent. Execution defaults belong in
+    // `delegation_roles`, never in a GET/PATCH response or a rewritten config.yml.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<awui_orchestrate::roles::DelegationRole>,
+    pub roles: Vec<awui_api::DelegationRoleSettings>,
 }
 
 impl OrchestrationBlock {
+    /// The executor's resolved records, with its read-only and isolation defaults applied at use.
+    pub fn delegation_roles(&self) -> Vec<awui_orchestrate::roles::DelegationRole> {
+        self.roles.iter().map(|role| awui_orchestrate::roles::DelegationRole {
+            id: awui_orchestrate::RoleId::parse(role.id.clone()).expect("saved role ids are schema-validated"),
+            route: role.route.clone(),
+            prompt: role.prompt.clone().unwrap_or_default(),
+            access: match role.access { Some(awui_api::RoleAccess::Write) => awui_orchestrate::Access::Write, Some(awui_api::RoleAccess::Other(_)) => awui_orchestrate::Access::Write, _ => awui_orchestrate::Access::ReadOnly },
+            isolation: match role.isolation { Some(awui_api::RoleIsolation::Worktree) => awui_orchestrate::Isolation::Worktree, Some(awui_api::RoleIsolation::Other(_)) => awui_orchestrate::Isolation::None, _ => awui_orchestrate::Isolation::None },
+            harness: role.harness.as_ref().and_then(|id| awui_orchestrate::HarnessId::parse(id).ok()),
+            model: role.model.clone(),
+            thinking_level: role.thinking_level.clone(),
+            fallback_harness: role.fallback_harness.as_ref().and_then(|id| awui_orchestrate::HarnessId::parse(id).ok()),
+            limits: awui_orchestrate::roles::RoleLimits { max_per_task: role.max_per_task, max_concurrent: role.max_concurrent, max_per_session: role.max_per_session, max_depth: role.max_depth },
+        }).collect()
+    }
+
     /// Apply the TypeScript defaults without changing the stored optional block.
     pub fn effective_limits(&self) -> awui_orchestrate::limits::OrchestrationLimits {
         let defaults = awui_orchestrate::limits::OrchestrationLimits::default();
@@ -266,6 +284,11 @@ impl OrchestrationBlock {
     }
 
     fn validate(&self) -> Result<(), String> {
+        // Open future words belong to client DTOs, not saved execution: never silently widen
+        // an unrecognized access mode or silently discard an unrecognized isolation requirement.
+        for role in &self.roles {
+            if matches!(role.access, Some(awui_api::RoleAccess::Other(_))) || matches!(role.isolation, Some(awui_api::RoleIsolation::Other(_))) { return Err(format!("orchestration.roles: role {} has an unknown access or isolation mode", role.id)); }
+        }
         for (name, value, low, high) in [
             ("maxChildrenPerChat", self.max_children_per_chat, 1, 32), ("maxTasksPerChat", self.max_tasks_per_chat, 1, 500),
             ("maxLiveTasks", self.max_live_tasks, 1, 64), ("maxDepth", self.max_depth, 0, 4),
@@ -281,7 +304,7 @@ impl OrchestrationBlock {
                 return Err(format!("orchestration.{key} must contain at most 64 harness/model globs"));
             }
         }
-        awui_orchestrate::roles::validate_roles(&self.roles, &self.effective_limits()).map_err(|error| format!("orchestration.roles: {error}"))
+        awui_orchestrate::roles::validate_roles(&self.delegation_roles(), &self.effective_limits()).map_err(|error| format!("orchestration.roles: {error}"))
     }
 }
 

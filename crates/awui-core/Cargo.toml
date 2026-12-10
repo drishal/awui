@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+awui-api.workspace = true
 awui-orchestrate.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -367,6 +367,8 @@ fn restart_label(setting: &RestartSetting) -> &str {
         RestartSetting::AcpAgents => "ACP agents",
         RestartSetting::HarnessLaunch => "agent commands and environments",
         RestartSetting::HarnessInstances => "agent instances",
+        RestartSetting::Orchestration => "delegation limits",
+        RestartSetting::OrchestrationRoles => "delegation roles",
         RestartSetting::Other(value) => value,
     }
 }
