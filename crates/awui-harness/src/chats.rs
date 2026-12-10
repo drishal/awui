@@ -13,6 +13,7 @@ pub use awui_orchestrate::lifecycle::DelegateRequest;
 /// An in-process harness's only delegation transport: the server turns the event into the
 /// same stored task its token-gated endpoint creates, rather than a shadow in-memory row.
 pub type ToolEnvHook = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
+pub type RenderEnvHook = Arc<dyn Fn(&str) -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
 use crate::types::{Adapter, LiveChat};
@@ -130,6 +131,9 @@ struct State {
     /// Set on a delegated child: who started it, so its header says where it came from.
     lineage: Option<Value>,
     disposed_reason: Option<String>,
+    /// A secret form's answered value, used only to refuse its repetition in bot memory.
+    /// Bounded and in-memory only: it never enters snapshots or a transcript.
+    secret_answers: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1061,6 +1065,15 @@ impl Chat {
             };
             request
         };
+        if request.get("secret").and_then(Value::as_bool) == Some(true)
+            && answer.get("kind").and_then(Value::as_str) == Some("input")
+            && let Some(value) = answer.get("value").and_then(Value::as_str).map(str::trim).filter(|value| value.len() >= 8)
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.secret_answers.push(value.to_string());
+            let excess = state.secret_answers.len().saturating_sub(32);
+            state.secret_answers.drain(..excess);
+        }
         // A reason belongs only with this approval's Deny, never beside another answer: it is an
         // explanation of a refusal, never a second implicit approval.
         if let Some(reason) = denial_reason
@@ -1120,6 +1133,9 @@ impl Chat {
     /// Bind only a server-chosen bot identity; it is never accepted from a tool argument.
     pub fn attach_bot(&self,id:&str,name:&str,harness:&str){if let Ok(mut bot)=self.bot.lock(){*bot=Some((id.into(),name.into(),harness.into()));}}
     pub fn bot_identity(&self)->Option<(String,String,String)>{self.bot.lock().ok()?.clone()}
+    /// A memory editor can refuse an exact secret the person typed into a form.
+    /// Values never leave the server through this accessor's public callers.
+    pub fn secret_values(&self) -> Vec<String> { self.state.lock().map(|state|state.secret_answers.clone()).unwrap_or_default() }
     /// Replace the already-answered card's effect text, not its explicit user choice.
     pub fn settle_orchestration_request(&self,id:&str,outcome:&str){
         let Some(item)=self.items().into_iter().position(|item|item["kind"]=="request"&&item["request"]["id"]==id)else{return};
@@ -1795,6 +1811,10 @@ impl Chat {
                     }
                     // A plan handed over for review is shown as a card, not as a tool row
                     // with JSON arguments: its Markdown lives apart from the 4 KB cut.
+                    // Never trust tool output alone to name a page: render_token checks the tool and shape.
+                    if let Some(render)=crate::render_token::html_render_from_details(&name,&args,&json!({"htmlRender":details.as_ref().and_then(|details|details.get("htmlRender").cloned()).unwrap_or(Value::Null)})) {
+                        item["htmlRender"]=render;
+                    }
                     if let Some(plan) = crate::tool_kind::plan_from_args(&name, Some(&args))
                         .or_else(|| crate::tool_kind::plan_from_details(details.as_ref()))
                     {
@@ -2731,6 +2751,7 @@ pub struct Chats {
     self_ref: std::sync::OnceLock<std::sync::Weak<Chats>>,
     delegate_hook: std::sync::OnceLock<DelegateHook>,
     tool_env_hook: std::sync::OnceLock<ToolEnvHook>,
+    render_env_hook:std::sync::OnceLock<RenderEnvHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
 }
 
@@ -2767,6 +2788,7 @@ impl Chats {
             self_ref: std::sync::OnceLock::new(),
             delegate_hook: std::sync::OnceLock::new(),
             tool_env_hook: std::sync::OnceLock::new(),
+            render_env_hook:std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
         }
     }
@@ -2802,6 +2824,7 @@ impl Chats {
     }
     /// Mint credentials for an ordinary open; a bare internal open never invokes this hook.
     pub fn set_tool_env_hook(&self, hook: ToolEnvHook) { let _ = self.tool_env_hook.set(hook); }
+    pub fn set_render_env_hook(&self, hook: RenderEnvHook) { let _=self.render_env_hook.set(hook); }
     /// Attach the exact reserved token to its just-created chat, rather than guessing a caller.
     pub fn set_chat_open_hook(&self, hook: ChatOpenHook) { let _ = self.chat_open_hook.set(hook); }
     /// Bind the exact reserved token to the registry's own chat id after registration.
@@ -2869,6 +2892,10 @@ impl Chats {
             }
             options
         });
+        if let Some(hook)=self.render_env_hook.get().and_then(|hook|hook(&chat_id)) {
+            let env=options.tool_env.get_or_insert_with(Vec::new);
+            for (name,value) in hook {if let Some(existing)=env.iter_mut().find(|(own,_)|own==&name){existing.1=value}else{env.push((name,value));}}
+        }
         let orchestration_token = if bare_launch { None } else { options.tool_env.as_ref().and_then(|env| env.iter().find(|(name, _)| name == "AWUI_ORCH_TOKEN").map(|(_, token)| token.clone())) };
         options.deferred = resume.is_some() && !history.is_empty();
         let (live, mut rx) = adapter.open(resume,std::path::Path::new(&workspace.path),options.clone());
@@ -2930,6 +2957,7 @@ impl Chats {
                 delegated: Vec::new(),
                 lineage: None,
                 disposed_reason: None,
+                secret_answers: Vec::new(),
             }),
             log: Mutex::new(Log {
                 frames: std::collections::VecDeque::new(),

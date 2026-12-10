@@ -12,6 +12,7 @@ pub mod pressure;
 pub mod process;
 pub mod github;
 pub mod image_store;
+pub mod html_render;
 pub mod pr_shared;
 pub mod pr_tour;
 pub mod pr_watches;

@@ -67,7 +67,7 @@ impl Fixture {
 }
 fn lead(app:&Fixture)->MemberRecord {
     let bot=app.state.boards().bots().into_iter().next().unwrap();
-    MemberRecord{id:"lead".into(),bot_id:bot.id.clone(),handle:"atlas".into(),rank:0,can_lead:true,consultable:true,consultants:Vec::new()}
+    MemberRecord{id:"lead".into(),bot_id:bot.id.clone(),handle:"atlas".into(),rank:0,can_lead:true,consultable:true,consultants:Vec::new(),enabled:true,native_session:None,delivered_seq:0,session_revision:0}
 }
 async fn settled(chat:&Arc<Chat>) {
     let began=Instant::now();
@@ -118,7 +118,7 @@ async fn a_bot_target_owns_its_native_session() {
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn a_room_target_posts_into_the_board_queue_without_opening_a_chat() {
     let app=fixture().await;
-    let room=app.state.boards().create_room("Night work",None,"project","repo",&[lead(&app)]).unwrap();
+    let room=app.state.boards().create_room("Night work",None,"project","repo",&app.workspace.path,&[lead(&app)]).unwrap();
     let routine=app.save_routine("room",Some(room.id.clone()),None).await;
     let before=app.state.chats().list().len();
     let launched=awui_http::runtime_runs::run_now(&app.state,&routine,"What got done today?").await.unwrap();

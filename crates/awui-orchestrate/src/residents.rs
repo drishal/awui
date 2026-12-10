@@ -85,17 +85,36 @@ pub fn redact_note(input: &str) -> String {
     out
 }
 fn redact_private_keys(input: &str) -> String {
-    let Some(start) = input.find("-----BEGIN ") else { return input.into(); };
-    let Some(header_end) = input[start..].find("PRIVATE KEY-----") else { return input.into(); };
-    let prefix = "-----END ";
-    let close = "PRIVATE KEY-----";
-    let after = header_end + close.len();
-    let end = input[after..].find(prefix).and_then(|end| {
-        let key = after + end + prefix.len();
-        input[key..].find(close).map(|offset| key + offset + close.len())
-    }).unwrap_or(input.len());
-    format!("{}[redacted credential]{}", &input[..start], &input[end..])
+    // The body is removed whether its closing marker is present or the document was cut off.
+    Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)")
+        .expect("constant regex").replace_all(input, "[redacted credential]").into_owned()
 }
+
+/// Bot-memory writes exercise two shapes beyond the resident import's redaction:
+/// base64 beneath a private-key header, and prose naming a passphrase with a digit.
+pub fn looks_credential_shaped(input: &str) -> bool {
+    if redact_note(input) != input { return true; }
+    if input.contains("PRIVATE KEY-----") {
+        return input.lines().any(|line|{
+            let text=line.trim();
+            text.len()>=8 && text.bytes().all(|byte|byte.is_ascii_alphanumeric()||matches!(byte,b'+'|b'/'|b'=')) && text.bytes().any(|byte|byte.is_ascii_digit())
+        });
+    }
+    let pattern=Regex::new(r#"(?i)^\s*(?:sudo\s+)?(?:password|passphrase|secret|token|api[_ -]?key)\s+is\s+["']?[^\s"']*[0-9][^\s"']*["']?\s*$"#).expect("constant regex");
+    pattern.is_match(input)
+}
+
+/// Whether a row repeats a live form answer or a credential-named environment value.
+/// Values stay in this process; only fixed refusal text reaches the wire.
+pub fn contains_live_secret(text:&str, chat_values:&[String]) -> bool {
+    if looks_credential_shaped(text) { return true; }
+    if chat_values.iter().any(|value|value.len()>=8 && !value.is_empty() && text.contains(value)) { return true; }
+    std::env::vars().any(|(name,value)|{
+        let name=name.to_ascii_lowercase();
+        value.len()>=8 && ["key","token","secret","password","pat"].iter().any(|word|name.contains(word)&&!(word==&"pat"&&name.contains("path"))) && text.contains(&value)
+    })
+}
+
 fn clip_chars(text: &str, limit: usize) -> String { text.chars().take(limit).collect() }
 
 #[derive(Debug, thiserror::Error)]
@@ -260,6 +279,15 @@ mod tests {
         let pem = "before\n-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\nafter";
         assert_eq!(redact_note(pem), "before\n[redacted credential]\nafter");
     }
+    #[test]
+    fn memory_shapes_redact_private_keys_prose_and_live_form_values() {
+        assert!(looks_credential_shaped("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk"));
+        assert!(looks_credential_shaped("the sudo password is hunter2"));
+        assert!(!looks_credential_shaped("The password is stored in your keychain, never here."));
+        assert!(contains_live_secret("the answer uses a live value", &["a live value".into()]));
+        assert!(!contains_live_secret("a plain memory preference", &[]));
+    }
+
     #[test]
     fn a_resumed_resident_reuses_its_identity_and_redacts_bounded_notes() {
         let mut store = ResidentStore::memory();

@@ -40,6 +40,23 @@ fn chunk_delay() -> Duration {
     }
 }
 
+/// A fixture runs its render extension against the same real HTTP endpoint the extension uses.
+fn post_render(endpoint:&str,token:&str,body:&serde_json::Value)->Result<serde_json::Value,String>{
+    use std::io::{Read,Write};
+    let rest=endpoint.strip_prefix("http://").ok_or_else(||"The render endpoint is not loopback HTTP".to_string())?;
+    let (authority,path)=rest.split_once('/').ok_or_else(||"The render endpoint has no route".to_string())?;
+    let path=format!("/{path}");
+    let mut stream=std::net::TcpStream::connect(authority).map_err(|error|error.to_string())?;
+    let options=serde_json::json!({"html":body["html"],"title":body["title"],"height":body["height"]});
+    let request=format!("POST {path} HTTP/1.1\r\nHost: {authority}\r\nX-Awui-Render-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{options}",options.to_string().len());
+    stream.write_all(request.as_bytes()).map_err(|error|error.to_string())?;
+    let mut response=String::new();stream.read_to_string(&mut response).map_err(|error|error.to_string())?;
+    let status=response.split_once(' ').and_then(|(_,rest)|rest.split_once(' ')).map(|(status,_)|status).unwrap_or("");
+    let body=response.split_once("\r\n\r\n").map(|(_,body)|body).unwrap_or("");
+    if status!="200" {return Err(format!("render endpoint returned {status}"));}
+    serde_json::from_str(body).map_err(|error|error.to_string())
+}
+
 /// A harness whose chats run scripts.
 #[derive(Debug, Clone)]
 pub struct FakeAdapter {
@@ -54,6 +71,8 @@ pub struct FakeAdapter {
     hidden_sessions: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Test-only credential capture, skipped in production.
     pub credential_recorder: Option<std::sync::Arc<std::sync::Mutex<Vec<Vec<(String,String)>>>>>,
+    /// Stand-in render tool's private state root, set by the fixture as the extension's server does.
+    pub render_root: Option<std::path::PathBuf>,
 }
 
 impl Default for FakeAdapter {
@@ -65,6 +84,7 @@ impl Default for FakeAdapter {
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
             credential_recorder: None,
+            render_root:None,
         }
     }
 }
@@ -104,8 +124,12 @@ impl FakeAdapter {
             meta: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             hidden_sessions: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())),
             credential_recorder: None,
+            render_root:None,
         }
     }
+
+    /// The stand-in's render extension stores under this server's state directory.
+    pub fn with_render_root(mut self, root: impl Into<std::path::PathBuf>) -> Self { self.render_root=Some(root.into()); self }
 
     /// The status row: always available, and the accent the registry gives the first adapter.
     pub fn status(&self) -> HarnessStatus {
@@ -144,6 +168,7 @@ impl FakeAdapter {
             FakeChat {
                 adapter: self.clone(),
                 native_id,
+                render_endpoint:None,
                 tx,
                 todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 forms: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -180,6 +205,23 @@ const FAKE_PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABgElE
 /// has, and is absent when it has none.
 const FENCED_THOUGHT: &str = "Comparing the two definitions:\n\n```nix\nservices.udev.extraRules = ''\n  SUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_MODEL}==\"ACCENTUM_Plus\"\n'';\n```\n\nThe rule on its own says the same:\n\n```\nSUBSYSTEM==\"sound\", KERNEL==\"card*\", ENV{ID_MODEL}==\"ACCENTUM_Plus\"\n```\n\nEither form works.";
 
+/// Scenario words belong to a Board envelope's current request, not its protocol charter.
+fn board_task(text:&str)->Option<&str>{
+    let rest=text.split("## Current request\n").nth(1)?;
+    Some(rest.split("\n\n## ").next().unwrap_or(rest).trim())
+}
+fn board_identity(text:&str)->(String,String,Vec<String>){
+    let field=|name:&str|text.lines().find_map(|line|line.strip_prefix(&format!("{name}: ")).map(str::trim).map(str::to_string));
+    let permitted=text.lines().filter_map(|line|line.strip_prefix("- @").and_then(|rest|rest.split(" (").next()).map(str::to_string)).collect();
+    (field("Name").unwrap_or_else(||"Fake".into()),field("Handle").unwrap_or_else(||"fake".into()),permitted)
+}
+/// Board's short answer, with no hidden charter echoed into the room transcript.
+fn board_say(send:&dyn Fn(HarnessEvent),model:&str,body:String){
+    let output=body.len().div_ceil(4) as u64;
+    send(HarnessEvent::AssistantStart{model:Some(model.to_string())});
+    for chunk in chunks(&body,24){send(HarnessEvent::AssistantDelta{field:DeltaField::Text,delta:chunk});}
+    send(HarnessEvent::AssistantEnd{text:body,thinking:String::new(),error:None,usage:Some(crate::types::StepUsage{input:1200,output,cache_read:0,cache_write:0,cost:Some(0.0013)})});
+}
 fn new_session_id() -> String {
     let bytes: [u8; 8] = rand::random();
     format!(
@@ -300,6 +342,7 @@ const CODEMODE_SOURCE: &str = "// Find where the session list is sorted, then ch
 pub struct FakeChat {
     pub adapter: FakeAdapter,
     pub native_id: String,
+    render_endpoint:Option<(String,String)>,
     tx: mpsc::UnboundedSender<HarnessEvent>,
     /// The list a "todo" run writes, and the list a chat reads back.
     todos: std::sync::Arc<std::sync::Mutex<Vec<TodoItem>>>,
@@ -433,6 +476,10 @@ impl Adapter for FakeAdapter {
             let _=&options;
         }
         let (mut chat, rx) = FakeAdapter::open(self, resume);
+        chat.render_endpoint=options.tool_env.as_ref().and_then(|env| {
+            let get=|name:&str|env.iter().find(|(key,_)|key==name).map(|(_,value)|value.to_string());
+            Some((get("AWUI_RENDER_URL")?,get("AWUI_RENDER_TOKEN")?))
+        });
         chat.cwd = cwd.to_string_lossy().to_string();
         if let Ok(mut meta) = self.meta.lock() {
             meta.insert(chat.native_id.clone(), (chat.cwd.clone(), now_millis()));
@@ -731,6 +778,9 @@ impl FakeChat {
         let bloat_turns = std::sync::Arc::clone(&self.turns);
         let answers = std::sync::Arc::clone(&self.answers);
         let forms = std::sync::Arc::clone(&self.forms);
+        let board_forms=forms.clone();
+        let board_state=self.adapter.render_root.clone();
+        let board_render=self.render_endpoint.clone();
         let interactive = self.adapter.capabilities().supports_interactive_requests;
         let run_gen = std::sync::Arc::clone(&self.run_gen);
         let generation = run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -757,6 +807,58 @@ impl FakeChat {
                 interjected: false,
             });
             send(HarnessEvent::Busy);
+            if word(&text,"htmlrender")||word(&text,"roomwork") {
+                let document=serde_json::json!({"html":"<html><body><h1>Team report</h1></body></html>","title":"Team report","height":400});
+                let page=board_render.as_ref().and_then(|(url,token)|post_render(url,token,&document).ok()).or_else(||board_state.as_ref().and_then(|root|awui_core::html_render::save(root,document["html"].as_str().unwrap_or(""),"Team report",400.0).ok()));
+                if let Some(page)=page {
+                    let reference=serde_json::json!({"id":page["id"],"title":"Team report","height":400});
+                    let id="fake-render-1".to_string();
+                    send(HarnessEvent::ToolStart{tool_call_id:id.clone(),name:"render_html".into(),args:serde_json::json!({"title":"Team report"})});
+                    send(HarnessEvent::ToolEnd{tool_call_id:id,output:"Published Team report".into(),is_error:false,details:Some(serde_json::json!({"htmlRender":reference}))});
+                }
+                if word(&text,"htmlrender") {board_say(&send,&model_name,"Published Team report.".into());send(HarnessEvent::Settled);return;}
+            }
+            if let Some(task)=board_task(&text).map(str::to_string){
+                let (name,handle,permitted)=board_identity(&text);
+                if word(&task,"roomwork") {
+                    board_say(&send,&model_name,format!("{name} (@{handle}) read the report; nothing blocks the plan."));
+                    send(HarnessEvent::Settled);
+                    return;
+                }
+                let body=if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("formquestion")) {
+                    let id="fake-form-1";
+                    let form=r#"<form><p><b>Which models are safe to delete?</b></p><label>Notes <input type="text" name="notes"></label><label>Count <input type="number" name="count" min="1" max="10" value="2"></label></form>"#;
+                    if let Ok(mut forms)=board_forms.lock(){forms.insert(id.into(),form.into());}
+                    send(HarnessEvent::Request(crate::types::InteractionRequest{id:id.into(),kind:"form".into(),title:"Answer the form".into(),message:None,options:None,option_details:None,secret:None,created_at:now_millis()}));
+                    let Some(answer)=wait_for_answer(&answers,id,generation,&run_gen).await else{return;};
+                    Some(format!("Submitted: {}",answer["data"]))
+                } else if word(&task,"slow") {
+                    for _ in 0..40 {
+                        if run_gen.load(std::sync::atomic::Ordering::SeqCst)!=generation{return;}
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                    Some(format!("Echo from {name}: {task}"))
+                } else if word(&task,"roomtwice") {
+                    Some(format!("Answer from {name} (@{handle}) about: {}",task.chars().take(80).collect::<String>()))
+                } else if task.split_whitespace().any(|word|word.eq_ignore_ascii_case("ask")) {
+                    let id="fake-ask-1";
+                    send(HarnessEvent::Request(crate::types::InteractionRequest{id:id.into(),kind:"confirm".into(),title:"Allow tool: read".into(),message:Some("The fake agent wants to read README.md".into()),options:None,option_details:None,secret:None,created_at:now_millis()}));
+                    let approved=wait_for_answer(&answers,id,generation,&run_gen).await.as_ref().is_some_and(approves);
+                    Some(if approved{"Approved path.".into()}else{"Denied path.".into()})
+                } else if text.contains("BOARD_CONSULTATION_RESULTS") {
+                    Some(format!("Final answer after consultations: {}",task.chars().take(200).collect::<String>()))
+                } else if text.contains("## Consultations") && word(&task,"consult") {
+                    Some(format!("Consultant answer from {name}: {}",task.chars().take(200).collect::<String>()))
+                } else if task.contains("consult") {
+                    let target=permitted.first().cloned().unwrap_or_else(||"Scout".into());
+                    Some(format!("<<<AWUI_BOARD_CONTROL\n{{\"version\":1,\"action\":\"consult\",\"requests\":[{{\"to\":\"{target}\",\"question\":\"Please weigh in on: {}\"}}]}}\nAWUI_BOARD_CONTROL",task.chars().take(300).collect::<String>()))
+                } else {
+                    Some(format!("Echo from {name}: {}",task.chars().take(200).collect::<String>()))
+                };
+                if let Some(body)=body{board_say(&send,&model_name,body);}
+                send(HarnessEvent::Settled);
+                return;
+            }
             // A handoff's briefing writer: its request carries the whole record, whose words must
             // not run the scripts below. The six headings are the reference's; the failure cases
             // are chosen by words in the record, as its stand-in does.

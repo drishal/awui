@@ -86,6 +86,8 @@ struct Inner {
     terminals: Arc<Terminals>,
     invites: InviteStore,
     guests: GuestStore,
+    render_tokens:std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String,String>>>,
+    pages: crate::pinned_pages::PinnedPages,
     boards: std::sync::Arc<Board>,
     prompts: SavedPrompts,
     security: Arc<Security>,
@@ -153,7 +155,7 @@ impl AppState {
     pub fn new(
         options: AppOptions,
         invites: InviteStore,
-        boards: Board,
+        mut boards: Board,
         prompts: SavedPrompts,
     ) -> Self {
         let state_dir = options.config.state_dir.clone();
@@ -243,7 +245,9 @@ impl AppState {
         };
         chats.set_normalizer(normalizer.clone());
         let orchestration = options.orchestration.clone();
-        let _chats = options.chats.clone();
+        let chats = options.chats.clone();
+        boards.attach_chats(chats.clone());
+        let render_tokens=std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<String,String>::new()));
         let notifier = crate::notify::Notifier::open(&options.config.state_dir);
         let limits = std::sync::Arc::new(crate::limits::Limits::open(&options.config.state_dir));
         let routine_runs = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::RoutineRuns::read(&options.config.state_dir)));
@@ -261,6 +265,8 @@ impl AppState {
                 terminals,
                 invites,
                 guests,
+                render_tokens:render_tokens.clone(),
+                pages:crate::pinned_pages::PinnedPages::open(Some(state_dir.join("pinned-pages.json"))),
                 boards:std::sync::Arc::new(boards),
                 prompts,
                 security,
@@ -300,23 +306,30 @@ impl AppState {
                 *recovered.lock().await=restored;
             });
         }
-        state.install_orchestration_hooks();
+        state.install_chat_hooks();
         if let Some(service)=state.orchestration(){service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
     }
 
-    fn install_orchestration_hooks(&self) {
+    fn install_chat_hooks(&self) {
         let credentials = self.inner.orchestration.clone();
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
-        let Some(service) = self.inner.orchestration.as_ref().cloned() else { return };
-        let launch = service.clone();
+        let render_tokens=self.inner.render_tokens.clone();
+        let port=self.inner.options.config.port;
+        self.chats().set_render_env_hook(std::sync::Arc::new(move |chat_id| {
+            let token=rand::random::<[u8;32]>().iter().map(|byte|format!("{byte:02x}")).collect::<String>();
+            if let Ok(mut tokens)=render_tokens.lock(){tokens.insert(token.clone(),chat_id.to_string());}
+            Some(vec![("AWUI_RENDER_TOKEN".into(),token),("AWUI_RENDER_URL".into(),format!("http://127.0.0.1:{port}/api/render/{chat_id}"))])
+        }));
+        let Some(launch) = self.inner.orchestration.as_ref().cloned() else { return };
+        let delegate=launch.clone();
         self.chats().set_tool_env_hook(std::sync::Arc::new(move || {
             if !launch.enabled() { return None; }
             if let Err(error) = launch.write_catalogue() { eprintln!("awui orchestration catalogue: {error}"); }
             let (token, url) = launch.mint();
             Some(vec![("AWUI_ORCH_TOKEN".into(), token), ("AWUI_ORCH_URL".into(), url), ("AWUI_ORCH_TOOLS_FILE".into(), launch.catalogue_file().to_string_lossy().into_owned())])
         }));
-        self.chats().set_delegate_hook(std::sync::Arc::new(move |parent, request| service.handle_delegate(parent, request)));
+        self.chats().set_delegate_hook(std::sync::Arc::new(move |parent, request| delegate.handle_delegate(parent, request)));
     }
 
     pub fn build(&self) -> &str { &self.inner.build }
@@ -488,6 +501,9 @@ impl AppState {
     pub fn guests(&self) -> &GuestStore {
         &self.inner.guests
     }
+    pub fn pages(&self) -> &crate::pinned_pages::PinnedPages {
+        &self.inner.pages
+    }
 
     pub fn boards(&self) -> &Board {
         &self.inner.boards
@@ -645,21 +661,34 @@ pub fn build_app(
         .route("/api/sessions/marks/bulk", post(set_session_marks))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/bots", get(list_bots).post(create_bot))
+        .merge(crate::memory_routes::routes())
         .route(
             "/api/bots/{id}",
             axum::routing::patch(patch_bot).delete(delete_bot),
         )
+        .route("/api/team-pages/{kind}/{ownerId}", get(crate::page_routes::list))
+        .route("/api/pages", post(crate::page_routes::pin))
+        .route("/api/pages/{kind}/{ownerId}/{renderId}", axum::routing::delete(crate::page_routes::unpin))
+        .route("/api/pages/{kind}/{ownerId}/document/{renderId}", get(crate::page_routes::document))
+        .route("/api/pages/{kind}/{ownerId}/{renderId}/guests", post(crate::page_routes::create_guest))
+        .route("/api/pages/{kind}/{ownerId}/{renderId}/guests/{guestId}", axum::routing::delete(crate::page_routes::revoke_guest))
+        .route("/api/page-guest/redeem", post(crate::page_routes::redeem))
+        .route("/api/page-guest", get(crate::page_routes::guest))
+        .route("/api/page-guest/document/{renderId}", get(crate::page_routes::guest_document))
+        .route("/api/chats/{id}/html-render/{renderId}", get(crate::page_routes::chat_document))
         .route("/api/rooms", get(list_rooms).post(create_room))
         .route("/api/rooms/{id}", get(get_room).patch(patch_room))
         .route("/api/rooms/{id}/usage", get(room_usage))
         .route("/api/rooms/{id}/messages", post(post_room_message))
         .route("/api/rooms/{id}/requests/{requestId}", post(answer_room_request))
+        .route("/api/rooms/{id}/requests/{requestId}/form", get(room_form_document))
         .route("/api/rooms/{id}/requests/{requestId}/answer", post(answer_room_request))
         .route("/api/rooms/{id}/events", get(room_events))
         .route("/api/rooms/{id}/history", get(room_history))
         .route("/api/rooms/{id}/export", get(room_export))
         .route("/api/rooms/{id}/stop", post(room_stop))
         .route("/api/rooms/{id}/queue/{turnId}", axum::routing::delete(room_cancel_queued))
+        .route("/api/rooms/{id}/members", post(room_add_member))
         .route("/api/rooms/{id}/members/{memberId}", axum::routing::delete(room_remove_member).patch(patch_room_member))
         .route("/api/rooms/{id}/members/{memberId}/reset", post(room_reset_member))
         .route("/api/workspaces/{id}/files", get(workspace_files))
@@ -834,6 +863,8 @@ pub fn build_app(
         .route("/api/chats/{id}", get(get_chat))
         .route("/api/chats/{id}/events", get(chat_events))
         .route("/api/presence", post(presence))
+        .route("/api/render", post(render_document))
+        .route("/api/render/{id}", post(render_document))
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/chats/{id}/fork",post(fork_chat))
         .route("/api/chats/{id}/branches",get(chat_branches))
@@ -907,11 +938,12 @@ pub fn public_api_path(path: &str) -> bool {
             | "/api/orchestration/prompts"
             | "/api/orchestration/mcp"
             | "/api/page-guest/redeem"
+            | "/api/page-guest"
             | "/api/guests/redeem"
             | "/api/guest"
             | "/api/guest/history"
             | "/api/guest/messages"
-    ) || path.starts_with("/api/hooks/")
+    ) || path.starts_with("/api/hooks/") || path.starts_with("/api/page-guest/document/")
 }
 
 /// Host trust, then the sign-in gate, then a no-store cache rule on `/api` answers.
@@ -984,6 +1016,9 @@ fn is_own_csp_document(path: &str) -> bool {
         // `default-src 'none'; sandbox` is the point of the proxy, so the global policy must
         // not replace it.
         || path.starts_with("/api/settings/acp/registry/icons/")
+        || path.starts_with("/api/pages/")
+        || path.starts_with("/api/page-guest/document/")
+        || path.starts_with("/api/chats/") && path.contains("/html-render/")
 }
 
 /// The headers helmet sets, plus the Date express always sends.
@@ -2750,6 +2785,26 @@ async fn get_chat(
 }
 
 /// `POST /api/chats/{id}/messages { text }`: accepted, then streamed.
+/// The render tool saves a bounded immutable document to this chat's own store.
+async fn render_document(State(state):State<AppState>,path:Option<axum::extract::Path<String>>,req:Request)->Response {
+    let token=req.headers().get("x-awui-render-token").and_then(|value|value.to_str().ok()).unwrap_or("");
+    let chat_id=path.map(|path|path.0);
+    let chat=state.inner.render_tokens.lock().ok().and_then(|tokens|tokens.get(token).cloned()).and_then(|id|{
+        if chat_id.as_deref().is_some_and(|expected|expected!=id) {None} else {state.chats().get(&id)}
+    });
+    let Some(chat)=chat else{return error_response(StatusCode::FORBIDDEN,"bad_render_token","Not a live chat's render token",None);};
+    let body=match object_body(req,600*1024).await{Ok(body)=>body,Err(response)=>return response};
+    let title=body.get("title").and_then(Value::as_str).unwrap_or("HTML").trim().to_string();
+    let Some(html)=body.get("html").and_then(Value::as_str)else{return error_response(StatusCode::BAD_REQUEST,"bad_render","Empty or oversized HTML document",None);};
+    let Some(height)=body.get("height").and_then(Value::as_f64)else{return error_response(StatusCode::BAD_REQUEST,"bad_render","The page height must be numeric",None);};
+    let reference=match crate::html_render::save(&state.config().state_dir,html,&title,height){Ok(reference)=>reference,Err(error)=>return error_response(StatusCode::BAD_REQUEST,"bad_render",error.as_str(),None)};
+    if let Some((bot_id,_,_))=chat.bot_identity() {
+        let owner=crate::pinned_pages::Owner{kind:crate::pinned_pages::OwnerKind::Bot,id:bot_id.clone()};
+        if let Err(error)=state.pages().add(&owner,reference.clone(),"chat",crate::security::now_ms(),true).await {eprintln!("awui pages: page version could not be saved: {}",error.message);}
+    }
+    Json(json!({"id":reference["id"],"url":format!("/api/chats/{}/html-render/{}",chat.chat_id,reference["id"].as_str().unwrap_or(""))})).into_response()
+}
+
 async fn send_message(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -3246,16 +3301,12 @@ async fn guest_history_route(State(state): State<AppState>, req: Request) -> Res
         Ok(view) => view,
         Err(error) => return guest_refusal(error),
     };
+    let (harness,native)=match state.guests().target(&view.id){Ok(target)=>target,Err(error)=>return guest_refusal(error)};
     let items = state
         .chats()
         .live_for(
-            &view.harness_id,
-            state
-                .guests()
-                .target(&view.id)
-                .map(|(_, native)| native)
-                .unwrap_or_default()
-                .as_str(),
+            &harness,
+            native.as_str(),
         )
         .map(|chat| chat.with_items(guest_history))
         .unwrap_or_default();
@@ -3967,6 +4018,18 @@ async fn answer_request(
         if let Some(service)=state.orchestration(){
             if service.pr_answer(&chat,&request_id,&answer).await{
                 return match chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref()){Ok(result)=>Json(json!({"outcome":result})).into_response(),Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None)};
+            }
+        }
+    }
+    if request_id.starts_with("mem-") {
+        if let Some(service)=state.orchestration() {
+            let handled=service.answer_memory(chat.clone(),&request_id,&answer).await;
+            if handled {
+                let outcome=chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref());
+                return match outcome {
+                    Ok(result)=>{let replay=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==request_id).and_then(|item|item["outcome"].as_str().map(str::to_string)).unwrap_or(result);Json(json!({"outcome":replay})).into_response()},
+                    Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),
+                };
             }
         }
     }
@@ -5042,6 +5105,7 @@ async fn patch_bot(
         Err(response) => return response,
     };
     let patch = body.as_object().cloned().unwrap_or_default();
+    if let Err(error)=state.boards().assert_bot_idle(&id){return board_refusal(error);}
     match state.boards().patch_bot(&id, &patch) {
         Ok(bot) => Json(bot_view(&bot)).into_response(),
         Err(error) => board_refusal(error),
@@ -5151,6 +5215,21 @@ async fn room_cancel_queued(
     match state.boards().cancel_queued(&id, &turn_id) {
         Ok(body) => Json(body).into_response(),
         Err(error) => board_refusal(error),
+    }
+}
+
+/// Add a bounded enabled membership; the harness must be registered and available.
+async fn room_add_member(State(state):State<AppState>,axum::extract::Path(id):axum::extract::Path<String>,req:Request)->Response {
+    if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"boards.manage"){return refusal;}
+    let body=match object_body(req,64*1024).await{Ok(body)=>body,Err(response)=>return response};
+    let Some(bot_id)=body["botId"].as_str()else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","botId is required",None);};
+    let Some(handle)=body["handle"].as_str()else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","handle is required",None);};
+    let valid_harness=state.boards().bot(bot_id).and_then(|bot|state.adapter_for(&bot.harness_id)).is_some_and(|adapter|adapter.status().available);
+    if !valid_harness {return error_response(StatusCode::UNPROCESSABLE_ENTITY,"harness_unavailable","This bot's harness is unavailable",None);}
+    let patch=body.as_object().cloned().unwrap_or_default();
+    match state.boards().add_member(&id,bot_id,handle,&patch) {
+        Ok(room)=>Json(state.boards().snapshot(&room)).into_response(),
+        Err(error)=>board_refusal(error),
     }
 }
 
@@ -5280,6 +5359,7 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
                 .get("consultable")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            enabled: true, native_session: None, delivered_seq: 0, session_revision: 0,
             consultants: member
                 .get("consultants")
                 .and_then(|v| v.as_array())
@@ -5305,7 +5385,7 @@ async fn create_room(State(state): State<AppState>, req: Request) -> Response {
     let topic = body.get("topic").and_then(|v| v.as_str());
     match state
         .boards()
-        .create_room(name, topic, workspace_id, &workspace.name, &records)
+        .create_room(name, topic, workspace_id, &workspace.name, &workspace.path, &records)
     {
         Ok(room) => {
             // A sidebar learns about a new room from the overview stream; without this row
@@ -5380,16 +5460,22 @@ async fn room_events(
     let Some(room) = state.boards().room(&id) else {
         return error_response(StatusCode::NOT_FOUND, "no_room", "No such room", None);
     };
-    let snapshot = state.boards().snapshot(&room);
+    let cursor=last_event_id(&req);
+    let snapshot=state.boards().snapshot(&room);
+    let (replay,_,can_resume)=state.boards().room_replay(&id,cursor);
     let mut live = state.boards().subscribe_room(&id);
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
-        let first = format!(
-            "retry: 2000\n\nevent: room\ndata: {}\n\n",
-            json!({ "type": "snapshot", "snapshot": snapshot })
-        );
-        if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() {
-            return;
+        if !can_resume {
+            let first = format!(
+                "retry: 2000\n\nevent: room\ndata: {}\n\n",
+                json!({ "type": "snapshot", "snapshot": snapshot })
+            );
+            if tx.send(Ok(bytes::Bytes::from(first))).await.is_err() { return; }
+        }
+        for event in replay {
+            let text=format!("id: {}\nevent: room\ndata: {}\n\n",event["lastEventId"].as_u64().unwrap_or(0),event);
+            if tx.send(Ok(bytes::Bytes::from(text))).await.is_err(){return;}
         }
         let mut heartbeat = tokio::time::interval(std::time::Duration::from_millis(heartbeat_ms()));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -5397,7 +5483,7 @@ async fn room_events(
             tokio::select! {
                 frame = live.recv() => match frame {
                     Ok(event) => {
-                        let text = format!("event: room\ndata: {event}\n\n");
+                        let text = format!("id: {}\nevent: room\ndata: {event}\n\n",event["lastEventId"].as_u64().unwrap_or(0));
                         if tx.send(Ok(bytes::Bytes::from(text))).await.is_err() {
                             return;
                         }
@@ -8969,7 +9055,7 @@ pub fn error_response(
 
 /// A body that must be a JSON object (every route's schema is one): an array, a
 /// string, or a number is the 400 the TypeScript schema answers with.
-async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Response> {
+pub(crate) async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Response> {
     let body = read_json_body(req, limit).await?;
     if body.is_null() || body.is_object() {
         return Ok(body);
@@ -8980,6 +9066,11 @@ async fn object_body(req: Request, limit: usize) -> Result<serde_json::Value, Re
         "Expected an object body",
         None,
     ))
+}
+
+/// A dynamic error code from an existing domain error. Owned answers avoid process-lifetime strings.
+pub(crate) fn domain_error_response(status:StatusCode,code:String,message:&str)->Response {
+    (status,Json(json!({"error":message,"code":code}))).into_response()
 }
 
 /// The stream heartbeat: `AWUI_HEARTBEAT_MS` when the launcher sets it, else 20 s.
@@ -9512,11 +9603,23 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     if text.chars().count() > 100_000 {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: is too long", None);
     }
+    let client=body.get("clientId").and_then(Value::as_str);
+    if client.is_some_and(|id|id.is_empty()||id.len()>128){return error_response(StatusCode::BAD_REQUEST,"invalid_request","clientId is 1-128 characters",None);}
+    if let Some(client)=client
+        && let Some(original)=state.boards().client_retry(&id,client) {
+        let queued=if original["state"]=="queued"{state.boards().queue_of(&id)}else{Vec::new()};
+        return (StatusCode::ACCEPTED,Json(json!({"turn":original,"queued":queued}))).into_response();
+    }
     let mentions: Vec<String> = body.get("mentions").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     if room.archived {
         return error_response(StatusCode::CONFLICT, "room_archived", "This room is archived; its transcript stays readable", None);
     }
-    // The addressed members, in room rank order; with no mention, the lead answers.
+    let mut unique=std::collections::BTreeSet::new();
+    if mentions.iter().any(|id|!unique.insert(id.clone())){return error_response(StatusCode::BAD_REQUEST,"duplicate_mentions","A bot can be addressed only once",None);}
+    if mentions.len()>room.budgets.max_direct_responders{return error_response(StatusCode::BAD_REQUEST,"too_many_mentions",format!("This room runs at most {} bots per turn",room.budgets.max_direct_responders).as_str(),None);}
+    if mentions.iter().any(|id|!room.members.iter().any(|member|member.id==*id||member.handle==*id)){return error_response(StatusCode::BAD_REQUEST,"unknown_member","A mentioned bot is not a member of this room",None);}
+    if let Some(member)=room.members.iter().find(|member|!member.enabled&&(mentions.contains(&member.id)||mentions.contains(&member.handle))){return error_response(StatusCode::BAD_REQUEST,"disabled_member",format!("@{} is disabled",member.handle).as_str(),None);}
+    // The address list is in rank order; with no mention, the eligible lead answers.
     let mut direct: Vec<(i64, String)> = room
         .members
         .iter()
@@ -9524,7 +9627,7 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
         .map(|member| (member.rank, member.id.clone()))
         .collect();
     if direct.is_empty() {
-        let lead = room.members.iter().find(|member| member.can_lead).or_else(|| room.members.iter().min_by_key(|member| member.rank));
+        let lead = room.lead_member_id.as_ref().and_then(|id|room.members.iter().find(|member|member.id==*id&&member.enabled&&member.can_lead));
         if let Some(lead) = lead {
             direct.push((lead.rank, lead.id.clone()));
         }
@@ -9532,26 +9635,30 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     direct.sort_by_key(|(rank, _)| *rank);
     let direct: Vec<String> = direct.into_iter().map(|(_, id)| id).collect();
     if direct.is_empty() {
-        return error_response(StatusCode::CONFLICT, "no_lead", "This room has no lead: pick one in its members", None);
+        return error_response(StatusCode::CONFLICT, "no_lead", "This room has no enabled lead: pick one before sending", None);
     }
     let turn_id = awui_harness::chats::uuid_v4();
-    let turn = room_turn_view(&turn_id, text, &mentions, &direct, "queued");
-    state.boards().append_records(&id, vec![json!({ "kind": "user", "id": format!("user-{turn_id}"), "turnId": turn_id, "text": text, "mentions": mentions })]);
-    let (_, active, _, _, _) = state.boards().runtime_of(&id);
-    if active.is_some() {
-        let mut queued = state.boards().queue_of(&id);
-        queued.push(turn.clone());
-        let queued = state.boards().set_queue(&id, queued);
+    let mut turn = room_turn_view(&turn_id, text, &mentions, &direct, "queued");
+    if let Some(client)=client {turn["clientId"]=json!(client);}
+    if let Err(error)=state.boards().check_turn_budgets(&id,&direct) {
+        return error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::TOO_MANY_REQUESTS),error.code,&error.message,None);
+    }
+    if let Err(error)=state.boards().try_append_records(&id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":direct})]){
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR,error.code,&error.message,None);
+    }
+    let (start,queued) = match state.boards().queue_or_start(&id,turn.clone()) {
+        Ok(value)=>value,
+        Err(error)=>return error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),error.code,&error.message,None),
+    };
+    emit_turn(&state, &id, &turn);
+    if !start {
         state.boards().emit_room(&id, json!({ "type": "queue", "queued": queued }));
         return (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": queued }))).into_response();
     }
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    state.boards().set_active(&id, Some(turn.clone()), Some(stop));
-    emit_turn(&state, &id, &turn);
     let runner = state.clone();
     let room_id = id.clone();
     let started_turn = turn.clone();
-    tokio::spawn(async move { run_room_turn(runner, room_id, started_turn).await });
+    tokio::spawn(async move { crate::boards::manager::Manager::drive(runner,room_id,started_turn).await });
     (StatusCode::ACCEPTED, Json(json!({ "turn": turn, "queued": [] }))).into_response()
 }
 
@@ -9559,258 +9666,28 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
 /// enqueued behind an active one or started on the existing Board serial scheduler.
 pub(crate) async fn post_room_turn(state:&AppState,id:&str,text:&str,direct_member_id:&str,turn_id:&str)->Result<(),axum::response::Response>{
     let direct=vec![direct_member_id.to_string()];
-    if direct.is_empty(){return Err(error_response(StatusCode::CONFLICT,"no_lead","This room has no lead: pick one in its members",None))}
     if text.trim().is_empty()||text.chars().count()>100_000{return Err(error_response(StatusCode::BAD_REQUEST,"invalid_request","text: must not be empty",None))}
     let turn=room_turn_view(turn_id,text,&[],&direct,"queued");
-    state.boards().append_records(id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":Vec::<String>::new()})]);
-    if state.boards().runtime_of(id).1.is_some(){
-        let mut queued=state.boards().queue_of(id);
-        queued.push(turn.clone());
-        let queued=state.boards().set_queue(id,queued);
+    if let Err(error)=state.boards().check_turn_budgets(id,&direct){
+        return Err(error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::TOO_MANY_REQUESTS),error.code,&error.message,None))
+    }
+    if let Err(error)=state.boards().try_append_records(id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":direct})]){
+        return Err(error_response(StatusCode::INTERNAL_SERVER_ERROR,error.code,&error.message,None))
+    }
+    let (start,queued)=match state.boards().queue_or_start(id,turn.clone()){
+        Ok(value)=>value,
+        Err(error)=>return Err(error_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),error.code,&error.message,None)),
+    };
+    emit_turn(state,id,&turn);
+    if !start{
         state.boards().emit_room(id,json!({"type":"queue","queued":queued}));
         return Ok(())
     }
-    let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));
-    state.boards().set_active(id,Some(turn.clone()),Some(stop));
-    emit_turn(state,id,&turn);
-    let cloned=state.clone();
-    let room=id.to_string();
-    tokio::spawn(async move {run_room_turn(cloned,room,turn).await});
+    let runner=state.clone();
+    let room_id=id.to_string();
+    tokio::spawn(async move{crate::boards::manager::Manager::drive(runner,room_id,turn).await});
     Ok(())
 }
-
-/// One turn: its direct responders in rank order, serially; then the next queued turn.
-async fn run_room_turn(state: AppState, room_id: String, mut turn: Value) {
-    loop {
-        turn["state"] = json!("running");
-        turn["startedAt"] = json!(now_ms());
-        emit_turn(&state, &room_id, &turn);
-        let turn_id = turn.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        let direct: Vec<String> = turn.get("directMemberIds").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-        // The stop flag belongs to this turn; a stop clears the queue and ends the loop.
-        let stop = state.boards().stop_flag(&room_id).unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
-        state.boards().set_active(&room_id, Some(turn.clone()), Some(stop.clone()));
-        let text = turn.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-        let mut invocations = 0;
-        for member_id in direct {
-            if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            let Some(member) = state.boards().room(&room_id).and_then(|room| room.members.into_iter().find(|member| member.id == member_id)) else { continue };
-            // The bot is told which members it may consult, so its harness can name them.
-            let mut prompt = text.clone();
-            if !member.consultants.is_empty()
-                && let Some(room) = state.boards().room(&room_id)
-            {
-                let handles: Vec<String> = room.members.iter().filter(|row| member.consultants.contains(&row.id)).map(|row| row.handle.clone()).collect();
-                if !handles.is_empty() {
-                    prompt.push_str(&format!("\n\n(consult: {})", handles.join(", ")));
-                }
-            }
-            let Some(record) = run_room_invocation(&state, &room_id, &turn_id, &member_id, &prompt, &stop, None).await else { continue };
-            let answer = last_answer(&record["items"]);
-            if let Some((to, question)) = consult_request(&answer) {
-                run_room_consult(&state, &room_id, &turn_id, &member_id, &to, &question, &stop, &text).await;
-            } else {
-                state.boards().append_records(&room_id, vec![record]);
-            }
-            invocations += 1;
-            turn["invocationCount"] = json!(invocations);
-            emit_turn(&state, &room_id, &turn);
-        }
-        let stopped = stop.load(std::sync::atomic::Ordering::SeqCst);
-        turn["state"] = json!(if stopped { "stopped" } else { "done" });
-        turn["endedAt"] = json!(now_ms());
-        state.boards().set_active(&room_id, None, None);
-        emit_turn(&state, &room_id, &turn);
-        if stopped {
-            state.boards().set_queue(&room_id, Vec::new());
-            state.boards().emit_room(&room_id, json!({ "type": "queue", "queued": [] }));
-            return;
-        }
-        let Some(next) = state.boards().take_queued(&room_id) else { return };
-        let queued = state.boards().queue_of(&room_id);
-        state.boards().emit_room(&room_id, json!({ "type": "queue", "queued": queued }));
-        turn = next;
-    }
-}
-
-/// One consultation: the record of the ask, the consultant's own run inside it, and the
-/// requester's synthesis afterwards. A request outside its allowlist is recorded as refused.
-async fn run_room_consult(
-    state: &AppState,
-    room_id: &str,
-    turn_id: &str,
-    asker_id: &str,
-    to_handle: &str,
-    question: &str,
-    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-    room_text: &str,
-) -> bool {
-    let Some(room) = state.boards().room(room_id) else { return false };
-    let Some(asker) = room.members.iter().find(|member| member.id == asker_id) else { return false };
-    let target = room
-        .members
-        .iter()
-        .find(|member| member.id != asker_id && member.handle.eq_ignore_ascii_case(to_handle));
-    let allowed = target.is_some_and(|target| target.consultable && asker.consultants.contains(&target.id));
-    let consult_id = awui_harness::chats::uuid_v4();
-    let mut record = json!({
-        "kind": "consultation",
-        "id": consult_id,
-        "turnId": turn_id,
-        "fromMemberId": asker_id,
-        "toMemberId": target.map(|target| target.id.clone()).unwrap_or_default(),
-        "question": question,
-        "outcome": if allowed { "requested" } else { "refused" },
-    });
-    if !allowed {
-        record["reason"] = json!("That member is not open to this bot's consultations");
-        state.boards().append_records(room_id, vec![record]);
-        return false;
-    }
-    let target = target.expect("checked above");
-    state.boards().append_records(room_id, vec![record]);
-    let Some(consultation) = run_room_invocation(state, room_id, turn_id, &target.id, question, stop, Some(&consult_id)).await else {
-        let _ = state.boards().update_record(room_id, &consult_id, json!({ "outcome": "failed" }));
-        return false;
-    };
-    let answer = last_answer(&consultation["items"]);
-    let _ = state.boards().update_record(room_id, &consult_id, json!({ "outcome": "answered" }));
-    state.boards().append_records(room_id, vec![consultation]);
-    let synthesis = format!("{room_text}\n\n[BOARD_CONSULTATION_RESULTS]\n@{} answered: {answer}", target.handle);
-    if let Some(final_record) = run_room_invocation(state, room_id, turn_id, asker_id, &synthesis, stop, None).await {
-        state.boards().append_records(room_id, vec![final_record]);
-    }
-    true
-}
-
-/// One bot's run in a room; true when it started at all. The bot's own chat is hidden, and its
-/// items are namespaced under the invocation so two runs never collide.
-async fn run_room_invocation(state: &AppState, room_id: &str, turn_id: &str, member_id: &str, text: &str, stop: &std::sync::Arc<std::sync::atomic::AtomicBool>, consult_of: Option<&str>) -> Option<Value> {
-    let Some(room) = state.boards().room(room_id) else { return None };
-    let Some(member) = room.members.iter().find(|member| member.id == member_id).cloned() else { return None };
-    let Some(bot) = state.boards().bot(&member.bot_id) else { return None };
-    let Some(adapter) = state.adapter_for(&bot.harness_id) else { return None };
-    let workspace = match state.workspaces().get(&room.workspace_id).await {
-        Ok(workspace) => workspace,
-        Err(_) => return None,
-    };
-    let invocation = awui_harness::chats::uuid_v4();
-    let chat = state.chats().create_with(adapter.as_ref(), workspace, None, Vec::new());
-    chat.hide();
-    state.boards().set_active_chat(room_id, Some(chat.clone()));
-    chat.send(text);
-    let started = std::time::Instant::now();
-    let deadline = started + std::time::Duration::from_secs(300);
-    loop {
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            chat.abort();
-        }
-        for request in chat.pending_requests() {
-            let Some(native) = request.get("id").and_then(Value::as_str) else { continue };
-            let room_request = format!("{invocation}:{native}");
-            let (_, _, _, pending, _) = state.boards().runtime_of(room_id);
-            if pending.iter().any(|row| row.get("id").and_then(Value::as_str) == Some(room_request.as_str())) {
-                continue;
-            }
-            state.boards().add_pending(
-                room_id,
-                json!({ "id": room_request, "turnId": turn_id, "memberId": member_id, "invocationId": invocation, "request": request }),
-            );
-        }
-        match chat.status() {
-            awui_harness::chats::Status::Running | awui_harness::chats::Status::Compacting => {}
-            _ => break,
-        }
-        if std::time::Instant::now() > deadline {
-            chat.abort();
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    // A settled run takes its unanswered requests with it.
-    let (_, _, _, pending, _) = state.boards().runtime_of(room_id);
-    for row in pending {
-        if row.get("invocationId").and_then(Value::as_str) == Some(invocation.as_str()) {
-            if let Some(id) = row.get("id").and_then(Value::as_str) {
-                state.boards().remove_pending(room_id, id, "cancelled");
-            }
-        }
-    }
-    let stopped = stop.load(std::sync::atomic::Ordering::SeqCst);
-    let status = if stopped {
-        "stopped"
-    } else if chat.status() == awui_harness::chats::Status::Error {
-        "failed"
-    } else {
-        "done"
-    };
-    let items: Vec<Value> = chat
-        .items()
-        .into_iter()
-        .map(|mut item| {
-            if let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_string) {
-                item["id"] = json!(format!("{invocation}:{id}"));
-            }
-            item
-        })
-        .collect();
-    let config = chat.config_json();
-    let record = json!({
-        "kind": "bot_run",
-        "id": format!("run-{invocation}"),
-        "turnId": turn_id,
-        "memberId": member_id,
-        "invocationId": invocation,
-        "status": status,
-        "model": config.get("model").cloned().unwrap_or(Value::Null),
-        "thinkingLevel": config.get("thinkingLevel").cloned().unwrap_or(Value::Null),
-        "items": items,
-        "usage": Value::Null,
-        "latencyMs": started.elapsed().as_millis() as i64,
-    });
-    state.boards().set_active_chat(room_id, None);
-    let mut record = record;
-    if let Some(consult_of) = consult_of {
-        record["consultOf"] = json!(consult_of);
-    }
-    Some(record)
-}
-
-/// The last thing a run said as an answer (not thinking or a tool result).
-fn last_answer(items: &Value) -> String {
-    items
-        .as_array()
-        .and_then(|items| {
-            items
-                .iter()
-                .rev()
-                .find(|item| item.get("kind").and_then(Value::as_str) == Some("assistant"))
-                .and_then(|item| item.get("text").and_then(Value::as_str))
-        })
-        .unwrap_or("")
-        .to_string()
-}
-
-/// A consultation control document's first request, when the answer is exactly one envelope.
-fn consult_request(answer: &str) -> Option<(String, String)> {
-    let trimmed = answer.trim();
-    let body = trimmed.strip_prefix("<<<AWUI_BOARD_CONTROL")?;
-    let (json_text, _) = body.split_once("AWUI_BOARD_CONTROL")?;
-    if !body.trim_end().ends_with("AWUI_BOARD_CONTROL") {
-        return None;
-    }
-    let document: Value = serde_json::from_str(json_text.trim()).ok()?;
-    if document.get("version").and_then(Value::as_i64) != Some(1) || document.get("action").and_then(Value::as_str) != Some("consult") {
-        return None;
-    }
-    let request = document.get("requests")?.as_array()?.first()?.clone();
-    let to = request.get("to")?.as_str()?.trim().to_string();
-    let question = request.get("question")?.as_str()?.trim().to_string();
-    (!to.is_empty() && !question.is_empty()).then_some((to, question))
-}
-
 /// `POST /api/rooms/{id}/requests/{requestId}`: the person answers a bot's approval in its room.
 async fn answer_room_request(State(state): State<AppState>, axum::extract::Path((id, request_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     let trusted = trusted_of(&req);
@@ -9834,14 +9711,19 @@ async fn answer_room_request(State(state): State<AppState>, axum::extract::Path(
     if row_invocation != invocation {
         return error_response(StatusCode::CONFLICT, "request_resolved", "This request was already answered or cancelled", None);
     }
-    // The room runs one invocation at a time: the active chat is the one that asked.
-    let chat = state.chats().list().into_iter().find(|chat| chat.is_hidden() && chat.pending_requests().iter().any(|request| request.get("id").and_then(Value::as_str) == Some(native)));
-    let Some(chat) = chat else {
+    // The invocation prefix selects this membership's chat. Chat itself uses the native id.
+    let Some(chat) = state.boards().session_for_request(&request_id) else {
         return error_response(StatusCode::CONFLICT, "request_resolved", "This request was already answered or cancelled", None);
     };
     match chat.answer(native, answer, denial.as_deref()) {
         Ok(outcome) => {
-            state.boards().remove_pending(&id, &request_id, &outcome);
+            if outcome!="Already resolved" {
+                state.boards().remove_pending(&id, &request_id, &outcome);
+                let (_,active,_,pending,_)=state.boards().runtime_of(&id);
+                if pending.is_empty()
+                    && let Some(mut turn)=active
+                    && turn["state"]=="waiting_for_user" {turn["state"]=json!("running");state.boards().emit_turn(&id,turn);}
+            }
             Json(json!({ "ok": true, "outcome": outcome })).into_response()
         }
         Err((status, code, message)) => error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT), code, message, None),
@@ -9913,6 +9795,35 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
     )
 }
 
+/// The room's namespaced request selects its own chat, which may differ from the active invocation.
+async fn room_form_document(State(state): State<AppState>, axum::extract::Path((_id, request_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+        return refusal;
+    }
+    let Some(native) = request_id.split_once(':').map(|(_, native)| native) else {
+        return error_response(StatusCode::NOT_FOUND, "form_gone", "That form is no longer waiting for an answer", None);
+    };
+    let Some(html) = state.boards().session_for_request(&request_id).and_then(|chat| chat.pending_form(native)) else {
+        return error_response(StatusCode::NOT_FOUND, "form_gone", "That form is no longer waiting for an answer", None);
+    };
+    form_document_response(html)
+}
+
+fn form_document_response(html: String) -> Response {
+    let nonce: String = rand::random::<[u8; 16]>().iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut response = interaction_form_document(&html, &nonce).into_response();
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "default-src 'none'; img-src 'self' data:; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
+    )) {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
+    }
+    response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response
+}
+
 /// `GET /api/chats/{id}/requests/{requestId}/form`: the frame a whole-form request is answered in.
 async fn chat_form_document(State(state): State<AppState>, axum::extract::Path((id, request_id)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
@@ -9925,20 +9836,5 @@ async fn chat_form_document(State(state): State<AppState>, axum::extract::Path((
     let Some(html) = chat.pending_form(&request_id) else {
         return error_response(StatusCode::NOT_FOUND, "form_gone", "That form is no longer waiting for an answer", None);
     };
-    let nonce: String = {
-        let bytes: [u8; 16] = rand::random();
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    };
-    let document = interaction_form_document(&html, &nonce);
-    let mut response = document.into_response();
-    if let Ok(value) = HeaderValue::from_str(&format!(
-        "default-src 'none'; img-src 'self' data:; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
-    )) {
-        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
-    }
-    response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    response
+    form_document_response(html)
 }
