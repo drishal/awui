@@ -107,6 +107,49 @@ async fn call_with_cookie(app:&App,method:&str,path:&str,body:Option<Value>,cook
     }).await.unwrap()
 }
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn busy_members_cannot_be_edited_and_retry_ids_replay_original_turns(){
+    let app=fixture().await;
+    let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","mentions":[]}))).await.0,202);
+    let started=Instant::now();while app.state.chats().list().into_iter().all(|chat|chat.status()!=awui_harness::chats::Status::Running){assert!(started.elapsed()<Duration::from_secs(5));tokio::time::sleep(Duration::from_millis(10)).await;}
+    let member_id=created["room"]["members"][0]["id"].as_str().unwrap();
+    assert_eq!(call(&app,"PATCH",&format!("/api/bots/{}",lead["id"].as_str().unwrap()),Some(json!({"name":"Renamed"}))).await.0,409);
+    assert_eq!(call(&app,"DELETE",&format!("/api/rooms/{id}/members/{member_id}"),None).await.0,409);
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/members/{member_id}/reset"),None).await.0,409);
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}/members/{member_id}"),Some(json!({"enabled":false}))).await.0,409);
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"archived":true}))).await.0,409);
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/stop"),None).await.0,200);settle(&app,&id).await;
+    let queued=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"slow","clientId":"retry-one","mentions":[]}))).await;assert_eq!(queued.0,202,"{queued:?}");
+    let retried=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"changed","clientId":"retry-one","mentions":[]}))).await;assert_eq!(retried.0,202);assert_eq!(retried.1["turn"]["id"],queued.1["turn"]["id"]);
+    settle(&app,&id).await;
+    let after=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"another","clientId":"retry-one","mentions":[]}))).await;assert_eq!(after.1["turn"]["id"],queued.1["turn"]["id"]);
+    let next=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"ask","clientId":"new-question","mentions":[]}))).await;assert_eq!(next.0,202,"{next:?}");
+    let started=Instant::now();loop{let snapshot=call(&app,"GET",&format!("/api/rooms/{id}"),None).await.1;if snapshot["activeTurn"]["state"]=="waiting_for_user"{assert!(!snapshot["pending"].as_array().unwrap().is_empty());break;}assert!(started.elapsed()<Duration::from_secs(6),"waiting state absent {snapshot:?}");tokio::time::sleep(Duration::from_millis(15)).await;}
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/stop"),None).await.0,200);let stopped=settle(&app,&id).await;assert!(stopped["pending"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_timeout_prunes_a_pending_request(){
+    let app=fixture().await;
+    let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"turnWallClockMs":50}}))).await.0,200);
+    assert_eq!(call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"ask","mentions":[]}))).await.0,202);
+    first_pending(&app,&id).await;let snapshot=settle(&app,&id).await;assert!(snapshot["pending"].as_array().unwrap().is_empty());
+    assert!(snapshot["records"].as_array().unwrap().iter().any(|row|row["kind"]=="bot_run"&&row["status"]=="stopped"),"{snapshot:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn mentions_are_validated_before_spending_any_work(){
+    let app=fixture().await;
+    let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();let member=created["room"]["members"][0]["id"].as_str().unwrap();
+    let duplicate=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[member,member]}))).await;assert_eq!(duplicate.0,400);assert_eq!(duplicate.1["code"],"duplicate_mentions");
+    let unknown=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":["nobody"]}))).await;assert_eq!(unknown.0,400);assert_eq!(unknown.1["code"],"unknown_member");
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}/members/{member}"),Some(json!({"enabled":false}))).await.0,200);
+    let disabled=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[member]}))).await;assert_eq!(disabled.0,400);assert_eq!(disabled.1["code"],"disabled_member");
+    assert!(app.state.chats().list().is_empty());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn pinned_pages_survive_restart_and_page_guests_cannot_reach_chats(){
     let app=fixture().await;
     let lead=bot(&app,"Atlas","fake").await;let opened=call(&app,"POST","/api/workspaces/open",Some(json!({"path":app.project}))).await.1;let workspace=opened["id"].as_str().unwrap();

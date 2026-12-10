@@ -5029,6 +5029,7 @@ async fn patch_bot(
         Err(response) => return response,
     };
     let patch = body.as_object().cloned().unwrap_or_default();
+    if let Err(error)=state.boards().assert_bot_idle(&id){return board_refusal(error);}
     match state.boards().patch_bot(&id, &patch) {
         Ok(bot) => Json(bot_view(&bot)).into_response(),
         Err(error) => board_refusal(error),
@@ -9501,11 +9502,23 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     if text.chars().count() > 100_000 {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "text: is too long", None);
     }
+    let client=body.get("clientId").and_then(Value::as_str);
+    if client.is_some_and(|id|id.is_empty()||id.len()>128){return error_response(StatusCode::BAD_REQUEST,"invalid_request","clientId is 1-128 characters",None);}
+    if let Some(client)=client
+        && let Some(original)=state.boards().client_retry(&id,client) {
+        let queued=if original["state"]=="queued"{state.boards().queue_of(&id)}else{Vec::new()};
+        return (StatusCode::ACCEPTED,Json(json!({"turn":original,"queued":queued}))).into_response();
+    }
     let mentions: Vec<String> = body.get("mentions").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     if room.archived {
         return error_response(StatusCode::CONFLICT, "room_archived", "This room is archived; its transcript stays readable", None);
     }
-    // The addressed members, in room rank order; with no mention, the lead answers.
+    let mut unique=std::collections::BTreeSet::new();
+    if mentions.iter().any(|id|!unique.insert(id.clone())){return error_response(StatusCode::BAD_REQUEST,"duplicate_mentions","A bot can be addressed only once",None);}
+    if mentions.len()>room.budgets.max_direct_responders{return error_response(StatusCode::BAD_REQUEST,"too_many_mentions",format!("This room runs at most {} bots per turn",room.budgets.max_direct_responders).as_str(),None);}
+    if mentions.iter().any(|id|!room.members.iter().any(|member|member.id==*id||member.handle==*id)){return error_response(StatusCode::BAD_REQUEST,"unknown_member","A mentioned bot is not a member of this room",None);}
+    if let Some(member)=room.members.iter().find(|member|!member.enabled&&(mentions.contains(&member.id)||mentions.contains(&member.handle))){return error_response(StatusCode::BAD_REQUEST,"disabled_member",format!("@{} is disabled",member.handle).as_str(),None);}
+    // The address list is in rank order; with no mention, the eligible lead answers.
     let mut direct: Vec<(i64, String)> = room
         .members
         .iter()
@@ -9513,7 +9526,7 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
         .map(|member| (member.rank, member.id.clone()))
         .collect();
     if direct.is_empty() {
-        let lead = room.members.iter().find(|member| member.can_lead).or_else(|| room.members.iter().min_by_key(|member| member.rank));
+        let lead = room.lead_member_id.as_ref().and_then(|id|room.members.iter().find(|member|member.id==*id&&member.enabled&&member.can_lead));
         if let Some(lead) = lead {
             direct.push((lead.rank, lead.id.clone()));
         }
@@ -9521,10 +9534,11 @@ async fn post_room_message(State(state): State<AppState>, axum::extract::Path(id
     direct.sort_by_key(|(rank, _)| *rank);
     let direct: Vec<String> = direct.into_iter().map(|(_, id)| id).collect();
     if direct.is_empty() {
-        return error_response(StatusCode::CONFLICT, "no_lead", "This room has no lead: pick one in its members", None);
+        return error_response(StatusCode::CONFLICT, "no_lead", "This room has no enabled lead: pick one before sending", None);
     }
     let turn_id = awui_harness::chats::uuid_v4();
-    let turn = room_turn_view(&turn_id, text, &mentions, &direct, "queued");
+    let mut turn = room_turn_view(&turn_id, text, &mentions, &direct, "queued");
+    if let Some(client)=client {turn["clientId"]=json!(client);}
     if let Err(error)=state.boards().try_append_records(&id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":direct})]){
         return error_response(StatusCode::INTERNAL_SERVER_ERROR,error.code,&error.message,None);
     }
@@ -9573,7 +9587,13 @@ async fn answer_room_request(State(state): State<AppState>, axum::extract::Path(
     };
     match chat.answer(native, answer, denial.as_deref()) {
         Ok(outcome) => {
-            if outcome!="Already resolved" {state.boards().remove_pending(&id, &request_id, &outcome);}
+            if outcome!="Already resolved" {
+                state.boards().remove_pending(&id, &request_id, &outcome);
+                let (_,active,_,pending,_)=state.boards().runtime_of(&id);
+                if pending.is_empty()
+                    && let Some(mut turn)=active
+                    && turn["state"]=="waiting_for_user" {turn["state"]=json!("running");state.boards().emit_turn(&id,turn);}
+            }
             Json(json!({ "ok": true, "outcome": outcome })).into_response()
         }
         Err((status, code, message)) => error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT), code, message, None),

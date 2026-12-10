@@ -411,11 +411,11 @@ impl Sessions {
                 status_now,
                 Status::Running | Status::Starting | Status::Compacting
             ) {
-                if !chat.pending_requests().is_empty() && last_status != status_now {
-                    state.boards().emit_room(
-                        &context.room.id,
-                        json!({"type":"request_state","requestState":"waiting"}),
-                    );
+                if !chat.pending_requests().is_empty() {
+                    let mut turn=state.boards().runtime_of(&context.room.id).1.unwrap_or_default();
+                    if turn["id"]==json!(context.turn_id) && turn["state"]!="waiting_for_user" {
+                        turn["state"]=json!("waiting_for_user");state.boards().emit_turn(&context.room.id,turn);
+                    }
                 }
                 last_status = status_now;
                 continue;
