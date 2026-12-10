@@ -1,14 +1,22 @@
-//! Browser routes stay explicit refusals until a real bounded Chromium driver exists.
-//! A DOM parser cannot execute a document's controls, inline assets, theme, or scripts,
-//! so it must not claim parity with `render-browser.ts` and `render-preview.ts`.
+//! Agent-page browser routes: the guarded Chromium capture of a stored page and the
+//! per-chat `browser_action`. Token scope, schema and transcript ownership are enforced
+//! here (unchanged); `render_browser.rs` supplies the bounded driver. Its `DriverError`
+//! carries TS's own status and code — a page action's `selector_ambiguous` /
+//! `navigation_blocked` / `not_editable` / `invalid_input` stay distinct, never flattened.
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::response::IntoResponse;
 
-use crate::app::{AppState, chat_or_404, error_response, not_ported, object_body, require_grant, trusted_of};
+use crate::app::{AppState, chat_or_404, error_response, object_body, require_grant, trusted_of};
 use crate::html_render::{is_render_id,read};
-use serde_json::Value;
+use crate::render_browser::{self,ActionRequest};
+use serde_json::{Value,json};
+
+/// Map a driver refusal to the wire response TS's global error mapper would produce.
+fn driver_refusal(error: render_browser::DriverError) -> Response {
+    error_response(error.status, error.code, &error.message, None)
+}
 
 /// The callback accepts only its own chat's scoped render token, never a browser cookie.
 pub async fn action(State(state):State<AppState>,req:Request)->Response{
@@ -28,12 +36,23 @@ pub async fn action(State(state):State<AppState>,req:Request)->Response{
     if action=="fill"&&!input.get("value").and_then(Value::as_str).is_some_and(|value|value.chars().count()<=4096){return error_response(StatusCode::BAD_REQUEST,"invalid_request","value: at most 4096 characters",None)}
     if action=="scroll"&&!input.get("amount").and_then(Value::as_i64).is_some_and(|amount|(-10000..=10000).contains(&amount)){return error_response(StatusCode::BAD_REQUEST,"invalid_request","amount: an integer from -10000 to 10000",None)}
     if (action=="snapshot"||action=="screenshot")&&!valid_theme(input.get("theme")){return error_response(StatusCode::BAD_REQUEST,"invalid_request","theme: appearance and bounded variables are required",None)}
+    let state_dir=state.config().state_dir.clone();
     if action=="close"{
-        // Closing is a state transition with no screenshot; it is safe to idempotently acknowledge
-        // until the bounded browser cache lands; there is no browser page to pretend exists here.
-        return axum::Json(serde_json::json!({"renderId":render_id,"action":"close","elements":[],"console":[]})).into_response()
+        // The page's own context goes, never the shared browser another chat may be using.
+        return match render_browser::close_page(&state_dir,&chat.chat_id,render_id).await{
+            Ok(())=>axum::Json(json!({"renderId":render_id,"action":"close","elements":[],"console":[]})).into_response(),
+            Err(error)=>driver_refusal(error),
+        }
     }
-    not_ported(&format!("POST /api/render/action ({action}): Chromium page driver"))
+    // Only this chat's own stored document is served; there is never an arbitrary URL.
+    let Some(html)=render_browser::read_page(&state_dir,render_id)else{return error_response(StatusCode::NOT_FOUND,"render_missing","The agent's saved page could not be found",None)};
+    let request=ActionRequest{chat_id:&chat.chat_id,render_id,input:&body,html:&html};
+    let report=match render_browser::action(&state_dir,request).await{Ok(report)=>report,Err(error)=>return driver_refusal(error)};
+    let mut answer=json!({"renderId":render_id,"action":action,"elements":report.elements,"console":report.console});
+    if let Some(image)=report.image_base64.as_deref().and_then(render_browser::remember_png){
+        answer["image"]=json!({"id":image["id"],"url":format!("/api/images/{}",image["id"].as_str().unwrap_or(""))});
+    }
+    axum::Json(answer).into_response()
 }
 
 fn valid_theme(theme:Option<&Value>)->bool{
@@ -42,14 +61,18 @@ fn valid_theme(theme:Option<&Value>)->bool{
     matches!(theme.get("appearance").and_then(Value::as_str),Some("light"|"dark")) && theme.get("variables").and_then(Value::as_object).is_some_and(|vars|vars.len()<=20&&vars.iter().all(|(key,value)|matches!(key.as_str(),"--bg"|"--surface"|"--surface-2"|"--border"|"--text"|"--text-2"|"--muted"|"--accent"|"--accent-fg"|"--accent-hover"|"--link"|"--danger"|"--warn"|"--ok"|"--info"|"--orange"|"--thinking"|"--font-sans"|"--font-mono")&&value.as_str().is_some_and(|v|v.len()<=128)))
 }
 
-/// Preview access and ownership are still enforced even when the machine has no driver.
+/// The backend preview of an owning chat's stored page, requested by a signed-in reader.
 pub async fn preview(State(state):State<AppState>,Path((id,render_id)):Path<(String,String)>,req:Request)->Response{
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read"){return refusal}
     let chat=match chat_or_404(&state,&id){Ok(chat)=>chat,Err(response)=>return response};
     if !is_render_id(&render_id)||!chat.items().into_iter().any(|item|item["kind"]=="tool"&&item["htmlRender"]["id"].as_str()==Some(render_id.as_str())){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is not in this chat",None)}
     if read(&state.config().state_dir,&render_id).is_none(){return error_response(StatusCode::NOT_FOUND,"render_missing","That page is no longer in the render store",None)}
     let body=match object_body(req,16*1024).await{Ok(body)=>body,Err(response)=>return response};
-    if !matches!(body.get("appearance").and_then(Value::as_str),Some("light"|"dark")){return error_response(StatusCode::BAD_REQUEST,"invalid_request","appearance: light or dark",None)}
-    let Some(_theme)=body.get("theme").and_then(Value::as_object).filter(|theme|theme.len()<=32&&theme.iter().all(|(key,value)|key.starts_with("--")&&key.len()<=64&&key.bytes().all(|byte|byte==b'-'||byte.is_ascii_lowercase()||byte.is_ascii_digit())&&value.as_str().is_some_and(|value|value.len()<=1000&&!value.contains([';','{','}']))))else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","theme: at most 32 bounded CSS variables",None)};
-    not_ported("POST /api/chats/{id}/html-render/{renderId}/preview: bounded Chromium capture")
+    if !matches!(body.get("appearance").and_then(Value::as_str),Some("light"|"dark")){return error_response(StatusCode::BAD_REQUEST,"invalid_request","appearance: light or dark",None)};
+    let Some(theme)=body.get("theme").and_then(Value::as_object).filter(|theme|theme.len()<=32&&theme.iter().all(|(key,value)|key.starts_with("--")&&key.len()<=64&&key.bytes().all(|byte|byte==b'-'||byte.is_ascii_lowercase()||byte.is_ascii_digit())&&value.as_str().is_some_and(|value|value.len()<=1000&&!value.contains([';','{','}']))))else{return error_response(StatusCode::BAD_REQUEST,"invalid_request","theme: at most 32 bounded CSS variables",None)};
+    let appearance=body.get("appearance").and_then(Value::as_str).unwrap_or("dark");
+    let html=render_browser::read_page(&state.config().state_dir,&render_id).unwrap_or_default();
+    let preview=match render_browser::preview(&state.config().state_dir,&html,&Value::Object(theme.clone()),appearance).await{Ok(preview)=>preview,Err(error)=>return driver_refusal(error)};
+    let Some(stored)=render_browser::remember_png(&preview.image_base64)else{return error_response(StatusCode::UNPROCESSABLE_ENTITY,"preview_failed","The browser produced no image for this page",None)};
+    axum::Json(json!({"id":stored["id"],"url":format!("/api/images/{}",stored["id"].as_str().unwrap_or("")),"console":preview.console,"width":preview.width,"height":preview.height})).into_response()
 }

@@ -327,6 +327,9 @@ impl AppState {
             inner.side_chats.note(&meta.id, crate::side_chats::SideNote { status: Some(status), title: Some(&title), tool_activity: Some(tool), interrupted: Some(false) });
         } }));
         self.chats().set_chat_open_hook(std::sync::Arc::new(move |chat_id| credentials.register_chat(chat_id)));
+        // A closed chat relinquishes its live browser pages wherever the close came from:
+        // the dispose route, the idle reaper, or an orchestrated close all land here.
+        self.chats().set_dispose_hook(std::sync::Arc::new(|chat_id| crate::render_browser::close_chat_pages(chat_id)));
         let render_tokens=self.inner.render_tokens.clone();
         let port=self.inner.options.config.port;
         self.chats().set_render_env_hook(std::sync::Arc::new(move |chat_id| {
@@ -2817,6 +2820,17 @@ async fn get_chat(
 pub(crate) fn render_token_chat(state: &AppState, token: &str) -> Option<Arc<Chat>> {
     let id=state.inner.render_tokens.lock().ok()?.get(token)?.clone();
     state.chats().get(&id)
+}
+
+impl AppState {
+    /// Mint this chat's scoped render token through the same map the launch env hook fills.
+    /// Tests exercise the agent's own callback without a harness launch; production mints
+    /// inside the hook, so a token never travels outside its one chat.
+    pub fn render_token_for(&self, chat_id: &str) -> String {
+        let token=rand::random::<[u8;32]>().iter().map(|byte|format!("{byte:02x}")).collect::<String>();
+        if let Ok(mut tokens)=self.inner.render_tokens.lock(){tokens.insert(token.clone(),chat_id.to_string());}
+        token
+    }
 }
 
 /// `POST /api/chats/{id}/messages { text }`: accepted, then streamed.
