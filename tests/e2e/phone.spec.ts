@@ -421,6 +421,28 @@ test("the status pills live in the context sheet, and its button counts them", a
   await expect(page.getByRole("button", { name: "Expand chat context, 1 in status", exact: true })).toBeVisible();
 });
 
+test("an open card in the context sheet's status stack takes its full height instead of squeezing the cards beside it", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "make a todo list");
+  // A short screen makes the old caps (15vh on a phone, 32vh on a desk) smaller than an open card.
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.getByRole("button", { name: "Expand chat context, 1 in status", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Active chat context" });
+  const todos = sheet.getByRole("button", { name: /^Todos/ });
+  await todos.click();
+  await expect(todos).toHaveAttribute("aria-expanded", "true");
+  // The stack sits in the sheet's own scroller: no second, capped scroller inside it, and no card drawn over the next.
+  const stack = await sheet.locator(".stack-body").evaluate((el) => {
+    const rects = [...el.children].map((child) => child.getBoundingClientRect());
+    return { cap: getComputedStyle(el).maxHeight, shrinks: [...el.children].some((child) => getComputedStyle(child).flexShrink !== "0"), clipped: el.scrollHeight - el.clientHeight, overlaps: rects.some((r, i) => i > 0 && (rects[i - 1] as DOMRect).bottom > r.top + 0.5) };
+  });
+  expect(stack.cap, "the sheet's scroller does the scrolling, not a capped stack inside it").toBe("none");
+  expect(stack.shrinks, "a card never gives up height to its neighbour").toBe(false);
+  expect(stack.clipped, "the stack body is not a capped scroller of its own").toBeLessThanOrEqual(1);
+  expect(stack.overlaps, "no card is drawn over its neighbour").toBe(false);
+});
+
 // A touch tablet is wider than a phone: its dock stays above the composer, with a finger's chip.
 test.describe("a touch tablet", () => {
   test.use({ viewport: { width: 834, height: 1112 }, hasTouch: true, isMobile: true });

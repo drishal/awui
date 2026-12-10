@@ -146,6 +146,15 @@
   margin: 0;
 }
 
+/* The panel's own scroller scrolls the cards, so the stack takes its full height here: a second, capped scroller inside the
+   first (the composer dock's 32vh) is what squeezed an expanded stack into itself. */
+.status-stack.is-in-panel .stack-body {
+  max-height: none;
+  overflow: visible;
+  padding-bottom: 0;
+  mask-image: none;
+}
+
 .status-stack.is-in-panel .git-row,
 .status-stack.is-in-panel .direnv-row,
 .status-stack.is-in-panel .stack-body > * {

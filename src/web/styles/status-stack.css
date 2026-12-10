@@ -246,6 +246,12 @@
   overscroll-behavior-y: contain;
 }
 
+/* A flex column's children shrink before it scrolls: with every card open, the cap above squeezed the groups into one another
+   (clipped heads, rows drawn over rows) instead of letting the body scroll. Each card keeps its own height. */
+.stack-body > * {
+  flex-shrink: 0;
+}
+
 /* A phone keeps the conversation the larger part of the screen: the dock shows about three rows and scrolls the rest,
    and its cards start shut (StatusStack's Groups), so a card is a 40px head until a tap opens it. What does not fit
    still fades out rather than being sliced through its text — a 24px fade, since 16px cut the last row's descenders
