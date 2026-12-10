@@ -69,10 +69,7 @@ impl RemoteChats {
             }
         };
         let chat=self.proxy(&id).await.ok_or_else(||ComputerError::new(StatusCode::INTERNAL_SERVER_ERROR,"proxy_open_failed","Could not open the linked chat"))?;
-        let needs_attach=fresh || {
-            let snapshot=chat.snapshot.lock().await;
-            snapshot.is_none()
-        };
+        let needs_attach=fresh || chat.snapshot.lock().await.is_none();
         if needs_attach { self.attach(service.clone(),chat.clone(),false).await?; }
         if let Ok(mut index)=self.index.write() { index.insert(id); }
         let snapshot=chat.snapshot.lock().await.clone().ok_or_else(||ComputerError::new(StatusCode::BAD_GATEWAY,"empty_proxy","The linked computer returned no chat snapshot"))?;
@@ -81,7 +78,7 @@ impl RemoteChats {
 
     fn attach(&self,service:Arc<Computers>,chat:Arc<Proxy>,resume:bool)->std::pin::Pin<Box<dyn Future<Output=Result<(),ComputerError>>+Send+'_>> {
         Box::pin(async move {
-        let generation=chat.generation.fetch_add(1,Ordering::AcqRel)+1;
+        let generation=chat.generation.load(Ordering::Acquire)+1;
         let rpc=service.connection(&chat.computer)?;
         let stream=format!("chat:{}:{}",service.local_fingerprint(),chat.id);
         *chat.connection.lock().expect("proxy connection lock poisoned")=Some(rpc.clone());
@@ -92,7 +89,7 @@ impl RemoteChats {
         let request=rpc.request_typed::<_,SessionAttachResponse>(LinkMethod::SessionAttach,&input);
         let response=match timeout_attach(request).await {
             Ok(response)=>response,
-            Err(error)=>{eprintln!("awui: attach refused: code={} message={}",error.code,error.message);drop(guard); return Err(error); }
+            Err(error)=>{drop(guard);return Err(error); }
         };
         let mut reset=response.reset||!resume;
         if resume && response.seq<chat.seq.load(Ordering::Acquire) { reset=true; }
@@ -102,16 +99,16 @@ impl RemoteChats {
             let history=service.call::<_,SessionHistoryResponse>(&chat.computer,LinkMethod::SessionHistory,&SessionHistoryRequest{session_id:chat.session.clone(),tail:false,head_chars:None,tail_chars:None}).await;
             match history {
                 Ok(history)=>{
-                    let cursor=if response.reset { response.seq } else { chat.seq.load(Ordering::Acquire).max(history.history.seq) };
+                    let cursor=if response.reset { response.seq } else { chat.seq.load(Ordering::Acquire) };
                     self.reset(&service,&chat,history.snapshot,cursor).await;
                 },
                 Err(error)=>{drop(guard); return Err(error); }
             }
         }
-        let cursor=response.seq;
         drop(response);
         let this=self.clone();
-        tokio::spawn(async move { this.forward(service,chat,receiver,guard,cursor,generation).await; });
+        chat.generation.store(generation,Ordering::Release);
+        tokio::spawn(async move { this.forward(service,chat,receiver,guard,generation).await; });
         Ok(())
         })
     }
@@ -132,16 +129,21 @@ impl RemoteChats {
         let _=chat.tx.send((seq,json!({"type":"snapshot","snapshot":value})));
     }
 
-    async fn forward(&self,service:Arc<Computers>,chat:Arc<Proxy>,mut receiver:tokio::sync::mpsc::Receiver<(u64,Value)>,_guard:awui_link::rpc::PushStream,connect_seq:u64,generation:u64) {
+    async fn forward(&self,service:Arc<Computers>,chat:Arc<Proxy>,mut receiver:tokio::sync::mpsc::Receiver<(u64,Value)>,_guard:awui_link::rpc::PushStream,generation:u64) {
         let mut closed=chat.connection.lock().expect("proxy connection lock poisoned").as_ref().map(|rpc|rpc.subscribe_closed()).unwrap_or_else(||tokio::sync::watch::channel(None).1);
         let mut stopping=self.stopping.subscribe();
-        let cursor=connect_seq;
+        // The response cursor is the attachment's head, not the oldest replay frame.
+        // Deduplicate against the last applied event instead of rejecting the whole replay.
         loop {
             match receiver.try_recv() {
-                Ok((seq,event)) if seq>cursor&&seq>chat.seq.load(Ordering::Acquire)=>self.accept(&service,&chat,seq,event).await,
-                Ok(_)=>{},
+                Ok((seq,event))=>self.accept(&service,&chat,seq,event).await,
                 Err(_)=>break,
             }
+        }
+        let history=service.call::<_,SessionHistoryResponse>(&chat.computer,LinkMethod::SessionHistory,&SessionHistoryRequest{session_id:chat.session.clone(),tail:false,head_chars:None,tail_chars:None}).await;
+        if let Ok(history)=history {
+            let seq=chat.seq.load(Ordering::Acquire).max(history.history.seq);
+            self.reset(&service,&chat,history.snapshot,seq).await;
         }
         loop {
             tokio::select! {
@@ -192,9 +194,8 @@ async fn timeout_attach<F:Future<Output=Result<R,awui_link::rpc::RpcError>>,R>(c
 async fn reconnect(remotes:&RemoteChats,service:Arc<Computers>,chat:Arc<Proxy>,generation:u64) {
     let mut stopping=remotes.stopping.subscribe();
     loop {
-        if *stopping.borrow()||service.local_record(&chat.computer).is_none()||chat.generation.load(Ordering::Acquire)!=generation { eprintln!("awui: reconnect done stop={} missing={} generation={}/{}",*stopping.borrow(),service.local_record(&chat.computer).is_none(),chat.generation.load(Ordering::Acquire),generation);return; }
-        eprintln!("awui: reconnect attempt");
-        if let Err(error)=remotes.attach(service.clone(),chat.clone(),true).await { eprintln!("awui: reconnect attempt ended: {}",error.message); } else { return; }
+        if *stopping.borrow()||service.local_record(&chat.computer).is_none()||chat.generation.load(Ordering::Acquire)!=generation { return; }
+        if remotes.attach(service.clone(),chat.clone(),true).await.is_ok() { return; }
         tokio::select! {
             _=tokio::time::sleep(Duration::from_millis(250))=>{},
             _=stopping.changed()=>{if *stopping.borrow(){return;}},
@@ -205,7 +206,6 @@ async fn reconnect(remotes:&RemoteChats,service:Arc<Computers>,chat:Arc<Proxy>,g
 fn stable_chat_id(computer:&str,session:&str)->String { sha2::Sha256::digest(format!("{computer}\0{session}"))[..8].iter().map(|byte|format!("{byte:02x}")).collect() }
 fn computer_info(service:&Computers,id:&str)->Value { service.computer_info(id).map(|info|serde_json::to_value(info).unwrap_or(Value::Null)).unwrap_or_else(||json!({"id":super::short_id(id),"name":"Linked computer","state":"offline"})) }
 
-#[axum::debug_handler(state=AppState)]
 pub async fn open(State(state):State<AppState>,Path((cid,sid)):Path<(String,String)>,req:Request)->Response {
     if let Some(refusal)=require_grant(&state,trusted_of(&req).as_ref(),"chat.read") { return refusal; }
     let Some(service)=state.computers().cloned() else { return error_response(StatusCode::NOT_FOUND,"computer_not_found","No such linked computer",None); };
