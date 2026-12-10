@@ -217,8 +217,12 @@ dependencies = [
 name = "awui-link"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "rand 0.9.5",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
 ]
