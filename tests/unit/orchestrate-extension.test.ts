@@ -3,14 +3,57 @@
 // with -e only when the chat was given a token, and Claude Code, Codex, and DSH get
 // awui's second MCP server instead. The tool names come from the catalogue, so an
 // allow list cannot drift from what the server serves.
+import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../../src/server/orchestration/tools.js";
 import { DELEGATION_RULE } from "../../src/server/orchestration/guidance.js";
 import { orchestrateExtension, orchestrateExtensionArgs, orchestrateMcpServer, ORCH_MCP_SERVER } from "../../src/server/harness/render-extension.js";
 import { orchestrationMcpToolNames } from "../../src/server/harness/render-token.js";
 
 const extensions = path.join(import.meta.dirname, "..", "..", "extensions");
+
+const catalogue = fs.realpathSync(path.join(import.meta.dirname, "..", "..", "crates", "awui-orchestrate", "tests", "fixtures", "tools.json"));
+
+interface RegisteredTool {
+  name: string;
+  description: string;
+  exposure?: string;
+  promptSnippet?: string;
+  promptGuidelines?: string[];
+  execute(toolCallId: string, params: Record<string, unknown>): Promise<{ content: Array<{ type: string; text: string }>; details: unknown; structuredContent?: unknown; isError?: boolean }>;
+}
+
+/** Load the extension once with the real server-written catalogue, isolating its one-load guard. */
+async function registerFromCatalogue(): Promise<RegisteredTool[]> {
+  const registered: RegisteredTool[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error("synchronous registration must not fetch"); }) as unknown as typeof fetch;
+  process.env.AWUI_ORCH_URL = "http://127.0.0.1:1/api/orchestration";
+  process.env.AWUI_ORCH_TOKEN = "t0ken";
+  process.env.AWUI_ORCH_TOOLS_FILE = catalogue;
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("awui-orchestrate.loaded")];
+  try {
+    const mod = (await import("../../extensions/orchestrate.js")) as { default: (pi: { registerTool(tool: RegisteredTool): void }) => void };
+    // No yield between loading and this assertion: a promise-driven catalogue would register nothing.
+    mod.default({ registerTool: (tool) => registered.push(tool) });
+    expect(registered.length).toBeGreaterThan(0);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.AWUI_ORCH_URL;
+    delete process.env.AWUI_ORCH_TOKEN;
+    delete process.env.AWUI_ORCH_TOOLS_FILE;
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for("awui-orchestrate.loaded")];
+  }
+  return registered;
+}
+
+afterEach(() => {
+  delete process.env.AWUI_ORCH_URL;
+  delete process.env.AWUI_ORCH_TOKEN;
+  delete process.env.AWUI_ORCH_TOOLS_FILE;
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for("awui-orchestrate.loaded")];
+});
 
 describe("the orchestration tools' files", () => {
   it("finds the extension and the MCP server in the source tree", () => {
@@ -70,5 +113,32 @@ describe("how the Pi/omp extension introduces the tools", () => {
     const guidelines = registered.flatMap((tool) => (tool.promptGuidelines as string[] | undefined) ?? []);
     expect(guidelines).toHaveLength(1);
     expect(guidelines[0]).toBe(ORCH_INSTRUCTIONS);
+  });
+
+  it("registers the server-written catalogue synchronously as direct, awui-first tools", async () => {
+    const doc = JSON.parse(fs.readFileSync(catalogue, "utf8")) as { tools: Array<{ name: string; description: string }> };
+    const registered = await registerFromCatalogue();
+    expect(registered.map((tool) => tool.name)).toEqual(doc.tools.map((tool) => tool.name));
+    for (const tool of registered) {
+      expect(tool.exposure).toBe("direct");
+      expect(String(tool.promptSnippet)).toMatch(/^awui: /);
+      expect(tool.description.startsWith(String(tool.promptSnippet))).toBe(true);
+    }
+    // Phase A's rule is the first sentence of the first tool: codemode sees this, not just the system prompt.
+    expect(doc.tools[0]?.description.startsWith(registered[0]?.promptSnippet ?? "")).toBe(true);
+    expect(registered[0]?.promptSnippet).toContain("use delegate_task as the default for any subagent work.");
+  });
+
+  it("keeps the endpoint's structured success data in Pi/omp details and structuredContent", async () => {
+    const [tool] = await registerFromCatalogue();
+    const realFetch = globalThis.fetch;
+    try {
+      for (const data of [{ id: "ab12cdef", profile: "harness:pi", nested: { state: "running" } }, null, false, ["one", 2]]) {
+        globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true, text: "Started task.", data, truncated: false }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+        expect(await tool?.execute("call", { brief: "inspect" })).toEqual({ content: [{ type: "text", text: "Started task." }], details: { data, truncated: false }, structuredContent: data });
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });

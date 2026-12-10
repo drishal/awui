@@ -40,13 +40,14 @@ interface Message {
   result?: {
     protocolVersion?: string;
     capabilities?: unknown;
-    serverInfo?: { name: string; title?: string };
+    serverInfo?: { name: string; title?: string; version?: string };
     instructions?: string;
     tools?: Array<{ name: string; inputSchema?: unknown }>;
     prompts?: Array<{ name: string; description?: string }>;
     messages?: Array<{ role: string; content: { type: string; text: string } }>;
-    content?: Array<{ text: string }>;
+    content?: Array<{ type: string; text: string }>;
     isError?: boolean;
+    structuredContent?: unknown;
   };
   error?: { code: number; message: string };
 }
@@ -134,8 +135,29 @@ describe("the orchestration MCP server", () => {
       expect((await s.call("prompts/get", { name: "steal_everything" })).error?.message).toMatch(/Unknown prompt/);
       const done = (await s.call("tools/call", { name: "delegate_task", arguments: { brief: "Do the thing" } })).result;
       expect(done?.content).toEqual([{ type: "text", text: "Delegated task ab12 to pi." }]);
+      expect(done?.structuredContent).toEqual({ taskId: "ab12" });
       expect(done?.isError).toBeUndefined();
       expect(stub.seen.at(-1)).toEqual({ path: "/api/orchestration/call", token: "a".repeat(32), body: { tool: "delegate_task", args: { brief: "Do the thing" } } });
+    } finally {
+      s.stop();
+      stub.close();
+      open = null;
+    }
+  });
+
+  it("preserves structured null and scalar successes beside the text", async () => {
+    const stub = await endpoint([
+      { status: 200, body: { ok: true, text: "Nothing matches.", data: null } },
+      { status: 200, body: { ok: true, text: "Status set.", data: false } },
+    ]);
+    const s = mcp({ AWUI_ORCH_URL: stub.url, AWUI_ORCH_TOKEN: "d".repeat(32) });
+    open = () => {
+      s.stop();
+      stub.close();
+    };
+    try {
+      expect((await s.call("tools/call", { name: "delegate_task", arguments: {} })).result).toEqual({ content: [{ type: "text", text: "Nothing matches." }], structuredContent: null });
+      expect((await s.call("tools/call", { name: "task_status", arguments: {} })).result).toEqual({ content: [{ type: "text", text: "Status set." }], structuredContent: false });
     } finally {
       s.stop();
       stub.close();

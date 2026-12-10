@@ -13,8 +13,9 @@
 // skills (council, advisor, handoff) come the same way from GET <url>/prompts,
 // which serves skills/<name>/SKILL.md itself, so a prompt and the file an agent
 // could read cannot drift. A call is forwarded to POST <url>/call and the
-// answer's `text` is the tool's result; the server's `{ ok: false, code,
-// message }` becomes an error result reading `code: message`. The token only
+// answer's `text` plus structured `data` are the tool's text and `structuredContent`;
+// the server's `{ ok: false, code, message }` becomes an error result reading
+// `code: message`. The token only
 // ever travels in the header, never in a message or a log.
 
 import { createInterface } from "node:readline";
@@ -27,6 +28,9 @@ const TIMEOUT_MS = 115_000;
 const LIST_TIMEOUT_MS = 10_000;
 
 const text = (value) => ({ type: "text", text: value });
+// A success keeps the endpoint's JSON `data`: null, scalars, and arrays are all meaningful, so
+// presence ("data" in body) rather than truthiness decides whether structuredContent exists.
+const success = (body) => ({ content: [text(typeof body.text === "string" ? body.text : "")], ...(body && "data" in body ? { structuredContent: body.data } : {}) });
 // A denial is a result the model reads; the typed code rides in `structuredContent`
 // so an agent can test the code instead of parsing the sentence.
 const failure = (message, structured) => ({ content: [text(message)], isError: true, ...(structured ? { structuredContent: structured } : {}) });
@@ -101,7 +105,7 @@ async function forward(name, args) {
   } catch {
     return failure(`the chat's orchestration endpoint answered nothing readable (HTTP ${response.status})`);
   }
-  if (body?.ok === true) return { content: [text(typeof body.text === "string" ? body.text : "")] };
+  if (body?.ok === true) return success(body);
   const code = typeof body?.code === "string" ? body.code : `HTTP ${response.status}`;
   const message = typeof body?.message === "string" ? body.message : "the call failed";
   return failure(`${code}: ${message}`, typeof body?.code === "string" ? { ok: false, code, message } : undefined);

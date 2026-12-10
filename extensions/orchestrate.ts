@@ -8,23 +8,29 @@
 //   AWUI_ORCH_URL    base, e.g. http://127.0.0.1:4783/api/orchestration
 //   AWUI_ORCH_TOKEN  the chat's orchestration token, sent as X-Awui-Orch-Token
 //
-// Without both it registers nothing, so a stray copy elsewhere stays inert.
-// Names, descriptions, and parameter schemas are not repeated here: the tool
-// catalogue is fetched once from GET <url>/tools, where orchestration/tools.ts
-// is the one definition, and each tool is registered as it arrives (pi and omp
-// both accept a registration after load). A call is forwarded to POST <url>/call
-// and the answer's `text` is what the model reads; the server's
+//   AWUI_ORCH_TOOLS_FILE  the same catalogue, written before the harness starts
+//
+// Without URL and token it registers nothing, so a stray copy elsewhere stays inert.
+// Names, descriptions, and parameter schemas are not repeated here: the ordinary
+// catalogue file registers synchronously before Pi builds its first-turn codemode
+// loadout; the older TypeScript server supplies only GET <url>/tools as a fallback.
+// Every registration is explicitly `exposure: "direct"`, never search-dependent.
+// A call is forwarded to POST <url>/call and the answer's `text` is what the model
+// reads; its `data` stays structured in the result's `details`. The server's
 // `{ ok: false, code, message }` becomes an error result reading `code: message`.
 
 import { readFileSync } from "node:fs";
 
 interface ToolContent {
   type: "text";
+  text: string;
 }
 
 interface ToolResult {
   content: ToolContent[];
-  details: Record<string, unknown>;
+  details: unknown;
+  /** Programmatic callers, including Pi's codemode, receive the same JSON through this slot. */
+  structuredContent?: unknown;
   isError?: boolean;
 }
 
@@ -39,6 +45,8 @@ interface OrchAnswer {
   text?: string;
   code?: string;
   message?: string;
+  /** Any JSON result the model can act on, forwarded without flattening it into the sentence. */
+  data?: unknown;
   /** The server has already bounded this result's metadata; the reducer must not re-cut it. */
   truncated?: boolean;
 }
@@ -88,7 +96,7 @@ export default function orchestrate(pi: Api): void {
       const reason = error instanceof Error ? error.message : String(error);
       return { content: [text(`could not reach the chat's orchestration endpoint: ${reason}`)], details: {}, isError: true };
     }
-    if (answer.ok === true) return { content: [text(answer.text ?? "")], details: { truncated: answer.truncated === true } };
+    if (answer.ok === true) return { content: [text(answer.text ?? "")], details: { data: answer.data ?? null, truncated: answer.truncated === true }, structuredContent: answer.data ?? null };
     const code = answer.code ?? "unknown_error";
     // The typed denial code rides in details, so the chat surface can show it without parsing the sentence.
     return { content: [text(`${code}: ${answer.message ?? "the call failed"}`)], details: { denial: code }, isError: true };
