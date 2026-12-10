@@ -192,10 +192,17 @@ function thoughtTook(at: number | undefined, endedAt: number | undefined): strin
 const ThoughtRow = memo(function ThoughtRow({ id, thinking, streaming, at, endedAt }: { id: string; thinking: string; streaming: boolean; at?: number | undefined; endedAt?: number | undefined }) {
   const took = streaming ? undefined : thoughtTook(at, endedAt);
   const body = useRef<HTMLDivElement>(null);
-  // Its body is capped, so a long thought scrolls itself: the newest words stay in view as they arrive.
+  // Its body is capped, so a long thought scrolls itself: the newest words stay in view as they arrive, but only while the
+  // reader is at the bottom. Scrolling up to reread lets go of it (the old unconditional pin snapped back on every chunk);
+  // scrolling back to the end picks it up again.
+  const follow = useRef(true);
+  const onScroll = useCallback(() => {
+    const el = body.current;
+    if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  }, []);
   useEffect(() => {
     const el = body.current;
-    if (streaming && el) el.scrollTop = el.scrollHeight;
+    if (streaming && el && follow.current) el.scrollTop = el.scrollHeight;
   }, [thinking, streaming]);
   return (
     <DisclosureRow
@@ -207,7 +214,7 @@ const ThoughtRow = memo(function ThoughtRow({ id, thinking, streaming, at, ended
       rowId={id}
       testId="thought-row"
     >
-      <div className="thought-body" ref={body}>
+      <div className="thought-body" ref={body} onScroll={onScroll}>
         {/* Keep the same safe Markdown as a reply, with no tool actions or diagram viewers inside a thought.
             In particular, numbered findings and inline identifiers must not leak as raw Markdown syntax. */}
         <Markdown text={thinking} streaming={streaming} />
