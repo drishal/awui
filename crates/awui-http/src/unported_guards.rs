@@ -1,22 +1,10 @@
-// The refusals a route gives before it can do any work, and the reads whose feature
-// this server does not have yet.
+// The deliberate off/empty reads and explicit refusals which still have no service
+// behind them. A real route never shares this file: orchestration, tasks and forms
+// moved out when their stores arrived, and this module must not shadow those handlers.
 //
-// A request that names no live chat, no held form, no known task, no pinned page,
-// or no stored image is answered here, in the reference's order, so a client that
-// is out of date reads the same code it always did (`src/server/app.ts`). A read
-// whose store is not ported answers its empty shape and says nothing it cannot
-// know: the mesh view reports the mesh as off, and a list whose feature does not
-// exist here is empty because this server never wrote one.
-// The real chat review route also answers the unknown-task read through this module.
-//
-// The chat-scoped routes look the chat up first and answer `chat_not_found`, then
-// their own guard: the contract's sweep disposes its chat before the routes that
-// name one, so both branches are exercised.
-//
-// A route leaves this file as soon as its feature is ported: pastes, review threads,
-// attribution and plans' cards moved out when their stores arrived, and the guards that
-// stood in for them are gone rather than left beside the real handlers. What is here now
-// is only what this server cannot yet answer from real state.
+// Chat-scoped guards answer `chat_not_found` before their own refusal, matching the
+// reference's order. Work owned by another work package stays guarded until that
+// delegate lands its real service rather than being replaced by a fabricated answer.
 
 use axum::Router;
 use axum::extract::State;
@@ -129,103 +117,6 @@ async fn mesh_remove_peer(State(state): State<AppState>, req: Request) -> Respon
     refusal(409, "mesh_off", "The mesh is turned off: set mesh.enabled true in config.yml")
 }
 
-// --- orchestration ----------------------------------------------------------
-
-/// `GET|DELETE /api/orchestration/mcp`: this endpoint answers one chat's stream on
-/// POST, so there is no stream to open or close by these methods.
-async fn orchestration_mcp_no_stream() -> Response {
-    StatusCode::METHOD_NOT_ALLOWED.into_response()
-}
-
-/// `POST /api/orchestration/mcp`: a harness reaching awui's own tools. A call
-/// without the chat's orchestration token is refused before anything is read.
-async fn orchestration_mcp(State(state): State<AppState>) -> Response {
-    let _ = &state;
-    refusal(
-        401,
-        "bad_orch_token",
-        "Not a live chat's orchestration token",
-    )
-}
-
-/// `GET /api/orchestration/tools`: the catalogue a caller may use, behind its token.
-async fn orchestration_tools(State(state): State<AppState>) -> Response {
-    let _ = &state;
-    refusal(
-        401,
-        "bad_orch_token",
-        "Not a live chat's orchestration token",
-    )
-}
-
-// --- held forms -------------------------------------------------------------
-
-/// `GET /api/chats/{id}/requests/{requestId}/form`: a form no longer waiting.
-async fn chat_form(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _request_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    with_live_chat(&state, &id, || {
-        refusal(404, "form_gone", "That form is no longer waiting for an answer")
-    })
-}
-
-// --- tasks and subagent runs ------------------------------------------------
-
-/// `GET /api/chats/{id}/tasks`: the delegated tasks a chat's calls produced. The
-/// orchestration engine is not ported, so none are recorded.
-async fn chat_tasks(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    with_live_chat(&state, &id, || Json(json!({ "tasks": [] })).into_response())
-}
-
-/// `GET /api/chats/{id}/tasks/{taskId}/review`: an unknown task.
-pub(crate) async fn chat_task_review(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _task_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    with_live_chat(&state, &id, || refusal(404, "unknown_task", "No such task"))
-}
-
-/// `GET /api/chats/{id}/tasks/{taskId}/review/diff`: an unknown task's diff.
-async fn chat_task_review_diff(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _task_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    with_live_chat(&state, &id, || refusal(404, "unknown_task", "No such task"))
-}
-
-/// `POST /api/chats/{id}/tasks/{taskId}/{cancel,review/cleanup,unreview}`: the two
-/// write routes that name a task, all of which need a task this server has.
-async fn chat_task_action(
-    State(state): State<AppState>,
-    axum::extract::Path((id, _task_id)): axum::extract::Path<(String, String)>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.write") {
-        return refusal;
-    }
-    with_live_chat(&state, &id, || refusal(404, "unknown_task", "No such task"))
-}
-
 // --- pastes and review threads ----------------------------------------------
 
 
@@ -298,11 +189,13 @@ async fn chat_rotate(
 
 /// A chat route whose feature is not ported: a live chat says so, a disposed one
 /// is simply unknown, which is the pair the reference answers.
+#[allow(dead_code)] // WP9 owns these guarded routes; its registration replaces them as a unit.
 fn not_ported_for_chat(state: &AppState, id: &str, code: &'static str, message: &str) -> Response {
     with_live_chat(state, id, || refusal(501, code, message))
 }
 
 /// `DELETE /api/chats/{id}/handoff`: take back a session handed to a native CLI.
+#[allow(dead_code)]
 async fn chat_handoff(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -315,6 +208,7 @@ async fn chat_handoff(
 }
 
 /// `POST /api/chats/{id}/restart`: start the harness child again.
+#[allow(dead_code)]
 async fn chat_restart(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -327,6 +221,7 @@ async fn chat_restart(
 }
 
 /// `GET /api/chats/{id}/side`: the side chats asked beside this one.
+#[allow(dead_code)]
 async fn chat_side(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -339,6 +234,7 @@ async fn chat_side(
 }
 
 /// `DELETE /api/chats/{id}/side`: discard the side chat this pane shows.
+#[allow(dead_code)]
 async fn chat_side_delete(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -351,6 +247,7 @@ async fn chat_side_delete(
 }
 
 /// `DELETE /api/chats/{id}/side/{sideId}`: discard one named side chat.
+#[allow(dead_code)]
 async fn chat_side_delete_one(
     State(state): State<AppState>,
     axum::extract::Path((id, _side_id)): axum::extract::Path<(String, String)>,
@@ -372,17 +269,7 @@ mod tests {
     fn the_guard_codes_are_the_ones_the_reference_sends() {
         for (status, code) in [
             (409, "mesh_off"),
-            (401, "bad_orch_token"),
-            (404, "page_not_pinned"),
-            (404, "guest_not_found"),
-            (401, "guest_required"),
-            (404, "no_image"),
-            (404, "form_gone"),
-            (404, "unknown_task"),
-            (404, "no_subagent"),
-            (400, "bad_paste"),
-            (404, "no_thread"),
-            (400, "invalid_request"),
+
             (404, "chat_not_found"),
         ] {
             let response = refusal(status, code, "x");
