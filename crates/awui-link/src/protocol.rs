@@ -49,6 +49,8 @@ pub enum LinkMethod {
     #[serde(rename = "link.hello")] LinkHello,
     #[serde(rename = "link.redeem")] LinkRedeem,
     #[serde(rename = "link.request")] LinkRequest,
+    #[serde(rename = "link.request.reply")] LinkRequestReply,
+    #[serde(rename = "link.request.decision")] LinkRequestDecision,
     #[serde(rename = "link.info")] LinkInfo,
     #[serde(rename = "link.revoke")] LinkRevoke,
     #[serde(rename = "ping")] Ping,
@@ -86,8 +88,8 @@ pub enum LinkMethod {
 }
 
 impl LinkMethod {
-    pub const ALL: [Self; 37] = [
-        Self::LinkHello, Self::LinkRedeem, Self::LinkRequest, Self::LinkInfo, Self::LinkRevoke, Self::Ping,
+    pub const ALL: [Self; 39] = [
+        Self::LinkHello, Self::LinkRedeem, Self::LinkRequest, Self::LinkRequestReply, Self::LinkRequestDecision, Self::LinkInfo, Self::LinkRevoke, Self::Ping,
         Self::OverviewSubscribe, Self::SessionList, Self::SessionHistory, Self::SessionAttach, Self::SessionDetach,
         Self::CatalogGet, Self::ProjectsMatch, Self::TaskOpen, Self::TaskAttach, Self::TaskCancel, Self::TaskDecision,
         Self::TaskDecisionAnswer, Self::SessionOpen, Self::SessionCommand, Self::SessionUpload,
@@ -206,7 +208,7 @@ impl LinkMethod {
     /// Calls without a capability are gated specifically by pairing or revocation state.
     pub fn capability(self) -> Option<Capability> {
         match self {
-            Self::LinkHello | Self::LinkRedeem | Self::LinkRequest | Self::LinkRevoke => None,
+            Self::LinkHello | Self::LinkRedeem | Self::LinkRequest | Self::LinkRequestReply | Self::LinkRequestDecision | Self::LinkRevoke => None,
             Self::LinkInfo | Self::Ping | Self::OverviewSubscribe | Self::CatalogGet => Some(Capability::Discover),
             Self::SessionList | Self::SessionHistory | Self::SessionAttach | Self::SessionDetach => Some(Capability::SessionsRead),
             Self::SessionOpen | Self::SessionCommand | Self::SessionUpload => Some(Capability::SessionsWrite),
@@ -245,6 +247,21 @@ pub type LinkRequest = EmptyRequest;
 pub struct LinkRequestResponse {
     pub words: [String; 4],
 }
+
+/// The target reuses the request's mTLS connection for this additive approval call.
+/// It changes no code-redemption fields or behavior.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkApprovalsRequest {
+    pub id: u64,
+    pub words: [String; 4],
+    #[serde(default)]
+    pub grant: LinkGrant,
+    #[serde(default)]
+    pub grants_to_you: LinkGrant,
+}
+pub type LinkApprovalsResponse = EmptyResponse;
+
+pub type LinkApprovalsDecision = EmptyResponse;
 
 pub type LinkRevoke = EmptyRequest;
 

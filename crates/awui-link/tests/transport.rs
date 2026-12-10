@@ -81,6 +81,32 @@ async fn only_the_three_prepin_methods_reach_an_open_window_and_none_after_it_cl
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nearby_decisions_require_a_pairing_connection_and_a_discovered_identity() {
+    let pair = TwoComputers::start().await;
+    pair.pair().await;
+    let decision = json!({"id":0,"words":["a","b","c","d"]});
+    for method in [LinkMethod::LinkRequestReply,LinkMethod::LinkRequestDecision] {
+        assert!(matches!(pair.a_rpc().request(method,&decision).await,Err(RpcError::Link(ref error)) if error.code==ErrorCode::MethodNotFound));
+    }
+    let pair = TwoComputers::start().await;
+    pair.b.pairing_window().open();
+    let identity=Identity::generate();let client=Arc::new(LinkManager::new(identity.clone(),IdentityCertificate::for_identity(&identity).unwrap(),Arc::new(TestHost {name:"stranger",hanging:false,invocations:Arc::new(Mutex::new(vec![]))})));
+    client.pairing_window().open();
+    let (rpc,_)=client.dial_pairing(pair.b.address().unwrap()).await.unwrap();
+    // Pairing transport and the target's authenticated caller alone do not create requester trust.
+    assert_eq!(rpc.request_typed::<_,Value>(LinkMethod::LinkHello,&empty()).await.unwrap()["echo"],"B");
+    let (_,_)=client.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    assert!(client.nearby_permissions(pair.b.fingerprint()));
+    let (other,_)=client.dial_pairing(pair.b.address().unwrap()).await.unwrap();
+    assert!(!client.nearby_permissions(pair.b.fingerprint()));
+    let _=other;
+    let (rpc,_)=client.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    let denied:Result<Value,_>=rpc.request_typed(LinkMethod::LinkRequestDecision,&decision).await;
+    assert!(matches!(denied,Err(RpcError::Link(ref error)) if error.code==ErrorCode::MethodNotFound));
+    client.stop().await;pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simultaneous_dials_keep_the_lower_fingerprint_connection() {
     let pair = TwoComputers::fast().await;
     pair.a.add_computer(Computer::new(pair.b.fingerprint(), pair.b.address().unwrap()));
@@ -181,6 +207,7 @@ async fn killed_socket_reconnects_with_backoff_and_still_carries_both_directions
         let changed_b = pair.b.connection(&pair.a_id()).is_some_and(|current| !Arc::ptr_eq(&current, &first_b));
         (changed_a && changed_b && pair.a.connection_count() == 1 && pair.b.connection_count() == 1 && !pair.a_rpc().is_closed() && !pair.b_rpc().is_closed()).then_some(())
     }).await;
+    eprintln!("reconnect: A {:?} B {:?} directions {:?} {:?}",pair.a_rpc().close_reason(),pair.b_rpc().close_reason(),pair.a.direction(&pair.b_id()),pair.b.direction(&pair.a_id()));
     let answer = pair.a_rpc().request(LinkMethod::Ping, &empty()).await.unwrap();
     assert_eq!(answer, json!({}));
     let answer = pair.b_rpc().request(LinkMethod::SessionList, &json!({})).await.unwrap();

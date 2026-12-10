@@ -93,6 +93,8 @@ fn every_v1_method_has_a_request_and_response_golden() {
     cases!(link_hello, LinkHelloResponse { name: "Desk".into(), fp: "cd".repeat(32) });
     cases!(link_redeem, LinkRedeem { secret: "AAECAwQFBgcICQoLDA0ODw==".into() }, LinkRedeemResponse { name: "Desk".into(), grants_to_you: grant() });
     cases!(link_request, LinkRequestResponse { words: ["amber".into(), "otter".into(), "river".into(), "nine".into()] });
+    cases!(link_request_reply, LinkApprovalsRequest { id: 1, words: ["amber".into(), "otter".into(), "river".into(), "nine".into()], grant: LinkGrant::default(), grants_to_you: LinkGrant::default() }, LinkApprovalsResponse {});
+    cases!(link_request_decision, LinkApprovalsRequest { id: 1, words: ["amber".into(), "otter".into(), "river".into(), "nine".into()], grant: LinkGrant::default(), grants_to_you: LinkGrant::default() }, LinkApprovalsDecision {});
     cases!(link_info, LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(), "tasks".into()], version: "0.1.0".into(), name: "Desk".into(), capabilities: vec![Capability::Discover, Capability::SessionsRead], folders: vec![workspace()], harnesses: catalog().harnesses, roles: catalog().roles, running: 2, asking: 1 });
     cases!(link_revoke, LinkRevoke {}, EmptyResponse {});
     cases!(ping, PingResponse {});

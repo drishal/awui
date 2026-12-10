@@ -31,6 +31,12 @@ pub trait PeerHost: Send + Sync + 'static {
     fn subscribe_overview(&self, _peer: [u8; 32], _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
         Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live overview subscription is not implemented by this host")) })
     }
+    fn nearby_request(&self, _peer:[u8;32], _rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        Box::pin(async{Err(LinkError::new(ErrorCode::Unsupported,"nearby requests are not implemented by this target"))})
+    }
+    fn nearby_decision(&self,_peer:[u8;32],_request:crate::protocol::LinkApprovalsRequest)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>>{
+        Box::pin(async{Err(LinkError::new(ErrorCode::Unsupported,"nearby decisions are not implemented by this requester"))})
+    }
 }
 
 struct FixedPeerHost(Arc<dyn Host>);
@@ -86,6 +92,7 @@ pub struct RpcConfig {
     pub bounds: RpcBounds,
     pub trust: Trust,
     pub pairing_open: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub nearby_peer: Arc<dyn Fn([u8;32]) -> bool + Send + Sync>,
     /// Set only after the peer certificate's SPKI fingerprint has been verified.
     pub peer: Option<[u8; 32]>,
 }
@@ -95,7 +102,7 @@ impl std::fmt::Debug for RpcConfig {
     }
 }
 impl Default for RpcConfig {
-    fn default() -> Self { Self { intervals: RpcIntervals::default(), bounds: RpcBounds::default(), trust: Trust::Pinned, pairing_open: Arc::new(|| false), peer: None } }
+    fn default() -> Self { Self { intervals: RpcIntervals::default(), bounds: RpcBounds::default(), trust: Trust::Pinned, pairing_open: Arc::new(|| false), nearby_peer: Arc::new(|_| false), peer: None } }
 }
 impl RpcConfig {
     pub fn with_peer(mut self, peer: [u8; 32]) -> Self { self.peer = Some(peer); self }
@@ -127,6 +134,7 @@ pub struct RpcConnection {
     bounds: RpcBounds,
     trust: Trust,
     pairing_open: Arc<dyn Fn() -> bool + Send + Sync>,
+    nearby_peer: Arc<dyn Fn([u8;32]) -> bool + Send + Sync>,
     outgoing_permits: Arc<Semaphore>,
     pending_ping: AtomicU64,
     streams: Mutex<HashMap<String, usize>>,
@@ -146,7 +154,7 @@ impl RpcConnection {
         let connection = Arc::new(Self {
             next_id: AtomicU64::new(1), pending: Mutex::new(HashMap::new()), incoming: Mutex::new(HashMap::new()),
             write_tx, done_tx, close_tx, closed, activity: Mutex::new(Instant::now()), bounds: config.bounds, trust: config.trust,
-            pairing_open: config.pairing_open.clone(), outgoing_permits: Arc::new(Semaphore::new(config.bounds.in_flight)), pending_ping: AtomicU64::new(0),
+            pairing_open: config.pairing_open.clone(), nearby_peer: config.nearby_peer.clone(), outgoing_permits: Arc::new(Semaphore::new(config.bounds.in_flight)), pending_ping: AtomicU64::new(0),
             peer_fingerprint: config.peer,
             streams: Mutex::new(HashMap::new()), subscriptions: Mutex::new(HashMap::new()), writer: Mutex::new(None),
         });
@@ -215,6 +223,9 @@ impl RpcConnection {
         let _ = self.close_tx.send(reason);
     }
     pub fn peer_fingerprint(&self) -> Option<[u8; 32]> { self.peer_fingerprint }
+    /// `link.request.reply/decision` work only on a discovered requester's original socket.
+    pub fn permits_decision(&self)->bool {self.trust==Trust::Pairing&&self.peer_fingerprint.is_some_and(|fp|(self.nearby_peer)(fp))}
+    pub fn discovery_connection(&self)->bool {self.trust==Trust::Pairing&&self.peer_fingerprint.is_some_and(|fp|(self.nearby_peer)(fp))}
     pub fn close_reason(&self) -> Option<CloseReason> { self.closed.borrow().clone() }
     pub fn is_closed(&self) -> bool { self.closed.borrow().is_some() }
     pub fn subscribe_closed(&self) -> watch::Receiver<Option<CloseReason>> { self.closed.subscribe() }
@@ -323,42 +334,45 @@ impl RpcConnection {
         let Ok(method) = serde_json::from_value::<LinkMethod>(Value::String(method)) else {
             return self.answer(id, Err(LinkError::new(ErrorCode::MethodNotFound, "unknown link method"))).await;
         };
-        if self.trust == Trust::Pairing && (!matches!(method, LinkMethod::LinkHello | LinkMethod::LinkRedeem | LinkMethod::LinkRequest) || !(self.pairing_open)()) {
+        if self.trust == Trust::Pairing && (!matches!(method, LinkMethod::LinkHello | LinkMethod::LinkRedeem | LinkMethod::LinkRequest | LinkMethod::LinkRequestReply | LinkMethod::LinkRequestDecision) || !(self.pairing_open)()) {
             return self.answer(id, Err(LinkError::new(ErrorCode::NotLinked, "the pairing window admits only hello, redeem, and request"))).await;
         }
-        // Ping is transport control, not local application work; it cannot starve application in-flight slots.
         if method == LinkMethod::Ping { return self.answer(id, Ok(Value::Object(Default::default()))).await; }
-        let full = {
-            let incoming = self.incoming.lock().expect("rpc calls lock poisoned");
-            incoming.contains_key(&id) || incoming.len() >= self.bounds.in_flight
-        };
-        if full { return self.answer(id, Err(LinkError::new(ErrorCode::Busy, "request capacity is exhausted"))).await; }
-        let done = self.done_tx.clone();
-        let host = host.clone();
-        let peer = self.peer_fingerprint;
-        let task = if self.trust == Trust::Pinned && let Some(peer) = peer {
-            let rpc = self.clone();
+        if matches!(method,LinkMethod::LinkRequestReply|LinkMethod::LinkRequestDecision) && !self.discovery_connection() {
+            return self.answer(id,Err(LinkError::new(ErrorCode::MethodNotFound,"nearby decisions belong to a discovered requester"))).await;
+        }
+        if self.incoming.lock().expect("rpc calls lock poisoned").contains_key(&id) || self.incoming.lock().expect("rpc calls lock poisoned").len()>=self.bounds.in_flight {
+            return self.answer(id,Err(LinkError::new(ErrorCode::Busy,"request capacity is exhausted"))).await;
+        }
+        let done=self.done_tx.clone();let host=host.clone();let peer=self.peer_fingerprint;
+        let task=if self.trust==Trust::Pinned && let Some(peer)=peer {
+            let rpc=self.clone();
             match method {
                 LinkMethod::SessionAttach => calls.spawn(async move {
-                    let request = serde_json::from_value::<crate::protocol::SessionAttachRequest>(params).map_err(|_| LinkError::new(ErrorCode::InvalidParams, "the request payload does not match its method"));
-                    let result = match request { Ok(request) => host.attach_chat(peer, request.session_id.clone(), request.after_seq, request.stream.clone(), rpc).await, Err(error) => Err(error) };
-                    let _ = done.send(Finished { id, result }); id
+                    let request=serde_json::from_value::<crate::protocol::SessionAttachRequest>(params).map_err(|_|LinkError::new(ErrorCode::InvalidParams,"the request payload does not match its method"));
+                    let result=match request{Ok(request)=>host.attach_chat(peer,request.session_id.clone(),request.after_seq,request.stream.clone(),rpc).await,Err(error)=>Err(error)};
+                    let _=done.send(Finished{id,result});id
                 }),
                 LinkMethod::TaskAttach => calls.spawn(async move {
                     let request=serde_json::from_value::<crate::protocol::TaskAttachRequest>(params).map_err(|_|LinkError::new(ErrorCode::InvalidParams,"the request payload does not match its method"));
-                    let result=match request {Ok(request)=>host.attach_task(peer,request.remote_task_id.clone(),request.after_seq,request.stream.clone(),rpc).await,Err(error)=>Err(error)};
+                    let result=match request{Ok(request)=>host.attach_task(peer,request.remote_task_id.clone(),request.after_seq,request.stream.clone(),rpc).await,Err(error)=>Err(error)};
                     let _=done.send(Finished{id,result});id
                 }),
-                LinkMethod::OverviewSubscribe => calls.spawn(async move {
-                    let result = host.subscribe_overview(peer, rpc).await;
-                    let _ = done.send(Finished { id, result }); id
-                }),
-                _ => calls.spawn(async move { let result = host.call(peer, method, params).await; let _ = done.send(Finished { id, result }); id }),
+                LinkMethod::OverviewSubscribe => calls.spawn(async move {let result=host.subscribe_overview(peer,rpc).await;let _=done.send(Finished{id,result});id}),
+                _ => calls.spawn(async move {let result=host.call(peer,method,params).await;let _=done.send(Finished{id,result});id}),
             }
+        } else if self.trust==Trust::Pairing && method==LinkMethod::LinkRequest && let Some(peer)=peer && self.discovery_connection() {
+            let rpc=self.clone();
+            calls.spawn(async move {let result=host.nearby_request(peer,rpc).await;let _=done.send(Finished{id,result});id})
+        } else if self.trust==Trust::Pairing && matches!(method,LinkMethod::LinkRequestReply|LinkMethod::LinkRequestDecision) && let Some(peer)=peer && self.discovery_connection() {
+            calls.spawn(async move {
+                let result=match serde_json::from_value::<crate::protocol::LinkApprovalsRequest>(params) {Ok(request)=>host.nearby_decision(peer,request).await,Err(_)=>Err(LinkError::new(ErrorCode::InvalidParams,"the nearby decision payload does not match its method"))};
+                let _=done.send(Finished{id,result});id
+            })
         } else {
-            calls.spawn(async move { let result = host.call(peer.unwrap_or([0; 32]), method, params).await; let _ = done.send(Finished { id, result }); id })
+            calls.spawn(async move {let result=host.call(peer.unwrap_or([0;32]),method,params).await;let _=done.send(Finished{id,result});id})
         };
-        self.incoming.lock().expect("rpc calls lock poisoned").insert(id, task);
+        self.incoming.lock().expect("rpc calls lock poisoned").insert(id,task);
     }
 
     async fn answer(&self, id: u64, result: Result<Value, LinkError>) {
@@ -400,6 +414,7 @@ pub async fn dispatch_local(host: &dyn LocalHost, method: LinkMethod, params: Va
     macro_rules! call { ($kind:ty, $method:ident) => { output(host.$method(input::<$kind>(params)?).await?) }; ($method:ident) => { output(host.$method().await?) }; }
     match method {
         LinkMethod::LinkHello => call!(LinkHello, link_hello), LinkMethod::LinkRedeem => call!(LinkRedeem, link_redeem), LinkMethod::LinkRequest => call!(LinkRequest, link_request),
+        LinkMethod::LinkRequestReply|LinkMethod::LinkRequestDecision=>Err(LinkError::new(ErrorCode::MethodNotFound,"nearby decisions belong to a discovered requester")),
         LinkMethod::LinkInfo => call!(link_info), LinkMethod::LinkRevoke => call!(LinkRevoke, link_revoke), LinkMethod::Ping => call!(ping),
         LinkMethod::OverviewSubscribe => call!(OverviewSubscribe, overview_subscribe), LinkMethod::SessionList => call!(SessionListRequest, session_list),
         LinkMethod::SessionHistory => call!(SessionHistoryRequest, session_history), LinkMethod::SessionAttach => call!(SessionAttachRequest, session_attach),

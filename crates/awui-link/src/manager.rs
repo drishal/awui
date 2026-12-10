@@ -2,7 +2,7 @@
 //! Retired connection close events are compared by generation, so they cannot mark a newer link offline.
 //! Loopback is an ordinary network address here and receives no trust or security exemption.
 
-use std::{collections::{HashMap, VecDeque}, io, time::{Duration, Instant}, net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}};
+use std::{collections::{HashMap, HashSet, VecDeque}, io, time::{Duration, Instant}, net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{net::{TcpListener, TcpStream}, sync::{Mutex as AsyncMutex, Semaphore, broadcast}, task::JoinSet, time::timeout};
@@ -49,6 +49,8 @@ pub struct LinkManager {
     certificate: Arc<IdentityCertificate>,
     fingerprint: [u8; 32],
     trust: TrustStore,
+    discovered:std::sync::Arc<std::sync::RwLock<HashSet<[u8;32]>>>,
+    pairing_connections:std::sync::Arc<Mutex<Vec<Arc<RpcConnection>>>>,
     host: Arc<dyn PeerHost>,
     config: ManagerConfig,
     computers: Arc<Mutex<HashMap<String, Computer>>>,
@@ -78,7 +80,7 @@ impl LinkManager {
         let fingerprint = fingerprint_of_public_key_der(identity.public_key_spki());
         let (listeners, _) = broadcast::channel(128);
         Self {
-            identity, certificate: Arc::new(certificate), fingerprint, trust: TrustStore::new([], PairingWindow::closed()), host, config: ManagerConfig::default(),
+            identity, certificate: Arc::new(certificate), fingerprint, trust: TrustStore::new([], PairingWindow::closed()), discovered:std::sync::Arc::new(std::sync::RwLock::new(HashSet::new())),pairing_connections:std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), host, config: ManagerConfig::default(),
             computers: Arc::new(Mutex::new(HashMap::new())), live: Arc::new(Mutex::new(HashMap::new())), reconnect_tasks: Arc::new(Mutex::new(HashMap::new())), explicit_dials: Arc::new(Mutex::new(std::collections::HashSet::new())),
             tasks: AsyncMutex::new(JoinSet::new()), next_generation: std::sync::atomic::AtomicU64::new(1), listeners,
             stopping: tokio::sync::watch::channel(false).0, listener: AsyncMutex::new(None), listener_stopping: tokio::sync::watch::channel(false).0, address: Mutex::new(None),
@@ -123,6 +125,7 @@ impl LinkManager {
     }
 
     pub fn remove_computer(&self, id: &str) {
+        if let Some(fingerprint)=parse_fingerprint(id) {self.close_pairings_for(fingerprint);}
         self.computers.lock().expect("link computers lock poisoned").remove(id);
         let connection = self.live.lock().expect("link live lock poisoned").remove(id);
         if let Some(connection) = connection { connection.rpc.close(CloseReason::Closed); }
@@ -130,11 +133,21 @@ impl LinkManager {
         if let Some(pin) = parse_fingerprint(id) { self.trust.remove(&pin); }
     }
 
+    pub fn is_pinned(&self, fingerprint: [u8; 32]) -> bool { self.trust.is_pinned(fingerprint) }
+    pub fn nearby_permissions(&self, fingerprint: [u8;32]) -> bool { self.discovered.read().expect("discovered lock poisoned").contains(&fingerprint) }
+    pub fn clear_nearby_permissions(&self) { self.discovered.write().expect("discovered lock poisoned").clear(); }
     pub fn pin(&self, fingerprint: [u8; 32]) { self.trust.add(fingerprint); }
 
     /// An explicit pairing connection stays pair-only even when the other side is already pinned.
     /// The ordinary pinned dialer never uses it, so an unpinned stranger cannot claim an existing computer's identity.
+    pub async fn dial_discovery(self: &Arc<Self>, address: SocketAddr) -> Result<(Arc<RpcConnection>, [u8; 32]), ManagerError> {
+        let (rpc, fingerprint)=self.dial_pairing(address).await?;
+        self.discovered.write().expect("discovered lock poisoned").insert(fingerprint);
+        Ok((rpc,fingerprint))
+    }
+
     pub async fn dial_pairing(self: &Arc<Self>, address: SocketAddr) -> Result<(Arc<RpcConnection>, [u8; 32]), ManagerError> {
+        self.discovered.write().expect("discovered lock poisoned").clear();
         let rpc = self.dial(address, Trust::Pairing).await?;
         let fingerprint = rpc.peer_fingerprint();
         let fingerprint = fingerprint.ok_or_else(|| ManagerError::Config("paired connection has no authenticated peer identity".into()))?;
@@ -142,7 +155,7 @@ impl LinkManager {
     }
 
     pub async fn dial_once(self: &Arc<Self>, address: SocketAddr) -> Result<Arc<RpcConnection>, ManagerError> {
-        if let Some(computer) = self.computers.lock().expect("link computers lock poisoned").values().find(|computer|computer.addresses.contains(&address))
+        if let Some(computer) = self.computers.lock().expect("link computers lock poisoned").values().find(|computer|computer.addresses.contains(&address)).cloned()
             && keep_direction(self.fingerprint, computer.pin().unwrap_or(self.fingerprint)) == Direction::Accept
         {
             self.explicit_dials.lock().expect("link explicit dials lock poisoned").insert(computer.id.clone());
@@ -290,7 +303,8 @@ impl LinkManager {
         if *self.stopping.borrow() { return None; }
         // Pairing sessions are deliberately not installed as pinned computers, even when a pin exists.
         if trust == Trust::Pairing {
-            return Some(RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0)));
+            let rpc=RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0));
+            self.watch_pairing(rpc.clone());return Some(rpc);
         }
         // A preferred incoming dial supersedes a losing dial that this peer already published.
         // The dialer stops its own losing connection when the preferred one appears.
@@ -312,11 +326,32 @@ impl LinkManager {
         Some(rpc)
     }
 
+    fn watch_pairing(&self, rpc:Arc<RpcConnection>) {
+        {
+            let mut connections=self.pairing_connections.lock().expect("pairing connections lock poisoned");
+            connections.retain(|existing|!existing.is_closed());
+            connections.push(rpc.clone());
+        }
+        let connections=self.pairing_connections.clone();
+        let mut closed=rpc.subscribe_closed();
+        tokio::spawn(async move {
+            let _=closed.changed().await;
+            connections.lock().expect("pairing connections lock poisoned").retain(|existing|!existing.is_closed());
+        });
+    }
+
+    fn close_pairings_for(&self, fingerprint:[u8;32]) {
+        let remaining={let mut connections=self.pairing_connections.lock().expect("pairing connections lock poisoned");let (remove,keep): (Vec<_>,Vec<_>)=connections.drain(..).partition(|rpc|rpc.peer_fingerprint()==Some(fingerprint));*connections=keep;remove};
+        for rpc in remaining {rpc.close(CloseReason::Closed);}
+    }
+
     fn rpc_config(&self, trust: Trust) -> RpcConfig {
+        let discovered=self.discovered.clone();
         RpcConfig {
             trust,
             intervals: RpcIntervals { ping: self.config.reconnect.ping, dead: self.config.reconnect.dead, read: self.config.reconnect.dead + Duration::from_secs(5), write: self.config.frame_deadline, unpinned_grace: self.config.reconnect.unpinned_grace },
             pairing_open: Arc::new({ let window = self.trust.pairing().clone(); move || window.is_open() }),
+            nearby_peer: Arc::new(move |fp| discovered.read().expect("discovered lock poisoned").contains(&fp)),
             ..Default::default()
         }
     }
