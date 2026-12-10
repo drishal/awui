@@ -63,7 +63,7 @@ impl LiveChat for PiChat {
         match self.method("prompt",json!({"message":text.clone()})) {
             Ok(answer) if self.omp && answer.get("agentInvoked").and_then(Value::as_bool) == Some(false) => {
                 let outputs = self.fold.lock().map(|mut outputs| std::mem::take(&mut outputs.command_outputs)).unwrap_or_default().join("\n\n");
-                let _ = self.events.send(HarnessEvent::UserMessage { text,image_count:None,images:Vec::new(),source:None });
+                let _ = self.events.send(HarnessEvent::UserMessage { text,image_count:None,images:Vec::new(),source:None,interjected:false });
                 let _ = self.events.send(HarnessEvent::AssistantStart { model:None });
                 let _ = self.events.send(HarnessEvent::AssistantEnd { text:format!("```text\n{}\n```",if outputs.trim().is_empty() { "(no output)" } else { &outputs }),thinking:String::new(),error:None,usage:None });
                 let _ = self.events.send(HarnessEvent::Settled);
@@ -613,7 +613,7 @@ fn find_extension_file(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn orchestration_instructions() -> String {
+pub(crate) fn orchestration_instructions() -> String {
     "You have awui orchestration tools. Use delegate_task for independent bounded work; use task_status, task_cancel, thread_send, thread_read and thread_wait to coordinate. Do not claim a delegated result before the tool supplies it.".to_string()
 }
 

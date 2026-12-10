@@ -101,13 +101,14 @@ fn app_options(config: ServerConfig, workspaces: Workspaces, gh: PathBuf) -> App
     chats.set_self();
     let adapter: Arc<dyn Adapter> = Arc::new(FakeAdapter::new(None, None));
     let codex: Arc<dyn Adapter> = Arc::new(awui_harness::codex::CodexAdapter::new());
+    let hermes: Arc<dyn Adapter> = Arc::new(awui_harness::hermes::HermesAdapter::new());
     let fake_status = adapter.status();
     let codex_status = codex.status();
     let runner = || awui_core::github::Runner::new(gh.clone(), PathBuf::from("git"));
     AppOptions {
         config: config.clone(), web: WebAssets::default(), secret: vec![7; 32], password: None, user_config: None, env: Env::default(), version: "test".into(),
-        terminals: Arc::new(Terminals::new()), workspaces: Arc::new(workspaces), chats, harnesses: vec![fake_status, codex_status], adapters: vec![adapter, codex], github: runner(),
-orchestration: None,
+        terminals: Arc::new(Terminals::new()), workspaces: Arc::new(workspaces), chats, harnesses: vec![fake_status, codex_status, hermes.status()], adapters: vec![adapter, codex, hermes], github: runner(),
+        orchestration: None,
         trees: Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())), stacks: Arc::new(awui_core::stacks::PrStacks::open(runner(), &config.state_dir.join("pr-stacks.json"))), log: Arc::new(|_| {}),
         normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
     }
@@ -200,12 +201,12 @@ async fn tour_orders_real_diffs_and_rebuilds_only_after_a_head_change_is_shown()
 async fn a_harness_without_read_only_opening_gets_the_reference_refusal() {
     let t = Temporary::new(); repository(&t); gh(&t);
     let (router, _) = app(&t).await; let server = serve(router).await; let ws = workspace(&server, &t).await;
-    let (status, chat) = http(&server.base, "POST", "/api/chats".to_string(), Some(json!({"harnessId":"codex","workspaceId":ws.id}))).await;
+    let (status, chat) = http(&server.base, "POST", "/api/chats".to_string(), Some(json!({"harnessId":"hermes","workspaceId":ws.id}))).await;
     assert!(status.starts_with("HTTP/1.1 201"), "{chat}");
     let id = chat["chatId"].as_str().unwrap();
     let (status, refusal) = http(&server.base, "POST", format!("/api/chats/{id}/pr-draft"), Some(json!({"base":"main"}))).await;
     assert!(status.starts_with("HTTP/1.1 409"), "{refusal}");
-    assert_eq!(refusal, json!({"error":"Codex cannot write a pull request read-only","code":"writer_unavailable"}));
+    assert_eq!(refusal, json!({"error":"Hermes cannot write a pull request read-only","code":"writer_unavailable"}));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

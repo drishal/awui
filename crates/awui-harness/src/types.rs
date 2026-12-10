@@ -157,6 +157,20 @@ pub struct NativeSession {
     pub message_count: Option<u32>,
 }
 
+/// One model call in a harness's own transcript, without starting that harness.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct UsageEntry {
+    pub at: i64,
+    pub model: Option<String>,
+    pub input: i64,
+    #[serde(rename = "cachedInput")]
+    pub cached_input: i64,
+    #[serde(rename = "cacheWrite")]
+    pub cache_write: i64,
+    pub output: i64,
+    pub cost: Option<f64>,
+}
+
 /// Everything an adapter tells the server about a chat.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HarnessEvent {
@@ -167,6 +181,8 @@ pub enum HarnessEvent {
         /// store once and never inline them here; the start screen's handoff must have everything.
         images: Vec<serde_json::Value>,
         source: Option<&'static str>,
+        /// Set when a harness echoes a steer as an inline row inside the current run, not a new prompt.
+        interjected: bool,
     },
     AssistantStart {
         model: Option<String>,
@@ -248,6 +264,8 @@ pub enum HarnessEvent {
         level: NoticeLevel,
         text: String,
     },
+    /// Subscription windows the harness just reported. It is replaced, never inferred from tokens.
+    Limits(serde_json::Value),
     /// What an extension injected as a displayed message (pi-book's recall): a labelled row whose
     /// full text sits behind a disclosure, unlike a plain notice's one line.
     ExtensionMessage {
@@ -383,6 +401,15 @@ pub trait Adapter: Send + Sync {
     fn resume_command(&self, _cwd: &std::path::Path, _native_id: &str) -> Option<Vec<String>> {
         None
     }
+    /// Sessions this harness reads for usage. No native reader means no extra sessions or probes.
+    fn native_usage_sessions(&self, _roots: &[std::path::PathBuf], _limit: usize) -> Vec<SessionRow> { Vec::new() }
+    /// The calls a harness's own session store recorded (the reference's readUsage).
+    fn native_usage(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<UsageEntry> {
+        Vec::new()
+    }
+    /// Subscription windows this harness reports, in the shared wire shape and without account ids.
+    /// No method means this harness does not publish limits, which is not an error.
+    fn usage_limits(&self) -> Option<serde_json::Value> { None }
     /// Project-scoped models and primary agents for a start screen, before a chat exists.
     fn project_catalog(&self, _cwd: &std::path::Path) -> Option<serde_json::Value> { None }
     /// The harness's own default model and reasoning level, for those first choices.
@@ -428,6 +455,9 @@ pub trait LiveChat: Send + Sync {
     fn native_id(&self) -> String;
     /// Send a prompt. Returns once the harness accepted it; the events follow.
     fn prompt(&self, text: String, source: Option<&'static str>);
+    /// A prompt with already-stored image references, as the reference passes attachments.
+    /// Ordinary adapters simply implement the text-only path unchanged.
+    fn prompt_with_images(&self, text: String, source: Option<&'static str>, _images: Vec<serde_json::Value>) { self.prompt(text, source) }
     /// Ask the harness to rename its own native session. False leaves the harness's title unchanged.
     fn rename(&self, _name: &str) -> bool { false }
     /// The native session record as the harness lists it after the initial handshake.
@@ -459,6 +489,10 @@ pub trait LiveChat: Send + Sync {
     fn steer(&self, _text: String) -> bool {
         false
     }
+    /// Steer with image references. Existing adapters keep their text-only behavior by default.
+    fn steer_with_images(&self, text: String, _images: Vec<serde_json::Value>) -> bool { self.steer(text) }
+    /// Follow-up with image references; the text-only queued path is unchanged otherwise.
+    fn follow_up_with_images(&self, text: String, _images: Vec<serde_json::Value>) -> bool { self.follow_up(text) }
     /// Replace the queued prompts the harness holds. Only harnesses that declare
     /// supportsQueueEdit do this; false leaves the editor hidden.
     fn replace_queue(&self, _steering: &[String], _follow_up: &[String]) -> bool { false }

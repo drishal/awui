@@ -2802,8 +2802,12 @@ async fn send_message(
     // Compaction reports its own failure as a notice; the message goes either way.
     if body.get("compactFirst").and_then(Value::as_bool) == Some(true)
         && matches!(chat.status(), awui_harness::chats::Status::Idle)
-        && chat.compact(None).is_ok()
     {
+        let compacting = chat.clone();
+        let compacted = tokio::task::spawn_blocking(move || compacting.compact(None)).await;
+        if compacted.ok().is_some_and(|result| result.is_err()) {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR,"compact_failed","Compaction could not start",None);
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while chat.status() == awui_harness::chats::Status::Compacting && std::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -6129,7 +6133,7 @@ async fn run_pr_writer(
     adapter: &dyn awui_harness::types::Adapter,
     prompt: &str,
 ) -> Result<(awui_core::pr_writer::PrDraft, Option<String>), (&'static str, String)> {
-    let writer = state.chats().create(adapter, source.workspace.clone());
+    let writer = state.chats().create_read_only(adapter, source.workspace.clone());
     writer.hide();
     if let Some(native_id) = writer.session_id().and_then(|session| session.strip_prefix(&format!("{}:", adapter.id())).map(str::to_string)) {
         adapter.hide_session(&native_id);
@@ -6980,7 +6984,7 @@ async fn run_handoff_writer(
     };
     let writer = state
         .chats()
-        .create(adapter.as_ref(), source.workspace.clone());
+        .create_read_only(adapter.as_ref(), source.workspace.clone());
     writer.hide();
     if let Some(model) = writer_model {
         writer.set_model(model);
@@ -7820,8 +7824,9 @@ async fn compact_chat(
         Ok(body) => body,
         Err(response) => return response,
     };
-    let instructions = body.get("instructions").and_then(Value::as_str);
-    match chat.compact(instructions) {
+    let instructions = body.get("instructions").and_then(Value::as_str).map(str::to_string);
+    let compacted = tokio::task::spawn_blocking(move || chat.compact(instructions.as_deref())).await;
+    match compacted.unwrap_or(Err((500, "compact_failed"))) {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response(),
         Err((status, code)) => {
             let message = match code {
@@ -8215,6 +8220,7 @@ async fn usage(State(state): State<AppState>, req: Request) -> Response {
     // A local midnight needs the zone's offset; the server's own is the person's, as the reference
     // uses `getTimezoneOffset`'s sign and the same wall clock.
     let tz_minutes = local_utc_offset_minutes();
+    let range_start = awui_core::usage_report::range_start(now_ms(), days, tz_minutes);
     let chats = state.chats().list();
     let total = chats.len();
     let mut calls: Vec<awui_core::usage_report::SessionCalls> = Vec::new();
@@ -8254,7 +8260,41 @@ async fn usage(State(state): State<AppState>, req: Request) -> Response {
             entries: vec![entry],
         });
     }
-    let report = awui_core::usage_report::build_report(&calls, days, tz_minutes, now_ms(), Value::Array(workspaces), total);
+    // Closed native sessions and their blocking reads run off the request's async worker. Every
+    // adapter supplies native usage independently; the generic hook defaults to no extra sessions.
+    // A still-open chat wins for its own native id so a file read cannot count its tokens twice.
+    let mut native_reads = tokio::task::JoinSet::new();
+    let mut native_sessions = Vec::new();
+    let listed = state.adapters().iter().cloned().map(|adapter| tokio::task::spawn_blocking(move || {
+        let sessions = adapter.native_usage_sessions(&[], 1000);
+        (adapter, sessions)
+    })).collect::<Vec<_>>();
+    for adapter in listed {
+        let Ok((adapter, own)) = adapter.await else { continue };
+        for session in own {
+            let native_id = format!("{}:{}", adapter.id(), session.native_id);
+            if chats.iter().any(|chat| chat.session_id().unwrap_or_default() == native_id) { continue }
+            let Some(cwd) = session.cwd.clone() else { continue };
+            if session.updated_at.is_some_and(|at| at > 0 && at < range_start) { continue }
+            native_sessions.push((adapter.id().to_string(), native_id, session.clone()));
+            let reader = adapter.clone();
+            native_reads.spawn_blocking(move || (reader.clone(), reader.native_usage(std::path::Path::new(&cwd), &session.native_id), session));
+        }
+    }
+    while let Some(read) = native_reads.join_next().await {
+        let Ok((adapter, usage, session)) = read else { continue; };
+        if usage.is_empty() { continue; }
+        let id = format!("{}:{}", adapter.id(), session.native_id);
+        let Some(cwd) = session.cwd.clone() else { continue; };
+        workspaces.push(json!({ "id": awui_core::workspaces::workspace_id(std::path::Path::new(&cwd)), "name": std::path::Path::new(&cwd).file_name().map(|name| name.to_string_lossy()).unwrap_or_default(), "path": cwd }));
+        calls.push(awui_core::usage_report::SessionCalls {
+            session_id: id.clone(),
+            session: json!({ "id": id, "harnessId": adapter.id(), "title": session.title, "updatedAt": session.updated_at, "workspaceId": awui_core::workspaces::workspace_id(std::path::Path::new(&session.cwd.unwrap_or_default())) }),
+            harness_id: adapter.id().to_string(),
+            entries: usage.into_iter().map(|entry| awui_core::usage_report::UsageEntry { at: entry.at, input: entry.input, cached_input: entry.cached_input, cache_write: entry.cache_write, output: entry.output, cost: entry.cost, model: entry.model }).collect(),
+        });
+    }
+    let report = awui_core::usage_report::build_report(&calls, days, tz_minutes, now_ms(), Value::Array(workspaces), total + native_sessions.len());
     Json(report).into_response()
 }
 
@@ -8262,9 +8302,25 @@ async fn limits(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    // The protocol's own two fields: the accounts that reported, and one line per harness that
-    // could not. No harness reader is ported yet, so both are empty and the panel says nothing.
-    Json(json!({ "accounts": [], "errors": [] })).into_response()
+    // Native queries run on the blocking pool; they read the harness's own account state, never
+    // an awui store that could invent token use. No answer means the harness has no limits reader.
+    let mut accounts = Vec::new(); let mut errors = Vec::new(); let mut waiting = Vec::new();
+    for adapter in state.adapters().iter().cloned() {
+        waiting.push(tokio::task::spawn_blocking(move || {
+            let status = adapter.status();
+            if !status.available { return Err(format!("{}: {}", adapter.display_name(), status.reason.unwrap_or_else(|| "not available".to_string()))) }
+            Ok::<_, String>((adapter.id().to_string(), adapter.usage_limits()))
+        }));
+    }
+    for task in waiting {
+        match task.await {
+            Ok(Ok((id, Some(account)))) => accounts.push((id, account)),
+            Ok(Ok((_, None))) => {}
+            Ok(Err(error)) => errors.push(error),
+            Err(error) => errors.push(format!("Harness limit read failed: {error}")),
+        }
+    }
+    Json(json!({ "accounts": accounts.into_iter().map(|(_, account)| account).collect::<Vec<_>>(), "errors": errors })).into_response()
 }
 
 async fn list_races(State(state): State<AppState>, req: Request) -> Response {
@@ -9171,9 +9227,9 @@ async fn resume_side(state: &AppState, record: &crate::side_chats::SideChatRecor
     let path = std::path::Path::new(&workspace.path);
     let history = if record.session_id.is_empty() { Vec::new() } else { adapter.history(path, native) };
     let chat = if record.session_id.is_empty() {
-        state.chats().create_with(adapter.as_ref(), workspace, None, history)
+        state.chats().create_side_read_only(adapter.as_ref(), workspace, None, history)
     } else {
-        state.chats().create_with(adapter.as_ref(), workspace, Some(native), history)
+        state.chats().create_side_read_only(adapter.as_ref(), workspace, Some(native), history)
     };
     chat.attach_side(awui_harness::chats::SideMeta {
         id: record.id.clone(),
@@ -9275,7 +9331,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
     let read_only = adapter.capabilities().supports_read_only_open;
     let created_at = epoch_ms();
     let record_id = awui_harness::chats::uuid_v4();
-    let child = state.chats().create_with(adapter.as_ref(), workspace, None, Vec::new());
+    let child = state.chats().create_side_read_only(adapter.as_ref(), workspace, None, Vec::new());
     child.attach_side(awui_harness::chats::SideMeta {
         id: record_id.clone(),
         parent_session_id: parent_session.clone(),

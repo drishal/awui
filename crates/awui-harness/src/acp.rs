@@ -78,7 +78,7 @@ fn fold_update(update: &Value) -> Vec<HarnessEvent> {
             if text.is_empty() {
                 return Vec::new();
             }
-            vec![HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source: None }]
+            vec![HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source: None, interjected: false }]
         }
         "agent_message_chunk" => {
             let delta = content_text(update.get("content"));
@@ -476,7 +476,7 @@ mod tests {
             "sessionUpdate": "user_message_chunk",
             "content": { "type": "text", "text": "hello" }
         }));
-        assert_eq!(user, vec![HarnessEvent::UserMessage { text: "hello".to_string(), image_count: None, images: Vec::new(), source: None }]);
+        assert_eq!(user, vec![HarnessEvent::UserMessage { text: "hello".to_string(), image_count: None, images: Vec::new(), source: None, interjected: false }]);
 
         let text = fold_update(&serde_json::json!({
             "sessionUpdate": "agent_message_chunk",

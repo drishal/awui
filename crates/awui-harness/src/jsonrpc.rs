@@ -22,6 +22,17 @@ use tokio::sync::Notify;
 pub const MAX_FRAME_CHARS: usize = 4 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Run the narrow synchronous trait boundary off the caller's Tokio worker. A scoped thread
+/// owns the reactor used for this wait; no channel, lock, or process handle moves between runtimes.
+pub fn block_on<F: std::future::Future + Send>(future: F) -> F::Output where F::Output: Send {
+    // The caller blocks an ordinary OS thread for a finite synchronous adapter call. Its runtime
+    // does not process the child reader, which has its own thread; no existing worker is re-entered.
+    std::thread::scope(|scope| scope.spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|error| error.to_string()).expect("the RPC wait runtime builds").block_on(future)
+    }).join()).unwrap_or_else(|_| panic!("the RPC wait thread panicked"))
+}
+
 /// What the child says that the adapter must interpret.
 #[derive(Debug, Clone)]
 pub enum In {
@@ -34,6 +45,7 @@ pub enum In {
 #[derive(Default)]
 struct Pending {
     answered: Mutex<HashMap<String, Result<Value, String>>>,
+    closed: std::sync::atomic::AtomicBool,
     ready: Notify,
 }
 
@@ -74,13 +86,16 @@ impl Client {
             .spawn()?;
         let stdout = child.stdout.take();
         let stdin = child.stdin.take();
+        let id_seed = rand::random::<u32>();
         let (frames, incoming) = tokio::sync::mpsc::unbounded_channel();
         let pending = Arc::new(Pending::default());
         let client = Arc::new(Client {
             stdin: Mutex::new(stdin),
             child: Mutex::new(Some(child)),
             pending: Arc::clone(&pending),
-            next_id: AtomicU64::new(1),
+            // Client strings remain separate from server-issued numeric approval ids. Numeric
+            // responses normalize by decimal text; string responses never add JSON quotes.
+            next_id: AtomicU64::new(u64::from(id_seed) << 20),
         });
         let writer = Arc::clone(&client);
         if let Some(stdout) = stdout {
@@ -91,14 +106,17 @@ impl Client {
 
     /// One request, answered or refused.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        let id = format!("c{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let key = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+        let id = serde_json::Value::String(key.clone());
         let frame = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         self.write(&frame)?;
         let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
         loop {
-            if let Some(answer) = self.pending.answered.lock().ok().and_then(|mut map| map.remove(&id)) {
+            let answer = self.pending.answered.lock().ok().and_then(|mut map| map.remove(&key));
+            if let Some(answer) = answer {
                 return answer;
             }
+            if self.pending.closed.load(Ordering::SeqCst) { return Err(format!("{method} closed before the child answered")) }
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
                 return Err(format!("{method} was not answered in {}s", CALL_TIMEOUT.as_secs()));
@@ -117,8 +135,21 @@ impl Client {
         })
     }
 
+
+    /// Signal the owner that the child's transport is closed. One notify, not a normal settle.
+    pub fn on_exit(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+        let pending = Arc::clone(&self.pending);
+        std::thread::spawn(move || loop {
+            if pending.closed.load(Ordering::SeqCst) { callback(); return }
+            // EOF wakes this callback through the pending state's same notification edge.
+            std::thread::sleep(Duration::from_millis(50));
+        });
+    }
+
     /// A response to one of the agent's own requests.
     pub fn respond(&self, id: &Value, result: Value) {
+        // Keep a server-issued id's type: Codex/Hermes numeric request ids are numbers too.
+        // Converting one to a string leaves a numeric-keyed pending map unanswered forever.
         let _ = self.write(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
@@ -161,7 +192,16 @@ impl Drop for Client {
     }
 }
 
+struct TransportClosed(Arc<Pending>);
+impl Drop for TransportClosed {
+    fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::SeqCst);
+        self.0.ready.notify_waiters();
+    }
+}
+
 fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: UnboundedSender<In>, _client: Arc<Client>) {
+    let _closed = TransportClosed(pending.clone());
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
@@ -192,13 +232,16 @@ fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: Unboun
             }
             continue;
         }
-        let Some(id) = frame.get("id").and_then(Value::as_str) else { continue };
+        let Some(key) = frame.get("id").map(|id| match id {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        }) else { continue; };
         let answer = match frame.get("error") {
             Some(error) => Err(error.get("message").and_then(Value::as_str).unwrap_or("the agent refused").to_string()),
             None => Ok(frame.get("result").cloned().unwrap_or(Value::Null)),
         };
         if let Ok(mut map) = pending.answered.lock() {
-            map.insert(id.to_string(), answer);
+            map.insert(key, answer);
         }
         pending.ready.notify_waiters();
     }
@@ -221,5 +264,64 @@ fn read_bounded_line(reader: &mut impl BufRead, out: &mut String) -> std::io::Re
             return Ok(total);
         }
         out.push(byte[0] as char);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unexpected_child_exit_closes_pending_calls_and_reports_the_owner() {
+        let scratch = crate::testing::Scratch::new("jsonrpc-exit");
+        let script = scratch.path.join("exit.mjs");
+        std::fs::write(&script, "process.stdout.write(JSON.stringify({id:'srq-1',params:{},method:'approval'})+'\\n');process.exit(0);").unwrap();
+        let (client, mut incoming) = Client::spawn_with_env("node", &[script.to_string_lossy().to_string()], &scratch.path, &[]).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        client.on_exit(Arc::new(move || { sent.send(()).unwrap() }));
+        while let Some(frame) = incoming.recv().await {
+            if let In::Request { method, .. } = frame {
+                assert_eq!(method, "approval");
+                break;
+            }
+        }
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(3), client.call("never/answer",serde_json::json!({}))).await.unwrap().is_err());
+        tokio::time::timeout(Duration::from_secs(3), async { std::thread::spawn(move||received.recv()).join().unwrap() }).await.expect("the close is reported");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn interactive_answers_and_client_answers_use_distinct_ids() {
+        let scratch = crate::testing::Scratch::new("jsonrpc-ids");
+        let state = scratch.path.join("state.json");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
+        let (client, mut incoming) = Client::spawn_with_env("node", &[fixture.to_string_lossy().to_string(), "app-server".to_string()], &scratch.path, &[
+            ("CODEX_HOME".to_string(), scratch.path.join("codex").to_string_lossy().to_string()),
+            ("FAKE_CODEX_HOME".to_string(), scratch.path.join("codex").to_string_lossy().to_string()),
+            ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string()),
+        ]).unwrap();
+        client.call("initialize", serde_json::json!({ "clientInfo": { "name": "test" } })).await.expect("the handshake");
+        let started = client.call("thread/start", serde_json::json!({ "cwd": scratch.path })).await.expect("a thread");
+        let id = started.get("thread").and_then(|thread| thread.get("id")).cloned().unwrap();
+        let answering = Arc::clone(&client);
+        let handle = tokio::spawn(async move {
+            answering.call("turn/start", serde_json::json!({ "threadId": id, "input": [{ "type": "text", "text": "question please" }] })).await.expect("an answered turn/start");
+        });
+        let approval = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(frame) = incoming.recv().await {
+                match frame {
+                    In::Request { id, method, .. } => {
+                        // Server-issued request ids are independent of the string client id namespace.
+                        assert_ne!(id, serde_json::json!("c1"));
+                        assert_eq!(method, "item/tool/requestUserInput");
+                        client.respond(&id, serde_json::json!({ "answers": { "q1": { "answers": ["Blue"] } } }));
+                    }
+                    In::Notify { method, .. } if method == "turn/completed" => break,
+                    _ => {}
+                }
+            }
+        }).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle).await.expect("the call was answered") .expect("the call task finished");
+        approval.expect("the interactive approval completes too");
+        client.kill();
     }
 }

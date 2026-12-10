@@ -579,6 +579,7 @@ impl LiveChat for FakeChat {
         {
             *held = Some(model.to_string());
         }
+        if let Some(mode) = patch.get("permissionMode").and_then(serde_json::Value::as_str) { return self.set_permission_mode(mode); }
         true
     }
     fn set_permission_mode(&self, mode: &str) -> bool {
@@ -752,6 +753,7 @@ impl FakeChat {
                 image_count: None,
                 images: Vec::new(),
                 source,
+                interjected: false,
             });
             send(HarnessEvent::Busy);
             // A handoff's briefing writer: its request carries the whole record, whose words must

@@ -1,288 +1,290 @@
-//! The Claude Code adapter's dialect (`src/server/harness/claude.ts`).
+//! The Claude Code adapter (`src/server/harness/claude.ts`).
 //!
-//! Claude Code in print mode speaks JSON lines on stdout: a `system`/`init` frame names the
-//! session, `stream_event` frames carry Anthropic's own streaming events, and a `result` frame
-//! ends the turn. This module is the part of the adapter that never touches the filesystem: the
-//! argv, the frame-to-`HarnessEvent` mapping, and a child reader on stdio.
+//! One `claude -p --input-format stream-json --output-format stream-json` child per live chat,
+//! the stdio protocol Anthropic's Agent SDK drives. The installed CLI stays the source of truth
+//! for models, login, settings, hooks, MCP servers, skills, permissions, and session files; this
+//! module translates its stream and control requests, and reads its session files (never writing
+//! one, except a fork's new copy).
 //!
-//! **What is ported:** the argv, `system`/`init` and its session id, the streaming events
-//! (`message_start`, `content_block_delta`, `message_delta`, `message_stop`), the `assistant`
-//! frame's final text and cache usage, `result` as settled, `compact_boundary`, `api_retry`, and
-//! the thinking deltas. **What is not:** tool calls (`tool_use` blocks and their `user` results),
-//! the CLI's `control_request` approvals, session files, forking and handoff, and registration
-//! with `Chats` — which is still typed against the fake adapter, so nothing here can be reached
-//! from a route yet. Each is named so a later slice has a checklist rather than a guess.
+//! The CLI speaks JSON lines each way: `system` frames (init, status, compaction, retries),
+//! `stream_event` frames carrying Anthropic's own streaming events, `assistant`/`user` frames,
+//! `control_request`/`control_response` for host answered questions, and `result` to end a turn.
+//! A subagent's frames carry `parent_tool_use_id` and are left to its own tool call.
 
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::types::{
-    Adapter, Capabilities, DeltaField, HarnessEvent, InteractionRequest, LiveChat, NoticeLevel, StepUsage,
+    Adapter, Capabilities, DeltaField, HarnessEvent, InteractionRequest, LiveChat, NoticeLevel, OpenChat, StepUsage,
 };
 
+/// How long the initialize handshake may take (hooks and MCP servers start first).
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const MODEL_CACHE: Duration = Duration::from_secs(5 * 60);
 /// Where this machine's Claude Code keeps its sessions: `$CLAUDE_CONFIG_DIR/projects`, else
 /// `~/.claude/projects`.
-pub fn projects_root() -> Option<std::path::PathBuf> {
+pub fn projects_root() -> Option<PathBuf> {
     std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|dir| !dir.is_empty())
-        .map(|dir| std::path::PathBuf::from(dir).join("projects"))
-        .or_else(|| std::env::var("HOME").ok().map(|home| std::path::PathBuf::from(home).join(".claude/projects")))
+        .map(|dir| PathBuf::from(dir).join("projects"))
+        .or_else(|| std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".claude/projects")))
 }
 /// The configured account wins for this adapter's reads, not only for its spawned children.
-fn projects_root_with(own: &awui_core::user_config::EnvMap) -> Option<std::path::PathBuf> {
-    own.0.iter().find(|(name, _)| name == "CLAUDE_CONFIG_DIR").map(|(_, dir)| std::path::PathBuf::from(dir).join("projects")).or_else(projects_root)
+fn config_root(own: &awui_core::user_config::EnvMap) -> Option<PathBuf> {
+    own.0
+        .iter()
+        .find(|(name, _)| name == "CLAUDE_CONFIG_DIR")
+        .map(|(_, dir)| PathBuf::from(dir).join("projects"))
+        .or_else(projects_root)
 }
 
-/// The Claude Code adapter, as far as a chat can use it: it spawns the CLI (or a stand-in that
-/// speaks its protocol) and hands its frames to the registry.
-///
-/// `program` and `argv` are what a real install puts on disk; a test passes `node` and the
-/// fixture, which is why they are fields rather than constants.
-pub struct ClaudeAdapter {
-    pub id: String,
-    pub display_name: String,
-    /// The executable: `claude` on a real install, `node` in a test that runs the scripted CLI.
-    pub program: String,
-    /// What goes before the per-chat arguments (a script path, for that test).
-    pub prefix: Vec<String>,
-    env: awui_core::user_config::EnvMap,
-    meta_cache: Mutex<crate::jsonl::FoldStore<crate::claude_sessions::ClaudeMetaFold>>,
-}
+/// The stream's protocol arguments. `--verbose` is required by print mode with stream-json, and
+/// `--permission-prompt-tool stdio` is what makes the CLI ask this host instead of failing.
+const STREAM_ARGS: [&str; 10] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--permission-prompt-tool",
+    "stdio",
+];
+const BYPASS_FLAGS: [&str; 2] = ["--allow-dangerously-skip-permissions", "--dangerously-skip-permissions"];
+const TOOL_SEARCH_TOOL: &str = "ToolSearch";
+const ALLOW_ONCE: &str = "Allow once";
+const ALLOW_SESSION: &str = "Allow for this session";
+const DENY: &str = "Deny";
 
-impl ClaudeAdapter {
-    /// An adapter that runs the real CLI.
-    pub fn new() -> ClaudeAdapter {
-        ClaudeAdapter {
-            id: "claude".to_string(),
-            display_name: "Claude Code".to_string(),
-            program: "claude".to_string(),
-            prefix: Vec::new(),
-            env: Default::default(),
-            meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
-        }
-    }
-    /// Keep the fixture's prefix at the front; configured arguments precede the per-chat protocol arguments.
-    pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> ClaudeAdapter {
-        let mut adapter = ClaudeAdapter::new();
-        if let Some(launch) = launch {
-            if let Some(command) = &launch.command { adapter.program = command.clone(); }
-            adapter.prefix.extend(launch.args.clone());
-            adapter.env = launch.env.clone();
-        }
-        adapter
-    }
-}
-
-impl Adapter for ClaudeAdapter {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn display_name(&self) -> &str {
-        &self.display_name
-    }
-    fn capabilities(&self) -> Capabilities {
-        // Everything false, deliberately: this build reads a prompt, an answer and a settle.
-        // Thinking levels, compaction, approvals, fork, branches, rename, model choice and
-        // handoff are all unported, and a client that drew those controls would offer actions
-        // that do nothing. The set grows as each one is ported, not before.
-        Capabilities {
-            supports_steer: false,
-            supports_follow_up: false,
-            supports_thinking_level: false,
-            supports_compact: false,
-            supports_extensions: false,
-            // Approvals are ported (a `can_use_tool` request and its answer); forms, questions
-            // and editor cards are not, so this adapter never raises them.
-            supports_interactive_requests: true,
-            supports_rename: false,
-            supports_model_selection: false,
-            supports_fork: false,
-            supports_branches: false,
-            supports_read_only_open: false,
-            read_only_harness: false,
-            supports_account_selection: false,
-            supports_handoff: false,
-            supports_rewind: false,
-            supports_html_render: false,
-            supports_queue_edit: false,
-            supports_permission_mode: false,
-            supports_thinking_default: false,
-            supports_agent_selection: false,
-            supports_resume_command: false,
-            supports_project_folders: false,
-            web_only: false,
-            jobs_survive_restart: false,
-        }
-    }
-    fn bind_state_dir(&self, dir: &std::path::Path) {
-        if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); }
-    }
-    /// Claude Code keeps its sessions under `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`.
-    fn recent_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
-        let Some(root) = projects_root_with(&self.env) else { return Vec::new() };
-        let Ok(mut cache) = self.meta_cache.lock() else { return Vec::new() };
-        crate::claude_sessions::list_recent_sessions(&mut cache, &root, roots, limit)
-            .into_iter()
-            .map(|session| crate::types::SessionRow {
-                native_id: session.id,
-                title: session.title,
-                cwd: session.cwd,
-                updated_at: session.updated_at,
-            })
-            .collect()
-    }
-    /// The session's own file, folded into items.
-    fn history(&self, cwd: &std::path::Path, native_id: &str) -> Vec<Value> {
-        let Some(root) = projects_root_with(&self.env) else { return Vec::new() };
-        // The store's folder for a cwd; a session that ran elsewhere is not this folder's.
-        let file = root
-            .join(crate::claude_sessions::project_dir_name(&cwd.to_string_lossy()))
-            .join(format!("{native_id}.jsonl"));
-        crate::claude_sessions::session_items_file(&file).unwrap_or_default()
-    }
-    fn open(
-        &self,
-        resume: Option<&str>,
-        cwd: &std::path::Path,
-        options: crate::types::OpenChat,
-    ) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
-        let credentials=options.tool_env.clone().unwrap_or_default();
-        let configured = crate::tool_launch::Tools::from_env(&credentials);
-        let mut env=crate::launch::child_env(&self.env.0);
-        for (key,value) in credentials.iter().cloned() {
-            if matches!(key.as_str(),"AWUI_RENDER_TOKEN"|"AWUI_RENDER_URL"|"AWUI_ORCH_TOKEN"|"AWUI_ORCH_URL"|"AWUI_ORCH_TOOLS_FILE") {env.push((key,value));}
-        }
-        // A resumed session keeps the CLI's own id; a new one is named here so the chat has an
-        // id before the first frame, exactly as the reference does with `--session-id`.
-        let session = resume.map(str::to_string).unwrap_or_else(crate::chats::uuid_v4);
-        let mut argv = self.prefix.clone();
-        if resume.is_some() {
-            argv.extend(["--resume".to_string(), session.clone()]);
-        } else {
-            argv.extend(args(&session, "default"));
-        }
-        argv.extend(crate::tool_launch::claude_args(configured.as_ref(), &crate::tool_launch::awui_program()));
-        // A parent Claude session's markers are not this child's identity. Own variables still win.
-        env.retain(|(name, _)| !matches!(name.as_str(), "CLAUDECODE" | "CLAUDE_CODE_ENTRYPOINT"));
-        env.push(("CLAUDE_CODE_ENTRYPOINT".to_string(), "awui".to_string()));
-        if !env.iter().any(|(name, value)| name == "ENABLE_TOOL_SEARCH" && !value.trim().is_empty()) {
-            env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
-        }
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        match ClaudeChild::spawn_with_env(&self.program, &argv, cwd, &env) {
-            Ok(child) => {
-                let (io, lines) = child.split();
-                let events = tx.clone();
-                // The list a `TodoWrite` call states, shared with the chat so its snapshot can
-                // carry it: read off the same frames the events come from.
-                let todos: std::sync::Arc<Mutex<Vec<crate::types::TodoItem>>> =
-                    std::sync::Arc::new(Mutex::new(Vec::new()));
-                let todos_in_reader = std::sync::Arc::clone(&todos);
-                // The CLI's frames on one thread: it blocks on the child's stdout while the
-                // chat stays free to write a prompt and answer routes.
-                std::thread::spawn(move || {
-                    let mut reader = Reader::new();
-                    for line in lines {
-                        if let Some(list) = todo_list_of(&line) {
-                            if let Ok(mut held) = todos_in_reader.lock() {
-                                *held = list;
-                            }
-                        }
-                        for event in reader.on_line(&line) {
-                            if events.send(event).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                });
-                let chat = ClaudeChat { native_id: session, io: std::sync::Arc::new(Mutex::new(Some(io))), todos };
-                (Box::new(chat), rx)
-            }
-            Err(error) => {
-                // A harness that cannot start is a reason, not a silent chat: the registry still
-                // gets a chat, and it says why on its first event.
-                let _ = tx.send(HarnessEvent::Notice {
-                    level: NoticeLevel::Error,
-                    text: format!("claude could not start: {error}"),
-                });
-                let chat = ClaudeChat { native_id: session, io: std::sync::Arc::new(Mutex::new(None)), todos: std::sync::Arc::new(Mutex::new(Vec::new())) };
-                (Box::new(chat), rx)
-            }
-        }
-    }
-}
-
-/// One open CLI child.
-pub struct ClaudeChat {
-    native_id: String,
-    io: std::sync::Arc<Mutex<Option<ClaudeIo>>>,
-    /// The list the last `TodoWrite` call stated (`TodoWrite`'s own `todos`).
-    todos: std::sync::Arc<Mutex<Vec<crate::types::TodoItem>>>,
-}
-
-impl LiveChat for ClaudeChat {
-    fn todos(&self) -> Vec<crate::types::TodoItem> {
-        self.todos.lock().map(|held| held.clone()).unwrap_or_default()
-    }
-    fn native_id(&self) -> String {
-        self.native_id.clone()
-    }
-    fn prompt(&self, text: String, _source: Option<&'static str>) {
-        if let Ok(mut guard) = self.io.lock() {
-            if let Some(io) = guard.as_mut() {
-                let _ = io.send(&text);
-            }
-        }
-    }
-    fn stop(&self) {
-        if let Ok(mut guard) = self.io.lock() {
-            if let Some(io) = guard.as_mut() {
-                io.kill();
-            }
-        }
-    }
-    fn respond(&self, request_id: &str, answer: Value) {
-        if let Ok(mut guard) = self.io.lock() {
-            if let Some(io) = guard.as_mut() {
-                let _ = io.respond(request_id, &answer);
-            }
-        }
-    }
-}
-
-/// The argv for one print-mode child.
-///
-/// `--verbose` is not decoration: the CLI refuses `--output-format stream-json` without it in
-/// print mode, and `--input-format stream-json` is what makes a second prompt possible on the
-/// same process instead of one child per turn.
-pub fn args(session_id: &str, permission_mode: &str) -> Vec<String> {
+/// Claude Code's permission modes, in its own Shift+Tab order.
+fn permission_mode_list() -> Vec<Value> {
     vec![
-        "-p".to_string(),
-        "--input-format".to_string(),
-        "stream-json".to_string(),
-        "--output-format".to_string(),
-        "stream-json".to_string(),
-        "--verbose".to_string(),
-        "--session-id".to_string(),
-        session_id.to_string(),
-        "--permission-mode".to_string(),
-        permission_mode.to_string(),
+        json!({"id": "default", "label": "Ask first", "description": "Asks before edits and commands your rules do not allow", "isDefault": true}),
+        json!({"id": "acceptEdits", "label": "Accept edits", "description": "Makes file edits without asking; still asks before most commands"}),
+        json!({"id": "plan", "label": "Plan", "description": "Researches and plans; changes nothing"}),
+        json!({"id": "auto", "label": "Auto", "description": "A safety check approves routine actions and stops risky ones"}),
+        json!({"id": "dontAsk", "label": "Don't ask", "description": "Never asks: anything your rules do not allow is denied"}),
     ]
 }
+fn bypass_mode() -> Value {
+    json!({"id": "bypassPermissions", "label": "Skip all permissions", "description": "Runs everything without asking or checking", "caution": true})
+}
 
-/// One line of the CLI's stdout as awui's events.
+/// The permission arguments of one chat's child.
 ///
-/// Stateful because the CLI reports a model call across frames: the text arrives as deltas, the
-/// counts arrive at the start and the end, and only the end frame knows both. Nothing is emitted
-/// for a frame this build does not read yet — a silent gap is honest, an invented event is not.
+/// A read-only open is plan mode, with no bypass flag (it would let plan mode be left), and never
+/// the first-listed "Ask first" mode, which still runs whatever the user's settings allow. Every
+/// other child is launched able to switch to bypassPermissions, because the CLI refuses that
+/// mid-run switch otherwise; a flag already in config.yml is not duplicated.
+pub fn permission_args(extra: &[String], read_only: bool) -> Vec<String> {
+    if read_only {
+        let mut args: Vec<String> = extra.iter().filter(|arg| !BYPASS_FLAGS.contains(&arg.as_str())).cloned().collect();
+        args.extend(["--permission-mode".to_string(), "plan".to_string()]);
+        return args;
+    }
+    if extra.iter().any(|arg| BYPASS_FLAGS.contains(&arg.as_str())) {
+        return extra.to_vec();
+    }
+    let mut args = extra.to_vec();
+    args.push("--allow-dangerously-skip-permissions".to_string());
+    args
+}
+
+/// The agent tools as their MCP names: awui publishes a page, and the orchestration catalogue is
+/// served from awui itself. Kept in the catalogue's order so an allow list cannot drift.
+const ORCH_TOOL_NAMES: [&str; 26] = [
+    "delegate_task",
+    "resident_agent",
+    "task_review",
+    "task_status",
+    "plan_workers",
+    "task_cancel",
+    "thread_send",
+    "thread_read",
+    "thread_wait",
+    "set_status",
+    "request_decision",
+    "peer_files",
+    "peer_handoff",
+    "mesh_peer_add",
+    "mesh_peer_pair",
+    "mesh_peer_sync_config",
+    "list_profiles",
+    "pr_read",
+    "ci_logs",
+    "pr_watch",
+    "pr_unwatch",
+    "pr_create",
+    "ci_rerun",
+    "schedule_heartbeat",
+    "memory_propose",
+    "routine_propose",
+];
+
+/// The `--mcp-config`/`--allowedTools` pair for a chat with tool credentials, or nothing.
+///
+/// render_html is a stdio child directory of this install; the orchestration tools come over HTTP
+/// and their header names the token by reference, so no credential appears in `ps`.
+fn tools_mcp_args(tool_env: Option<&Vec<(String, String)>>) -> Vec<String> {
+    let value = |key: &str| tool_env.into_iter().flatten().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty());
+    let node = std::env::var("NODE").unwrap_or_else(|_| "node".to_string());
+    let mut servers = serde_json::Map::new();
+    let mut allowed: Vec<String> = Vec::new();
+    if let Some(script) = render_html_mcp_server() {
+        if let (Some(url), Some(token)) = (value("AWUI_RENDER_URL"), value("AWUI_RENDER_TOKEN")) {
+            servers.insert(
+                "awui".to_string(),
+                json!({"type": "stdio", "command": node, "args": [script], "env": {"AWUI_RENDER_URL": url, "AWUI_RENDER_TOKEN": token}}),
+            );
+            allowed.push("mcp__awui__render_html".to_string());
+            allowed.push("mcp__awui__browser_action".to_string());
+        }
+    }
+    // The orchestration tools reach the chat through the `awui mcp` stdio bridge, the one transport every harness shares.
+    if let (Some(url), Some(token)) = (value("AWUI_ORCH_URL"), value("AWUI_ORCH_TOKEN")) {
+        servers.insert(
+            "awui-orchestrate".to_string(),
+            json!({"type": "stdio", "command": crate::tool_launch::awui_program(), "args": ["mcp"], "env": {"AWUI_ORCH_TOKEN": token, "AWUI_ORCH_URL": url}}),
+        );
+        allowed.extend(awui_orchestrate::tools::orchestration_mcp_tool_names().into_iter().map(|name| name.to_string()));
+    }
+    if servers.is_empty() {
+        return Vec::new();
+    }
+    allowed.push(TOOL_SEARCH_TOOL.to_string());
+    vec!["--mcp-config".to_string(), json!({"mcpServers": servers}).to_string(), "--allowedTools".to_string(), allowed.join(",")]
+}
+
+/// The render server's script in the repository, or the binary's extracted copy.
+fn render_html_mcp_server() -> Option<String> {
+    if let Ok(dir) = std::env::var("AWUI_EXTENSIONS_DIR") {
+        let file = PathBuf::from(dir).join("render-html-mcp.mjs");
+        if file.is_file() {
+            return Some(file.to_string_lossy().to_string());
+        }
+    }
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent)?.join("extensions/render-html-mcp.mjs");
+    workspace.is_file().then(|| workspace.to_string_lossy().to_string())
+}
+
+fn str_of(value: Option<&Value>) -> String {
+    value.and_then(Value::as_str).unwrap_or("").to_string()
+}
+fn num_of(value: Option<&Value>) -> f64 {
+    value.and_then(Value::as_f64).filter(|number| number.is_finite()).unwrap_or(0.0)
+}
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+fn is_object(value: &Value) -> bool {
+    value.is_object()
+}
+
+/// A model entry as the picker reads it: key, id, display name, and this model's effort levels.
+fn model_info(raw: &Value) -> Option<Value> {
+    let value = raw.get("value").and_then(Value::as_str).filter(|value| !value.is_empty())?;
+    let levels: Vec<String> = raw
+        .get("supportedEffortLevels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|level| level.to_string().trim_matches('"').to_string())
+        .collect();
+    let resolved = str_of(raw.get("resolvedModel"));
+    let name = str_of(raw.get("displayName"));
+    let mut info = json!({
+        "key": value,
+        "provider": "anthropic",
+        "id": if resolved.is_empty() { value.to_string() } else { resolved },
+        "name": if name.is_empty() { value.to_string() } else { name },
+    });
+    if raw.get("supportsEffort").and_then(Value::as_bool) == Some(true) || !levels.is_empty() {
+        info["reasoning"] = json!(true);
+    }
+    if !levels.is_empty() {
+        info["levels"] = json!(levels);
+    }
+    Some(info)
+}
+
+fn command_info(raw: &Value) -> Option<Value> {
+    let name = raw.get("name").and_then(Value::as_str).filter(|name| !name.is_empty())?;
+    let mut command = json!({ "name": name, "source": "command" });
+    let description = str_of(raw.get("description"));
+    if !description.is_empty() {
+        command["description"] = json!(description);
+    }
+    let hint = str_of(raw.get("argumentHint"));
+    if !hint.is_empty() {
+        command["hint"] = json!(hint);
+    }
+    Some(command)
+}
+
+/// A short line for an approval card: the command, the file, or the input itself.
+fn request_summary(input: &Value) -> String {
+    for key in ["command", "file_path", "path", "url", "pattern", "notebook_path"] {
+        if let Some(value) = input.get(key).and_then(Value::as_str) {
+            return value.to_string();
+        }
+    }
+    input.to_string().chars().take(400).collect()
+}
+
+fn prompt_cache_ttl(usage: &Value) -> Option<i64> {
+    let creation = usage.get("cache_creation").filter(|value| is_object(value))?;
+    let positive = |key: &str| creation.get(key).and_then(Value::as_f64).is_some_and(|value| value > 0.0);
+    if positive("ephemeral_1h_input_tokens") {
+        return Some(60 * 60_000);
+    }
+    if positive("ephemeral_5m_input_tokens") {
+        return Some(5 * 60_000);
+    }
+    None
+}
+
+fn todo_items(raw: &Value) -> Vec<crate::types::TodoItem> {
+    crate::todos::normalize(raw)
+}
+
 #[derive(Default)]
-pub struct Reader {
-    step: Option<Step>,
+struct Usage {
+    turns: u64,
+    steps: u64,
+    input: u64,
+    cached_input: u64,
+    cache_write: u64,
+    output: u64,
+    cost: f64,
+}
+impl Usage {
+    fn value(&self, cache: Option<&(i64, i64)>) -> Value {
+        let mut out = json!({
+            "turns": self.turns,
+            "steps": self.steps,
+            "input": self.input,
+            "cachedInput": self.cached_input,
+            "cacheWrite": self.cache_write,
+            "output": self.output,
+            "cost": if self.cost > 0.0 { json!(self.cost) } else { Value::Null },
+        });
+        if let Some((ttl, expires)) = cache {
+            out["promptCacheTtlMs"] = json!(ttl);
+            out["promptCacheExpiresAt"] = json!(expires);
+        }
+        out
+    }
 }
 
 struct Step {
@@ -290,317 +292,639 @@ struct Step {
     thinking: String,
     start: Value,
     end: Value,
-    /// The calls this step made, reported after its answer — the order the UI folds them in.
+    started_at: i64,
     tools: Vec<(String, String, Value)>,
 }
 
-impl Reader {
-    pub fn new() -> Reader {
-        Reader::default()
+#[derive(Default)]
+struct State {
+    session: String,
+    title: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    permission_mode: String,
+    models: Vec<Value>,
+    auto_models: std::collections::HashSet<String>,
+    commands: Vec<Value>,
+    queued: Vec<(String, String, bool)>,
+    step: Option<Step>,
+    running: bool,
+    todos: Vec<crate::types::TodoItem>,
+    usage: Usage,
+    cache: Option<(i64, i64, i64)>,
+    withdrawn: std::collections::HashSet<String>,
+    calls: BTreeMap<String, (String, Value)>,
+    context: Option<Value>,
+    /// A question set part answered: its input, the answers so far, and the question index.
+    questions: BTreeMap<String, (Value, serde_json::Map<String, Value>, usize)>,
+}
+impl State {
+    fn config(&self) -> Value {
+        json!({
+            "model": self.model,
+            "thinkingLevel": self.effort,
+            "models": self.models,
+            "thinkingLevels": self.levels(),
+            "permissionMode": if self.permission_mode.is_empty() { "default" } else { &self.permission_mode },
+            "permissionModes": self.permission_modes(),
+        })
+    }
+    fn base_model(&self) -> String {
+        self.model.as_deref().map(|model| model.split_once('[').map(|(head, _)| head).unwrap_or(model)).unwrap_or("").to_string()
+    }
+    fn levels(&self) -> Vec<String> {
+        let base = self.base_model();
+        self.models
+            .iter()
+            .find(|model| model.get("key").and_then(Value::as_str) == Some(&self.base_model()))
+            .or_else(|| self.models.iter().find(|model| model.get("id").and_then(Value::as_str) == Some(&base)))
+            .and_then(|model| model.get("levels").and_then(Value::as_array))
+            .map(|levels| levels.iter().map(|level| str_of(Some(level))).collect())
+            .unwrap_or_default()
+    }
+    fn permission_modes(&self) -> Vec<Value> {
+        let auto = self.auto_models.contains(&self.base_model()) || self.permission_mode == "auto";
+        let mut modes: Vec<Value> = permission_mode_list().into_iter().filter(|mode| mode.get("id").and_then(Value::as_str) != Some("auto") || auto).collect();
+        modes.push(bypass_mode());
+        if !self.permission_mode.is_empty() && !modes.iter().any(|mode| mode.get("id").and_then(Value::as_str) == Some(&self.permission_mode)) {
+            modes.push(json!({"id": self.permission_mode, "label": self.permission_mode, "description": "Set by Claude Code"}));
+        }
+        modes
+    }
+    fn queue_event(&self) -> HarnessEvent {
+        HarnessEvent::Queue {
+            steering: self.queued.iter().filter(|(_, _, steer)| *steer).map(|(_, text, _)| text.clone()).collect(),
+            follow_up: self.queued.iter().filter(|(_, _, steer)| !*steer).map(|(_, text, _)| text.clone()).collect(),
+        }
+    }
+}
+
+/// One child's stdio, guarded: prompts and answers write, a reader thread owns stdout.
+struct Io {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+}
+impl Io {
+    fn write(&mut self, frame: &Value) -> std::io::Result<()> {
+        let Some(stdin) = self.stdin.as_mut() else { return Err(std::io::Error::other("claude has no stdin")) };
+        writeln!(stdin, "{frame}")?;
+        stdin.flush()
+    }
+}
+impl Drop for Io {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// One claude child: control requests out, everything else handed to the fold.
+struct Rpc {
+    io: Mutex<Option<Io>>,
+    pending: Mutex<HashMap<String, Sender<Result<Value, String>>>>,
+    next: AtomicU64,
+    exited: AtomicBool,
+    stderr: Mutex<String>,
+    exit_listeners: Mutex<Vec<Arc<dyn Fn(String) + Send + Sync>>>,
+    /// Retained until all callers read the exit. A receiver disconnect must not hide this failure.
+    exit_message: Mutex<Option<String>>,
+}
+impl Rpc {
+    fn write(&self, frame: &Value) -> Result<(), String> {
+        if self.exited.load(Ordering::SeqCst) {
+            return Err("claude is not running".to_string());
+        }
+        let mut io = self.io.lock().map_err(|_| "the child state is poisoned".to_string())?;
+        io.as_mut().ok_or_else(|| "claude is not running".to_string())?.write(frame).map_err(|error| error.to_string())
     }
 
-    pub fn on_line(&mut self, line: &str) -> Vec<HarnessEvent> {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return Vec::new();
+    fn request(&self, request: Value, timeout: Duration) -> Result<Value, String> {
+        let id = format!("awui-{}", self.next.fetch_add(1, Ordering::SeqCst));
+        let (tx, rx) = mpsc::channel();
+        self.pending.lock().map_err(|_| "the pending map is poisoned".to_string())?.insert(id.clone(), tx);
+        let frame = json!({ "type": "control_request", "request_id": id, "request": request });
+        if let Err(error) = self.write(&frame) {
+            self.pending.lock().ok().map(|mut pending| pending.remove(&id));
+            return Err(error);
         }
-        match serde_json::from_str::<Value>(trimmed) {
-            Ok(frame) => self.on_frame(&frame),
-            Err(_) => Vec::new(),
-        }
-    }
-
-    pub fn on_frame(&mut self, frame: &Value) -> Vec<HarnessEvent> {
-        // A subagent's work streams with a parent tool id; only its own tool call shows, which
-        // is the rule the reference states before it looks at the frame's type.
-        if frame.get("parent_tool_use_id").and_then(Value::as_str).is_some() {
-            return Vec::new();
-        }
-        match frame.get("type").and_then(Value::as_str).unwrap_or("") {
-            "system" => self.on_system(frame),
-            "stream_event" => match frame.get("event") {
-                Some(event) => self.on_stream_event(event),
-                None => Vec::new(),
-            },
-            "assistant" => self.on_assistant(frame),
-            "user" => on_user(frame),
-            "control_request" => on_control_request(frame),
-            "result" => self.on_result(frame),
-            _ => Vec::new(),
+        match rx.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => {
+                self.pending.lock().ok().map(|mut pending| pending.remove(&id));
+                Err(format!("claude did not answer {}", request.get("subtype").and_then(Value::as_str).unwrap_or("the request")))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(self.exit_message.lock().ok().and_then(|message| message.clone()).unwrap_or_else(|| "claude stopped before answering".to_string())),
         }
     }
 
-    /// The turn's end: whatever call was still open closes first, then the chat settles. The
-    /// reference does the same (`onResult` calls `endStep`), and skipping it is why a turn whose
-    /// only call followed its answer showed no tool at all — the call sat on an open step.
-    fn on_result(&mut self, frame: &Value) -> Vec<HarnessEvent> {
-        let mut events = self.end_step();
-        if frame.get("is_error").and_then(Value::as_bool) == Some(true) {
+    /// Answer a control request the CLI raised; a dead child has lost its request.
+    fn respond(&self, request_id: &str, response: Option<Value>, error: Option<String>) {
+        let frame = match error {
+            Some(error) => json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": error}}),
+            None => json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}}),
+        };
+        let _ = self.write(&frame);
+    }
+
+    fn reason(&self) -> String {
+        self.stderr.lock().map(|text| text.trim().to_string()).unwrap_or_default()
+    }
+
+    fn died(&self, detail: String) {
+        if self.exited.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let reason = self.reason();
+        let message = if reason.is_empty() { detail } else { format!("{detail}: {reason}") };
+        if let Ok(mut exit_message) = self.exit_message.lock() { *exit_message = Some(message.clone()); }
+        if let Ok(mut pending) = self.pending.lock() {
+            for (_, tx) in pending.drain() {
+                let _ = tx.send(Err(message.clone()));
+            }
+        }
+        let listeners = self.exit_listeners.lock().map(|listeners| listeners.clone()).unwrap_or_default();
+        for listener in listeners {
+            listener(message.clone());
+        }
+    }
+
+    fn kill(&self) {
+        if let Ok(mut io) = self.io.lock() {
+            if let Some(child) = io.as_mut().and_then(|io| io.child.as_mut()) {
+                let _ = child.kill();
+            }
+        }
+    }
+}
+
+/// The frame fold's shared context: what a frame becomes and where it goes.
+struct Fold {
+    state: Mutex<State>,
+    events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>,
+    compact: Mutex<Option<Arc<(Mutex<bool>, Condvar)>>>,
+}
+impl Fold {
+    fn emit(&self, event: HarnessEvent) {
+        let _ = self.events.send(event);
+    }
+    fn with<R>(&self, read: impl FnOnce(&State) -> R) -> R {
+        read(&self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+    fn note_cache(&self, usage: &Value, requested_at: i64) {
+        let Some(ttl) = prompt_cache_ttl(usage) else { return };
+        if let Ok(mut state) = self.state.lock()
+            && state.cache.is_none_or(|(_, _, at)| requested_at >= at)
+        {
+            state.cache = Some((ttl, requested_at + ttl, requested_at));
+        }
+    }
+    /// The turn's end: close the call, count usage, then settle unless a queued prompt follows.
+    fn on_result(&self, frame: &Value) {
+        self.end_step();
+        let usage = frame.get("usage").filter(|usage| is_object(usage)).cloned().unwrap_or(Value::Null);
+        let aborted = str_of(frame.get("terminal_reason")).starts_with("aborted");
+        if let Ok(mut state) = self.state.lock() {
+            state.usage.turns += 1;
+            state.usage.input += num_of(usage.get("input_tokens")) as u64;
+            state.usage.cached_input += num_of(usage.get("cache_read_input_tokens")) as u64;
+            state.usage.cache_write += num_of(usage.get("cache_creation_input_tokens")) as u64;
+            state.usage.output += num_of(usage.get("output_tokens")) as u64;
+            state.usage.cost += num_of(frame.get("total_cost_usd"));
+        }
+        if frame.get("is_error").and_then(Value::as_bool) == Some(true) && !aborted {
             let errors = frame
                 .get("errors")
                 .and_then(Value::as_array)
-                .map(|errors| errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))
+                .map(|errors| errors.iter().map(|error| error.to_string().trim_matches('"').to_string()).collect::<Vec<_>>().join("; "))
                 .unwrap_or_default();
-            let text = if errors.is_empty() {
-                frame
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "Claude Code stopped".to_string())
-            } else {
+            let text = if !errors.is_empty() {
                 errors
+            } else {
+                let said = str_of(frame.get("result"));
+                if said.is_empty() { format!("Claude Code stopped ({})", str_of(frame.get("subtype"))) } else { said }
             };
-            events.push(HarnessEvent::Notice { level: NoticeLevel::Error, text });
+            self.emit(HarnessEvent::Notice { level: NoticeLevel::Error, text });
         }
-        events.push(HarnessEvent::Settled);
-        events
-    }
-
-    fn on_system(&mut self, frame: &Value) -> Vec<HarnessEvent> {
-        match frame.get("subtype").and_then(Value::as_str).unwrap_or("") {
-            "init" => match frame.get("session_id").and_then(Value::as_str) {
-                Some(id) => vec![HarnessEvent::Session { native_id: id.to_string() }],
-                None => Vec::new(),
-            },
-            // The reference also emits `compacting: false` here; this port's event union has no
-            // such event yet (the reducer only knows a tool call that compacted), so the notice
-            // is what a chat can say today.
-            "compact_boundary" => {
-                vec![HarnessEvent::Notice { level: NoticeLevel::Info, text: "Compacted conversation".to_string() }]
+        if let Some(signal) = self.compact.lock().ok().and_then(|mut signal| signal.take()) {
+            let (lock, wake) = &*signal;
+            if let Ok(mut done) = lock.lock() {
+                *done = true;
+                wake.notify_all();
             }
-            "api_retry" => {
-                let attempt = frame.get("attempt").and_then(Value::as_u64);
-                let text = match attempt {
-                    Some(attempt) => format!("Retrying the API call (attempt {attempt})"),
-                    None => "Retrying the API call".to_string(),
-                };
-                vec![HarnessEvent::Notice { level: NoticeLevel::Warning, text }]
+        }
+        let queued = self.with(|state| state.queued.len());
+        if queued == 0 || aborted {
+            if let Ok(mut state) = self.state.lock() {
+                state.running = false;
+                state.step = None;
             }
-            _ => Vec::new(),
+            self.emit(HarnessEvent::Settled);
         }
     }
 
-    fn on_stream_event(&mut self, event: &Value) -> Vec<HarnessEvent> {
-        match event.get("type").and_then(Value::as_str).unwrap_or("") {
+    fn on_stream_event(&self, event: &Value) {
+        match str_of(event.get("type")).as_str() {
             "message_start" => {
                 let message = event.get("message").cloned().unwrap_or(Value::Null);
-                let model = message.get("model").and_then(Value::as_str).map(str::to_string);
-                self.step = Some(Step {
-                    text: String::new(),
-                    thinking: String::new(),
-                    start: message.get("usage").cloned().unwrap_or(Value::Null),
-                    end: Value::Null,
-                    tools: Vec::new(),
-                });
-                vec![HarnessEvent::AssistantStart { model }]
+                let model = str_of(message.get("model"));
+                if let Ok(mut state) = self.state.lock() {
+                    state.step = Some(Step {
+                        text: String::new(),
+                        thinking: String::new(),
+                        start: message.get("usage").filter(|usage| is_object(usage)).cloned().unwrap_or(Value::Null),
+                        end: Value::Null,
+                        started_at: now_ms(),
+                        tools: Vec::new(),
+                    });
+                }
+                self.emit(HarnessEvent::AssistantStart { model: (!model.is_empty()).then_some(model) });
             }
             "content_block_delta" => {
-                let Some(step) = self.step.as_mut() else { return Vec::new() };
-                let Some(delta) = event.get("delta") else { return Vec::new() };
-                match delta.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "text_delta" => match delta.get("text").and_then(Value::as_str) {
-                        Some(text) if !text.is_empty() => {
-                            step.text.push_str(text);
-                            vec![HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: text.to_string() }]
+                let delta = event.get("delta").cloned().unwrap_or(Value::Null);
+                let mut state = match self.state.lock() {
+                    Ok(state) => state,
+                    Err(_) => return,
+                };
+                let Some(step) = state.step.as_mut() else { return };
+                match str_of(delta.get("type")).as_str() {
+                    "text_delta" => {
+                        let text = str_of(delta.get("text"));
+                        if !text.is_empty() {
+                            step.text.push_str(&text);
+                            drop(state);
+                            self.emit(HarnessEvent::AssistantDelta { field: DeltaField::Text, delta: text });
                         }
-                        _ => Vec::new(),
-                    },
-                    "thinking_delta" => match delta.get("thinking").and_then(Value::as_str) {
-                        Some(thinking) if !thinking.is_empty() => {
-                            step.thinking.push_str(thinking);
-                            vec![HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: thinking.to_string() }]
+                    }
+                    "thinking_delta" => {
+                        let thinking = str_of(delta.get("thinking"));
+                        if !thinking.is_empty() {
+                            step.thinking.push_str(&thinking);
+                            drop(state);
+                            self.emit(HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: thinking });
                         }
-                        _ => Vec::new(),
-                    },
-                    _ => Vec::new(),
+                    }
+                    _ => {}
                 }
             }
             "message_delta" => {
-                if let (Some(step), Some(usage)) = (self.step.as_mut(), event.get("usage")) {
+                if let (Ok(mut state), Some(usage)) = (self.state.lock(), event.get("usage").filter(|usage| is_object(usage)))
+                    && let Some(step) = state.step.as_mut()
+                {
                     step.end = usage.clone();
                 }
-                Vec::new()
             }
             "message_stop" => self.end_step(),
-            _ => Vec::new(),
+            _ => {}
         }
     }
 
-    /// The `assistant` frame carries the same text the deltas did, plus usage the CLI only puts
-    /// on the second one (`chained` writes it). The text is already drawn; only the counts are
-    /// taken, and only when the step has not ended.
-    fn on_assistant(&mut self, frame: &Value) -> Vec<HarnessEvent> {
-        if let (Some(step), Some(usage)) = (self.step.as_mut(), frame.get("usage")) {
-            step.end = usage.clone();
-        }
-        let calls = tool_uses(frame);
-        let mut events = Vec::new();
-        match self.step.as_mut() {
-            // A call made during a model call is reported after that call's answer.
-            Some(step) => step.tools.extend(calls),
-            None => events.extend(calls.into_iter().map(tool_start)),
-        }
-        events
-    }
-
-    /// Close the model call: its answer first, then whatever the caller folds after it.
-    fn end_step(&mut self) -> Vec<HarnessEvent> {
-        let Some(step) = self.step.take() else { return Vec::new() };
+    /// Close the model call: its answer first, then the calls it made, the order the UI folds them.
+    fn end_step(&self) {
+        let step = match self.state.lock() {
+            Ok(mut state) => state.step.take(),
+            Err(_) => None,
+        };
+        let Some(step) = step else { return };
         let count = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
         let usage = StepUsage {
-            // Claude reports the call's price on the step it closed; absent means unpriced.
-            cost: step.end.get("total_cost_usd").and_then(Value::as_f64),
             input: count(&step.start, "input_tokens"),
             cache_read: count(&step.start, "cache_read_input_tokens"),
             cache_write: count(&step.start, "cache_creation_input_tokens"),
-            output: if count(&step.end, "output_tokens") > 0 {
-                count(&step.end, "output_tokens")
-            } else {
-                count(&step.start, "output_tokens")
+            output: {
+                let end = count(&step.end, "output_tokens");
+                if end > 0 { end } else { count(&step.start, "output_tokens") }
             },
+            cost: step.end.get("total_cost_usd").and_then(Value::as_f64),
         };
-        let mut events =
-            vec![HarnessEvent::AssistantEnd { text: step.text, thinking: step.thinking, error: None, usage: Some(usage) }];
-        events.extend(step.tools.into_iter().map(tool_start));
-        events
+        if let Ok(mut state) = self.state.lock() {
+            state.usage.steps += 1;
+        }
+        // The end frame repeats the breakdown when a call wrote the cache late; start has the counts.
+        self.note_cache(&step.start, step.started_at);
+        self.note_cache(&step.end, step.started_at);
+        self.emit(HarnessEvent::AssistantEnd { text: step.text, thinking: step.thinking, error: None, usage: Some(usage) });
+        for (id, name, input) in step.tools {
+            if let Ok(mut state) = self.state.lock() {
+                state.calls.insert(id.clone(), (name.clone(), input.clone()));
+            }
+            self.emit(HarnessEvent::ToolStart { tool_call_id: id, name, args: input });
+        }
     }
-}
 
-/// A `user` frame: the prompt the CLI echoes back, or the result of a tool call.
-///
-/// Only the prompt is a user message. A `tool_result` block says what a call returned and
-/// belongs on that call, which this build does not read yet — so it is dropped here rather than
-/// drawn as something the person said.
-fn on_user(frame: &Value) -> Vec<HarnessEvent> {
-    let Some(content) = frame.get("message").and_then(|message| message.get("content")) else {
-        return Vec::new();
-    };
-    // The CLI's tool results: one `tool_end` per block, with the frame's structured result when
-    // it carries exactly one (an edit's own patch, a backgrounded command's job).
-    let results: Vec<&Value> = match content {
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-            .collect(),
-        _ => Vec::new(),
-    };
-    if !results.is_empty() {
-        let structured = if results.len() == 1 { frame.get("tool_use_result").cloned() } else { None };
-        return results
+    fn on_assistant(&self, frame: &Value) {
+        let Some(blocks) = frame.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else { return };
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                continue;
+            }
+            let id = str_of(block.get("id"));
+            let name = {
+                let name = str_of(block.get("name"));
+                if name.is_empty() { "tool".to_string() } else { name }
+            };
+            let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+            if name == "TodoWrite" && is_object(&input) {
+                let list = todo_items(&input);
+                if let Ok(mut state) = self.state.lock() {
+                    state.todos = list;
+                }
+            }
+            let held = self.state.lock().map(|mut state| {
+                let held = state.step.is_some();
+                if let Some(step) = state.step.as_mut() {
+                    step.tools.push((id.clone(), name.clone(), input.clone()));
+                }
+                held
+            }).unwrap_or(false);
+            if let Ok(mut state) = self.state.lock() {
+                state.calls.insert(id.clone(), (name.clone(), input.clone()));
+            }
+            if !held {
+                self.emit(HarnessEvent::ToolStart { tool_call_id: id, name, args: input });
+            }
+        }
+    }
+
+    fn on_user(&self, frame: &Value) {
+        let message = frame.get("message").cloned().unwrap_or(Value::Null);
+        if frame.get("isReplay").and_then(Value::as_bool) == Some(true) {
+            // The CLI took this prompt: now it starts (queued ones included).
+            let text = text_of(message.get("content"));
+            let images = message.get("content").and_then(Value::as_array).map(|blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count()).unwrap_or(0);
+            let uuid = str_of(frame.get("uuid"));
+            let mut queue = None;
+            if let Ok(mut state) = self.state.lock() {
+                let at = state.queued.iter().position(|(id, _, _)| !uuid.is_empty() && *id == uuid)
+                    .or_else(|| state.queued.iter().position(|(_, said, _)| *said == text));
+                if let Some(at) = at {
+                    state.queued.remove(at);
+                    queue = Some(state.queue_event());
+                }
+                state.running = true;
+            }
+            if let Some(queue) = queue {
+                self.emit(queue);
+            }
+            self.emit(HarnessEvent::UserMessage {
+                text,
+                image_count: (images > 0).then_some(images as u32),
+                images: Vec::new(),
+                source: None,
+                interjected: false,
+            });
+            self.emit(HarnessEvent::Busy);
+            return;
+        }
+        let Some(blocks) = message.get("content").and_then(Value::as_array) else { return };
+        let results: Vec<&Value> = blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")).collect();
+        for block in results {
+            let content = block.get("content").cloned().unwrap_or(Value::Null);
+            let (output, marked) = crate::render_token::split_render_marker(&if let Value::String(text) = &content { text.clone() } else { text_of(Some(&content)) });
+            let structured = marked
+                .or_else(|| if blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")).count() == 1 { frame.get("tool_use_result").cloned() } else { None });
+            let id = str_of(block.get("tool_use_id"));
+            let call = self.state.lock().ok().and_then(|mut state| state.calls.remove(&id));
+            let facts = call_facts(call.as_ref(), structured.as_ref(), &output);
+            let mut details = structured.clone();
+            if let (Some(facts), Some(details)) = (&facts, details.as_mut()) {
+                if let Some(object) = details.as_object_mut() {
+                    for (key, value) in facts.as_object().into_iter().flatten() {
+                        object.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            self.emit(HarnessEvent::ToolEnd {
+                tool_call_id: id,
+                output,
+                is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
+                details,
+            });
+        }
+    }
+
+    fn on_system(&self, frame: &Value) {
+        match str_of(frame.get("subtype")).as_str() {
+            "init" => {
+                let id = str_of(frame.get("session_id"));
+                let changed = self.state.lock().map(|mut state| {
+                    if id.is_empty() || id == state.session {
+                        return false;
+                    }
+                    state.session = id.clone();
+                    true
+                }).unwrap_or(false);
+                if changed {
+                    self.emit(HarnessEvent::Session { native_id: id });
+                }
+                self.note_permission_mode(&str_of(frame.get("permissionMode")));
+            }
+            "status" => {
+                if frame.get("status").and_then(Value::as_str) == Some("compacting") {
+                    self.emit(HarnessEvent::Compacting { active: true });
+                }
+                // Every mode change is announced here, the CLI's own too (an approved plan leaves plan mode).
+                self.note_permission_mode(&str_of(frame.get("permissionMode")));
+            }
+            "compact_boundary" => {
+                self.emit(HarnessEvent::Compacting { active: false });
+                self.emit(HarnessEvent::Notice { level: NoticeLevel::Info, text: "Compacted conversation".to_string() });
+            }
+            "session_title_changed" => {
+                let title = str_of(frame.get("title"));
+                if !title.is_empty() {
+                    if let Ok(mut state) = self.state.lock() {
+                        state.title = Some(title.clone());
+                    }
+                    self.emit(HarnessEvent::Title { title });
+                }
+            }
+            "api_retry" => {
+                let attempt = num_of(frame.get("attempt")) as u64;
+                let max = num_of(frame.get("max_retries")) as u64;
+                let text = if attempt > 0 {
+                    if max > 0 { format!("Retrying the API call (attempt {attempt}/{max})") } else { format!("Retrying the API call (attempt {attempt})") }
+                } else {
+                    "Retrying the API call".to_string()
+                };
+                self.emit(HarnessEvent::Notice { level: NoticeLevel::Warning, text });
+            }
+            "notification" => {
+                let text = {
+                    let message = str_of(frame.get("message"));
+                    if message.is_empty() { str_of(frame.get("text")) } else { message }
+                };
+                if !text.is_empty() {
+                    self.emit(HarnessEvent::Notice { level: NoticeLevel::Info, text });
+                }
+            }
+            "task_notification" | "task_updated" => {
+                let id = str_of(frame.get("task_id"));
+                let state = if frame.get("subtype").and_then(Value::as_str) == Some("task_notification") {
+                    str_of(frame.get("status"))
+                } else {
+                    frame.get("patch").and_then(|patch| patch.get("status")).map(|status| str_of(Some(status))).unwrap_or_default()
+                };
+                if id.is_empty() || state.is_empty() {
+                    return;
+                }
+                let summary = str_of(frame.get("summary"));
+                let mut report = json!({"id": id, "kind": "shell", "status": crate::jobs::status_of(&state), "label": id});
+                if !summary.trim().is_empty() {
+                    report["title"] = json!(summary.chars().take(200).collect::<String>());
+                }
+                self.emit(HarnessEvent::JobReports { jobs: vec![report] });
+            }
+            _ => {}
+        }
+    }
+
+    fn note_permission_mode(&self, mode: &str) {
+        if mode.is_empty() {
+            return;
+        }
+        let changed = self.state.lock().map(|mut state| {
+            if state.permission_mode == mode {
+                return false;
+            }
+            state.permission_mode = mode.to_string();
+            true
+        }).unwrap_or(false);
+        if changed {
+            let config = self.with(|state| json!({"permissionMode": state.permission_mode, "permissionModes": state.permission_modes()}));
+            self.emit(HarnessEvent::Config { config });
+        }
+    }
+
+    fn on_control_request(&self, rpc: &Arc<Rpc>, frame: &Value) {
+        let id = str_of(frame.get("request_id"));
+        let request = frame.get("request").cloned().unwrap_or(Value::Null);
+        if id.is_empty() {
+            return;
+        }
+        if request.get("subtype").and_then(Value::as_str) != Some("can_use_tool") {
+            let subtype = str_of(request.get("subtype"));
+            rpc.respond(&id, None, Some(format!("{} is not supported by awui", if subtype.is_empty() { "this request" } else { &subtype })));
+            return;
+        }
+        if request.get("tool_name").and_then(Value::as_str) == Some("AskUserQuestion")
+            && request.get("input").and_then(|input| input.get("questions")).and_then(Value::as_array).is_some()
+        {
+            self.ask_questions(&id, request.get("input").cloned().unwrap_or(Value::Null));
+            return;
+        }
+        let suggestions: Vec<Value> = request
+            .get("permission_suggestions")
+            .and_then(Value::as_array)
             .into_iter()
-            .map(|block| HarnessEvent::ToolEnd {
-                tool_call_id: block.get("tool_use_id").and_then(Value::as_str).unwrap_or_default().to_string(),
-                output: text_of(block.get("content")),
-                is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-                details: structured.clone(),
-            })
+            .flatten()
+            .filter(|suggestion| suggestion.get("type").and_then(Value::as_str) == Some("addRules") && suggestion.get("behavior").and_then(Value::as_str) == Some("allow"))
+            .cloned()
             .collect();
-    }
-    if let Some(text) = content.as_str() {
-        return user_message(text, 0);
-    }
-    let Some(blocks) = content.as_array() else { return Vec::new() };
-    let text: String = blocks
-        .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("");
-    let images = blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count();
-    user_message(&text, images)
-}
-
-/// The options this adapter offers for a permission request. Only the two it can honour: a
-/// session-scoped rule would be written to the person's own Claude Code settings, which this
-/// port does not do.
-const ALLOW_ONCE: &str = "Allow once";
-const DENY: &str = "Deny";
-
-/// A `control_request` the CLI raises before a call it is not allowed to make by itself.
-///
-/// Only `can_use_tool` becomes a card. A hook callback, an MCP message or an elicitation is not
-/// something awui registers for, and answering one wrongly would be worse than ignoring it, so
-/// they produce no event and the CLI's own timeout handles them.
-fn on_control_request(frame: &Value) -> Vec<HarnessEvent> {
-    let Some(request_id) = frame.get("request_id").and_then(Value::as_str) else { return Vec::new() };
-    let Some(request) = frame.get("request") else { return Vec::new() };
-    if request.get("subtype").and_then(Value::as_str) != Some("can_use_tool") {
-        return Vec::new();
-    }
-    let name = request
-        .get("display_name")
-        .and_then(Value::as_str)
-        .or_else(|| request.get("tool_name").and_then(Value::as_str))
-        .unwrap_or("Tool");
-    let summary = request
-        .get("input")
-        .map(|input| serde_json::to_string(input).unwrap_or_default())
-        .unwrap_or_default();
-    let description = request.get("description").and_then(Value::as_str).unwrap_or("");
-    let message = [description, summary.trim()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    vec![HarnessEvent::Request(InteractionRequest {
-        id: request_id.to_string(),
-        kind: "select".to_string(),
-        title: format!("Allow {name}?"),
-        message: if message.is_empty() { None } else { Some(message.chars().take(2000).collect()) },
-        options: Some(vec![ALLOW_ONCE.to_string(), DENY.to_string()]),
-        option_details: None,
-        secret: None,
-        created_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0),
-    })]
-}
-
-/// A frame's `TodoWrite` call, as the chat's list: only that tool states one, and only its own
-/// `todos` array does.
-fn todo_list_of(line: &str) -> Option<Vec<crate::types::TodoItem>> {
-    let frame: Value = serde_json::from_str(line.trim()).ok()?;
-    let blocks = frame.get("message")?.get("content")?.as_array()?;
-    for block in blocks {
-        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-            continue;
+        let name = {
+            let display = str_of(request.get("display_name"));
+            if display.is_empty() {
+                let tool = str_of(request.get("tool_name"));
+                if tool.is_empty() { "Tool".to_string() } else { tool }
+            } else {
+                display
+            }
+        };
+        let input = request.get("input").cloned().unwrap_or(Value::Null);
+        let summary = request_summary(&input);
+        let description = str_of(request.get("description"));
+        let mut message = [description.clone(), if summary != description { summary } else { String::new() }, str_of(request.get("decision_reason"))]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        message = message.chars().take(2000).collect();
+        let mut options = vec![ALLOW_ONCE.to_string()];
+        if !suggestions.is_empty() {
+            options.push(ALLOW_SESSION.to_string());
         }
-        if block.get("name").and_then(Value::as_str) != Some("TodoWrite") {
-            continue;
-        }
-        let input = block.get("input")?;
-        let list = crate::todos::normalize(input.get("todos")?);
-        if !list.is_empty() {
-            return Some(list);
+        options.push(DENY.to_string());
+        self.emit(HarnessEvent::Request(InteractionRequest {
+            id: id.clone(),
+            kind: "select".to_string(),
+            title: format!("Allow {name}?"),
+            message: (!message.is_empty()).then_some(message),
+            options: Some(options),
+            option_details: None,
+            secret: None,
+            created_at: now_ms(),
+        }));
+        // The pending answer is carried back through `respond`, which needs the suggestions.
+        if let Ok(mut state) = self.state.lock() {
+            state.calls.insert(format!("__ask:{id}"), (String::new(), json!({"input": input, "suggestions": suggestions})));
         }
     }
-    None
+
+    /// A question set: one card per question, the answers handed back as the tool's input.
+    fn ask_questions(&self, id: &str, input: Value) {
+        let Some(questions) = input.get("questions").and_then(Value::as_array).cloned() else { return };
+        let questions: Vec<Value> = questions.into_iter().filter(|question| question.is_object()).collect();
+        if questions.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.questions.insert(id.to_string(), (input, serde_json::Map::new(), 0));
+        }
+        self.open_question(id, &questions, 0);
+    }
+
+    fn open_question(&self, id: &str, questions: &[Value], index: usize) {
+        let Some(question) = questions.get(index) else { return };
+        let raw = question.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+        let options: Vec<String> = raw.iter().map(|option| if option.is_object() { str_of(option.get("label")) } else { option.to_string().trim_matches('"').to_string() }).collect();
+        let details: Vec<String> = raw.iter().map(|option| if option.is_object() { str_of(option.get("description")) } else { String::new() }).collect();
+        let title = {
+            let header = str_of(question.get("header"));
+            if header.is_empty() { "Claude Code asks".to_string() } else { header }
+        };
+        let has_options = !options.is_empty();
+        self.emit(HarnessEvent::Request(InteractionRequest {
+            id: format!("{id}:{index}"),
+            kind: if has_options { "select".to_string() } else { "input".to_string() },
+            title,
+            message: (!str_of(question.get("question")).is_empty()).then(|| str_of(question.get("question"))),
+            options: has_options.then_some(options),
+            option_details: details.iter().any(|detail| !detail.is_empty()).then_some(details),
+            secret: None,
+            created_at: now_ms(),
+        }));
+    }
 }
 
-/// The `tool_use` blocks of an `assistant` frame: id, name, and the arguments the model wrote.
-fn tool_uses(frame: &Value) -> Vec<(String, String, Value)> {
-    let Some(blocks) = frame.get("message").and_then(|message| message.get("content")).and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    blocks
-        .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
-        .map(|block| {
-            (
-                block.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
-                block.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or("tool").to_string(),
-                block.get("input").cloned().unwrap_or_else(|| serde_json::json!({})),
-            )
-        })
-        .collect()
+/// What a result says as facts the fold reads directly: a diff, a job, a plan, a todo list.
+fn call_facts(call: Option<&(String, Value)>, structured: Option<&Value>, output: &str) -> Option<Value> {
+    let mut facts = serde_json::Map::new();
+    if let Some(structured) = structured
+        && let Some(diff) = crate::tool_diff::result_diff(structured, output)
+    {
+        facts.insert("diff".to_string(), diff.to_json());
+    }
+    if let Some((name, args)) = call {
+        if let Some(jobs) = crate::jobs::jobs_from_call(name, args, structured, output) {
+            facts.insert("jobs".to_string(), Value::Array(jobs.iter().map(crate::jobs::BackgroundJob::to_json).collect()));
+        }
+        if name == "ExitPlanMode" || name == "exit_plan_mode" {
+            if let Some(plan) = crate::tool_kind::plan_from_args(name, Some(args)) {
+                facts.insert("plan".to_string(), json!(plan));
+            }
+        }
+        if name == "TodoWrite" && is_object(args) {
+            let todos = todo_items(args);
+            if !todos.is_empty() {
+                facts.insert("todos".to_string(), json!(todos));
+            }
+        }
+    }
+    (!facts.is_empty()).then_some(Value::Object(facts))
 }
 
-fn tool_start((tool_call_id, name, args): (String, String, Value)) -> HarnessEvent {
-    HarnessEvent::ToolStart { tool_call_id, name, args }
-}
-
-/// A tool result's text: a string as it stands, or the text blocks of a list joined.
+/// A tool result's text: a string as it stands, or its text blocks joined.
 fn text_of(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(text)) => text.clone(),
@@ -614,492 +938,1582 @@ fn text_of(content: Option<&Value>) -> String {
     }
 }
 
-fn user_message(text: &str, images: usize) -> Vec<HarnessEvent> {
-    if text.is_empty() && images == 0 {
-        return Vec::new();
+/// One session's .jsonl in the project's folder, when the id looks like one and the file exists.
+pub fn session_file(cwd: &Path, native_id: &str, own: &awui_core::user_config::EnvMap) -> Option<PathBuf> {
+    let valid = native_id.len() == 36
+        && native_id.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-');
+    if !valid {
+        return None;
     }
-    vec![HarnessEvent::UserMessage {
-        text: text.to_string(),
-        image_count: if images > 0 { Some(images as u32) } else { None },
-        images: Vec::new(),
-        source: None,
-    }]
+    let resolved = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let file = config_root(own)?.join(crate::claude_sessions::project_dir_name(&resolved.to_string_lossy())).join(format!("{native_id}.jsonl"));
+    file.is_file().then_some(file)
 }
 
-/// A print-mode child and the lines it writes.
-///
-/// The reader thread is the only thing that touches stdout; a line that is not JSON is dropped
-/// rather than fatal, because the CLI prints startup noise on some platforms.
-pub struct ClaudeChild {
-    child: Option<Child>,
-    stdin: Option<ChildStdin>,
-    lines: Option<Receiver<String>>,
+/// One decoded model probe for a project: the list and its default.
+#[derive(Clone)]
+struct Probe {
+    at: std::time::Instant,
+    models: Vec<Value>,
+    default_model: Value,
 }
 
-/// The two ends a chat holds: writing a prompt, and ending the child.
-///
-/// They are separate from the line reader on purpose. A reader that held one lock across its
-/// blocking read would deadlock the first prompt — which is what the first version of this did,
-/// and why the split exists.
-pub struct ClaudeIo {
-    child: Option<Child>,
-    stdin: Option<ChildStdin>,
+/// The Claude Code adapter: it spawns the CLI (or a stand-in that speaks its protocol) and hands
+/// its frames to the registry.
+pub struct ClaudeAdapter {
+    pub id: String,
+    pub display_name: String,
+    /// The executable: `claude` on a real install, `node` in a test that runs the scripted CLI.
+    pub program: String,
+    pub prefix: Vec<String>,
+    env: awui_core::user_config::EnvMap,
+    meta_cache: Mutex<crate::jsonl::FoldStore<crate::claude_sessions::ClaudeMetaFold>>,
+    models: Mutex<Option<Probe>>,
 }
 
-impl ClaudeIo {
-    pub fn send(&mut self, text: &str) -> std::io::Result<()> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(std::io::Error::other("the child has no stdin"));
-        };
-        let frame = serde_json::json!({
-            "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
-        });
-        writeln!(stdin, "{frame}")?;
-        stdin.flush()
+impl Default for ClaudeAdapter {
+    fn default() -> Self {
+        Self::new()
     }
+}
 
-    /// The CLI's answer to one of its own `control_request` frames.
-    pub fn respond(&mut self, request_id: &str, answer: &Value) -> std::io::Result<()> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(std::io::Error::other("the child has no stdin"));
-        };
-        let allow = answer
-            .get("value")
-            .and_then(Value::as_str)
-            .map(|value| value == ALLOW_ONCE)
-            .unwrap_or(false);
-        // Denying interrupts the turn, as the reference does when a person says no: a denial
-        // without an interrupt leaves the CLI waiting for a call that will never run.
-        let response = if allow {
-            serde_json::json!({ "behavior": "allow" })
-        } else {
-            serde_json::json!({ "behavior": "deny", "message": "Denied in awui", "interrupt": true })
-        };
-        let frame = serde_json::json!({
-            "type": "control_response",
-            "response": { "subtype": "success", "request_id": request_id, "response": response },
-        });
-        writeln!(stdin, "{frame}")?;
-        stdin.flush()
-    }
-
-    pub fn kill(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
+impl ClaudeAdapter {
+    pub fn new() -> ClaudeAdapter {
+        ClaudeAdapter {
+            id: "claude".to_string(),
+            display_name: "Claude Code".to_string(),
+            program: std::env::var("CLAUDE_BIN").ok().filter(|bin| !bin.trim().is_empty()).unwrap_or_else(|| "claude".to_string()),
+            prefix: Vec::new(),
+            env: Default::default(),
+            meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
+            models: Mutex::new(None),
         }
     }
+    /// Keep the fixture's prefix at the front; configured arguments precede the protocol's.
+    pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> ClaudeAdapter {
+        let mut adapter = ClaudeAdapter::new();
+        if let Some(launch) = launch {
+            if let Some(command) = &launch.command {
+                adapter.program = command.clone();
+            }
+            adapter.prefix.extend(launch.args.clone());
+            adapter.env = launch.env.clone();
+        }
+        adapter
+    }
+
+    /// The CLI's environment: awui's own, minus the markers a parent session sets, with tool search
+    /// forced on and this chat's tool variables last so nothing inherited displaces them.
+    fn child_env(&self, tool_env: Option<&Vec<(String, String)>>) -> Vec<(String, String)> {
+        let mut env = crate::launch::child_env(&self.env.0);
+        env.retain(|(name, _)| !matches!(name.as_str(), "CLAUDECODE" | "CLAUDE_CODE_ENTRYPOINT"));
+        env.push(("CLAUDE_CODE_ENTRYPOINT".to_string(), "awui".to_string()));
+        if !env.iter().any(|(name, value)| name == "ENABLE_TOOL_SEARCH" && !value.trim().is_empty()) {
+            env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
+        }
+        for (name, value) in tool_env.into_iter().flatten() {
+            if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE") {
+                continue;
+            }
+            if let Some(existing) = env.iter_mut().find(|(own, _)| own == name) {
+                existing.1 = value.clone();
+            } else {
+                env.push((name.clone(), value.clone()));
+            }
+        }
+        env
+    }
+
+    fn launch_args(&self, options: &OpenChat, resume: Option<&str>, session: &str) -> Vec<String> {
+        let mut args = self.prefix.clone();
+        args.extend(STREAM_ARGS.map(str::to_string));
+        args.extend(tools_mcp_args(options.tool_env.as_ref()));
+        // `prefix` already contains configured args. Supply only a missing bypass capability, and
+        // remove it entirely for a read-only open: permission_args never echoes this argv back.
+        if !options.read_only && !self.prefix.iter().any(|arg| BYPASS_FLAGS.contains(&arg.as_str())) {
+            args.push("--allow-dangerously-skip-permissions".to_string());
+        }
+        if options.read_only {
+            args.retain(|arg| !BYPASS_FLAGS.contains(&arg.as_str()));
+            args.extend(["--permission-mode".to_string(), "plan".to_string()]);
+        }
+        match resume {
+            Some(id) => args.extend(["--resume".to_string(), id.to_string()]),
+            None => args.extend(["--session-id".to_string(), session.to_string()]),
+        }
+        args
+    }
 }
 
-impl Drop for ClaudeIo {
-    fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
+impl Adapter for ClaudeAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            supports_steer: true,
+            supports_follow_up: true,
+            supports_thinking_level: true,
+            supports_compact: true,
+            supports_extensions: false,
+            supports_interactive_requests: true,
+            supports_rename: true,
+            supports_model_selection: true,
+            supports_fork: true,
+            supports_branches: true,
+            supports_read_only_open: true,
+            read_only_harness: false,
+            supports_account_selection: false,
+            supports_handoff: false,
+            supports_rewind: false,
+            supports_html_render: render_html_mcp_server().is_some(),
+            supports_queue_edit: true,
+            supports_permission_mode: true,
+            supports_thinking_default: false,
+            supports_agent_selection: false,
+            supports_resume_command: true,
+            supports_project_folders: true,
+            web_only: false,
+            jobs_survive_restart: true,
         }
     }
+    fn bind_state_dir(&self, dir: &Path) {
+        if let Ok(mut cache) = self.meta_cache.lock() {
+            cache.bind(dir);
+        }
+    }
+    fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<crate::types::SessionRow> {
+        let Some(root) = config_root(&self.env) else { return Vec::new() };
+        let Ok(mut cache) = self.meta_cache.lock() else { return Vec::new() };
+        crate::claude_sessions::list_recent_sessions(&mut cache, &root, roots, limit)
+            .into_iter()
+            .map(|session| crate::types::SessionRow { native_id: session.id, title: session.title, cwd: session.cwd, updated_at: session.updated_at })
+            .collect()
+    }
+    /// The session's own file, folded into items; a file that says it ran elsewhere is not this folder's.
+    fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
+        let Some(file) = session_file(cwd, native_id, &self.env) else { return Vec::new() };
+        let entries = crate::claude_sessions::read_entries(&file);
+        let Some(meta) = crate::claude_sessions::entries_meta(&entries, native_id) else { return Vec::new() };
+        if let Some(ran) = meta.cwd
+            && std::path::absolute(&ran).ok() != std::path::absolute(cwd).ok()
+        {
+            return Vec::new();
+        }
+        crate::claude_sessions::session_items_of(&entries)
+    }
+    fn resume_command(&self, cwd: &Path, native_id: &str) -> Option<Vec<String>> {
+        session_file(cwd, native_id, &self.env)?;
+        Some(vec!["claude".to_string(), "--resume".to_string(), native_id.to_string()])
+    }
+    fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
+        let Some(file) = session_file(cwd, native_id, &self.env) else { return Vec::new() };
+        let entries = crate::claude_sessions::read_entries(&file);
+        let Some(meta) = crate::claude_sessions::entries_meta(&entries, native_id) else { return Vec::new() };
+        if let Some(ran) = meta.cwd
+            && std::path::absolute(&ran).ok() != std::path::absolute(cwd).ok()
+        {
+            return Vec::new();
+        }
+        crate::claude_sessions::usage_of_entries(&entries)
+    }
+    fn branches(&self, cwd: &Path, native_id: &str) -> Option<Vec<Value>> {
+        let file = session_file(cwd, native_id, &self.env)?;
+        let entries = crate::claude_sessions::read_entries(&file);
+        Some(crate::claude_sessions::session_branches(&entries))
+    }
+    fn fork_session(&self, cwd: &Path, native_id: &str, through_turns: u32) -> Result<String, String> {
+        let file = session_file(cwd, native_id, &self.env).ok_or_else(|| "Session not found in Claude Code's project folder".to_string())?;
+        let entries = crate::claude_sessions::read_entries(&file);
+        let id = crate::chats::uuid_v4();
+        let body = crate::claude_sessions::fork_session_text(&entries, through_turns, &id)?;
+        write_session(&file.with_file_name(format!("{id}.jsonl")), &body)?;
+        Ok(id)
+    }
+    fn fork_branch(&self, cwd: &Path, native_id: &str, leaf_id: &str) -> Result<String, String> {
+        let file = session_file(cwd, native_id, &self.env).ok_or_else(|| "Session not found in Claude Code's project folder".to_string())?;
+        let entries = crate::claude_sessions::read_entries(&file);
+        // A branch's own length is its prompt count, so the cut is expressed as turns of that path.
+        let turns = crate::claude_sessions::branch_turns(&entries, leaf_id);
+        if turns == 0 {
+            return Err("That branch is not in the session".to_string());
+        }
+        let forked = crate::claude_sessions::fork_branch_text(&entries, leaf_id, &crate::chats::uuid_v4())?;
+        let id = forked.id;
+        write_session(&file.with_file_name(format!("{id}.jsonl")), &forked.body)?;
+        Ok(id)
+    }
+    fn project_catalog(&self, cwd: &Path) -> Option<Value> {
+        let probe = self.probe(cwd)?;
+        Some(json!({ "models": probe.models, "permissionModes": permission_mode_list().into_iter().chain([bypass_mode()]).collect::<Vec<_>>(), "default": probe.default_model }))
+    }
+    fn default_model(&self, cwd: &Path) -> Option<Value> {
+        Some(self.probe(cwd)?.default_model)
+    }
+    fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let session = resume.map(str::to_string).unwrap_or_else(crate::chats::uuid_v4);
+        let args = self.launch_args(&options, resume, &session);
+        let env = self.child_env(options.tool_env.as_ref());
+        let spawn = spawn_child(&self.program, &args, cwd, &env);
+        let (child, stdin, stdout) = match spawn {
+            Ok(spawn) => spawn,
+            Err(error) => {
+                let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: format!("claude could not start: {error}") });
+                let _ = events.send(HarnessEvent::Settled);
+                return (Box::new(ClaudeChat::detached(session, events)), rx);
+            }
+        };
+        let rpc = Arc::new(Rpc {
+            io: Mutex::new(Some(Io { child: Some(child), stdin: Some(stdin) })),
+            pending: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(0),
+            exited: AtomicBool::new(false),
+            stderr: Mutex::new(String::new()),
+            exit_listeners: Mutex::new(Vec::new()),
+            exit_message: Mutex::new(None),
+        });
+        let fold = Arc::new(Fold {
+            state: Mutex::new(State { session: session.clone(), model: Some("default".to_string()), permission_mode: "default".to_string(), ..State::default() }),
+            events: events.clone(),
+            compact: Mutex::new(None),
+        });
+        spawn_reader(Arc::clone(&rpc), stdout, Arc::clone(&fold));
+        spawn_exit_watcher(Arc::clone(&rpc));
+        // The exit listener cancels open cards and says the child is gone.
+        {
+            let fold = Arc::clone(&fold);
+            let rpc = Arc::clone(&rpc);
+            if let Ok(mut listeners) = rpc.exit_listeners.lock() {
+                listeners.push(Arc::new(move |message: String| {
+                    let outstanding: Vec<String> = fold.with(|state| state.withdrawn.iter().chain(state.questions.keys()).cloned().collect());
+                    for id in outstanding {
+                        fold.emit(HarnessEvent::RequestCancelled { request_id: id });
+                    }
+                    fold.emit(HarnessEvent::Fatal { message: format!("claude stopped unexpectedly ({message})") });
+                }));
+            }
+        }
+        let chat = ClaudeChat { native_id: Arc::new(Mutex::new(session.clone())), rpc: Arc::clone(&rpc), fold: Arc::clone(&fold), events: events.clone(), cwd: cwd.to_path_buf(), env: self.env.clone(), cache_file: Mutex::new(None) };
+        // A resumed session's own file: its title, usage so far, its cache and its last todos.
+        let resumed = resume.and_then(|id| self.resumed_state(cwd, id));
+        if let Err(error) = start(&chat, rpc.as_ref(), fold.as_ref(), resumed, &session) {
+            // Startup refused (or the child died): report before disposal, or the fatal notice is lost.
+            let _ = events.send(HarnessEvent::Fatal { message: error.clone() });
+            let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
+            chat.dispose();
+            return (Box::new(chat), rx);
+        }
+        // Fast-failing CLIs may exit after `start` succeeded but before its events reach the chat.
+        // Preserve that failure for the consumer that attaches a moment later.
+        if rpc.exited.load(Ordering::SeqCst)
+            && let Some(message) = rpc.exit_message.lock().ok().and_then(|message| message.clone())
+        {
+            let _ = events.send(HarnessEvent::Fatal { message });
+        }
+        if options.deferred {
+            let _ = events.send(HarnessEvent::Settled);
+        }
+        (Box::new(chat), rx)
+    }
 }
 
-impl ClaudeChild {
-    /// Spawn the CLI (or a stand-in that speaks its protocol) in `cwd`.
-    pub fn spawn(program: &str, program_args: &[String], cwd: &std::path::Path) -> std::io::Result<ClaudeChild> {
-        Self::spawn_with_env(program, program_args, cwd, &[])
+/// One written session file: exclusive create through a private temp file and a rename.
+fn write_session(target: &Path, body: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
+    let tmp = target.with_extension(format!("{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&tmp).map_err(|error| error.to_string())?;
+    file.write_all(body.as_bytes()).map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    if target.exists() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("refusing to replace an existing session file".to_string());
+    }
+    std::fs::rename(&tmp, target).map_err(|error| error.to_string())
+}
 
-    /// The same child with the harness's configured variables laid over the server's inherited environment.
-    pub fn spawn_with_env(program: &str, program_args: &[String], cwd: &std::path::Path, env: &[(String, String)]) -> std::io::Result<ClaudeChild> {
-        let mut child = Command::new(program)
-            .args(program_args)
-            .current_dir(cwd)
-            .env_clear()
-            .envs(crate::launch::child_env(env))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let stdout = child.stdout.take();
-        let stdin = child.stdin.take();
-        let (tx, lines) = mpsc::channel();
-        if let Some(stdout) = stdout {
-            std::thread::spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let Ok(line) = line else { return };
-                    if tx.send(line).is_err() {
-                        return;
+type Spawned = (Child, ChildStdin, std::process::ChildStdout);
+
+fn spawn_child(program: &str, args: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Spawned> {
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env.iter().cloned())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stdin = child.stdin.take().expect("stdin is piped");
+    Ok((child, stdin, stdout))
+}
+
+/// The reader: control answers to their waiter, everything else to the fold. A line that is not
+/// JSON is dropped, because the CLI prints startup noise on some platforms.
+fn spawn_reader(rpc: Arc<Rpc>, stdout: std::process::ChildStdout, fold: Arc<Fold>) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
+            if !frame.is_object() {
+                continue;
+            }
+            if frame.get("type").and_then(Value::as_str) == Some("control_response") {
+                let response = frame.get("response").cloned().unwrap_or(Value::Null);
+                let id = str_of(response.get("request_id"));
+                let waiter = rpc.pending.lock().ok().and_then(|mut pending| pending.remove(&id));
+                if let Some(tx) = waiter {
+                    let result = if response.get("subtype").and_then(Value::as_str) == Some("success") {
+                        Ok(response.get("response").cloned().unwrap_or(Value::Null))
+                    } else {
+                        let error = str_of(response.get("error"));
+                        Err(if error.is_empty() { "claude refused the request".to_string() } else { error })
+                    };
+                    let _ = tx.send(result);
+                }
+                continue;
+            }
+            if frame.get("parent_tool_use_id").and_then(Value::as_str).is_some() {
+                continue;
+            }
+            match str_of(frame.get("type")).as_str() {
+                "stream_event" => {
+                    if let Some(event) = frame.get("event") {
+                        fold.on_stream_event(event);
                     }
                 }
-            });
+                "assistant" => fold.on_assistant(&frame),
+                "user" => fold.on_user(&frame),
+                "result" => fold.on_result(&frame),
+                "system" => fold.on_system(&frame),
+                "control_request" => fold.on_control_request(&rpc, &frame),
+                "control_cancel_request" => cancel_request(&fold, &str_of(frame.get("request_id"))),
+                "rate_limit_event" => {
+                    let info = frame.get("rate_limit_info").cloned().unwrap_or(Value::Null);
+                    if info.get("status").and_then(Value::as_str) == Some("rejected") {
+                        let resets = num_of(info.get("resetsAt"));
+                        let suffix = if resets > 0.0 { format!(" until {}", crate::chats::iso_of((resets as i64) * 1000)) } else { String::new() };
+                        fold.emit(HarnessEvent::Notice { level: NoticeLevel::Error, text: format!("Claude usage limit reached{suffix}") });
+                    }
+                    fold.emit(HarnessEvent::Limits(claude_limits(&info)));
+                }
+                _ => {}
+            }
         }
-        Ok(ClaudeChild { child: Some(child), stdin, lines: Some(lines) })
+    });
+}
+
+/// The stderr tail, then a watcher that reports the exit once.
+fn spawn_exit_watcher(rpc: Arc<Rpc>) {
+    std::thread::spawn({
+        let rpc = Arc::clone(&rpc);
+        move || {
+            let mut stderr: Option<std::process::ChildStderr> = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.stderr.take())));
+            if let Some(mut stderr) = stderr.take() {
+                let mut buffer = String::new();
+                let _ = stderr.read_to_string(&mut buffer);
+                if let Ok(mut held) = rpc.stderr.lock() {
+                    let tail: String = buffer.chars().skip(buffer.chars().count().saturating_sub(4000)).collect();
+                    *held = tail;
+                }
+            }
+            loop {
+                let status = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.try_wait().ok()))).flatten();
+                if let Some(status) = status {
+                    let detail = exit_detail(status);
+                    rpc.died(detail);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
+fn exit_detail(status: std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match status.signal() {
+        Some(signal) => format!("claude exited (signal {signal})"),
+        None => format!("claude exited (code {})", status.code().unwrap_or(-1)),
+    }
+}
+#[cfg(not(unix))]
+fn exit_detail(status: std::process::ExitStatus) -> String {
+    format!("claude exited (code {})", status.code().unwrap_or(-1))
+}
+
+fn cancel_request(fold: &Fold, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let mut cancelled = Vec::new();
+    if let Ok(mut state) = fold.state.lock() {
+        state.withdrawn.insert(id.to_string());
+        state.questions.remove(id);
+        state.calls.remove(&format!("__ask:{id}"));
+    }
+    cancelled.push(id.to_string());
+    for index in 0..8 {
+        cancelled.push(format!("{id}:{index}"));
+    }
+    for request_id in cancelled {
+        fold.emit(HarnessEvent::RequestCancelled { request_id });
+    }
+}
+
+/// The rate limit event as the limits panel reads it: every window it lists, else the one it is about.
+fn claude_limits(info: &Value) -> Value {
+    let label = |key: &str| match key {
+        "five_hour" => "5 hours".to_string(),
+        "seven_day" => "7 days".to_string(),
+        "seven_day_opus" => "7 days · Opus".to_string(),
+        "seven_day_sonnet" => "7 days · Sonnet".to_string(),
+        other => other.replace('_', " "),
+    };
+    let epoch = |value: Option<&Value>| {
+        let number = num_of(value) as i64;
+        if number <= 0 { Value::Null } else if number < 1_000_000_000_000 { json!(number * 1000) } else { json!(number) }
+    };
+    let share = |value: Option<&Value>| {
+        value.and_then(Value::as_f64).map(|used| used.clamp(0.0, 1.0)).map(|used| json!(used)).unwrap_or(Value::Null)
+    };
+    let mut windows = Vec::new();
+    if let Some(unified) = info.get("unifiedWindows").filter(|value| is_object(value)) {
+        for (key, window) in unified.as_object().into_iter().flatten() {
+            if !window.is_object() {
+                continue;
+            }
+            windows.push(json!({"label": label(key), "used": share(window.get("utilization")), "resetsAt": epoch(window.get("resetsAt"))}));
+        }
+    }
+    let kind = str_of(info.get("rateLimitType"));
+    if windows.is_empty() && !kind.is_empty() {
+        windows.push(json!({"label": label(&kind), "used": share(info.get("utilization")), "resetsAt": epoch(info.get("resetsAt"))}));
+    }
+    json!({
+        "id": "claude",
+        "source": "Claude Code",
+        "provider": "Anthropic",
+        "windows": windows,
+        "limited": info.get("status").and_then(Value::as_str) == Some("rejected"),
+        "at": now_ms(),
+    })
+}
+
+/// The state a resumed file supplies before the handshake: title, usage, cache and last todos.
+struct Resumed {
+    title: Option<String>,
+    usage: crate::claude_sessions::UsageBaseline,
+    todos: Option<Vec<crate::types::TodoItem>>,
+    cache: Option<(i64, i64, i64)>,
+}
+
+impl ClaudeAdapter {
+    fn resumed_state(&self, cwd: &Path, id: &str) -> Option<Resumed> {
+        let file = session_file(cwd, id, &self.env)?;
+        let entries = crate::claude_sessions::read_entries(&file);
+        let meta = crate::claude_sessions::entries_meta(&entries, id)?;
+        let usage = crate::claude_sessions::usage_baseline(&entries);
+        let first = meta.first_prompt.chars().take(80).collect::<String>();
+        let title = (meta.title != first).then_some(meta.title);
+        let mut cache = None;
+        for entry in &entries {
+            if entry.get("type").and_then(Value::as_str) != Some("assistant") {
+                continue;
+            }
+            let requested = entry.get("timestamp").and_then(crate::claude_sessions::timestamp_ms).unwrap_or(0);
+            if requested > 0
+                && let Some(ttl) = entry.get("message").and_then(|message| message.get("usage")).and_then(prompt_cache_ttl)
+                && cache.is_none_or(|(_, _, at)| requested >= at)
+            {
+                cache = Some((ttl, requested + ttl, requested));
+            }
+        }
+        Some(Resumed { title, usage, todos: crate::claude_sessions::latest_todos(&entries), cache })
     }
 
-    /// One user turn as the CLI's input frame.
-    pub fn send(&mut self, text: &str) -> std::io::Result<()> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(std::io::Error::other("the child has no stdin"));
-        };
-        // The frame the CLI reads for `--input-format stream-json`: a user message on a session
-        // it already knows.
-        let frame = serde_json::json!({
-            "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+    /// One sessionless child answers both the list and the default; cached for minutes.
+    fn probe(&self, cwd: &Path) -> Option<Probe> {
+        if let Some(probe) = self.models.lock().ok()?.clone().filter(|probe| probe.at.elapsed() < MODEL_CACHE) {
+            return Some(probe);
+        }
+        let mut args = STREAM_ARGS.map(str::to_string).to_vec();
+        args.push("--no-session-persistence".to_string());
+        let env = self.child_env(None);
+        let (mut child, mut stdin, stdout) = spawn_child(&self.program, &args, cwd, &env).ok()?;
+        let probe = self.probe_read(&mut stdin, stdout);
+        let _ = child.kill();
+        let _ = child.wait();
+        let probe = probe?;
+        if let Ok(mut held) = self.models.lock() {
+            *held = Some(probe.clone());
+        }
+        Some(probe)
+    }
+
+    /// The initialize answer and the settings resolve a list and the model a new chat would start on.
+    fn probe_read(&self, stdin: &mut std::process::ChildStdin, stdout: std::process::ChildStdout) -> Option<Probe> {
+        let (tx, rx) = mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(frame) = serde_json::from_str::<Value>(&line)
+                    && tx.send(frame).is_err()
+                {
+                    break;
+                }
+            }
         });
-        writeln!(stdin, "{frame}")?;
-        stdin.flush()
+        let ask = |stdin: &mut std::process::ChildStdin, id: &str, request: Value| -> bool {
+            let frame = json!({"type": "control_request", "request_id": id, "request": request});
+            writeln!(stdin, "{frame}").is_ok() && stdin.flush().is_ok()
+        };
+        if !ask(stdin, "awui-0", json!({"subtype": "initialize"})) { return None }
+        let init = wait_answer(&rx, "awui-0")?;
+        if !ask(stdin, "awui-1", json!({"subtype": "get_settings"})) { return None }
+        let settings = wait_answer(&rx, "awui-1").unwrap_or(Value::Null);
+        let models: Vec<Value> = init.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(model_info).collect();
+        let effective = settings.get("effective").filter(|value| is_object(value)).cloned().unwrap_or(Value::Null);
+        let applied = settings.get("applied").filter(|value| is_object(value));
+        let named = {
+            let named = str_of(effective.get("model"));
+            if named.is_empty() { "default".to_string() } else { named }
+        };
+        // Settings may name a model by its full id; the picker knows it by its key.
+        let model = models
+            .iter()
+            .find(|model| model.get("key").and_then(Value::as_str) == Some(&named))
+            .or_else(|| models.iter().find(|model| model.get("id").and_then(Value::as_str) == Some(&named)))
+            .and_then(|model| model.get("key").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or(named);
+        let effort = {
+            let effort = applied
+                .and_then(|applied| applied.get("effort"))
+                .map(|effort| str_of(Some(effort)))
+                .or_else(|| effective.get("effortLevel").map(|level| str_of(Some(level))))
+                .unwrap_or_default();
+            if effort.is_empty() { Value::Null } else { json!(effort) }
+        };
+        Some(Probe { at: std::time::Instant::now(), models, default_model: json!({"model": model, "thinkingLevel": effort}) })
+    }
+}
+
+/// One control answer's payload from a probe channel, until the deadline.
+fn wait_answer(rx: &mpsc::Receiver<Value>, id: &str) -> Option<Value> {
+    let deadline = std::time::Instant::now() + READY_TIMEOUT;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() { return None }
+        let Ok(frame) = rx.recv_timeout(left) else { return None };
+        let Some(answer) = frame.get("response") else { continue };
+        if answer.get("request_id").and_then(Value::as_str) != Some(id) { continue }
+        if answer.get("subtype").and_then(Value::as_str) != Some("success") { return Some(Value::Null) }
+        return Some(answer.get("response").cloned().unwrap_or(Value::Null));
+    }
+}
+
+/// One open chat behind the trait.
+pub struct ClaudeChat {
+    native_id: Arc<Mutex<String>>,
+    rpc: Arc<Rpc>,
+    fold: Arc<Fold>,
+    events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>,
+    cwd: PathBuf,
+    env: awui_core::user_config::EnvMap,
+    cache_file: Mutex<Option<PathBuf>>,
+}
+impl ClaudeChat {
+    fn detached(session: String, events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>) -> ClaudeChat {
+        let rpc = Arc::new(Rpc {
+            io: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(0),
+            exited: AtomicBool::new(true),
+            stderr: Mutex::new(String::new()),
+            exit_listeners: Mutex::new(Vec::new()),
+            exit_message: Mutex::new(None),
+        });
+        let fold = Arc::new(Fold { state: Mutex::new(State { session: session.clone(), permission_mode: "default".to_string(), ..State::default() }), events: events.clone(), compact: Mutex::new(None) });
+        ClaudeChat { native_id: Arc::new(Mutex::new(session)), rpc, fold, events, cwd: PathBuf::new(), env: Default::default(), cache_file: Mutex::new(None) }
     }
 
-    /// The next line the child wrote, or `None` once it closed its stdout.
-    pub fn next_line(&self) -> Option<String> {
-        self.lines.as_ref()?.recv().ok()
+    fn session(&self) -> String {
+        self.native_id.lock().map(|id| id.clone()).unwrap_or_default()
     }
 
-    /// The chat's ends and the line reader's, apart.
-    pub fn split(mut self) -> (ClaudeIo, Receiver<String>) {
-        let io = ClaudeIo { child: self.child.take(), stdin: self.stdin.take() };
-        let lines = self.lines.take().unwrap_or_else(|| mpsc::channel().1);
-        (io, lines)
+    /// Queue before the write: the CLI may acknowledge a short fake turn before this method returns.
+    fn queue_prompt(&self, text: String, steer: bool) -> bool {
+        let uuid = crate::chats::uuid_v4();
+        if let Ok(mut state) = self.fold.state.lock() {
+            state.queued.push((uuid.clone(), text.clone(), steer));
+            let event = state.queue_event();
+            drop(state);
+            self.fold.emit(event);
+        }
+        self.send_with_id(&text, steer.then_some("next"), &uuid);
+        true
     }
 
-    pub fn kill(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
+    /// Write one user frame; `priority` marks a steer to land inside the run. Returns its uuid.
+    fn send(&self, text: &str, priority: Option<&str>) -> String {
+        let uuid = crate::chats::uuid_v4();
+        self.send_with_id(text, priority, &uuid);
+        uuid
+    }
+
+    fn send_with_id(&self, text: &str, priority: Option<&str>, uuid: &str) {
+        let mut frame = json!({
+            "type": "user",
+            "message": { "role": "user", "content": text },
+            "parent_tool_use_id": Value::Null,
+            "session_id": self.session(),
+            "uuid": uuid,
+        });
+        if let Some(priority) = priority {
+            frame["priority"] = json!(priority);
+        }
+        let _ = self.rpc.write(&frame);
+    }
+
+    fn history_file(&self, id: &str) -> Option<PathBuf> {
+        if let Some(file) = self.cache_file.lock().ok()?.clone() {
+            return Some(file);
+        }
+        let file = session_file(&self.cwd, id, &self.env)?;
+        if let Ok(mut cached) = self.cache_file.lock() {
+            *cached = Some(file.clone());
+        }
+        Some(file)
+    }
+}
+
+impl LiveChat for ClaudeChat {
+    fn todos(&self) -> Vec<crate::types::TodoItem> {
+        self.fold.with(|state| state.todos.clone())
+    }
+    fn native_id(&self) -> String {
+        self.session()
+    }
+    fn prompt(&self, text: String, _source: Option<&'static str>) {
+        // /compact is the CLI's own command, not a prompt to enqueue behind the running turn.
+        if text.starts_with("/compact") {
+            self.send(&text, None);
+            return;
+        }
+        if self.fold.with(|state| state.running) {
+            // A prompt while one runs is the chat's own follow-up; the reference's prompt never rejects.
+            self.follow_up(text);
+            return;
+        }
+        self.send(&text, None);
+    }
+    fn steer(&self, text: String) -> bool { self.queue_prompt(text, true) }
+    fn follow_up(&self, text: String) -> bool { self.queue_prompt(text, false) }
+    fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
+        let old: Vec<String> = self.fold.state.lock().map(|mut state| std::mem::take(&mut state.queued).into_iter().map(|(uuid, _, _)| uuid).collect()).unwrap_or_default();
+        for uuid in old {
+            let _ = self.rpc.request(json!({"subtype": "cancel_async_message", "message_uuid": uuid}), Duration::from_secs(10));
+        }
+        // Publish the replacement before any prompt can replay. An early replay must see this row.
+        let mut pending = Vec::new();
+        for text in steering { pending.push((crate::chats::uuid_v4(), text.clone(), true)); }
+        for text in follow_up { pending.push((crate::chats::uuid_v4(), text.clone(), false)); }
+        if let Ok(mut state) = self.fold.state.lock() {
+            state.queued = pending.clone();
+            let event = state.queue_event();
+            drop(state);
+            self.fold.emit(event);
+        }
+        for (uuid, text, steer) in pending { let sent = self.send(&text, steer.then_some("next")); if uuid != sent { return false; } }
+        true
+    }
+    fn stop(&self) {
+        let old: Vec<String> = self.fold.state.lock().map(|mut state| std::mem::take(&mut state.queued).into_iter().map(|(uuid, _, _)| uuid).collect()).unwrap_or_default();
+        if !old.is_empty() {
+            let event = self.fold.with(State::queue_event);
+            self.fold.emit(event);
+        }
+        for uuid in old {
+            let _ = self.rpc.request(json!({"subtype": "cancel_async_message", "message_uuid": uuid}), Duration::from_secs(5));
+        }
+        let running = self.fold.with(|state| state.running);
+        let _ = self.rpc.request(json!({"subtype": "interrupt"}), Duration::from_secs(10));
+        if !running {
+            self.fold.emit(HarnessEvent::Settled);
+        }
+    }
+    fn compact(&self, instructions: Option<&str>) -> bool {
+        if self.rpc.exited.load(Ordering::SeqCst) {
+            return false;
+        }
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        if let Ok(mut held) = self.fold.compact.lock() {
+            *held = Some(Arc::clone(&done));
+        }
+        self.send(&format!("/compact{}", instructions.map(|text| format!(" {text}")).unwrap_or_default()), None);
+        let (lock, wake) = &*done;
+        let Ok(mut flag) = lock.lock() else { return false };
+        let deadline = std::time::Instant::now() + Duration::from_secs(180);
+        loop {
+            if *flag {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let Ok((guard, _)) = wake.wait_timeout(flag, left) else { return false };
+            flag = guard;
+        }
+    }
+    fn rename(&self, name: &str) -> bool {
+        if name.trim().is_empty() {
+            return false;
+        }
+        if self.rpc.request(json!({"subtype": "rename_session", "title": name}), Duration::from_secs(10)).is_err() {
+            return false;
+        }
+        if let Ok(mut state) = self.fold.state.lock() {
+            state.title = Some(name.to_string());
+        }
+        true
+    }
+    fn history(&self) -> Vec<Value> {
+        let id = self.session();
+        let Some(file) = self.history_file(&id) else { return Vec::new() };
+        crate::claude_sessions::session_items_file(&file).unwrap_or_default()
+    }
+    fn commands(&self) -> Vec<Value> {
+        self.fold.with(|state| state.commands.clone())
+    }
+    fn models(&self) -> Option<Value> {
+        let models = self.fold.with(|state| state.models.clone());
+        (!models.is_empty()).then_some(Value::Array(models))
+    }
+    fn refresh_models(&self) -> bool {
+        let Ok(answer) = self.rpc.request(json!({"subtype": "list_models"}), Duration::from_secs(10)) else { return false };
+        let raw = if let Some(models) = answer.get("models") { models.clone() } else { answer };
+        let Some(raw) = raw.as_array() else { return false };
+        let models: Vec<Value> = raw.iter().filter_map(model_info).collect();
+        if models.is_empty() {
+            return false;
+        }
+        let auto = auto_models(raw);
+        if let Ok(mut state) = self.fold.state.lock() {
+            state.models = models;
+            state.auto_models = auto;
+        }
+        true
+    }
+    fn config(&self) -> Option<Value> {
+        Some(self.fold.with(State::config))
+    }
+    fn context(&self) -> Option<Value> {
+        self.fold.with(|state| state.context.clone())
+    }
+    fn usage(&self) -> Option<Value> {
+        self.fold.with(|state| {
+            let cache = state.cache.map(|(ttl, at, _)| (ttl, at));
+            Some(state.usage.value(cache.as_ref()))
+        })
+    }
+    fn set_permission_mode(&self, mode: &str) -> bool {
+        let offered = self.fold.with(|state| state.permission_modes().iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(mode)));
+        if !offered {
+            return false;
+        }
+        match self.rpc.request(json!({"subtype": "set_permission_mode", "mode": mode}), Duration::from_secs(10)) {
+            Ok(answer) => {
+                let applied = {
+                    let mode = str_of(answer.get("mode"));
+                    if mode.is_empty() { mode_hint().to_string() } else { mode }
+                };
+                self.fold.note_permission_mode(&applied);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    fn set_config(&self, patch: &Value) -> bool {
+        if patch.get("permissionMode").and_then(Value::as_str).is_some_and(|mode| !self.set_permission_mode(mode)) { return false }
+        if let Some(model_value) = patch.get("model").and_then(Value::as_str) {
+            if self.rpc.request(json!({"subtype": "set_model", "model": model_value}), Duration::from_secs(10)).is_err() {
+                return false;
+            }
+            if let Ok(mut state) = self.fold.state.lock() {
+                state.model = Some(model_value.to_string());
+            }
+        }
+        if let Some(level) = patch.get("thinkingLevel").and_then(Value::as_str) {
+            let listed = self.fold.with(|state| state.levels().iter().any(|entry| entry == level));
+            if !listed {
+                return false;
+            }
+            if self.rpc.request(json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}), Duration::from_secs(10)).is_err() {
+                return false;
+            }
+        }
+        if patch.get("model").is_some() || patch.get("thinkingLevel").is_some() {
+            let _ = read_settings(&self.rpc, &self.fold);
+            read_context(&self.rpc, &self.fold);
+        }
+        true
+    }
+    fn respond(&self, request_id: &str, answer: Value) {
+        // A question set's answer: record it and open the next, or hand the whole set back.
+        let question = request_id.rsplit_once(':').and_then(|(id, index)| {
+            let index: usize = index.parse().ok()?;
+            Some((id.to_string(), index))
+        });
+        if let Some((id, index)) = question
+            && self.fold.with(|state| state.questions.contains_key(&id))
+        {
+            let value = answer.get("value").and_then(Value::as_str).unwrap_or("").to_string();
+            let next = {
+                let Ok(mut state) = self.fold.state.lock() else { return };
+                let Some((input, answers, at)) = state.questions.get_mut(&id) else { return };
+                let question = input.get("questions").and_then(Value::as_array).and_then(|questions| questions.get(index)).cloned().unwrap_or(Value::Null);
+                answers.insert(str_of(question.get("question")), json!(value));
+                *at = index + 1;
+                let total = input.get("questions").and_then(Value::as_array).map(|questions| questions.len()).unwrap_or(0);
+                if index + 1 < total {
+                    Some((input.get("questions").and_then(Value::as_array).cloned().unwrap_or_default(), index + 1))
+                } else {
+                    let answers = Value::Object(answers.clone());
+                    let mut updated = input.clone();
+                    updated["answers"] = answers;
+                    state.questions.remove(&id);
+                    self.rpc.respond(&id, Some(json!({"behavior": "allow", "updatedInput": updated})), None);
+                    None
+                }
+            };
+            if let Some((questions, at)) = next {
+                self.fold.open_question(&id, &questions, at);
+            }
+            return;
+        }
+        if self.fold.with(|state| state.withdrawn.contains(request_id)) {
+            return;
+        }
+        let value = answer.get("value").and_then(Value::as_str).unwrap_or("");
+        if value == ALLOW_ONCE || value == ALLOW_SESSION {
+            let held = self.fold.state.lock().ok().and_then(|mut state| state.calls.remove(&format!("__ask:{request_id}")));
+            let (input, suggestions) = held
+                .and_then(|(_, held)| Some((held.get("input")?.clone(), held.get("suggestions")?.as_array().cloned().unwrap_or_default())))
+                .unwrap_or((json!({}), Vec::new()));
+            let mut response = json!({"behavior": "allow", "updatedInput": input});
+            if value == ALLOW_SESSION {
+                let updated: Vec<Value> = suggestions.into_iter().map(|mut suggestion| {
+                    if let Some(object) = suggestion.as_object_mut() {
+                        object.insert("destination".to_string(), json!("session"));
+                    }
+                    suggestion
+                }).collect();
+                response["updatedPermissions"] = json!(updated);
+            }
+            self.rpc.respond(request_id, Some(response), None);
+        } else {
+            let cancelled = answer.get("kind").and_then(Value::as_str) == Some("cancel");
+            let mut response = json!({"behavior": "deny", "message": if cancelled { "Cancelled in awui" } else { "Denied in awui" }});
+            if cancelled {
+                response["interrupt"] = json!(true);
+            }
+            self.rpc.respond(request_id, Some(response), None);
+        }
+    }
+    fn dispose(&self) {
+        self.rpc.kill();
+        if let Some(signal) = self.fold.compact.lock().ok().and_then(|mut signal| signal.take()) {
+            let (lock, wake) = &*signal;
+            if let Ok(mut done) = lock.lock() {
+                *done = true;
+                wake.notify_all();
+            }
         }
     }
 }
 
-impl Drop for ClaudeChild {
-    fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
+fn mode_hint() -> &'static str {
+    ""
+}
+
+fn auto_models(raw: &[Value]) -> std::collections::HashSet<String> {
+    let mut keys = std::collections::HashSet::new();
+    for model in raw {
+        if model.get("supportsAutoMode").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        for key in ["value", "resolvedModel"] {
+            if let Some(value) = model.get(key).and_then(Value::as_str).filter(|value| !value.is_empty()) {
+                keys.insert(value.to_string());
+            }
         }
     }
+    keys
+}
+
+/// The handshake: a resumed file's record first, then the initialize answer, settings and session.
+fn start(chat: &ClaudeChat, rpc: &Rpc, fold: &Fold, resumed: Option<Resumed>, session: &str) -> Result<(), String> {
+    if let Some(resumed) = resumed {
+        if let Ok(mut state) = fold.state.lock() {
+            state.title = resumed.title;
+            state.usage.turns = resumed.usage.turns;
+            state.usage.steps = resumed.usage.steps;
+            state.usage.input = resumed.usage.input;
+            state.usage.cached_input = resumed.usage.cached_input;
+            state.usage.cache_write = resumed.usage.cache_write;
+            state.usage.output = resumed.usage.output;
+            state.usage.cost = resumed.usage.cost;
+            state.todos = resumed.todos.unwrap_or_default();
+            state.cache = resumed.cache;
+        }
+    }
+    let init = rpc.request(json!({"subtype": "initialize"}), READY_TIMEOUT)?;
+    let init = if init.is_object() { init } else { json!({}) };
+    let raw_models = init.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+    let models: Vec<Value> = raw_models.iter().filter_map(model_info).collect();
+    let auto = auto_models(&raw_models);
+    let mode = str_of(init.get("current_permission_mode"));
+    let commands: Vec<Value> = init.get("commands").and_then(Value::as_array).into_iter().flatten().filter_map(command_info).collect();
+    if let Ok(mut state) = fold.state.lock() {
+        state.models = models;
+        state.auto_models = auto;
+        state.commands = commands;
+        state.permission_mode = if mode.is_empty() { "default".to_string() } else { mode };
+    }
+    if rpc.exited.load(Ordering::SeqCst) {
+        let reason = rpc.reason();
+        return Err(if reason.is_empty() { "claude stopped during startup".to_string() } else { format!("claude stopped during startup: {reason}") });
+    }
+    // Thinking is omitted from the stream unless asked for; summaries are what the TUI shows.
+    let _ = rpc.request(json!({"subtype": "set_max_thinking_tokens", "max_thinking_tokens": Value::Null, "thinking_display": "summarized"}), Duration::from_secs(10));
+    let initial_settings = read_settings(rpc, fold);
+    if let Ok(mut state) = fold.state.lock()
+        && let Some(model) = initial_settings.as_ref().and_then(|settings| settings.get("model")).and_then(Value::as_str)
+    {
+        let resolved = state.models.iter().find(|choice| choice.get("id").and_then(Value::as_str) == Some(model))
+            .and_then(|choice| choice.get("key").and_then(Value::as_str)).unwrap_or(model);
+        state.model = Some(resolved.to_string());
+    }
+    if let Ok(mut state) = fold.state.lock()
+        && state.model.as_deref().is_none_or(|model| model.is_empty())
+    {
+        state.model = Some("default".to_string());
+    }
+    read_context(rpc, fold);
+    let _ = session;
+    // A child may exit after initialize, settings, or the context request. Never hand out a live
+    // session on a closed control wire merely because startup's earlier RPC replies looked valid.
+    if rpc.exited.load(Ordering::SeqCst) {
+        let error = rpc.exit_message.lock().ok().and_then(|message| message.clone()).unwrap_or_else(|| "claude stopped during startup".to_string());
+        return Err(error);
+    }
+    fold.emit(HarnessEvent::Session { native_id: chat.session() });
+    Ok(())
+}
+
+/// The CLI's own context reading: deferred tools and free space claim no used room.
+fn read_context(rpc: &Rpc, fold: &Fold) {
+    let Ok(usage) = rpc.request(json!({"subtype": "get_context_usage", "detail": "summary"}), Duration::from_secs(10)) else { return };
+    let window = num_of(usage.get("maxTokens"));
+    let tokens = num_of(usage.get("totalTokens"));
+    let categories: Vec<Value> = usage.get("categories").and_then(Value::as_array).into_iter().flatten().filter(|category|
+        category.get("kind").and_then(Value::as_str) == Some("used") && num_of(category.get("tokens")) > 0.0).map(|category| {
+        let label = str_of(category.get("name"));
+        let id = label.to_ascii_lowercase().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect::<String>();
+        json!({"id": id.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-"), "label": label, "tokens": category.get("tokens").and_then(Value::as_u64)})
+    }).collect();
+    let context = json!({"tokens": (tokens > 0.0).then_some(tokens as u64), "window": (window > 0.0).then_some(window as u64), "percent": (window > 0.0).then_some(tokens / window * 100.0), "categories": categories});
+    if let Ok(mut state) = fold.state.lock() { state.context = Some(context); }
+}
+
+/// The settings in force: `applied.effort` is the effort the model really runs at.
+fn read_settings(rpc: &Rpc, fold: &Fold) -> Option<Value> {
+    let settings = rpc.request(json!({"subtype": "get_settings"}), Duration::from_secs(10)).ok()?;
+    let effective = settings.get("effective").filter(|value| is_object(value)).cloned().unwrap_or(Value::Null);
+    let applied = settings.get("applied").filter(|value| is_object(value));
+    let effort = applied.and_then(|applied| applied.get("effort")).map(|effort| str_of(Some(effort))).or_else(|| effective.get("effortLevel").map(|level| str_of(Some(level)))).unwrap_or_default();
+    if let Ok(mut state) = fold.state.lock() {
+        state.effort = (!effort.is_empty()).then_some(effort);
+    }
+    Some(effective)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chats::{Chat, Chats, Status};
+    use crate::types::Adapter as _;
 
-    #[test]
-    fn the_argv_is_print_mode_with_streaming_on_both_sides() {
-        let argv = args("abc", "default");
-        assert_eq!(argv.first().map(String::as_str), Some("-p"));
-        assert!(argv.windows(2).any(|w| w == ["--input-format", "stream-json"]));
-        assert!(argv.windows(2).any(|w| w == ["--output-format", "stream-json"]));
-        assert!(argv.iter().any(|a| a == "--verbose"), "print mode refuses stream-json without it");
-        assert!(argv.windows(2).any(|w| w == ["--session-id", "abc"]));
+    struct Fixture {
+        scratch: crate::testing::Scratch,
     }
-
-    #[test]
-    fn an_init_frame_names_the_session_and_a_result_settles() {
-        let mut reader = Reader::new();
-        let events = reader.on_line(r#"{"type":"system","subtype":"init","session_id":"s-1"}"#);
-        assert_eq!(events, vec![HarnessEvent::Session { native_id: "s-1".to_string() }]);
-        assert_eq!(reader.on_line(r#"{"type":"result","subtype":"success"}"#), vec![HarnessEvent::Settled]);
-    }
-
-    #[test]
-    fn a_model_call_streams_its_text_and_closes_with_usage() {
-        let mut reader = Reader::new();
-        let start = reader.on_line(
-            r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"fake-opus","usage":{"input_tokens":5,"cache_read_input_tokens":2}}}}"#,
-        );
-        assert_eq!(start, vec![HarnessEvent::AssistantStart { model: Some("fake-opus".to_string()) }]);
-
-        let thinking = reader.on_line(
-            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}}"#,
-        );
-        assert_eq!(thinking, vec![HarnessEvent::AssistantDelta { field: DeltaField::Thinking, delta: "hm".to_string() }]);
-
-        reader.on_line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Echo"}}}"#);
-        reader.on_line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":": hi"}}}"#);
-        reader.on_line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Echo: hi"}]},"usage":{"output_tokens":4000}}"#);
-        let end = reader.on_line(r#"{"type":"stream_event","event":{"type":"message_stop"}}"#);
-        assert_eq!(
-            end,
-            vec![HarnessEvent::AssistantEnd {
-                text: "Echo: hi".to_string(),
-                thinking: "hm".to_string(),
-                error: None,
-                usage: Some(StepUsage { input: 5, cache_read: 2, cache_write: 0, output: 4000, cost: None }),
-            }]
-        );
-    }
-
-    #[test]
-    fn a_subagents_frames_are_left_to_its_own_tool_call() {
-        let mut reader = Reader::new();
-        assert!(reader
-            .on_line(r#"{"type":"stream_event","parent_tool_use_id":"tool-1","event":{"type":"message_start","message":{}}}"#)
-            .is_empty());
-        assert!(reader.step.is_none(), "a parented frame must not open a step");
-    }
-
-    #[test]
-    fn junk_and_blank_lines_are_dropped_not_fatal() {
-        let mut reader = Reader::new();
-        assert!(reader.on_line("").is_empty());
-        assert!(reader.on_line("not json at all").is_empty());
-        assert!(reader.on_line(r#"{"type":"something-new"}"#).is_empty());
-    }
-
-    fn workspace(dir: &std::path::Path) -> awui_core::workspaces::WorkspaceInfo {
-        awui_core::workspaces::WorkspaceInfo {
-            id: "w".to_string(),
-            path: dir.to_string_lossy().to_string(),
-            name: "scratch".to_string(), direnv: None,
+    impl Fixture {
+        fn new(label: &str) -> Fixture {
+            let scratch = crate::testing::Scratch::new(label);
+            std::fs::create_dir_all(scratch.path.join("proj")).unwrap();
+            Fixture { scratch }
+        }
+        fn project(&self) -> PathBuf {
+            self.scratch.path.join("proj")
+        }
+        fn state(&self) -> PathBuf {
+            self.scratch.path.join("state.json")
+        }
+        fn env(&self, extra: &[(&str, &str)]) -> awui_core::user_config::EnvMap {
+            let claude = self.scratch.path.join(".claude");
+            let mut pairs = vec![
+                ("CLAUDE_CONFIG_DIR".to_string(), claude.to_string_lossy().to_string()),
+                ("FAKE_CLAUDE_STATE".to_string(), self.state().to_string_lossy().to_string()),
+                ("CLAUDECODE".to_string(), "1".to_string()),
+            ];
+            for (name, value) in extra {
+                pairs.push((name.to_string(), value.to_string()));
+            }
+            awui_core::user_config::EnvMap(pairs)
+        }
+        fn adapter(&self) -> ClaudeAdapter {
+            self.adapter_with(&[])
+        }
+        fn adapter_with(&self, extra: &[(&str, &str)]) -> ClaudeAdapter {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-claude.mjs");
+            ClaudeAdapter {
+                id: "claude".to_string(),
+                display_name: "Claude Code".to_string(),
+                program: "node".to_string(),
+                prefix: vec![fixture.to_string_lossy().to_string()],
+                env: self.env(extra),
+                meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
+                models: Mutex::new(None),
+            }
+        }
+        fn record(&self, key: &str) -> Vec<Value> {
+            std::fs::read_to_string(self.state())
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|state| state.get(key).and_then(Value::as_array).cloned())
+                .unwrap_or_default()
         }
     }
-
-    /// An approval raised by the CLI, answered through the chat: the call runs only after the
-    /// person says yes, and the turn settles.
-    #[tokio::test]
-    async fn an_approval_the_cli_raises_is_answered_through_the_chat() {
-        use crate::chats::Chats;
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/fake-claude.mjs");
-        if !fixture.exists() {
-            eprintln!("skipping: {} is not in this checkout", fixture.display());
-            return;
+    fn workspace(path: &Path) -> awui_core::workspaces::WorkspaceInfo {
+        awui_core::workspaces::WorkspaceInfo { id: "w".to_string(), path: path.to_string_lossy().to_string(), name: "proj".to_string(), direnv: None }
+    }
+    async fn until(check: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !check() {
+            assert!(std::time::Instant::now() < deadline, "condition was not reached");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let scratch = crate::testing::Scratch::new("claude-ask");
-        let dir = scratch.path.clone();
-        let adapter = ClaudeAdapter {
-            id: "claude".to_string(),
-            display_name: "Claude Code".to_string(),
-            program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
-        };
+    }
+    /// The chat's own native session, without the harness prefix the session id carries.
+    fn native_of(chat: &Chat) -> String {
+        chat.session_id().map(|id| id.strip_prefix("claude:").map(str::to_string).unwrap_or(id)).unwrap_or_default()
+    }
+    fn answered(chat: &Chat, text: &str) -> bool {
+        chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant")
+            && item.get("text").and_then(Value::as_str).is_some_and(|said| said.contains(text)))
+    }
+
+
+    /// Open through the registry: a real child whose events the chat folds into awui's own items.
+    async fn open(adapter: &ClaudeAdapter, cwd: &Path, options: crate::types::OpenChat) -> Arc<Chat> {
         let chats = Chats::new();
-        let chat = chats.create(&adapter, workspace(&dir));
-        // The stand-in's own trigger for a Bash call that needs permission.
-        chat.send("ask for permission first");
-
-        // The card: the CLI's own question, in the protocol's shape.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut pending = Vec::new();
-        while std::time::Instant::now() < deadline {
-            pending = chat.pending_requests();
-            if !pending.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        let request = pending.first().expect("the CLI asks before it runs the command");
-        let request_id = request.get("id").and_then(|id| id.as_str()).unwrap().to_string();
-        assert_eq!(request.get("kind").and_then(|k| k.as_str()), Some("select"));
-        assert_eq!(request.get("title").and_then(|t| t.as_str()), Some("Allow Bash?"));
-        let options: Vec<&str> = request
-            .get("options")
-            .and_then(|o| o.as_array())
-            .map(|o| o.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-        assert_eq!(options, vec!["Allow once", "Deny"]);
-
-        let outcome = chat
-            .answer(&request_id, serde_json::json!({ "kind": "select", "value": "Allow once" }), None)
-            .expect("an open request takes an answer");
-        // The reference words a chosen option with its quotes, and the client draws it as it stands.
-        assert_eq!(outcome, "Chose \u{201c}Allow once\u{201d}");
-        assert!(chat.pending_requests().is_empty(), "an answered request is no longer pending");
-        // Answering twice is refused: the child has moved on.
-        assert!(chat.answer(&request_id, serde_json::json!({ "kind": "select", "value": "Deny" }), None).is_err());
-
-        // The tool ran, so the turn carried on and settled.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut output = String::new();
-        while std::time::Instant::now() < deadline {
-            output = chat
-                .items()
-                .into_iter()
-                .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("tool"))
-                .and_then(|item| item.get("output").and_then(|o| o.as_str()).map(str::to_string))
-                .unwrap_or_default();
-            if !output.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert_eq!(output, "made", "an allowed call runs and reports its own result");
-        let item = chat
-            .items()
-            .into_iter()
-            .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("request"))
-            .expect("the card stays in the transcript");
-        assert_eq!(item.get("outcome").and_then(|o| o.as_str()), Some("Chose \u{201c}Allow once\u{201d}"));
+        chats.create_with_options(adapter, workspace(cwd), None, Vec::new(), Some(options))
     }
 
-    /// A `TodoWrite` call reaches the chat's list: the frames the CLI sends carry the whole list,
-    /// and the snapshot reads it back through `LiveChat::todos`.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opens_with_its_own_session_and_streams_a_turn_with_thinking_and_usage() {
+        let fixture = Fixture::new("claude-open");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while chat.session_id().is_none() {
+            assert!(std::time::Instant::now() < deadline, "session id never arrived; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let session = chat.session_id().unwrap();
+        assert!(session.strip_prefix("claude:").unwrap().len() == 36, "session was {session}");
+        chat.send("hello there");
+        while chat.status() != Status::Idle {
+            assert!(std::time::Instant::now() < deadline, "turn never settled; status={:?} session={:?} usage={:?} items={:?}", chat.status(), chat.session_id(), chat.snapshot().get("usage"), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let kinds: Vec<String> = chat.items().iter().filter_map(|item| item.get("kind").and_then(Value::as_str).map(str::to_string)).collect();
+        assert_eq!(kinds, vec!["user", "assistant"], "status={:?} items={:?}", chat.status(), chat.items());
+        let answer = &chat.items()[1];
+        assert_eq!(answer.get("text").and_then(Value::as_str), Some("claude says hello there"));
+        assert_eq!(answer.get("thinking").and_then(Value::as_str), Some("hmm"));
+        while chat.snapshot().get("usage").and_then(|usage| usage.get("turns")).and_then(Value::as_u64) != Some(1) {
+            assert!(std::time::Instant::now() < deadline, "usage never arrived; status={:?} items={:?} usage={:?}", chat.status(), chat.items(), chat.snapshot().get("usage"));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let usage = chat.snapshot().get("usage").cloned().unwrap_or(Value::Null);
+        assert_eq!(usage.get("turns").and_then(Value::as_u64), Some(1));
+        assert_eq!(usage.get("input").and_then(Value::as_u64), Some(10));
+        assert_eq!(usage.get("output").and_then(Value::as_u64), Some(12));
+        // The account (email, plan) never reaches a snapshot.
+        assert!(!chat.snapshot().to_string().contains("someone@example.com"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn config_carries_the_models_and_their_own_levels() {
+        let fixture = Fixture::new("claude-config");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.config_json().get("model").and_then(Value::as_str).is_some()).await;
+        let config = chat.snapshot().get("config").cloned().unwrap_or(Value::Null);
+        assert_eq!(config.get("model").and_then(Value::as_str), Some("default"));
+        assert_eq!(config.get("thinkingLevel").and_then(Value::as_str), Some("medium"));
+        let models: Vec<(String, Value)> = config.get("models").and_then(Value::as_array).into_iter().flatten()
+            .map(|model| (str_of(model.get("key")), model.get("levels").cloned().unwrap_or(Value::Null))).collect();
+        assert_eq!(models, vec![
+            ("default".to_string(), json!(["low", "medium", "high"])),
+            ("haiku".to_string(), json!(["low", "high"])),
+            ("tiny".to_string(), Value::Null),
+        ]);
+        let commands = chat.commands();
+        assert_eq!(commands[0], json!({"name": "review", "description": "Review the change", "hint": "[focus]", "source": "command"}));
+        let context = chat.snapshot().get("context").cloned().unwrap_or(Value::Null);
+        assert_eq!(context.get("tokens").and_then(Value::as_u64), Some(3000), "config={} context={context}", chat.config_json());
+        assert_eq!(context.get("window").and_then(Value::as_u64), Some(200000));
+        let categories = context.get("categories").and_then(Value::as_array).cloned().unwrap_or_default();
+        assert_eq!(categories.len(), 2, "deferred and free space are dropped: {categories:?}");
+        assert_eq!(categories[0].get("id").and_then(Value::as_str), Some("system-prompt"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tool_call_shows_after_the_model_call_that_made_it() {
+        let fixture = Fixture::new("claude-tool");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("run tool please");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        let kinds: Vec<String> = chat.items().iter().filter_map(|item| item.get("kind").and_then(Value::as_str).map(str::to_string)).collect();
+        assert_eq!(kinds, vec!["user", "assistant", "tool", "assistant"]);
+        let tool = &chat.items()[2];
+        assert_eq!(tool.get("name").and_then(Value::as_str), Some("Read"));
+        assert_eq!(tool.get("output").and_then(Value::as_str), Some("file.txt"));
+        assert_eq!(tool.get("category").and_then(Value::as_str), Some("read"));
+        assert_eq!(tool.get("status").and_then(Value::as_str), Some("done"));
+        assert_eq!(tool.get("summary").and_then(Value::as_str), Some("README.md"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_approval_card_is_answered_and_session_rules_stay_in_the_session() {
+        let fixture = Fixture::new("claude-ask");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("ask to make a file");
+        until(|| chat.pending_requests().len() == 1).await;
+        let card = chat.pending_requests()[0].clone();
+        assert_eq!(card.get("kind").and_then(Value::as_str), Some("select"));
+        assert_eq!(card.get("title").and_then(Value::as_str), Some("Allow Bash?"));
+        let options: Vec<&str> = card.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        assert_eq!(options, vec!["Allow once", "Allow for this session", "Deny"]);
+        assert!(card.get("message").and_then(Value::as_str).unwrap_or("").contains("touch made.txt"));
+        let id = card.get("id").and_then(Value::as_str).unwrap().to_string();
+        chat.answer(&id, json!({"kind": "select", "value": "Allow for this session"}), None).expect("an open request takes an answer");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        let verdict = fixture.record("permissions")[0].clone();
+        assert_eq!(verdict.get("behavior").and_then(Value::as_str), Some("allow"));
+        assert_eq!(verdict.get("updatedInput").and_then(|input| input.get("command")).and_then(Value::as_str), Some("touch made.txt"));
+        let destinations: Vec<&str> = verdict.get("updatedPermissions").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("destination").and_then(Value::as_str)).collect();
+        assert_eq!(destinations, vec!["session"]);
+        assert!(chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool")
+            && item.get("output").and_then(Value::as_str) == Some("made")));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_denial_reaches_the_cli_and_the_call_shows_failed() {
+        let fixture = Fixture::new("claude-deny");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("ask to make a file");
+        until(|| chat.pending_requests().len() == 1).await;
+        let id = chat.pending_requests()[0].get("id").and_then(Value::as_str).unwrap().to_string();
+        chat.answer(&id, json!({"kind": "select", "value": "Deny"}), None).expect("a denial is sent");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        assert_eq!(fixture.record("permissions")[0].get("behavior").and_then(Value::as_str), Some("deny"));
+        assert!(chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("tool")
+            && item.get("status").and_then(Value::as_str) == Some("error")));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_set_becomes_cards_and_its_answers_go_back_as_the_input() {
+        let fixture = Fixture::new("claude-question");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("question time");
+        until(|| chat.pending_requests().len() == 1).await;
+        let card = chat.pending_requests()[0].clone();
+        assert_eq!(card.get("title").and_then(Value::as_str), Some("Colour"));
+        assert_eq!(card.get("message").and_then(Value::as_str), Some("Which colour?"));
+        let options: Vec<&str> = card.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        assert_eq!(options, vec!["Red", "Blue"]);
+        let id = card.get("id").and_then(Value::as_str).unwrap().to_string();
+        chat.answer(&id, json!({"kind": "select", "value": "Blue"}), None).expect("the question takes an answer");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        let verdict = fixture.record("permissions")[0].clone();
+        assert_eq!(verdict.get("behavior").and_then(Value::as_str), Some("allow"));
+        assert_eq!(verdict.get("updatedInput").and_then(|input| input.get("answers")).and_then(|answers| answers.get("Which colour?")).and_then(Value::as_str), Some("Blue"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_steer_lands_in_the_running_turn_and_a_follow_up_waits_for_it() {
+        let fixture = Fixture::new("claude-steer");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("ask first");
+        until(|| chat.pending_requests().len() == 1).await;
+        chat.send_mode("also this", "steer").expect("a steer is taken");
+        chat.send_mode("and then that", "followUp").expect("a follow-up is queued");
+        let queue = json!({"steering": ["also this"], "followUp": ["and then that"]});
+        until(|| chat.snapshot().get("queue") == Some(&queue)).await;
+        let id = chat.pending_requests()[0].get("id").and_then(Value::as_str).unwrap().to_string();
+        chat.answer(&id, json!({"kind": "select", "value": "Allow once"}), None).expect("an answer");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says and then that")).await;
+        let prompts: Vec<String> = chat.items().iter().filter(|item| item.get("kind").and_then(Value::as_str) == Some("user"))
+            .filter_map(|item| item.get("text").and_then(Value::as_str).map(str::to_string)).collect();
+        assert_eq!(prompts, vec!["ask first".to_string(), "also this".to_string(), "and then that".to_string()]);
+        assert_eq!(chat.snapshot().get("queue"), Some(&json!({"steering": [], "followUp": []})));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_drops_what_was_queued_behind_it() {
+        let fixture = Fixture::new("claude-stop");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("slow please");
+        until(|| chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant")
+            && item.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty()))).await;
+        chat.send_mode("never run", "followUp").expect("queued");
+        chat.abort();
+        assert_eq!(chat.status(), Status::Idle);
+        assert_eq!(fixture.record("cancelled").len(), 1);
+        let queue = chat.snapshot().get("queue").cloned().unwrap_or(Value::Null);
+        assert_eq!(queue.get("followUp").and_then(Value::as_array).map(Vec::len), Some(0), "queue={queue:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_turn_is_a_notice_and_still_settles() {
+        let fixture = Fixture::new("claude-fail");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("fail now");
+        until(|| chat.status() == Status::Idle && chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("notice"))).await;
+        let notice = chat.items().into_iter().find(|item| item.get("kind").and_then(Value::as_str) == Some("notice")).unwrap();
+        assert_eq!(notice.get("level").and_then(Value::as_str), Some("error"));
+        assert_eq!(notice.get("text").and_then(Value::as_str), Some("fake failure"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_todo_write_call_states_the_chats_list() {
-        use crate::chats::Chats;
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/fake-claude.mjs");
-        if !fixture.exists() {
-            eprintln!("skipping: {} is not in this checkout", fixture.display());
-            return;
-        }
-        let scratch = crate::testing::Scratch::new("claude-todo");
-        let adapter = ClaudeAdapter {
-            id: "claude".to_string(),
-            display_name: "Claude Code".to_string(),
-            program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
-        };
-        let chats = Chats::new();
-        let chat = chats.create(&adapter, workspace(&scratch.path));
-        chat.send("todo");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        let mut todos: Vec<String> = Vec::new();
-        while std::time::Instant::now() < deadline {
-            todos = chat
-                .snapshot()
-                .get("todos")
-                .and_then(|todos| todos.as_array())
-                .map(|rows| rows.iter().filter_map(|row| row.get("text").and_then(|t| t.as_str()).map(str::to_string)).collect())
-                .unwrap_or_default();
-            if !todos.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert!(!todos.is_empty(), "the TodoWrite call states a list the snapshot carries");
+        let fixture = Fixture::new("claude-todo");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("todo list");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        let todos = chat.snapshot().get("todos").cloned().unwrap_or(Value::Null);
+        let rows: Vec<(String, String)> = todos.as_array().into_iter().flatten()
+            .map(|row| (str_of(row.get("text")), str_of(row.get("status")))).collect();
+        assert_eq!(rows, vec![("Write tests".to_string(), "in_progress".to_string()), ("Ship".to_string(), "pending".to_string())]);
     }
 
-    /// A turn with a tool call: the call is reported after its answer, and its result closes it.
-    #[tokio::test]
-    async fn a_tool_call_and_its_result_cross_the_reader() {
-        use crate::chats::Chats;
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/fake-claude.mjs");
-        if !fixture.exists() {
-            eprintln!("skipping: {} is not in this checkout", fixture.display());
-            return;
-        }
-        let scratch = crate::testing::Scratch::new("claude-tool");
-        let dir = scratch.path.clone();
-        let adapter = ClaudeAdapter {
-            id: "claude".to_string(),
-            display_name: "Claude Code".to_string(),
-            program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
-        };
-        let chats = Chats::new();
-        let chat = chats.create(&adapter, workspace(&dir));
-        chat.send("please use a tool");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut tool = None;
-        while std::time::Instant::now() < deadline {
-            tool = chat.items().into_iter().find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("tool"));
-            if tool.as_ref().and_then(|item| item.get("output").and_then(|o| o.as_str())).is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        let tool = tool.expect("the call is a tool item");
-        assert_eq!(tool.get("name").and_then(|n| n.as_str()), Some("Read"), "item was {tool}");
-        // Args are stored as the bounded JSON text a tool card shows, not as an object.
-        let args = tool.get("args").and_then(|a| a.as_str()).unwrap_or("");
-        assert!(args.contains("README.md"), "args were {args:?}");
-        let output = tool.get("output").and_then(|o| o.as_str()).unwrap_or("");
-        assert!(!output.is_empty(), "the result closed the call: {tool}");
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn model_and_effort_change_for_this_session_only() {
+        let fixture = Fixture::new("claude-setconfig");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        let config = chat.set_config(&json!({"model": "haiku", "thinkingLevel": "high"})).expect("the change is taken");
+        assert_eq!(config.get("model").and_then(Value::as_str), Some("haiku"));
+        assert_eq!(config.get("thinkingLevel").and_then(Value::as_str), Some("high"));
+        assert_eq!(fixture.record("models"), vec![json!("haiku")]);
+        assert_eq!(fixture.record("flags"), vec![json!({"effortLevel": "high"})]);
+        let refreshed = chat.refresh_models();
+        let keys: Vec<&str> = refreshed.get("models").and_then(Value::as_array).into_iter().flatten().filter_map(|model| model.get("key").and_then(Value::as_str)).collect();
+        assert!(keys.contains(&"sonnet"), "keys were {keys:?}");
     }
 
-    /// The seam, proven by a second implementation: the registry opens a chat through the
-    /// `Adapter` trait, the chat's events come from a real child process, and the transcript the
-    /// registry builds is awui's own items — not the fake's.
-    #[tokio::test]
-    async fn the_registry_opens_a_real_child_through_the_trait() {
-        use crate::chats::Chats;
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/fake-claude.mjs");
-        if !fixture.exists() {
-            eprintln!("skipping: {} is not in this checkout", fixture.display());
-            return;
-        }
-        let scratch = crate::testing::Scratch::new("claude-chat");
-        let dir = scratch.path.clone();
-        let adapter = ClaudeAdapter {
-            id: "claude".to_string(),
-            display_name: "Claude Code".to_string(),
-            program: "node".to_string(),
-            prefix: vec![fixture.to_string_lossy().to_string()], env: Default::default(), meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
-        };
-        let chats = Chats::new();
-        let chat = chats.create(&adapter, workspace(&dir));
-        chat.send("hello");
-        // Bounded: the scripted CLI answers in well under a second.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let settled = chat.items().iter().any(|item| item.get("text").and_then(|t| t.as_str()).map(|t| t.contains("claude says hello")).unwrap_or(false));
-            if settled || std::time::Instant::now() > deadline {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        let items = chat.items();
-        let user = items.iter().find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("user")).expect("the prompt is a user item");
-        assert_eq!(user.get("text").and_then(|t| t.as_str()), Some("hello"));
-        let answer = items
-            .iter()
-            .find(|item| item.get("kind").and_then(|k| k.as_str()) == Some("assistant"))
-            .expect("the child's answer is an assistant item");
-        let text = answer.get("text").and_then(|t| t.as_str()).unwrap_or("");
-        assert!(text.contains("claude says hello"), "assistant text was {text:?}");
-        assert_eq!(chat.harness_id, "claude");
-        // The adapter names a new session itself, as the reference does with `--session-id`, so
-        // the chat has an id before its first frame.
-        let session = chat.session_id().expect("a new chat names its session");
-        assert!(session.starts_with("claude:"), "session was {session:?}");
-        assert_eq!(session.len(), "claude:".len() + 36, "session was {session:?}");
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn effort_levels_are_the_models_and_only_a_listed_one_goes_through() {
+        let fixture = Fixture::new("claude-levels");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.config_json().get("model").and_then(Value::as_str).is_some()).await;
+        let config = chat.config_json();
+        assert_eq!(config.get("thinkingLevel").and_then(Value::as_str), Some("medium"));
+        let levels: Vec<&str> = config.get("thinkingLevels").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        assert_eq!(levels, vec!["low", "medium", "high"]);
+        let config = chat.set_config(&json!({"model": "haiku"})).expect("a model change");
+        assert_eq!(config.get("thinkingLevel").and_then(Value::as_str), Some("high"));
+        let levels: Vec<&str> = config.get("thinkingLevels").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        assert_eq!(levels, vec!["low", "high"]);
+        assert!(chat.set_config(&json!({"thinkingLevel": "medium"})).is_err(), "a level the model does not list");
+        assert_eq!(fixture.record("flags"), Vec::<Value>::new());
+        chat.set_config(&json!({"thinkingLevel": "low"})).expect("a listed level");
+        let config = chat.set_config(&json!({"model": "tiny"})).expect("a model without levels");
+        assert_eq!(config.get("thinkingLevel"), Some(&Value::Null));
+        assert_eq!(config.get("thinkingLevels").and_then(Value::as_array).map(Vec::len), Some(0));
     }
 
-    /// The real wire: the scripted CLI the adapter tests use, driven over stdio.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mode_switch_reaches_the_cli_even_mid_run_and_its_own_change_is_followed() {
+        let fixture = Fixture::new("claude-mode");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.config_json().get("model").and_then(Value::as_str).is_some()).await;
+        let config = chat.config_json();
+        assert_eq!(config.get("permissionMode").and_then(Value::as_str), Some("default"));
+        let ids: Vec<&str> = config.get("permissionModes").and_then(Value::as_array).into_iter().flatten().filter_map(|mode| mode.get("id").and_then(Value::as_str)).collect();
+        assert_eq!(ids, vec!["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]);
+        chat.send("ask first");
+        until(|| chat.pending_requests().len() == 1).await;
+        assert_eq!(chat.status(), Status::Running);
+        assert_eq!(chat.set_config(&json!({"model": "haiku"})).unwrap_err(), (409, "busy"));
+        chat.set_config(&json!({"permissionMode": "acceptEdits"})).expect("a mode is taken mid-run");
+        assert_eq!(chat.config_json().get("permissionMode").and_then(Value::as_str), Some("acceptEdits"));
+        assert_eq!(fixture.record("modes"), vec![json!("acceptEdits")]);
+        let id = chat.pending_requests()[0].get("id").and_then(Value::as_str).unwrap().to_string();
+        chat.answer(&id, json!({"kind": "select", "value": "Allow once"}), None).expect("an answer");
+        until(|| chat.status() == Status::Idle).await;
+        chat.set_config(&json!({"permissionMode": "bypassPermissions"})).expect("skip all is reachable");
+        assert_eq!(chat.config_json().get("permissionMode").and_then(Value::as_str), Some("bypassPermissions"));
+        assert_eq!(fixture.record("modes"), vec![json!("acceptEdits"), json!("bypassPermissions")]);
+        chat.set_config(&json!({"model": "haiku"})).expect("a model change");
+        let ids: Vec<String> = chat.config_json().get("permissionModes").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|mode| mode.get("id").and_then(Value::as_str).map(str::to_string)).collect();
+        assert!(!ids.contains(&"auto".to_string()), "auto runs only on a model that can");
+        // An approved plan leaves plan mode by itself; the CLI's status frame moves the picker.
+        chat.set_config(&json!({"permissionMode": "plan"})).expect("plan mode");
+        chat.send("exitplan now");
+        until(|| chat.status() == Status::Idle && chat.config_json().get("permissionMode").and_then(Value::as_str) == Some("acceptEdits")).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plain_open_is_launched_able_to_switch_to_skip_all() {
+        let fixture = Fixture::new("claude-bypass");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        let args = fixture.record("args").pop().and_then(|args| args.as_array().cloned()).unwrap_or_default();
+        let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+        assert!(args.contains(&"--allow-dangerously-skip-permissions"));
+        chat.set_config(&json!({"permissionMode": "bypassPermissions"})).expect("skip all is taken");
+        assert_eq!(chat.config_json().get("permissionMode").and_then(Value::as_str), Some("bypassPermissions"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_configured_bypass_flag_is_never_doubled() {
+        let fixture = Fixture::new("claude-onebypass");
+        let adapter = fixture.adapter_with(&[("CLAUDE_BIN", "node")]);
+        let mut adapter = ClaudeAdapter { prefix: { let mut prefix = adapter.prefix.clone(); prefix.push("--dangerously-skip-permissions".to_string()); prefix }, ..adapter };
+        adapter.env = fixture.env(&[]);
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        let args = fixture.record("args").pop().and_then(|args| args.as_array().cloned()).unwrap_or_default();
+        let flags: Vec<&str> = args.iter().filter_map(Value::as_str).filter(|arg| arg.contains("dangerously-skip-permissions")).collect();
+        assert_eq!(flags, vec!["--dangerously-skip-permissions"]);
+        let _ = &mut adapter;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_only_open_runs_in_plan_mode_without_a_bypass_flag() {
+        let fixture = Fixture::new("claude-readonly");
+        let adapter = fixture.adapter();
+        assert!(adapter.capabilities().supports_read_only_open);
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat { read_only: true, ..Default::default() }).await;
+        until(|| chat.session_id().is_some()).await;
+        let args = fixture.record("args").pop().and_then(|args| args.as_array().cloned()).unwrap_or_default();
+        let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+        let at = args.iter().position(|arg| *arg == "--permission-mode").expect("a mode");
+        assert_eq!(args[at + 1], "plan");
+        assert!(!args.iter().any(|arg| arg.contains("dangerously-skip-permissions")));
+        assert!(args.contains(&"--verbose"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_servers_are_given_only_when_the_chat_has_their_tokens() {
+        let fixture = Fixture::new("claude-mcp");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        let args = fixture.record("args").pop().and_then(|args| args.as_array().cloned()).unwrap_or_default();
+        let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+        assert!(!args.contains(&"--mcp-config"));
+        let tokens = vec![
+            ("AWUI_RENDER_URL".to_string(), "http://127.0.0.1:4783/api/render".to_string()),
+            ("AWUI_RENDER_TOKEN".to_string(), "r0ken".to_string()),
+            ("AWUI_ORCH_URL".to_string(), "http://127.0.0.1:4783/api/orchestration".to_string()),
+            ("AWUI_ORCH_TOKEN".to_string(), "t0ken".to_string()),
+        ];
+        let tooled = open(&adapter, &fixture.project(), crate::types::OpenChat { tool_env: Some(tokens), ..Default::default() }).await;
+        until(|| fixture.record("args").len() == 2).await;
+        until(|| tooled.session_id().is_some()).await;
+        let args = fixture.record("args").pop().and_then(|args| args.as_array().cloned()).unwrap_or_default();
+        let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+        let config = serde_json::from_str::<Value>(args[args.iter().position(|arg| *arg == "--mcp-config").unwrap() + 1]).unwrap();
+        let servers: Vec<&str> = config.get("mcpServers").and_then(Value::as_object).into_iter().flatten().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(servers, vec!["awui", "awui-orchestrate"]);
+        assert_eq!(config["mcpServers"]["awui"]["type"], "stdio");
+        assert_eq!(config["mcpServers"]["awui-orchestrate"]["type"], "stdio");
+        assert_eq!(config["mcpServers"]["awui-orchestrate"]["args"][0], "mcp");
+        assert_eq!(config["mcpServers"]["awui-orchestrate"]["env"]["AWUI_ORCH_TOKEN"], "t0ken");
+        let allowed: Vec<&str> = args[args.iter().position(|arg| *arg == "--allowedTools").unwrap() + 1].split(',').collect();
+        assert!(allowed.contains(&"mcp__awui__render_html"));
+        assert!(allowed.contains(&"mcp__awui-orchestrate__delegate_task"));
+        assert!(allowed.contains(&"ToolSearch"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rename_lists_the_session_and_a_fork_reads_it_through_its_turn() {
+        let fixture = Fixture::new("claude-fork");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("first prompt");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says first prompt")).await;
+        chat.send("second tool prompt");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says second tool prompt")).await;
+        assert!({ chat.rename("Named session"); true });
+        let native = native_of(&chat);
+        let rows: Vec<(String, String, u32)> = adapter
+            .recent_sessions(&[fixture.project()], 10)
+            .into_iter()
+            .map(|session| {
+                let count = crate::claude_sessions::read_entries(&session_file(&fixture.project(), &session.native_id, &adapter.env).expect("the file"))
+                    .iter().filter(|entry| crate::claude_sessions::prompt_text(entry).is_some()).count() as u32;
+                (session.native_id, session.title, count)
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "rows were {rows:?}");
+        assert_eq!(rows[0].1, "Named session");
+        assert_eq!(rows[0].2, 2);
+        chat.dispose("done");
+        let history = adapter.history(&fixture.project(), &native);
+        let resumed = open_resume(&adapter, &fixture.project(), &native, history).await;
+        until(|| resumed.session_id().is_some()).await;
+        let kinds: Vec<String> = resumed.items().iter().filter_map(|item| item.get("kind").and_then(Value::as_str).map(str::to_string)).collect();
+        assert_eq!(kinds, vec!["user", "assistant", "user", "assistant", "tool", "assistant"]);
+        until(|| resumed.snapshot().get("usage").and_then(|usage| usage.get("turns")).and_then(Value::as_u64) == Some(2)).await;
+        let usage = resumed.snapshot().get("usage").cloned().unwrap_or(Value::Null);
+        assert_eq!(usage.get("cost").and_then(Value::as_f64), Some(0.01));
+        let fork = adapter.fork_session(&fixture.project(), &native, 1).expect("a native fork");
+        let copied = open_resume(&adapter, &fixture.project(), &fork, adapter.history(&fixture.project(), &fork)).await;
+        until(|| copied.session_id().is_some()).await;
+        let said: Vec<String> = copied.items().iter().map(|item| match item.get("kind").and_then(Value::as_str) {
+            Some("user") | Some("assistant") => item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+            other => other.unwrap_or("").to_string(),
+        }).collect();
+        assert_eq!(said, vec!["first prompt", "claude says first prompt"]);
+        // The source file is untouched: both keep their own sessions.
+        assert_ne!(fork, native);
+    }
+
+    async fn open_resume(adapter: &ClaudeAdapter, cwd: &Path, native: &str, history: Vec<Value>) -> Arc<Chat> {
+        let chats = Chats::new();
+        chats.create_with_options(adapter, workspace(cwd), Some(native), history, Some(crate::types::OpenChat::default()))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resume_of_a_session_with_no_file_fails() {
+        let fixture = Fixture::new("claude-nofil");
+        let adapter = fixture.adapter();
+        let chats = Chats::new();
+        let chat = chats.create_with_options(&adapter, workspace(&fixture.project()), Some("no-such-session"), Vec::new(), Some(crate::types::OpenChat::default()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !(chat.status() == Status::Error && chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("notice")
+            && item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("No conversation found"))))
+        {
+            assert!(std::time::Instant::now() < deadline, "resume never failed; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resume_command_names_the_saved_session_only() {
+        let fixture = Fixture::new("claude-resumecmd");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        assert_eq!(adapter.resume_command(&fixture.project(), &native_of(&chat)), None, "not saved yet");
+        chat.send("hello there");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says hello there")).await;
+        assert_eq!(adapter.resume_command(&fixture.project(), &native_of(&chat)), Some(vec!["claude".to_string(), "--resume".to_string(), native_of(&chat)]));
+        assert_eq!(adapter.resume_command(&fixture.project(), "../../etc/passwd"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_compaction_waits_for_the_cli_and_history_starts_at_it() {
+        let fixture = Fixture::new("claude-compact");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("first prompt");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says")).await;
+        chat.compact(Some("keep it short")).expect("a compaction starts");
+        until(|| chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("notice") && item.get("text").and_then(Value::as_str) == Some("Compacted conversation"))).await;
+        assert_eq!(chat.status(), Status::Idle, "a completed compact leaves the chat idle");
+        // Reopened, the history starts at the compaction, not with what it summarized.
+        let history = adapter.history(&fixture.project(), &native_of(&chat));
+        let said: Vec<String> = history.iter().map(|item| match item.get("kind").and_then(Value::as_str) {
+            Some("user") => item.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+            other => other.unwrap_or("").to_string(),
+        }).collect();
+        assert_eq!(said, vec!["notice", "/compact keep it short", "assistant"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_that_dies_at_startup_reports_its_stderr() {
+        let fixture = Fixture::new("claude-die");
+        let script = fixture.scratch.path.join("refuses.sh");
+        std::fs::write(&script, "#!/bin/sh\necho \"Invalid API key · Please run /login\" >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let adapter = ClaudeAdapter { program: script.to_string_lossy().to_string(), ..fixture.adapter() };
+        let chats = Chats::new();
+        let chat = chats.create_with_options(&adapter, workspace(&fixture.project()), None, Vec::new(), Some(crate::types::OpenChat::default()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !(chat.status() == Status::Error && chat.items().iter().any(|item| item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("Invalid API key · Please run /login")))) {
+            assert!(std::time::Instant::now() < deadline, "child exit was not reported; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     #[test]
-    fn the_scripted_cli_streams_a_turn_through_this_reader() {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/fake-claude.mjs");
-        if !fixture.exists() {
-            eprintln!("skipping: {} is not in this checkout", fixture.display());
-            return;
-        }
-        let scratch = crate::testing::Scratch::new("claude");
-        let dir = scratch.path.clone();
-        let mut child = ClaudeChild::spawn(
-            "node",
-            &[fixture.to_string_lossy().to_string(), "-p".into(), "--input-format".into(), "stream-json".into(), "--output-format".into(), "stream-json".into(), "--verbose".into(), "--session-id".into(), "s-9".into()],
-            &dir,
-        )
-        .expect("the scripted CLI must start");
-        child.send("hello").expect("the prompt must reach it");
-
-        let mut reader = Reader::new();
-        let mut session = None;
-        let mut text = String::new();
-        let mut settled = false;
-        let mut answer = String::new();
-        // Bounded: the scripted CLI answers in well under a second, and a hang must fail the
-        // test rather than block the suite.
-        for _ in 0..400 {
-            let Some(line) = child.next_line() else { break };
-            for event in reader.on_line(&line) {
-                match event {
-                    HarnessEvent::Session { native_id } => session = Some(native_id),
-                    HarnessEvent::AssistantDelta { field: DeltaField::Text, delta } => text.push_str(&delta),
-                    HarnessEvent::AssistantEnd { text: whole, .. } => answer = whole,
-                    HarnessEvent::Settled => settled = true,
-                    _ => {}
-                }
-            }
-            if settled {
-                break;
-            }
-        }
-        child.kill();
-        assert_eq!(session.as_deref(), Some("s-9"), "the init frame names the session");
-        assert!(text.contains("claude says hello"), "streamed text was {text:?}");
-        assert_eq!(answer, text, "the end frame's text is the deltas joined");
-        assert!(settled, "a result frame settles the turn");
+    fn capability_set_is_truthful() {
+        let adapter = ClaudeAdapter::new();
+        let caps = adapter.capabilities();
+        assert!(caps.supports_steer && caps.supports_follow_up && caps.supports_compact);
+        assert!(caps.supports_read_only_open && caps.supports_permission_mode);
+        assert!(caps.supports_fork && caps.supports_branches && caps.supports_resume_command);
+        assert!(!caps.supports_handoff && !caps.supports_rewind);
     }
 }

@@ -325,7 +325,7 @@ impl Chat {
 
     /// Accept a prompt with attached images: the user item holds references, never the bytes.
     pub fn send_with_images(&self, text: &str, images: Vec<Value>) {
-        self.send_as(text, None);
+        self.send_as_with_images(text, None, images.clone());
         if images.is_empty() {
             return;
         }
@@ -566,7 +566,9 @@ impl Chat {
         }
     }
 
-    pub fn send_as(&self, text: &str, source: Option<&'static str>) {
+    pub fn send_as(&self, text: &str, source: Option<&'static str>) { self.send_as_with_images(text, source, Vec::new()) }
+
+    fn send_as_with_images(&self, text: &str, source: Option<&'static str>, images: Vec<Value>) {
         self.ran_here.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
@@ -598,9 +600,7 @@ impl Chat {
         // The row starts working and may take its title from this prompt: the sidebar must hear it
         // now, not on the next reload (the reference notes the chat on every user message).
         self.announce_row();
-        // The prompt is recorded here, by the chat that sent it: a harness that echoes it back
-        // would otherwise be the only record, and one that does not would leave no row at all.
-        // The echo itself is dropped below.
+        // The prompt is recorded here. The harness may replay it later into the turn it opens.
         let user_item = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -637,7 +637,7 @@ impl Chat {
         // The ring and the context panel are drawn while the run goes, not only once it settles:
         // a harness that knows the window reports it at the prompt, as the reference's does.
         self.refresh_context();
-        self.live.prompt(text.to_string(), source);
+        self.live.prompt_with_images(text.to_string(), source, images);
     }
 
     /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it:
@@ -1006,10 +1006,7 @@ impl Chat {
                 state.current_model = Some(model.to_string());
             }
         }
-        if changed_mode && !self.live.set_permission_mode(patch.get("permissionMode").and_then(Value::as_str).unwrap_or("")) {
-            return Err((422, "config_rejected"));
-        }
-        if (wants_model || wants_thinking || wants_agent) && !self.live.set_config(patch) {
+        if (wants_model || wants_thinking || wants_agent || changed_mode) && !self.live.set_config(patch) {
             return Err((422, "config_rejected"));
         }
         let config = self.config_json();
@@ -1019,7 +1016,8 @@ impl Chat {
 
     /// The mode ids this chat offers.
     fn permission_modes(&self) -> Vec<String> {
-        ["default", "acceptEdits", "bypass"].iter().map(|id| id.to_string()).collect()
+        self.live.config().and_then(|config| config.get("permissionModes").and_then(Value::as_array).cloned()).map(|modes| modes.iter().filter_map(|mode| mode.get("id").and_then(Value::as_str).map(str::to_string)).collect())
+            .unwrap_or_else(|| ["default", "acceptEdits", "bypass"].iter().map(|id| id.to_string()).collect())
     }
 
     pub fn answer(&self,request_id:&str,answer:Value,denial_reason:Option<&str>)->Result<String,(u16,&'static str,&'static str)>{
@@ -1179,8 +1177,9 @@ impl Chat {
     }
 
     /// Rename the chat: the title a person sees and the sidebar lists. The harness's own
-    /// session may keep its own name; this is awui's title, as the reference's rename is.
+    /// session keeps its own name only on a harness that does not implement native rename.
     pub fn rename(&self, name: &str) {
+        let _ = self.live.rename(name);
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
                 return;
@@ -1406,10 +1405,7 @@ impl Chat {
         let moves_on = matches!(
             event,
             HarnessEvent::AssistantStart { .. }
-                | HarnessEvent::AssistantDelta { .. }
-                | HarnessEvent::AssistantEnd { .. }
                 | HarnessEvent::ToolStart { .. }
-                | HarnessEvent::ToolEnd { .. }
                 | HarnessEvent::Notice { .. }
         );
         if moves_on && let Ok(mut state) = self.state.lock() {
@@ -1421,7 +1417,12 @@ impl Chat {
                 image_count,
                 source,
                 images,
+                interjected,
             } => {
+                if let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) {
+                    if let Some(item) = self.edit_item(at, |item| { item["streaming"] = json!(false); item["endedAt"] = json!(now_ms()); }) { self.publish(json!({ "type": "item", "item": item })); }
+                    if let Ok(mut state) = self.state.lock() { state.stream_item = None; state.current_model = None; }
+                }
                 // send() recorded an outgoing prompt. A matching echo is its one arrival: publish
                 // that exact item, because the StartScreen hands its box to the conversation when
                 // it arrives. It is never appended again, but the event is not suppressed either.
@@ -1429,8 +1430,10 @@ impl Chat {
                 let (echoed, id, existing) = {
                     let Ok(mut state) = self.state.lock() else { return };
                     let expected = state.expected_echo.take();
-                    let echoed = expected.as_deref() == Some(text.as_str());
-                    let already = if echoed {
+                    // An echo of this chat's pending send is appended only if the harness reports
+                    // the turn itself; reducing all later queued text to this echo duplicates it.
+                    let echoed = interjected || expected.as_deref() == Some(text.as_str());
+                    let already = if echoed && !interjected {
                         state.items.last().cloned().filter(|item| {
                             item.get("kind").and_then(|kind| kind.as_str()) == Some("user")
                                 && item.get("text").and_then(Value::as_str) == Some(text.as_str())
@@ -1449,6 +1452,7 @@ impl Chat {
                     (echoed, next, already)
                 };
                 let mut item = existing.unwrap_or_else(|| json!({ "kind": "user", "id": id, "text": text, "at": now_ms() }));
+                if interjected { item["interjected"] = json!(true); }
                 if let Some(count) = image_count {
                     item["imageCount"] = json!(count);
                 }
@@ -1458,10 +1462,13 @@ impl Chat {
                 if let Some(source) = source {
                     item["source"] = json!(source);
                 }
-                if !echoed {
+                if !echoed || interjected {
                     self.push_item(item.clone());
                 }
                 self.publish(json!({ "type": "item", "item": item }));
+            }
+            HarnessEvent::Limits(account) => {
+                self.publish(json!({ "type": "limits", "account": account }));
             }
             HarnessEvent::AssistantStart { model } => {
                 // A reply's bubble is created by its first token, not by its start: a run
@@ -1754,6 +1761,7 @@ impl Chat {
                         if let Some(diff) = details
                             .as_ref()
                             .and_then(crate::tool_diff::details_diff)
+                            .or_else(|| details.as_ref().and_then(|details| crate::tool_diff::result_diff(details, &output)))
                             .or_else(|| crate::tool_diff::args_diff(&args))
                         {
                             // `diffStat` beside the diff: the row draws its `+1 −1` badge from that
@@ -2009,6 +2017,7 @@ impl Chat {
                     state.stream_item = None;
                 }
                 self.refresh_context();
+                self.refresh_usage();
                 // A run that ended takes the next queued prompt: a person who steered or queued a
                 // follow-up expects it spoken, not left in a list nobody empties.
                 self.drain_queue();
@@ -2252,7 +2261,25 @@ fn script_info(details: Option<&Value>) -> Option<Value> {
         Some(item.clone())
     }
 
-    /// The whole chat as `GET /api/chats/:id` answers it.
+    /// A result can close cumulative usage after the answer's message-stop. Read it at settlement,
+    /// as the reference does, preserving the step timing the harness itself does not report.
+    fn refresh_usage(&self) {
+        let Some(mut usage) = self.live.usage() else { return };
+        if let (Some(usage), Some(prior)) = (usage.as_object_mut(), self.state.lock().ok().and_then(|state| state.usage.clone())) {
+            for key in ["llmMs", "ttftMs", "tokensPerSecond"] {
+                if let Some(value) = prior.get(key).filter(|value| !value.is_null()) {
+                    usage.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        let changed = self.state.lock().ok().is_some_and(|mut state| {
+            if state.usage.as_ref() == Some(&usage) { return false }
+            state.usage = Some(usage.clone());
+            true
+        });
+        if changed { self.publish(json!({"type": "usage", "usage": usage})); }
+    }
+
     /// Read the harness's context usage and say it when it changed, keeping the newest readings
     /// for the sparkline (`noteContext` in the reference). Best effort: a harness that cannot say
     /// leaves the ring empty rather than showing a guess.
@@ -2789,6 +2816,16 @@ impl Chats {
         self.create_with_options(adapter, workspace, resume, history, None)
     }
 
+    /// A hidden reader must run read-only, even though it is not shown as a side chat.
+    pub fn create_read_only(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo) -> Arc<Chat> {
+        self.create_with_options(adapter, workspace, None, Vec::new(), Some(crate::types::OpenChat { read_only: adapter.capabilities().supports_read_only_open, ..Default::default() }))
+    }
+
+    /// A side question receives no awui tools and uses read-only mode when the harness supports it.
+    pub fn create_side_read_only(&self, adapter: &dyn Adapter, workspace: WorkspaceInfo, resume: Option<&str>, history: Vec<Value>) -> Arc<Chat> {
+        self.create_with_options(adapter, workspace, resume, history, Some(crate::types::OpenChat { read_only: adapter.capabilities().supports_read_only_open, ..Default::default() }))
+    }
+
     /// One native-session writer and pump for every kind of open, including a bare owned child.
     pub fn create_with_options(
         &self,
@@ -2893,6 +2930,12 @@ impl Chats {
             // A lazy adapter has no id until the first prompt. Never present a bare
             // "harness:" prefix as a session; the real Session event supplies it.
             state.session_id = (!native.is_empty()).then(|| format!("{}:{native}", adapter.id()));
+        }
+        // An adapter that already read its own context during startup belongs in the initial
+        // snapshot. Seed directly: publishing here adds a frame to an otherwise empty log.
+        if let Ok(mut state) = chat.state.lock() {
+            if let Some(context) = chat.live.context() { state.context = Some(context); }
+            if let Some(usage) = chat.live.usage() { state.usage = Some(usage); }
         }
         let pump = Arc::clone(&chat);
         let chats_ref = self.self_ref.get().cloned();
@@ -3247,6 +3290,20 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no normalizer decision landed");
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_steer_echo_is_one_inline_interjection_not_another_prompt() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("hold please");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while chat.items().iter().filter(|item| item.get("kind").and_then(Value::as_str) == Some("user")).count() < 1 && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(5)).await; }
+        chat.apply(HarnessEvent::UserMessage { text: "use the other file".to_string(), image_count: None, images: Vec::new(), source: None, interjected: true });
+        let users: Vec<Value> = chat.items().into_iter().filter(|item| item.get("kind").and_then(Value::as_str) == Some("user")).collect();
+        assert_eq!(users.iter().filter_map(|item| item.get("text").and_then(Value::as_str)).collect::<Vec<_>>(), vec!["hold please", "use the other file"]);
+        assert_eq!(users[1]["interjected"], true);
+        chat.dispose("test");
     }
 
     #[tokio::test]
