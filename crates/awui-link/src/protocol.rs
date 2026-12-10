@@ -807,7 +807,19 @@ pub struct RenameAccepted {
     pub title: String,
 }
 
-pub type SessionCommandResponse = Accepted;
+/// The target's own accepted result for the command variant, never a synthesized success.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SessionCommandResponse {
+    Send(SendAccepted),
+    Stop(Accepted),
+    Answer(AnswerAccepted),
+    Configure(Value),
+    Rename(RenameAccepted),
+    Steer(Accepted),
+    FollowUp(Accepted),
+    QueueEdit(Accepted),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

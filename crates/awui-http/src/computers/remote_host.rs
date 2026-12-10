@@ -68,7 +68,7 @@ impl RemoteChatHost {
     }
     async fn send_command(&self,session:String,text:String)->Result<(),OrchestrationError> {
         let key=awui_harness::chats::uuid_v4();
-        self.call::<_,SessionCommandResponse>(LinkMethod::SessionCommand,&SessionCommandRequest{remote_chat_id:session,command:SessionCommand::Send{text,images:Vec::new(),mode:SendMode::Normal},idempotency_key:key}).await?;
+        self.call::<_,SessionCommandResponse>(LinkMethod::SessionCommand,&SessionCommandRequest{remote_chat_id:session,command:SessionCommand::Send{text,images:Vec::new(),mode:SendMode::Normal},idempotency_key:format!("cmd-{key}")}).await?;
         Ok(())
     }
     fn watch_task(&self,proxy:&str) {

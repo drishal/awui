@@ -454,6 +454,11 @@ impl Chat {
     /// Send a prompt in one of the modes a client may ask for. A mode the chat cannot take is
     /// refused with the reference's own codes, so the page can word the refusal.
     pub async fn send_mode(&self, text: &str, mode: &str) -> Result<(), (u16, &'static str)> {
+        self.send_mode_with_images(text, mode, Vec::new()).await
+    }
+
+    /// A linked viewer's image ids resolve before its mode enters the same queue as a local one.
+    pub async fn send_mode_with_images(&self, text: &str, mode: &str, images: Vec<Value>) -> Result<(), (u16, &'static str)> {
         let capabilities = &self.capabilities;
         let running = matches!(self.status(), Status::Running);
         match mode {
@@ -465,9 +470,10 @@ impl Chat {
                     return Err((409, "not_running"));
                 }
                 self.checkpoint_before(text).await;
-                if !self.live.steer(text.to_string()) {
+                if !self.live.steer_with_images(text.to_string(), images.clone()) {
                     return Err((400, "unsupported"));
                 }
+                self.attach_images_to_user(text, images);
                 Ok(())
             }
             "followUp" => {
@@ -478,9 +484,10 @@ impl Chat {
                     return Err((409, "not_running"));
                 }
                 self.checkpoint_before(text).await;
-                if !self.live.follow_up(text.to_string()) {
+                if !self.live.follow_up_with_images(text.to_string(), images.clone()) {
                     return Err((400, "unsupported"));
                 }
+                self.attach_images_to_user(text, images);
                 Ok(())
             }
             "stopAndSend" => {
@@ -488,7 +495,7 @@ impl Chat {
                 if running {
                     self.abort();
                 }
-                self.send_as(text, None);
+                self.send_with_images(text, images);
                 Ok(())
             }
             _ => {
@@ -496,7 +503,7 @@ impl Chat {
                     return Err((409, "busy"));
                 }
                 self.checkpoint_before(text).await;
-                self.send_as(text, None);
+                self.send_with_images(text, images);
                 Ok(())
             }
         }
@@ -696,6 +703,20 @@ impl Chat {
         // a harness that knows the window reports it at the prompt, as the reference's does.
         self.refresh_context();
         self.live.prompt_with_images(text.to_string(), source, images);
+    }
+
+    /// Images belong to a real prompt. A queued mode takes a second user turn without sending it
+    /// to the harness early; the target's fake queue drains it like any other prompt.
+    fn attach_images_to_user(&self, text: &str, images: Vec<Value>) {
+        if images.is_empty() { return; }
+        if let Ok(mut state) = self.state.lock() {
+            state.next_item += 1;
+            let id = format!("{}-i{}-attachments", self.chat_id, state.next_item);
+            let item=json!({"kind":"user","id":id,"text":text,"at":now_ms(),"imageCount":images.len(),"images":images});
+            state.items.push(item.clone());
+            drop(state);
+            self.publish(json!({"type":"item","item":item}));
+        }
     }
 
     /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it:
