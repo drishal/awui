@@ -364,8 +364,7 @@ impl PeerHost for ComputerPeerHost {
                 if serde_json::to_vec(&payload).map_err(internal)?.len()>MAX_FRAME_BYTES { return Err(LinkError::new(ErrorCode::Limit,"A remote chat event exceeds the link frame bound")); }
             }
             let key=(Fingerprint(peer).to_hex(),session_id.clone());
-            // A stream is scoped by the authenticated caller and native session, not by
-            // caller/local fingerprint order. Both directions derive the same name.
+            // Viewer-scoped identifiers remain distinct when two computers link in both directions.
             let stream=stream.ok_or_else(||LinkError::new(ErrorCode::InvalidParams,"The attach request needs a stream identifier"))?;
             if stream.len()>512 || !stream.starts_with("chat:") { return Err(LinkError::new(ErrorCode::InvalidParams,"The stream identifier is invalid")); }
             let mut slots=service.attachments.lock().await;

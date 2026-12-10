@@ -132,13 +132,8 @@ impl RemoteChats {
     async fn forward(&self,service:Arc<Computers>,chat:Arc<Proxy>,mut receiver:tokio::sync::mpsc::Receiver<(u64,Value)>,_guard:awui_link::rpc::PushStream,generation:u64) {
         let mut closed=chat.connection.lock().expect("proxy connection lock poisoned").as_ref().map(|rpc|rpc.subscribe_closed()).unwrap_or_else(||tokio::sync::watch::channel(None).1);
         let mut stopping=self.stopping.subscribe();
-        // The response cursor is the attachment's head, not the oldest replay frame.
-        // Deduplicate against the last applied event instead of rejecting the whole replay.
-        loop {
-            match receiver.try_recv() {
-                Ok((seq,event))=>self.accept(&service,&chat,seq,event).await,
-                Err(_)=>break,
-            }
+        while let Ok((seq,event))=receiver.try_recv() {
+            self.accept(&service,&chat,seq,event).await;
         }
         let history=service.call::<_,SessionHistoryResponse>(&chat.computer,LinkMethod::SessionHistory,&SessionHistoryRequest{session_id:chat.session.clone(),tail:false,head_chars:None,tail_chars:None}).await;
         if let Ok(history)=history {
@@ -183,7 +178,6 @@ impl RemoteChats {
     }
 }
 
-fn chat_stream(computer:&str,session:&str)->String { format!("chat:{computer}:{session}") }
 async fn timeout_attach<F:Future<Output=Result<R,awui_link::rpc::RpcError>>,R>(call:F)->Result<R,ComputerError> {
     match tokio::time::timeout(Duration::from_secs(20),call).await {
         Ok(Ok(result))=>Ok(result),
