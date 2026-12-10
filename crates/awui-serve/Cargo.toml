@@ -26,4 +26,8 @@ libc = { workspace = true }
 [dev-dependencies]
 awui-api = { workspace = true }
 awui-client = { workspace = true }
+awui-link = { workspace = true }
+base64 = { workspace = true }
 rand = "0.9"
+ureq = { version = "3", default-features = false }
+tokio-stream = "0.1"

@@ -301,13 +301,17 @@ dependencies = [
  "awui-core",
  "awui-harness",
  "awui-http",
+ "awui-link",
  "awui-proto",
  "axum",
+ "base64 0.22.1",
  "libc",
  "rand 0.9.5",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-stream",
+ "ureq",
 ]
 
 [[package]]

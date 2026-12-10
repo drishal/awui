@@ -32,11 +32,6 @@ use crate::app::AppState;
 /// Every route this module owns.
 pub fn routes() -> Router<AppState> {
     Router::new()
-        // Mesh: the interface exists, the daemon does not. A write says so.
-        .route("/api/mesh", get(mesh_view))
-        .route("/api/mesh/tasks", get(mesh_tasks))
-        .route("/api/mesh/terms", get(mesh_terms))
-        .route("/api/mesh/peers/{name}", axum::routing::delete(mesh_remove_peer))
         // The stored page pins are implemented by app.rs.
         // A stored image, by id.
 // --- held forms ---
@@ -84,52 +79,6 @@ fn with_live_chat(
         return chat_not_found();
     }
     then()
-}
-
-// --- mesh -------------------------------------------------------------------
-
-/// `GET /api/mesh/`: the peers view. The mesh daemon is not ported, so it reports
-/// itself off with no peers, no pins, and no identity.
-async fn mesh_view(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "settings.manage") {
-        return refusal;
-    }
-    Json(json!({
-        "enabled": false,
-        "name": null,
-        "nodeId": null,
-        "listen": null,
-        "policies": [],
-        "peers": [],
-        "pending": [],
-        "approvals": [],
-        "pins": { "outbound": [], "inbound": [] },
-    }))
-    .into_response()
-}
-
-/// `GET /api/mesh/tasks`: tasks this node is running for a peer. None.
-async fn mesh_tasks(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "settings.manage") {
-        return refusal;
-    }
-    Json(json!({ "tasks": [] })).into_response()
-}
-
-/// `GET /api/mesh/terms`: terminals a peer is driving here. None.
-async fn mesh_terms(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "settings.manage") {
-        return refusal;
-    }
-    Json(json!({ "terms": [] })).into_response()
-}
-
-/// `DELETE /api/mesh/peers/{name}`: forgetting a saved peer needs the mesh on.
-async fn mesh_remove_peer(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "settings.manage") {
-        return refusal;
-    }
-    refusal(409, "mesh_off", "The mesh is turned off: set mesh.enabled true in config.yml")
 }
 
 // --- orchestration ----------------------------------------------------------
@@ -470,7 +419,6 @@ mod tests {
     #[test]
     fn the_guard_codes_are_the_ones_the_reference_sends() {
         for (status, code) in [
-            (409, "mesh_off"),
             (401, "bad_orch_token"),
             (404, "page_not_pinned"),
             (404, "guest_not_found"),
