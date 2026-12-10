@@ -24,6 +24,9 @@ pub trait PeerHost: Send + Sync + 'static {
     fn attach_chat(&self, _peer: [u8; 32], _session_id: String, _after_seq: Option<u64>, _stream:Option<String>, _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
         Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live chat attachment is not implemented by this host")) })
     }
+    fn attach_task(&self,_peer:[u8;32],_task_id:String,_after_seq:Option<u64>,_stream:Option<String>,_rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported,"live task attachment is not implemented by this host")) })
+    }
     /// The subscription receiver's owner forwards projected metadata only, bounded by the RPC queues.
     fn subscribe_overview(&self, _peer: [u8; 32], _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
         Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live overview subscription is not implemented by this host")) })
@@ -340,6 +343,11 @@ impl RpcConnection {
                     let request = serde_json::from_value::<crate::protocol::SessionAttachRequest>(params).map_err(|_| LinkError::new(ErrorCode::InvalidParams, "the request payload does not match its method"));
                     let result = match request { Ok(request) => host.attach_chat(peer, request.session_id.clone(), request.after_seq, request.stream.clone(), rpc).await, Err(error) => Err(error) };
                     let _ = done.send(Finished { id, result }); id
+                }),
+                LinkMethod::TaskAttach => calls.spawn(async move {
+                    let request=serde_json::from_value::<crate::protocol::TaskAttachRequest>(params).map_err(|_|LinkError::new(ErrorCode::InvalidParams,"the request payload does not match its method"));
+                    let result=match request {Ok(request)=>host.attach_task(peer,request.remote_task_id.clone(),request.after_seq,request.stream.clone(),rpc).await,Err(error)=>Err(error)};
+                    let _=done.send(Finished{id,result});id
                 }),
                 LinkMethod::OverviewSubscribe => calls.spawn(async move {
                     let result = host.subscribe_overview(peer, rpc).await;

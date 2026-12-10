@@ -110,7 +110,7 @@ pub(crate) fn fixture_task(id: &str, text: &str) -> StoredTask {
         activity: None, result: Some(crate::TaskResult { final_text: report.text, source_chars: Some(report.source_chars), omitted_chars: Some(report.omitted_chars), error: None, usage: None }),
         asking: None, workspace_path: "/work".into(), parent_title: None, parent_session_id: None, child_session_id: None, generation: 0,
         cancel_requested_at: None, completion_group: None, notify: Notify::Wake, client_request_id: None,
-        wake: crate::TaskWake { pending_since: Some(1), ..Default::default() }, isolation: None, scope: None, peer: None, bot: None, access: None, role_id: None,
+        wake: crate::TaskWake { pending_since: Some(1), ..Default::default() }, isolation: None, scope: None, computer: None, bot: None, access: None, role_id: None,
     }
 }
 

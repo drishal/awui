@@ -178,7 +178,7 @@ pub struct TaskWake {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskPeer { pub name: String, pub harness: String, pub cwd: String }
+pub struct TaskComputer { pub id: String, pub name: String, pub folder: Option<String>, pub remote_task: Option<String> }
 
 /// What an ordinary client sees. Server-only session and ownership fields stay in `StoredTask`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,7 +243,7 @@ pub struct StoredTask {
     #[serde(default)]
     pub scope: Option<TaskScope>,
     #[serde(default)]
-    pub peer: Option<TaskPeer>,
+    pub computer: Option<TaskComputer>,
     #[serde(default)]
     pub bot: Option<String>,
     #[serde(default)]
@@ -259,7 +259,7 @@ impl StoredTask {
             harness_id: self.harness_id.clone(), model: self.model.clone(), role: self.role.clone(), profile: self.profile.clone(), depth: self.depth,
             state: self.state, outcome: self.outcome, created_at: self.created_at, ended_at: self.ended_at, activity: self.activity.clone(),
             result: self.result.clone(), asking: self.asking.clone(), scope: self.scope.clone(), reviewable: self.isolation.is_some(),
-            host: self.peer.as_ref().map(|peer| peer.name.clone()), access: self.access, role_id: self.role_id.clone(),
+            host: self.computer.as_ref().map(|computer| computer.name.clone()), access: self.access, role_id: self.role_id.clone(),
         }
     }
 }
@@ -311,9 +311,9 @@ mod tests {
         let fixture = stored_json();
         let task: StoredTask = serde_json::from_value(fixture.clone()).expect("existing task fixture");
         assert!(task.isolation.is_none());
-        assert!(task.peer.is_none());
+        assert!(task.computer.is_none());
         let encoded = serde_json::to_value(&task).expect("wire JSON");
-        for key in ["isolation", "scope", "peer", "bot", "access", "roleId"] {
+        for key in ["isolation", "scope", "computer", "bot", "access", "roleId"] {
             assert_eq!(encoded.get(key), Some(&Value::Null), "{key}");
         }
         for (key, value) in fixture.as_object().expect("fixture object") { assert_eq!(encoded.get(key), Some(value), "{key}"); }

@@ -6,7 +6,7 @@ use awui_orchestrate::{lifecycle::{CallContext, DelegateRequest, Effect, Orchest
 
 fn caller() -> CallContext { CallContext::new("parent", Some("fake:parent")) }
 fn request(request_id: &str, group: Option<&str>) -> DelegateRequest {
-    DelegateRequest { brief: "inspect the parser fixtures".into(), title: Some("Inspect fixtures".into()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: Some(RequestId::parse(request_id).unwrap()), completion_group: group.map(String::from), notify: None, now: 100 }
+    DelegateRequest { brief: "inspect the parser fixtures".into(), title: Some("Inspect fixtures".into()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: Some(RequestId::parse(request_id).unwrap()), completion_group: group.map(String::from), notify: None, now: 100, computer: None, folder: None, link_origin: None }
 }
 async fn engine() -> (FakeHost, MemoryStore, Orchestrator<FakeHost, MemoryStore>) {
     let host = FakeHost::default(); let store = MemoryStore::default(); let engine = Orchestrator::open(host.clone(), store.clone()).await.unwrap();

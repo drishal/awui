@@ -65,6 +65,7 @@ pub struct LocalComputerHost {
     state: AppState,
     grant: Grant,
     name: Arc<String>,
+    caller: Option<String>,
 }
 
 impl LocalComputerHost {
@@ -72,8 +73,9 @@ impl LocalComputerHost {
 
     /// An explicit name is useful to the link manager once configuration and tests own it.
     pub fn named(state: AppState, grant: Grant, name: impl Into<String>) -> Self {
-        Self { state, grant, name: Arc::new(name.into()) }
+        Self { state, grant, name: Arc::new(name.into()), caller:None }
     }
+    pub fn with_caller(mut self,caller:String)->Self{self.caller=Some(caller);self}
 
     fn require(&self, capability: Capability) -> Result<(), LinkError> {
         self.grant.allows(capability).then_some(()).ok_or_else(|| forbidden(capability))
@@ -407,6 +409,15 @@ impl LocalComputerHost {
 
 const OVERVIEW_REPLAY_ROWS: usize = 500;
 
+impl LocalComputerHost {
+    pub async fn task_attachment(&self,id:&str)->Result<String,LinkError>{
+        self.require(Capability::TaskRun)?;
+        let task=self.state.orchestration().ok_or_else(||unsupported("task.attach"))?.link_task(id).await.map_err(orchestration_link)?;
+        task.child_session_id.map(|id|id.to_string()).ok_or_else(||refusal(ErrorCode::NotFound,"The target child has no native session"))
+    }
+}
+
+
 
 fn new_detached_receiver() -> broadcast::Receiver<Frame> {
     let (sender, receiver) = broadcast::channel(1);
@@ -491,6 +502,12 @@ fn overview_event(event: &Value, host: &LocalComputerHost) -> Option<OverviewEve
     }})
 }
 
+fn normalize_remote(value:&str)->String {value.trim().trim_end_matches('/').trim_end_matches(".git").strip_prefix("git@").map(|rest|rest.replace(':',"/")).unwrap_or_else(||value.trim().trim_end_matches('/').trim_end_matches(".git").into())}
+fn orchestration_link(error:awui_orchestrate::lifecycle::OrchestrationError)->LinkError {
+    let code=match error.code.as_str() {"unknown_task"|"chat_not_found"=>ErrorCode::NotFound,"no_second_hop"=>ErrorCode::NoSecondHop,"read_only_unsupported"|"mode_escalation_denied"=>ErrorCode::Forbidden,"max_depth"|"too_many_tasks"|"limit"=>ErrorCode::Limit,_=>ErrorCode::InvalidParams};
+    LinkError::new(code,error.message)
+}
+
 fn computer_name() -> String {
     let name = std::fs::read_to_string("/etc/hostname").ok().map(|name|name.trim().chars().take(128).filter(|c|!c.is_control()).collect::<String>()).filter(|name|!name.is_empty()).unwrap_or_else(||"This computer".into());
     let mut chars = name.chars();
@@ -517,15 +534,27 @@ impl LocalHost for LocalComputerHost {
     unimplemented_method!(link_request, LinkRequest, LinkRequestResponse);
     unimplemented_method!(link_revoke, LinkRevoke, EmptyResponse);
     unimplemented_method!(ping, PingResponse);
-    unimplemented_method!(catalog_get, CatalogGetResponse);
-    unimplemented_method!(projects_match, ProjectsMatchRequest, ProjectsMatchResponse);
-    unimplemented_method!(task_open, TaskOpenRequest, TaskOpenResponse);
-    unimplemented_method!(task_attach, TaskAttachRequest, TaskAttachResponse);
-    unimplemented_method!(task_cancel, TaskCancelRequest, EmptyResponse);
-    unimplemented_method!(task_decision, TaskDecisionRequest, TaskDecisionResponse);
-    unimplemented_method!(task_decision_answer, TaskDecisionAnswerRequest, EmptyResponse);
     unimplemented_method!(session_open, SessionOpenRequest, SessionOpenResponse);
-    unimplemented_method!(session_command, SessionCommandRequest, SessionCommandResponse);
+
+    fn session_command(&self,request:SessionCommandRequest)->HostFuture<'_,SessionCommandResponse>{
+        Box::pin(async move{
+            self.require(Capability::TaskRun)?;
+            if request.idempotency_key.is_empty()||request.idempotency_key.len()>128{return Err(refusal(ErrorCode::InvalidParams,"idempotencyKey must be 1-128 characters"));}
+            let id=request.remote_chat_id.clone();
+            let chat=self.state.orchestration().and_then(|service|service.link_chat(&id)).or_else(||self.state.chats().get(&id)).or_else(||self.state.chats().live_for("fake",id.strip_prefix("fake:").unwrap_or(&id))).ok_or_else(||refusal(ErrorCode::NotFound,"Linked delegated chat not found"))?;
+            if !self.visible_chat(&chat){return Err(refusal(ErrorCode::Forbidden,"This chat is not in the granted task"));}
+            match request.command {
+                SessionCommand::Send{text,images,mode}=>{
+                    if text.trim().is_empty()||text.chars().count()>MAX_BRIEF_CHARS{return Err(refusal(ErrorCode::InvalidParams,"Command text must have 1-32000 characters"));}
+                    if !images.is_empty()||mode!=SendMode::Normal{return Err(unsupported("session.command images and other modes are L6"));}
+                    chat.send_mode(&text,"normal").await.map_err(|(_,message)|refusal(ErrorCode::Conflict,message))?;
+                    Ok(SessionCommandResponse{accepted:true})
+                },
+                _=>Err(unsupported("session.command beyond Send is implemented in L6")),
+            }
+        })
+    }
+
     unimplemented_method!(session_upload, SessionUploadRequest, SessionUploadResponse);
     unimplemented_method!(fs_stat, FsStatRequest, FsStatResponse);
     unimplemented_method!(fs_list, FsListRequest, FsListResponse);
@@ -544,6 +573,70 @@ impl LocalHost for LocalComputerHost {
     unimplemented_method!(term_attach, TermAttachRequest, TermAttachResponse);
     unimplemented_method!(term_list, TermListResponse);
 
+    fn catalog_get(&self)->HostFuture<'_,CatalogGetResponse>{
+        Box::pin(async move{self.require(Capability::Discover)?;Ok(CatalogGetResponse{harnesses:self.harnesses(),roles:self.roles(),folders:self.folders().into_iter().map(workspace_link).collect()})})
+    }
+    fn projects_match(&self,request:ProjectsMatchRequest)->HostFuture<'_,ProjectsMatchResponse>{
+        Box::pin(async move{
+            self.require(Capability::TaskRun)?;
+            if request.remote_urls.len()>MAX_PROJECT_REMOTE_URLS || request.remote_urls.iter().any(|url|url.len()>2048) || request.basename.is_empty() || request.basename.len()>256 {return Err(refusal(ErrorCode::InvalidParams,"Project remotes and basename exceed their bounds"));}
+            let mut paths=Vec::new();
+            for root in self.grant.folders.iter().filter_map(|root|std::fs::canonicalize(root).ok()) {
+                paths.push(root.clone());
+                if let Ok(entries)=std::fs::read_dir(&root) {paths.extend(entries.filter_map(|entry|entry.ok()).filter(|entry|entry.file_type().is_ok_and(|kind|kind.is_dir()||kind.is_symlink())).map(|entry|entry.path()));}
+            }
+            let mut matches=Vec::new();
+            for candidate in paths.into_iter().filter_map(|path|std::fs::canonicalize(path).ok()) {
+                if matches.contains(&candidate) || !self.known_root(&candidate) || self.grant.resolve_path(&candidate,&self.state.config().workspace_roots).is_err() {continue}
+                let mut remotes=Vec::new();
+                for remote in ["origin","upstream"] {if let Ok(url)=tokio::process::Command::new("git").arg("-c").arg("core.hooksPath=/dev/null").arg("-C").arg(&candidate).args(["config","--get",&format!("remote.{remote}.url")]).output().await.map(|output|String::from_utf8_lossy(&output.stdout).trim().to_string()) {remotes.push(normalize_remote(&url));}}
+                let basename=candidate.file_name().map(|name|name.to_string_lossy()).unwrap_or_default();
+                let url_match=!request.remote_urls.is_empty()&&request.remote_urls.iter().any(|url|remotes.contains(&normalize_remote(url)));
+                let basename_match=remotes.is_empty()&&basename==request.basename;
+                if url_match||basename_match {matches.push(candidate);}
+            }
+            matches.sort();let mut projects=matches.into_iter().map(|path|workspace_link(self.adapter_workspace(path))).collect::<Vec<_>>();projects.truncate(MAX_PROJECT_CANDIDATES);
+            Ok(ProjectsMatchResponse{projects})
+        })
+    }
+    fn task_open(&self,request:TaskOpenRequest)->HostFuture<'_,TaskOpenResponse>{
+        Box::pin(async move{
+            self.require(Capability::TaskRun)?;
+            if request.routing.computer.is_some() {return Err(refusal(ErrorCode::NoSecondHop,"This task arrived over a link. Delegate on this computer instead."));}
+            let Some(orchestration)=self.state.orchestration() else{return Err(unsupported("task.open"))};
+            let workspace= if let Some(folder)=request.routing.folder.as_deref() {
+                let path=Path::new(folder);
+                self.grant.resolve_path(path,&self.state.config().workspace_roots).map_err(|error|refusal(ErrorCode::Forbidden,error.to_string()))?
+            } else {
+                let basename=Path::new(&request.launch.workspace_path).file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default();
+                let matches=self.projects_match(ProjectsMatchRequest{remote_urls:Vec::new(),basename}).await?.projects;
+                if matches.len()!=1 {return Err(refusal(ErrorCode::Conflict,format!("Choose a folder explicitly. Candidate granted projects: {}",serde_json::to_string(&matches).unwrap_or_default())));}
+                PathBuf::from(matches[0].path.clone())
+            };
+            let mut request=request;
+            request.launch.workspace_path=workspace.to_string_lossy().into_owned();
+            let mut opened=orchestration.task_open(request,self.caller.clone()).await.map_err(orchestration_link)?;
+            let attached=self.task_attach(TaskAttachRequest{remote_task_id:opened.remote_task_id.clone(),after_seq:None,stream:None}).await?;
+            opened.attach=attached;
+            Ok(opened)
+        })
+    }
+    fn task_attach(&self,request:TaskAttachRequest)->HostFuture<'_,TaskAttachResponse>{
+        Box::pin(async move{
+            self.require(Capability::TaskRun)?;
+            let session=self.task_attachment(&request.remote_task_id).await?;
+            let attached=self.attach_stream(SessionAttachRequest{session_id:session.to_string(),after_seq:request.after_seq,stream:Some(format!("task:{}",request.remote_task_id))}).await?;
+            Ok(attached.response)
+        })
+    }
+    fn task_cancel(&self,request:TaskCancelRequest)->HostFuture<'_,EmptyResponse>{
+        Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.cancel"))};orchestration.cancel_target_task(&request.remote_task_id).await.map_err(orchestration_link)?;Ok(EmptyResponse{}) })
+    }
+    fn task_decision(&self,request:TaskDecisionRequest)->HostFuture<'_,TaskDecisionResponse>{
+        Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.decision"))};orchestration.task_decision(request).await.map_err(orchestration_link) })
+    }
+    fn task_decision_answer(&self,request:TaskDecisionAnswerRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.decision.answer"))};orchestration.task_decision_answer(request).await.map_err(orchestration_link)?;Ok(EmptyResponse{}) })}
+
     fn link_info(&self) -> HostFuture<'_, LinkInfo> {
         Box::pin(async move {
             self.require(Capability::Discover)?;
@@ -556,7 +649,7 @@ impl LocalHost for LocalComputerHost {
             }
             let folders = self.folders();
             let folders = folders.into_iter().map(workspace_link).collect();
-            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
+            Ok(LinkInfo { proto: LinkInfo::PROTOCOL_VERSION, features: vec!["sessions".into(),"tasks".into()], version: self.state.version().to_string(), name: self.name.as_ref().clone(), capabilities: self.grant.capabilities().to_vec(), folders, harnesses: self.harnesses(), roles: self.roles(), running, asking })
         })
     }
 

@@ -304,6 +304,7 @@ dependencies = [
  "awui-harness",
  "awui-http",
  "awui-link",
+ "awui-orchestrate",
  "awui-proto",
  "axum",
  "base64 0.22.1",
