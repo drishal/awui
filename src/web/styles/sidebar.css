@@ -1528,6 +1528,46 @@ body.is-resizing .session-active-bg {
   gap: 4px;
 }
 
+/* A row with a subline hangs the subline from the row's own left edge, under the mark, not under the title: the mark rides the
+   title's line, and the line below it (project badge, branch, the agent's words, the age) starts where the mark does, so no
+   empty column sits beneath the logo. The body steps out of the way (`display: contents`) and the row becomes a two-column grid:
+   mark | title on the first line, the subline across both on the second. A row with no mark at all has one column. */
+.session:has(> .session-body.has-sub) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 18px 16px;
+  column-gap: 6px;
+  row-gap: 4px;
+  align-items: start;
+}
+
+.session:has(> .session-body.has-sub) > .session-body {
+  display: contents;
+}
+
+.session:has(> .session-body.has-sub) > :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot) {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.session:has(> .session-body.has-sub) .session-title-line {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.session:has(> .session-body.has-sub) .session-sub {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.session:has(> .session-body.has-sub):not(:has(> :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot))) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.session:has(> .session-body.has-sub):not(:has(> :is(.session-harness, .session-bot-slot, .working-ring, .session-asking-dot, .harness-dot))) .session-title-line {
+  grid-column: 1;
+}
+
 /* One line at most, at the weight a name reads at: the row's words are the list's content, not its
    annotations. The line box is 18px so the pitch is exact: 7 + 18 + 7 = 32px, or + 16px for a subline. */
 .session-title {
