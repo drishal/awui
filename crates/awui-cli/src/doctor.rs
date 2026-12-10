@@ -6,15 +6,13 @@
 //! server. It starts no chat, calls no model, and never prints a secret.
 //!
 //! Two scoped, deliberate differences from the TypeScript report:
-//! * Node and Bun are replaced by one `Runtime` row. This binary carries the terminal
-//!   clients in-process, and neither interpreter is a run-time requirement.
+//! * Node and Bun are replaced by one `Runtime` row for the native command. The terminal
+//!   client is a separate native executable, not a bundled Bun program.
 //! * The mesh is not reported: Rust's `UserConfig` has no `mesh:` block yet, and an
 //!   invented all-zero mesh row would be a fake unknown.
 //!
-//! The ready check for MCP tools is dependency-free by design: `McpEntry` is the
-//! same shape `mcp_setup` will produce, and `gather` fills it from what it can see
-//! here. A parent can inject the richer `awui setup mcp` probe without changing this
-//! report.
+//! MCP readiness uses the same report and Hermes entry scan as `setup mcp`.
+//! Gateway discovery probes Hermes's public control socket, read-only.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 

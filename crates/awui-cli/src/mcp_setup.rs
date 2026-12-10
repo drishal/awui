@@ -38,7 +38,7 @@ provides, and an entry already there is never overwritten.";
 /// How one harness's chats get awui's tools: `automatic` (its adapter passes them, per chat)
 /// or `one-time` (one entry in the harness's own config).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum McpSetupKind {
     Automatic,
     OneTime,
@@ -1034,7 +1034,7 @@ esac
         assert_eq!(report["bridge"]["source"], "this binary");
         assert_eq!(report["bridge"]["command"], "/opt/awui");
         assert_eq!(report["entries"][0]["kind"], "automatic");
-        assert_eq!(report["entries"][1]["kind"], "oneTime");
+        assert_eq!(report["entries"][1]["kind"], "one-time");
         assert_eq!(report["entries"][1]["existing"]["verdict"], "missing");
         assert_eq!(report["entries"][1]["argv"][hermes_entry_len(&report) - 2], "--args");
         // The native bridge needs no interpreter on that PATH.

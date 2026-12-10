@@ -270,8 +270,7 @@ pub fn read_codex_toml(text: &str) -> McpFileReading {
             target: match transport {
                 "http" => clip(&current.url.as_deref().map(|url| {
                     let Some((scheme, rest)) = url.split_once("://") else { return String::new() };
-                    let valid = scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
-                    if !valid { return String::new() }
+                    if scheme.is_empty() || !scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')) { return String::new() }
                     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
                     authority.rsplit('@').next().unwrap_or(authority).to_string()
                 }).unwrap_or_default(), MAX_TARGET),
@@ -687,6 +686,7 @@ mod tests {
         let reading = read_mcp_servers(McpConfigShape::McpServers, r#"{"mcpServers": {"x": {"env": {"TOKEN": "sk-secret"}}"#);
         assert!(reading.servers.is_empty());
         assert_eq!(reading.note.as_deref(), Some("Its JSON does not parse, so nothing was read."));
+        assert_eq!(read_codex_toml("[mcp_servers.weird]\nurl = \"://\"\n").servers.len(), 1);
         let yaml = read_mcp_servers(McpConfigShape::Hermes, "mcp_servers:\n  a:\n   - [unclosed");
         assert_eq!(yaml.note.as_deref(), Some("Its YAML does not parse, so nothing was read."));
     }

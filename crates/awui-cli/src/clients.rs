@@ -87,12 +87,15 @@ impl Spawner for ProcessSpawner {
     }
 }
 
-/// An atui link reaches the native binary beside it directly, never starts the server with a reserved word.
-fn linked_native_program(current_exe: &Path) -> Option<PathBuf> {
+/// An atui link chooses a native sibling without re-entering the server under another alias.
+fn linked_native_program() -> Option<PathBuf> {
     let first = std::env::args_os().next()?;
     let original = PathBuf::from(first);
     if original.file_stem().and_then(|stem| stem.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("atui")) {
-        return original.parent().and_then(|dir| std::fs::canonicalize(dir).ok()).eq(&std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf))).then_some(current_exe.to_path_buf());
+        if original.parent().and_then(|dir| std::fs::canonicalize(dir).ok()) == std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+            let bundle = if cfg!(windows) { "awui-tui.exe" } else { "awui-tui" };
+            return original.parent().map(|dir| dir.join(bundle)).filter(|program| program.is_file());
+        }
     }
     None
 }
@@ -104,7 +107,7 @@ pub fn run(request: &ClientRequest, current_exe: &Path, env: &Env, spawner: &mut
         let _ = writeln!(err, "awui tern: the native Tern client is not ported yet, so no JS client is started");
         return 1;
     }
-    let program = if request.client == Client::Atui { linked_native_program(current_exe) } else { None };
+    let program = if request.client == Client::Atui { linked_native_program() } else { None };
     let program = program.or_else(|| tui_program(current_exe, env));
     let Some(program) = program else {
         let _ = writeln!(err, "atui: cannot find awui-tui; build it with `cargo build -p awui-tui` or install it with `awui install tui`");
