@@ -5,8 +5,6 @@
 //! transport yet, so `tern`/`--tern` answer with an explicit refusal instead of
 //! launching Bun. The spawner is injected so tests never need awui-tui built.
 //! The child inherits this terminal, and this process reports its exit status.
-#![allow(dead_code)]
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -120,13 +118,6 @@ pub fn run(request: &ClientRequest, current_exe: &Path, env: &Env, spawner: &mut
             1
         }
     }
-}
-
-/// The editor-free entry: a real child in this terminal. Returns None when the
-/// command line is not a client at all, so the caller can carry on dispatching.
-pub fn run_if_client(args: &[String], argv0: &str, current_exe: &Path, env: &Env, err: &mut dyn Write) -> Option<u8> {
-    let request = client_command(args, argv0)?;
-    Some(run(&request, current_exe, env, &mut ProcessSpawner, err))
 }
 
 #[cfg(test)]

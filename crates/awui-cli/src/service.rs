@@ -8,7 +8,6 @@
 //! marker keeps a foreign unit safe unless --force is given; --print touches
 //! neither the filesystem nor systemd. Other platforms are refused explicitly.
 //! Install paths and systemctl are injected, so tests never touch a real service.
-#![allow(dead_code)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
