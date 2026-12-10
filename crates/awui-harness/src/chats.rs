@@ -3074,7 +3074,11 @@ impl Chats {
                     if let Some(chats) = chats_ref.as_ref().and_then(std::sync::Weak::upgrade)
                         && let Some(hook) = chats.delegate_hook.get().cloned()
                     {
-                        let request = DelegateRequest { brief: brief.clone(), title: Some(title.clone()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: None, completion_group: None, notify: None, now: crate::chats::now_ms(), computer: None, folder: None, link_origin: None };
+                        let (computer,folder) = title.strip_prefix("delegate computer:").map(|target|{
+                    let (computer,folder)=target.split_once(" folder:").unwrap_or((target,""));
+                    (Some(computer.split_whitespace().next().unwrap_or("").to_string()),(!folder.is_empty()).then(||folder.trim().to_string()))
+                }).unwrap_or((None,None));
+                let request = DelegateRequest { brief: brief.clone(), title: Some(title.clone()), harness: None, model: None, thinking_level: None, role: None, access: None, isolation: None, write_scope: None, client_request_id: None, completion_group: None, notify: None, now: crate::chats::now_ms(), computer, folder, link_origin: None };
                         hook(&pump, request);
                     } else {
                         pump.apply(HarnessEvent::Notice { level: NoticeLevel::Error, text: "awui orchestration is not wired on this server".into() });

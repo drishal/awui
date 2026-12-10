@@ -514,7 +514,7 @@ impl OrchestrationService {
             let brief = request.brief.clone(); let title = request.title.clone();
             let (limits, roles) = service.settings();
             let mut context = service.context(parent.clone()).await;
-            let tool = ToolCall::new("delegate_task", serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, computer: None, folder: None }).unwrap_or(Value::Null));
+            let tool = ToolCall::new("delegate_task", serde_json::to_value(awui_orchestrate::tools::DelegateTaskArgs { brief, harness: None, profile: None, model: None, thinking_level: None, permission_mode: None, role: None, title, workspace_id: None, isolation: None, notify: None, client_request_id: None, completion_group: None, write_scope: None, access: None, computer: request.computer, folder: request.folder }).unwrap_or(Value::Null));
             context.limits = limits; context.roles = roles;
             let mut decisions = service.inner.decisions.lock().await;
             let mut services = ToolServices { decisions: Some(std::mem::replace(&mut *decisions, awui_orchestrate::decisions::DecisionStore::memory())), ..Default::default() };
