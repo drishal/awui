@@ -15,3 +15,14 @@ sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# Identity stays in the certificate itself, so links need no separate signed handshake or trust anchor.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+# Ed25519 comes from ring, the backend rustls already links, so the identity, its signatures and the
+# TLS handshake share one audited crypto implementation.
+ring = "0.17"
+# The certificate is generated from the identity key at each start rather than stored; rcgen's ring
+# backend signs it with that same key and adds no second crypto provider.
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+# PEM text for callers that want it, the same `pem` crate rcgen encodes with; DER is the main form.
+pem = "4"
