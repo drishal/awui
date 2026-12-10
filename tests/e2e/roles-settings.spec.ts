@@ -18,7 +18,10 @@ const base = `http://127.0.0.1:${PORT}`;
 test.beforeAll(async () => {
   const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(PORT), AWUI_CONFIG_DIR: path.dirname(configFile), AWUI_HARNESSES: "fake,fake-b", WORKSPACE_ROOTS: path.dirname(project), XDG_STATE_HOME: path.join(dir, "state"), AWUI_HERDR: "0" };
   for (const key of ["HOST", "AUTH_USERNAME", "AUTH_PASSWORD", "AUTH_CREDENTIALS_FILE", "ALLOWED_HOSTS"]) delete env[key];
-  server = spawn(process.execPath, ["dist/server/server/index.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  // Acceptance against the Rust server must also select its binary for this file's own server.
+  server = process.env.AWUI_E2E_SERVER
+    ? spawn(process.env.AWUI_E2E_SERVER, [], { env, stdio: ["ignore", "pipe", "pipe"] })
+    : spawn(process.execPath, ["dist/server/server/index.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(output)), 20_000);

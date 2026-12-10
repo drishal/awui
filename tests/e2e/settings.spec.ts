@@ -24,7 +24,10 @@ async function startServer(directory?: string, withCustom = false, port = PORT, 
   env.PORT = String(port);
   env.XDG_STATE_HOME = path.join(dir, "state");
   env.THEME_FILE = path.join(dir, "none.yaml");
-  const server = spawn(process.execPath, ["dist/server/server/index.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  // As in global-setup.ts, AWUI_E2E_SERVER chooses the Rust server to exercise here too.
+  const server = process.env.AWUI_E2E_SERVER
+    ? spawn(process.env.AWUI_E2E_SERVER, [], { env, stdio: ["ignore", "pipe", "pipe"] })
+    : spawn(process.execPath, ["dist/server/server/index.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`server did not start:\n${out}`)), 20_000);
