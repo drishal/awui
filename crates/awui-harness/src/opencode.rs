@@ -38,6 +38,7 @@ impl Connection {
 
 /// Mutable native state is behind Arcs so prompt/config tasks can synchronize
 /// without duplicating server connections or accidentally mixing session ids.
+struct OwnedToolServer { name:String, config:Value }
 struct ChatState {
     conn: Connection,
     cwd: String,
@@ -56,6 +57,8 @@ struct ChatState {
     tokens: Mutex<u64>,
     streamed: Mutex<String>,
     starting_stream: Mutex<bool>,
+    tool_env: Vec<(String,String)>,
+    tool_servers: Mutex<Option<Vec<OwnedToolServer>>>,
 }
 pub struct OpenCodeChat { shared: Arc<ChatState> }
 
@@ -230,7 +233,7 @@ impl Adapter for OpenCodeAdapter {
         if !matches { return Vec::new(); }
         messages::transcript_of(&read_messages(&connection,native_id))
     }
-    fn open(&self, resume: Option<&str>, cwd: &std::path::Path, _options: crate::types::OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+    fn open(&self, resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
         let Some(conn) = self.connect(cwd) else {
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "OpenCode could not start. Check the CLI and workspace, then reopen this chat.".to_string() });
@@ -252,9 +255,13 @@ impl Adapter for OpenCodeAdapter {
             todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(std::collections::HashMap::new()),
             tokens:Mutex::new(usage.input+usage.cache_read+usage.cache_write+usage.output),
             streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),
+            tool_env: options.tool_env.unwrap_or_default(),
+            tool_servers: Mutex::new(None),
         });
         if resume.is_some() {
-            let _ = state.events.send(HarnessEvent::Session { native_id:state.session.lock().map(|id|id.clone()).unwrap_or_default() });
+            let id=state.session.lock().map(|id|id.clone()).unwrap_or_default();
+            wire_tools(&state,&id);
+            let _ = state.events.send(HarnessEvent::Session { native_id:id });
         }
         start_events(state.clone());
         (Box::new(OpenCodeChat { shared:state }),rx)
@@ -267,6 +274,14 @@ impl LiveChat for BrokenChat { fn native_id(&self) -> String { self.session.clon
 
 
 impl OpenCodeChat {
+    pub fn remove_tools(&self) {
+        let owned=self.shared.tool_servers.lock().unwrap().take().unwrap_or_default();
+        for server in owned {
+            if server.config["type"]!="local" {continue;}
+            let route=format!("/api/experimental/mcp/{}?{}",server.name,location_query(&self.shared.cwd));
+            let _=self.shared.conn.call("DELETE",&route,None);
+        }
+    }
     fn config(&self) -> Value {
         let shared = &self.shared;
         let mut catalog = shared.catalog.lock().map(|catalog|catalog.clone()).unwrap_or_else(|_|json!({"models":[],"agents":[]}));
@@ -290,6 +305,7 @@ impl OpenCodeChat {
             let id = ensure_session(Arc::clone(&shared)).await;
             if id.is_none() { let _ = shared.events.send(HarnessEvent::Settled); return; }
             let id = id.unwrap_or_default();
+            wire_tools(&shared,&id);
             let conn = shared.conn.clone();
             let mut body = json!({"text":text});
             if let Some(delivery) = delivery { body["delivery"] = json!(delivery); }
@@ -339,12 +355,22 @@ impl LiveChat for OpenCodeChat {
     fn prompt(&self, text:String,_source:Option<&'static str>) { self.send(text,None); }
     fn steer(&self,text:String)->bool { self.send(text,Some("steer"));true }
     fn follow_up(&self,text:String)->bool { self.send(text,Some("queue"));true }
+    fn compact(&self,_instructions:Option<&str>)->bool {
+        let id=self.wait_identity();if id.is_empty(){return false}
+        if !self.shared.conn.call("POST",&format!("/api/session/{id}/compact"),Some(json!({}))).is_ok() { return false }
+        let _ = self.shared.events.send(HarnessEvent::Notice {level:NoticeLevel::Info,text:"Compacted conversation".into()});true
+    }
     fn stop(&self) {
         let id = self.wait_identity();
         let connection = self.shared.conn.clone();
         let _ = tokio::task::spawn_blocking(move || { let _=connection.call("POST",&format!("/api/session/{id}/interrupt"),Some(json!({}))); });
     }
+    fn dispose(&self) {
+        let _ = self.stop();
+        self.remove_tools();
+    }
     fn models(&self)->Option<Value> { self.shared.catalog.lock().ok().and_then(|catalog|catalog.get("models").cloned()) }
+    
     fn raw_tool_names(&self) -> bool { true }
     fn config(&self)->Option<Value> { Some(OpenCodeChat::config(self)) }
     fn set_config(&self,_dirty:&Value)->bool {
@@ -431,6 +457,24 @@ fn read_messages(connection:&Connection,native_id:&str)->Vec<Value> {
     response.ok().and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
 }
 
+/// One chat's tools are awui's bridge processes on the shared native server. Every prompt passes
+/// here (including after a restart), so registration cannot become dead when OpenCode loses its set.
+fn wire_tools(shared: &Arc<ChatState>, session_id: &str) {
+    let Some((servers, rules)) = crate::opencode_tools::open_code_tools(&shared.tool_env).or_else(||Some((Vec::new(),vec![crate::opencode_tools::deny_rule()]))) else { return };
+    // Always write this chat's deny first. A chat with no tokens can never reach a different chat's server.
+    if let Err(_) = shared.conn.call("PATCH",&format!("/api/session/{session_id}"),Some(json!({"permissions":rules}))) { return }
+    let mut owned=shared.tool_servers.lock().unwrap();
+    for (name,config) in servers {
+        if owned.as_ref().is_some_and(|servers|servers.iter().any(|owned|owned.name==name)) { continue }
+        let route=format!("/api/experimental/mcp/{name}?{}",crate::opencode::location_query(&shared.cwd));
+        if shared.conn.call("PUT",&route,Some(json!({"type":"local","config":config.clone()}))).is_ok() {
+            owned.get_or_insert_with(Vec::new).push(OwnedToolServer{name,config});
+        } else {
+            eprintln!("awui's tools could not be registered on OpenCode; the chat will continue without them");
+        }
+    }
+}
+
 async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
     loop {
         let waiting = shared.ready.notified();
@@ -458,6 +502,7 @@ async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
             if !id.is_empty() {
                 if let Ok(mut session)=shared.session.lock() { *session=id.clone(); }
                 if let Ok(mut state)=shared.record.lock() { *state=record; }
+                wire_tools(&shared,&id);
                 let _=shared.events.send(HarnessEvent::Session { native_id:id.clone() });
             } else { let _=shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"OpenCode started no session".to_string() }); }
         }
@@ -486,6 +531,11 @@ fn start_events(shared:Arc<ChatState>) {
                 if !belongs(&shared,&event) {continue;}
                 let kind=event.get("type").and_then(Value::as_str).unwrap_or("").to_string();
                 let data=event.get("data").cloned().unwrap_or(Value::Null);
+                if kind=="session.created" {
+                    // Children inherit this chat’s pair; another native session gets only the bare deny.
+                    wire_tools(&shared,data.get("sessionID").and_then(Value::as_str).unwrap_or(""));
+                    continue
+                }
                 let now=chrono_now();
                 if kind=="session.inbox.enqueued" || kind=="session.inbox.delivered" {
                     let mut inbox = shared.inbox.lock().unwrap_or_else(|error|error.into_inner());
@@ -579,7 +629,7 @@ fn start_events(shared:Arc<ChatState>) {
 
 fn belongs(shared:&Arc<ChatState>,event:&Value)->bool {
     let kind=event.get("type").and_then(Value::as_str).unwrap_or("");
-    if !["session.execution.succeeded","session.execution.failed","session.execution.interrupted","session.usage.updated","session.step.started","session.step.ended","session.step.failed","session.text.delta","session.text.ended","session.reasoning.delta","session.reasoning.ended","session.tool.progress","session.tool.called","session.tool.success","session.tool.failed","permission.asked","form.created","session.inbox.enqueued","session.inbox.delivered","session.tool.input.started","session.renamed","session.model.selected","session.agent.selected"].contains(&kind) {return false;}
+    if !["session.created","session.execution.succeeded","session.execution.failed","session.execution.interrupted","session.usage.updated","session.step.started","session.step.ended","session.step.failed","session.text.delta","session.text.ended","session.reasoning.delta","session.reasoning.ended","session.tool.progress","session.tool.called","session.tool.success","session.tool.failed","permission.asked","form.created","session.inbox.enqueued","session.inbox.delivered","session.tool.input.started","session.renamed","session.model.selected","session.agent.selected"].contains(&kind) {return false;}
     let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
     if id.is_empty() {return false;}
     let data=event.get("data").unwrap_or(&Value::Null);
@@ -611,7 +661,7 @@ mod tests {
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
             conn:Connection { child:Arc::new(Mutex::new(None)),base:http::Base{host:"127.0.0.1".into(),port:0,prefix:String::new()},password:String::new() },
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
@@ -653,7 +703,31 @@ mod tests {
         assert!(chat.subagent_transcript(&call_id,"ses_other").is_none());
         let _ = child.kill(); let _=child.wait();
     }
-    #[tokio::test]
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn mcp_servers_are_per_chat_scoped_and_removed(){
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
+        let scratch = crate::testing::Scratch::new("opencode-scoped");
+        let mut child = std::process::Command::new("node").arg(fixture).args(["serve"])
+            .env("OPENCODE_SERVER_PASSWORD","awui-test").env("FAKE_OPENCODE_STATE",scratch.path.join("state.json").to_string_lossy().into_owned())
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
+        let mut first = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
+        let url=first[first.find("http://").expect("URL")..].trim().to_string();
+        let adapter=OpenCodeAdapter::with_external(&url,"awui-test");
+        let env=vec![("AWUI_RENDER_URL".into(),"http://127.0.0.1:4783/api/render".into()),("AWUI_RENDER_TOKEN".into(),"a".repeat(32)),("AWUI_ORCH_URL".into(),"http://127.0.0.1:4783/api/orchestration".into()),("AWUI_ORCH_TOKEN".into(),"b".repeat(32))];
+        let (chat,_events)=adapter.open(None,&scratch.path,crate::types::OpenChat { tool_env:Some(env), ..Default::default() });
+        chat.prompt("hello opencode".into(),None);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while !scratch.path.join("state.json").exists() && std::time::Instant::now()<deadline{tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
+        chat.dispose();
+        let state:Value=serde_json::from_str(&std::fs::read_to_string(scratch.path.join("state.json")).unwrap()).unwrap();
+        assert_eq!(state["mcpAdds"].as_array().unwrap().len(),2);assert_eq!(state["mcpRemoves"].as_array().unwrap().len(),2);
+        assert!(state["mcpAdds"].as_array().unwrap().iter().all(|entry|entry["config"]["type"]=="local"&&entry["config"]["codemode"]==false));
+        let session=state["sessions"].as_object().unwrap().values().next().unwrap();assert_eq!(session["permissions"][0]["action"],"awui-*");assert!(session["permissions"][1]["effect"]=="allow");
+        let _=child.kill();let _=child.wait();
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn the_scripted_server_answers_a_turn_through_the_chat() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-opencode.mjs");
         let scratch = crate::testing::Scratch::new("opencode-turn");
