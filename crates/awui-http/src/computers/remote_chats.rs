@@ -7,7 +7,7 @@ use tokio::sync::{Mutex,broadcast};
 use sha2::Digest as _;
 use awui_link::protocol::*;
 use crate::app::{AppState,error_response,require_grant,trusted_of};
-use super::{ComputerError,Computers,public_id};
+use super::{ComputerError,Computers};
 
 struct Proxy {
     computer:String,

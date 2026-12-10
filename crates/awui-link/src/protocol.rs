@@ -631,7 +631,7 @@ pub struct WorktreeIsolation {
 pub struct TaskAttachRequest {
     pub remote_task_id: String,
     pub after_seq: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if="Option::is_none")]
     pub stream: Option<String>,
 }
 

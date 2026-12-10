@@ -2,7 +2,7 @@
 //! A closed RPC connection is not a settled child: the watch reconnects and reconciles through
 //! `task.attach` and bounded native-session history, so completion wakes the parent once.
 use std::{collections::HashMap, sync::{Arc, RwLock}, time::Duration};
-use awui_link::{protocol::*, rpc::{RpcConnection,RpcError}};
+use awui_link::{protocol::*, rpc::RpcError};
 use awui_orchestrate::{
     lifecycle::{ChatHost, ChildHandle, ChildLaunch, ChildSettled, ChildChatId, HostFuture, OrchestrationError, RemoteHost},
     results::{ChildItem, ChildItemKind},
@@ -10,7 +10,7 @@ use awui_orchestrate::{
 };
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, watch};
-use super::{ComputerError, Computers};
+use super::Computers;
 
 struct RemoteTask {
     data: TaskComputer,
@@ -194,8 +194,3 @@ fn child_item(value:Value)->Option<ChildItem>{
     Some(ChildItem{kind,text:value.get("text").or_else(||value.get("output")).and_then(Value::as_str).unwrap_or("").into(),error:value.get("error").and_then(Value::as_str).map(str::to_string)})
 }
 fn settled(status:&str)->Option<ChildSettled>{match status {"idle"=>Some(ChildSettled::Done),"error"|"disposed"=>Some(ChildSettled::Failed),_=>None}}
-fn remote_error(error:ComputerError)->OrchestrationError {
-    let message=error.message();
-    let (code,detail)=message.split_once(": ").unwrap_or(("link_call_failed",message));
-    OrchestrationError::new(code,detail)
-}
