@@ -102,6 +102,8 @@ impl SettingsView {
 #[derive(Clone, Debug)]
 pub struct SettingsDraft {
     baseline: ServerSettings,
+    /// Original roles for this structured document, so absence and explicit null remain distinct.
+    role_wire: Vec<Value>,
     harnesses: Vec<HarnessStatus>,
     state_folder: Option<String>,
     pub values: SettingsValues,
@@ -114,9 +116,18 @@ pub struct SettingsDraft {
 }
 
 impl SettingsDraft {
+    /// Decode a live Settings document, then retain its exact role entries for the draft PATCH.
+    pub fn from_value(value: Value, harnesses: &[HarnessStatus]) -> Result<Self, serde_json::Error> {
+        let role_wire = roles_from_value(&value);
+        let mut draft = Self::from_responses(serde_json::from_value(value)?, harnesses);
+        draft.role_wire = role_wire;
+        Ok(draft)
+    }
+
     pub fn new(view: &SettingsView) -> Self {
         let values = view.values().clone();
         Self {
+            role_wire: values.orchestration_roles.iter().map(role_wire).collect(),
             baseline: view.server.clone(),
             harnesses: view.harness_statuses.clone(),
             state_folder: view.state_folder.clone(),
@@ -165,6 +176,7 @@ impl SettingsDraft {
         let mut patch = Map::new();
         for key in SCALAR_PATCH_FIELDS {
             let now = match *key {
+                "orchestrationRoles" => Value::Array(self.values.orchestration_roles.iter().enumerate().map(|(index, role)| role_patch(role, self.role_wire.get(index))).collect()),
                 "port" => number(self.port.trim()),
                 "normalizerMinChoiceProbability" => number(self.normalizer_min_choice_probability.trim()),
                 "normalizerMinNoul" => number(self.normalizer_min_noul.trim()),
@@ -176,7 +188,9 @@ impl SettingsDraft {
                 }
                 _ => current.get(*key).cloned().unwrap_or(Value::Null),
             };
-            if now != saved.get(*key).cloned().unwrap_or(Value::Null) {
+            let before = if *key == "orchestrationRoles" { Value::Array(self.baseline.values.orchestration_roles.iter().enumerate().map(|(index, role)| role_patch(role, self.role_wire.get(index))).collect()) } else { saved.get(*key).cloned().unwrap_or(Value::Null) };
+            if now != before {
+                let now = if *key == "orchestrationRoles" { role_defaults_for_changed_roles(now) } else { now };
                 patch.insert((*key).to_string(), now);
             }
         }
@@ -223,7 +237,7 @@ impl SettingsDraft {
 
     /// Return to the last loaded or accepted server values, discarding write-only input too.
     pub fn discard(&mut self) {
-        *self = Self { harnesses: self.harnesses.clone(), ..Self::new(&SettingsView::from_responses(self.baseline.clone(), &self.harnesses)) };
+        *self = Self { harnesses: self.harnesses.clone(), role_wire: self.role_wire.clone(), ..Self::new(&SettingsView::from_responses(self.baseline.clone(), &self.harnesses)) };
     }
 
     /// A successful PUT is the new baseline. Harness status is not guessed from Settings alone:
@@ -232,6 +246,7 @@ impl SettingsDraft {
         if let Some(harnesses) = harnesses {
             self.harnesses = harnesses.to_vec();
         }
+        self.role_wire = response.values.orchestration_roles.iter().map(role_wire).collect();
         self.baseline = response;
         self.discard();
     }
@@ -264,6 +279,44 @@ impl SettingsSaveRefusal {
         };
         Self { message, needs_restart: !current.restart_pending.is_empty() }
     }
+}
+
+fn role_defaults_for_changed_roles(value: Value) -> Value {
+    let Some(roles) = value.as_array() else { return value };
+    Value::Array(roles.iter().map(|role| {
+        let mut object = role.as_object().cloned().unwrap_or_default();
+        // A web role read has defaults in its draft, even when its saved YAML left these optional.
+        object.entry("access").or_insert_with(|| json!("read-only"));
+        object.entry("isolation").or_insert_with(|| json!("none"));
+        for key in ["harness", "model", "thinkingLevel"] { object.entry(key).or_insert(Value::Null); }
+        Value::Object(object)
+    }).collect())
+}
+
+fn roles_from_value(value: &Value) -> Vec<Value> {
+    value.pointer("/values/orchestrationRoles").and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+fn role_wire(role: &awui_client::DelegationRoleSettings) -> Value {
+    // Serde omits optional fields on a raw config read. `rolePatchOf` maps missing access/isolation
+    // to the form defaults and null missing targets, but that is not yet a config write.
+    role_patch(role, None)
+}
+
+fn role_patch(role: &awui_client::DelegationRoleSettings, saved: Option<&Value>) -> Value {
+    let mut object = saved.and_then(Value::as_object).cloned().unwrap_or_default();
+    object.insert("id".to_string(), json!(role.id));
+    object.insert("route".to_string(), json!(role.route));
+    let baseline = saved.and_then(Value::as_object).cloned().unwrap_or_default();
+    if saved.is_none() || role.prompt.is_some() { object.insert("prompt".to_string(), json!(role.prompt.clone().unwrap_or_default())); }
+    if saved.is_none() || role.access.is_some() { object.insert("access".to_string(), json!(role.access.as_ref().map_or("read-only", awui_client::RoleAccess::as_str))); }
+    if saved.is_none() || role.isolation.is_some() { object.insert("isolation".to_string(), json!(role.isolation.as_ref().map_or("none", awui_client::RoleIsolation::as_str))); }
+    for key in ["harness", "model", "thinkingLevel"] {
+        let value = match key { "harness" => &role.harness, "model" => &role.model, _ => &role.thinking_level };
+        if value.is_some() || baseline.get(key).is_some_and(Value::is_null) || saved.is_none() { object.insert(key.to_string(), json!(value)); }
+        else { object.remove(key); }
+    }
+    Value::Object(object)
 }
 
 fn number(text: &str) -> Value {
@@ -380,7 +433,7 @@ const SCALAR_PATCH_FIELDS: &[&str] = &[
     "port", "host", "username", "workspaceRoots", "allowedHosts", "allowedTailscaleUsers",
     "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "font", "tuiIcons",
     "autocollapseSidebar", "showStatusBar", "herdr", "desktopBackground",
-    "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels",
+    "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels", "orchestrationRoles",
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",
     "normalizerEnabled", "normalizerBackend", "normalizerEndpoint", "normalizerJevBaseUrl", "normalizerJevModel", "normalizerCloudflareAccountId",
     "normalizerMinChoiceProbability", "normalizerMinNoul", "normalizerCache", "normalizerTimeoutMs", "normalizerAllowFreeText",
@@ -391,8 +444,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn settings(port: u16) -> ServerSettings {
-        serde_json::from_str(&format!(r#"{{
+    fn settings_text(port: u16) -> String {
+        format!(r#"{{
             "editable": true, "writable": true, "canRestart": false, "launchEditable": true,
             "restartPending": [], "envOverrides": [], "harnessDefaultOrder": ["pi", "claude"], "futureServer": 1,
             "values": {{
@@ -402,6 +455,7 @@ mod tests {
                 "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
                 "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
                 "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
+                "orchestrationRoles": [{{"id":"explorer","route":"Find paths.","harness":null,"model":null,"thinkingLevel":null,"maxDepth":0}}],
                 "acpAgents": [], "harnessLaunch": [], "harnessInstances": [], "modelPrefs": {{}}, "agentProfiles": [],
                 "harnessOrder": ["claude", "pi"], "harnessesOff": [], "harnessCheckMinutes": 0,
                 "normalizerEnabled": false, "normalizerBackend": "local-clef-flash", "normalizerEndpoint": "",
@@ -409,8 +463,10 @@ mod tests {
                 "normalizerMinChoiceProbability": 0.7, "normalizerMinNoul": 0.7, "normalizerCache": true, "normalizerTimeoutMs": null, "normalizerAllowFreeText": false,
                 "hasJevKey": false, "hasCommandCodeKey": false, "hasCloudflareToken": false, "futureValue": {{"kept":true}}
             }}
-        }}"#)).unwrap()
+        }}"#)
     }
+
+    fn settings(port: u16) -> ServerSettings { serde_json::from_str(&settings_text(port)).unwrap() }
 
     fn harness(id: &str, name: &str, available: bool, version: Option<&str>) -> HarnessStatus {
         serde_json::from_value(json!({
@@ -437,6 +493,27 @@ mod tests {
         let round_trip = SettingsDraft::new(&view);
         assert_eq!(round_trip.view().harnesses, view.harnesses, "new(view) keeps availability, names and display details");
         assert_eq!(round_trip.view().state_folder, view.state_folder);
+    }
+
+    #[test]
+    fn saved_roles_seed_and_edit_without_losing_null_targets_or_defaults() {
+        let mut draft = SettingsDraft::from_value(serde_json::from_str(&settings_text(4783)).unwrap(), &harnesses()).unwrap();
+        let role = &draft.values.orchestration_roles[0];
+        assert_eq!(role.id, "explorer");
+        assert_eq!(role.route, "Find paths.");
+        assert_eq!(role.access, None);
+        assert_eq!(role.harness, None);
+        assert_eq!(role.max_depth, Some(0));
+        // An untouched saved document is not a save, and does not invent execution defaults.
+        assert_eq!(draft.patch(), json!({}));
+        draft.values.orchestration_roles[0].prompt = Some("Read only.".into());
+        assert_eq!(draft.patch(), json!({"orchestrationRoles":[{"id":"explorer","route":"Find paths.","prompt":"Read only.","access":"read-only","isolation":"none","harness":null,"model":null,"thinkingLevel":null,"maxDepth":0}]}));
+        draft.values.orchestration_roles[0].harness = Some("fake".into());
+        assert_eq!(draft.patch()["orchestrationRoles"][0]["harness"], "fake");
+        draft.values.orchestration_roles[0].harness = None;
+        assert_eq!(draft.patch()["orchestrationRoles"][0]["harness"], Value::Null);
+        draft.values.orchestration_roles.clear();
+        assert_eq!(draft.patch(), json!({"orchestrationRoles":[]}));
     }
 
     #[test]

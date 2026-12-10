@@ -18,6 +18,7 @@ fn response(port: u16, pending: &[&str]) -> Value {
             "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
+            "orchestrationRoles": [{{"id":"explorer","route":"Find paths.","prompt":"Read only.","access":"read-only","isolation":"none","harness":"pi","model":"acme/good","thinkingLevel":"low","fallbackHarness":null,"maxPerTask":3,"maxConcurrent":1,"maxPerSession":8,"maxDepth":0}}],
             "acpAgents": [], "harnessLaunch": [], "harnessInstances": [], "modelPrefs": {{}}, "agentProfiles": [],
             "harnessOrder": [], "harnessesOff": [], "harnessCheckMinutes": 0,
             "normalizerEnabled": false, "normalizerBackend": "local-clef-flash", "normalizerEndpoint": "",
@@ -82,12 +83,42 @@ fn settings_read_and_save_are_a_get_then_put_with_a_changed_key_document() {
     assert_eq!(read.values.port, 4783);
     assert_eq!(read.extra["futureServer"], json!({"kept":true}));
     assert_eq!(read.values.extra["futureValue"], json!({"kept":true}));
+    let role = &read.values.orchestration_roles[0];
+    assert_eq!(role.id, "explorer");
+    assert_eq!(role.route, "Find paths.");
+    assert_eq!(role.access, Some(awui_client::RoleAccess::ReadOnly));
+    assert_eq!(role.harness.as_deref(), Some("pi"));
+    assert_eq!(role.model.as_deref(), Some("acme/good"));
+    assert_eq!(role.thinking_level.as_deref(), Some("low"));
+    assert_eq!(role.max_per_task, Some(3));
+    assert_eq!(role.max_concurrent, Some(1));
+    assert_eq!(role.max_per_session, Some(8));
+    assert_eq!(role.max_depth, Some(0));
     let saved = client.save_settings(&json!({"normalizerEnabled":true,"harnessesOff":["grok"]})).unwrap();
     assert_eq!(saved.values.port, 4800);
     assert!(saved.can_restart);
     assert_eq!(saved.restart_pending[0], RestartSetting::Port);
     assert_eq!(saved.restart_pending[1], RestartSetting::WorkspaceRoots);
     assert_eq!(saved.restart_pending[2], RestartSetting::Other("futureRestart".into()));
+    server.join().unwrap();
+}
+
+#[test]
+fn raw_settings_keep_nullable_roles_for_a_native_draft_and_rebase() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for method in ["GET", "PUT"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            assert!(read_request(&mut socket).starts_with(&format!("{method} /api/settings ")));
+            reply(&mut socket, "200 OK", &response(4783, &[]).to_string());
+        }
+    });
+    let client = Client::new(base).unwrap();
+    let before = client.settings_value().unwrap();
+    assert_eq!(before["values"]["orchestrationRoles"][0]["fallbackHarness"], Value::Null);
+    assert_eq!(before["values"]["orchestrationRoles"][0]["maxDepth"], 0);
+    assert_eq!(client.save_settings_value(&json!({"orchestrationRoles":before["values"]["orchestrationRoles"].clone()})).unwrap(), before);
     server.join().unwrap();
 }
 

@@ -165,6 +165,17 @@ impl Client {
         self.decode(self.execute(api::endpoints::settings_get(), None))
     }
 
+    /// The same settings response as raw JSON for a native structured editor. The standard
+    /// typed calls above remain unchanged; this keeps explicit null role targets intact.
+    pub fn settings_value(&self) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::settings_get(), None))
+    }
+
+    /// A save response as raw JSON, for rebasing the native structured editor.
+    pub fn save_settings_value(&self, patch: &Value) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::settings_save(patch)?, None))
+    }
+
     /// Save only changed Settings keys. The complete returned document is the next draft baseline.
     pub fn save_settings(&self, patch: &Value) -> Result<api::ServerSettings, ClientError> {
         self.decode(self.execute(api::endpoints::settings_save(patch)?, None))
