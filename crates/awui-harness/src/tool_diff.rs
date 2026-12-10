@@ -398,6 +398,84 @@ pub fn args_diff(args: &Value) -> Option<ToolDiff> {
     None
 }
 
+/// The unified patch an ACP result's old/new text describes (`unifiedDiff`). It remains text here
+/// because the chat also treats the harness's own patch as a document. Bounded by the same limits.
+pub fn unified_diff(path: &str, old: &str, new: &str) -> String {
+    let old = split_lines(old);
+    let new = split_lines(new);
+    let old = old.iter().take(MAX_DIFF_LINES).cloned().collect::<Vec<_>>();
+    let new = new.iter().take(MAX_DIFF_LINES).cloned().collect::<Vec<_>>();
+    let body = line_diff(&old, &new, None);
+    let mut old_count = 0usize;
+    let mut new_count = 0usize;
+    let mut rows = Vec::new();
+    for line in body.into_iter().take(MAX_DIFF_LINES) {
+        match line.kind {
+            "add" => { new_count += 1; rows.push(format!("+{}", line.text)); }
+            "del" => { old_count += 1; rows.push(format!("-{}", line.text)); }
+            "ctx" => { old_count += 1; new_count += 1; rows.push(format!(" {}", line.text)); }
+            _ => {}
+        }
+    }
+    let safe = path.replace(['\r', '\n'], "");
+    let mut text = format!("--- a/{safe}\n+++ b/{safe}\n@@ -1,{old_count} +1,{new_count} @@\n{}", rows.join("\n"));
+    if text.len() > MAX_DIFF_CHARS {
+        let mut cut = MAX_DIFF_CHARS;
+        while !text.is_char_boundary(cut) { cut -= 1; }
+        text.truncate(cut);
+    }
+    text
+}
+
+/// A reported unified patch as the display's aligned lines (`parseUnified` for this module).
+/// Header and count lines are structural, never invented as tool-output text.
+pub fn unified_patch(text: &str) -> Option<ToolDiff> {
+    let mut lines = Vec::new();
+    let mut old_no = 1u32;
+    let mut new_no = 1u32;
+    let mut counting = false;
+    for raw in text.lines() {
+        if raw.starts_with("--- ") || raw.starts_with("+++ ") { continue; }
+        if let Some(header) = raw.strip_prefix("@@ ") {
+            let numbers = header.split_whitespace().collect::<Vec<_>>();
+            old_no = numbers.first().and_then(|part| part.strip_prefix('-')).and_then(|n| n.split(',').next()).and_then(|n| n.parse().ok()).unwrap_or(old_no);
+            new_no = numbers.get(1).and_then(|part| part.strip_prefix('+')).and_then(|n| n.split(',').next()).and_then(|n| n.parse().ok()).unwrap_or(new_no);
+            counting = true;
+            continue;
+        }
+        if raw.starts_with('\\') || raw.is_empty() && !counting { continue; }
+        let Some(first) = raw.chars().next() else { continue };
+        let body = &raw[first.len_utf8()..];
+        let line = match first {
+            '-' => { let line = DiffLine { kind: "del", text: body.to_string(), line: counting.then_some(old_no) }; old_no += 1; line }
+            '+' => { let line = DiffLine { kind: "add", text: body.to_string(), line: counting.then_some(new_no) }; new_no += 1; line }
+            ' ' | '\t' => { let line = DiffLine { kind: "ctx", text: body.to_string(), line: counting.then_some(new_no) }; old_no += 1; new_no += 1; line }
+            _ => continue,
+        };
+        lines.push(line);
+    }
+    let added = lines.iter().filter(|line| line.kind == "add").count();
+    let removed = lines.iter().filter(|line| line.kind == "del").count();
+    ((added + removed) > 0).then_some(ToolDiff { lines, added, removed })
+}
+
+/// The result's own patch, where this adapter has supplied one. Numbered harness patches are
+/// preferred exactly as the reference does; an empty result deliberately produces no diff.
+pub fn result_diff(details: Option<&Value>, output: &str) -> Option<ToolDiff> {
+    if let Some(details) = details {
+        if let Some(patch) = details.get("diff").and_then(Value::as_str).filter(|patch| !patch.trim().is_empty()) {
+            if let Some(diff) = details_diff(details).or_else(|| unified_patch(patch)) { return Some(diff) }
+        }
+    }
+    let trimmed = output.trim_start();
+    if trimmed.starts_with('{') {
+        if let Ok(json) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(patch) = json.get("diff").and_then(Value::as_str) { return unified_patch(patch) }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

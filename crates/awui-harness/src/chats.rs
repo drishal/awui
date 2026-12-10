@@ -1638,7 +1638,8 @@ impl Chat {
             } => {
                 let category = tool_category(&name);
                 let summary = tool_summary(&args);
-                let item = json!({
+                let declared_kind = self.live.tool_kind(&tool_call_id);
+                let mut item = json!({
                     "kind": "tool",
                     "id": tool_call_id,
                     "name": name,
@@ -1651,6 +1652,8 @@ impl Chat {
                     "paths": tool_paths(&args),
                     "at": now_ms(),
                 });
+                // ACP states its coarse kind alongside the call: honor it rather than sniffing its name.
+                if let Some(kind) = declared_kind { item["category"] = json!(kind); item["toolKind"] = json!(kind); }
                 let mut item = item;
                 if self.live.raw_tool_names() && crate::subagents::is_agent_tool(&name) {
                     Self::fold_runs(&mut item,&args);
@@ -1754,6 +1757,7 @@ impl Chat {
                         if let Some(diff) = details
                             .as_ref()
                             .and_then(crate::tool_diff::details_diff)
+                            .or_else(|| crate::tool_diff::result_diff(details.as_ref(), &text))
                             .or_else(|| crate::tool_diff::args_diff(&args))
                         {
                             // `diffStat` beside the diff: the row draws its `+1 −1` badge from that

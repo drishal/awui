@@ -507,6 +507,8 @@ pub trait LiveChat: Send + Sync {
     fn subagent_transcript(&self, _parent: &str, _child: &str) -> Option<Vec<serde_json::Value>> { None }
     /// Whether raw harness tool names reach the generic agent-card fold.
     fn raw_tool_names(&self) -> bool { false }
+    /// An ACP declared coarse category. Kept inside the adapter because not every harness states one.
+    fn tool_kind(&self, _tool_call_id: &str) -> Option<&'static str> { None }
 }
 
 /// One picture a harness's result carried, still base64 as its wire sent it.

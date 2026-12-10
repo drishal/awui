@@ -631,7 +631,7 @@ mod tests {
         chat.send("delegate");
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(3);
         while std::time::Instant::now()<deadline {
-            if chat.status()==crate::chats::Status::Idle {break;}
+            if chat.status()==crate::chats::Status::Idle && chat.items().iter().any(|item|item.get("subagents").and_then(|runs|runs.get("runs")).and_then(Value::as_array).is_some_and(|runs|runs.iter().any(|run|run.get("status")==Some(&json!("done"))))) {break;}
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         let item = chat.items().into_iter().find(|item| item.get("subagents").and_then(|info|info.get("runs")).and_then(Value::as_array).is_some_and(|runs|!runs.is_empty())).expect("a finished delegation");

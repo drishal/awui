@@ -2,6 +2,7 @@
 //! server, in one normalized vocabulary, and the deterministic stand-in the tests
 //! drive. SDK and wire shapes stay inside an adapter.
 pub mod acp;
+pub mod acp_updates;
 pub mod launch;
 pub mod chats;
 pub mod checkpoints;

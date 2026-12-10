@@ -47,6 +47,27 @@ pub fn acp_servers(tools:Option<&Tools>, program:&str) -> Vec<Value> {
     vec![json!({"name":"awui-orchestrate","command":program,"args":["mcp"],"env":{"AWUI_ORCH_TOKEN":tools.token,"AWUI_ORCH_URL":tools.url}})]
 }
 
+/// ACP's session parameters own the token, not the parent's environment.
+pub fn generic_acp_servers(env:&[(String,String)], http:bool) -> Vec<Value> {
+    let mut servers=Vec::new();
+    let render_url=env_pair(env,"AWUI_RENDER_URL");let render_token=env_pair(env,"AWUI_RENDER_TOKEN");
+    if let (Some(url),Some(token))=(render_url,render_token) {
+        servers.push(json!({"name":"awui","type":"stdio","command":std::env::var("NODE_BIN").unwrap_or_else(|_|"node".into()),
+            "args":[crate::acp::extension_file("render-html-mcp.mjs").to_string_lossy().to_string()],
+            "env":[{"name":"AWUI_RENDER_URL","value":url},{"name":"AWUI_RENDER_TOKEN","value":token}]}));
+    }
+    if let (Some(url),Some(token))=(env_pair(env,"AWUI_ORCH_URL"),env_pair(env,"AWUI_ORCH_TOKEN")) {
+        if http {
+            servers.push(json!({"name":"awui-orchestrate","type":"http","url":format!("{url}/mcp"),"headers":[{"name":"Authorization","value":format!("Bearer {token}")}]}));
+        }else{
+            servers.push(json!({"name":"awui-orchestrate","type":"stdio","command":std::env::var("NODE_BIN").unwrap_or_else(|_|"node".into()),
+                "args":[crate::acp::extension_file("orchestrate-mcp.mjs").to_string_lossy().to_string()],
+                "env":[{"name":"AWUI_ORCH_URL","value":url},{"name":"AWUI_ORCH_TOKEN","value":token}]}));
+        }
+    }
+    servers
+}
+
 fn json_literal(text:&str)->String{serde_json::to_string(text).unwrap_or_default()}
 
 #[cfg(test)]
