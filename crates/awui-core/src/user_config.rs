@@ -880,7 +880,7 @@ fn acp_agents(file: &Path, doc: &Value) -> Result<Vec<AcpAgentDef>, UserConfigEr
                 for (name, value) in entries {
                     let Some(name) = name.as_str() else { return Err(type_error(file, &format!("{where_}.env"), "Expected string keys")) };
                     let where_ = format!("{where_}.env.{name}");
-                    if valid_env_name(name).is_err() { return Err(type_error(file, &where_, "must be a variable name: letters, digits, or '_', not starting with a digit")); }
+                    if let Err(message) = valid_harness_env_name(name) { return Err(type_error(file, &where_, message)); }
                     let value = string_at(file, value, &where_)?;
                     if value.chars().count() > 8192 { return Err(type_error(file, &where_, "String must contain at most 8192 character(s)")); }
                     if value.contains('\0') { return Err(type_error(file, &where_, "must not hold a NUL")); }
@@ -912,14 +912,6 @@ pub fn is_acp_agent_id(id: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// A variable name: letters, digits, or '_', not starting with a digit.
-fn valid_env_name(name: &str) -> Result<(), ()> {
-    let mut bytes = name.bytes();
-    let valid = matches!(bytes.next(), Some(first) if first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        && name.len() <= 64;
-    if valid { Ok(()) } else { Err(()) }
-}
 
 /// Every resolved ACP agent: `~/` expands in the command (as the reference does; arguments and
 /// values are passed as written), and an omitted name falls back to the id. Nothing else is
