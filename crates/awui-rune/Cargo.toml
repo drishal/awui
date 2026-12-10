@@ -26,6 +26,8 @@ serde_json = "1"
 awui-api = { path = "../awui-api" }
 awui-client = { path = "../awui-client" }
 awui-view = { path = "../awui-view" }
+# The four words a computer's key reads as (`identity::sas_words`); already in this tree through the desktop's in-process server.
+awui-link = { path = "../awui-link" }
 # Single instance, the in-process server and notifications: the desktop shell's services, toolkit-free.
 awui-desktop = { path = "../awui-desktop" }
 
