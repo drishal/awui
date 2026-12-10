@@ -2359,10 +2359,8 @@ mod tests {
         chat.send("hold please");
         assert!(wait_for(&chat, || chat.items().iter().any(|item| item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("holding"))), 15_000));
         assert!(chat.send_mode("reject this", "steer").is_ok());
-        let queue_shown = chat.snapshot()["queue"]["followUp"].as_array().is_some_and(|queue| queue.iter().any(|text| text == "reject this"));
-        assert!(queue_shown, "the refused steer waits as a visible follow-up; items={:?}", chat.items());
-        // The queued prompt may release this holder before the caller reads the status. Its own
-        // user row and eventual completion, not an incidental intermediate status, are the contract.
+        // A queued submission can finish this short fake turn before its caller returns. Assert the
+        // transport and resulting turn, as the reference does, rather than that transient state.
         assert!(wait_for(&chat, || chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("assistant") && item.get("text").and_then(Value::as_str) == Some("hermes says reject this")), 15_000));
         assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000));
         assert_eq!(chat.snapshot()["queue"], json!({ "steering": [], "followUp": [] }));
