@@ -1202,9 +1202,17 @@ impl Adapter for ClaudeAdapter {
         let resumed = resume.and_then(|id| self.resumed_state(cwd, id));
         if let Err(error) = start(&chat, rpc.as_ref(), fold.as_ref(), resumed, &session) {
             // Startup refused (or the child died): report before disposal, or the fatal notice is lost.
-            let _ = events.send(HarnessEvent::Fatal { message: error });
+            let _ = events.send(HarnessEvent::Fatal { message: error.clone() });
+            let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
             chat.dispose();
             return (Box::new(chat), rx);
+        }
+        // Fast-failing CLIs may exit after `start` succeeded but before its events reach the chat.
+        // Preserve that failure for the consumer that attaches a moment later.
+        if rpc.exited.load(Ordering::SeqCst)
+            && let Some(message) = rpc.exit_message.lock().ok().and_then(|message| message.clone())
+        {
+            let _ = events.send(HarnessEvent::Fatal { message });
         }
         if options.deferred {
             let _ = events.send(HarnessEvent::Settled);
@@ -2038,7 +2046,11 @@ mod tests {
         let session = chat.session_id().unwrap();
         assert!(session.strip_prefix("claude:").unwrap().len() == 36, "session was {session}");
         chat.send("hello there");
-        until(|| chat.status() == Status::Idle && answered(&chat, "claude says hello there")).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !(chat.status() == Status::Idle && answered(&chat, "claude says hello there")) {
+            assert!(std::time::Instant::now() < deadline, "turn never settled; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let kinds: Vec<String> = chat.items().iter().filter_map(|item| item.get("kind").and_then(Value::as_str).map(str::to_string)).collect();
         assert_eq!(kinds, vec!["user", "assistant"], "status={:?} items={:?}", chat.status(), chat.items());
         let answer = &chat.items()[1];
@@ -2426,10 +2438,13 @@ mod tests {
         let adapter = fixture.adapter();
         let chats = Chats::new();
         let chat = chats.create_with_options(&adapter, workspace(&fixture.project()), Some("no-such-session"), Vec::new(), Some(crate::types::OpenChat::default()));
-        until(|| chat.status() == Status::Error).await;
-        let items = chat.items();
-        assert!(items.iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("notice")
-            && item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("No conversation found"))), "items were {items:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !(chat.status() == Status::Error && chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("notice")
+            && item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("No conversation found"))))
+        {
+            assert!(std::time::Instant::now() < deadline, "resume never failed; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2478,9 +2493,11 @@ mod tests {
         let adapter = ClaudeAdapter { program: script.to_string_lossy().to_string(), ..fixture.adapter() };
         let chats = Chats::new();
         let chat = chats.create_with_options(&adapter, workspace(&fixture.project()), None, Vec::new(), Some(crate::types::OpenChat::default()));
-        until(|| chat.status() == Status::Error).await;
-        let text = chat.items().iter().filter_map(|item| item.get("text").and_then(Value::as_str).map(str::to_string)).collect::<Vec<_>>().join(" | ");
-        assert!(text.contains("Invalid API key · Please run /login"), "items were {text}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !(chat.status() == Status::Error && chat.items().iter().any(|item| item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("Invalid API key · Please run /login")))) {
+            assert!(std::time::Instant::now() < deadline, "child exit was not reported; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[test]
