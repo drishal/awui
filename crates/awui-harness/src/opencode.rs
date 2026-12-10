@@ -502,7 +502,6 @@ async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
             if !id.is_empty() {
                 if let Ok(mut session)=shared.session.lock() { *session=id.clone(); }
                 if let Ok(mut state)=shared.record.lock() { *state=record; }
-                wire_tools(&shared,&id);
                 let _=shared.events.send(HarnessEvent::Session { native_id:id.clone() });
             } else { let _=shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"OpenCode started no session".to_string() }); }
         }
@@ -718,7 +717,7 @@ mod tests {
         let (chat,_events)=adapter.open(None,&scratch.path,crate::types::OpenChat { tool_env:Some(env), ..Default::default() });
         chat.prompt("hello opencode".into(),None);
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
-        while !scratch.path.join("state.json").exists() && std::time::Instant::now()<deadline{tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
+        loop {let count=std::fs::read_to_string(scratch.path.join("state.json")).ok().and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).and_then(|v|v["mcpAdds"].as_array().cloned()).map_or(0,|a|a.len());if count==2{break}if std::time::Instant::now()>=deadline{panic!("the shared tools did not register")};tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
         chat.dispose();
         let state:Value=serde_json::from_str(&std::fs::read_to_string(scratch.path.join("state.json")).unwrap()).unwrap();
         assert_eq!(state["mcpAdds"].as_array().unwrap().len(),2);assert_eq!(state["mcpRemoves"].as_array().unwrap().len(),2);
