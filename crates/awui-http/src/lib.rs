@@ -31,6 +31,7 @@ pub(crate) mod review_tools;
 pub mod orchestration;
 mod orchestration_routes;
 pub mod routines;
+pub mod routine_runner;
 pub mod security;
 pub mod session_marks;
 pub mod session_order;

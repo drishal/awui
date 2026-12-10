@@ -9,6 +9,7 @@
 //! rejects other new schedules instead of silently computing the wrong local or zoned time.
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{Request, StatusCode};
@@ -459,16 +460,40 @@ impl Routines {
         Ok(routine)
     }
 
-    /// Note what the routine's newest run came to, so its row says it before a reload.
+    /// `markOutcome` records only the verdict. A claim is the only run-count step,
+    /// so a posted/quiet reply or a precheck skip cannot count a run twice.
     pub async fn mark_outcome(&mut self, id: &str, outcome: Outcome, detail: Option<&str>, at: i64) {
         if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
             record.last_run_at = Some(at);
             record.last_run_outcome = Some(outcome);
-            record.last_run_detail = detail.map(str::to_string);
-            record.runs += 1;
+            record.last_run_detail = crate::routines::detail(detail);
         }
         let _ = awui_core::state::write_json(&self.file, &self.stored()).await;
     }
+
+    pub fn due(&self,now:i64)->Vec<Routine>{self.all().into_iter().filter(|routine|routine.enabled&&routine.halted.is_none()&&routine.next_run_at.is_some_and(|at|at<=now)).collect()}
+
+    /// Spend this slot now so an overlapping tick cannot take it. The next slot
+    /// (or a halt) is stored before work starts; the settled outcome is separate.
+    pub async fn mark_ran(&mut self,id:&str,slot:Option<i64>,at:i64)->Option<Routine>{
+        let record=self.records.iter_mut().find(|record|record.id==id&&record.enabled&&record.halted.is_none()&&record.next_run_at==slot&&slot.is_some_and(|slot|slot<=at))?;
+        record.runs+=1;
+        record.last_run_at=Some(at);
+        if record.max_runs.is_some_and(|cap|record.runs>=cap){
+            record.next_run_at=None;
+            record.halted=Some(format!("stopped after {} run{} (its maxRuns)",record.runs,if record.runs==1{""}else{"s"}));
+        }else{
+            let next=next_run_at(&record.cadence,at);
+            let expired=record.until.is_some_and(|until| next.is_some_and(|next|next>until));
+            if next.is_none(){record.halted=Some(if matches!(record.cadence,Cadence::Once{..}){"ran its one time".to_string()}else{"has no further run".to_string()});}
+            else if expired{record.halted=Some("stopped at its expiry".to_string());}
+            record.next_run_at=if record.halted.is_some(){None}else{next};
+        }
+        let next=record.clone();
+        let _=awui_core::state::write_json(&self.file,&self.stored()).await;
+        Some(next)
+    }
+
 
     /// Remove a known record. A persistence failure follows the reference's swallowed write error.
     pub async fn remove(&mut self, id: &str) -> bool {
@@ -486,7 +511,10 @@ impl Routines {
     }
 }
 
-/// One run in routine-runs.json. `chatId` remains persisted even though the read route may hide it.
+/// A history this process shares with every runtime caller. A late Session event
+/// can therefore hide a waiting routine, and one finalized file trails the verdict.
+pub type SharedRoutineRuns = Arc<tokio::sync::Mutex<RoutineRuns>>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutineRun {
@@ -536,6 +564,11 @@ pub struct RoutineRuns {
 impl RoutineRuns {
     /// Close an interrupted record only when this is a fresh startup (or another explicit
     /// recovery caller). A history GET must not keep rewriting finished timestamps.
+    pub async fn recover_expect_idle(state_dir:&Path)->std::io::Result<()>{
+        let store=Self::open(state_dir).await;
+        store.persist().await
+    }
+
     pub fn read(state_dir: &Path) -> Self {
         Self::load(state_dir, false)
     }
@@ -601,10 +634,13 @@ impl RoutineRuns {
 
     /// Name the chat a started run opened, once it exists.
     pub async fn attach(&mut self, run_id: &str, chat_id: &str, session_id: Option<&str>) {
-        if let Some(run) = self.runs.iter_mut().find(|run| run.id == run_id) {
+        let remembered = if let Some(run) = self.runs.iter_mut().find(|run| run.id == run_id) {
+            if run.chat_id.as_deref() == Some(chat_id) && run.session_id.as_deref() == session_id { return; }
             run.chat_id = Some(chat_id.to_string());
-            run.session_id = session_id.map(str::to_string);
-        }
+            run.session_id = session_id.filter(|session| !session.is_empty() && session.len() <= MAX_SESSION_CHARS).map(str::to_string);
+            run.session_id.clone().map(|session|(session,run.started_at))
+        } else { None };
+        if let Some((session,at))=remembered{self.remember(&session,at);}
         let _ = self.persist().await;
     }
 
@@ -902,7 +938,7 @@ async fn list_routines(State(state): State<AppState>, req: Request<axum::body::B
     if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(json!({ "routines": Routines::open(&state.config().state_dir).all() })).into_response()
+    Json(json!({ "routines": state.routines().lock().await.all() })).into_response()
 }
 
 /// `GET /api/routines/runs`: bounded, newest-first history from routine-runs.json.
@@ -924,9 +960,12 @@ async fn list_runs(State(state): State<AppState>, req: Request<axum::body::Body>
             _ => return crate::app::error_response(StatusCode::BAD_REQUEST, "invalid_request", "limit: must be an integer from 1 to 100", None),
         },
     };
-    let runs = RoutineRuns::read(&state.config().state_dir);
+    let runs = {
+        let history=state.routine_runs().lock().await;
+        history.list(routine_id,limit)
+    };
     let runs: Vec<RoutineRun> = runs
-        .list(routine_id, limit)
+        .into_iter()
         .into_iter()
         .map(|mut run| {
             if run.chat_id.as_ref().is_some_and(|id| state.chats().get(id).is_none()) {
@@ -943,10 +982,10 @@ async fn remove_routine(State(state): State<AppState>, AxumPath(id): AxumPath<St
     if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "routines.manage") {
         return refusal;
     }
-    if !Routines::open(&state.config().state_dir).remove(&id).await {
+    if !state.routines().lock().await.remove(&id).await {
         return crate::app::error_response(StatusCode::NOT_FOUND, "no_routine", "No such routine", None);
     }
-    RoutineRuns::open(&state.config().state_dir).await.forget(&id).await;
+    state.routine_runs().lock().await.forget(&id).await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -1089,6 +1128,22 @@ mod tests {
         }
         assert!(heartbeats.save(("fake", "another", "/project"), "One too many", "Work", MIN_HEARTBEAT_INTERVAL_MS, None, 1_000).await.is_err());
         assert_eq!(heartbeats.len(), MAX_HEARTBEATS);
+    }
+
+    #[tokio::test]
+    async fn a_due_claim_is_once_and_next_slot_is_the_retry(){
+        let dir=TestDir::new("claim-before-launch");
+        let mut store=Routines::open(dir.path());
+        let mut input=once(4_000_000_000_000,"claim");
+        input.cadence=Cadence::Hourly{minute:59};
+        let routine=store.save(input,100).await.unwrap();
+        let claimed=store.mark_ran(&routine.id,routine.next_run_at,routine.next_run_at.unwrap()).await.unwrap();
+        assert_eq!(claimed.runs,1);
+        assert!(claimed.next_run_at.is_some());
+        assert!(store.mark_ran(&routine.id,routine.next_run_at,500).await.is_none());
+        assert!(store.due(499).is_empty());
+        store.mark_outcome(&routine.id,Outcome::Posted,Some("done"),501).await;
+        assert_eq!(store.get(&routine.id).unwrap().runs,1);
     }
 
     #[tokio::test]
@@ -1404,7 +1459,7 @@ async fn save_routine(State(state): State<AppState>, req: Request<axum::body::Bo
     if state.adapter_for(&input.harness_id).is_none() {
         return crate::app::error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
     }
-    let mut routines = Routines::open(&state.config().state_dir);
+    let mut routines = state.routines().lock().await;
     match routines.save(input, now).await {
         Ok(routine) => Json(routine).into_response(),
         Err(message) if message.starts_with("At most ") => crate::app::error_response(StatusCode::CONFLICT, "too_many_routines", &message, None),
@@ -1425,45 +1480,50 @@ async fn launch_routine(state: &AppState, routine: &Routine, prompt: &str) -> Re
     let Some(adapter) = state.adapter_for(&routine.harness_id) else {
         return Err(crate::app::error_response(StatusCode::NOT_FOUND, "unknown_harness", "The routine's harness is not available", None));
     };
-    let workspace = state
-        .workspaces()
-        .get(&routine.workspace_id)
-        .await
-        .map_err(crate::app::workspace_refusal)?;
+    let workspace = state.workspaces().get(&routine.workspace_id).await.map_err(crate::app::workspace_refusal)?;
+    if !routine.precheck.trim().is_empty() {
+        match crate::routine_runner::precheck(&routine.precheck,&workspace.path,crate::routine_runner::PRECHECK_TIMEOUT_MS).await {
+            Ok(())=>{},
+            Err(reason)=>{
+                let mut history=state.routine_runs().lock().await;
+                let run=history.start(routine,epoch_ms()).await.map_err(|message|crate::app::error_response(StatusCode::CONFLICT,"routine_failed",&message,None))?;
+                history.finish(&run.id,Outcome::Skipped,Some(&reason),epoch_ms()).await;
+                drop(history);
+                Routines::open(&state.config().state_dir).mark_outcome(&routine.id,Outcome::Skipped,Some(&reason),epoch_ms()).await;
+                return Err(crate::app::error_response(StatusCode::CONFLICT,"routine_skipped",&reason,None));
+            }
+        }
+    }
     let chats = state.chats().clone();
     let chat = chats.create_with(adapter.as_ref(), workspace, None, Vec::new());
     chat.hide();
     let now = epoch_ms();
-    let mut runs = RoutineRuns::open(&state.config().state_dir).await;
-    let run = runs.start(routine, now).await.map_err(|message| {
+    let runs=state.routine_runs().clone();
+    let run = runs.lock().await.start(routine, now).await.map_err(|message| {
         crate::app::error_response(StatusCode::CONFLICT, "routine_failed", &message, None)
     })?;
     chat.send(prompt);
     let chat_id = chat.chat_id.clone();
     let session = chat.session_id();
-    runs.attach(&run.id, &chat_id, session.as_deref()).await;
+    runs.lock().await.attach(&run.id, &chat_id, session.as_deref()).await;
     // The run's verdict is posted when its chat settles, as the reference's run posts it.
     let state = state.clone();
     let routine_id = routine.id.clone();
     let run_id = run.id.clone();
+    let routine = routine.clone();
+    let records = runs.clone();
+    let observing = state.clone();
+    let task_chat = chat.clone();
     tokio::spawn(async move {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        loop {
-            if std::time::Instant::now() > deadline {
-                break;
-            }
-            match chat.status() {
-                awui_harness::chats::Status::Idle | awui_harness::chats::Status::Error | awui_harness::chats::Status::Disposed => break,
-                _ => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
-            }
+        crate::routine_runner::observe_sessions(&task_chat, &records, &run_id, |session| {
+            observing.session_marks().set_origin(session, "routine");
+        }).await;
+        let (outcome, detail) = crate::routine_runner::settle(&task_chat, &records, &run_id).await;
+        let mut routines = Routines::open(&observing.config().state_dir);
+        routines.mark_outcome(&routine_id, outcome, detail.as_deref(), epoch_ms()).await;
+        if outcome == Outcome::Posted && let Some(text) = detail {
+            observing.notifier().notify(crate::notify::NewNote::done(&task_chat.chat_id, task_chat.session_id(), &routine.name, &text), None);
         }
-        let ok = chat.status() == awui_harness::chats::Status::Idle;
-        let outcome = if ok { Outcome::Posted } else { Outcome::Failed };
-        let at = epoch_ms();
-        let mut runs = RoutineRuns::open(&state.config().state_dir).await;
-        runs.finish(&run_id, outcome, None, at).await;
-        let mut routines = Routines::open(&state.config().state_dir);
-        routines.mark_outcome(&routine_id, outcome, None, at).await;
     });
     Ok((chat_id, run.id))
 }
@@ -1473,7 +1533,7 @@ async fn run_routine(State(state): State<AppState>, AxumPath(id): AxumPath<Strin
     if let Some(refusal) = crate::app::require_grant(&state, crate::app::trusted_of(&req).as_ref(), "routines.manage") {
         return refusal;
     }
-    let Some(routine) = Routines::open(&state.config().state_dir).get(&id) else {
+    let Some(routine) = state.routines().lock().await.get(&id) else {
         return crate::app::error_response(StatusCode::NOT_FOUND, "no_routine", "No such routine", None);
     };
     match launch_routine(&state, &routine, &routine.prompt).await {
@@ -1523,7 +1583,7 @@ async fn routine_hook(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
         Ok(bytes) => bytes,
         Err(_) => return crate::app::error_response(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "The delivery is too large", None),
     };
-    let Some(routine) = Routines::open(&state.config().state_dir).get(&id) else {
+    let Some(routine) = state.routines().lock().await.get(&id) else {
         return crate::app::error_response(StatusCode::NOT_FOUND, "no_hook", "No such webhook", None);
     };
     let Some(hook) = routine.hook.as_ref().and_then(Value::as_object) else {

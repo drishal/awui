@@ -128,6 +128,10 @@ struct Inner {
     /// Recent notifications, subscription keys, and quota readings for the whole app.
     notifier: crate::notify::Notifier,
     limits: std::sync::Arc<crate::limits::Limits>,
+    /// One process-owned history: a routine's session is hidden before and after settlement.
+    routine_runs: crate::routines::SharedRoutineRuns,
+    /// Slot ownership is shared by the timer, manual triggers, and webhook launches.
+    routines: std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>>,
 }
 
 /// The router's shared state.
@@ -239,6 +243,8 @@ impl AppState {
         let _chats = options.chats.clone();
         let notifier = crate::notify::Notifier::open(&options.config.state_dir);
         let limits = std::sync::Arc::new(crate::limits::Limits::open(&options.config.state_dir));
+        let routine_runs = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::RoutineRuns::read(&options.config.state_dir)));
+        let routines = std::sync::Arc::new(tokio::sync::Mutex::new(crate::routines::Routines::open(&options.config.state_dir)));
         let state = Self {
             inner: Arc::new(Inner {                options,
                 normalizer,
@@ -271,9 +277,19 @@ impl AppState {
                 presets: std::sync::Mutex::new(loaded_presets),
                 notifier,
                 limits,
+                routine_runs,
+                routines,
             }),
         };
         state.ensure_pr_watch_polling();
+        let recovered=state.routine_runs().clone();
+        let state_dir=state.config().state_dir.clone();
+        if let Ok(handle)=tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let restored=crate::routines::RoutineRuns::open(&state_dir).await;
+                *recovered.lock().await=restored;
+            });
+        }
         state.install_orchestration_hooks();
         if let Some(service)=state.orchestration(){service.configure_operations(crate::operations::Operations{runner:state.github().clone(),trees:state.inner.options.trees.clone(),board:state.inner.boards.clone(),pr_watches:state.inner.pr_watches.clone(),wake_pr_watches:Arc::new({let inner=std::sync::Arc::downgrade(&state.inner);move||{if let Some(inner)=inner.upgrade(){AppState{inner}.pr_watch_signal();}}})});}
         state
@@ -545,6 +561,8 @@ impl AppState {
     pub fn notifier(&self) -> &crate::notify::Notifier { &self.inner.notifier }
     pub fn limits(&self) -> &std::sync::Arc<crate::limits::Limits> { &self.inner.limits }
 
+    pub fn routines(&self)->&std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>> { &self.inner.routines }
+    pub fn routine_runs(&self)->&crate::routines::SharedRoutineRuns { &self.inner.routine_runs }
     pub fn version(&self) -> &str {
         &self.inner.options.version
     }
@@ -9480,6 +9498,32 @@ fn room_turn_view(id: &str, text: &str, mentions: &[String], direct: &[String], 
 
 fn emit_turn(state: &AppState, room_id: &str, turn: &Value) {
     state.boards().emit_room(room_id, json!({ "type": "turn", "turn": turn }));
+}
+
+async fn start_room_turn(state:AppState,id:String,turn:Value){
+    tokio::spawn(async move{run_room_turn(state,id,turn).await});
+}
+
+/// Called by the routine target without an HTTP request. It queues behind any
+/// existing active turn exactly like the person-facing route below.
+async fn routine_room_post(state:&AppState,id:&str,text:&str)->Result<(),String>{
+    let Some(room)=state.boards().room(id) else{return Err("No such room".to_string())};
+    if room.archived{return Err("This room is archived; its transcript stays readable".to_string())}
+    let direct=room.members.iter().find(|member|member.can_lead).or_else(||room.members.iter().min_by_key(|member|member.rank)).map(|member|member.id.clone()).into_iter().collect::<Vec<_>>();
+    if direct.is_empty(){return Err("This room has no lead: pick one in its members".to_string())}
+    let turn_id=awui_harness::chats::uuid_v4();
+    let turn=room_turn_view(&turn_id,text,&[],&direct,"queued");
+    state.boards().append_records(id,vec![json!({"kind":"user","id":format!("user-{turn_id}"),"turnId":turn_id,"text":text,"mentions":Vec::<String>::new()})]);
+    if state.boards().runtime_of(id).1.is_some(){
+        let mut queue=state.boards().queue_of(id);queue.push(turn);let queue=state.boards().set_queue(id,queue);
+        state.boards().emit_room(id,json!({"type":"queue","queued":queue}));
+        return Ok(())
+    }
+    let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.boards().set_active(id,Some(turn.clone()),Some(stop));
+    emit_turn(state,id,&turn);
+    start_room_turn(state.clone(),id.to_string(),turn).await;
+    Ok(())
 }
 
 /// `POST /api/rooms/{id}/messages { text, mentions, clientId }`: the turn runs asynchronously.
