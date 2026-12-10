@@ -201,7 +201,9 @@ impl ClientCertVerifier for PinnedVerifier {
 
 fn server_config(certificate: &IdentityCertificate, trust: TrustStore) -> Result<Arc<ServerConfig>, TlsError> {
     let verifier = Arc::new(PinnedVerifier { trust });
-    let mut config = ServerConfig::builder_with_protocol_versions(&[&TLS13])
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider).with_protocol_versions(&[&TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(certificate.certificates()?, certificate.private_key()?)?;
     // The identity certificate remains fresh whenever the manager rebuilds its TLS configuration.
@@ -212,7 +214,9 @@ fn server_config(certificate: &IdentityCertificate, trust: TrustStore) -> Result
 
 fn client_config(certificate: &IdentityCertificate, trust: TrustStore) -> Result<Arc<ClientConfig>, TlsError> {
     let verifier = Arc::new(PinnedVerifier { trust });
-    let mut config = ClientConfig::builder_with_protocol_versions(&[&TLS13])
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider).with_protocol_versions(&[&TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(certificate.certificates()?, certificate.private_key()?)?;

@@ -474,6 +474,9 @@ pub struct SessionAttachRequest {
     pub session_id: String,
     /// Null requests a fresh snapshot; otherwise this is the last successfully applied seq.
     pub after_seq: Option<u64>,
+    /// Opaque, bounded name used for this attachment's pushes.
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub stream: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

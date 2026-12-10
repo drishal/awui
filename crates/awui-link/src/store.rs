@@ -29,21 +29,35 @@ pub struct ComputerRecord {
     pub last_seen: Option<i64>,
     #[serde(default)]
     pub revoked: bool,
+    /// Local pause and last known addresses survive a restart; the remote cannot set either.
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// What the other computer lets this server read there; absence preserves older L2 records.
+    #[serde(default)]
+    pub outbound_grant: Option<Grant>,
 }
 
 /// Values needed to create a pin; mutation methods never manufacture timestamps for their callers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewComputer {
     pub id: String,
     pub name: String,
     pub fingerprint: String,
     pub grant: Grant,
     pub created_at: i64,
+    #[doc(hidden)]
+    pub paused: bool,
+    #[doc(hidden)]
+    pub addresses: Vec<String>,
+    #[doc(hidden)]
+    pub outbound_grant: Option<Grant>,
 }
 
 impl NewComputer {
     pub fn new(id: impl Into<String>, name: impl Into<String>, fingerprint: impl Into<String>, level: crate::protocol::Level, created_at: i64) -> Self {
-        Self { id: id.into(), name: name.into(), fingerprint: fingerprint.into(), grant: Grant::new(level), created_at }
+        Self { id: id.into(), name: name.into(), fingerprint: fingerprint.into(), grant: Grant::new(level), created_at, paused: false, addresses: Vec::new(), outbound_grant: None }
     }
 }
 
@@ -128,6 +142,9 @@ impl ComputerStore {
             created_at: new.created_at,
             last_seen: None,
             revoked: false,
+            paused: new.paused,
+            addresses: new.addresses,
+            outbound_grant: new.outbound_grant,
         };
         validate_record(&record)?;
         self.computers.push(record);
@@ -156,6 +173,19 @@ impl ComputerStore {
     /// Revocation retains the record for the UI but makes its grants unusable. Unlink removes it completely.
     pub fn revoke(&mut self, id: &str) -> Result<&ComputerRecord, StoreError> {
         self.change(id, |record| record.revoked = true)
+    }
+
+    pub fn set_paused(&mut self, id: &str, paused: bool) -> Result<&ComputerRecord, StoreError> {
+        self.change(id, |record| record.paused = paused)
+    }
+
+    pub fn update(&mut self, id: &str, name: String, grant: Grant, paused: bool, outbound_grant: Option<Grant>) -> Result<&ComputerRecord, StoreError> {
+        self.change(id, |record| { record.name = name; record.grant = grant; record.paused = paused; record.outbound_grant = outbound_grant; })
+    }
+
+    /// The target stores what this peer may read here, and the reverse grant advertised by link.info.
+    pub fn update_from_peer(&mut self, id: &str, name: String, grant: Grant, outbound_grant: Option<Grant>) -> Result<&ComputerRecord, StoreError> {
+        self.change(id, |record| { record.name = name; record.grant = grant; record.outbound_grant = outbound_grant; })
     }
 
     pub fn unlink(&mut self, id: &str) -> Result<ComputerRecord, StoreError> {

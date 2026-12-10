@@ -6,7 +6,7 @@ use std::{collections::{HashMap, VecDeque}, io, time::{Duration, Instant}, net::
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{net::{TcpListener, TcpStream}, sync::{Mutex as AsyncMutex, Semaphore, broadcast}, task::JoinSet, time::timeout};
-use crate::{cert::IdentityCertificate, identity::{Identity, fingerprint_of_public_key_der}, rpc::{CloseReason, Host, RpcConfig, RpcConnection, RpcIntervals, Trust, UnsupportedHost}, tls::{self, ALPN, Fingerprint, PairingWindow, PeerTrust, TlsError, TrustStore}};
+use crate::{cert::IdentityCertificate, identity::{Identity, fingerprint_of_public_key_der}, rpc::{CloseReason, Host, PeerHost, RpcConfig, RpcConnection, RpcIntervals, Trust, UnsupportedHost}, tls::{self, ALPN, Fingerprint, PairingWindow, PeerTrust, TlsError, TrustStore}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,16 +49,18 @@ pub struct LinkManager {
     certificate: Arc<IdentityCertificate>,
     fingerprint: [u8; 32],
     trust: TrustStore,
-    host: Arc<dyn Host>,
+    host: Arc<dyn PeerHost>,
     config: ManagerConfig,
     computers: Arc<Mutex<HashMap<String, Computer>>>,
     live: Arc<Mutex<HashMap<String, Installed>>>,
     reconnect_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    explicit_dials: Arc<Mutex<std::collections::HashSet<String>>>,
     tasks: AsyncMutex<JoinSet<()>>,
     next_generation: std::sync::atomic::AtomicU64,
     listeners: broadcast::Sender<Presence>,
     stopping: tokio::sync::watch::Sender<bool>,
     listener: AsyncMutex<Option<TcpListener>>,
+    listener_stopping: tokio::sync::watch::Sender<bool>,
     address: Mutex<Option<SocketAddr>>,
     preparation: Arc<Semaphore>,
     admissions: Arc<Mutex<HashMap<IpAddr, Admission>>>,
@@ -66,13 +68,20 @@ pub struct LinkManager {
 
 impl LinkManager {
     pub fn new(identity: Identity, certificate: IdentityCertificate, host: Arc<dyn Host>) -> Self {
+        struct Adapter(Arc<dyn Host>);
+        impl PeerHost for Adapter { fn call(&self, _peer:[u8;32], method:crate::protocol::LinkMethod, params:serde_json::Value) -> std::pin::Pin<Box<dyn Future<Output=Result<serde_json::Value,crate::protocol::LinkError>>+Send+'_>> { self.0.call(method,params) } }
+        Self::with_peer_host(identity,certificate,Arc::new(Adapter(host)))
+    }
+
+    /// One peer-aware constructor for the target's mutable grants and live stream hooks.
+    pub fn with_peer_host(identity: Identity, certificate: IdentityCertificate, host: Arc<dyn crate::rpc::PeerHost>) -> Self {
         let fingerprint = fingerprint_of_public_key_der(identity.public_key_spki());
         let (listeners, _) = broadcast::channel(128);
         Self {
             identity, certificate: Arc::new(certificate), fingerprint, trust: TrustStore::new([], PairingWindow::closed()), host, config: ManagerConfig::default(),
-            computers: Arc::new(Mutex::new(HashMap::new())), live: Arc::new(Mutex::new(HashMap::new())), reconnect_tasks: Arc::new(Mutex::new(HashMap::new())),
+            computers: Arc::new(Mutex::new(HashMap::new())), live: Arc::new(Mutex::new(HashMap::new())), reconnect_tasks: Arc::new(Mutex::new(HashMap::new())), explicit_dials: Arc::new(Mutex::new(std::collections::HashSet::new())),
             tasks: AsyncMutex::new(JoinSet::new()), next_generation: std::sync::atomic::AtomicU64::new(1), listeners,
-            stopping: tokio::sync::watch::channel(false).0, listener: AsyncMutex::new(None), address: Mutex::new(None),
+            stopping: tokio::sync::watch::channel(false).0, listener: AsyncMutex::new(None), listener_stopping: tokio::sync::watch::channel(false).0, address: Mutex::new(None),
             preparation: Arc::new(Semaphore::new(16)), admissions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -113,6 +122,14 @@ impl LinkManager {
         self.computers.lock().expect("link computers lock poisoned").insert(computer.id.clone(), computer);
     }
 
+    pub fn remove_computer(&self, id: &str) {
+        self.computers.lock().expect("link computers lock poisoned").remove(id);
+        let connection = self.live.lock().expect("link live lock poisoned").remove(id);
+        if let Some(connection) = connection { connection.rpc.close(CloseReason::Closed); }
+        if let Some(task) = self.reconnect_tasks.lock().expect("link reconnect lock poisoned").remove(id) { task.abort(); }
+        if let Some(pin) = parse_fingerprint(id) { self.trust.remove(&pin); }
+    }
+
     pub fn pin(&self, fingerprint: [u8; 32]) { self.trust.add(fingerprint); }
 
     /// An explicit pairing connection stays pair-only even when the other side is already pinned.
@@ -125,6 +142,11 @@ impl LinkManager {
     }
 
     pub async fn dial_once(self: &Arc<Self>, address: SocketAddr) -> Result<Arc<RpcConnection>, ManagerError> {
+        if let Some(computer) = self.computers.lock().expect("link computers lock poisoned").values().find(|computer|computer.addresses.contains(&address))
+            && keep_direction(self.fingerprint, computer.pin().unwrap_or(self.fingerprint)) == Direction::Accept
+        {
+            self.explicit_dials.lock().expect("link explicit dials lock poisoned").insert(computer.id.clone());
+        }
         self.dial(address, Trust::Pinned).await
     }
 
@@ -132,8 +154,7 @@ impl LinkManager {
         if *self.stopping.borrow() { return Err(ManagerError::Stopped); }
         if trust == Trust::Pinned
             && let Some(computer) = self.computers.lock().expect("link computers lock poisoned").values().find(|computer| computer.addresses.contains(&address)).cloned()
-                && let Some(rpc) = self.connection(&computer.id)
-                && self.direction(&computer.id) != Some(Direction::Dial) { return Ok(rpc); }
+                && let Some(rpc) = self.connection(&computer.id) { return Ok(rpc); }
         let stream = timeout(self.config.handshake_deadline, TcpStream::connect(address)).await.map_err(|_| ManagerError::Io(io::ErrorKind::TimedOut.into()))??;
         stream.set_nodelay(true)?;
         let config = tls::client_config_for_manager(self.certificate.clone(), self.trust.clone())?;
@@ -150,6 +171,7 @@ impl LinkManager {
     }
 
     pub async fn listen(self: &Arc<Self>, address: SocketAddr) -> Result<SocketAddr, ManagerError> {
+        self.listener_stopping.send_replace(false);
         let mut existing = self.listener.lock().await;
         if existing.is_some() { return Err(ManagerError::AlreadyListening); }
         let listener = TcpListener::bind(address).await?;
@@ -162,7 +184,7 @@ impl LinkManager {
         Ok(address)
     }
 
-    async fn stopping_wait(&self) { let mut state = self.stopping.subscribe(); while !*state.borrow() { if state.changed().await.is_err() { return; } } }
+    async fn listener_stopping_wait(&self) { let mut state = self.listener_stopping.subscribe(); while !*state.borrow() { if state.changed().await.is_err() { return; } } }
 
     async fn accept_loop(self: Arc<Self>) {
         loop {
@@ -171,7 +193,7 @@ impl LinkManager {
                 let Some(listener) = listener.as_mut() else { return; };
                 tokio::select! {
                     incoming = listener.accept() => incoming,
-                    _ = self.stopping_wait() => return,
+                    _ = self.listener_stopping_wait() => return,
                 }
             };
             let Ok((stream, address)) = accepted else { return; };
@@ -222,15 +244,14 @@ impl LinkManager {
     }
 
     pub async fn start(self: &Arc<Self>) {
-        for computer in self.computers.lock().expect("link computers lock poisoned").values().cloned().collect::<Vec<_>>() { self.schedule(computer); }
+        for computer in self.computers.lock().expect("link computers lock poisoned").values().filter(|computer|!computer.addresses.is_empty()).cloned().collect::<Vec<_>>() { self.schedule(computer); }
     }
 
     fn schedule(self: &Arc<Self>, computer: Computer) {
         if self.is_online(&computer.id) || self.reconnect_tasks.lock().expect("link reconnect lock poisoned").contains_key(&computer.id) { return; }
         let Some(remote) = computer.pin() else { return; };
-        // Only the lower fingerprint dials on an established schedule, so both peers retain the same
-        // direction and do not race replacement. Explicit one-sided dials remain valid in either direction.
-        if keep_direction(self.fingerprint, remote) != Direction::Dial { return; }
+        if keep_direction(self.fingerprint, remote) != Direction::Dial
+            && !self.explicit_dials.lock().expect("link explicit dials lock poisoned").contains(&computer.id) { return; }
         let this = self.clone();
         let id = computer.id.clone();
         let task = tokio::spawn(async move { this.reconnect_loop(computer).await; });
@@ -264,19 +285,21 @@ impl LinkManager {
         let fingerprint = Fingerprint(fingerprint);
         if fingerprint.0 == self.fingerprint { return None; }
         if trust == Trust::Pinned && !self.trust.is_pinned(fingerprint.0) { return None; }
+        // An owner-initiated pairing redemption establishes state before the first pinned dial.
+        // Preferred-direction resolution applies only to an already established connection.
         if *self.stopping.borrow() { return None; }
         // Pairing sessions are deliberately not installed as pinned computers, even when a pin exists.
         if trust == Trust::Pairing {
-            return Some(RpcConnection::start(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0)));
+            return Some(RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0)));
         }
         // A preferred incoming dial supersedes a losing dial that this peer already published.
         // The dialer stops its own losing connection when the preferred one appears.
         let (generation, previous, rpc) = {
             let mut live = self.live.lock().expect("link live lock poisoned");
-            if keep_direction(self.fingerprint, fingerprint.0) != direction
-                && live.get(&fingerprint.to_hex()).is_some_and(|entry| !entry.rpc.is_closed()) { return None; }
+            if live.get(&fingerprint.to_hex()).is_some_and(|entry| !entry.rpc.is_closed())
+                && keep_direction(self.fingerprint, fingerprint.0) != direction { return None; }
             let generation = self.next_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let rpc = RpcConnection::start(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0));
+            let rpc = RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust).with_peer(fingerprint.0));
             let previous = live.insert(fingerprint.to_hex(), Installed { rpc: rpc.clone(), generation, direction });
             (generation, previous, rpc)
         };
@@ -314,13 +337,29 @@ impl LinkManager {
         }
     }
 
+    /// Remove only a live transport; the pin and its automatic reconnect schedule remain intact.
+    pub fn disconnect(&self, id: &str) {
+        let rpc = self.connection(id);
+        if let Some(rpc) = rpc { rpc.shutdown(); }
+    }
+
+    pub async fn stop_listener(&self) -> Option<SocketAddr> {
+        let address = self.address();
+        self.listener_stopping.send_replace(true);
+        let listener = self.listener.lock().await.take();
+        *self.address.lock().expect("link address lock poisoned") = None;
+        listener.map(|listener|address.unwrap_or_else(||listener.local_addr().expect("listener address")))
+    }
+
     pub async fn stop(self: &Arc<Self>) {
         if *self.stopping.borrow() { return; }
         self.stopping.send(true).ok();
-        {
-            self.listener.lock().await.take();
-            *self.address.lock().expect("link address lock poisoned") = None;
-        }
+        self.listener_stopping.send_replace(true);
+        let listener = self.listener.lock().await.take();
+        drop(listener);
+        *self.address.lock().expect("link address lock poisoned") = None;
+        // The accept loop holds its listener mutex during select. It must observe this flag before
+        // draining the JoinSet, or shutdown would wait on a mutex it needs to leave the loop.
         for (_, task) in std::mem::take(&mut *self.reconnect_tasks.lock().expect("link reconnect lock poisoned")) { task.abort(); }
         let rpcs = { let mut entries = self.live.lock().expect("link live lock poisoned"); std::mem::take(&mut *entries).into_values().map(|entry| entry.rpc).collect::<Vec<_>>() };
         for rpc in &rpcs { rpc.shutdown(); }
