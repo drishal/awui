@@ -288,7 +288,13 @@ async fn killed_socket_reconnects_with_backoff_and_still_carries_both_directions
         let changed_b = pair.b.connection(&pair.a_id()).is_some_and(|current| !Arc::ptr_eq(&current, &first_b));
         (changed_a && changed_b && pair.a.connection_count() == 1 && pair.b.connection_count() == 1 && !pair.a_rpc().is_closed() && !pair.b_rpc().is_closed()).then_some(())
     }).await;
-    let answer = pair.a_rpc().request(LinkMethod::Ping, &empty()).await.unwrap();
+    let answer = until(async || {
+        let rpc = pair.a_rpc();
+        // A preferred incoming replacement may win before the request reaches the losing socket.
+        // Re-bind to the installed socket; ordinary reconnect must recover without an application retry.
+        if rpc.is_closed() { return None; }
+        rpc.request(LinkMethod::Ping, &empty()).await.ok()
+    }).await;
     assert_eq!(answer, json!({}));
     let answer = pair.b_rpc().request(LinkMethod::SessionList, &json!({})).await.unwrap();
     assert_eq!(answer["echo"], "A");

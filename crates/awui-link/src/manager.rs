@@ -250,10 +250,13 @@ impl LinkManager {
         let key = tls::redeem_key_before_rpc(connection, self.fingerprint, fingerprint.0)?;
         // The verifier uses a shared pairing flag, but ordinary reconnects must still require an actual pin.
         if trust == Trust::Pinned && actual != PeerTrust::Pinned { return Err(TlsError::IdentityRejected.into()); }
-        if trust == Trust::Pairing {
-            return self.install_with_key(tokio_rustls::TlsStream::Client(stream), fingerprint.0, trust, Direction::Dial, key).ok_or(ManagerError::Superseded);
+        let socket = self.install_with_key(tokio_rustls::TlsStream::Client(stream), fingerprint.0, trust, Direction::Dial, key).ok_or(ManagerError::Superseded)?;
+        // A preferred peer's accepted socket may supersede this dial before its response.
+        // Return that winner, not the now-closed socket this call happened to create.
+        if trust == Trust::Pinned {
+            return self.connection(&fingerprint.to_hex()).ok_or(ManagerError::Superseded);
         }
-        self.install_with_key(tokio_rustls::TlsStream::Client(stream), fingerprint.0, trust, Direction::Dial, key).ok_or(ManagerError::Superseded)
+        Ok(socket)
     }
 
     pub async fn listen(self: &Arc<Self>, address: SocketAddr) -> Result<SocketAddr, ManagerError> {
@@ -391,7 +394,12 @@ impl LinkManager {
             let previous = live.insert(fingerprint.to_hex(), Installed { rpc: rpc.clone(), generation, direction });
             (generation, previous, rpc)
         };
-        if let Some(previous) = previous { previous.rpc.close(CloseReason::Superseded); }
+        // A replacement must not leave its manager falsely online until the losing socket's
+        // asynchronous watcher runs. That would suppress reconnect with no usable transport.
+        if let Some(previous) = previous {
+            let _ = self.listeners.send(Presence { computer_id: fingerprint.to_hex(), state: PresenceState::Offline, direction });
+            previous.rpc.close(CloseReason::Superseded);
+        }
         let _ = self.listeners.send(Presence { computer_id: fingerprint.to_hex(), state: PresenceState::Online, direction });
         let this = self.clone();
         let id = fingerprint.to_hex();
