@@ -277,6 +277,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "awui-mesh"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rand 0.9.5",
+ "ring",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "awui-orchestrate"
 version = "0.1.0"
 dependencies = [
