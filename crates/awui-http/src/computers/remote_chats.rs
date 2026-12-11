@@ -11,7 +11,7 @@ use awui_link::protocol::*;
 use crate::app::{AppState,error_response,require_grant,trusted_of};
 use super::{ComputerError,Computers};
 
-struct Proxy {
+pub(crate) struct Proxy {
     computer:String,
     session:String,
     id:String,
@@ -43,6 +43,8 @@ impl RemoteChats {
         let (stopping,_)=tokio::sync::watch::channel(false);
         Self { inner:Arc::new(Mutex::new(HashMap::new())),overview,overview_replay:Arc::new(std::sync::RwLock::new(VecDeque::new())),index:Arc::new(std::sync::RwLock::new(Default::default())),stopping }
     }
+    pub(crate) fn chat_id(proxy:&Arc<Proxy>)->String{proxy.id.clone()}
+    pub(crate) async fn remote_session(&self,id:&str)->Option<(String,String)>{self.proxy(id).await.map(|proxy|(proxy.computer.clone(),proxy.session.clone()))}
     pub fn contains(&self,id:&str)->bool { self.index.read().map(|ids|ids.contains(id)).unwrap_or(false) }
     pub async fn snapshot_images(&self,id:&str)->Option<(String,String)>{
         let proxies=self.inner.lock().await.values().cloned().collect::<Vec<_>>();
@@ -112,7 +114,7 @@ impl RemoteChats {
         if let Ok(mut index)=self.index.write() { for id in removed { index.remove(&id); } }
     }
     async fn proxy(&self,id:&str)->Option<Arc<Proxy>> { self.inner.lock().await.get(id).cloned() }
-    async fn open(&self,service:&Arc<Computers>,cid:&str,sid:&str)->Result<(Arc<Proxy>,Value),ComputerError> {
+    pub(crate) async fn open(&self,service:&Arc<Computers>,cid:&str,sid:&str)->Result<(Arc<Proxy>,Value),ComputerError> {
         if sid.is_empty()||sid.len()>512 { return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_session","The linked session id is invalid")); }
         let record=service.record_remote(cid)?;
         let id=proxy_id(&record.fingerprint,sid);

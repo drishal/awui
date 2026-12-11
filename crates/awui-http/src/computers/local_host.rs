@@ -22,7 +22,7 @@ const MAX_SESSION_ID_CHARS: usize = 512;
 const MAX_MODEL_KEY_CHARS: usize = 512;
 const MAX_ROLE_DESCRIPTION_CHARS: usize = 2_000;
 
-fn refusal(code: ErrorCode, message: impl Into<String>) -> LinkError { LinkError::new(code, message) }
+pub(crate) fn refusal(code: ErrorCode, message: impl Into<String>) -> LinkError { LinkError::new(code, message) }
 fn forbidden(capability: Capability) -> LinkError { refusal(ErrorCode::Forbidden, format!("This computer's grant does not allow {}", capability_name(capability))) }
 fn unsupported(method: &str) -> LinkError { refusal(ErrorCode::Unsupported, format!("{method} is not implemented on this computer")) }
 fn internal() -> LinkError { refusal(ErrorCode::InternalError, "This computer could not read the session") }
@@ -76,10 +76,10 @@ struct SessionRecord {
 
 #[derive(Clone)]
 pub struct LocalComputerHost {
-    state: AppState,
-    grant: Grant,
+    pub(crate) state: AppState,
+    pub(crate) grant: Grant,
     name: Arc<String>,
-    caller: Option<String>,
+    pub(crate) caller: Option<String>,
 }
 
 impl LocalComputerHost {
@@ -91,7 +91,7 @@ impl LocalComputerHost {
     }
     pub fn with_caller(mut self,caller:String)->Self{self.caller=Some(caller);self}
 
-    fn require(&self, capability: Capability) -> Result<(), LinkError> {
+    pub(crate) fn require(&self, capability: Capability) -> Result<(), LinkError> {
         self.grant.allows(capability).then_some(()).ok_or_else(|| forbidden(capability))
     }
 
@@ -205,6 +205,7 @@ impl LocalComputerHost {
         }
         let workspace = source.get("workspace").cloned().unwrap_or_else(|| json!({}));
         source["workspace"] = json!({"id":workspace.get("id").cloned().unwrap_or(Value::Null),"name":workspace.get("name").cloned().unwrap_or(Value::Null)});
+
         if let Some(config) = source.get("config").cloned()
             && let Some(object) = source.as_object_mut()
         {
@@ -350,6 +351,8 @@ impl LocalComputerHost {
     }
 
     fn shared_writes(&self)->Result<SharedWrites,LinkError>{self.state.computers().map(|service|service.writes.clone()).ok_or_else(||refusal(ErrorCode::Conflict,"Linked-computer writes are unavailable"))}
+    pub(crate) fn pace(&self)->super::files::WritePace { self.state.computers().map(|service|service.pace.clone()).unwrap_or_default() }
+    pub(crate) fn caller_of(&self)->Result<String,LinkError>{self.caller.clone().filter(|caller|!caller.is_empty()).ok_or_else(||refusal(ErrorCode::Forbidden,"a handoff needs an authenticated linked computer"))}
 
     fn chats_announce(&self,chat:&Arc<Chat>){self.state.chats().announce(chat);}
 
@@ -656,10 +659,12 @@ impl LocalHost for LocalComputerHost {
                     return Ok(response);
                 }
             }
+            let continued=self.continued_workspace(&request).await?;
             let adapter=self.state.adapter_for(&request.harness_id).filter(|adapter|self.harness_granted(adapter.as_ref())).ok_or_else(||refusal(ErrorCode::NotFound,"The selected harness is not granted on this computer"))?;
             let folder=super::asks::require_path(&self.state,&self.grant,self.caller.as_deref(),Capability::SessionsWrite,"session.open",Path::new(&request.workspace_path)).await?;
             let workspace=self.adapter_workspace(folder.clone());
             if workspace.id!=request.workspace_id{return Err(refusal(ErrorCode::InvalidParams,"workspaceId does not name the granted folder"));}
+            if let Some(continued)=continued.as_deref() && folder!=continued{return Err(refusal(ErrorCode::Forbidden,"The continued worktree is not in the granted folders"));}
             if request.read_only&&!adapter.capabilities().supports_read_only_open{return Err(refusal(ErrorCode::Unsupported,"This harness cannot open read-only"));}
             if let Some(prompt)=request.prompt.as_deref() {bounded_required(prompt,MAX_BRIEF_CHARS,"prompt")?;}
             self.require_permission_mode(request.permission_mode.as_deref())?;
@@ -670,7 +675,9 @@ impl LocalHost for LocalComputerHost {
             if !patch.is_empty() {chat.set_config(&Value::Object(patch)).map_err(|(_,code)|refusal(ErrorCode::InvalidParams,code))?;}
             if let Some(own)=self.state.orchestration() {own.attach_chat(&chat).await;}
             if let Some(caller)=self.caller.as_deref() {
-                let mut lineage=chat.lineage().unwrap_or_else(||json!({}));lineage["origin"]=json!(format!("link:{caller}"));chat.set_lineage(lineage);
+                let mut lineage=chat.lineage().unwrap_or_else(||json!({}));lineage["origin"]=json!(format!("link:{caller}"));
+                if continued.is_some() { lineage["continuedWorktree"]=json!(request.workspace_path.clone());lineage["continuationId"]=json!(request.continuation_id.clone()); }
+                chat.set_lineage(lineage);
             }
             if let Some(prompt)=request.prompt.as_deref() {chat.send_mode(prompt,"normal").await.map_err(command_error_short)?;}
             let attached=self.attach_stream(SessionAttachRequest{session_id:chat.session_id().ok_or_else(||refusal(ErrorCode::Conflict,"The harness has not assigned a session yet"))?,after_seq:None,stream:None}).await?;
@@ -783,16 +790,16 @@ impl LocalHost for LocalComputerHost {
             Ok(SessionUploadResponse{id:token,mime_type:part.mime})
         })
     }
-    unimplemented_method!(fs_stat, FsStatRequest, FsStatResponse);
-    unimplemented_method!(fs_list, FsListRequest, FsListResponse);
-    unimplemented_method!(fs_read, FsReadRequest, FsReadResponse);
-    unimplemented_method!(fs_write, FsWriteRequest, FsWriteResponse);
-    unimplemented_method!(handoff_export, HandoffExportRequest, HandoffExportResponse);
-    unimplemented_method!(handoff_read, HandoffReadRequest, HandoffReadResponse);
-    unimplemented_method!(handoff_begin, HandoffBeginRequest, HandoffBeginResponse);
-    unimplemented_method!(handoff_chunk, HandoffChunkRequest, EmptyResponse);
-    unimplemented_method!(handoff_finish, HandoffFinishRequest, HandoffFinishResponse);
-    unimplemented_method!(handoff_abort, HandoffAbortRequest, EmptyResponse);
+    fn fs_stat(&self,request:FsStatRequest)->HostFuture<'_,FsStatResponse>{Box::pin(async move{self.fs_stat_call(request).await})}
+    fn fs_list(&self,request:FsListRequest)->HostFuture<'_,FsListResponse>{Box::pin(async move{self.fs_list_call(request).await})}
+    fn fs_read(&self,request:FsReadRequest)->HostFuture<'_,FsReadResponse>{Box::pin(async move{self.fs_read_call(request).await})}
+    fn fs_write(&self,request:FsWriteRequest)->HostFuture<'_,FsWriteResponse>{Box::pin(async move{self.fs_write_call(request).await})}
+    fn handoff_export(&self,request:HandoffExportRequest)->HostFuture<'_,HandoffExportResponse>{Box::pin(async move{self.handoff_export_call(request).await})}
+    fn handoff_read(&self,request:HandoffReadRequest)->HostFuture<'_,HandoffReadResponse>{Box::pin(async move{self.handoff_read_call(request).await})}
+    fn handoff_begin(&self,request:HandoffBeginRequest)->HostFuture<'_,HandoffBeginResponse>{Box::pin(async move{self.handoff_begin_call(request).await})}
+    fn handoff_chunk(&self,request:HandoffChunkRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.handoff_chunk_call(request).await})}
+    fn handoff_finish(&self,request:HandoffFinishRequest)->HostFuture<'_,HandoffFinishResponse>{Box::pin(async move{self.handoff_finish_call(request).await})}
+    fn handoff_abort(&self,request:HandoffAbortRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.handoff_abort_call(request).await})}
     unimplemented_method!(term_open, TermOpenRequest, TermOpenResponse);
     unimplemented_method!(term_input, TermInputRequest, EmptyResponse);
     unimplemented_method!(term_resize, TermResizeRequest, EmptyResponse);
@@ -802,6 +809,16 @@ impl LocalHost for LocalComputerHost {
 
     fn catalog_get(&self)->HostFuture<'_,CatalogGetResponse>{
         Box::pin(async move{self.require(Capability::Discover)?;Ok(CatalogGetResponse{harnesses:self.harnesses(),roles:self.roles(),folders:self.folders().into_iter().map(workspace_link).collect()})})
+    }
+    fn continuation(&self,request:ContinuationRequest)->HostFuture<'_,ContinuationResponse>{
+        Box::pin(async move{
+            self.require(Capability::FsRead)?;
+            let record=self.find_record(&request.session_id).await?;
+            let Some(chat)=record.live else{return Err(refusal(ErrorCode::NotFound,"This session was not made by Continue on"))};
+            let Some(lineage)=chat.lineage() else{return Err(refusal(ErrorCode::NotFound,"This session was not made by Continue on"))};
+            let id=lineage.get("continuationId").and_then(Value::as_str).unwrap_or("");
+            Ok(ContinuationResponse{worktree:self.continued_record_for_read(id).await?})
+        })
     }
     fn projects_match(&self,request:ProjectsMatchRequest)->HostFuture<'_,ProjectsMatchResponse>{
         Box::pin(async move{

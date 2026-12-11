@@ -72,6 +72,7 @@ pub enum LinkMethod {
     #[serde(rename = "fs.list")] FsList,
     #[serde(rename = "fs.read")] FsRead,
     #[serde(rename = "fs.write")] FsWrite,
+    #[serde(rename = "handoff.continued")] HandoffContinued,
     #[serde(rename = "handoff.export")] HandoffExport,
     #[serde(rename = "handoff.read")] HandoffRead,
     #[serde(rename = "handoff.begin")] HandoffBegin,
@@ -87,12 +88,12 @@ pub enum LinkMethod {
 }
 
 impl LinkMethod {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::LinkHello, Self::LinkRedeem, Self::LinkRequest, Self::LinkInfo, Self::LinkRevoke, Self::Ping,
         Self::OverviewSubscribe, Self::SessionList, Self::SessionHistory, Self::SessionAttach, Self::SessionDetach,
         Self::CatalogGet, Self::ProjectsMatch, Self::TaskOpen, Self::TaskAttach, Self::TaskCancel, Self::TaskDecision,
         Self::TaskDecisionAnswer, Self::SessionOpen, Self::SessionCommand, Self::SessionUpload,
-        Self::FsStat, Self::FsList, Self::FsRead, Self::FsWrite, Self::HandoffExport, Self::HandoffRead, Self::HandoffBegin,
+        Self::FsStat, Self::FsList, Self::FsRead, Self::FsWrite, Self::HandoffContinued, Self::HandoffExport, Self::HandoffRead, Self::HandoffBegin,
         Self::HandoffChunk, Self::HandoffFinish, Self::HandoffAbort, Self::TermOpen, Self::TermInput,
         Self::TermResize, Self::TermClose, Self::TermAttach, Self::TermList,
     ];
@@ -212,7 +213,7 @@ impl LinkMethod {
             Self::SessionList | Self::SessionHistory | Self::SessionAttach | Self::SessionDetach => Some(Capability::SessionsRead),
             Self::SessionOpen | Self::SessionCommand | Self::SessionUpload => Some(Capability::SessionsWrite),
             Self::ProjectsMatch | Self::TaskOpen | Self::TaskAttach | Self::TaskCancel | Self::TaskDecision | Self::TaskDecisionAnswer => Some(Capability::TaskRun),
-            Self::FsStat | Self::FsList | Self::FsRead | Self::HandoffExport | Self::HandoffRead => Some(Capability::FsRead),
+            Self::FsStat | Self::FsList | Self::FsRead | Self::HandoffContinued | Self::HandoffExport | Self::HandoffRead => Some(Capability::FsRead),
             // A bundle writes files and creates a worktree that runs the continued task.
             Self::FsWrite | Self::HandoffBegin | Self::HandoffChunk | Self::HandoffFinish | Self::HandoffAbort => Some(Capability::FsWrite),
             Self::TermOpen | Self::TermInput | Self::TermResize | Self::TermClose | Self::TermAttach | Self::TermList => Some(Capability::TermOpen),
@@ -717,6 +718,12 @@ pub struct SessionOpenRequest {
     pub permission_mode: Option<String>,
     pub read_only: bool,
     pub client_request_id: Option<String>,
+    /// The already-verified detached worktree made by handoff.finish, when this is Continue on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_upload_id: Option<String>,
+    /// The target's continuation id, recorded for a later ref-only Bring changes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -990,7 +997,19 @@ pub struct HandoffFinishRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffFinishResponse {
     pub worktree: String,
+    /// The server's generated upload receipt; continues cannot substitute a caller-chosen worktree.
+    #[serde(default)]
+    pub upload_id: String,
+    /// The handoff id beneath this server's `.awui/worktrees/continue-<id>` location.
+    #[serde(default)]
+    pub continuation_id: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuationRequest { pub session_id: String }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuationResponse { pub worktree: String }
 
 pub type HandoffAbortRequest = HandoffFinishRequest;
 pub type HandoffAbortResponse = EmptyResponse;
@@ -1120,6 +1139,7 @@ pub trait LocalHost: Send + Sync {
     fn fs_list(&self, request: FsListRequest) -> HostFuture<'_, FsListResponse>;
     fn fs_read(&self, request: FsReadRequest) -> HostFuture<'_, FsReadResponse>;
     fn fs_write(&self, request: FsWriteRequest) -> HostFuture<'_, FsWriteResponse>;
+    fn continuation(&self, request: ContinuationRequest) -> HostFuture<'_, ContinuationResponse>;
     fn handoff_export(&self, request: HandoffExportRequest) -> HostFuture<'_, HandoffExportResponse>;
     fn handoff_read(&self, request: HandoffReadRequest) -> HostFuture<'_, HandoffReadResponse>;
     fn handoff_begin(&self, request: HandoffBeginRequest) -> HostFuture<'_, HandoffBeginResponse>;
