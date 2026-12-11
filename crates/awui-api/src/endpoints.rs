@@ -22,6 +22,10 @@ pub fn patch_computer(id: &str, body: &crate::computers::ComputerPatch) -> Resul
 pub fn revoke_computer(id: &str) -> Result<Req, ApiError> { Req::json(Method::Delete, format!("/api/computers/{}", path_segment(id)), &serde_json::json!({})) }
 pub fn delete_computer(id: &str) -> Req { Req::delete(format!("/api/computers/{}/delete", path_segment(id))) }
 pub fn computer_activity(id: &str) -> Req { Req::get(format!("/api/computers/{}/activity", path_segment(id))) }
+pub fn nearby_computers() -> Req { Req::get("/api/computers/nearby") }
+/// Ask a discovered computer for its four-word comparison, without trusting the advertisement.
+pub fn request_nearby_link(fingerprint: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/nearby/{}/link", crate::http::path_segment(fingerprint)), &serde_json::json!({})) }
+
 pub fn approve_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/approve"), &serde_json::json!({})) }
 pub fn reject_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/decline"), &serde_json::json!({})) }
 pub fn computer_presence() -> Req { Req::get("/api/computers/presence") }
@@ -431,6 +435,20 @@ mod compare_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearby_routes_escape_fingerprints_and_keep_decision_ids() {
+        assert_get_without_body(&nearby_computers(), "/api/computers/nearby");
+        let request = request_nearby_link("fingerprint/one?#").unwrap();
+        assert_eq!(request.method, Method::Post);
+        assert_eq!(request.path, "/api/computers/nearby/fingerprint%2Fone%3F%23/link");
+        assert_eq!(request.body.as_deref(), Some("{}"));
+        for (request, suffix) in [(approve_link_request(7).unwrap(), "approve"), (reject_link_request(7).unwrap(), "decline")] {
+            assert_eq!(request.method, Method::Post);
+            assert_eq!(request.path, format!("/api/computers/requests/7/{suffix}"));
+            assert_eq!(request.body.as_deref(), Some("{}"));
+        }
+    }
 
     #[test]
     fn github_routes_escape_workspace_ids_and_keep_action_bodies() {

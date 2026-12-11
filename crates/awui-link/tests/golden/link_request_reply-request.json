@@ -1,0 +1,25 @@
+{
+  "id": 1,
+  "words": [
+    "amber",
+    "otter",
+    "river",
+    "nine"
+  ],
+  "grant": {
+    "level": "not_allowed",
+    "folders": [],
+    "harnesses": [],
+    "ceiling": null,
+    "maxTasks": null,
+    "askFirst": false
+  },
+  "grants_to_you": {
+    "level": "not_allowed",
+    "folders": [],
+    "harnesses": [],
+    "ceiling": null,
+    "maxTasks": null,
+    "askFirst": false
+  }
+}

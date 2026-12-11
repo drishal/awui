@@ -251,10 +251,12 @@ impl PairingWindow {
     pub fn attempts_remaining(&self) -> u8 { self.code.as_ref().map_or(0, |_| MAX_CODE_ATTEMPTS.saturating_sub(self.attempts)) }
     pub fn is_open(&self, now_ms: i64) -> bool { self.code.as_ref().is_some_and(|code| now_ms >= 0 && now_ms < code.expires_at) }
     pub fn nearby_requests(&self) -> &NearbyRequests { &self.nearby }
+    pub fn grant(&self) -> Grant { self.grant.clone() }
 
     pub fn prune_nearby_requests(&mut self, now_ms: i64) {
         if !self.is_open(now_ms) { self.close(); } else { self.nearby.expire(now_ms); }
     }
+    pub fn take_nearby_request(&mut self,id:u64)->Option<NearbyRequest>{self.nearby.remove(id)}
 
     pub fn nearby_request(&mut self, requester_id: impl Into<String>, name: impl Into<String>, fingerprint: impl Into<String>, now_ms: i64) -> Result<&NearbyRequest, NearbyError> {
         if !self.is_open(now_ms) {

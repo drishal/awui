@@ -202,6 +202,16 @@ impl ClientCertVerifier for PinnedVerifier {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.schemes() }
 }
 
+/// A deliberately outbound-only probe accepts a candidate target key solely to ask its hello,
+/// not to trust it. The manager pins its own discovery admission afterwards.
+#[derive(Debug)]
+struct NearbyVerifier(PinnedVerifier);
+impl ServerCertVerifier for NearbyVerifier {
+    fn verify_server_cert(&self,_:&CertificateDer<'_>,_:&[CertificateDer<'_>],_:&ServerName<'_>,_:&[u8],_:UnixTime)->Result<ServerCertVerified,Error>{Ok(ServerCertVerified::assertion())}
+    fn verify_tls12_signature(&self,message:&[u8],cert:&CertificateDer<'_>,dss:&DigitallySignedStruct)->Result<HandshakeSignatureValid,Error>{ServerCertVerifier::verify_tls12_signature(&self.0,message,cert,dss)}
+    fn verify_tls13_signature(&self,message:&[u8],cert:&CertificateDer<'_>,dss:&DigitallySignedStruct)->Result<HandshakeSignatureValid,Error>{ServerCertVerifier::verify_tls13_signature(&self.0,message,cert,dss)}
+    fn supported_verify_schemes(&self)->Vec<SignatureScheme>{ServerCertVerifier::supported_verify_schemes(&self.0)}
+}
 fn server_config(certificate: &IdentityCertificate, trust: TrustStore) -> Result<Arc<ServerConfig>, TlsError> {
     let verifier = Arc::new(PinnedVerifier { trust });
     #[allow(deprecated)]
@@ -228,6 +238,10 @@ fn client_config(certificate: &IdentityCertificate, trust: TrustStore) -> Result
     // A pinned self-signed identity must not be mistaken for an ordinary resumable web-TLS session.
     config.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(config))
+}
+
+pub fn certificate_fingerprint(cert:&CertificateDer<'_>)->Option<Fingerprint>{
+    Some(Fingerprint(fingerprint_of_public_key_der(ParsedCertificate::try_from(cert).ok()?.subject_public_key_info().as_ref())))
 }
 
 pub struct LinkStream {
@@ -278,6 +292,14 @@ pub async fn dial(address: SocketAddr, certificate: &IdentityCertificate, trust:
     let name = ServerName::try_from("awui-link".to_owned()).map_err(|_| TlsError::Config(Error::General("the fixed link SNI is invalid".into())))?;
     let stream = timeout(HANDSHAKE_DEADLINE, TlsConnector::from(config).connect(name, socket)).await.map_err(|_| TlsError::HandshakeTimeout)??;
     checked_stream(TlsStream::Client(stream), address, &trust).await
+}
+
+pub fn nearby_client_config_for_manager(certificate:Arc<IdentityCertificate>,trust:TrustStore)->Arc<ClientConfig>{
+    let verifier=Arc::new(NearbyVerifier(PinnedVerifier{trust}));
+    #[allow(deprecated)]
+    let provider=std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut config=ClientConfig::builder_with_provider(provider).with_protocol_versions(&[&TLS13]).expect("TLS 1.3 is supported").dangerous().with_custom_certificate_verifier(verifier).with_client_auth_cert(certificate.certificates().expect("identity"),certificate.private_key().expect("identity")).expect("identity TLS config");
+    config.alpn_protocols=vec![ALPN.to_vec()];config.max_fragment_size=Some(16*1024);config.resumption=rustls::client::Resumption::disabled();Arc::new(config)
 }
 
 /// Exposed for testing the framing cap with a raw socket after a normal authenticated handshake.

@@ -460,26 +460,32 @@ impl LocalComputerHost {
             let mut models = BTreeMap::new();
             let mut modes = Vec::new();
             let mut levels = Vec::new();
+            // Model names never come from the caller: the target publishes its own catalog. The
+            // reference fake adapter is the one adapter whose initial catalog lives in config, not a probe.
+            let mut catalogs = Vec::new();
             for workspace in &folders {
-                for catalog in [adapter.project_catalog(Path::new(&workspace.path)), adapter.default_model(Path::new(&workspace.path))].into_iter().flatten() {
-                    for model in catalog.get("models").and_then(Value::as_array).into_iter().flatten() {
-                        let key = model.get("key").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or("");
-                        if key.is_empty() || key.chars().count()>MAX_MODEL_KEY_CHARS { continue; }
-                        let provider = model.get("provider").and_then(Value::as_str).unwrap_or(key.split_once('/').map(|(provider,_)|provider).unwrap_or("")).to_string();
-                        let name = model.get("name").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or(key).to_string();
-                        let model_levels = string_list(model.get("levels").or_else(||model.get("thinkingLevels")));
-                        for level in &model_levels { if !levels.contains(level) { levels.push(level.clone()); } }
-                        models.entry(key.to_string()).or_insert(ModelInfo { key: key.to_string(), provider, name, levels: model_levels });
-                    }
-                    for mode in catalog.get("permissionModes").and_then(Value::as_array).into_iter().flatten() {
-                        let id = mode.as_str().or_else(||mode.get("id").and_then(Value::as_str)).unwrap_or("");
-                        if !id.is_empty() && !modes.contains(&id.to_string()) { modes.push(id.to_string()); }
-                    }
-                    for level in string_list(catalog.get("thinkingLevels")) { if !levels.contains(&level) { levels.push(level); } }
+                catalogs.push(adapter.project_catalog(Path::new(&workspace.path)));
+                catalogs.push(adapter.default_model(Path::new(&workspace.path)));
+            }
+            if adapter.id() == "fake" || adapter.id().starts_with("fake-") { catalogs.push(Some(serde_json::json!({"models":awui_harness::fake::fake_models(), "thinkingLevels":awui_harness::fake::fake_thinking_levels()}))); }
+            for catalog in catalogs.into_iter().flatten() {
+                for model in catalog.get("models").and_then(Value::as_array).into_iter().flatten() {
+                    let key = model.get("key").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or("");
+                    if key.is_empty() || key.chars().count()>MAX_MODEL_KEY_CHARS { continue; }
+                    let provider = model.get("provider").and_then(Value::as_str).unwrap_or(key.split_once('/').map(|(provider,_)|provider).unwrap_or("")).to_string();
+                    let name = model.get("name").and_then(Value::as_str).or_else(||model.get("id").and_then(Value::as_str)).unwrap_or(key).to_string();
+                    let model_levels = string_list(model.get("levels").or_else(||model.get("thinkingLevels")));
+                    for level in &model_levels { if !levels.contains(level) { levels.push(level.clone()); } }
+                    models.entry(key.to_string()).or_insert(ModelInfo { key: key.to_string(), provider, name, levels: model_levels });
                 }
+                for mode in catalog.get("permissionModes").and_then(Value::as_array).into_iter().flatten() {
+                    let id = mode.as_str().or_else(||mode.get("id").and_then(Value::as_str)).unwrap_or("");
+                    if !id.is_empty() && !modes.contains(&id.to_string()) { modes.push(id.to_string()); }
+                }
+                for level in string_list(catalog.get("thinkingLevels")) { if !levels.contains(&level) { levels.push(level); } }
             }
             HarnessInfo { id: adapter.id().into(), display_name: adapter.display_name().into(), available: self.state.harnesses().iter().find(|status|status.id==adapter.id()).is_none_or(|status|status.available), supports_read_only_open: capabilities.supports_read_only_open, permission_modes: modes, models: models.into_values().collect(), thinking_levels: levels }
-        }).collect()
+        }).collect::<Vec<_>>()
     }
 }
 

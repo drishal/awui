@@ -85,7 +85,20 @@ pub struct NearbyRequest {
     pub name: String,
     pub fingerprint: String,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub words: Option<[String;4]>,
 }
+
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct NearbyComputerResponse {
+    pub name:String,
+    pub fingerprint:String,
+    pub address:String,
+}
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct NearbyLinkResponse {pub words:[String;4]}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

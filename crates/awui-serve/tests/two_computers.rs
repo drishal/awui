@@ -1,5 +1,5 @@
 //! The L4 two-computer slice: real HTTP owners, mTLS code redemption and read-only remote SSE.
-use std::{path::PathBuf, time::{Duration, Instant}, future::Future};
+use std::{path::PathBuf, time::{Duration, Instant}, future::Future,sync::Arc,pin::Pin};
 use awui_client::{Client, ComputerLevel, PairingRequest, ComputerPatch, StreamEvent};
 use awui_core::config::{Env, load_config};
 use awui_serve::{Server, serve};
@@ -35,7 +35,7 @@ impl AsyncClient for Client {
 }
 impl TwoComputers {
     async fn start(name:&str)->Self {
-        let root=std::env::temp_dir().join(format!("awui-two-{name}-{}",rand::random::<u64>()));
+        let root=std::env::temp_dir().join(format!("awui-two-{name}-{}-{}",std::process::id(),rand::random::<u64>()));
         for dir in ["a/workspace","b/allowed","outside/private"]{std::fs::create_dir_all(root.join(dir)).unwrap();}
         let a=start(&root,"a").await;let b=start(&root,"b").await;
         let a_client=client(&a).await;let b_client=client(&b).await;
@@ -55,6 +55,17 @@ impl TwoComputers {
         (id,code.code)
     }
     async fn link(&self)->(String,String) { self.link_level(ComputerLevel::RunAgents).await }
+    async fn near_by_computers(&self){
+        let b_address=self.b.app_state().computers().unwrap().manager.address().unwrap();
+        struct StaticDiscovery{hint:Option<awui_link::discovery::DiscoveredComputer>}
+        impl awui_link::discovery::Discovery for StaticDiscovery {
+            fn discover(&self)->Pin<Box<dyn Future<Output=Result<Vec<awui_link::discovery::DiscoveredComputer>,awui_link::discovery::DiscoveryError>>+Send+'_>>{
+                let hint=self.hint.clone();Box::pin(async{Ok(hint.into_iter().collect())})
+            }
+        }
+        let source=Arc::new(StaticDiscovery{hint:Some(awui_link::discovery::DiscoveredComputer::new("B",b_address.to_string()))});
+        self.a.app_state().computers().unwrap().replace_discovery(source);
+    }
     async fn session(&self,project:&str,text:&str)->Value{self.session_optional_settle(project,text,true).await}
     async fn session_optional_settle(&self,project:&str,text:&str,wait:bool)->Value{
         let folder=self.root.join(project);let response=self.b_client.async_create_chat_with_message(&folder.to_string_lossy(),&json!({"harnessId":"fake"}),text).await.unwrap();
@@ -90,6 +101,101 @@ async fn start(root:&PathBuf,side:&str)->Server{
     let server=serve(config,settings,env).await.unwrap();
     let deadline=Instant::now()+Duration::from_secs(5);loop{let healthy={let server=Client::new(format!("http://{}",server.local_addr())).unwrap();call(move||server.health().is_ok()).await};if healthy{break;}assert!(Instant::now()<deadline,"health");tokio::time::sleep(Duration::from_millis(10)).await;}
     server
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn nearby_request_displays_equal_comparison_words_and_approve_pins_both_sides() {
+    let computers=Box::new(TwoComputers::start("nearby-approve").await);
+    computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:None}).await.unwrap();
+    computers.near_by_computers().await;
+    let listed=get(&computers.a,"/api/computers/nearby").await;
+    assert_eq!(listed.0,200,"{listed:?}");
+    assert_eq!(listed.1[0]["name"],"B","{listed:?}");
+    let fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let (status,answer)=http(&computers.a,"POST",&format!("/api/computers/nearby/{fp}/link"),None).await;
+    assert_eq!(status,200,"{answer}");
+    let pending=get(&computers.b,"/api/computers").await.1;
+    assert_eq!(pending["pending"][0]["words"],answer["words"],"{pending} {answer}");
+    let id=pending["pending"][0]["id"].as_u64().unwrap();
+    let (status,approved)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await;
+    assert_eq!(status,200,"{approved}");
+    assert_eq!(approved["grant"]["level"],"see_sessions");
+    let b_view=computers.b_client.async_computers().await.unwrap();
+    assert_eq!(b_view.computers[0].grant.level,ComputerLevel::SeeSessions);
+    assert_eq!(b_view.computers[0].grant.ceiling,Some(awui_client::ComputerCeiling::ReadOnly));
+    let remote_id=computers.a_client.async_computers().await.unwrap().computers.iter().find(|record|record.name=="B").unwrap().id.clone();
+    let session=computers.session("b/allowed","Nearby pinned read").await;
+    let opened=computers.a_client.async_open_remote_session(&remote_id,session["sessionId"].as_str().unwrap()).await.unwrap();
+    assert_eq!(opened["snapshot"]["readOnly"],true);
+    let linked_a=computers.a.app_state().computers().unwrap();
+    let fp_b=computers.b.app_state().computers().unwrap().local_fingerprint();
+    assert!(linked_a.manager.connection(&fp_b).is_some(),"remote link must be pinned and online");
+    assert_eq!(opened["snapshot"]["harnessId"],"fake");
+    let (status,again)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await;
+    assert_eq!(status,404,"a second decision cannot use the consumed approval: {again}");
+    assert!(computers.a_client.async_computers().await.unwrap().computers.iter().any(|c|c.name=="B"));
+    let local_fp=computers.a_client.async_computers().await.unwrap().this_computer.fingerprint;
+    assert_eq!(computers.b_client.async_computers().await.unwrap().computers[0].id,local_fp[..8]);
+    let listed=get(&computers.a,"/api/computers/nearby").await;
+    assert!(listed.1.as_array().is_some_and(|array|array.is_empty()),"closed B still answered hello: {listed:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn nearby_client_hooks_and_window_close_never_authorize_the_wrong_socket() {
+    let computers=TwoComputers::start("nearby-hooks").await;
+    computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:None}).await.unwrap();
+    computers.near_by_computers().await;
+    let nearby={let client=computers.a_client.clone();call(move||client.nearby_computers()).await.unwrap()};
+    assert_eq!(nearby.len(),1);assert_eq!(nearby[0].name,"B");
+    let fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let answer={let client=computers.a_client.clone();let fp=fp.clone();call(move||client.link_nearby_computer(&fp)).await.unwrap()};
+    assert_eq!(answer.words.len(),4);
+    let state=computers.b_client.async_computers().await.unwrap();let id=state.pending[0].id;
+    let linked={let client=computers.b_client.clone();call(move||client.approve_link_request(id)).await.unwrap()};
+    assert_eq!(linked.grant.ceiling,Some(awui_client::ComputerCeiling::ReadOnly));
+    assert!(computers.a_client.async_computers().await.unwrap().computers.iter().any(|c|c.name=="B"));
+    assert_eq!(computers.b_client.async_computers().await.unwrap().computers.len(),1);
+    assert_eq!(get(&computers.a,"/api/computers/nearby").await.0,200);
+    assert_eq!(http(&computers.b,"POST",&format!("/api/computers/requests/999999/approve"),None).await.0,404);
+    computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:Some(30)}).await.unwrap();
+    computers.b_client.async_close_pairing().await.unwrap();
+    assert_eq!(http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await.0,404);
+    assert_eq!(get(&computers.a,"/api/computers/nearby").await.1.as_array().map_or(0,Vec::len),0);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn nearby_decline_leaves_no_pin_on_either_side_and_hello_stops() {
+    let computers=Box::new(TwoComputers::start("nearby-decline").await);
+    computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:None}).await.unwrap();
+    computers.near_by_computers().await;
+    assert_eq!(get(&computers.a,"/api/computers/nearby").await.1[0]["name"],json!("B"));
+    let fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let (status,_) = http(&computers.a,"POST",&format!("/api/computers/nearby/{fp}/link"),None).await;
+    assert_eq!(status,200);
+    let pending=get(&computers.b,"/api/computers").await.1;
+    assert_eq!(pending["pending"][0]["name"],json!("A"));
+    let id=pending["pending"][0]["id"].as_u64().unwrap();
+    let (status,answer)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/decline"),None).await;
+    assert_eq!(status,200,"{answer}");
+    assert!(computers.a_client.async_computers().await.unwrap().computers.is_empty());
+    assert!(computers.b_client.async_computers().await.unwrap().computers.is_empty());
+    assert!(get(&computers.b,"/api/computers").await.1["pending"].as_array().unwrap().is_empty());
+    let (status,again)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await;
+    assert_eq!(status,404,"expired or already-decided requests cannot be approved twice: {again}");
+    let listed=get(&computers.a,"/api/computers/nearby").await;
+    assert!(listed.1.as_array().is_some_and(|list|list.is_empty()),"closed window still answers hello: {listed:?}");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn nearby_window_refuses_the_seventeenth_pending_request_without_pinning() {
+    let code=awui_link::pairing::LinkCode::mint("B","ab".repeat(32),vec!["127.0.0.1:4784".into()],1_000_000).unwrap();
+    let mut window=awui_link::pairing::PairingWindow::open(code,awui_link::grants::Grant::new(awui_link::protocol::Level::SeeSessions));
+    for index in 0..awui_link::pairing::MAX_NEARBY_REQUESTS {
+        window.nearby_request(format!("request-{index}"),format!("Computer {index}"),format!("{index:02x}").repeat(32),0).unwrap();
+    }
+    let error=window.nearby_request("seventeenth",format!("Out of space"),"cd".repeat(32),0).unwrap_err();
+    assert_eq!(error,awui_link::pairing::NearbyError::Full);
+    assert_eq!(window.nearby_requests().len(),awui_link::pairing::MAX_NEARBY_REQUESTS);
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
@@ -325,6 +431,25 @@ async fn invalid_codes_grant_patch_and_overview_delta_are_enforced() {
 
     assert!(stream.contains("computer"),"{stream}");assert!(stream.contains("fake:"),"{stream}");
 }
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_start_catalog_comes_only_from_the_target_project_and_harness(){
+    let computers=TwoComputers::start("start-catalog").await;
+    let (cid,_)=computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let (status,catalog)=get(&computers.a,&format!("/api/computers/{cid}/catalog")).await;
+    assert_eq!(status,200,"{catalog:?}");
+    let harness=&catalog["harnesses"][0];
+    assert_eq!(harness["id"],"fake");
+    assert!(harness["models"].as_array().unwrap().iter().any(|model|model["key"]=="fake/echo"),"{catalog:?}");
+    // The linking code grants B's root; it gives no nonexistent `allowed` folder.
+    let workspace=adapter_workspace(&computers.root,"b");
+    assert_eq!(catalog["folders"][0]["path"].as_str(),Some(std::path::Path::new(&workspace.path).canonicalize().unwrap().to_string_lossy().as_ref()));
+    let sid=computers.session("b/allowed","tool").await["sessionId"].as_str().unwrap().to_string();
+    let opened=computers.a_client.async_open_remote_session(&cid,&sid).await.unwrap();
+    assert_eq!(opened["snapshot"]["harnessId"],"fake");
+    assert!(opened["snapshot"]["config"]["models"].as_array().unwrap().iter().any(|model|model["key"]=="fake/echo"),"target model config missing: {opened:?}");
+}
+
 async fn remote_proxy(computers:&TwoComputers,text:&str)->(String,String,String){
     let session=computers.session_optional_settle("b/allowed",text,!text.contains("halfdone")).await;
     let sid=session["sessionId"].as_str().unwrap().to_string();

@@ -7,8 +7,7 @@ use axum::{Json, Router, extract::{Path as HttpPath, Request, State}, http::Stat
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use awui_core::user_config::UserConfig;
-use awui_link::{audit::{Audit,AuditEvent}, cert::IdentityCertificate, grants::Grant, identity::Identity, manager::{Computer as PeerComputer,LinkManager,ManagerConfig,ReconnectIntervals}, pairing::{LinkCode,PairingWindow as PairingState}, protocol::*, rpc::{PeerHost,RpcConnection}, store::{ComputerRecord,ComputerStore,NewComputer}, tls::Fingerprint};
-use awui_link::discovery::CommandRunner as _;
+use awui_link::{discovery::{CommandRunner as _,MdnsService,TailscaleProbe,MdnsProbe},audit::{Audit,AuditEvent}, cert::IdentityCertificate, grants::Grant, identity::Identity, manager::{Computer as PeerComputer,LinkManager,ManagerConfig,ReconnectIntervals}, pairing::{LinkCode,PairingWindow as PairingState}, protocol::*, rpc::{PeerHost,RpcConnection}, store::{ComputerRecord,ComputerStore,NewComputer}, tls::Fingerprint};
 use crate::app::{AppState, error_response, object_body, require_grant, trusted_of};
 
 pub mod asks;
@@ -19,6 +18,7 @@ pub mod local_host;
 pub mod remote_chats;
 pub mod remote_host;
 pub mod sessions_merge;
+mod nearby;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_FOLDERS: usize = 64;
@@ -64,6 +64,8 @@ pub struct Computers {
     store: Mutex<ComputerStore>,
     pairing: Mutex<Option<PairingState>>,
     outbound_pairing: tokio::sync::Mutex<()>,
+    nearby:nearby::Nearby,
+    nearby_peers:Mutex<HashMap<[u8;32],String>>,
     revoke_lock: tokio::sync::Mutex<()>,
     audit: Arc<Mutex<Audit>>,
     pub remotes: remote_chats::RemoteChats,
@@ -88,7 +90,7 @@ impl Computers {
             let host: Arc<dyn PeerHost> = Arc::new(ComputerPeerHost(weak.clone()));
             let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, redeem_audit: Some({ let audit = transport_audit.clone(); Arc::new(move |event| audit.lock().expect("audit lock poisoned").record_best_effort(event)) }), ..Default::default() });
             let (stopping, _) = tokio::sync::watch::channel(false);
-            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
+            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
         });
         for record in store_records(&this) { this.install(&record); }
         Ok(this)
@@ -122,11 +124,20 @@ impl Computers {
         self.manager.stop().await;
     }
 
+    pub fn replace_discovery(&self,discovery:Arc<dyn awui_link::discovery::Discovery>){*self.nearby.discovery.write().expect("nearby discovery lock poisoned")=discovery;}
     fn pairing_lock(&self) -> std::sync::MutexGuard<'_, Option<PairingState>> { self.pairing.lock().expect("pairing lock poisoned") }
     fn pairing(&self) -> Option<PairingView> { self.pairing_lock().as_ref().and_then(|pairing| pairing.code()).map(|code| PairingView { expires_at: code.expires_at }) }
     fn update_pairing_window(&self) {
-        let open = self.pairing_lock().as_ref().is_some_and(|window| window.is_open(now_ms()));
-        if open { self.manager.pairing_window().open(); } else { self.manager.pairing_window().close(); }
+        let now_open = self.pairing_lock().as_ref().is_some_and(|window| window.is_open(now_ms()));
+        if now_open {self.manager.pairing_window().open();self.restart_advertisement();}else {self.manager.pairing_window().close();self.nearby.advertisement.lock().expect("nearby advertisement lock poisoned").take();self.nearby.incoming.lock().expect("nearby incoming lock poisoned").clear();}
+    }
+    fn restart_advertisement(&self) {
+        let Some(address)=self.manager.address()else{return};
+        if self.settings.reachable_on.as_deref()!=Some("network") {return}
+        match self.nearby.advertiser.register(&self.owner_name(),&self.local_fingerprint(),address){
+            Ok(guard)=>{*self.nearby.advertisement.lock().expect("nearby advertisement lock poisoned")=Some(guard)},
+            Err(error)=>self.record(AuditEvent::new("link.discovery").outcome("error").detail(error.to_string())),
+        }
     }
     async fn open_pairing(self:&Arc<Self>, grant: Grant, ttl: Option<u64>) -> Result<PairingResponse, ComputerError> {
         if self.pairing_lock().is_some() { return Err(ComputerError::new(StatusCode::CONFLICT,"pairing_open","Close the current linking code before making another")); }
@@ -138,7 +149,7 @@ impl Computers {
         if !(30..=86_400).contains(&ttl) { return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_pairing","The linking code lifetime must be between 30 seconds and 24 hours")); }
         let code = LinkCode::mint(self.owner_name.lock().expect("owner name lock poisoned").clone(), computer_fingerprint(self.manager.as_ref()), vec![address.to_string()], now_ms()+(ttl*1000) as i64).map_err(|_| ComputerError::new(StatusCode::BAD_REQUEST,"invalid_pairing","The linking settings cannot make a valid code"))?;
         let response = PairingResponse { code: code.encoded(), expires_at: code.expires_at, qr_png: None };
-        *pairing=Some(PairingState::open(code,grant));
+        *pairing=Some(PairingState::open(code,grant.clone()));
         drop(pairing); self.update_pairing_window();
         self.record(AuditEvent::new("link.code").outcome("allow"));
         Ok(response)
@@ -341,8 +352,9 @@ impl ComputerPeerHost {
         if record.revoked || record.paused {return Err(LinkError::new(ErrorCode::Forbidden,"This computer is paused or unlinked"));}
         Ok(record.grant.clone())
     }
-    fn hello(service:&Arc<Computers>)->Result<LinkHelloResponse,LinkError>{
+    fn hello(service:&Arc<Computers>,peer:[u8;32])->Result<LinkHelloResponse,LinkError>{
         if !service.pairing_lock().as_ref().is_some_and(|pairing|pairing.is_open(now_ms())) {return Err(LinkError::new(ErrorCode::NotLinked,"No linking window is open"));}
+        service.nearby_peers.lock().expect("nearby peers lock poisoned").insert(peer,service.owner_name());
         Ok(LinkHelloResponse{name:service.owner_name(),fp:computer_fingerprint(service.manager.as_ref())})
     }
     async fn redeem(service:&Arc<Computers>,channel:awui_link::rpc::RedeemChannel)->Result<LinkRedeemResponse,LinkError>{
@@ -366,11 +378,14 @@ impl PeerHost for ComputerPeerHost {
     fn redeem(&self,channel:awui_link::rpc::RedeemChannel)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
         let this=self.0.clone();Box::pin(async move {let service=ComputerPeerHost(this).service()?;let peer=channel.peer();let result=Self::redeem(&service,channel).await?;serde_json::to_value(result).map_err(internal).inspect_err(|_|{service.record(AuditEvent::new("link.redeem").computer(Fingerprint(peer).to_hex()).outcome("deny").detail("could not encode redemption"));})})
     }
-    fn call(&self,peer:[u8;32],method:LinkMethod,params:Value)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
-        let this=self.0.clone();Box::pin(async move {
+    fn nearby_request(&self,peer:[u8;32],params:Value,rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        let service=self.service();Box::pin(async move {Computers::incoming(service?,peer,rpc,params).await})
+    }
+    fn supports_nearby(&self)->bool { true }
+    fn call(&self,peer:[u8;32],method:LinkMethod,params:Value)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {        let this=self.0.clone();Box::pin(async move {
             let service=ComputerPeerHost(this).service()?;
             match method {
-                LinkMethod::LinkHello=>return serde_json::to_value(Self::hello(&service)?).map_err(internal),
+                LinkMethod::LinkHello=>return serde_json::to_value(Self::hello(&service, peer)?).map_err(internal),
                 LinkMethod::LinkRedeem=>return Err(LinkError::new(ErrorCode::InvalidParams,"The redemption must be verified on its TLS channel")),
                 LinkMethod::LinkRequest=>return Err(LinkError::new(ErrorCode::Unsupported,"Nearby linking is implemented in a later package")),
                 LinkMethod::LinkRevoke=>{
@@ -387,6 +402,30 @@ impl PeerHost for ComputerPeerHost {
             if let Some(cap)=method.capability()&&!grant.allows(cap){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow this call"));}
             let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name()).with_caller(Fingerprint(peer).to_hex());
             awui_link::rpc::dispatch_local(&host,method,params).await
+        })
+    }
+    fn nearby_decision(&self,peer:[u8;32],request:LinkApprovalsRequest)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        let this=self.0.clone();Box::pin(async move {
+            let service=ComputerPeerHost(this).service()?;
+            let fp=Fingerprint(peer).to_hex();
+            let pending=service.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").get(&peer).cloned();
+            let Some(pending)=pending else {return Err(LinkError::new(ErrorCode::NotFound,"No nearby request is waiting for this decision"))};
+            let words=awui_link::pairing::sas_words(&service.manager.fingerprint(),&peer);
+            if request.words!=words {return Err(LinkError::new(ErrorCode::Forbidden,"comparison words differ"))}
+            if request.grant.level==Level::NotAllowed {
+                service.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").remove(&peer);
+                service.manager.retire_nearby(&pending.rpc);pending.rpc.close(awui_link::rpc::CloseReason::Closed);service.manager.pairing_window().close();service.manager.clear_nearby_permissions();
+                return serde_json::to_value(EmptyResponse{}).map_err(internal)
+            }
+            if pending.rpc.is_closed(){return Err(LinkError::new(ErrorCode::NotLinked,"The original nearby request is closed"));}
+            service.manager.approve_nearby(&pending.rpc)?;
+            service.manager.promote_nearby(&pending.rpc)?;
+            service.manager.pairing_window().close();service.manager.clear_nearby_permissions();
+            let record=ComputerRecord{id:fp.clone(),name:pending.name.clone(),fingerprint:fp.clone(),grant:run_joiner_grant(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:Some(request.grants_to_you.into())};
+            service.insert(record.clone()).map_err(|e|LinkError::new(ErrorCode::Conflict,e.message))?;
+            service.install(&record);
+            if let Some(pending)=service.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").remove(&peer){service.manager.retire_nearby(&pending.rpc);service.manager.clear_nearby_permissions();}
+            Ok(serde_json::to_value(EmptyResponse{}).map_err(internal)?)
         })
     }
     /// Relay ordinary incremental events; reset through bounded history instead of sending an
@@ -468,6 +507,7 @@ pub fn routes()->Router<AppState>{
         .route("/api/chats/{id}/bring-back",post(continue_on::bring_back))
         .route("/api/sessions/@{cid}/{sid}/open",post(remote_chats::open))
         .route("/api/computers/{id}/catalog",get(catalog))
+        .merge(nearby::routes())
 }
 fn service(state:&AppState)->Result<Arc<Computers>,Response>{state.computers().cloned().ok_or_else(||error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None))}
 fn settings(state:&AppState,req:&Request)->Result<(),Response>{require_grant(state,trusted_of(req).as_ref(),"settings.manage").map_or(Ok(()),Err)}
@@ -480,12 +520,12 @@ pub(crate) fn remote_refusal(state:&AppState,req:&Request,id:&str)->Option<Respo
     Some(error_response(StatusCode::FORBIDDEN,"remote_chat_paths","A linked chat cannot fork, rewind, hand off, or run local project commands",None))
 }
 
-async fn list(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};Json(ComputersResponse{this_computer:service.self_view(),computers:service.views(),pairing:service.pairing(),pending:service.asks.cards().into_iter().map(|ask|serde_json::to_value(ask).unwrap_or(Value::Null)).collect()}).into_response()}
+async fn list(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};Json(ComputersResponse{this_computer:service.self_view(),computers:service.views(),pairing:service.pairing(),pending:service.nearby_views()}).into_response()}
 async fn catalog(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{
     if let Err(error)=settings(&state,&req){return error}
-    let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)}
+    let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};
     let record=match service.record_remote(&id){Ok(record)=>record,Err(error)=>return error.into_response()};
-    match service.call(&record.fingerprint,LinkMethod::CatalogGet,&EmptyRequest{}).await {Ok(value)=>Json(value).into_response(),Err(error)=>error.into_response()}
+    match service.call::<_,CatalogGetResponse>(&record.fingerprint,LinkMethod::CatalogGet,&EmptyRequest{}).await {Ok(value)=>Json(value).into_response(),Err(error)=>error.into_response()}
 }
 async fn presence(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}match service(&state){Ok(service)=>Json(service.records().iter().filter_map(|record|service.computer_info(&record.fingerprint)).collect::<Vec<_>>()).into_response(),Err(error)=>error}}
 async fn get_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let service=match service(&state){Ok(service)=>service,Err(error)=>return error};let record=match service.record_by_id(&id){Ok(record)=>record,Err(error)=>return error.into_response()};match service.view(&record){Ok(view)=>Json(view).into_response(),Err(error)=>error.into_response()}}
@@ -504,8 +544,8 @@ async fn link(State(state):State<AppState>,req:Request)->Response{if let Err(err
 async fn patch_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let body=match object_body(req,MAX_REQUEST_BYTES).await{Ok(body)=>body,Err(error)=>return error};let patch:ComputerPatch=match serde_json::from_value(body){Ok(patch)=>patch,Err(_)=>return invalid("The computer patch is invalid")};match service.patch(&id,patch){Ok(record)=>Json(record).into_response(),Err(error)=>error.into_response()}}
 async fn revoke_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}match service(&state){Ok(service)=>match service.unlink(&id).await{Ok(())=>Json(json!({"deleted":true})).into_response(),Err(error)=>error.into_response()},Err(error)=>error}}
 async fn delete_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{revoke_computer(State(state),HttpPath(id),req).await}
-async fn approve(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let decision=if id.starts_with("ask-"){service.asks.decide(&id,true)}else{return ComputerError::new(StatusCode::NOT_IMPLEMENTED,"nearby_not_ported","Nearby approval is implemented in L12").into_response()};if !decision{return ComputerError::new(StatusCode::NOT_FOUND,"unknown_approval","No pending approval with that id").into_response()}Json(json!({"decided":true})).into_response()}
-async fn decline(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let decided=if id.starts_with("ask-"){service.asks.decide(&id,false)}else{return ComputerError::new(StatusCode::NOT_IMPLEMENTED,"nearby_not_ported","Nearby approval is implemented in L12").into_response()};if !decided{return ComputerError::new(StatusCode::NOT_FOUND,"unknown_approval","No pending approval with that id").into_response()}Json(json!({"decided":true})).into_response()}
+async fn approve(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};if id.starts_with("ask-"){if !service.asks.decide(&id,true){return ComputerError::new(StatusCode::NOT_FOUND,"unknown_approval","No pending approval with that id").into_response()};return Json(json!({"decided":true})).into_response()};let Ok(id)=id.parse::<u64>()else{return not_found().into_response()};match service.decide(id,true).await{Ok(Some(record))=>Json(record).into_response(),Ok(None)=>not_found().into_response(),Err(error)=>error.into_response()}}
+async fn decline(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};if id.starts_with("ask-"){if !service.asks.decide(&id,false){return ComputerError::new(StatusCode::NOT_FOUND,"unknown_approval","No pending approval with that id").into_response()};return Json(json!({"decided":true})).into_response()};let Ok(id)=id.parse::<u64>()else{return not_found().into_response()};match service.decide(id,false).await{Ok(Some(_))=>not_found().into_response(),Ok(None)=>Json(json!({"declined":true})).into_response(),Err(error)=>error.into_response()}}
 async fn activity(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let record=match service.record_by_id(&id){Ok(record)=>record,Err(error)=>return error.into_response()};let text=tokio::fs::read_to_string(service.state.config().state_dir.join("link").join("audit.jsonl")).await.unwrap_or_default();let events=text.lines().rev().filter_map(|line|serde_json::from_str::<Value>(line).ok()).filter(|event|event.get("computer").and_then(Value::as_str).is_none_or(|fp|fp==record.fingerprint)).take(100).collect::<Vec<_>>();Json(json!({"tasks":[],"events":events})).into_response()}
 
 fn internal(error:serde_json::Error)->LinkError{LinkError::new(ErrorCode::InternalError,format!("Could not encode response: {error}"))}
@@ -576,7 +616,7 @@ struct SelfComputer{name:String,enabled:bool,reachable_on:Option<String>,port:u1
 struct PairingView{expires_at:i64}
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
-struct ComputersResponse{#[serde(rename="self")]this_computer:SelfComputer,computers:Vec<Computer>,pairing:Option<PairingView>,pending:Vec<Value>}
+struct ComputersResponse{#[serde(rename="self")]this_computer:SelfComputer,computers:Vec<Computer>,pairing:Option<PairingView>,pending:Vec<awui_api::NearbyRequest>}
 #[derive(Debug,Clone,PartialEq,Serialize,serde::Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct Computer{id:String,name:String,nickname:Option<String>,state:ComputerState,grant:GrantDto,paused:bool,created_at:i64,last_seen:Option<i64>,addresses:Vec<String>,extra:std::collections::BTreeMap<String,Value>}

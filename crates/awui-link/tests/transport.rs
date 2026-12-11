@@ -121,6 +121,73 @@ async fn only_the_three_prepin_methods_reach_an_open_window_and_none_after_it_cl
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nearby_decisions_require_a_pairing_connection_and_a_discovered_identity() {
+    let pair = TwoComputers::start().await;
+    pair.pair().await;
+    let decision = json!({"id":0,"words":["a","b","c","d"]});
+    for method in [LinkMethod::LinkRequestReply,LinkMethod::LinkRequestDecision] {
+        assert!(matches!(pair.a_rpc().request(method,&decision).await,Err(RpcError::Link(ref error)) if error.code==ErrorCode::MethodNotFound));
+    }
+    let pair = TwoComputers::start().await;
+    pair.b.pairing_window().open();
+    let identity=Identity::generate();let client=Arc::new(LinkManager::new(identity.clone(),IdentityCertificate::for_identity(&identity).unwrap(),Arc::new(TestHost {name:"stranger",hanging:false,invocations:Arc::new(Mutex::new(vec![]))})));
+    client.pairing_window().open();
+    let (rpc,_)=client.dial_pairing(pair.b.address().unwrap()).await.unwrap();
+    // Pairing transport and the target's authenticated caller alone do not create requester trust.
+    assert_eq!(rpc.request_typed::<_,Value>(LinkMethod::LinkHello,&empty()).await.unwrap()["echo"],"B");
+    let (_,_)=client.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    assert!(client.nearby_permissions(pair.b.fingerprint()));
+    let (other,_)=client.dial_pairing(pair.b.address().unwrap()).await.unwrap();
+    assert!(!client.nearby_permissions(pair.b.fingerprint()));
+    let _=other;
+    let (rpc,_)=client.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    let denied:Result<Value,_>=rpc.request_typed(LinkMethod::LinkRequestDecision,&decision).await;
+    assert!(matches!(denied,Err(RpcError::Link(ref error)) if error.code==ErrorCode::MethodNotFound));
+    client.stop().await;pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approved_pairing_sockets_promote_only_the_original_once() {
+    let pair=TwoComputers::fast().await;
+    pair.a.pairing_window().open();pair.b.pairing_window().open();
+    let (outgoing,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    let (other,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    let owner=pair.a.identity().fingerprint();
+    let peer=awui_link::manager::parse_fingerprint(&owner).unwrap();
+    let incoming=until(async||pair.b.pairing_for(peer)).await;
+    pair.a.approve_nearby(&outgoing).unwrap();
+    pair.b.approve_nearby(&incoming).unwrap();
+    pair.a.promote_nearby(&outgoing).unwrap();
+    pair.a.promote_nearby(&outgoing).unwrap_err();
+    pair.b.promote_nearby(&incoming).unwrap();
+    pair.b.promote_nearby(&incoming).unwrap_err();
+    pair.a.promote_nearby(&other).unwrap_err();
+    pair.a.retire_nearby(&outgoing);
+    assert!(Arc::ptr_eq(&outgoing,&pair.a.connection(&pair.b_id()).unwrap()));
+    let answer=outgoing.request_typed::<_,Value>(LinkMethod::SessionList,&empty()).await.unwrap();
+    assert_eq!(answer["echo"],"B");
+    pair.a.pairing_window().close();
+    pair.a.promote_nearby(&outgoing).unwrap_err();
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nearby_promotion_refuses_wrong_peer_expiry_decline_and_repeated_approval() {
+    let pair=TwoComputers::fast().await;
+    pair.a.pairing_window().open();pair.b.pairing_window().open();
+    let (rpc,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    assert!(rpc.approve_nearby([9;32]).is_err());
+    pair.a.approve_nearby(&rpc).unwrap();
+    pair.a.approve_nearby(&rpc).unwrap_err();
+    pair.a.approve_nearby(&rpc).unwrap_err();
+    pair.a.pairing_window().close();
+    pair.a.promote_nearby(&rpc).unwrap_err();
+    let (unapproved,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    assert!(unapproved.request_typed::<_,Value>(LinkMethod::SessionList,&empty()).await.is_err());
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simultaneous_dials_keep_the_lower_fingerprint_connection() {
     let pair = TwoComputers::fast().await;
     pair.a.add_computer(Computer::new(pair.b.fingerprint(), pair.b.address().unwrap()));

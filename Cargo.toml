@@ -36,6 +36,8 @@ base64 = "0.22"
 hmac = "0.12"
 subtle = "2"
 rand = "0.9"
+# A temporary LAN advertisement should use DNS-SD directly, without adding a second discovery service.
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 scrypt = "0.11"
 serde_norway = "0.9"
 libc = "0.2"
