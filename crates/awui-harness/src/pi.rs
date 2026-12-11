@@ -28,6 +28,16 @@ pub struct PiChat {
 impl PiChat {
     fn method(&self, name: &str, fields: Value) -> Result<Value, String> { self.rpc.call(name, fields) }
     fn cached_state(&self) -> Option<Value> { self.fold.lock().ok().and_then(|fold| fold.state.clone()) }
+    /// rpiv-todo survives compaction and codemode by persisting custom session entries,
+    /// not transcript results. A present `tasks` array is authoritative even when empty.
+    fn persisted_todos(&self) -> Option<Vec<TodoItem>> {
+        if let Some(todos) = self.fold.lock().ok().and_then(|fold| fold.todos.clone()) { return Some(todos) }
+        let entries = self.method("get_entries",json!({})).ok()?;
+        let entries = entries.get("entries").and_then(Value::as_array)?;
+        let persisted = crate::todos::pi_entries(entries)?;
+        if let Ok(mut fold) = self.fold.lock() { fold.todos = Some(persisted.clone()); }
+        Some(persisted)
+    }
     pub(crate) fn state_is_running(&self) -> bool {
         if self.fold.lock().ok().is_some_and(|fold| fold.state.as_ref().and_then(|state| state.get("isStreaming")).and_then(Value::as_bool) == Some(true)) { return true }
         self.method("get_state",json!({})).ok().and_then(|state| state.get("isStreaming").or_else(|| state.get("streaming")).and_then(Value::as_bool)).unwrap_or(false)
@@ -137,6 +147,7 @@ impl LiveChat for PiChat {
     }
     fn todos(&self) -> Vec<TodoItem> {
         let state = self.method("get_state",json!({})).ok().or_else(|| self.cached_state());
+        if !self.omp && let Some(todos) = self.persisted_todos() { return todos }
         if self.omp {
             state.and_then(|state| state.get("todoPhases").and_then(Value::as_array).cloned()).map(|phases| {
                 let mut out = Vec::new();

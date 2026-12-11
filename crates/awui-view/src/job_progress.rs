@@ -18,15 +18,32 @@ pub struct JobProgress {
     pub active: usize,
     /// Backgrounded runs keep going while the chat is idle.
     pub mode: String,
+    /// This counter includes command jobs, not just subagents.
+    pub shell_jobs: bool,
 }
 
 /// Totals over the chat's current items. Inline runs count only while the chat is busy and their call
 /// is open; a background run counts only within the latest turn, so the strip never outlives its work.
 pub fn job_progress(items: &[ChatItem], busy: bool) -> Option<JobProgress> {
     let latest_turn = items.iter().rposition(|item| matches!(item, ChatItem::User(_))).unwrap_or(0);
-    let mut progress = JobProgress { total: 0, running: 0, queued: 0, done: 0, failed: 0, stopped: 0, active: 0, mode: "inline".into() };
+    let mut progress = JobProgress { total: 0, running: 0, queued: 0, done: 0, failed: 0, stopped: 0, active: 0, mode: "inline".into(), shell_jobs: false };
+
     for (index, item) in items.iter().enumerate() {
         let ChatItem::Tool(item) = item else { continue };
+        // Kendex's rows are genuine background work. They count even when the chat is
+        // idle and after settle, in their latest turn only: the job, not the model, is live.
+        if index >= latest_turn && let Some(jobs) = item.extra.get("jobs").and_then(Value::as_array).filter(|jobs| !jobs.is_empty()) {
+            let mut saw_running = false;
+            for job in jobs {
+                let status = job.get("status").and_then(Value::as_str).unwrap_or("");
+                if !matches!(status,"running"|"done"|"failed"|"stopped") { continue }
+                progress.total += 1;
+                match status { "running" => progress.running += 1, "done" => progress.done += 1, "failed" => progress.failed += 1, _ => progress.stopped += 1 }
+                saw_running |= status == "running";
+            }
+            if saw_running { progress.shell_jobs = true; progress.mode = "background".into(); }
+            continue
+        }
         let Some(info) = item.extra.get("subagents") else { continue };
         let background = info.get("background").and_then(Value::as_bool) == Some(true);
         if if background { index < latest_turn } else { !busy || item.status != "running" } { continue; }
@@ -53,7 +70,11 @@ pub fn job_progress(items: &[ChatItem], busy: bool) -> Option<JobProgress> {
 
 /// The strip's one line: the moving jobs lead; queued/done/failed/stopped counts follow as metadata.
 pub fn job_line(progress: &JobProgress) -> JobLine {
-    let noun = if progress.mode == "background" { "jobs" } else { "agents" };
+    let noun = match progress.mode.as_str() {
+        "background" if progress.shell_jobs && progress.total == 1 && progress.running == 1 && progress.queued == 0 => "background job",
+        "background" => "jobs",
+        _ => "agents",
+    };
     let (count, state) = if progress.running > 0 { (progress.running, "running") } else { (progress.queued, "queued") };
     let states = [
         (progress.queued > 0 && progress.running > 0).then(|| format!("{} queued", progress.queued)),
@@ -106,6 +127,19 @@ mod tests {
         assert_eq!(job_line(&p), JobLine { label: "1 running jobs".into(), meta: "".into() });
         let queued = job_progress(&[tool("t1", vec![run("a", "pending"), run("b", "pending")], true, "running")], true).unwrap();
         assert_eq!(job_line(&queued), JobLine { label: "2 queued jobs".into(), meta: "".into() });
+    }
+
+    #[test]
+    fn native_background_shells_survive_settle_and_replay_without_busy_permission() {
+        let ChatItem::Tool(mut script) = tool("script", vec![], false, "done") else { panic!("tool") };
+        script.extra.insert("jobs".into(), json!([{"id":"bg-1","kind":"shell","label":"cargo test","status":"running"}]));
+        let live = job_progress(&[user("u1"),ChatItem::Tool(script.clone())],false).unwrap();
+        assert_eq!(live.mode,"background");
+        assert!(live.shell_jobs);
+        assert_eq!((live.total,live.running,live.active),(1,1,1));
+        assert_eq!(job_line(&live).meta,"");
+        script.extra.insert("jobs".into(), json!([{"id":"bg-1","kind":"shell","label":"cargo test","status":"done"}]));
+        assert!(job_progress(&[user("u1"),ChatItem::Tool(script)],false).is_none());
     }
 
     #[test]

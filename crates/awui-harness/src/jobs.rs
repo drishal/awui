@@ -150,15 +150,18 @@ fn bg_task(raw: &Value) -> Option<BackgroundJob> {
         let command = text(raw.get("command"));
         if command.is_empty() { id.clone() } else { command }
     };
+    let status = status_of(&text(raw.get("status")));
     Some(BackgroundJob {
         id,
-        kind: "task",
-        status: status_of(&text(raw.get("status"))),
+        // Kendex's bg_task runs shell commands, not delegated agents. The protocol's
+        // `task` kind is reserved for a spawned agent task.
+        kind: "shell",
+        status,
         label: one_line(&label, LABEL_CHARS),
         title: (!title.is_empty()).then(|| one_line(&title, TITLE_CHARS)),
         output: None,
         started_at: raw.get("startedAt").and_then(Value::as_i64),
-        ended_at: raw.get("endedAt").and_then(Value::as_i64),
+        ended_at: (status != "running").then(|| raw.get("updatedAt").or_else(|| raw.get("endedAt"))).flatten().and_then(Value::as_i64),
         exit_code: raw.get("exitCode").and_then(Value::as_i64),
         widget: raw.get("widget").filter(|value| value.is_object()).cloned(),
         duration_ms: raw.get("durationMs").and_then(Value::as_i64),
@@ -325,6 +328,16 @@ pub fn jobs_from_call(name: &str, args: &Value, details: Option<&Value>, output:
     None
 }
 
+/// Kendex's background-task state and event messages carry the same whole task record.
+/// Keeping that conversion here lets live completion and persisted history report one row.
+pub fn kendex_reports(custom_type: Option<&str>, details: Option<&Value>) -> Vec<BackgroundJob> {
+    if custom_type != Some("kendex-background-tasks:event") { return Vec::new() }
+    let Some(task) = details.and_then(|details| details.get("task")) else { return Vec::new() };
+    let Some(mut job) = bg_task(task) else { return Vec::new() };
+    job.output = details.and_then(|details| details.get("outputTail")).and_then(Value::as_str).filter(|output| !output.is_empty()).map(tail);
+    vec![job]
+}
+
 /// Merge a job reporting in into the row a client already shows: the report wins on
 /// what it carries, and the earlier row keeps what the report does not mention.
 pub fn merge_job(prior: &BackgroundJob, report: &BackgroundJob) -> BackgroundJob {
@@ -429,8 +442,19 @@ mod tests {
         let details = json!({ "task": { "id": "bg-1", "status": "running", "command": "sleep 100", "title": "a nap" } });
         let jobs = jobs_from_call("bg_task", &json!({ "action": "spawn" }), Some(&details), "").expect("a job");
         assert_eq!(jobs[0].id, "bg-1");
-        assert_eq!(jobs[0].kind, "task");
+        assert_eq!(jobs[0].kind, "shell");
         assert_eq!(jobs[0].title.as_deref(), Some("a nap"));
+    }
+
+    #[test]
+    fn a_kendex_exit_is_the_same_shell_job_with_its_output_and_clock() {
+        let task = json!({"task":{"id":"bg-1","command":"npm test","status":"completed","exitCode":0,"startedAt":1,"updatedAt":99},"outputTail":"all good"});
+        let reports = kendex_reports(Some("kendex-background-tasks:event"), Some(&task));
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].kind, "shell");
+        assert_eq!(reports[0].status, "done");
+        assert_eq!(reports[0].ended_at, Some(99));
+        assert_eq!(reports[0].output.as_deref(), Some("all good"));
     }
 
     #[test]

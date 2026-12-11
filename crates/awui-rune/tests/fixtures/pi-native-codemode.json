@@ -1,0 +1,25 @@
+{
+  "chatId": "pi-native-codemode",
+  "harnessId": "pi",
+  "title": "codemode:only",
+  "status": "idle",
+  "workspace": { "id": "ws", "name": "awui", "path": "/projects/awui" },
+  "config": {},
+  "capabilities": {},
+  "queue": { "steering": [], "followUp": [] },
+  "pending": [],
+  "todos": [{ "text": "native work", "status": "in_progress", "phase": "Plan" }],
+  "items": [
+    { "kind": "user", "id": "u1", "text": "codemode:only" },
+    {
+      "kind": "tool", "id": "outer", "name": "codemode", "args": "// native",
+      "status": "done", "output": "", "category": "other", "summary": "", "paths": [],
+      "toolKind": "script", "truncated": false,
+      "script": { "calls": [
+        { "id": "outer/1", "name": "todo", "args": "{\"action\":\"create\"}", "category": "other", "summary": "", "paths": [], "status": "done", "output": "Created native work", "details": { "phases": [{ "name": "Plan", "tasks": [{ "subject": "native work", "status": "in_progress" }] }] } },
+        { "id": "outer/2", "name": "bg_task", "args": "{\"action\":\"spawn\",\"command\":\"cargo test\"}", "category": "other", "summary": "cargo test", "paths": [], "status": "done", "output": "Started", "details": { "task": { "id": "bg-1", "command": "cargo test", "title": "Focused tests", "status": "running", "startedAt": 1, "updatedAt": 1 } } }
+      ] },
+      "jobs": [{ "id": "bg-1", "kind": "shell", "status": "running", "title": "Focused tests", "label": "cargo test" }]
+    }
+  ]
+}

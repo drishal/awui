@@ -216,6 +216,8 @@ struct State {
     source: Vec<awui_view::turns::Turn>,
     /// Delegated runs the chat drives right now (`job-progress.ts`), for the status stack's job row.
     jobs: Option<awui_view::job_progress::JobProgress>,
+    /// Background task rows come from the record directly, before presentation drops plans.
+    background_jobs: Vec<awui_view::model::BackgroundJob>,
     /// The record's items as the typed protocol reads them (`fold::Folded::items`), for the ported selectors.
     chat_items: Vec<awui_view::turns::ChatItem>,
     /// The open chat's project folder, so recap paths read relative to it as the web's do.
@@ -507,6 +509,7 @@ impl State {
             answer_hover: None,
             source: Vec::new(),
             jobs: None,
+            background_jobs: Vec::new(),
             chat_items: Vec::new(),
             workspace_path: String::new(),
             cold: None,
@@ -1829,6 +1832,7 @@ impl State {
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
+        self.background_jobs = folded.jobs.clone();
         self.cold = Some(cold_input(&session.value, &folded.items));
         self.continue_at = session.value.get("continueAt").and_then(serde_json::Value::as_f64);
         self.chat_items = folded.items;
@@ -2111,6 +2115,7 @@ impl State {
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
+        self.background_jobs = folded.jobs.clone();
         self.chat_items = folded.items;
         self.requests = folded.requests;
         self.todos = folded.todos;
@@ -3313,7 +3318,7 @@ fn main() {
             ("jobs", |s| {
                 // Two delegated agents still running and one done, as the status stack's job row draws them.
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
-                s.jobs = Some(awui_view::job_progress::JobProgress { total: 3, running: 2, queued: 0, done: 1, failed: 0, stopped: 0, active: 2, mode: "inline".into() });
+                s.jobs = Some(awui_view::job_progress::JobProgress { total: 3, running: 2, queued: 0, done: 1, failed: 0, stopped: 0, active: 2, mode: "inline".into(), shell_jobs: false });
             }),
             ("cold", |s| {
                 // A 260k-token chat idle for an hour and a half past its cache: the dock offers to compact first.
@@ -3605,6 +3610,10 @@ fn main() {
                 s.ctx_open = true;
             }),
             // The panel with something to say: agents, a request, and enough prompts for the chapters card.
+            ("context-pi-codemode", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi-native-codemode.json")));
+                s.ctx_open = true;
+            }),
             ("context-busy", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
                 let mut turns = s.turns.clone();

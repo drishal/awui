@@ -1783,6 +1783,7 @@ impl Chat {
                         if let Some(details) = details.as_ref() {
                             Self::fold_runs(item, details);
                             Self::fold_jobs(item, details, &output);
+                            Self::fold_script(item,Some(details),false);
                         }
                     })
                 } else {
@@ -1897,9 +1898,7 @@ impl Chat {
                         {
                             item["output"] = json!(body);
                         }
-                        if let Some(script) = Self::script_info(details.as_ref()) {
-                            item["script"] = script;
-                        }
+                        Self::fold_script(item,details.as_ref(),true);
                     }
                     // The row family is decided once, on settle, so no client re-derives it. The
                     // output's own kind is read here: a command that ran a test runner is a
@@ -2139,96 +2138,25 @@ impl Chat {
         }
     }
 
-
-/// A codemode call's inner calls as `ScriptInfo` (`src/server/harness/agent-events.ts`): the
-/// harness's own record (Pi's `nestedCalls.calls`, or `calls`), worded here with a category,
-/// a one-line summary, and a path so a client can draw each like a row of its own.
-fn script_info(details: Option<&Value>) -> Option<Value> {
-    let details = details?;
-    let nested = details.get("nestedCalls");
-    let rows: Vec<Value> = nested
-        .and_then(|nested| nested.get("calls"))
-        .and_then(Value::as_array)
-        .or_else(|| details.get("calls").and_then(Value::as_array))?
-        .clone();
-    let mut calls: Vec<Value> = Vec::new();
-    let mut dropped = 0_i64;
-    for row in rows {
-        if calls.len() >= 20 {
-            dropped += 1;
-            continue;
+    /// Pi's `parentToolCallId` events have the same result fields as its persisted
+    /// script record. Normalize all shapes through the one pure codemode merger.
+    fn fold_script(item: &mut Value, details: Option<&Value>, settle: bool) {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+        if name.eq_ignore_ascii_case("codemode") {
+            let previous = item.get("script").cloned().unwrap_or_else(||json!({"calls":[]}));
+            item["script"] = crate::codemode::merge(&previous,details);
+            if settle && let Some(script) = item.get_mut("script") { crate::codemode::settle(script); }
+            let reports = crate::codemode::jobs(item.get("script").unwrap_or(&Value::Null));
+            let prior = item.get("jobs").and_then(Value::as_array).map(|jobs| jobs.iter().map(crate::jobs::BackgroundJob::from_json).collect::<Vec<_>>()).unwrap_or_default();
+            let jobs = crate::jobs::merge_call_jobs(Some(&prior),&reports);
+            if !jobs.is_empty() { item["jobs"] = json!(jobs.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>()); }
+            let todos = crate::codemode::todos(item.get("script").unwrap_or(&Value::Null));
+            if !todos.is_empty() { item["todos"] = json!(todos); }
+            item["toolKind"] = json!("script");
+        } else if let Some(script) = details.filter(|details| details.get("nestedCalls").is_some()) {
+            item["script"] = crate::codemode::merge(item.get("script").unwrap_or(&Value::Null),Some(script));
         }
-        let name = row.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-        if name.is_empty() {
-            continue;
-        }
-        let arguments = row.get("arguments").cloned().unwrap_or_else(|| {
-            row.get("args")
-                .and_then(Value::as_str)
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .unwrap_or(Value::Null)
-        });
-        let args_text = row
-            .get("args")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| serde_json::to_string(&arguments).unwrap_or_default());
-        let category = crate::tool_kind::tool_category(&name);
-        let paths: Vec<String> = {
-            let mut found = Vec::new();
-            if let Some(path) = arguments.get("path").and_then(Value::as_str) {
-                found.push(path.to_string());
-            } else if let Some(list) = arguments.get("paths").and_then(Value::as_array) {
-                found.extend(list.iter().filter_map(Value::as_str).map(str::to_string));
-            }
-            found
-        };
-        let summary = match category {
-            crate::tool_kind::ToolCategory::Command => arguments.get("command").and_then(Value::as_str).unwrap_or("").to_string(),
-            crate::tool_kind::ToolCategory::Search => arguments.get("pattern").and_then(Value::as_str).unwrap_or("").to_string(),
-            crate::tool_kind::ToolCategory::Web => arguments
-                .get("url")
-                .and_then(Value::as_str)
-                .or_else(|| arguments.get("query").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string(),
-            _ => paths.first().cloned().unwrap_or_default(),
-        };
-        let status = match row.get("status").and_then(Value::as_str).unwrap_or("running") {
-            "ok" | "done" | "success" | "completed" => "done",
-            "error" | "failed" => "error",
-            "cancelled" | "unfinished" | "stopped" => "stopped",
-            _ => "running",
-        };
-        let mut call = json!({
-            "id": row.get("id").and_then(Value::as_str).unwrap_or(""),
-            "name": name,
-            "args": args_text.chars().take(200).collect::<String>(),
-            "category": category.as_str(),
-            "summary": summary.chars().take(300).collect::<String>(),
-            "paths": paths,
-            "status": status,
-        });
-        if let Some(duration) = row.get("durationMs").and_then(Value::as_f64) {
-            call["durationMs"] = json!(duration.round() as i64);
-        }
-        if let Some(error) = row.get("error").and_then(Value::as_str) {
-            call["error"] = json!(error.chars().take(1000).collect::<String>());
-        }
-        calls.push(call);
     }
-    if calls.is_empty() {
-        return None;
-    }
-    let mut script = json!({ "calls": calls });
-    if dropped > 0 {
-        script["dropped"] = json!(dropped);
-    }
-    if nested.and_then(|nested| nested.get("complete")).and_then(Value::as_bool) == Some(false) {
-        script["incomplete"] = json!(true);
-    }
-    Some(script)
-}
 
     /// A job report reaches the rows every call carries, not only the one that reported it:
     /// the command that started a job keeps its own card, and it must read the same state as
@@ -3999,6 +3927,59 @@ mod tests {
         assert_eq!(item["thinking"],"thought");
         assert_eq!(item["streaming"],false);
     }
+    #[tokio::test(flavor = "current_thread")]
+    async fn native_pi_only_nested_rows_keep_real_results_and_background_state() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        chat.seed(json!([{"kind":"tool","id":"outer","name":"codemode","args":"// nested","category":"other","summary":"","paths":[],"status":"running","output":"","script":{"calls":[]}}]).as_array().unwrap().clone());
+        let mut fold = crate::pi_events::PiFold::default();
+        let events = vec![
+            json!({"type":"tool_execution_start","toolCallId":"outer/1","parentToolCallId":"outer","toolName":"todo","args":{"action":"create","subject":"proof"}}),
+            json!({"type":"tool_execution_end","toolCallId":"outer/1","parentToolCallId":"outer","toolName":"todo","args":{"action":"create","subject":"proof"},"isError":false,"durationMs":2,"result":{"content":[{"type":"text","text":"Created #1: proof"}],"details":{"tasks":[{"id":1,"subject":"proof","status":"pending"}]}}}),
+            json!({"type":"tool_execution_start","toolCallId":"outer/2","parentToolCallId":"outer","toolName":"bg_task","args":{"action":"spawn","command":"cargo test","title":"focused tests"}}),
+            json!({"type":"tool_execution_update","toolCallId":"outer/2","parentToolCallId":"outer","toolName":"bg_task","partialResult":{"content":[{"type":"text","text":"Started"}],"details":{"task":{"id":"bg-1","command":"cargo test","status":"running"}}}}),
+            json!({"type":"tool_execution_end","toolCallId":"outer/2","parentToolCallId":"outer","toolName":"bg_task","args":{"action":"spawn","command":"cargo test","title":"focused tests"},"isError":false,"result":{"content":[{"type":"text","text":"Started"}],"details":{"task":{"id":"bg-1","command":"cargo test","title":"focused tests","status":"running","startedAt":1,"updatedAt":1}}}}),
+            json!({"type":"tool_execution_end","toolCallId":"outer/3","parentToolCallId":"outer","toolName":"read","args":{"path":"missing.ts"},"isError":true,"result":{"content":[{"type":"text","text":"ENOENT: missing.ts"}]}}),
+        ];
+        for event in events { for event in fold.record(&event,false) { chat.apply(event); } }
+        let item = &chat.items()[0];
+        assert_eq!(item["toolKind"],"script");
+        assert_eq!(item["status"],"running");
+        assert_eq!(item["script"]["calls"].as_array().unwrap().len(),3);
+        assert_eq!(item["script"]["calls"][0]["status"],"done");
+        assert_eq!(item["script"]["calls"][0]["details"]["tasks"][0]["subject"],"proof");
+        assert_eq!(item["script"]["calls"][1]["output"],"Started");
+        assert_eq!(item["script"]["calls"][2]["error"],"ENOENT: missing.ts");
+        assert_eq!(item["todos"][0]["text"],"proof");
+        assert_eq!(item["jobs"][0]["kind"],"shell");
+        assert!(item["output"].as_str().unwrap().is_empty(),"nested results do not overwrite outer output");
+        for event in fold.record(&json!({"type":"tool_execution_end","toolCallId":"outer","toolName":"codemode","result":{"nestedCalls":{"calls":item["script"]["calls"].clone()},"content":[{"type":"text","text":"Script completed\nWall time 0.1 seconds\nOutput:\nouter log"}],"details":{"calls":item["script"]["calls"].clone()}},"isError":false}),false) { chat.apply(event); }
+        let settled = &chat.items()[0];
+        assert_eq!(settled["status"],"done");
+        assert_eq!(settled["script"]["incomplete"],false);
+        assert_eq!(settled["script"]["calls"].as_array().unwrap().len(),3);
+        assert_eq!(settled["script"]["calls"][1]["output"],"Started");
+        assert_eq!(settled["script"]["calls"][2]["error"],"ENOENT: missing.ts");
+        assert_eq!(settled["jobs"][0]["title"],"focused tests");
+        for event in fold.record(&json!({"type":"message_start","message":{"role":"custom","customType":"kendex-background-tasks:event","content":"Background task bg-1 finished.","details":{"task":{"id":"bg-1","title":"focused tests","command":"cargo test","status":"completed","exitCode":0,"startedAt":1,"updatedAt":42},"outputTail":"3 passed"}}}),false) { chat.apply(event); }
+        assert_eq!(chat.items()[0]["jobs"][0]["status"],"done");
+        assert_eq!(chat.items()[0]["jobs"][0]["endedAt"],42);
+        assert_eq!(chat.items()[0]["jobs"][0]["output"],"3 passed");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn direct_codemode_records_keep_objects_those_summary_rows_describe() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        chat.seed(json!([{"kind":"tool","id":"direct","name":"codemode","args":"// direct result","category":"other","summary":"","paths":[],"status":"running","output":"","script":{"calls":[]}}]).as_array().unwrap().clone());
+        chat.apply(HarnessEvent::ToolEnd { tool_call_id:"direct".into(), output:"outer log".into(), is_error:false, details:Some(json!({"calls":[{"id":"direct/1","name":"read","args":"{\"path\":\"a.ts\"}","status":"done"},{"id":"direct/2","name":"read","arguments":{"path":"b.ts"},"status":"ok","output":"file B"}]})) });
+        assert_eq!(chat.items()[0]["script"]["calls"][0]["paths"][0],"a.ts");
+        assert_eq!(chat.items()[0]["script"]["calls"][1]["paths"][0],"b.ts");
+        assert_eq!(chat.items()[0]["script"]["calls"][1]["output"],"file B");
+        assert_eq!(chat.items()[0]["output"],"outer log");
+    }
+
+    #[tokio::test]
     async fn a_prompt_becomes_a_user_item_and_an_answer() {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(), workspace());
