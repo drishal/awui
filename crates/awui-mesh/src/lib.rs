@@ -2,7 +2,9 @@
 //! awui-link is the newer linked-computer protocol. They have different keys,
 //! codes, grants, and wire shapes, so this crate does not alias either into the other.
 
+pub mod approvals;
 pub mod handshake;
+pub mod audit;
 pub mod identity;
 pub mod pairing;
 pub mod policy;
