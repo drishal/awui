@@ -494,7 +494,8 @@ const OVERVIEW_REPLAY_ROWS: usize = 500;
 impl LocalComputerHost {
     pub async fn task_attachment(&self,id:&str)->Result<String,LinkError>{
         self.require(Capability::TaskRun)?;
-        let task=self.state.orchestration().ok_or_else(||unsupported("task.attach"))?.link_task(id).await.map_err(orchestration_link)?;
+        let caller=self.caller_of()?;
+        let task=self.state.orchestration().ok_or_else(||unsupported("task.attach"))?.link_task(id,&caller).await.map_err(orchestration_link)?;
         task.child_session_id.map(|id|id.to_string()).ok_or_else(||refusal(ErrorCode::NotFound,"The target child has no native session"))
     }
 }
@@ -621,7 +622,7 @@ fn overview_event(event: &Value, host: &LocalComputerHost) -> Option<OverviewEve
 
 fn normalize_remote(value:&str)->String {value.trim().trim_end_matches('/').trim_end_matches(".git").strip_prefix("git@").map(|rest|rest.replace(':',"/")).unwrap_or_else(||value.trim().trim_end_matches('/').trim_end_matches(".git").into())}
 fn orchestration_link(error:awui_orchestrate::lifecycle::OrchestrationError)->LinkError {
-    let code=match error.code.as_str() {"unknown_task"|"chat_not_found"=>ErrorCode::NotFound,"no_second_hop"=>ErrorCode::NoSecondHop,"read_only_unsupported"|"mode_escalation_denied"=>ErrorCode::Forbidden,"max_depth"|"too_many_tasks"|"limit"=>ErrorCode::Limit,_=>ErrorCode::InvalidParams};
+    let code=match error.code.as_str() {"unknown_task"|"chat_not_found"=>ErrorCode::NotFound,"no_second_hop"=>ErrorCode::NoSecondHop,"read_only_unsupported"|"mode_escalation_denied"|"forbidden"=>ErrorCode::Forbidden,"max_depth"|"too_many_tasks"|"limit"=>ErrorCode::Limit,_=>ErrorCode::InvalidParams};
     LinkError::new(code,error.message)
 }
 
@@ -855,6 +856,10 @@ impl LocalHost for LocalComputerHost {
             self.require(Capability::TaskRun)?;
             if request.routing.computer.is_some() {return Err(refusal(ErrorCode::NoSecondHop,"This task arrived over a link. Delegate on this computer instead."));}
             let Some(orchestration)=self.state.orchestration() else{return Err(unsupported("task.open"))};
+            let caller=self.caller_of()?;
+            let adapter=self.state.adapter_for(&request.launch.harness_id).filter(|adapter|self.harness_granted(adapter.as_ref())).ok_or_else(||refusal(ErrorCode::Forbidden,"This harness is not granted to the linked caller"))?;
+            if self.grant.ceiling.unwrap_or(PermissionCeiling::ReadOnly)!=PermissionCeiling::AutoEdit&&!request.launch.read_only{return Err(refusal(ErrorCode::Forbidden,"A linked task cannot exceed the read-only ceiling"));}
+            if request.launch.read_only&&!adapter.capabilities().supports_read_only_open{return Err(refusal(ErrorCode::Unsupported,"This harness cannot open read-only"));}
             let workspace= if let Some(folder)=request.routing.folder.as_deref() {
                 let path=Path::new(folder);
                 self.grant.resolve_path(path,&self.state.config().workspace_roots).map_err(|error|refusal(ErrorCode::Forbidden,error.to_string()))?
@@ -866,7 +871,7 @@ impl LocalHost for LocalComputerHost {
             };
             let mut request=request;
             request.launch.workspace_path=workspace.to_string_lossy().into_owned();
-            let mut opened=orchestration.task_open(request,self.caller.clone()).await.map_err(orchestration_link)?;
+            let mut opened=orchestration.task_open(request,caller,self.grant.max_tasks).await.map_err(orchestration_link)?;
             let attached=self.task_attach(TaskAttachRequest{remote_task_id:opened.remote_task_id.clone(),after_seq:None,stream:None}).await?;
             opened.attach=attached;
             Ok(opened)
@@ -881,12 +886,12 @@ impl LocalHost for LocalComputerHost {
         })
     }
     fn task_cancel(&self,request:TaskCancelRequest)->HostFuture<'_,EmptyResponse>{
-        Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.cancel"))};orchestration.cancel_target_task(&request.remote_task_id).await.map_err(orchestration_link)?;Ok(EmptyResponse{}) })
+        Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.cancel"))};let caller=self.caller_of()?;orchestration.cancel_target_task(&request.remote_task_id,&caller).await.map_err(orchestration_link)?;Ok(EmptyResponse{}) })
     }
     fn task_decision(&self,request:TaskDecisionRequest)->HostFuture<'_,TaskDecisionResponse>{
-        Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.decision"))};orchestration.task_decision(request).await.map_err(orchestration_link) })
+        Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.decision"))};let caller=self.caller_of()?;orchestration.task_decision(request,&caller).await.map_err(orchestration_link) })
     }
-    fn task_decision_answer(&self,request:TaskDecisionAnswerRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.decision.answer"))};orchestration.task_decision_answer(request).await.map_err(orchestration_link)?;Ok(EmptyResponse{}) })}
+    fn task_decision_answer(&self,request:TaskDecisionAnswerRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.require(Capability::TaskRun)?;let Some(orchestration)=self.state.orchestration()else{return Err(unsupported("task.decision.answer"))};let caller=self.caller_of()?;orchestration.task_decision_answer_for(&caller,request).await.map_err(orchestration_link)?;Ok(EmptyResponse{}) })}
 
     fn link_info(&self) -> HostFuture<'_, LinkInfo> {
         Box::pin(async move {

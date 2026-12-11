@@ -481,7 +481,7 @@ impl PeerHost for ComputerPeerHost {
         let weak=self.0.clone();Box::pin(async move{
             let service=ComputerPeerHost(weak).service()?;let grant=Self::grant(&service,peer)?;
             if !grant.allows(Capability::TaskRun){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow task.run"));}
-            let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name());
+            let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name()).with_caller(Fingerprint(peer).to_hex());
             let session=host.task_attachment(&task_id).await?;
             let attachment=host.attach_stream(SessionAttachRequest{session_id:session,after_seq,stream:None}).await?;
             let response=attachment.response;

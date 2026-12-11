@@ -141,7 +141,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
     }
     pub async fn spawn(&mut self, caller: CallContext, request: &DelegateRequest) -> Result<SpawnResult, OrchestrationError> {
         if caller.link_origin && request.computer.is_some() { return Err(OrchestrationError::new("no_second_hop", "A task received over a computer link cannot delegate to another computer")); }
-        if caller.budget() <= caller.depth { return Err(OrchestrationError::new("max_depth", format!("Delegation depth {} exceeds the remaining budget", caller.depth + 1))); }
+        if caller.depth.checked_add(1).and_then(|depth| caller.budget().checked_sub(depth)).is_none() { return Err(OrchestrationError::new("max_depth", "Delegation depth exceeds the remaining budget")); }
         if request.brief.trim().is_empty() || request.brief.chars().count() > 32_000 { return Err(OrchestrationError::new("invalid_request", "brief must contain 1-32000 characters")); }
         if let Some(request_id) = &request.client_request_id {
             if let Some(task) = self.ledger.tasks.iter().find(|task| (task.parent_chat_id == caller.chat_id || (caller.session_id.is_some() && task.parent_session_id == caller.session_id)) && task.client_request_id.as_ref() == Some(request_id)) { return Ok(SpawnResult::from_task(task, true)); }
@@ -176,7 +176,7 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
                 globs: scope.globs.clone(),
                 scratch_dir: Some(crate::scope::scratch_dir_for(&caller.workspace_path, id.as_str()).to_string_lossy().into()),
                 ..scope.clone()
-            }), computer: request.computer.as_ref().map(|computer| crate::types::TaskComputer { id: computer.clone(), name: computer.clone(), folder: request.folder.clone(), remote_task: None }), bot: None, access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
+            }), computer: request.computer.as_ref().map(|computer| crate::types::TaskComputer { id: computer.clone(), name: computer.clone(), folder: request.folder.clone(), remote_task: None, link_origin: None }), bot: None, access: request.access, role_id: request.role.as_ref().and_then(|role| crate::RoleId::parse(role).ok()),
         };
         self.ledger.tasks.insert(0, task.clone());
         self.ledger.runtime.launches.insert(id.clone(), launch.clone());
@@ -219,15 +219,20 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
 
     /// Adopt a target-side local chat already opened by the local host. It remains an ordinary
     /// harness-owned session, and the engine still owns its report and durable task record.
-    pub async fn spawn_linked(&mut self,caller:CallContext,request:&DelegateRequest,child:ChildHandle)->Result<SpawnResult,OrchestrationError>{
+    pub async fn spawn_linked(&mut self,caller:CallContext,request:&DelegateRequest,child:ChildHandle,origin:String)->Result<SpawnResult,OrchestrationError>{
+        if let Some(request_id)=&request.client_request_id
+            && let Some(task)=self.caller_owned_tasks(&caller).into_iter().find(|task|task.client_request_id.as_ref()==Some(request_id)&&task.computer.as_ref().is_some_and(|computer|computer.owns_link_origin(&origin))) {
+            return Ok(SpawnResult::from_task(task,true));
+        }
         let mut launch=ChildLaunch::new(caller.harness_id.clone(),&caller.workspace_path,caller.clone());
         launch.harness_id=child.harness_id.clone().unwrap_or_else(||caller.harness_id.clone());
-        launch.model=request.model.clone();launch.thinking_level=request.thinking_level.clone();launch.read_only=request.access==Some(crate::Access::ReadOnly);launch.isolation=request.isolation.unwrap_or_default();launch.client_request_id=request.client_request_id.clone();launch.remaining_depth=caller.budget()-caller.depth-1;launch.role=request.role.clone();launch.link_origin=request.link_origin.clone();
+        launch.model=request.model.clone();launch.thinking_level=request.thinking_level.clone();launch.read_only=request.access==Some(crate::Access::ReadOnly);launch.isolation=request.isolation.unwrap_or_default();launch.client_request_id=request.client_request_id.clone();launch.remaining_depth=caller.budget().checked_sub(caller.depth).ok_or_else(||OrchestrationError::new("max_depth","The linked delegation budget is exhausted"))?;launch.role=request.role.clone();launch.link_origin=request.link_origin.clone();
         let id=crate::ids::generate().map_err(|error|OrchestrationError::new("id_failed",error.to_string()))?;
-        let task=StoredTask{id:id.clone(),parent_chat_id:caller.chat_id.clone(),child_chat_id:Some(child.chat_id.clone()),model:request.model.clone(),title:request.title.clone().or_else(||crate::first_line(&request.brief,120)).unwrap_or_else(||"Delegated task".into()),harness_id:child.harness_id.clone().unwrap_or_else(||caller.harness_id.clone()),role:request.role.clone().unwrap_or_default(),profile:None,depth:caller.depth+1,state:crate::TaskState::Working,outcome:None,created_at:request.now,ended_at:None,activity:None,result:None,asking:None,workspace_path:caller.workspace_path.clone(),parent_title:caller.title.clone(),parent_session_id:caller.session_id.clone(),child_session_id:child.session_id.clone(),generation:0,cancel_requested_at:None,completion_group:None,notify:crate::Notify::None,client_request_id:request.client_request_id.clone(),wake:Default::default(),isolation:child.isolated.clone(),scope:request.write_scope.clone(),computer:None,bot:None,access:request.access,role_id:request.role.as_ref().and_then(|role|crate::RoleId::parse(role).ok())};
+        let task=StoredTask{id:id.clone(),parent_chat_id:caller.chat_id.clone(),child_chat_id:Some(child.chat_id.clone()),model:request.model.clone(),title:request.title.clone().or_else(||crate::first_line(&request.brief,120)).unwrap_or_else(||"Delegated task".into()),harness_id:child.harness_id.clone().unwrap_or_else(||caller.harness_id.clone()),role:request.role.clone().unwrap_or_default(),profile:None,depth:caller.depth+1,state:crate::TaskState::Working,outcome:None,created_at:request.now,ended_at:None,activity:None,result:None,asking:None,workspace_path:caller.workspace_path.clone(),parent_title:caller.title.clone(),parent_session_id:caller.session_id.clone(),child_session_id:child.session_id.clone(),generation:0,cancel_requested_at:None,completion_group:None,notify:crate::Notify::None,client_request_id:request.client_request_id.clone(),wake:Default::default(),isolation:child.isolated.clone(),scope:request.write_scope.clone(),computer:Some(crate::types::TaskComputer{id:origin.clone(),name:"Leader".into(),folder:None,remote_task:Some(id.to_string()),link_origin:Some(origin)}),bot:None,access:request.access,role_id:request.role.as_ref().and_then(|role|crate::RoleId::parse(role).ok())};
         self.ledger.tasks.insert(0,task);self.ledger.runtime.launches.insert(id.clone(),launch);self.persist().await?;
-        if child.initial_send && !request.brief.is_empty(){self.host.send(&child.chat_id,&request.brief).await?;}
+        // The host watch already spans the first send; retain it before letting the child run.
         let settled=self.host.subscribe_settled(&child.chat_id).await.ok();
+        if child.initial_send && !request.brief.is_empty(){self.host.send(&child.chat_id,&request.brief).await?;}
         if let Some(receiver)=settled.as_ref() && let Some(outcome)={*receiver.borrow()} {self.settle(&id,outcome.outcome(),None,None).await?;}
         self.persist().await?;
         Ok(SpawnResult::from_task(self.ledger.task(&id).expect("target task stored"),false))

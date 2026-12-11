@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
 
 use awui_core::{config::{Env, load_config}, workspaces::Workspaces};
 use awui_harness::{chats::{Chat, Chats, Status}, fake::FakeAdapter, types::Adapter};
-use awui_http::{app::{AppOptions, AppState, build_app}, boards::Board, computers::local_host::LocalComputerHost, invites::InviteStore, terminal::Terminals};
+use awui_http::{app::{AppOptions, AppState, build_app}, boards::Board, computers::local_host::LocalComputerHost, invites::InviteStore, orchestration::OrchestrationService, terminal::Terminals};
 use awui_link::{grants::Grant, protocol::*};
 use serde_json::json;
 
@@ -21,7 +21,8 @@ async fn fixture() -> Fixture {
     let adapter:Arc<dyn Adapter>=Arc::new(FakeAdapter::default());
     let chats=Arc::new(Chats::new());chats.set_self();
     let runner=||awui_core::github::Runner::new("gh","git");
-    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![7;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(Terminals::new()),workspaces:Arc::new(workspaces),chats,harnesses:vec![adapter.status()],adapters:vec![adapter.clone()],orchestration:None,trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("stacks.json"))),github:runner(),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
+    let orchestration=OrchestrationService::open(chats.clone(),vec![adapter.clone()],&config.state_dir,4783,Arc::new(||(Default::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
+    let options=AppOptions {config:config.clone(),web:Default::default(),secret:vec![7;32],password:None,user_config:None,env,version:"test".into(),terminals:Arc::new(Terminals::new()),workspaces:Arc::new(workspaces),chats,harnesses:vec![adapter.status()],adapters:vec![adapter.clone()],orchestration:Some(orchestration),trees:Arc::new(awui_core::worktrees::ManagedWorktrees::new(runner())),stacks:Arc::new(awui_core::stacks::PrStacks::open(runner(),&config.state_dir.join("stacks.json"))),github:runner(),normalizer_transport:Arc::new(awui_http::normalizer::UreqTransport),log:Arc::new(|_|{})};
     let state=build_app(options,InviteStore::open(None),Board::open(None),awui_core::saved_prompts::SavedPrompts::open(None)).1;
     Fixture{root,state,adapter}
 }
@@ -30,6 +31,10 @@ impl Fixture {
     fn host(&self, folders: Vec<PathBuf>) -> LocalComputerHost {
         let mut grant=Grant::new(Level::SeeSessions);grant.folders=folders;
         LocalComputerHost::named(self.state.clone(),grant,"Desk")
+    }
+    fn task_host(&self, caller:&str) -> LocalComputerHost {
+        let mut grant=Grant::new(Level::RunAgents);grant.folders=vec![self.root.join("one")];grant.ceiling=Some(PermissionCeiling::AutoEdit);grant.max_tasks=Some(1);
+        LocalComputerHost::named(self.state.clone(),grant,"Desk").with_caller(caller.into())
     }
     async fn session(&self, project: &str, prompt: &str) -> Arc<Chat> {
         let workspace=self.state.workspaces().open(self.root.join(project).to_str().unwrap()).await.unwrap();
@@ -40,6 +45,17 @@ impl Fixture {
 async fn settled(chat:&Arc<Chat>) {
     let start=Instant::now();
     while chat.status()!=Status::Idle {assert!(start.elapsed()<Duration::from_secs(8),"fake chat did not settle");tokio::time::sleep(Duration::from_millis(10)).await;}
+}
+async fn task_settled(app:&Fixture,id:&str) {
+    let child=app.state.chats().get(id).unwrap();
+    settled(&child).await;
+    let store=awui_core::orchestration_store::TaskStore::at(app.root.join("state/orchestration/tasks.json"));
+    let deadline=Instant::now()+Duration::from_secs(8);
+    loop {
+        if store.load().await.unwrap().tasks.iter().any(|task|task.child_chat_id.as_ref().is_some_and(|child|child.as_str()==id)&&!task.state.is_live()){break;}
+        assert!(Instant::now()<deadline,"the completed root did not reach the durable store");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 fn attach(session_id:&str,after_seq:Option<u64>)->SessionAttachRequest {SessionAttachRequest{session_id:session_id.into(),after_seq,stream:None}}
 fn list(limit:Option<usize>)->SessionListRequest {SessionListRequest{limit}}
@@ -163,6 +179,85 @@ async fn an_overview_initial_page_is_metadata_only_and_has_a_true_replay_cursor(
     assert!(overview.response.replayed.iter().all(|event|event.kind=="session"));assert_eq!(overview.response.cursor,app.state.chats().overview_head());
     let living=overview.live;drop(living);
     let info=host.link_info().await.unwrap();assert_eq!(info.proto,1);assert_eq!(info.name,"Desk");assert_eq!(info.capabilities,vec![Capability::Discover,Capability::SessionsRead]);assert!(info.harnesses.iter().any(|harness|harness.id=="fake"));
+}
+
+fn task_request(root:&std::path::Path,id:&str,brief:&str)->TaskOpenRequest {
+    TaskOpenRequest{routing:TaskRouting{computer:None,folder:Some(root.join("one").to_string_lossy().into_owned())},launch:TaskLaunch{harness_id:"fake".into(),workspace_path:root.join("one").to_string_lossy().into_owned(),model:None,thinking_level:None,role:None,isolation:TaskIsolation::None,read_only:true,write_scope:None},brief:Some(brief.into()),client_request_id:id.into(),remaining_depth:2,parent_title:Some("Leader".into())}
+}
+fn decision(id:&str,brief:&str)->TaskDecisionRequest {
+    TaskDecisionRequest{remote_task_id:id.into(),decision:Decision{decision_id:brief.into(),question:"Approve this target?".into(),message:None,kind:DecisionKind::Confirm,options:Vec::new()}}
+}
+fn answer(id:&str)->TaskDecisionAnswerRequest {
+    TaskDecisionAnswerRequest{remote_task_id:id.into(),decision_id:"approval".into(),answer:InteractionAnswer::Confirm{confirmed:false},outcome:Some("Denied".into()),denial_reason:Some("Not yours".into())}
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn task_open_enforces_harness_ceiling_and_max_tasks() {
+    let app=fixture().await;
+    let mut harness=Grant::new(Level::RunAgents);harness.folders=vec![app.root.join("one")];harness.harnesses=vec!["other".into()];
+    let harness=LocalComputerHost::named(app.state.clone(),harness,"Desk").with_caller("caller-a".into());
+    assert_eq!(harness.task_open(task_request(&app.root,"harness","halfdone")).await.unwrap_err().code,ErrorCode::Forbidden);
+    let mut ceiling=Grant::new(Level::RunAgents);ceiling.folders=vec![app.root.join("one")];ceiling.ceiling=Some(PermissionCeiling::ReadOnly);
+    let ceiling=LocalComputerHost::named(app.state.clone(),ceiling,"Desk").with_caller("caller-a".into());
+    let mut write=task_request(&app.root,"ceiling","halfdone");write.launch.read_only=false;
+    assert_eq!(ceiling.task_open(write).await.unwrap_err().code,ErrorCode::Forbidden);
+    assert_eq!(app.state.chats().list().len(),0,"grant refusals cannot open a child");
+    let owner=app.task_host("caller-a");
+    let first=owner.task_open(task_request(&app.root,"live","report finished")).await.unwrap();
+    task_settled(&app,&first.chat_id).await;
+    assert_eq!(owner.task_open(task_request(&app.root,"live","report finished")).await.unwrap().remote_task_id,first.remote_task_id,"a completed retry is not a new child");
+    let completed=awui_core::orchestration_store::TaskStore::at(app.root.join("state/orchestration/tasks.json")).load().await.unwrap();
+    assert!(completed.tasks.iter().any(|task|task.id.to_string()==first.remote_task_id&&!task.state.is_live()),"the completed root must really settle before capacity can be reused");
+    owner.task_open(task_request(&app.root,"second","halfdone")).await.unwrap();
+    let saved=awui_core::orchestration_store::TaskStore::at(app.root.join("state/orchestration/tasks.json")).load().await.unwrap();
+    assert_eq!(saved.tasks.iter().filter(|task|task.state.is_live()).count(),1,"a completed root releases its slot");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn completed_linked_root_releases_its_live_slot_before_a_dedup_retry() {
+    let app=fixture().await;let host=app.task_host("caller-a");
+    let first=host.task_open(task_request(&app.root,"completed","finished report")).await.unwrap();
+    task_settled(&app,&first.chat_id).await;
+    let again=host.task_open(task_request(&app.root,"completed","finished report")).await.unwrap();assert!(again.deduplicated);
+    assert_eq!(again.remote_task_id,first.remote_task_id);assert_eq!(app.state.chats().list().len(),1);
+    host.task_open(task_request(&app.root,"second","halfdone")).await.unwrap();
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn another_fingerprint_cannot_attach_cancel_or_answer_a_linked_root() {
+    let app=fixture().await;
+    let owner=app.task_host("caller-a");let intruder=app.task_host("caller-b");
+    let opened=owner.task_open(task_request(&app.root,"ownership","halfdone")).await.unwrap();
+    let id=opened.remote_task_id.clone();
+    for error in [
+        intruder.task_attachment(&id).await.unwrap_err(),
+        intruder.task_attach(TaskAttachRequest{remote_task_id:id.clone(),after_seq:None,stream:None}).await.unwrap_err(),
+        intruder.task_cancel(TaskCancelRequest{remote_task_id:id.clone()}).await.unwrap_err(),
+        intruder.task_decision(decision(&id,"approval")).await.unwrap_err(),
+        intruder.task_decision_answer(answer(&id)).await.unwrap_err(),
+    ] {assert_eq!(error.code,ErrorCode::NotFound,"{error:?}");}
+    assert_eq!(owner.task_attachment(&id).await.unwrap(),opened.session_id.unwrap());
+    let child=app.state.chats().get(&opened.chat_id).unwrap();assert_eq!(child.status(),Status::Running);
+    assert_eq!(owner.task_decision(decision(&id,"approval")).await.unwrap().decision_id,"approval");
+    owner.task_decision_answer(answer(&id)).await.unwrap();
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn concurrent_same_caller_retries_deduplicate_before_the_live_root_cap() {
+    let app=fixture().await;let host=app.task_host("caller-a");
+    let mut running=tokio::task::JoinSet::new();
+    for _ in 0..8 {let host=host.clone();let request=task_request(&app.root,"same-retry","halfdone");running.spawn(async move{host.task_open(request).await});}
+    let responses=running.join_all().await.into_iter().collect::<Result<Vec<_>,_>>().unwrap();
+    assert!(responses.iter().all(|response|response.remote_task_id==responses[0].remote_task_id&&response.chat_id==responses[0].chat_id));
+    assert_eq!(responses.iter().filter(|response|response.deduplicated).count(),7);
+    let request=awui_core::orchestration_store::TaskStore::at(app.root.join("state/orchestration/tasks.json")).load().await.unwrap();
+    assert_eq!(request.tasks.len(),1,"concurrent retries cannot adopt multiple roots");
+    assert_eq!(app.state.chats().list().len(),1,"concurrent retries cannot open multiple children");
+    assert_eq!(host.task_open(task_request(&app.root,"another-live-task","halfdone")).await.unwrap_err().code,ErrorCode::Limit);
+    host.task_cancel(TaskCancelRequest{remote_task_id:responses[0].remote_task_id.clone()}).await.unwrap();
+    let retry=host.task_open(task_request(&app.root,"same-retry","halfdone")).await.unwrap();
+    assert!(retry.deduplicated);assert_eq!(retry.remote_task_id,responses[0].remote_task_id);
+    assert_eq!(app.state.chats().list().len(),1);
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]

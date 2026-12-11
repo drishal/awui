@@ -178,7 +178,18 @@ pub struct TaskWake {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskComputer { pub id: String, pub name: String, pub folder: Option<String>, pub remote_task: Option<String> }
+pub struct TaskComputer {
+    pub id: String,
+    pub name: String,
+    pub folder: Option<String>,
+    pub remote_task: Option<String>,
+    /// Authenticated inbound caller for a target-side root. Ordinary routing records have no owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_origin: Option<String>,
+}
+impl TaskComputer {
+    pub fn owns_link_origin(&self, origin: &str) -> bool { self.link_origin.as_deref() == Some(origin) }
+}
 
 /// What an ordinary client sees. Server-only session and ownership fields stay in `StoredTask`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

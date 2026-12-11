@@ -187,6 +187,8 @@ impl ChatHost for ServerChatHost {
 
 struct Inner {
     engine: AsyncMutex<Engine>,
+    // Admission is one writer through dedup, the live-root cap, and adoption.
+    linked_open: AsyncMutex<()>,
     credentials: Mutex<HashMap<String, Credential>>,
     decisions: AsyncMutex<awui_orchestrate::decisions::DecisionStore>,
     host: ServerChatHost,
@@ -217,6 +219,7 @@ impl OrchestrationService {
         let base_url = std::env::var("AWUI_BASE_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
         let inner = Arc::new(Inner {
             engine: AsyncMutex::new(engine),
+            linked_open: AsyncMutex::new(()),
             decisions: AsyncMutex::new(awui_orchestrate::decisions::DecisionStore::new(Some(state_dir.join("orchestration").join("decisions.json"))).ready(now_ms())),
             plans:AsyncMutex::new(awui_orchestrate::plan_store::PlanStore::open(Some(state_dir.join("orchestration").join("plans.json")),now_ms())),
             credentials: Mutex::new(HashMap::new()),
@@ -241,7 +244,7 @@ impl OrchestrationService {
     async fn forward_remote_decision(&self,chat:Arc<Chat>,arguments:Value)->Result<ToolOutput,OrchestrationError>{
         let lineage=chat.lineage().unwrap_or_else(||json!({}));
         let root=lineage.get("linkOrigin").and_then(Value::as_str).unwrap_or_default();
-        let root_task=self.link_task(root).await?;
+        let root_task=self.raw_task(root).await?;
         let computer=root_task.computer.as_ref().ok_or_else(||OrchestrationError::new("not_remote_task","A local task must use its own decision store"))?;
         let remote_task=computer.remote_task.as_ref().ok_or_else(||OrchestrationError::new("not_remote_task","The leader task has no target id"))?;
         let request=awui_link::protocol::TaskDecisionRequest{remote_task_id:remote_task.clone(),decision:awui_link::protocol::Decision{
@@ -359,7 +362,8 @@ impl OrchestrationService {
     pub fn local_adapters(&self)->&[Arc<dyn Adapter>]{&self.inner.host.adapters}
     pub fn router(&self)->&HostRouter<ServerChatHost>{&self.inner.router}
     pub fn local_chats(&self)->&Arc<Chats>{&self.inner.host.chats}
-    pub async fn task_open(&self,request:awui_link::protocol::TaskOpenRequest,origin:Option<String>)->Result<awui_link::protocol::TaskOpenResponse,OrchestrationError>{
+    pub async fn task_open(&self,mut request:awui_link::protocol::TaskOpenRequest,origin:String,max_tasks:Option<usize>)->Result<awui_link::protocol::TaskOpenResponse,OrchestrationError>{
+        request.remaining_depth=request.remaining_depth.min(self.settings().0.max_depth);
         let launch=request.launch;
         if request.brief.as_deref().is_none_or(|text|text.trim().is_empty()||text.chars().count()>32_000){return Err(OrchestrationError::new("invalid_request","brief must contain 1-32000 characters"));}
         let harness=HarnessId::parse(&launch.harness_id).map_err(|error|OrchestrationError::new("unknown_harness",error.to_string()))?;
@@ -370,9 +374,16 @@ impl OrchestrationService {
         let role=launch.role.as_deref().map(|id|awui_orchestrate::RoleId::parse(id)).transpose().map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
         let selected=awui_orchestrate::roles::RoleRegistry::new(&roles,&limits).map_err(|error|OrchestrationError::new("invalid_role",error.to_string()))?.resolve(awui_orchestrate::roles::LaunchRequest{role,brief:request.brief.clone().unwrap(),harness:Some(harness),model:launch.model,thinking_level:launch.thinking_level,access:Some(if launch.read_only{awui_orchestrate::Access::ReadOnly}else{awui_orchestrate::Access::Write}),isolation:Some(match launch.isolation{awui_link::protocol::TaskIsolation::None=>awui_orchestrate::Isolation::None,awui_link::protocol::TaskIsolation::Worktree=>awui_orchestrate::Isolation::Worktree}),primary_harness_available:true,fallback_harness_available:true},&models,&awui_orchestrate::roles::LaunchSpec{role:awui_orchestrate::RoleId::parse("general").unwrap(),brief:String::new(),harness:HarnessId::parse(&launch.harness_id).unwrap(),model:None,thinking_level:None,access:awui_orchestrate::Access::Write,isolation:awui_orchestrate::Isolation::None,fallback_harness:None},|id|self.inner.host.supports_read_only_open(id)).map_err(|error|OrchestrationError::new("launch_refused",error.to_string()))?;
         let client=awui_orchestrate::RequestId::parse(&request.client_request_id).map_err(|error|OrchestrationError::new("invalid_request",error.to_string()))?;
-        let parent=CallContext{chat_id:ChatId::parse(format!("link-task-{client}")).unwrap(),session_id:Some(SessionId::parse(format!("link:{client}")).unwrap()),harness_id:selected.harness.clone(),workspace_path:workspace.clone(),title:request.parent_title.clone(),depth:0,link_origin:false,remaining_depth:Some(request.remaining_depth)};
-        if let Some(task)=self.inner.engine.lock().await.caller_owned_tasks(&parent).into_iter().find(|task|task.client_request_id.as_ref()==Some(&client)).cloned() {
-            return Ok(self.task_open_existing(task).await?);
+        let _admission=self.inner.linked_open.lock().await;
+        let parent=CallContext{chat_id:ChatId::parse(format!("link-task-{origin}-{client}")).unwrap(),session_id:Some(SessionId::parse(format!("link:{origin}:{client}")).unwrap()),harness_id:selected.harness.clone(),workspace_path:workspace.clone(),title:request.parent_title.clone(),depth:0,link_origin:false,remaining_depth:Some(request.remaining_depth)};
+        {
+            let engine=self.inner.engine.lock().await;
+            // A retry is idempotent even after the completed root released this caller's capacity.
+            if let Some(task)=engine.caller_owned_tasks(&parent).into_iter().find(|task|task.client_request_id.as_ref()==Some(&client)&&task.computer.as_ref().is_some_and(|computer|computer.owns_link_origin(&origin))).cloned() {
+                return Ok(self.task_open_existing(task).await?);
+            }
+            let live=engine.ledger.tasks.iter().filter(|task|task.depth==1&&task.state.is_live()&&task.computer.as_ref().is_some_and(|computer|computer.owns_link_origin(&origin))).count();
+            if max_tasks.is_some_and(|maximum|live>=maximum){return Err(OrchestrationError::new("too_many_tasks","This caller has reached its live linked task limit"));}
         }
         let child=self.inner.host.spawn(ChildLaunch{harness_id:selected.harness.clone(),workspace_path:workspace.clone(),model:selected.model.clone(),thinking_level:selected.thinking_level.clone(),isolation:selected.isolation,read_only:launch.read_only,delegated:true,parent_chat_id:parent.clone(),client_request_id:Some(client.clone()),link_origin:Some(client.to_string()),target_folder:None,remote_brief:None,remaining_depth:request.remaining_depth,role:launch.role.clone(),write_scope:launch.write_scope.clone(),remaining_depth_graph:Some(request.remaining_depth),computer:None}).await?;
         let session=child.session_id.as_ref().map(|id|id.to_string()).ok_or_else(||OrchestrationError::new("task_open_failed","The target child has no native session"))?;
@@ -380,18 +391,10 @@ impl OrchestrationService {
         let chat=self.local_chats().get(child.chat_id.as_str()).ok_or_else(||OrchestrationError::new("chat_not_found","The linked child was not registered"))?;
         let child_id=child.chat_id.clone();
         let config=chat.config_json();
-        let result=self.spawn_link(parent,DelegateRequest{brief:selected.brief,title:request.parent_title,harness:Some(selected.harness),model:selected.model,thinking_level:selected.thinking_level,role:Some(selected.role.to_string()),access:Some(selected.access),isolation:Some(selected.isolation),write_scope:launch.write_scope.map(|globs|awui_orchestrate::TaskScope{globs,..Default::default()}),client_request_id:Some(client),link_origin:None,completion_group:None,notify:Some(awui_orchestrate::Notify::None),now:now_ms(),computer:None,folder:None},child).await?;
+        let result=self.spawn_link(parent,DelegateRequest{brief:selected.brief,title:request.parent_title,harness:Some(selected.harness),model:selected.model,thinking_level:selected.thinking_level,role:Some(selected.role.to_string()),access:Some(selected.access),isolation:Some(selected.isolation),write_scope:launch.write_scope.map(|globs|awui_orchestrate::TaskScope{globs,..Default::default()}),client_request_id:Some(client),link_origin:None,completion_group:None,notify:Some(awui_orchestrate::Notify::None),now:now_ms(),computer:None,folder:None},child,origin.clone()).await?;
         if let Some(mut lineage)=chat.lineage() {
             lineage["linkOrigin"]=json!(result.task.id.to_string());
             chat.set_lineage(lineage);
-        }
-        if let Some(origin)=origin {
-            let task_id=result.task.id.clone();
-            let mut engine=self.inner.engine.lock().await;
-            if let Some(task)=engine.ledger.task_mut(&task_id) {
-                task.computer=Some(awui_orchestrate::types::TaskComputer{id:origin,name:"Leader".into(),folder:None,remote_task:Some(task_id.to_string())});
-            }
-            engine.save().await?;
         }
         self.observe_children(vec![child_id.clone()]).await;
         Ok(TaskOpenResponse{remote_task_id:result.task.id.to_string(),chat_id:child_id.to_string(),session_id:Some(session),isolated:isolated.map(|tree|awui_link::protocol::WorktreeIsolation{worktree_id:tree.worktree_id,branch:tree.branch,fork:tree.fork}),config,attach:SessionAttachResponse{remote_chat_id:String::new(),snapshot:ChatSnapshot{chat_id:String::new(),session_id:None,harness_id:String::new(),status:String::new(),capabilities:Default::default(),items:Vec::new(),title:String::new(),extra:Default::default()},seq:0,reset:false},deduplicated:result.deduplicated})
@@ -401,9 +404,9 @@ impl OrchestrationService {
         Ok(TaskOpenResponse{remote_task_id:task.id.to_string(),chat_id:task.child_chat_id.map(|id|id.to_string()).unwrap_or_default(),session_id:task.child_session_id.map(|id|id.to_string()),isolated:task.isolation.map(|tree|awui_link::protocol::WorktreeIsolation{worktree_id:tree.worktree_id,branch:tree.branch,fork:tree.fork}),config:Value::Null,attach:detached,deduplicated:true})
     }
     fn empty_attach()->SessionAttachResponse{SessionAttachResponse{remote_chat_id:String::new(),snapshot:ChatSnapshot{chat_id:String::new(),session_id:None,harness_id:String::new(),status:String::new(),capabilities:Default::default(),items:Vec::new(),title:String::new(),extra:Default::default()},seq:0,reset:false}}
-    async fn spawn_link(&self,parent:CallContext,request:DelegateRequest,child:ChildHandle)->Result<awui_orchestrate::lifecycle::SpawnResult,OrchestrationError>{
+    async fn spawn_link(&self,parent:CallContext,request:DelegateRequest,child:ChildHandle,origin:String)->Result<awui_orchestrate::lifecycle::SpawnResult,OrchestrationError>{
         let mut engine=self.inner.engine.lock().await;
-        engine.spawn_linked(parent,&request,child).await
+        engine.spawn_linked(parent,&request,child,origin).await
     }
     fn target_models(&self,folder:&Path)->Vec<awui_orchestrate::roles::ModelEntry>{
         let mut models=Vec::new();
@@ -416,18 +419,32 @@ impl OrchestrationService {
         }
         models.sort_by(|a,b|a.id.cmp(&b.id));models.dedup();models
     }
-    pub async fn link_task(&self,id:&str)->Result<awui_orchestrate::StoredTask,OrchestrationError>{
+    pub async fn link_task(&self,id:&str,origin:&str)->Result<awui_orchestrate::StoredTask,OrchestrationError>{
+        let engine=self.inner.engine.lock().await;
+        engine.ledger.tasks.iter().find(|task|task.id.as_str()==id&&task.depth==1&&task.computer.as_ref().is_some_and(|computer|computer.owns_link_origin(origin))).cloned().ok_or_else(||OrchestrationError::new("unknown_task",id))
+    }
+    async fn raw_task(&self,id:&str)->Result<awui_orchestrate::StoredTask,OrchestrationError>{
         let engine=self.inner.engine.lock().await;
         engine.ledger.tasks.iter().find(|task|task.id.as_str()==id).cloned().ok_or_else(||OrchestrationError::new("unknown_task",id))
+    }
+    async fn decision_from_link(&self,id:&str,origin:&str)->Result<awui_orchestrate::StoredTask,OrchestrationError>{
+        let engine=self.inner.engine.lock().await;
+        // Decisions may flow back from the leader's adopted target or its local human-facing alias.
+        // Attach and cancellation deliberately use only link_task's exact caller-owned root lookup.
+        engine.ledger.tasks.iter().find(|task|task.computer.as_ref().is_some_and(|computer| {
+            (task.id.as_str()==id&&task.depth==1&&computer.owns_link_origin(origin))
+                || (computer.id==origin&&computer.remote_task.as_deref()==Some(id)&&computer.link_origin.is_none())
+        })).cloned().ok_or_else(||OrchestrationError::new("unknown_task",id))
     }
     pub fn link_chat(&self,id:&str)->Option<Arc<Chat>>{
         let task=self.inner.engine.try_lock().ok()?.ledger.tasks.iter().find(|task|task.id.as_str()==id||task.child_session_id.as_ref().is_some_and(|session|session.as_str()==id)).cloned()?;
         self.local_chats().get(task.child_chat_id.as_ref()?.as_str())
     }
-    pub async fn cancel_target_task(&self,id:&str)->Result<(),OrchestrationError>{
-        let mut engine=self.inner.engine.lock().await;
-        let task=engine.ledger.tasks.iter().find(|task|task.id.as_str()==id).cloned().ok_or_else(||OrchestrationError::new("unknown_task",id))?;
+    pub async fn cancel_target_task(&self,id:&str,origin:&str)->Result<(),OrchestrationError>{
+        let task=self.link_task(id,origin).await?;
         let caller=CallContext{chat_id:task.parent_chat_id.clone(),session_id:task.parent_session_id.clone(),harness_id:task.harness_id.clone(),workspace_path:task.workspace_path.clone(),title:task.parent_title.clone(),depth:task.depth.saturating_sub(1),link_origin:false,remaining_depth:None};
+        let mut engine=self.inner.engine.lock().await;
+        let task=engine.owned_task(&caller,&task.id)?.clone();
         engine.cancel(&caller,&task.id).await?;
         Ok(())
     }
@@ -575,8 +592,8 @@ impl OrchestrationService {
         let engine=self.inner.engine.lock().await;
         engine.ledger.tasks.iter().find(|task|task.id.as_str()==id||task.computer.as_ref().is_some_and(|computer|computer.remote_task.as_deref()==Some(id))).cloned().ok_or_else(||OrchestrationError::new("unknown_task",id))
     }
-    pub async fn task_decision(&self,request:awui_link::protocol::TaskDecisionRequest)->Result<awui_link::protocol::TaskDecisionResponse,OrchestrationError>{
-        let task=self.decision_task(&request.remote_task_id).await?;
+    pub async fn task_decision(&self,request:awui_link::protocol::TaskDecisionRequest,origin:&str)->Result<awui_link::protocol::TaskDecisionResponse,OrchestrationError>{
+        let task=self.decision_from_link(&request.remote_task_id,origin).await?;
         let input=request.decision;
         let record=awui_orchestrate::decisions::StoredDecision{id:awui_harness::chats::uuid_v4(),decision_id:input.decision_id,task_id:task.id.clone(),parent_chat_id:task.parent_chat_id.clone(),child_chat_id:task.child_chat_id.clone(),child_session_id:task.child_session_id.clone(),question:input.question,message:input.message,kind:match input.kind{awui_link::protocol::DecisionKind::Confirm=>awui_orchestrate::decisions::DecisionKind::Confirm,awui_link::protocol::DecisionKind::Select=>awui_orchestrate::decisions::DecisionKind::Select},options:input.options,state:awui_orchestrate::decisions::DecisionState::Pending,answer:None,outcome:None,denial_reason:None,created_at:now_ms(),answered_at:None};
         let mut decisions=self.inner.decisions.lock().await;
@@ -588,7 +605,13 @@ impl OrchestrationService {
         Ok(TaskDecisionResponse{decision_id:record.decision_id,answer:awui_link::protocol::InteractionAnswer::Cancel,outcome:None,denial_reason:None})
     }
     pub async fn task_decision_answer(&self,request:awui_link::protocol::TaskDecisionAnswerRequest)->Result<(),OrchestrationError>{
-        let task=self.decision_task(&request.remote_task_id).await?;
+        self.answer_decision_for(self.decision_task(&request.remote_task_id).await?,request).await
+    }
+    pub async fn task_decision_answer_for(&self,origin:&str,request:awui_link::protocol::TaskDecisionAnswerRequest)->Result<(),OrchestrationError>{
+        let task=self.decision_from_link(&request.remote_task_id,origin).await?;
+        self.answer_decision_for(task,request).await
+    }
+    async fn answer_decision_for(&self,task:awui_orchestrate::StoredTask,request:awui_link::protocol::TaskDecisionAnswerRequest)->Result<(),OrchestrationError>{
         let mut decisions=self.inner.decisions.lock().await;
         let Some(existing)=decisions.find(&task.id,&request.decision_id).cloned() else{return Err(OrchestrationError::new("unknown_decision","No pending decision matches"))};
         let answer=answer_of(request.answer);
