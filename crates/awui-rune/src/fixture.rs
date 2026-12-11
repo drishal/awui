@@ -363,7 +363,8 @@ pub(crate) fn computers() -> awui_client::ComputersResponse {
               "grant": { "level": "full_control", "folders": ["~/ci"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": true } }
         ],
         "pairing": null,
-        "pending": []
+        "pending": [],
+        "approvals": []
     }))
     .expect("a sample computers answer")
 }

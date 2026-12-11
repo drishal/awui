@@ -19,6 +19,7 @@ pub struct JobProgress {
     /// Backgrounded runs keep going while the chat is idle.
     pub mode: String,
     /// This counter includes command jobs, not just subagents.
+    #[serde(default,skip_serializing_if = "std::ops::Not::not",rename = "shellJobs")]
     pub shell_jobs: bool,
 }
 
@@ -71,7 +72,7 @@ pub fn job_progress(items: &[ChatItem], busy: bool) -> Option<JobProgress> {
 /// The strip's one line: the moving jobs lead; queued/done/failed/stopped counts follow as metadata.
 pub fn job_line(progress: &JobProgress) -> JobLine {
     let noun = match progress.mode.as_str() {
-        "background" if progress.shell_jobs && progress.total == 1 && progress.running == 1 && progress.queued == 0 => "background job",
+        "background" if progress.shell_jobs && progress.total == 1 && progress.running == 1 && progress.queued == 0 => "jobs",
         "background" => "jobs",
         _ => "agents",
     };
@@ -140,6 +141,8 @@ mod tests {
         assert_eq!(job_line(&live).meta,"");
         script.extra.insert("jobs".into(), json!([{"id":"bg-1","kind":"shell","label":"cargo test","status":"done"}]));
         assert!(job_progress(&[user("u1"),ChatItem::Tool(script)],false).is_none());
+        assert_eq!(serde_json::to_value(job_progress(&[user("u1"),tool("t1", vec![run("a", "running")], true, "done")],false).unwrap()).unwrap()["mode"],"background");
+        assert_eq!(serde_json::to_value(job_progress(&[user("u1"),tool("t1", vec![run("a", "running")], true, "done")],false).unwrap()).unwrap().get("shellJobs"),None);
     }
 
     #[test]
