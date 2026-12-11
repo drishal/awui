@@ -685,6 +685,140 @@ async fn overview_stream(server:&Server)->String {
         String::new()
     }).await.unwrap()
 }
+async fn start_l11(root:&PathBuf,side:&str,shell:&std::path::Path)->Server{
+    let state=root.join(side).join("state");let config_dir=root.join(side).join("config");let home=root.join(side).join("home");
+    for dir in [&state,&config_dir,&home]{std::fs::create_dir_all(dir).unwrap();}
+    std::fs::write(config_dir.join("config.yml"),format!("link:\n  enabled: true\n  name: {}\n  reachable_on: 127.0.0.1:0\n  port: 0\n",side.to_uppercase())).unwrap();
+    let env=Env::from_pairs(&[("HOST","127.0.0.1"),("PORT","0"),("HOME",home.to_str().unwrap()),("SHELL",shell.to_str().unwrap()),("AWUI_CONFIG_DIR",config_dir.to_str().unwrap()),("AWUI_STATE_DIR",state.to_str().unwrap()),("WORKSPACE_ROOTS",root.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0"),("AWUI_HARNESSES","fake"),("AWUI_TESTING","1")]);
+    let config=load_config(&env,None).unwrap();let settings=awui_core::user_config::read_user_config(Some(&config_dir)).unwrap();
+    let server=serve(config,settings,env).await.unwrap();
+    let deadline=Instant::now()+Duration::from_secs(5);loop{let healthy={let server=Client::new(format!("http://{}",server.local_addr())).unwrap();call(move||server.health().is_ok()).await};if healthy{break;}assert!(Instant::now()<deadline,"health");tokio::time::sleep(Duration::from_millis(10)).await;}
+    server
+}
+
+async fn l11_fixture(name:&str,ask_first:bool)->TwoComputers {
+    let root=std::env::temp_dir().join(format!("awui-l11-{name}-{}",rand::random::<u64>()));
+    for dir in ["b/allowed","outside/private","a/workspace"]{std::fs::create_dir_all(root.join(dir)).unwrap();}
+    let shell=root.join("fake-shell.sh");
+    std::fs::write(&shell,"#!/bin/sh\nprintf 'started\\n' >> \"$HOME/spawns.log\"\nexec /bin/sh -i \"$@\"\n").unwrap();
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt as _; let mut mode=std::fs::metadata(&shell).unwrap().permissions();mode.set_mode(0o700);std::fs::set_permissions(&shell,mode).unwrap(); }
+    let a=start_l11(&root,"a",&shell).await;let b=start_l11(&root,"b",&shell).await;
+    let a_client=client(&a).await;let b_client=client(&b).await;
+    let computers=TwoComputers{root,a,b,a_client,b_client};
+    let folders=vec![computers.root.join("b").to_string_lossy().into_owned()];
+    let code=computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::FullControl,folders,ttl:None}).await.unwrap();
+    computers.a_client.async_link_computer(&code.code).await.unwrap();
+    let b_peer=computers.b_client.async_computers().await.unwrap().computers.first().expect("B records A").id.clone();
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{ask_first:Some(ask_first),..Default::default()}),..Default::default()}).await.unwrap();
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    computers
+}
+async fn l11_workspace(server:&Server,folder:&std::path::Path)->String {
+    client(server).await.open_workspace(folder.to_str().unwrap()).unwrap().id
+}
+
+
+async fn l11_open(computers:&TwoComputers,folder:&std::path::Path)->String {
+    let workspace=l11_workspace(&computers.a,folder).await;
+    computers.a_client.terminal_create_remote(&workspace,&awui_client::RemoteTerminalTarget{computer:computers.a_client.computers().unwrap().computers.first().expect("B linked").id.clone(),cwd:folder.to_string_lossy().into_owned(),client_request_id:None},80,24).unwrap().id
+}
+
+fn l11_spawn_count(computers:&TwoComputers)->usize {
+    std::fs::read_to_string(computers.root.join("b/home/spawns.log")).map(|text|text.lines().count()).unwrap_or(0)
+}
+
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_terminal_echo_caps_and_typed_lifecycle(){
+    let computers=l11_fixture("echo",false).await;
+    let id=l11_open(&computers,&computers.root.join("b/allowed")).await;
+    assert!(id.starts_with("term-"));
+    until_local(||l11_spawn_count(&computers)==1,"target shell did not start").await;
+    let workspace=l11_workspace(&computers.a,&computers.root.join("b/allowed")).await;
+    let writer_client=computers.a_client.clone();let writer_workspace=workspace.clone();let writer_id=id.clone();
+    let output=std::thread::spawn(move||{
+        let (mut stream,stop)=awui_client::TerminalStream::open(&writer_client,&writer_workspace,&writer_id)?;
+        writer_client.terminal_write(&writer_workspace,&writer_id,"printf 'l11-remote-echo\\n'\r")?;
+        let until=Instant::now()+Duration::from_secs(8);let mut seen=String::new();
+        while !seen.contains("l11-remote-echo") {
+            assert!(Instant::now()<until,"remote echo did not arrive");
+            match stream.next_frame()? {
+                Some(frame)=>{if frame.event=="terminal"||frame.event=="replay"{seen.push_str(&frame.data);}},
+                None=>std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        stop.shutdown();
+        Ok::<_,awui_client::ClientError>(seen)
+    }).join().unwrap().unwrap();
+    assert!(output.contains("l11-remote-echo"));
+    for _ in 0..3 { l11_open(&computers,&computers.root.join("b/allowed")).await; }
+    until_local(||l11_spawn_count(&computers)==4,"four shells did not finish opening").await;
+    assert_eq!(l11_spawn_count(&computers),4);
+    let error=computers.a_client.terminal_create_remote(&workspace,&awui_client::RemoteTerminalTarget{computer:computers.a_client.computers().unwrap().computers.first().unwrap().id.clone(),cwd:computers.root.join("b/allowed").to_string_lossy().into_owned(),client_request_id:None},80,24).unwrap_err();
+    assert!(error.to_string().contains("At most 4"),"{error}");
+    let target_fp=fp_of_b(&computers).await;
+    let service=computers.a.app_state().computers().unwrap();
+    let list=service.call::<_,awui_link::protocol::TermListResponse>(&target_fp,awui_link::protocol::LinkMethod::TermList,&awui_link::protocol::EmptyRequest{}).await.unwrap();
+    assert_eq!(list.terminals.len(),4);
+    for terminal in list.terminals {
+        service.call::<_,awui_link::protocol::EmptyResponse>(&target_fp,awui_link::protocol::LinkMethod::TermClose,&awui_link::protocol::TermCloseRequest{term_id:terminal.term_id,viewer_id:None}).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_terminal_ask_denial_and_grants_never_spawn(){
+    let computers=l11_fixture("denial",true).await;
+    let workspace=l11_workspace(&computers.a,&computers.root.join("b/allowed")).await;
+    let target=awui_client::RemoteTerminalTarget{computer:computers.a_client.computers().unwrap().computers.first().unwrap().id.clone(),cwd:computers.root.join("b/allowed").to_string_lossy().into_owned(),client_request_id:None};
+    let pending=tokio::spawn({let client=computers.a_client.clone();let target=target.clone();let workspace=workspace.clone();async move{tokio::task::spawn_blocking(move||client.terminal_create_remote(&workspace,&target,80,24)).await.unwrap()}});
+    let _b_peer=computers.b_client.computers().unwrap().computers.first().unwrap().id.clone();
+    until_local(||computers.b_client.computers().map(|reply|!reply.approvals.is_empty()).unwrap_or(false),"target terminal approval was not raised").await;
+    let request=computers.b_client.computers().unwrap();
+    let deny=http(&computers.b,"POST",&format!("/api/computers/requests/{}/decline",request.approvals[0].id),Some(json!({}))).await;
+    assert_eq!(deny.0,200,"{deny:?}");
+    let pending=pending.await.unwrap().unwrap_err();
+    assert!(pending.to_string().contains("denied")||pending.to_string().contains("approve")||pending.to_string().contains("owner"),"{pending}");
+    assert_eq!(l11_spawn_count(&computers),0,"denied open started a PTY");
+    let error=computers.a_client.terminal_create_remote(&workspace,&awui_client::RemoteTerminalTarget{computer:target.computer.clone(),cwd:computers.root.join("outside/private").to_string_lossy().into_owned(),client_request_id:None},80,24).unwrap_err();
+    assert!(error.to_string().contains("granted")||error.to_string().contains("forbidden"),"{error}");
+    assert_eq!(l11_spawn_count(&computers),0,"outside folder started a PTY");
+    let peer=computers.a_client.computers().unwrap().computers.first().unwrap().id.clone();
+    computers.a_client.async_patch_computer(&peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    let b_peer=computers.b_client.computers().unwrap().computers.first().unwrap().id.clone();
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    let error=computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap_err();
+    assert!(error.to_string().contains("term")||error.to_string().contains("grant")||error.to_string().contains("forbidden"),"{error}");
+    assert_eq!(l11_spawn_count(&computers),0);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_terminal_detach_reaps_after_hour_and_attach_cancels(){
+    let computers=l11_fixture("reap",false).await;
+    let fp=fp_of_b(&computers).await;
+    let a=computers.a.app_state().computers().unwrap();
+    let b=computers.b.app_state().computers().unwrap();
+    let id=l11_open(&computers,&computers.root.join("b/allowed")).await;
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    b.reap_terminals_at(now+3_600_001);
+    assert!(b.terminal_lifecycle().is_empty(),"an unviewed remote shell did not reap after one hour");
+    let second=l11_open(&computers,&computers.root.join("b/allowed")).await;
+    let second_id=b.terminal_lifecycle()[0].0.clone();
+    let attach=awui_link::protocol::TermAttachRequest{term_id:second_id.clone(),after_seq:0,viewer_id:"reopen-after-detach".into(),stream:None,wait:Some(false)};
+    a.call::<_,awui_link::protocol::TermAttachResponse>(&fp,awui_link::protocol::LinkMethod::TermAttach,&attach).await.unwrap();
+    assert_eq!(b.terminal_lifecycle().len(),1,"attach after a deadline opened another shell");
+    assert_ne!(second, id);
+    b.reap_terminals_at(now);
+    assert_eq!(b.terminal_lifecycle().len(),1,"reattaching canceled the reap before its deadline");
+    let another=awui_link::protocol::TermAttachRequest{term_id:second_id,after_seq:0,viewer_id:"poll-again".into(),stream:None,wait:Some(false)};
+    a.call::<_,awui_link::protocol::TermAttachResponse>(&fp,awui_link::protocol::LinkMethod::TermAttach,&another).await.unwrap();
+    let deadline=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64+3_600_001;
+    b.reap_terminals_at(deadline);
+    assert!(b.terminal_lifecycle().is_empty(),"last detached state: {:?}",b.terminal_lifecycle());
+}
+
+
+
+
 fn adapter_workspace(root:&PathBuf,folder:&str)->awui_core::workspaces::WorkspaceInfo{let path=root.join(folder).canonicalize().unwrap();awui_core::workspaces::WorkspaceInfo{id:awui_core::workspaces::workspace_id(&path),name:path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default(),path:path.to_string_lossy().into_owned(),direnv:None}}
 fn session_handle(server:&Server,session:&str)->std::sync::Arc<awui_harness::chats::Chat>{
     let native=session.split_once(':').map(|(_,native)|native).unwrap_or(session);

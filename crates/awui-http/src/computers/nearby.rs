@@ -46,6 +46,9 @@ async fn list(State(state):State<AppState>,req:Request)->Response{match service(
 async fn start(State(state):State<AppState>,Path(fp):Path<String>,req:Request)->Response{let computers=match service(&state,&req){Ok(computers)=>computers,Err(error)=>return error};match computers.request_nearby(&fp).await{Ok(result)=>Json(result).into_response(),Err(error)=>error.into_response()}}
 
 impl Computers {
+    pub(crate) fn pending_approvals(&self)->Vec<awui_api::PendingApproval>{
+        self.asks.cards().into_iter().map(|ask|awui_api::PendingApproval{id:ask.id,computer:Some(ask.computer),capability:Some(match ask.capability {Capability::Discover=>"discover",Capability::SessionsRead=>"sessions.read",Capability::SessionsWrite=>"sessions.write",Capability::TaskRun=>"task.run",Capability::FsRead=>"fs.read",Capability::FsWrite=>"fs.write",Capability::TermOpen=>"term.open"}.into()),method:Some(ask.method),summary:Some(ask.summary),created_at:Some(ask.created_at),expires_at:Some(ask.expires_at),..Default::default()}).collect()
+    }
     pub(crate) fn nearby_views(&self)->Vec<NearbyView>{
         self.expire_nearby();
         self.pairing_lock().as_ref().map(|pairing|pairing.nearby_requests().iter().map(|request|NearbyView{id:request.id,name:request.name.clone(),fingerprint:request.fingerprint.clone(),expires_at:request.expires_at,words:self.nearby.incoming.lock().expect("nearby incoming lock poisoned").get(&request.id).map(|entry|entry.1.clone())}).collect()).unwrap_or_default()

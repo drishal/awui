@@ -82,6 +82,7 @@ pub enum LinkMethod {
     #[serde(rename = "handoff.finish")] HandoffFinish,
     #[serde(rename = "handoff.abort")] HandoffAbort,
     #[serde(rename = "term.open")] TermOpen,
+    #[serde(rename = "term.detach")] TermDetach,
     #[serde(rename = "term.input")] TermInput,
     #[serde(rename = "term.resize")] TermResize,
     #[serde(rename = "term.close")] TermClose,
@@ -90,13 +91,13 @@ pub enum LinkMethod {
 }
 
 impl LinkMethod {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::LinkHello, Self::LinkRedeem, Self::LinkRequest, Self::LinkRequestReply, Self::LinkRequestDecision, Self::LinkInfo, Self::LinkRevoke, Self::Ping,
         Self::OverviewSubscribe, Self::SessionList, Self::SessionHistory, Self::SessionAttach, Self::SessionDetach,
         Self::CatalogGet, Self::ProjectsMatch, Self::TaskOpen, Self::TaskAttach, Self::TaskCancel, Self::TaskDecision,
         Self::TaskDecisionAnswer, Self::SessionOpen, Self::SessionCommand, Self::SessionUpload,
         Self::FsStat, Self::FsList, Self::FsRead, Self::FsWrite, Self::HandoffContinued, Self::HandoffExport, Self::HandoffRead, Self::HandoffBegin,
-        Self::HandoffChunk, Self::HandoffFinish, Self::HandoffAbort, Self::TermOpen, Self::TermInput,
+        Self::HandoffChunk, Self::HandoffFinish, Self::HandoffAbort, Self::TermOpen, Self::TermDetach, Self::TermInput,
         Self::TermResize, Self::TermClose, Self::TermAttach, Self::TermList,
     ];
 }
@@ -218,7 +219,7 @@ impl LinkMethod {
             Self::FsStat | Self::FsList | Self::FsRead | Self::HandoffContinued | Self::HandoffExport | Self::HandoffRead => Some(Capability::FsRead),
             // A bundle writes files and creates a worktree that runs the continued task.
             Self::FsWrite | Self::HandoffBegin | Self::HandoffChunk | Self::HandoffFinish | Self::HandoffAbort => Some(Capability::FsWrite),
-            Self::TermOpen | Self::TermInput | Self::TermResize | Self::TermClose | Self::TermAttach | Self::TermList => Some(Capability::TermOpen),
+            Self::TermOpen | Self::TermDetach | Self::TermInput | Self::TermResize | Self::TermClose | Self::TermAttach | Self::TermList => Some(Capability::TermOpen),
         }
     }
 }
@@ -1063,10 +1064,14 @@ pub struct HandoffReadResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TermOpenRequest {
     pub cwd: String,
     pub cols: u16,
     pub rows: u16,
+    /// A retry gets the same target-side terminal; it never spawns a second PTY.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1080,16 +1085,25 @@ pub struct TermOpenResponse {
 #[serde(rename_all = "camelCase")]
 pub struct TermIdRequest {
     pub term_id: String,
+    /// A caller-owned lease identifies which attachment is closing or detaching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TermInputRequest {
     pub term_id: String,
+    /// Standard base64. Decoded bytes are bounded and may contain any terminal input.
     pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_id: Option<String>,
 }
 
 pub type TermCloseRequest = TermIdRequest;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TermDetachRequest { pub term_id: String, pub viewer_id: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1097,6 +1111,8 @@ pub struct TermResizeRequest {
     pub term_id: String,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1104,14 +1120,27 @@ pub struct TermResizeRequest {
 pub struct TermAttachRequest {
     pub term_id: String,
     pub after_seq: u64,
+    /// Repeated with the same id, attach replaces that viewer, not its shell or peer output.
+    pub viewer_id: String,
+    /// When present, the target spawns a bounded replay-and-follow lease. It ends when this request future is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// Optional long poll for the client without RPC changes: return live output once in this request's bounded lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TermAttachResponse {
     pub replayed: u64,
     pub gap: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output: Vec<TermOutputFrame>,
 }
-
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TermOutputFrame { pub seq: u64, pub data: String, pub code: Option<i32> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TermInfo {
@@ -1167,6 +1196,7 @@ pub trait LocalHost: Send + Sync {
     fn handoff_chunk(&self, request: HandoffChunkRequest) -> HostFuture<'_, EmptyResponse>;
     fn handoff_finish(&self, request: HandoffFinishRequest) -> HostFuture<'_, HandoffFinishResponse>;
     fn handoff_abort(&self, request: HandoffAbortRequest) -> HostFuture<'_, EmptyResponse>;
+    fn term_detach(&self, request: TermDetachRequest) -> HostFuture<'_, EmptyResponse>;
     fn term_open(&self, request: TermOpenRequest) -> HostFuture<'_, TermOpenResponse>;
     fn term_input(&self, request: TermInputRequest) -> HostFuture<'_, EmptyResponse>;
     fn term_resize(&self, request: TermResizeRequest) -> HostFuture<'_, EmptyResponse>;

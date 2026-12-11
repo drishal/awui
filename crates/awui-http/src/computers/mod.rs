@@ -15,8 +15,12 @@ pub mod continue_on;
 pub(crate) mod files;
 pub(crate) mod handoffs;
 pub mod local_host;
+pub(crate) mod local_terms;
+pub(crate) mod terminal_service;
+pub(crate) mod terms;
 pub mod remote_chats;
 pub mod remote_host;
+pub(crate) mod remote_terms;
 pub mod sessions_merge;
 mod nearby;
 
@@ -73,6 +77,8 @@ pub struct Computers {
     pub(crate) handoffs: std::sync::Mutex<handoffs::Store>,
     pub writes: local_host::SharedWrites,
     pub asks: asks::AskQueue,
+    pub(crate) terms: terms::SharedTerms,
+    pub(crate) terminal_jobs: Mutex<HashMap<String,tokio::task::AbortHandle>>,
     attachments: tokio::sync::Mutex<HashMap<(String,String),tokio::task::AbortHandle>>,
     stopping: tokio::sync::watch::Sender<bool>,
     pub state: AppState,
@@ -90,7 +96,7 @@ impl Computers {
             let host: Arc<dyn PeerHost> = Arc::new(ComputerPeerHost(weak.clone()));
             let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, redeem_audit: Some({ let audit = transport_audit.clone(); Arc::new(move |event| audit.lock().expect("audit lock poisoned").record_best_effort(event)) }), ..Default::default() });
             let (stopping, _) = tokio::sync::watch::channel(false);
-            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
+            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), terms: terms::shared(), terminal_jobs: Default::default(), stopping, state }
         });
         for record in store_records(&this) { this.install(&record); }
         Ok(this)
@@ -110,11 +116,13 @@ impl Computers {
         self.manager.start().await;
         self.spawn_overview_loop();
         self.spawn_handoff_sweep();
+        self.spawn_terminal_reaper();
         Ok(())
     }
 
     pub async fn drain(&self) {
         self.stopping.send_replace(true);
+        self.shutdown_terminals();
         let store=self.handoffs.lock().unwrap_or_else(|error|error.into_inner()).clone();
         let _ = store.sweep(&self.state.config().state_dir, now_ms(), awui_core::bundle::DEFAULT_KEEP_MS).await;
         self.pairing_lock().take();
@@ -210,6 +218,7 @@ impl Computers {
     }
 
     fn connection(&self, fingerprint: &str) -> Result<Arc<RpcConnection>,ComputerError> {
+
         self.manager.connection(fingerprint).ok_or_else(|| ComputerError::new(StatusCode::SERVICE_UNAVAILABLE,"computer_offline","The linked computer is offline"))
     }
 
@@ -299,6 +308,18 @@ impl Computers {
                 tokio::select! { _=tokio::time::sleep(Duration::from_millis(500))=>{}, _=stopping.changed()=>{if *stopping.borrow(){break;}} }
             }
             for (_,task) in known { task.abort(); }
+        });
+    }
+    fn spawn_terminal_reaper(self: &Arc<Self>) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut stopping = this.stopping.subscribe();
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => this.reap_terminals_now(),
+                    _ = stopping.changed() => { if *stopping.borrow() { break; } }
+                }
+            }
         });
     }
     fn spawn_handoff_sweep(self:&Arc<Self>) {
@@ -520,7 +541,7 @@ pub(crate) fn remote_refusal(state:&AppState,req:&Request,id:&str)->Option<Respo
     Some(error_response(StatusCode::FORBIDDEN,"remote_chat_paths","A linked chat cannot fork, rewind, hand off, or run local project commands",None))
 }
 
-async fn list(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};Json(ComputersResponse{this_computer:service.self_view(),computers:service.views(),pairing:service.pairing(),pending:service.nearby_views()}).into_response()}
+async fn list(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};Json(ComputersResponse{this_computer:service.self_view(),computers:service.views(),pairing:service.pairing(),pending:service.nearby_views(),approvals:service.pending_approvals()}).into_response()}
 async fn catalog(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{
     if let Err(error)=settings(&state,&req){return error}
     let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};
@@ -616,7 +637,7 @@ struct SelfComputer{name:String,enabled:bool,reachable_on:Option<String>,port:u1
 struct PairingView{expires_at:i64}
 #[derive(Debug,Serialize)]
 #[serde(rename_all="camelCase")]
-struct ComputersResponse{#[serde(rename="self")]this_computer:SelfComputer,computers:Vec<Computer>,pairing:Option<PairingView>,pending:Vec<awui_api::NearbyRequest>}
+struct ComputersResponse{#[serde(rename="self")]this_computer:SelfComputer,computers:Vec<Computer>,pairing:Option<PairingView>,pending:Vec<awui_api::NearbyRequest>,approvals:Vec<awui_api::PendingApproval>}
 #[derive(Debug,Clone,PartialEq,Serialize,serde::Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct Computer{id:String,name:String,nickname:Option<String>,state:ComputerState,grant:GrantDto,paused:bool,created_at:i64,last_seen:Option<i64>,addresses:Vec<String>,extra:std::collections::BTreeMap<String,Value>}

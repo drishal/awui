@@ -84,6 +84,7 @@ pub struct AppOptions {
 struct Inner {
     options: AppOptions,
     terminals: Arc<Terminals>,
+    remote_terminals: std::sync::Arc<std::sync::Mutex<crate::computers::remote_terms::RemoteTerminals>>,
     invites: InviteStore,
     guests: GuestStore,
     render_tokens:std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String,String>>>,
@@ -275,6 +276,7 @@ impl AppState {
                 normalizer,
             orchestration: crate::orchestration::ChatCredentials::new(orchestration),
                 terminals,
+                remote_terminals: Default::default(),
                 invites,
                 guests,
                 render_tokens:render_tokens.clone(),
@@ -594,6 +596,12 @@ impl AppState {
         self.inner.session_orders.all()
     }
 
+    /// The target's saved launch environment. Secrets are passed only to the PTY child, never logged.
+    pub(crate) fn launch_environment(&self) -> (Option<String>, Option<String>) {
+        let env = &self.inner.options.env;
+        (env.non_empty("SHELL").map(str::to_string), env.non_empty("HOME").map(str::to_string))
+    }
+    pub(crate) fn remote_terminals(&self) -> &std::sync::Arc<std::sync::Mutex<crate::computers::remote_terms::RemoteTerminals>> { &self.inner.remote_terminals }
     pub fn terminals(&self) -> &Arc<Terminals> {
         &self.inner.terminals
     }
@@ -4686,6 +4694,12 @@ async fn create_terminal(
         Ok(body) => body,
         Err(response) => return response,
     };
+    if crate::computers::remote_terms::wants_remote(&body) {
+        return match crate::computers::remote_terms::create(&state, body).await {
+            Ok((id, created_at)) => (StatusCode::CREATED, Json(json!({"id":id,"createdAt":created_at}))).into_response(),
+            Err(response) => response,
+        };
+    }
     // The schema is strict and bounded: the terminal's own grid, nothing else.
     let cols = match body.get("cols") {
         None | Some(serde_json::Value::Null) => 100,
@@ -4718,7 +4732,7 @@ async fn create_terminal(
     if let Some(extra) = body.as_object().and_then(|object| {
         object
             .keys()
-            .find(|key| !matches!(key.as_str(), "cols" | "rows"))
+            .find(|key| !matches!(key.as_str(), "cols" | "rows" | "computer" | "computerCwd" | "clientRequestId"))
     }) {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -4752,12 +4766,32 @@ async fn close_terminal(
     req: Request,
 ) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
+    if term_id.starts_with("term-") {
+        return match crate::computers::remote_terms::close(&state, &term_id).await {
+            Ok(()) => Json(json!({"ok":true})).into_response(),
+            Err(response) => response,
+        };
+    }
         return refusal;
     }
     // The path's workspace is not a second key: every terminal id is unique, and the
     // registry's `remove` hangs the shell up even while viewers are attached.
     state.terminals().remove(&term_id);
     Json(json!({ "ok": true })).into_response()
+}
+
+async fn remote_write(state: AppState, id: String, req: Request) -> Response {
+    let body = match object_body(req, 256 * 1024).await { Ok(body) => body, Err(response) => return response };
+    let Some(data) = body.get("data").and_then(serde_json::Value::as_str).map(str::to_string) else { return error_response(StatusCode::BAD_REQUEST, "invalid_request", "data: must be a string", None); };
+    match crate::computers::remote_terms::write(&state, &id, data).await { Ok(()) => Json(json!({"ok":true})).into_response(), Err(response) => response }
+}
+
+async fn remote_resize(state: AppState, id: String, req: Request) -> Response {
+    let body = match object_body(req, 16 * 1024).await { Ok(body) => body, Err(response) => return response };
+    let cols = body.get("cols").and_then(serde_json::Value::as_u64);
+    let rows = body.get("rows").and_then(serde_json::Value::as_u64);
+    let Some((cols, rows)) = cols.zip(rows) else { return error_response(StatusCode::BAD_REQUEST, "invalid_request", "cols and rows are required", None); };
+    match crate::computers::remote_terms::resize(&state, &id, cols as u16, rows as u16).await { Ok(()) => Json(json!({"ok":true})).into_response(), Err(response) => response }
 }
 
 /// `POST /api/workspaces/{id}/terminal/{termId}/write { data }`: keys and pastes, as bytes.
@@ -4770,6 +4804,7 @@ async fn terminal_write(
         return refusal;
     }
     let _ = id;
+    if term_id.starts_with("term-") { return remote_write(state, term_id, req).await; }
     let Some(terminal) = state.terminals().get(&term_id) else {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -4819,6 +4854,7 @@ async fn terminal_resize(
         return refusal;
     }
     let _ = id;
+    if term_id.starts_with("term-") { return remote_resize(state, term_id, req).await; }
     let Some(terminal) = state.terminals().get(&term_id) else {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -4883,6 +4919,11 @@ async fn terminal_events(
         return refusal;
     }
     let _ = id;
+    if term_id.starts_with("term-") {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(64);
+        crate::computers::remote_terms::events(state.clone(), term_id, tx);
+        return sse_response(rx);
+    }
     let Some(terminal) = state.terminals().get(&term_id) else {
         return error_response(
             StatusCode::NOT_FOUND,

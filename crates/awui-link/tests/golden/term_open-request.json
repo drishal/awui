@@ -1,5 +1,6 @@
 {
   "cwd": "/work/awui",
   "cols": 120,
-  "rows": 40
+  "rows": 40,
+  "clientRequestId": "terminal-open-1"
 }

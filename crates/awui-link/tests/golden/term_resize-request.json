@@ -1,5 +1,6 @@
 {
   "termId": "term-1",
   "cols": 160,
-  "rows": 48
+  "rows": 48,
+  "viewerId": "viewer-1"
 }

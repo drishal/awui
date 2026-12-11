@@ -5,6 +5,7 @@
 
 pub mod endpoints;
 pub mod computers;
+pub use endpoints::RemoteTerminalTarget;
 mod delegation;
 mod http;
 mod pr;

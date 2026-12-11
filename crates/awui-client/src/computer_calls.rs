@@ -18,7 +18,9 @@ impl Client {
     /// Show the owner the comparison words returned by the peer's open pairing window.
     pub fn link_nearby_computer(&self, fingerprint: &str) -> Result<api::NearbyLinkResponse, ClientError> { self.decode(self.execute(api::endpoints::request_nearby_link(fingerprint)?, None)) }
     pub fn approve_link_request(&self, id: u64) -> Result<api::Computer, ClientError> { self.decode(self.execute(api::endpoints::approve_link_request(id)?, None)) }
+    pub fn approve_terminal_request(&self, id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::approve_terminal_request(id)?, None)) }
     pub fn reject_link_request(&self, id: u64) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::reject_link_request(id)?, None)) }
+    pub fn decline_terminal_request(&self, id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::decline_terminal_request(id)?, None)) }
     pub fn computer_presence(&self) -> Result<Vec<api::ComputerInfo>, ClientError> { self.decode(self.execute(api::endpoints::computer_presence(), None)) }
     pub fn remote_catalog(&self, computer: &str) -> Result<api::RemoteCatalogResponse, ClientError> { self.decode(self.execute(api::endpoints::remote_catalog(computer), None)) }
     /// Start a chat on a linked computer; the answer is `{chatId, snapshot}` for the proxy chat this server keeps.

@@ -27,7 +27,9 @@ pub fn nearby_computers() -> Req { Req::get("/api/computers/nearby") }
 pub fn request_nearby_link(fingerprint: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/nearby/{}/link", crate::http::path_segment(fingerprint)), &serde_json::json!({})) }
 
 pub fn approve_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/approve"), &serde_json::json!({})) }
+pub fn approve_terminal_request(id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{}/approve", path_segment(id)), &json!({})) }
 pub fn reject_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/decline"), &serde_json::json!({})) }
+pub fn decline_terminal_request(id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{}/decline", path_segment(id)), &json!({})) }
 pub fn computer_presence() -> Req { Req::get("/api/computers/presence") }
 /// Read only the target's grant-filtered harness, project and catalogue data.
 pub fn remote_catalog(computer: &str) -> Req { Req::get(format!("/api/computers/{}/catalog", path_segment(computer))) }
@@ -404,6 +406,17 @@ fn terminal_route(workspace_id: &str, terminal_id: Option<&str>, suffix: &str) -
 /// Open one project shell. The server chooses its shell and environment; only the measured grid crosses the wire.
 pub fn terminal_create(workspace_id: &str, cols: u16, rows: u16) -> Result<Req, ApiError> {
     Req::json(Method::Post, terminal_route(workspace_id, None, ""), &json!({ "cols": cols, "rows": rows }))
+}
+
+/// Native-only linked-computer selection. No command, shell, or environment is caller-controlled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTerminalTarget { pub computer: String, pub cwd: String, pub client_request_id: Option<String> }
+
+pub fn terminal_create_remote(workspace_id: &str, cols: u16, rows: u16, target: &RemoteTerminalTarget) -> Result<Req, ApiError> {
+    Req::json(Method::Post, terminal_route(workspace_id, None, ""), &json!({
+        "cols": cols, "rows": rows, "computer": target.computer, "computerCwd": target.cwd,
+        "clientRequestId": target.client_request_id,
+    }))
 }
 
 /// One terminal's ordered user input. No command, shell or environment is accepted by this route.

@@ -1,4 +1,11 @@
 {
-  "replayed": 20,
-  "gap": false
+  "replayed": 21,
+  "gap": false,
+  "output": [
+    {
+      "seq": 21,
+      "data": "AAEC",
+      "code": null
+    }
+  ]
 }

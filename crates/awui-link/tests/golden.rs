@@ -124,11 +124,12 @@ fn every_v1_method_has_a_request_and_response_golden() {
     cases!(handoff_chunk, HandoffChunkRequest { upload_id: "upload-1".into(), index: 0, data: "AAEC".into() }, EmptyResponse {});
     cases!(handoff_finish, HandoffFinishRequest { upload_id: "upload-1".into() }, HandoffFinishResponse { worktree: "/work/awui/.awui/worktrees/continue-1".into(), upload_id: "upload-1".into(), continuation_id: "ho_0123456789abcdef".into() });
     cases!(handoff_abort, HandoffAbortRequest { upload_id: "upload-1".into() }, EmptyResponse {});
-    cases!(term_open, TermOpenRequest { cwd: "/work/awui".into(), cols: 120, rows: 40 }, TermOpenResponse { term_id: "term-1".into(), created_at: 1_700_000_000_000 });
-    cases!(term_input, TermInputRequest { term_id: "term-1".into(), data: "AAEC".into() }, EmptyResponse {});
-    cases!(term_resize, TermResizeRequest { term_id: "term-1".into(), cols: 160, rows: 48 }, EmptyResponse {});
-    cases!(term_close, TermCloseRequest { term_id: "term-1".into() }, EmptyResponse {});
-    cases!(term_attach, TermAttachRequest { term_id: "term-1".into(), after_seq: 20 }, TermAttachResponse { replayed: 20, gap: false });
+    cases!(term_open, TermOpenRequest { cwd: "/work/awui".into(), cols: 120, rows: 40, client_request_id: Some("terminal-open-1".into()) }, TermOpenResponse { term_id: "term-1".into(), created_at: 1_700_000_000_000 });
+    cases!(term_input, TermInputRequest { term_id: "term-1".into(), data: "AAEC".into(), viewer_id: Some("viewer-1".into()) }, EmptyResponse {});
+    cases!(term_resize, TermResizeRequest { term_id: "term-1".into(), cols: 160, rows: 48, viewer_id: Some("viewer-1".into()) }, EmptyResponse {});
+    cases!(term_close, TermCloseRequest { term_id: "term-1".into(), viewer_id: Some("viewer-1".into()) }, EmptyResponse {});
+    cases!(term_detach, TermDetachRequest { term_id: "term-1".into(), viewer_id: "viewer-1".into() }, EmptyResponse {});
+    cases!(term_attach, TermAttachRequest { term_id: "term-1".into(), after_seq: 20, viewer_id: "viewer-1".into(), stream: Some("term:viewer-1".into()), wait: Some(true) }, TermAttachResponse { replayed: 21, gap: false, output: vec![TermOutputFrame { seq: 21, data: "AAEC".into(), code: None }] });
     cases!(term_list, TermListResponse { terminals: vec![TermInfo { term_id: "term-1".into(), cwd: "/work/awui".into(), cols: 120, rows: 40, created_at: 1_700_000_000_000, exited: false, last_seq: 1 }] });
 
     let names = std::fs::read_dir(golden_dir()).expect("golden directory").map(|entry| entry.expect("readable fixture").file_name().to_string_lossy().into_owned()).collect::<std::collections::BTreeSet<_>>();

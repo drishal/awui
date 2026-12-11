@@ -76,7 +76,10 @@ impl TerminalStream {
             if name.eq_ignore_ascii_case("content-type") { content_type = value.trim_start().starts_with("text/event-stream"); }
             if name.eq_ignore_ascii_case("transfer-encoding") { chunked = value.trim().eq_ignore_ascii_case("chunked"); }
         }
-        if !(200..300).contains(&status) { return Err(api::server_error(status, &read_error_body(self.chunk.get_mut())?)); }
+        if !(200..300).contains(&status) {
+            let error = api::server_error(status, &read_error_body(self.chunk.get_mut())?);
+            return Err(error);
+        }
         if !content_type { return Err(ClientError::Decode("terminal stream is not text/event-stream".into())); }
         if chunked { self.body = Body::Chunks; self.start_chunk()?; }
         Ok(())
@@ -134,7 +137,7 @@ impl TerminalStream {
 fn read_error_body(reader: &mut impl Read) -> Result<Vec<u8>, ClientError> {
     let mut body = Vec::with_capacity(4096);
     for byte in reader.bytes() {
-        let byte = byte.map_err(|error| ClientError::Transport(error.to_string()))?;
+        let byte = match byte { Ok(byte) => byte, Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break, Err(error) => return Err(ClientError::Transport(error.to_string())) };
         body.push(byte);
         if body.len() > 64 * 1024 { return Err(ClientError::Decode("terminal error body exceeds 64 KiB".into())); }
     }

@@ -124,12 +124,12 @@ impl Terminal {
     }
 
     /// The replay, cut into pieces a client can draw without one giant frame.
+    pub fn replay_bytes(&self) -> Vec<u8> {
+        self.replay.lock().map(|replay| replay.clone()).unwrap_or_default()
+    }
+
     pub fn replay_chunks(&self) -> Vec<String> {
-        let buffer = self
-            .replay
-            .lock()
-            .map(|replay| replay.clone())
-            .unwrap_or_default();
+        let buffer = self.replay_bytes();
         replay_pieces(&String::from_utf8_lossy(&buffer))
     }
 
@@ -141,14 +141,19 @@ impl Terminal {
     /// published while a viewer joins lands either in the replay or on the stream,
     /// never in neither and never in both: the reader holds the replay lock while
     /// it publishes, and this holds it while it takes the snapshot and subscribes.
-    pub fn subscribe_with_replay(&self) -> (Vec<String>, broadcast::Receiver<TerminalEvent>) {
+    pub fn subscribe_with_replay_bytes(&self) -> (Vec<u8>, broadcast::Receiver<TerminalEvent>) {
         match self.replay.lock() {
             Ok(replay) => {
                 let receiver = self.tx.subscribe();
-                (replay_pieces(&String::from_utf8_lossy(&replay)), receiver)
+                (replay.clone(), receiver)
             }
             Err(_) => (Vec::new(), self.tx.subscribe()),
         }
+    }
+    /// The ordinary HTTP stream still frames its replay as text for the shared screen engine.
+    pub fn subscribe_with_replay(&self) -> (Vec<String>, broadcast::Receiver<TerminalEvent>) {
+        let (replay, receiver) = self.subscribe_with_replay_bytes();
+        (replay_pieces(&String::from_utf8_lossy(&replay)), receiver)
     }
 
     /// The exit status when the shell has already gone (a client that arrives after
@@ -206,6 +211,20 @@ impl Terminals {
         cwd: &std::path::Path,
         cols: u16,
         rows: u16,
+    ) -> Result<Arc<Terminal>, TerminalError> {
+        self.create_with_environment(workspace_id, cwd, cols, rows, None, None, false)
+    }
+
+    /// A linked target uses its own saved environment, never the caller's process environment.
+    pub(crate) fn create_with_environment(
+        &self,
+        workspace_id: &str,
+        cwd: &std::path::Path,
+        cols: u16,
+        rows: u16,
+        shell: Option<String>,
+        home: Option<String>,
+        interactive: bool,
     ) -> Result<Arc<Terminal>, TerminalError> {
         // A workspace keeps a bounded number of shells, and opens a bounded number a
         // minute: a stuck client cannot fill the machine.
@@ -267,13 +286,15 @@ impl Terminals {
                 code: "terminal_failed",
                 message: format!("The shell could not start: {error}"),
             })?;
-        let shell = std::env::var("SHELL")
+        let shell = shell.map_or_else(|| std::env::var("SHELL"), |shell| Ok(shell))
             .ok()
             .filter(|shell| !shell.is_empty())
             .unwrap_or_else(|| "/bin/sh".to_string());
         let mut command = CommandBuilder::new(shell);
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
+        if let Some(home) = home { command.env("HOME", home); }
+        if interactive { command.arg("-i"); }
         let mut child = pair
             .slave
             .spawn_command(command)

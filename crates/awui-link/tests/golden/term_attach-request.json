@@ -1,4 +1,7 @@
 {
   "termId": "term-1",
-  "afterSeq": 20
+  "afterSeq": 20,
+  "viewerId": "viewer-1",
+  "stream": "term:viewer-1",
+  "wait": true
 }

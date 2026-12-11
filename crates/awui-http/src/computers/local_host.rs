@@ -806,12 +806,13 @@ impl LocalHost for LocalComputerHost {
     fn handoff_chunk(&self,request:HandoffChunkRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.handoff_chunk_call(request).await})}
     fn handoff_finish(&self,request:HandoffFinishRequest)->HostFuture<'_,HandoffFinishResponse>{Box::pin(async move{self.handoff_finish_call(request).await})}
     fn handoff_abort(&self,request:HandoffAbortRequest)->HostFuture<'_,EmptyResponse>{Box::pin(async move{self.handoff_abort_call(request).await})}
-    unimplemented_method!(term_open, TermOpenRequest, TermOpenResponse);
-    unimplemented_method!(term_input, TermInputRequest, EmptyResponse);
-    unimplemented_method!(term_resize, TermResizeRequest, EmptyResponse);
-    unimplemented_method!(term_close, TermCloseRequest, EmptyResponse);
-    unimplemented_method!(term_attach, TermAttachRequest, TermAttachResponse);
-    unimplemented_method!(term_list, TermListResponse);
+    fn term_detach(&self, request: TermDetachRequest) -> HostFuture<'_,EmptyResponse> { Box::pin(async move{self.term_detach_call(request).await?;Ok(EmptyResponse{})}) }
+    fn term_open(&self, request: TermOpenRequest) -> HostFuture<'_,TermOpenResponse> { Box::pin(async move{self.term_open_call(request).await}) }
+    fn term_input(&self, request: TermInputRequest) -> HostFuture<'_,EmptyResponse> { Box::pin(async move{self.term_input_call(request).await?;Ok(EmptyResponse{})}) }
+    fn term_resize(&self, request: TermResizeRequest) -> HostFuture<'_,EmptyResponse> { Box::pin(async move{self.term_resize_call(request).await?;Ok(EmptyResponse{})}) }
+    fn term_close(&self, request: TermCloseRequest) -> HostFuture<'_,EmptyResponse> { Box::pin(async move{self.term_close_call(request).await?;Ok(EmptyResponse{})}) }
+    fn term_attach(&self, request: TermAttachRequest) -> HostFuture<'_,TermAttachResponse> { Box::pin(async move{self.term_poll_call(request).await}) }
+    fn term_list(&self) -> HostFuture<'_,TermListResponse> { Box::pin(async move{self.term_list_call().await}) }
 
     fn catalog_get(&self)->HostFuture<'_,CatalogGetResponse>{
         Box::pin(async move{self.require(Capability::Discover)?;Ok(CatalogGetResponse{harnesses:self.harnesses(),roles:self.roles(),folders:self.folders().into_iter().map(workspace_link).collect()})})

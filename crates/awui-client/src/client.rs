@@ -617,6 +617,11 @@ impl Client {
         check_terminal_grid(cols, rows)?;
         self.decode(self.execute(api::endpoints::terminal_create(workspace_id, cols, rows)?, None))
     }
+    /// Open a terminal on a linked target. The target chooses its own shell and environment.
+    pub fn terminal_create_remote(&self, workspace_id: &str, target: &api::RemoteTerminalTarget, cols: u16, rows: u16) -> Result<TerminalCreated, ClientError> {
+        check_terminal_grid(cols, rows)?;
+        self.decode(self.execute(api::endpoints::terminal_create_remote(workspace_id, cols, rows, target)?, None))
+    }
 
     /// Send one piece of user input. A terminal worker calls this serially so separate HTTP requests cannot reorder it.
     pub fn terminal_write(&self, workspace_id: &str, terminal_id: &str, data: &str) -> Result<(), ClientError> {
@@ -1040,7 +1045,7 @@ fn http_origin(base: &str) -> Result<(String, u16, String), ClientError> {
     let port = url.port_u16().unwrap_or(80);
     let authority = url.authority().expect("Client validates an origin authority");
     let host = authority.host().trim_start_matches('[').trim_end_matches(']');
-    let at = if authority.as_str().contains('@') { return Err(ClientError::Transport("server URL must not contain userinfo".into())); } else { format!("{scheme}://{authority}") };
+    let at = if authority.as_str().contains('@') { return Err(ClientError::Transport("server URL must not contain userinfo".into())); } else { authority.as_str().to_string() };
     Ok((host.to_string(), port, at))
 }
 /// Keep ureq's early body limit: a large Content-Length must not allocate before it is refused.
