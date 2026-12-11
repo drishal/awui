@@ -453,6 +453,18 @@ fn todos_at(snapshot: &Value, key: &str) -> Vec<Todo> {
     snapshot.get(key).map(read_todos).unwrap_or_default()
 }
 
+/// Where a delegated run went: its `computer` (a name, or `{name, state}` as the server tags remote rows) and how that link
+/// stands. A run still going on a computer that dropped waits for it; one that settled interrupted there lost it.
+fn run_computer(run: &Value, status: &str) -> Option<(String, crate::computers::RunLink)> {
+    use crate::computers::RunLink;
+    let computer = run.get("computer")?;
+    let name = computer.as_str().or_else(|| computer.get("name").and_then(Value::as_str)).filter(|n| !n.trim().is_empty())?;
+    let offline = computer.get("state").and_then(Value::as_str).is_some_and(|s| s != "online") || run.get("linkState").and_then(Value::as_str) == Some("reconnecting");
+    let lower = status.to_ascii_lowercase();
+    let link = if lower.contains("interrupt") && offline { RunLink::Lost } else if offline && !is_done(status) { RunLink::Waiting } else { RunLink::Live };
+    Some((cut(name, 80), link))
+}
+
 fn is_done(status: &str) -> bool {
     let lower = status.to_ascii_lowercase().replace([' ', '-'], "_");
     lower == "done" || lower == "completed" || lower == "complete" || lower.contains("done") || lower.contains("complete")
@@ -533,7 +545,7 @@ fn agents_step(item: &Value, info: &Value) -> Step {
         if let Some(n) = run.get("cost").and_then(Value::as_f64) {
             meta.push(format!("${n:.4}"));
         }
-        AgentRun { name: name.to_string(), task: cut(task, 4000), meta: meta.join(" · "), done: is_done(status) }
+        AgentRun { name: name.to_string(), task: cut(task, 4000), meta: meta.join(" · "), done: is_done(status), computer: run_computer(run, status) }
     }).collect::<Vec<_>>()).unwrap_or_default();
     let names = runs.iter().map(|run| run.name.as_str()).take(3).collect::<Vec<_>>().join(", ");
     let verb = Tense(status_of(item)).word("Running", "Ran", "Couldn't run");

@@ -8,7 +8,7 @@
 //!
 //! The sheet is the shared `dialog::shell` (scrim, card, Close, the spring in and the quick exit).
 
-use awui_client::{Computer, ComputerLevel, ComputerPatch, NearbyRequest, PairingRequest, PairingResponse};
+use awui_client::{ApiError, Computer, ComputerLevel, ComputerPatch, NearbyRequest, PairingRequest, PairingResponse};
 use awui_view::computers as words;
 use rune::{El, LoopSpec, Shape, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextArea};
@@ -162,7 +162,13 @@ pub fn on_linked(s: &mut State, result: Result<Computer, (String, String)>) {
 
 fn answer(s: &mut State, id: u64, approve: bool) {
     if spawn(s, move |client| {
-        let result = if approve { client.approve_link_request(id).map(Some) } else { client.reject_link_request(id).map(|()| None) };
+        // Nearby promotion happens on the same peer's original approved socket; this caller then
+        // refetches instead of treating that peer's grant as this caller's own grant.
+        let result = if approve {
+            client.approve_link_request(id).map_err(|error| error.to_string()).and_then(|_| client.computers().map(|data| data.computers.into_iter().next()).map_err(|error| error.to_string()))
+        } else {
+            client.reject_link_request(id).map(|()| None).map_err(|error: ApiError| error.to_string())
+        };
         Msg::Answered(id, result.map_err(|e| e.to_string()))
     }) {
         return;

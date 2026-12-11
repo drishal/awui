@@ -36,6 +36,8 @@ pub struct Row {
     pub harness_id: String,
     /// A native terminal owns the writer lease until the person explicitly reclaims it.
     pub handover: bool,
+    /// The linked computer the session lives on; `None` for this one.
+    pub computer: Option<awui_client::ComputerInfo>,
 }
 
 const HARNESSES: [&str; 5] = ["pi", "omp", "claude", "codex", "opencode"];
@@ -89,6 +91,7 @@ pub fn inbox(count: usize) -> Vec<Row> {
                 workspace: String::new(),
                 harness_id: String::new(),
                 handover: false,
+                computer: None,
             }
         })
         .collect()

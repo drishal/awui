@@ -199,6 +199,8 @@ pub struct AgentRun {
     /// "1 tool · 2.3k tok · 1s · $0.0012".
     pub meta: String,
     pub done: bool,
+    /// The linked computer the run went to (`delegate_task`'s `computer`), and the state of that link; `None` runs here.
+    pub computer: Option<(String, crate::computers::RunLink)>,
 }
 
 /// A step inside a process card.

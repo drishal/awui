@@ -135,6 +135,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                 .child(icon("usage-glyph", icons::GAUGE, 14.0, t.muted))
                 .child(text("Usage").font(theme::small()).color(t.muted)),
         )
+        .children(crate::remote_ui::presence(s))
         .child(el().grow(1.0))
         .child(icon_button("themes", icons::PALETTE, "Theme: switch light or dark", t.muted, t).on_press(|s: &mut State| { let light = !s.settings.light; s.settings.light = light; s.set_scheme(light); s.prefs.set_flag("lightTheme", light); }))
         .child(icon_button("settings", icons::SETTINGS, "Settings", t.muted, t).on_press(|s: &mut State| s.open_settings()));

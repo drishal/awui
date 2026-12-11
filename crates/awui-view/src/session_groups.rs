@@ -148,6 +148,9 @@ pub struct ProjectSession {
     pub handover_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The linked computer a session lives on (`GET /api/sessions?computers=1` tags each remote row); absent for this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<awui_client::ComputerInfo>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

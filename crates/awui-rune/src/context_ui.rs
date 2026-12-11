@@ -127,6 +127,10 @@ pub fn panel(s: &State) -> El {
     let idle = agents.is_empty() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();
 
     let mut cards = col().key("context-cards").w_full().gap(6.0).growth(GrowthSpec::default());
+    // The chat's computer leads the panel once a computer is linked (owner decision 5): which one, and whether it is up.
+    if let Some(computer) = computer_card(s) {
+        cards = cards.child(computer);
+    }
     // The composer's status stack, when `status_place` puts it here: first, since it is what happens next.
     let stack = crate::composer_ui::panel_stack(s);
     let idle = idle && stack.is_none();
@@ -181,6 +185,44 @@ pub fn panel(s: &State) -> El {
         .transition_motion(theme::ENTER, theme::LEAVE)
         .child(el().w(1.0).h_full().fill(t.hairline()))
         .child(col().key("context-col").grow(1.0).min_w(0.0).h_full().child(head).child(scroller))
+}
+
+/// The chat's computer as one card: Settings → Computers' round mark (its status dot for a linked computer), the name, and
+/// Online or Offline under it; this computer's own name with "This computer" once any is linked. Nothing while none is.
+fn computer_card(s: &State) -> Option<El> {
+    use awui_view::computers::{self as words, DotTone};
+    let t = &s.theme;
+    let (name, state, tone) = match crate::remote_ui::open_remote(s) {
+        Some(remote) => {
+            let online = remote.online;
+            (remote.name, if online { "Online" } else { "Offline" }.to_string(), Some(if online { DotTone::Online } else { DotTone::Offline }))
+        }
+        None => {
+            let data = s.computers.data.as_ref().filter(|d| !d.computers.is_empty())?;
+            (data.this_computer.name.clone(), "This computer".to_string(), None)
+        }
+    };
+    let label = words::panel_line(&name, tone.map(|tone| tone == DotTone::Online));
+    Some(
+        row()
+            .key("ctx-computer")
+            .w_full()
+            .min_h(48.0)
+            .px(12.0)
+            .py(8.0)
+            .gap(10.0)
+            .center_y()
+            .radius(12.0)
+            .fill(face(t))
+            .border(1.0, t.hairline())
+            .label(label)
+            .child(crate::computers_ui::mark(s, "ctx-computer-mark", tone, false))
+            .child(
+                col().grow(1.0).min_w(0.0).gap(1.0)
+                    .child(text(name).font(row_title()).color(t.text).truncate())
+                    .child(text(state).font(row_meta()).color(t.muted).truncate()),
+            ),
+    )
 }
 
 /// A card: the face, the hairline, a 12 px radius clipped; its head, and the rows when it is open.

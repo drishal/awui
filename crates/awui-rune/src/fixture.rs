@@ -173,8 +173,8 @@ pub fn agents() -> Turn {
             id: "a1".into(),
             title: "Ran 2 agents: scout, worker".into(),
             runs: vec![
-                AgentRun { name: "scout".into(), task: "Find where the server starts".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
-                AgentRun { name: "worker".into(), task: "Summarize the startup path".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true },
+                AgentRun { name: "scout".into(), task: "Find where the server starts".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true, computer: None },
+                AgentRun { name: "worker".into(), task: "Summarize the startup path".into(), meta: "1 tool · 2.3k tok · 1s · $0.0012".into(), done: true, computer: None },
             ],
             jobs: Vec::new(),
         },

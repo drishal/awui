@@ -89,6 +89,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             frame = frame.child(face);
         }
         crate::computers_ui::menus(s, &mut layer);
+        crate::remote_ui::presence_menu(s, &mut layer);
     }
     if s.usage.open {
         frame = frame.child(crate::usage_ui::dialog(s, cx.window_size()));
@@ -448,6 +449,7 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.stage_hover = inside)
+        .child(crate::remote_ui::banner(s))
         .child(transcript(s, dock_h))
         .children(crate::transcript_nav::bar(s).map(|sticky| sticky.absolute(0.0, 0.0).w_full()))
         .child(dock.absolute(0.0, top));
@@ -594,6 +596,7 @@ fn chat_header(s: &State) -> El {
         .child(breadcrumb_project(s, t))
         .child(text("/").font(theme::small()).color(t.faint()))
         .child(text(title).font(theme::row_title()).color(t.text).truncate())
+        .children(crate::remote_ui::header_chip(s))
         .child(
             row()
                 .key("state")

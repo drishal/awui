@@ -207,6 +207,7 @@ fn permission_pick(s: &mut State, key: String, _name: String) {
 fn menus(s: &State, layer: &mut Vec<El>) -> El {
     let harnesses: Vec<(String, String, String)> = s.start.harnesses.iter().map(|h| (h.id.clone(), h.display_name.clone(), if h.available { h.accent.clone() } else { h.reason.clone().unwrap_or_else(|| "Not available".into()) })).collect();
     if let Some(menu) = config_menu(s, "agent", "start-agent", harnesses, &s.start.harness, harness_pick) { layer.push(menu); }
+    crate::remote_ui::target_menu(s, layer);
     // The model and primary-role chips open the shared searchable picker (picker_ui.rs), not a flat list.
     if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Start) {
         let source = crate::picker_ui::start_source(s);
@@ -226,10 +227,24 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
         let t = &s.theme;
         let mut menu = col().key("start-folder-menu").role("menu").label("Folder").anchored("start-folder".to_string(), rune::Side::Top, rune::Align::Start, 8.0).w(320.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55)).on_escape(|s: &mut State, _tx| s.start.menu = None).transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
         let current = s.start.workspace.as_ref().map(|w| w.path.as_str());
-        for (i, path) in awui_view::start_screen::recent_for_chip(&s.folders.recent, current, 6).into_iter().enumerate() {
+        if crate::remote_ui::target(s).is_some() {
+            for (id, workspace) in &s.remote.folders {
+                let workspace = workspace.clone();
+                let name = workspace.name.clone();
+                let path = workspace.path.clone();
+                menu = menu.child(crate::menus_ui::item(t, format!("remote-folder-{id}"), &name, &path, current == Some(path.as_str()), move |s| {
+                    s.start.workspace = Some(workspace.clone());
+                    s.start.menu = None;
+                    s.draft.focused = true;
+                }));
+            }
+        }
+        for (i, path) in if crate::remote_ui::target(s).is_some() { Vec::new() } else { awui_view::start_screen::recent_for_chip(&s.folders.recent, current, 6) }.into_iter().enumerate() {
             menu = menu.child(crate::menus_ui::item(t, format!("recent-{i}"), &crate::workspace_ui::folder_name(&path), &awui_view::project_path::short_path(&path, &std::env::var("HOME").unwrap_or_default(), 30.0), false, move |s| crate::workspace_ui::open_path(s, path.clone())));
         }
-        menu = menu.child(el().w_full().h(1.0).my(4.0).fill(t.hairline())).child(crate::menus_ui::item(t, "browse-other".into(), "Choose another folder…", "", false, move |s| { s.start.menu = None; crate::workspace_ui::open(s); }));
+        if crate::remote_ui::target(s).is_none() {
+            menu = menu.child(el().w_full().h(1.0).my(4.0).fill(t.hairline())).child(crate::menus_ui::item(t, "browse-other".into(), "Choose another folder…", "", false, move |s| { s.start.menu = None; crate::workspace_ui::open(s); }));
+        }
         layer.push(menu);
     }
     el().key("start-menus-anchor")
@@ -264,6 +279,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     send = crate::ripple::on(send.fill(t.accent), "composer-send", 20.0, t.accent_fg, 0.30);
     let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
     let mut controls = row().key("start-controls").gap(4.0).grow(1.0).min_w(0.0).max_w((width - 88.0).max(160.0)).items_start().flex_wrap();
+    // Where the chat starts leads the row once any computer is linked (G7): this computer or a linked one.
+    controls = controls.children(crate::remote_ui::target_chip(s));
 
     if !s.start.catalog.agents.is_empty() {
         controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
@@ -354,12 +371,14 @@ pub(crate) struct StartState {
     pub busy: bool,
     pub loading: bool,
     pub pending: Option<String>,
+    /// Stable across retries of one unchanged remote start, so the target returns its original proxy.
+    pub remote_attempt: Option<(String, String)>,
     pub error: Option<String>,
     pub config_seq: u64,
 }
 impl Default for StartState {
     fn default() -> Self {
-        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), permission: Some("auto-edit".into()), agent: None, menu: None, busy: false, loading: false, pending: None, error: None, config_seq: 0 }
+        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), permission: Some("auto-edit".into()), agent: None, menu: None, busy: false, loading: false, pending: None, remote_attempt: None, error: None, config_seq: 0 }
     }
 }
 
@@ -367,7 +386,7 @@ impl Default for StartState {
 pub(crate) enum StartReply {
     Bootstrap(Result<(Vec<awui_client::HarnessStatus>, Option<awui_client::Workspace>, std::collections::BTreeMap<String, awui_view::model_prefs::ModelPrefs>), String>),
     Catalog { seq: u64, result: Result<(awui_client::ModelCatalog, Option<awui_client::Workspace>), String> },
-    Created { base: String, result: Result<String, (Option<awui_client::ChatSnapshot>, String)> },
+    Created { base: String, result: Result<(String, Option<serde_json::Value>), (Option<serde_json::Value>, String)> },
 }
 
 impl State {
@@ -394,6 +413,14 @@ impl State {
     pub(crate) fn boot_start(&mut self) {
 
         let Some(client) = self.start_client() else { return };
+        // The linked computers, read once here so the start screen's target and the sidebar's hostnames know them before
+        // Settings → Computers is ever opened (that section reads them again itself).
+        if self.computers.data.is_none() && self.computers.rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.computers.rx = Some(rx);
+            let reader = client.clone();
+            std::thread::spawn(move || { let _ = tx.send(crate::computers_ui::Msg::Loaded(reader.computers().map_err(|e| e.to_string()))); });
+        }
         self.folders.recent = self.prefs.recent_workspaces();
         let recent = self.folders.recent.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -412,6 +439,11 @@ impl State {
         });
     }
     pub(crate) fn load_start_config(&mut self, refresh: bool) {
+        if let Some(computer) = crate::remote_ui::target(self).map(|computer| computer.id.clone()) {
+            self.start.loading = true;
+            crate::remote_ui::load_catalog(self, computer);
+            return;
+        }
         self.start.menu = None;
         self.start.config_seq = self.start.config_seq.wrapping_add(1);
         let seq = self.start.config_seq;
@@ -496,14 +528,25 @@ impl State {
                 if self.session.is_some() { return false; }
                 self.opening = None;
                 match result {
-                    Ok(chat) => {
+                    Ok((chat, snapshot)) => {
+                        if chat.is_empty() {
+                            self.start.remote_attempt = None;
+                            self.start.error = Some("The computer did not name its chat".into());
+                            return true;
+                        }
                         // The first send went through: drop the staged images so they don't re-attach on retry.
                         crate::composer_send::clear_after_send(&mut self.composer);
-                        self.open_started_chat(&base, &chat, None);
+                        self.open_started_chat(&base, &chat, snapshot.as_ref(), None);
                     }
-                    Err((Some(snapshot), error)) => {
+                    Err((Some(opened), error)) => {
                         let draft = self.start.pending.clone().unwrap_or_default();
-                        self.open_started_chat(&base, &snapshot.chat_id, Some((draft, error)));
+                        let Some(chat) = opened.get("chatId").and_then(serde_json::Value::as_str) else {
+                            self.start.remote_attempt = None;
+                            self.start.error = Some(format!("The chat was created, but could not be opened: {error}"));
+                            return true;
+                        };
+                        let chat = chat.to_string();
+                        self.open_started_chat(&base, &chat, opened.get("snapshot"), Some((draft, error)));
                     }
                     Err((None, error)) => { self.start.error = Some(error); }
                 }
@@ -513,9 +556,15 @@ impl State {
     }
     /// Open the id the server returned, even when its first message was refused. The error is
     /// attached to the new chat and its draft restored, so Retry never creates a second session.
-    fn open_started_chat(&mut self, base: &str, chat: &str, failed: Option<(String, String)>) {
+    fn open_started_chat(&mut self, base: &str, chat: &str, snapshot: Option<&serde_json::Value>, failed: Option<(String, String)>) {
         self.picker = None;
-        match crate::session::Session::open(base, chat) {
+        self.remote = crate::remote_ui::RemoteLink::default();
+        self.start.remote_attempt = None;
+        let opened = match snapshot.filter(|value| value.get("computer").is_some()) {
+            Some(snapshot) => crate::session::Session::from_remote(base, chat, snapshot.clone()),
+            None => crate::session::Session::open(base, chat),
+        };
+        match opened {
             Ok(opened) => {
                 self.base = Some(base.to_string());
                 self.session = Some(opened);
@@ -547,6 +596,23 @@ impl State {
             awui_view::start_screen::StartAction::Send => {}
         }
         let draft = self.draft.text.trim().to_string();
+        if crate::remote_ui::target(self).is_some() {
+            let Some(id) = self.remote.target.clone() else { return };
+            if self.remote.last_loaded.as_deref() != Some(id.as_str()) {
+                self.start.error = Some("The linked computer's catalogue is not ready".into());
+                return;
+            }
+            if self.start.model.is_none() {
+                self.start.error = Some("Choose a model on the linked computer before starting".into());
+                self.start.model = self.start.catalog.default_model.as_ref().map(|model| model.model.clone()).or_else(|| self.start.catalog.models.first().map(|model| model.key.clone()));
+                let catalog = self.start.catalog.clone();
+                self.apply_start_catalog(catalog);
+            }
+            if self.start.permission.is_none() && self.start.catalog.permission_modes.is_empty() && !self.start_read_only() {
+                self.start.error = Some("The linked computer does not expose a permission mode".into());
+                return;
+            }
+            }
         let Some(client) = self.start_client() else {
             self.start.busy = false;
             self.opening = None;
@@ -567,6 +633,33 @@ impl State {
         if let Some(mode) = self.start.permission.clone().filter(|m| Some(m.as_str()) != self.start.catalog.default_permission_mode.as_deref()) { choices["permissionMode"] = serde_json::json!(mode); }
         let Some(workspace) = self.start.workspace.clone() else { return };
         let base = crate::live_base().unwrap_or_default();
+        // A linked computer as the target: the chat opens over the link (`session.open` there), and this server answers with
+        // the proxy chat it keeps for it. The folder is named by its path; the computer checks it against its grant.
+        if let Some(computer) = crate::remote_ui::target(self).map(|c| c.id.clone()) {
+            self.start.busy = true;
+            self.start.error = None;
+            self.start.pending = Some(draft.clone());
+            self.start.menu = None;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.start_rx = Some(rx);
+            let attempt = match &self.start.remote_attempt {
+                Some((key, prior)) if *prior == draft => key.clone(),
+                _ => format!("rune-start-{}", crate::composer_send::new_key()),
+            };
+            self.start.remote_attempt = Some((attempt.clone(), draft.clone()));
+            let body = serde_json::json!({
+                "harnessId": choices["harnessId"], "workspaceId": workspace.id, "workspacePath": workspace.path, "prompt": draft,
+                "model": choices.get("model"), "thinkingLevel": choices.get("thinkingLevel"), "permissionMode": choices.get("permissionMode"), "readOnly": false, "clientRequestId": attempt,
+            });
+            std::thread::spawn(move || {
+                let result = client.start_remote_chat(&computer, &workspace.id, &body).map_err(|e| (None, e.to_string())).map(|opened| {
+                    let chat = opened.get("chatId").and_then(serde_json::Value::as_str).map(str::to_string).unwrap_or_default();
+                    (chat, opened.get("snapshot").cloned())
+                });
+                let _ = tx.send(StartReply::Created { base, result });
+            });
+            return;
+        }
         if !self.start_project_scoped() {
             self.start.busy = true;
             self.start.error = None;
@@ -579,7 +672,7 @@ impl State {
                 let boot = client.bootstrap().map_err(|e| (None, e.to_string()));
                 let result = boot.and_then(|boot| {
                     let workspace = awui_client::Workspace { id: "__home".into(), path: boot.home, name: "home".into(), direnv: None };
-                    client.create_chat_with_message(&workspace.path, &choices, &draft).map(|chat| chat.chat_id).map_err(|error| (error.chat, error.error.to_string()))
+                    client.create_chat_with_message(&workspace.path, &choices, &draft).map(|chat| (chat.chat_id.clone(), serde_json::to_value(chat).ok())).map_err(|error| (serde_json::to_value(error.chat).ok().filter(|value| !value.is_null()), error.error.to_string()))
                 });
                 let _ = tx.send(StartReply::Created { base, result });
             });
@@ -598,7 +691,8 @@ impl State {
         self.start_rx = Some(rx);
         std::thread::spawn(move || {
             let send_body = crate::composer_send::body_for(&draft, crate::composer_send::SendMode::Normal, &prepared_images, &attachment_ids, false);
-            let _ = tx.send(StartReply::Created { base, result: client.create_chat_with_body(&workspace.path, &choices, &send_body).map(|chat| chat.chat_id).map_err(|error| (error.chat, error.error.to_string())) });
+            let result = client.create_chat_with_body(&workspace.path, &choices, &send_body).map(|chat| (chat.chat_id, None)).map_err(|error| (serde_json::to_value(error.chat).ok().filter(|value| !value.is_null()), error.error.to_string()));
+            let _ = tx.send(StartReply::Created { base, result });
         });
     }
     pub(crate) fn choose_workspace(&mut self, workspace: awui_client::Workspace) {
@@ -620,6 +714,9 @@ fn fixtures_allowed(live: bool) -> bool { !live }
     pub(crate) fn show_start(&mut self) {
 
         self.session = None;
+        let target = self.remote.target.take();
+        self.remote = crate::remote_ui::RemoteLink::default();
+        self.remote.target = target;
         self.open_row = None;
         self.opening = None;
         self.picker = None;

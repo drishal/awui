@@ -65,7 +65,20 @@ fn avatar(s: &State, r: &Row, index: usize) -> El {
     }
 }
 
+/// The computer a row names in its age slot (owner decision 5): the linked computer a remote session lives on, or, once any
+/// computer is linked, this one's own name, so every row reads alike. `None` while nothing is linked.
+fn host_of(s: &State, r: &Row) -> Option<(String, bool)> {
+    if let Some(info) = &r.computer {
+        return Some((info.name.clone(), awui_view::computers::info_online(info)));
+    }
+    let data = s.computers.data.as_ref();
+    let linked = data.is_some_and(|d| !d.computers.is_empty()) || s.rows.iter().any(|row| row.computer.is_some());
+    linked.then(|| (data.map(|d| d.this_computer.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "This computer".into()), true))
+}
+
 /// The second line's end: the age, or the state's own word (the avatar carries the ring, so no icon or dot repeats it here).
+/// Once a computer is linked the slot leads with the computer's name, muted, a middle dot, then the age or the word; an
+/// offline computer's slot is a hollow dot and "Desk offline" in place of the age.
 fn status(s: &State, r: &Row) -> (String, El) {
     let t = &s.theme;
     let hue = harness_hue(s, &r.harness_id);
@@ -75,7 +88,21 @@ fn status(s: &State, r: &Row) -> (String, El) {
         RowState::Done => ("done", text(r.time.as_str()).key("end").font(theme::meta()).color(t.muted)),
         RowState::Idle => ("idle", text(r.time.as_str()).key("end").font(theme::meta()).color(t.muted)),
     };
-    (word.into(), end)
+    let Some((host, online)) = host_of(s, r) else { return (word.into(), end) };
+    let quiet = matches!(r.state, RowState::Done | RowState::Idle);
+    let host_text = |words: String| text(words).key("end-host").font(theme::meta()).color(t.muted).truncate().min_w(0.0);
+    let mut slot = row().key("end-slot").gap(4.0).center_y().min_w(0.0).max_w(160.0);
+    if !online {
+        // A hollow dot, inside the row's padding with the words, says the computer is gone; the words say it too.
+        let words = awui_view::computers::age_slot(&host, "", false);
+        slot = slot.child(el().key("offline-dot").size(6.0, 6.0).radius(3.0).border(1.0, t.muted)).child(host_text(words.clone()));
+        if !quiet { slot = slot.child(text("·").font(theme::meta()).color(t.faint())).child(end); }
+        return (format!("{word}, {words}"), slot);
+    }
+    // The hostname truncates first; the age or the state word after it never does.
+    slot = slot.child(host_text(host.clone()));
+    if !(quiet && r.time.is_empty()) { slot = slot.child(text("·").font(theme::meta()).color(t.faint())).child(end); }
+    (format!("{word}, on {host}"), slot)
 }
 
 fn selection_checkbox(s: &State, index: usize) -> El {

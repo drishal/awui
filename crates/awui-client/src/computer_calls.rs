@@ -20,5 +20,8 @@ impl Client {
     pub fn approve_link_request(&self, id: u64) -> Result<api::Computer, ClientError> { self.decode(self.execute(api::endpoints::approve_link_request(id)?, None)) }
     pub fn reject_link_request(&self, id: u64) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::reject_link_request(id)?, None)) }
     pub fn computer_presence(&self) -> Result<Vec<api::ComputerInfo>, ClientError> { self.decode(self.execute(api::endpoints::computer_presence(), None)) }
+    pub fn remote_catalog(&self, computer: &str) -> Result<api::RemoteCatalogResponse, ClientError> { self.decode(self.execute(api::endpoints::remote_catalog(computer), None)) }
+    /// Start a chat on a linked computer; the answer is `{chatId, snapshot}` for the proxy chat this server keeps.
+    pub fn start_remote_chat(&self, computer: &str, workspace: &str, body: &serde_json::Value) -> Result<serde_json::Value, ClientError> { self.decode(self.execute(api::endpoints::start_remote_chat(computer, workspace, body)?, None)) }
     pub fn open_remote_session(&self, computer: &str, session: &str) -> Result<serde_json::Value, ClientError> { self.decode(self.execute(api::endpoints::open_remote_session(computer, session)?, None)) }
 }

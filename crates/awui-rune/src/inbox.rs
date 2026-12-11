@@ -107,28 +107,43 @@ fn row_of(overview: &SessionsOverview, s: &ProjectSession, state: RowState, now_
         workspace: s.workspace_id.clone(),
         harness_id: s.harness_id.clone(),
         handover: s.handover.unwrap_or(false),
+        computer: s.computer.clone(),
     }
 }
 
 /// Sort the listing into the inbox's sections (`inbox_sections`) and make each session a drawn row.
 pub fn inbox(overview: &SessionsOverview, now_ms: f64) -> Inbox {
-    let sections = inbox_sections(&overview.sessions, now_ms);
+    inbox_for(overview, now_ms, None)
+}
+
+/// The normal list, or the presence menu's reversible one-computer filter.
+pub fn inbox_for(overview: &SessionsOverview, now_ms: f64, computer: Option<&str>) -> Inbox {
+    let filtered;
+    let sessions = if let Some(id) = computer {
+        filtered = overview.sessions.iter().filter(|session| session.computer.as_ref().is_some_and(|computer| computer.id == id)).cloned().collect::<Vec<_>>();
+        &filtered
+    } else { &overview.sessions };
+    let sections = inbox_sections(sessions, now_ms);
     let lists = [&sections.pinned, &sections.needs, &sections.working, &sections.done, &sections.idle, &sections.snoozed];
     let mut out = Inbox::default();
+    // A linked computer's unworked rows stay browsable without raising local attention.
+    let mut remote: Vec<&ProjectSession> = sessions.iter().filter(|session| session.computer.is_some() && session.inbox != Some(true) && session.pinned != Some(true)).collect();
+    remote.sort_by(|a, b| recency(b).total_cmp(&recency(a)));
     for (slot, list) in lists.into_iter().enumerate() {
-        for s in list {
+        let sessions: Box<dyn Iterator<Item = &ProjectSession>> = if slot == 5 { Box::new(list.iter().chain(remote.iter().copied())) } else { Box::new(list.iter()) };
+        for session in sessions {
             // A row's mark says what it is doing now, whichever section holds it (a pinned chat can be asking).
-            let state = if s.asking == Some(true) {
+            let state = if session.asking == Some(true) {
                 RowState::Asking
-            } else if is_working(s.status.as_ref()) {
+            } else if is_working(session.status.as_ref()) {
                 RowState::Working
-            } else if s.settled == Some(true) {
+            } else if session.settled == Some(true) {
                 RowState::Done
             } else {
                 RowState::Idle
             };
             out.sections[slot].push(out.rows.len());
-            out.rows.push(row_of(overview, s, state, now_ms));
+            out.rows.push(row_of(overview, session, state, now_ms));
         }
     }
     out
@@ -152,7 +167,8 @@ pub fn items(inbox: &Inbox, folded: &[bool; 6]) -> Vec<SidebarItem> {
 /// The listing a running server gives, read through `awui_client` and taken as the web's overview shape.
 pub fn fetch(base: &str) -> Result<SessionsOverview, String> {
     let client = awui_client::Client::new(base).map_err(|e| e.to_string())?;
-    let listed = client.list_sessions().map_err(|e| e.to_string())?;
+    // With `computers=1` the server adds each linked computer's sessions, tagged with their computer (owner decision 5).
+    let listed = client.sessions_with_computers().map_err(|e| e.to_string())?;
     // The client's summaries keep every field they do not name, so the round trip loses nothing the view reads.
     serde_json::to_value(listed).and_then(serde_json::from_value).map_err(|e| format!("the listing is not the shape the sidebar reads: {e}"))
 }
@@ -230,7 +246,7 @@ mod tests {
             ..Default::default()
         };
         let inbox = inbox(&overview, 1_796_000_000_000.0);
-        assert_eq!(inbox.rows.len(), 4, "a session never worked in here stays out of the inbox");
+        assert_eq!(inbox.rows.len(), 4, "a local session never worked in here stays out of the inbox");
         let titles = |section: usize| inbox.sections[section].iter().map(|&i| inbox.rows[i].title.clone()).collect::<Vec<_>>();
         assert_eq!(titles(1), ["Chat a"]);
         assert_eq!(titles(2), ["Chat b"]);
@@ -240,6 +256,23 @@ mod tests {
         let list = items(&inbox, &initial_folds());
         assert!(list.contains(&SidebarItem::GroupHead { group: 3, count: 1 }), "Done keeps its head while folded");
         assert!(!list.contains(&SidebarItem::Session(inbox.sections[3][0])), "and hides its rows");
+    }
+
+    #[test]
+    fn a_remote_row_stays_browsable_without_claiming_local_attention() {
+        let overview = SessionsOverview {
+            sessions: vec![
+                session("remote", |session| { session.inbox = Some(false); session.computer = Some(awui_client::ComputerInfo { id: "desk0001".into(), name: "Desk".into(), state: awui_client::ComputerState::Online }); }),
+                session("unworked", |session| session.inbox = Some(false)),
+            ],
+            ..Default::default()
+        };
+        let inbox = inbox(&overview, 1_796_000_000_000.0);
+        assert_eq!(inbox.rows.len(), 1);
+        assert_eq!(inbox.sections[5], [0], "the unworked remote row is Browse, not Needs you or Working");
+        assert_eq!(inbox.rows[0].computer.as_ref().map(|computer| computer.name.as_str()), Some("Desk"));
+        let row = row_of(&overview, &overview.sessions[0], RowState::Working, 1_796_000_000_000.0);
+        assert_eq!(row.state, RowState::Working, "its own activity remains visible in that section");
     }
 
     #[test]

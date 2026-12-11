@@ -318,10 +318,248 @@ pub fn nearby_check(name: &str) -> String {
     format!("Check that {name} shows the same words, then approve there.")
 }
 
+// Remote sessions (the plan's G4 to G7): the words a session that lives on another computer carries wherever it is drawn,
+// the sidebar's age slot, the chat's header chip and link banner, a delegated run's computer and the start screen's target.
+
+/// How long the "Back online" banner stays before it leaves, in milliseconds.
+pub const BACK_ONLINE_MS: f64 = 1500.0;
+
+/// How long a lost link waits before the banner offers Retry: the 30 s backoff step.
+pub const RETRY_AFTER_MS: f64 = 30_000.0;
+
+/// The sidebar row's age slot once a computer is linked: "Desk · 17m". An offline computer reads "Desk offline" in place of
+/// the age; a row with no age yet is just the hostname.
+pub fn age_slot(host: &str, age: &str, online: bool) -> String {
+    if !online {
+        return format!("{host} offline");
+    }
+    if age.is_empty() { host.to_string() } else { format!("{host} · {age}") }
+}
+
+/// Whether a session's computer is reachable now, for its row and its chat.
+pub fn info_online(info: &awui_client::ComputerInfo) -> bool {
+    matches!(info.state, ComputerState::Online)
+}
+
+/// The chip after a remote chat's title, and the tail its accessible label gains: "on Desk".
+pub fn on_computer(name: &str) -> String {
+    format!("on {name}")
+}
+
+/// A remote chat as its snapshot tells it (`computer`, `readOnly`, `link` from the proxy): which computer, whether the
+/// link is up, and whether this computer may write to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteChat {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    pub reconnecting: bool,
+    pub read_only: bool,
+    /// The last update the link carried, in milliseconds; `None` before any.
+    pub last_update_ms: Option<f64>,
+}
+
+/// The remote side of a chat snapshot, or `None` for a chat on this computer.
+pub fn remote_chat(snapshot: &serde_json::Value) -> Option<RemoteChat> {
+    use serde_json::Value;
+    let computer = snapshot.get("computer").filter(|c| c.is_object())?;
+    let name = computer.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).unwrap_or("Linked computer").to_string();
+    let id = computer.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let state_online = computer.get("state").and_then(Value::as_str).is_none_or(|s| s == "online");
+    let link = snapshot.get("link");
+    let online = link.and_then(|l| l.get("online")).and_then(Value::as_bool).unwrap_or(state_online);
+    let reconnecting = link.and_then(|l| l.get("reconnecting")).and_then(Value::as_bool).unwrap_or(false) && !online;
+    let last_update_ms = link.and_then(|l| l.get("lastUpdateAt")).and_then(Value::as_f64).filter(|ms| *ms > 0.0);
+    let read_only = snapshot.get("readOnly").and_then(Value::as_bool).unwrap_or(false) || !online;
+    Some(RemoteChat { id, name, online, reconnecting, read_only, last_update_ms })
+}
+
+/// Target data only: catalog-get's grant-filtered project and harness names plus the
+/// session config a target publishes. Remote starts never read the caller's catalog.
+#[derive(Debug, Clone)]
+pub struct LinkedCatalog {
+    pub harness: String,
+    pub workspace: awui_client::Workspace,
+    pub models: Vec<awui_client::ModelInfo>,
+    pub model: Option<String>,
+    pub thinking_level: Option<String>,
+    pub thinking_levels: Vec<String>,
+    pub permission: Option<String>,
+    pub permission_modes: Vec<awui_client::PermissionMode>,
+}
+impl LinkedCatalog {
+    pub fn from_answer(answer: &awui_client::RemoteCatalogResponse, harness: Option<&str>) -> Result<Self, String> {
+        let h = answer.harnesses.iter().find(|h| Some(h.id.as_str()) == harness).or_else(|| answer.harnesses.iter().find(|h| h.available)).ok_or("The computer offers no harness to start with")?;
+        let workspace = answer.folders.first().ok_or("The computer grants no projects in which to start")?;
+        Ok(Self { harness: h.id.clone(), workspace: awui_client::Workspace { id: workspace.id.clone(), name: workspace.name.clone(), path: workspace.path.clone(), direnv: None }, models: h.models.iter().map(|model| awui_client::ModelInfo { key: format!("{}/{}",model.provider,model.key), provider: model.provider.clone(), id: model.key.clone(), name: model.name.clone(), provider_name: None, reasoning: None, vision: None, levels: model.levels.clone(), favorite: None, custom: None }).collect(), model: None, thinking_level: None, thinking_levels: h.thinking_levels.clone(), permission: h.permission_modes.first().cloned(), permission_modes: h.permission_modes.iter().map(|mode| awui_client::PermissionMode { id: mode.clone(), label: mode.clone(), description: String::new(), caution: None, is_default: None }).collect() })
+    }
+}
+
+/// A reconnect's fresh saved history is a successful read, not proof that the socket is live.
+/// Only the proxy clears the banner on a subsequent live snapshot; never manufacture Back online from one GET.
+pub fn remote_history(value: &mut serde_json::Value) {
+    value["link"] = serde_json::json!({"online": false, "reconnecting": false, "lastUpdateAt": 0});
+    value["readOnly"] = serde_json::Value::Bool(true);
+}
+
+/// The banner's kind: the link is being re-made, the computer is gone, it came back, or it lets this computer only read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerKind {
+    Reconnecting,
+    Offline,
+    BackOnline,
+    ReadOnly,
+}
+
+/// What the banner over a remote chat says, and whether it offers Retry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Banner {
+    pub kind: BannerKind,
+    pub text: String,
+    pub retry: bool,
+}
+
+/// "14:02" from milliseconds and the caller's zone offset.
+fn clock(ms: f64, offset_ms: f64) -> String {
+    let minutes = ((ms + offset_ms) / 60_000.0).floor() as i64;
+    let day = minutes.rem_euclid(24 * 60);
+    format!("{:02}:{:02}", day / 60, day % 60)
+}
+
+/// The banner for a remote chat, or none while its link is plainly up. `lost_at` is when this window saw the link drop
+/// (Retry waits out [`RETRY_AFTER_MS`] from it), `back_at` when it saw it return (the "Back online" bar holds for
+/// [`BACK_ONLINE_MS`]).
+pub fn banner(chat: &RemoteChat, lost_at: Option<f64>, back_at: Option<f64>, now_ms: f64, offset_ms: f64) -> Option<Banner> {
+    let retry = lost_at.is_some_and(|at| now_ms - at >= RETRY_AFTER_MS);
+    if !chat.online && chat.reconnecting {
+        return Some(Banner { kind: BannerKind::Reconnecting, text: format!("Reconnecting to {}…", chat.name), retry });
+    }
+    if !chat.online {
+        let text = match chat.last_update_ms {
+            Some(ms) => format!("{} is offline · last update {}", chat.name, clock(ms, offset_ms)),
+            None => format!("{} is offline · showing its saved history", chat.name),
+        };
+        return Some(Banner { kind: BannerKind::Offline, text, retry: true });
+    }
+    if back_at.is_some_and(|at| now_ms - at < BACK_ONLINE_MS) {
+        return Some(Banner { kind: BannerKind::BackOnline, text: format!("Back online · {}", chat.name), retry: false });
+    }
+    if chat.read_only {
+        return Some(Banner { kind: BannerKind::ReadOnly, text: format!("Read only: {} shares this chat to read, not to write", chat.name), retry: false });
+    }
+    None
+}
+
+/// A delegated run's link, for its row's glyph and second line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunLink {
+    /// Running or settled with the link up.
+    #[default]
+    Live,
+    /// The link dropped while the run was going: it waits for the computer.
+    Waiting,
+    /// The computer went away and the run settled Interrupted.
+    Lost,
+}
+
+/// A delegated run's second line, shown only when its link is not plain: "Waiting for Desk · reconnecting".
+pub fn run_line(name: &str, link: RunLink) -> Option<String> {
+    match link {
+        RunLink::Live => None,
+        RunLink::Waiting => Some(format!("Waiting for {name} · reconnecting")),
+        RunLink::Lost => Some(format!("{name} went offline")),
+    }
+}
+
+/// The start screen's target chip: "This computer", or the chosen computer's name.
+pub fn target_label(chosen: Option<&Computer>) -> String {
+    chosen.map_or_else(|| "This computer".to_string(), |c| shown_name(c).to_string())
+}
+
+/// Why a computer cannot be picked as a start target, or `None` when it can: it must be online and not paused.
+pub fn target_refusal(computer: &Computer) -> Option<&'static str> {
+    if !matches!(computer.grant.level, ComputerLevel::RunAgents | ComputerLevel::FullControl) { return Some("no chat permission"); }
+    match dot_tone(computer) {
+        DotTone::Online => None,
+        DotTone::Paused => Some("paused"),
+        DotTone::Danger => Some("identity changed"),
+        DotTone::Offline => Some("offline"),
+    }
+}
+
+/// The state word beside a computer in the target menu: "Online", or the reason it is disabled.
+pub fn target_note(computer: &Computer) -> String {
+    target_refusal(computer).map_or_else(|| "Online".to_string(), str::to_string)
+}
+
+/// The context panel's top line for a chat's computer: "Desk · Online", "Desk · Offline", or just this computer's name.
+pub fn panel_line(name: &str, online: Option<bool>) -> String {
+    match online {
+        Some(true) => format!("{name} · Online"),
+        Some(false) => format!("{name} · Offline"),
+        None => name.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use awui_client::ComputerGrant;
+
+    #[test]
+    fn a_old_history_read_stays_offline_and_replay_starts_over() {
+        let mut value = serde_json::json!({"computer":{"id":"d","name":"Desk","state":"online"},"readOnly":false,"link":{"online":true,"lastUpdateAt":40},"lastEventId":83});
+        value["lastEventId"] = serde_json::Value::from(0);
+        remote_history(&mut value);
+        let chat = remote_chat(&value).expect("linked chat");
+        assert!(!chat.online && !chat.reconnecting);
+        assert_eq!(banner(&chat, None, None, 0.0, 0.0).map(|banner| banner.kind), Some(BannerKind::Offline));
+    }
+
+    #[test]
+    fn a_remote_row_names_its_computer_in_the_age_slot() {
+        assert_eq!(age_slot("Desk", "17m", true), "Desk · 17m");
+        assert_eq!(age_slot("Desk", "", true), "Desk");
+        assert_eq!(age_slot("Desk", "17m", false), "Desk offline");
+        assert_eq!(on_computer("Desk"), "on Desk");
+    }
+
+    #[test]
+    fn a_snapshot_tells_a_remote_chat_and_its_link() {
+        assert_eq!(remote_chat(&serde_json::json!({"chatId":"c"})), None);
+        let live = remote_chat(&serde_json::json!({"computer":{"id":"d1","name":"Desk","state":"online"},"link":{"online":true,"lastUpdateAt":0}})).unwrap();
+        assert!(live.online && !live.read_only && !live.reconnecting);
+        assert_eq!(live.last_update_ms, None);
+        let lost = remote_chat(&serde_json::json!({"computer":{"id":"d1","name":"Desk","state":"offline"},"readOnly":true,"link":{"online":false,"reconnecting":true,"lastUpdateAt":1000}})).unwrap();
+        assert!(!lost.online && lost.read_only && lost.reconnecting);
+    }
+
+    #[test]
+    fn the_banner_follows_the_link() {
+        let chat = |online: bool, reconnecting: bool, read_only: bool| RemoteChat { id: "d1".into(), name: "Desk".into(), online, reconnecting, read_only, last_update_ms: Some(14.0 * 3_600_000.0 + 2.0 * 60_000.0) };
+        assert_eq!(banner(&chat(true, false, false), None, None, 0.0, 0.0), None);
+        let b = banner(&chat(false, true, true), Some(0.0), None, 10_000.0, 0.0).unwrap();
+        assert_eq!((b.kind, b.text.as_str(), b.retry), (BannerKind::Reconnecting, "Reconnecting to Desk…", false));
+        assert!(banner(&chat(false, true, true), Some(0.0), None, 30_000.0, 0.0).unwrap().retry);
+        assert_eq!(banner(&chat(false, false, true), None, None, 0.0, 0.0).unwrap().text, "Desk is offline · last update 14:02");
+        assert_eq!(banner(&chat(true, false, false), None, Some(0.0), 1000.0, 0.0).unwrap().kind, BannerKind::BackOnline);
+        assert_eq!(banner(&chat(true, false, false), None, Some(0.0), 1600.0, 0.0), None);
+        assert_eq!(banner(&chat(true, false, true), None, None, 0.0, 0.0).unwrap().kind, BannerKind::ReadOnly);
+    }
+
+    #[test]
+    fn a_delegated_run_and_the_start_target_say_where() {
+        assert_eq!(run_line("Desk", RunLink::Live), None);
+        assert_eq!(run_line("Desk", RunLink::Waiting).as_deref(), Some("Waiting for Desk · reconnecting"));
+        assert_eq!(run_line("Desk", RunLink::Lost).as_deref(), Some("Desk went offline"));
+        assert_eq!(target_label(None), "This computer");
+        let online = computer(ComputerState::Online, false, None, &[]);
+        assert_eq!((target_label(Some(&online)), target_note(&online)), ("Laptop".to_string(), "Online".to_string()));
+        assert_eq!(target_refusal(&computer(ComputerState::Offline, false, None, &[])), Some("offline"));
+        assert_eq!(target_refusal(&computer(ComputerState::Online, true, None, &[])), Some("paused"));
+        assert_eq!(panel_line("Desk", Some(false)), "Desk · Offline");
+        assert_eq!(panel_line("arch", None), "arch");
+    }
 
     fn computer(state: ComputerState, paused: bool, last_seen: Option<i64>, addresses: &[&str]) -> Computer {
         Computer {

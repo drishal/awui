@@ -29,6 +29,10 @@ pub fn request_nearby_link(fingerprint: &str) -> Result<Req, ApiError> { Req::js
 pub fn approve_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/approve"), &serde_json::json!({})) }
 pub fn reject_link_request(id: u64) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/requests/{id}/decline"), &serde_json::json!({})) }
 pub fn computer_presence() -> Req { Req::get("/api/computers/presence") }
+/// Read only the target's grant-filtered harness, project and catalogue data.
+pub fn remote_catalog(computer: &str) -> Req { Req::get(format!("/api/computers/{}/catalog", path_segment(computer))) }
+/// Start a chat on a linked computer (the start screen's "start on" target); the body is the link's `SessionOpenRequest`.
+pub fn start_remote_chat(computer: &str, workspace: &str, body: &serde_json::Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/computers/{}/workspaces/{}/chats", path_segment(computer), path_segment(workspace)), body) }
 pub fn open_remote_session(computer: &str, session: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/sessions/@{}/{}/open", path_segment(computer), path_segment(session)), &serde_json::json!({})) }
 /// Read prompts and replies from the live transcript or the harness's own file, never by starting a harness.
 pub fn session_search(query: &str, harness_id: Option<&str>) -> Req {

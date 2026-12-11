@@ -85,13 +85,13 @@ pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, 
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
-    if s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.nav.view == SidebarView::Recent && s.nav.hide.is_empty() {
+    if s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.view == SidebarView::Recent && s.nav.hide.is_empty() {
         return s.items.iter().filter_map(|item| match *item {
             crate::inbox::SidebarItem::GroupHead { group: group_index, count } => Some(ListItem::Group(group_index, count)),
             crate::inbox::SidebarItem::Session(row_index) => { let row = s.inbox.rows.get(row_index)?; s.rows.iter().position(|canonical| canonical.id == row.id).map(ListItem::Session) }
         }).collect();
     }
-    let listed = s.inbox.clone();
+    let listed = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
         for row in recent(s) {
@@ -260,7 +260,7 @@ pub fn select(s: &mut State, new_tab: bool) {
 impl SessionNav {
     fn session_as_row(s: &State, session: &ProjectSession) -> crate::feed::Row {
         let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| session.workspace_id.clone());
-        crate::feed::Row { title: session.title.clone(), subtitle: project, time: String::new(), state: crate::feed::RowState::Idle, harness: session.harness_id.clone(), id: session.id.clone(), live_chat: session.live_chat_id.clone(), workspace: session.workspace_id.clone(), harness_id: session.harness_id.clone(), handover: session.handover.unwrap_or(false) }
+        crate::feed::Row { title: session.title.clone(), subtitle: project, time: String::new(), state: crate::feed::RowState::Idle, harness: session.harness_id.clone(), id: session.id.clone(), live_chat: session.live_chat_id.clone(), workspace: session.workspace_id.clone(), harness_id: session.harness_id.clone(), handover: session.handover.unwrap_or(false), computer: session.computer.clone() }
     }
 }
 

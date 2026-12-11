@@ -31,7 +31,12 @@ impl Session {
     pub fn open(base: &str, chat_id: &str) -> Result<Session, String> {
         let client = Client::new(base).map_err(|e| e.to_string())?;
         let snapshot = client.get_chat(chat_id).map_err(|e| e.to_string())?;
-        let value = serde_json::to_value(&snapshot).map_err(|e| e.to_string())?;
+        Self::open_with_stream(base, chat_id, serde_json::to_value(&snapshot).map_err(|e| e.to_string())?)
+    }
+
+    /// Existing saved remote history already includes the proxy's live link metadata.
+    fn open_with_stream(base: &str, chat_id: &str, value: Value) -> Result<Session, String> {
+        let client = Client::new(base).map_err(|e| e.to_string())?;
         let (rx, stop) = spawn_chat_stream(base, chat_id, None);
         Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: stop, value, note: String::new() })
     }
@@ -46,6 +51,18 @@ impl Session {
             .ok_or_else(|| "no harness is available".to_string())?;
         let chat = client.create_chat(&harness, workspace_id).map_err(|e| e.to_string())?;
         Session::open(base, &chat.chat_id)
+    }
+
+    /// A linked computer provides its latest saved history into the already-open proxy. The SSE stream
+    /// is the later authority on whether the target is reachable; this GET must not invent a live status.
+    pub fn from_remote(base: &str, chat_id: &str, snapshot: Value) -> Result<Session, String> {
+        if snapshot.get("chatId").and_then(Value::as_str) != Some(chat_id) {
+            return Err("The computer returned a different chat".to_string());
+        }
+        let mut value = snapshot;
+        value["lastEventId"] = serde_json::Value::from(0);
+        super::computers::remote_history(&mut value);
+        Self::open_with_stream(base, chat_id, value)
     }
 
     /// Resume a session that has no live chat, then follow it.
@@ -66,10 +83,11 @@ impl Session {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 StreamEvent::Snapshot { snapshot, .. } => {
-                    if let Ok(v) = serde_json::to_value(&*snapshot) {
-                        self.value = v;
-                        changed = true;
-                    }
+                    changed |= apply_snapshot(&mut self.value, &snapshot);
+                }
+                StreamEvent::Event { event, .. } if matches!(&*event, ChatEvent::Other(other) if other.get("type").and_then(Value::as_str) == Some("computer_status")) => {
+                    let ChatEvent::Other(other) = &*event else { unreachable!() };
+                    changed |= link_lost(&mut self.value, &other);
                 }
                 StreamEvent::Event { event, .. } => changed |= apply(&mut self.value, &event),
                 StreamEvent::Connected { .. } => self.note.clear(),
@@ -254,9 +272,62 @@ pub fn apply(value: &mut Value, event: &ChatEvent) -> bool {
     true
 }
 
+/// Replace the whole chat, including `computer` and `link` in the snapshot's extension fields.
+/// A refreshed remote snapshot is the authority that clears a prior offline banner.
+fn apply_snapshot(value: &mut Value, snapshot: &awui_client::ChatSnapshot) -> bool {
+    let Ok(next) = serde_json::to_value(snapshot) else { return false };
+    if next == *value { return false; }
+    *value = next;
+    true
+}
+
+/// A remote chat's link dropped (the proxy's `computer_status` frame): mark the snapshot offline and reconnecting, with the
+/// computer's latest state, so the banner says so until the next snapshot from the computer replaces it.
+fn link_lost(value: &mut Value, event: &Value) -> bool {
+    let before = value.clone();
+    if let Some(computer) = event.get("computer").filter(|c| c.is_object()) {
+        value["computer"] = computer.clone();
+    }
+    let last = value.get("link").and_then(|l| l.get("lastUpdateAt")).cloned().unwrap_or(Value::Null);
+    value["link"] = serde_json::json!({"online": false, "reconnecting": true, "lastUpdateAt": last});
+    value["readOnly"] = Value::Bool(true);
+    *value != before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_replaces_saved_history_and_restores_the_remote_link() {
+        let mut saved = json!({
+            "chatId": "stale", "computer": {"id": "d", "name": "Desk", "state": "offline"},
+            "link": {"online": false, "reconnecting": true}, "readOnly": true, "items": []
+        });
+        let fixture = include_str!("../../awui-api/tests/fixtures/snapshot-frame.txt");
+        let data = fixture.lines().find_map(|line| line.strip_prefix("data: ")).unwrap();
+        let awui_client::ChatEvent::Snapshot { snapshot } = serde_json::from_str(data).unwrap() else { panic!("a recorded snapshot") };
+        let mut next = *snapshot;
+        next.chat_id = "fresh".into();
+        next.items = vec![serde_json::from_value(json!({"id": "answer", "kind": "assistant", "text": "From the proxy"})).unwrap()];
+        next.extra.insert("computer".into(), json!({"id": "d", "name": "Desk", "state": "online"}));
+        next.extra.insert("link".into(), json!({"online": true, "reconnecting": false, "lastUpdateAt": 12}));
+        assert!(apply_snapshot(&mut saved, &next));
+        assert_eq!(saved["chatId"], "fresh");
+        assert_eq!(saved["items"][0]["text"], "From the proxy");
+        assert_eq!(saved["link"]["online"], true);
+        assert_eq!(saved["link"]["reconnecting"], false);
+        assert!(!apply_snapshot(&mut saved, &next));
+    }
+
+    #[test]
+    fn a_lost_link_marks_the_chat_offline_and_reconnecting() {
+        let mut v = json!({"computer":{"id":"d","name":"Desk","state":"online"},"link":{"online":true,"lastUpdateAt":5}});
+        assert!(link_lost(&mut v, &json!({"type":"computer_status","computer":{"id":"d","name":"Desk","state":"offline"}})));
+        assert_eq!(v["link"], json!({"online":false,"reconnecting":true,"lastUpdateAt":5}));
+        assert_eq!(v["computer"]["state"], "offline");
+        assert!(!link_lost(&mut v, &json!({"type":"computer_status"})));
+    }
 
     fn ev(v: Value) -> ChatEvent {
         serde_json::from_value(v).expect("a chat event")

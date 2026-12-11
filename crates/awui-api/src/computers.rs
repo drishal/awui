@@ -1,4 +1,5 @@
-//! Owner-facing linked-computer HTTP shapes. No identity key crosses this boundary.
+//! Owner-facing linked-computer HTTP shapes, plus the target catalog a new chat configures from.
+//! No identity key or harness launch environment crosses this boundary.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -99,6 +100,31 @@ pub struct NearbyComputerResponse {
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct NearbyLinkResponse {pub words:[String;4]}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHarness {
+    pub id: String,
+    pub display_name: String,
+    pub available: bool,
+    pub supports_read_only_open: bool,
+    pub models: Vec<crate::ModelInfo>,
+    pub thinking_levels: Vec<String>,
+    pub permission_modes: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteProject {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCatalogResponse {
+    pub harnesses: Vec<RemoteHarness>,
+    pub folders: Vec<RemoteProject>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -39,6 +39,7 @@ mod instances_ui;
 mod launch_ui;
 mod roles_ui;
 mod computers_ui;
+mod remote_ui;
 mod pairing_ui;
 mod settings_ui;
 mod shortcuts_ui;
@@ -351,6 +352,9 @@ struct State {
     settings: settings_ui::SettingsState,
     /// Settings → Computers: the linked computers, their editors and the pairing sheet (`computers_ui`, `pairing_ui`).
     computers: computers_ui::ComputersState,
+    /// The open chat's link to the computer it lives on, and the start screen's target (`remote_ui`).
+    remote: remote_ui::RemoteLink,
+    remote_rx: Option<std::sync::mpsc::Receiver<remote_ui::RemoteReply>>,
     usage: usage_ui::UsageState,
     github: github_ui::GithubState,
     term: terminal_ui::TermState,
@@ -563,6 +567,8 @@ impl State {
                     pending_copy: None,
             settings: settings_ui::SettingsState::default(),
             computers: computers_ui::ComputersState::default(),
+            remote: remote_ui::RemoteLink::default(),
+            remote_rx: None,
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
             settings_rx: None,
             probe_rx: None,
@@ -1270,6 +1276,8 @@ impl State {
         self.perm_open = false;
         self.more_open = false;
         self.rail_peek = None;
+        self.remote.target_menu = false;
+        self.remote.presence = None;
         // An open picker owns its own close (Escape returns focus to the composer); it is not a pop.
         if self.picker.is_some() { self.draft.focused = true; }
         self.picker = None;
@@ -1686,6 +1694,10 @@ impl State {
     /// or Steer on the image-only path, mirroring `Composer.tsx:781`).
     pub(crate) fn send_mode(&mut self, mode: crate::composer_send::SendMode, tx: &mut rune::Tx) {
         if self.composer.sending { return; }
+        if remote_ui::open_remote(self).is_some_and(|remote| remote.read_only) {
+            self.toasts.push("remote-read-only", "The linked chat is read only", toasts::Kind::Warn, self.now);
+            return;
+        }
         let (steer, follow_up) = (self.supports_steer(), self.supports_follow_up());
         // Refuse the modes the harness cannot take before any HTTP call, with the server's wording.
         if matches!(mode, crate::composer_send::SendMode::Steer) && !steer {
@@ -1980,12 +1992,22 @@ impl State {
         self.timeline.open = false;
         self.ops.bump(crate::r2::Destination::Side);
         self.side.open = false;
-        // A live chat is followed as it is; a session without one is resumed in its harness, on this explicit open.
-        let opened = match &row.live_chat {
+        self.remote = crate::remote_ui::RemoteLink { chat: self.session.as_ref().map(|s| s.chat_id.clone()), ..Default::default() };
+        // A linked session's proxy owns the only writer. Resuming its native id here would start another session.
+        let opened = if let Some(computer) = &row.computer {
+            let remote_id = row.id.strip_prefix('@').map(str::to_string).unwrap_or_else(|| row.id.clone());
+            awui_client::Client::new(&base).map_err(|error| error.to_string())
+                .and_then(|client| client.open_remote_session(&computer.id, &remote_id).map_err(|error| error.to_string()))
+                .and_then(|opened| {
+                    let chat = opened.get("chatId").and_then(serde_json::Value::as_str).ok_or_else(|| "The computer did not name its chat".to_string())?.to_string();
+                    let snapshot = opened.get("snapshot").cloned().unwrap_or(opened);
+                    session::Session::from_remote(&base, &chat, snapshot)
+                })
+        } else { match &row.live_chat {
             Some(chat) => session::Session::open(&base, chat),
             None if !row.id.is_empty() => session::Session::resume(&base, &row.harness_id, &row.workspace, &row.id),
             None => return,
-        };
+        } };
         eprintln!("awui: opening {} ({})", row.title, if row.live_chat.is_some() { "live" } else { "resume" });
         match opened {
             Ok(opened) => {
@@ -2046,6 +2068,7 @@ impl State {
     }
 
     fn open_work_chat(&mut self, chat_id: &str) {
+        self.remote = crate::remote_ui::RemoteLink::default();
         if let Some(index) = self.rows.iter().position(|r| r.live_chat.as_deref() == Some(chat_id)) {
             self.open_row(index);
             return;
@@ -2068,6 +2091,7 @@ impl State {
 
     /// Seed the chat from a named fixture (`--fixture showcase`).
     fn load_fixture(&mut self, name: &str) -> bool {
+        self.remote = crate::remote_ui::RemoteLink::default();
         match fixture::named(name) {
             Some((turns, requests)) => {
                 self.turns = turns;
@@ -2082,6 +2106,7 @@ impl State {
     /// Show a chat the server recorded: the snapshot folded into turns, requests and the checklist, exactly the
     /// path a live chat takes. Stills use this to check the fold against the web's own screen of the same chat.
     fn load_record(&mut self, json: &str) {
+        self.remote = crate::remote_ui::RemoteLink::default();
         let folded = fold::fold(&serde_json::from_str(json).expect("a recorded chat is JSON"));
         self.turns = folded.turns;
         self.source = folded.source;
@@ -2390,6 +2415,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         streaming = true;
     }
+    if remote_ui::receive(s).is_some() {
+        s.remote.loading = false;
+        changed = true;
+    }
+    if s.remote.loading { tx.wake_after(Duration::from_millis(30)); }
+    changed |= remote_ui::observe(s, wall_ms());
     changed |= s.receive_queue();
     if s.queue_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if changed && s.session.is_some() {
@@ -2731,6 +2762,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
 
     // Notices: a card whose time is up leaves; the loop wakes at the next deadline.
+    // Remote banners: timed arrival/exit asks for the next frame; link changes must redraw in this pass.
+    if s.remote.chat.is_some() { tx.wake_after(Duration::from_millis(250)); }
     changed |= s.toasts.sweep(t);
     if let Some(d) = s.toasts.next_deadline() {
         tx.wake_after(Duration::from_secs_f64((d - t).max(0.016)));
@@ -2908,6 +2941,57 @@ fn scene_timing(s: &mut State) {
     if let Some(index) = s.source.iter().position(|turn| !turn.process.is_empty()) { s.timeline.turn = Some(index); }
     rune::scene_hover("timing-0");
 }
+/// A chat that lives on Laptop, open beside a sidebar whose rows name their computers (the sample's Laptop online, Lab
+/// offline, the rest here on Desk): what the `remote-*` scenes start from. `online`, `reconnecting` and `read_only` set
+/// the link the banner reads.
+fn scene_remote(s: &mut State, online: bool, reconnecting: bool, read_only: bool) {
+    s.load_fixture("showcase");
+    s.sessions = inbox::demo_overview(&crate::feed::inbox(30), wall_ms());
+    s.inbox = inbox::inbox(&s.sessions, wall_ms());
+    s.rows = s.inbox.rows.clone();
+    s.sidebar_pref = Some(true);
+    computers_ui::set_data(s, fixture::computers());
+    let info = |id: &str, name: &str, state| awui_client::ComputerInfo { id: id.into(), name: name.into(), state };
+    for (i, row) in s.rows.iter_mut().enumerate() {
+        row.computer = match i % 4 {
+            1 => Some(info("laptop01", "Laptop", if online { awui_client::ComputerState::Online } else { awui_client::ComputerState::Offline })),
+            3 => Some(info("lab00002", "Lab", awui_client::ComputerState::Offline)),
+            _ => None,
+        };
+    }
+    s.open_row = Some(1);
+    s.tabs = vec!["Fix an empty state".into()];
+    s.remote.scene = Some(awui_view::computers::RemoteChat {
+        id: "laptop01".into(),
+        name: "Laptop".into(),
+        online,
+        reconnecting,
+        read_only: read_only || !online,
+        // 14:02 today, whatever the day: the still reads the same each time it is taken.
+        last_update_ms: Some((wall_ms() / 86_400_000.0).floor() * 86_400_000.0 + 14.0 * 3_600_000.0 + 2.0 * 60_000.0 - local_offset_ms()),
+    });
+}
+
+/// A delegation with one run here, one on Laptop waiting for its link, and one that Lab took down with it.
+fn scene_remote_delegate(s: &mut State) {
+    s.load_fixture("agents");
+    computers_ui::set_data(s, fixture::computers());
+    s.open.insert("proc-p1".to_string());
+    s.open.insert("agents-a1".to_string());
+    for turn in &mut s.turns {
+        let Some(process) = turn.process.as_mut() else { continue };
+        for step in &mut process.steps {
+            if let model::Step::Agents { title, runs, .. } = step {
+                *title = "Running 3 agents: scout, fixer, builder".into();
+                runs.truncate(1);
+                runs.push(model::AgentRun { name: "fixer".into(), task: "Fix the failing parser test".into(), meta: "2m 10s".into(), done: false, computer: Some(("Laptop".into(), awui_view::computers::RunLink::Live)) });
+                runs.push(model::AgentRun { name: "tester".into(), task: "Run the suite on the big box".into(), meta: "48s".into(), done: false, computer: Some(("Laptop".into(), awui_view::computers::RunLink::Waiting)) });
+                runs.push(model::AgentRun { name: "builder".into(), task: "Build the release binary".into(), meta: "1m 02s".into(), done: true, computer: Some(("Lab".into(), awui_view::computers::RunLink::Lost)) });
+            }
+        }
+    }
+}
+
 /// Settings open on Computers with the sample list: what the `settings-computers` and `pairing-*` scenes start from.
 fn scene_computers(s: &mut State) {
     s.load_fixture("showcase");
@@ -3715,6 +3799,13 @@ fn main() {
                 s.settings.reseed();
                 s.settings.role_open = Some(1);
             }),
+            ("remote-online", |s| scene_remote(s, true, false, false)),
+            ("remote-reconnecting", |s| scene_remote(s, false, true, true)),
+            ("remote-offline", |s| { scene_remote(s, false, false, true); s.sidebar_pref = Some(false); }),
+            ("remote-read-only", |s| scene_remote(s, true, false, true)),
+            ("remote-delegate", |s| scene_remote_delegate(s)),
+            ("start-target", |s| { start_ui::scene(s); computers_ui::set_data(s, fixture::computers()); }),
+            ("start-target-menu", |s| { start_ui::scene(s); computers_ui::set_data(s, fixture::computers()); s.remote.target_menu = true; }),
             ("settings-computers", |s| scene_computers(s)),
             ("settings-computers-open", |s| {
                 scene_computers(s);
@@ -3774,7 +3865,7 @@ fn main() {
             ("pairing-incoming", |s| {
                 scene_computers(s);
                 if let Some(d) = s.computers.data.as_mut() {
-                    d.pending.push(awui_api::NearbyRequest { id: 7, name: "Studio".into(), fingerprint: "5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b".into(), expires_at: 0 });
+                    d.pending.push(awui_api::NearbyRequest { id: 7, name: "Studio".into(), fingerprint: "5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b".into(), expires_at: 0, words: Some(["orchard", "meadow", "copper", "harbor"].map(str::to_string)) });
                 }
                 pairing_ui::open(s);
                 s.computers.pairing.tab = 2;

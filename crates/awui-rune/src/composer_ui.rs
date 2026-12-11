@@ -550,7 +550,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .label("Message")
         .plain()
         .width(None)
-        .placeholder(if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
+        .placeholder(if crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { "This linked chat is read only." } else if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
         .on_edit(|s: &mut State| &mut s.draft)
         .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
