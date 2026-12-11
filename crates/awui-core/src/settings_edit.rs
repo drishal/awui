@@ -838,6 +838,16 @@ pub fn write_patch(
             }
             continue;
         }
+        // The theme editor's words, as the protocol's schemas check them (`themeChoiceSchema`,
+        // `themeIdSchema`): a choice from the fixed set, and a scheme id shaped like the file name it names.
+        if name == "theme" && let Some(choice)=value.as_str()
+            && !matches!(choice,"system"|"light"|"dark"|"base16"|"custom") {
+            return Err(SettingsError::schema("theme: must be system, light, dark, base16, or custom"));
+        }
+        if name == "themeScheme" && let Some(id)=value.as_str()
+            && !crate::theme_library::valid_id(id) {
+            return Err(SettingsError::schema("themeScheme: a theme id is lower-case letters, digits, and dashes"));
+        }
         if name.starts_with("normalizer") {
             check_normalizer_patch(name, value)?;
         }
@@ -1314,6 +1324,25 @@ mod tests {
             let config: serde_norway::Value = serde_norway::from_str(&rendered_key("setting", serde_json::json!(input)).unwrap()).unwrap();
             assert_eq!(config.get("setting").unwrap().as_str(), Some(expected), "{input:?}");
         }
+    }
+
+    #[test]
+    fn a_theme_choice_and_scheme_id_are_checked_like_the_protocol_schemas() {
+        let file = scratch("theme-choice");
+        std::fs::write(&file, "").unwrap();
+        // A save the schemas would refuse is refused before anything is written.
+        assert_eq!(write_patch(&file, serde_json::json!({"theme":"sepia"}).as_object().unwrap()).unwrap_err().message, "theme: must be system, light, dark, base16, or custom");
+        assert_eq!(write_patch(&file, serde_json::json!({"themeScheme":"../evil"}).as_object().unwrap()).unwrap_err().message, "themeScheme: a theme id is lower-case letters, digits, and dashes");
+        assert_eq!(write_patch(&file, serde_json::json!({"themeScheme":"Bad Id"}).as_object().unwrap()).unwrap_err().message, "themeScheme: a theme id is lower-case letters, digits, and dashes");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "a refused save writes nothing");
+        // The legacy `custom` name stays accepted, a clear removes the key, and a good id saves.
+        let saved = write_patch(&file, serde_json::json!({"theme":"custom","themeScheme":"gruvbox-dark"}).as_object().unwrap()).expect("legacy name and a good id save");
+        assert_eq!(saved.theme.as_deref(), Some("custom"));
+        assert_eq!(saved.theme_scheme.as_deref(), Some("gruvbox-dark"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("theme: custom") && text.contains("theme_scheme: gruvbox-dark"), "{text}");
+        let saved = write_patch(&file, serde_json::json!({"theme":null,"themeScheme":null}).as_object().unwrap()).expect("a clear saves");
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("theme_scheme"));
     }
 
     #[test]

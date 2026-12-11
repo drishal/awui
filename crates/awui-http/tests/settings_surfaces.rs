@@ -143,3 +143,31 @@ async fn an_acp_test_finishes_the_real_empty_session_handshake(){
     let (status,unknown,_)=call(&app,"POST","/api/settings/acp/test",json!({"id":"nothing"})).await;assert_eq!(status,StatusCode::NOT_FOUND);assert_eq!(unknown["code"],"unknown_acp_agent");
     drop(state);
 }
+/// A library pick names itself in /api/theme (`scheme`), a broken file is listed with its problem,
+/// and a pick whose file is gone falls back with why (`tests/unit/theme-library.test.ts`).
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_served_scheme_names_its_file_and_a_gone_pick_falls_back(){
+    let temporary=Temporary::new();let (app,state)=fixture(&temporary).await;
+    let (status,created,_)=call(&app,"POST","/api/themes",theme("Fallback Ocean")).await;
+    assert_eq!(status,StatusCode::CREATED,"{created}");assert_eq!(created["id"],"fallback-ocean");
+    let (status,saved,_)=call(&app,"PUT","/api/settings",json!({"theme":"base16","themeScheme":"fallback-ocean"})).await;
+    assert_eq!(status,StatusCode::OK,"{saved}");assert_eq!(saved["values"]["themeScheme"],"fallback-ocean");
+    let (status,active,_)=call(&app,"GET","/api/theme",json!({})).await;
+    assert_eq!(status,StatusCode::OK,"{active}");assert_eq!(active["source"],"file");assert_eq!(active["scheme"],"fallback-ocean");assert_eq!(active["name"],"Fallback Ocean");
+    // The same scheme is a listed entry, and a broken file is listed with its problem, not dropped.
+    let (status,listed,_)=call(&app,"GET","/api/themes",json!({})).await;assert_eq!(status,StatusCode::OK,"{listed}");
+    assert!(listed["themes"].as_array().unwrap().iter().any(|theme|theme["id"]=="fallback-ocean"&&theme["readOnly"]==false));
+    let broken=temporary.0.join("config/themes/broken.yml");
+    std::fs::write(&broken,"palette:\n  base00: '000000'\n").unwrap();
+    let (status,listed,_)=call(&app,"GET","/api/themes",json!({})).await;assert_eq!(status,StatusCode::OK,"{listed}");
+    let broken=listed["themes"].as_array().unwrap().iter().find(|theme|theme["id"]=="broken").expect("the broken file is listed").clone();
+    assert!(broken["problem"].as_str().unwrap().contains("missing base01"),"{broken}");
+    // The pick's file removed under the server: the built-in look comes back with why.
+    std::fs::remove_file(temporary.0.join("config/themes/fallback-ocean.yml")).unwrap();
+    let (status,active,_)=call(&app,"GET","/api/theme",json!({})).await;
+    assert_eq!(status,StatusCode::OK,"{active}");assert_eq!(active["source"],"none");assert!(active["problem"].as_str().unwrap().contains("\"fallback-ocean\" is not in the theme library"),"{active}");
+    // The broken file can still be removed, and a refused themeScheme id is a schema refusal.
+    let (status,removed,_)=call(&app,"DELETE","/api/themes/broken",json!({})).await;assert_eq!(status,StatusCode::OK,"{removed}");
+    let (status,refused,_)=call(&app,"PUT","/api/settings",json!({"themeScheme":"../evil"})).await;assert_eq!(status,StatusCode::BAD_REQUEST,"{refused}");
+    drop(state);
+}

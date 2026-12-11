@@ -1410,6 +1410,9 @@ async fn api_theme(State(state): State<AppState>) -> Response {
         .collect::<serde_json::Map<String, serde_json::Value>>();
     let mut body = serde_json::Map::new();
     body.insert("source".to_string(), json!(info.source));
+    if let Some(scheme) = &info.scheme {
+        body.insert("scheme".to_string(), json!(scheme));
+    }
     body.insert("name".to_string(), json!(info.name));
     body.insert(
         "polarity".to_string(),

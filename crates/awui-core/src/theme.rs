@@ -414,6 +414,9 @@ pub fn parse_scheme(text: &str) -> Result<Scheme, ThemeError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeInfo {
     pub source: String,
+    /// The theme library's id (`theme_scheme`) when the active scheme is one of its files;
+    /// absent for theme.yml (`ThemeInfo::scheme?` in the protocol).
+    pub scheme: Option<String>,
     pub name: Option<String>,
     pub polarity: Option<Polarity>,
     pub vars: Vec<(String, String)>,
@@ -427,6 +430,7 @@ impl ThemeInfo {
     pub fn none(problem: Option<String>) -> Self {
         Self {
             source: "none".to_string(),
+            scheme: None,
             name: None,
             polarity: None,
             vars: Vec::new(),
@@ -435,6 +439,11 @@ impl ThemeInfo {
             fonts_mono: None,
             problem,
         }
+    }
+    /// Name the library file this info came from (the protocol's `scheme?`).
+    pub fn with_scheme(mut self, id: Option<String>) -> Self {
+        self.scheme = id;
+        self
     }
 }
 
@@ -450,6 +459,7 @@ pub fn scheme_info(scheme: &Scheme, log: &dyn Fn(&str)) -> ThemeInfo {
     }
     ThemeInfo {
         source: "file".to_string(),
+        scheme: None,
         name: Some(scheme.name.clone()),
         polarity: Some(scheme.polarity),
         vars,
@@ -689,7 +699,7 @@ impl ThemeStore {
         }
         let text = std::fs::read_to_string(&real).ok()?;
         match parse_scheme(&text) {
-            Ok(scheme) => Some(scheme_info(&scheme, log)),
+            Ok(scheme) => Some(scheme_info(&scheme, log).with_scheme(Some(id.to_string()))),
             Err(error) => Some(ThemeInfo {
                 problem: Some(error.0),
                 ..ThemeInfo::none(None)
