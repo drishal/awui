@@ -510,6 +510,84 @@ fn assert_proxy_resolution(events:&std::sync::mpsc::Receiver<StreamEvent>,what:&
     loop {assert!(Instant::now()<deadline,"{what}: no ordinary request_resolved frame");match events.recv_timeout(Duration::from_secs(2)){Ok(StreamEvent::Event{event,..}) if matches!(*event,awui_api::ChatEvent::RequestResolved{..})=>break,Ok(StreamEvent::Finished)=>panic!("{what}: stream finished"),Err(_)=>{},_=>{}}}
 }
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn unsupported_proxy_gets_refuse_native_features_but_snapshot_stream_and_images_work(){
+    let computers=Box::new(TwoComputers::start("proxy-gets").await);
+    let session=computers.session("b/allowed","imagecall").await;
+    let b=session_handle(&computers.b,session["sessionId"].as_str().unwrap());
+    b.send("htmlrender");settled(&b).await;
+    let image_id=b.items().iter().find_map(|item|item["images"].as_array()?.first()?.get("id")?.as_str()).expect("target image id").to_string();
+    let render_id=b.items().iter().find_map(|item|item["htmlRender"]["id"].as_str()).expect("target page id").to_string();
+    let (cid,_)=computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let opened=computers.a_client.async_open_remote_session(&cid,session["sessionId"].as_str().unwrap()).await.unwrap();
+    let proxy=opened["chatId"].as_str().unwrap();
+    assert!(computers.a.app_state().computers().unwrap().remotes.contains(proxy),"open returned before publishing the proxy identity");
+    let private="native second opinions must not leak".to_string();
+    computers.a.app_state().opinions().add(proxy,1,"native-secret","fake-b","private-opinion",&private).await.unwrap();
+    let marker="<html><body>native page must not leak</body></html>";
+    let native_page=awui_core::html_render::save(&computers.a.app_state().config().state_dir,marker,"Native private page",200.0).unwrap();
+    let locally_stored=native_page["id"].as_str().unwrap();
+    assert_eq!(awui_core::html_render::read(&computers.a.app_state().config().state_dir,locally_stored).unwrap(),marker);
+    let before=computers.a.app_state().opinions().list(proxy);
+    assert!(before.iter().any(|opinion|opinion["from"]=="native-secret"));
+
+    for (suffix,control) in [("second-opinion","private-opinion"),("accounts","accounts"),("commands","commands"),(&format!("html-render/{render_id}"),"native-render"),(&format!("html-render/{}",native_page["id"].as_str().unwrap()),"native-render"),("unported-local-feature","not_found")] {
+        let (status,answer)=get(&computers.a,&format!("/api/chats/{proxy}/{suffix}")).await;
+        assert_eq!(status,403,"{suffix}: {answer}");
+        assert_eq!(answer["code"],"remote_chat_paths","{suffix}: {answer}");
+        let text=serde_json::to_string(&answer).unwrap();
+        assert!(!text.contains(&private)&&!text.contains(control),"{suffix} reached a native answer: {answer}");
+    }
+    assert_eq!(computers.a.app_state().opinions().list(proxy),before,"refused GET mutated a locally seeded opinion");
+
+    // Method-shaped suffixes do not acquire another route's authority.
+    for (method,suffix) in [("POST","events"),("POST",""),("GET","queue"),("POST","config"),("PATCH","messages"),("DELETE","fork")] {
+        let (status,answer)=request(&computers.a,method,&format!("/api/chats/{proxy}/{suffix}"),None).await;
+        assert_eq!(status,403,"{method} /{suffix}: {answer}");assert_eq!(answer["code"],"remote_chat_paths");
+    }
+    let (status,sent)=http(&computers.a,"POST",&format!("/api/chats/{proxy}/messages"),Some(json!({"text":"safe linked write"}))).await;
+    assert_eq!(status,202,"documented linked write: {sent}");settled(&b).await;
+    let (status,ordinary_unported)=get(&computers.a,"/api/chats/local-chat/unported-local-feature").await;
+    assert_eq!(ordinary_unported["code"],"not_found","ordinary native fallback still answers: {ordinary_unported}");
+    assert_eq!(status,404,"{ordinary_unported}");
+
+    let (status,snapshot)=get(&computers.a,&format!("/api/chats/{proxy}")).await;
+    assert_eq!(status,200,"{snapshot}");assert_eq!(snapshot["chatId"],proxy);assert_ne!(snapshot["harnessId"],"native-secret");
+    let (events,mut stop)=awui_client::spawn_chat_stream_with_client(Client::builder(format!("http://{}",computers.a.local_addr())).with_timeout(Duration::from_secs(10)),proxy.to_string(),None);
+    let deadline=Instant::now()+Duration::from_secs(6);loop {
+        match events.recv_timeout(Duration::from_secs(2)) {
+            Ok(StreamEvent::Snapshot{snapshot,..})=>{assert_eq!(snapshot.chat_id,proxy);break;},
+            Ok(StreamEvent::Finished)=>panic!("linked SSE finished before its snapshot"),
+            Ok(StreamEvent::Error(error))=>panic!("linked SSE failed: {error}"),
+            _=>{},
+        }
+        assert!(Instant::now()<deadline,"linked SSE did not open with a proxy snapshot");
+    }
+    stop.shutdown();
+    let url=format!("http://{}/api/images/{proxy}/{image_id}",computers.a.local_addr());
+    let answer=call(move||ureq::get(url).call().unwrap()).await;
+    assert_eq!(answer.status(),200);assert_eq!(answer.headers().get("content-type").and_then(|value|value.to_str().ok()),Some("image/png"));
+    let bytes=answer.into_body().read_to_vec().unwrap();
+    use base64::Engine as _;
+    let expected=awui_core::image_store::remember_image("image/png",&base64::engine::general_purpose::STANDARD.encode(&bytes)).expect("valid response image");
+    assert_eq!(expected["id"],image_id,"materialized route returned different image bytes");
+
+    // Preserve the ordinary GET behavior for a native chat on this same viewer.
+    let adapter=computers.a.app_state().adapters().into_iter().next().unwrap();
+    let native=computers.a.app_state().chats().create(adapter.as_ref(),adapter_workspace(&computers.root,"a/workspace"));
+    native.send("ordinary local reads htmlrender");settled(&native).await;
+    for suffix in ["second-opinion","accounts","commands"] {
+        let (status,answer)=get(&computers.a,&format!("/api/chats/{}/{suffix}",native.chat_id)).await;
+        assert_eq!(status,200,"ordinary {suffix}: {answer}");assert_ne!(answer["code"],"remote_chat_paths");
+    }
+    let (status,document)=get(&computers.a,&format!("/api/chats/{}",native.chat_id)).await;assert_eq!(status,200,"{document}");
+    let local_page=native.items().iter().find_map(|item|item["htmlRender"]["id"].as_str()).expect("ordinary rendered page").to_string();
+    assert_eq!(awui_core::html_render::read(&computers.a.app_state().config().state_dir,&local_page).unwrap(),"<html><body><h1>Team report</h1></body></html>");
+    let local_answer=call(move||ureq::get(format!("http://{}/api/chats/{}/html-render/{local_page}",computers.a.local_addr(),native.chat_id)).call().unwrap()).await;assert_eq!(local_answer.status(),200);
+    assert!(local_answer.into_body().read_to_string().unwrap().contains("Team report"),"ordinary chat page was not served");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn linked_images_chunk_then_reject_nine_mib(){
     use base64::Engine as _;
     let computers=Box::new(TwoComputers::start("attachments").await);
@@ -839,7 +917,7 @@ async fn request(server:&Server,method:&str,path:&str,body:Option<Value>)->(u16,
     let url=format!("http://{}{}",server.local_addr(),path);let method=method.to_string();let body=body.map(|body|body.to_string());
     tokio::task::spawn_blocking(move||{
                 let agent:ureq::Agent=ureq::Agent::config_builder().http_status_as_error(false).build().into();
-        let answer=match method.as_str(){"POST"=>agent.post(&url).header("Content-Type","application/json").send(body.unwrap_or_else(||"{}".into())),"GET"=>agent.get(&url).call(),_=>unreachable!()}.unwrap();
+        let answer=match method.as_str(){"POST"=>agent.post(&url).header("Content-Type","application/json").send(body.unwrap_or_else(||"{}".into())),"GET"=>agent.get(&url).call(),"PATCH"=>agent.patch(&url).header("Content-Type","application/json").send(body.unwrap_or_else(||"{}".into())),"DELETE"=>agent.delete(&url).call(),_=>unreachable!()}.unwrap();
         let status=answer.status().as_u16();let text=answer.into_body().read_to_string().unwrap();(status,serde_json::from_str(&text).unwrap_or_else(|_|json!({"raw":text})))
     }).await.unwrap()
 }

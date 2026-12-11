@@ -536,9 +536,18 @@ pub(crate) fn remote_refusal(state:&AppState,req:&Request,id:&str)->Option<Respo
     let computers=state.computers()?;if !computers.remotes.contains(id){return None};
     let path=req.uri().path();
     let suffix=path.strip_prefix(&format!("/api/chats/{id}/")).unwrap_or("");
-    let permitted=matches!(suffix,"messages"|"abort"|"queue"|"config"|"rename"|"bring-back")|| (suffix.strip_prefix("requests/").is_some_and(|tail|!tail.is_empty()&&!tail.contains('/')));
-    if permitted {return None;}
-    Some(error_response(StatusCode::FORBIDDEN,"remote_chat_paths","A linked chat cannot fork, rewind, hand off, or run local project commands",None))
+    let read=req.method()==axum::http::Method::GET&&matches!(suffix,""|"events");
+    let method=req.method();
+    let write=match suffix {
+        "messages"|"abort"|"rename"|"bring-back"=>method==axum::http::Method::POST,
+        "queue"=>method==axum::http::Method::PUT,
+        "config"=>method==axum::http::Method::PATCH,
+        _=>method==axum::http::Method::POST&&suffix.strip_prefix("requests/").is_some_and(|tail|!tail.is_empty()&&!tail.contains('/')),
+    };
+    // Only these methods cross to an explicitly implemented proxy handler. A linked id must
+    // never inherit a native page, second-opinion, project, or generic unported-route answer.
+    if read||write {return None;}
+    Some(error_response(StatusCode::FORBIDDEN,"remote_chat_paths","This route is not available for a linked chat; use the linked computer's session API",None))
 }
 
 async fn list(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};Json(ComputersResponse{this_computer:service.self_view(),computers:service.views(),pairing:service.pairing(),pending:service.nearby_views(),approvals:service.pending_approvals()}).into_response()}
