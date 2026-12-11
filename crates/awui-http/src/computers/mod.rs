@@ -372,6 +372,25 @@ impl ComputerPeerHost {
         if record.revoked || record.paused {return Err(LinkError::new(ErrorCode::Forbidden,"This computer is paused or unlinked"));}
         Ok(record.grant.clone())
     }
+
+    /// Ask the viewer to replace its transcript when the source dropped a delta or a frame is too large.
+    fn history_reset() -> Value { json!({"disposed":true,"reason":"Refresh this linked chat from its target history"}) }
+    fn current_chat_projection(service:&Arc<Computers>,peer:[u8;32],session_id:&str)->Result<Grant,LinkError>{
+        let grant=Self::grant(service,peer)?;
+        let host=local_host::LocalComputerHost::named(service.state.clone(),grant.clone(),"attachment");
+        let chat=host.state.chats().list().into_iter().find(|chat|chat.session_id().as_deref()==Some(session_id)).ok_or_else(||LinkError::new(ErrorCode::NotFound,"The attached session is no longer live"))?;
+        if !host.visible_chat(&chat){return Err(LinkError::new(ErrorCode::Forbidden,"The current grant no longer allows this session"));}
+        Ok(grant)
+    }
+    async fn current_task_projection(service:&Arc<Computers>,peer:[u8;32],task_id:&str,session_id:&str)->Result<Grant,LinkError>{
+        let grant=Self::grant(service,peer)?;
+        if !grant.allows(Capability::TaskRun){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow task.run"));}
+        let host=local_host::LocalComputerHost::named(service.state.clone(),grant.clone(),"task attachment").with_caller(Fingerprint(peer).to_hex());
+        let session=host.task_attachment(task_id).await?;
+        // The returned id can be a target-side native alias of the caller's task id.
+        // Ownership is checked there; only this task's current session may update the projection.
+        Self::current_chat_projection(service,peer,&session)
+    }
     fn hello(service:&Arc<Computers>,peer:[u8;32])->Result<LinkHelloResponse,LinkError>{
         if !service.pairing_lock().as_ref().is_some_and(|pairing|pairing.is_open(now_ms())) {return Err(LinkError::new(ErrorCode::NotLinked,"No linking window is open"));}
         service.nearby_peers.lock().expect("nearby peers lock poisoned").insert(peer,service.owner_name());
@@ -454,46 +473,79 @@ impl PeerHost for ComputerPeerHost {
         let weak=self.0.clone();Box::pin(async move{
             let service=ComputerPeerHost(weak).service()?;let grant=Self::grant(&service,peer)?;
             if !grant.allows(Capability::SessionsRead){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow sessions.read"));}
-            let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name());
+            let host=local_host::LocalComputerHost::named(service.state.clone(),grant.clone(),service.owner_name());
             let attachment=host.attach_stream(SessionAttachRequest{session_id:session_id.clone(),after_seq,stream:None}).await?;
-            let response=attachment.response;
-            for frame in &attachment.replay {
-                let mut payload=serde_json::to_value(frame.event.as_ref()).map_err(internal)?;
-                local_host::materialize_frame_images(&mut payload);
-                if serde_json::to_vec(&payload).map_err(internal)?.len()>MAX_FRAME_BYTES { return Err(LinkError::new(ErrorCode::Limit,"A remote chat event exceeds the link frame bound")); }
-            }
-            let key=(Fingerprint(peer).to_hex(),session_id.clone());
-            // Viewer-scoped identifiers remain distinct when two computers link in both directions.
+            let current_grant=Arc::new(std::sync::RwLock::new(grant));
+            let attachment=host.project_attachment_with_grant(attachment,current_grant.clone(),false)?;
+            let response=serde_json::to_value(&attachment.response).map_err(internal)?;
             let stream=stream.ok_or_else(||LinkError::new(ErrorCode::InvalidParams,"The attach request needs a stream identifier"))?;
             if stream.len()>512 || (!stream.starts_with("chat:") && !stream.starts_with("task:")) { return Err(LinkError::new(ErrorCode::InvalidParams,"The stream identifier is invalid")); }
-            let mut slots=service.attachments.lock().await;
             let guard=rpc.open_stream(stream.clone()).map_err(|_|LinkError::new(ErrorCode::Busy,"Too many live linked chats"))?;
-            for frame in attachment.replay {let mut payload=serde_json::to_value(frame.event.as_ref()).map_err(internal)?;local_host::materialize_frame_images(&mut payload);rpc.push(stream.clone(),frame.id,payload).await.map_err(|_|LinkError::new(ErrorCode::InternalError,"Could not publish a replay frame"))?;}
-            let mut live=attachment.live;let remote_chat_id=response.remote_chat_id.clone();
-            let task=tokio::spawn(async move{let _guard=guard;while let Ok(frame)=live.recv().await{let mut payload=match serde_json::to_value(frame.event.as_ref()){Ok(payload)=>payload,Err(_)=>break};local_host::materialize_frame_images(&mut payload);if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break;}}let request=SessionDetachRequest{remote_chat_id};let _=host.session_detach(request).await;});
-            if let Some(previous)=slots.insert(key,task.abort_handle()) { previous.abort(); }
-            drop(slots);
-            serde_json::to_value(response).map_err(internal)
+            for frame in &attachment.replay {RpcConnection::validate_push(&stream,frame.id,&frame.event)?;rpc.push(stream.clone(),frame.id,frame.event.clone()).await.map_err(|_|LinkError::new(ErrorCode::InternalError,"Could not publish a replay frame"))?;}
+            let remote=attachment.response.remote_chat_id.clone();let session_id=attachment.session_id.clone().unwrap_or(session_id);let mut live=attachment.live;let task_service=service.clone();let key=session_id.clone();
+            let task=tokio::spawn(async move{let _guard=guard;loop{
+                let (seq,event)=match live.recv().await {
+                    Ok(frame)=>(frame.id,frame.event.as_ref().clone()),
+                    // A reset asks the viewer for bounded target history. Fabricating a snapshot
+                    // here would pair an event cursor with items from a different point in time.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
+                        let Some(chat)=task_service.state.chats().get(&remote)else{break};
+                        let cursor=chat.snapshot().get("lastEventId").and_then(Value::as_u64).unwrap_or(0);
+                        (cursor.saturating_add(1),Self::history_reset())
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
+                };
+                let Ok(grant)=Self::current_chat_projection(&task_service,peer,&session_id)else{break};
+                *current_grant.write().unwrap_or_else(|error|error.into_inner())=grant;
+                let payload=match (attachment.project)(event) {
+                    Ok(Some(payload))=>payload,Ok(None)=>continue,
+                    Err(error) if matches!(error.code,ErrorCode::Forbidden|ErrorCode::NotLinked|ErrorCode::NotFound)=>break,
+                    Err(_)=>Self::history_reset(),
+                };
+                if rpc.push(stream.clone(),seq,payload).await.is_err(){break;}
+            }host.session_detach(SessionDetachRequest{remote_chat_id:remote}).await.ok();});
+            let mut slots=service.attachments.lock().await;
+            if let Some(previous)=slots.insert((Fingerprint(peer).to_hex(),key),task.abort_handle()){previous.abort();}
+            Ok(response)
         })
     }
     fn attach_task(&self,peer:[u8;32],task_id:String,after_seq:Option<u64>,stream:Option<String>,rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
         let weak=self.0.clone();Box::pin(async move{
             let service=ComputerPeerHost(weak).service()?;let grant=Self::grant(&service,peer)?;
             if !grant.allows(Capability::TaskRun){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow task.run"));}
-            let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name()).with_caller(Fingerprint(peer).to_hex());
+            let host=local_host::LocalComputerHost::named(service.state.clone(),grant.clone(),service.owner_name()).with_caller(Fingerprint(peer).to_hex());
             let session=host.task_attachment(&task_id).await?;
-            let attachment=host.attach_stream(SessionAttachRequest{session_id:session,after_seq,stream:None}).await?;
-            let response=attachment.response;
+            let attachment=host.attach_stream(SessionAttachRequest{session_id:session.clone(),after_seq,stream:None}).await?;
+            let current_grant=Arc::new(std::sync::RwLock::new(grant));
+            let attachment=host.project_attachment_with_grant(attachment,current_grant.clone(),true)?;
+            let response=serde_json::to_value(&attachment.response).map_err(internal)?;
             let stream=stream.ok_or_else(||LinkError::new(ErrorCode::InvalidParams,"The attach request needs a stream identifier"))?;
-            if stream.len()>512||!stream.starts_with("task:"){return Err(LinkError::new(ErrorCode::InvalidParams,"The task stream identifier is invalid"));}
+            if stream.len()>512||!stream.starts_with("task:"){return Err(LinkError::new(ErrorCode::InvalidParams,"The stream identifier is invalid"));}
             let guard=rpc.open_stream(stream.clone()).map_err(|_|LinkError::new(ErrorCode::Busy,"Too many linked task streams"))?;
-            for frame in attachment.replay {rpc.push(stream.clone(),frame.id,serde_json::to_value(frame.event.as_ref()).map_err(internal)?).await.map_err(|_|LinkError::new(ErrorCode::InternalError,"Could not publish a task frame"))?;}
-            let mut live=attachment.live;
-            let forward=tokio::spawn(async move{let _guard=guard;while let Ok(frame)=live.recv().await{let Ok(payload)=serde_json::to_value(frame.event.as_ref())else{break};if rpc.push(stream.clone(),frame.id,payload).await.is_err(){break}}});
+            for frame in &attachment.replay {RpcConnection::validate_push(&stream,frame.id,&frame.event)?;rpc.push(stream.clone(),frame.id,frame.event.clone()).await.map_err(|_|LinkError::new(ErrorCode::InternalError,"Could not publish a task frame"))?;}
+            let remote=attachment.response.remote_chat_id.clone();let session=attachment.session_id.clone().unwrap_or(session);let mut live=attachment.live;let key=task_id.clone();let task_service=service.clone();
+            let forward=tokio::spawn(async move{let _guard=guard;loop{
+                let (seq,event)=match live.recv().await {
+                    Ok(frame)=>(frame.id,frame.event.as_ref().clone()),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
+                        let Some(chat)=task_service.state.chats().get(&remote)else{break};
+                        let cursor=chat.snapshot().get("lastEventId").and_then(Value::as_u64).unwrap_or(0);
+                        (cursor.saturating_add(1),Self::history_reset())
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
+                };
+                let Ok(grant)=Self::current_task_projection(&task_service,peer,&task_id,&session).await else{break};
+                *current_grant.write().unwrap_or_else(|error|error.into_inner())=grant;
+                let payload=match (attachment.project)(event) {
+                    Ok(Some(payload))=>payload,Ok(None)=>continue,
+                    Err(error) if matches!(error.code,ErrorCode::Forbidden|ErrorCode::NotLinked|ErrorCode::NotFound)=>break,
+                    Err(_)=>Self::history_reset(),
+                };
+                if rpc.push(stream.clone(),seq,payload).await.is_err(){break;}
+            }host.session_detach(SessionDetachRequest{remote_chat_id:remote}).await.ok();});
             let mut slots=service.attachments.lock().await;
-            if let Some(previous)=slots.insert((Fingerprint(peer).to_hex(),task_id),forward.abort_handle()){previous.abort();}
-            drop(slots);
-            serde_json::to_value(response).map_err(internal)
+            if let Some(previous)=slots.insert((Fingerprint(peer).to_hex(),key),forward.abort_handle()){previous.abort();}
+            Ok(response)
         })
     }
     fn subscribe_overview(&self,peer:[u8;32],rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {

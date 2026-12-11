@@ -444,7 +444,6 @@ impl OrchestrationService {
         let task=self.link_task(id,origin).await?;
         let caller=CallContext{chat_id:task.parent_chat_id.clone(),session_id:task.parent_session_id.clone(),harness_id:task.harness_id.clone(),workspace_path:task.workspace_path.clone(),title:task.parent_title.clone(),depth:task.depth.saturating_sub(1),link_origin:false,remaining_depth:None};
         let mut engine=self.inner.engine.lock().await;
-        let task=engine.owned_task(&caller,&task.id)?.clone();
         engine.cancel(&caller,&task.id).await?;
         Ok(())
     }

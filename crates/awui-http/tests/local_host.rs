@@ -281,3 +281,32 @@ async fn the_history_tail_is_the_last_items_not_a_midstream_deduplicated_list() 
     assert_eq!(tail.history.items,full.history.items);assert!(!tail.history.reset);assert!(tail.history.seq>0);
     let unimplemented=host.ping().await.unwrap_err();assert_eq!(unimplemented.code,ErrorCode::Unsupported);
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn read_only_replay_and_live_frames_share_redaction_masking_and_frame_bounds() {
+    let app=fixture().await;let host=app.host(vec![app.root.join("one")]);
+    let chat=app.session("one","Before attachment").await;let sid=chat.session_id().unwrap();
+    let attachment=host.attach_stream(attach(&sid,None)).await.unwrap();
+    let attachment=host.project_attachment(attachment).unwrap();
+    assert!(attachment.replay.iter().all(|frame|!serde_json::to_string(&frame.event).unwrap().contains(app.root.to_str().unwrap())),"replay leaked the target workspace");
+    let image=awui_core::image_store::remember_image("image/png",&base64::Engine::encode(&base64::engine::general_purpose::STANDARD,[1u8,2,3])).unwrap();
+    let id=image["id"].as_str().unwrap().to_string();
+    let image_event=(attachment.project)(json!({"type":"item","item":{"id":"picture","kind":"tool","path":format!("{}/docs/photo.png",chat.workspace.path),"images":[image]}})).unwrap().unwrap();
+    assert_eq!(image_event["item"]["path"],"docs/photo.png");
+    assert_eq!(image_event["item"]["images"][0]["mimeType"],"image/png");
+    assert!(image_event["item"]["images"][0]["data"].as_str().is_some_and(|data|!data.is_empty()),"raster bytes must precede the size check");
+    assert!(awui_core::image_store::remember_image("image/svg+xml",&base64::Engine::encode(&base64::engine::general_purpose::STANDARD,b"<svg/>")).is_none());
+    let raster_only=(attachment.project)(json!({"type":"item","item":{"id":"svg","kind":"tool","images":[{"id":id,"mimeType":"image/svg+xml","data":"PHN2Zy8+","url":"https://example.invalid/image.svg"}]}})).unwrap().unwrap();
+    assert!(raster_only["item"]["images"].as_array().unwrap().is_empty(),"non-raster content crossed the link");
+    let request=(attachment.project)(json!({"type":"request","request":{"id":"later-secret","kind":"confirm","title":"Deploy private resource","message":"/private/request","createdAt":1,"options":["yes","no"]}})).unwrap();
+    assert_eq!(request,None,"later interactive request leaked its body");
+    let status=(attachment.project)(json!({"type":"status","status":"running","pending":[{"id":"later-secret","title":"Deploy private resource"}]})).unwrap().unwrap();
+    assert_eq!(status["pending"],json!([]));
+    let item=(attachment.project)(json!({"type":"item","item":{"id":"later-secret","kind":"request","request":{"id":"later-secret","kind":"confirm","title":"Deploy private resource","createdAt":1}}})).unwrap().unwrap();
+    assert!(!item.to_string().contains("Deploy private resource"));
+    let oversized=(attachment.project)(json!({"type":"item","item":{"id":"large","kind":"tool","images":[{"id":id,"mimeType":"image/png"}],"text":"x".repeat(MAX_FRAME_BYTES)}}));
+    assert_eq!(oversized.unwrap_err().code,ErrorCode::Limit);
+    let narrowed=LocalComputerHost::named(app.state.clone(),Grant::new(Level::NotAllowed),"Desk");
+    assert_eq!(narrowed.session_list(list(None)).await.unwrap_err().code,ErrorCode::Forbidden);
+    drop(attachment.live);
+}

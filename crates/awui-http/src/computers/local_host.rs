@@ -14,7 +14,7 @@ use awui_core::workspaces::{WorkspaceInfo, workspace_id};
 use awui_harness::chats::{Chat, Frame};
 use awui_harness::types::Adapter;
 use awui_link::grants::Grant;
-use awui_link::protocol::*;
+use awui_link::{protocol::*, rpc::RpcConnection};
 
 use crate::app::AppState;
 
@@ -43,6 +43,23 @@ pub struct ChatAttachment {
     pub replay: Vec<Frame>,
     pub live: broadcast::Receiver<Frame>,
     pub read_only: bool,
+}
+
+#[derive(Debug)]
+pub struct FrameValue { pub id: u64, pub event: Value }
+/// One framed push, projected with the same grant, path, image and size rules as replay.
+pub type FrameProjection = Arc<dyn Fn(Value) -> Result<Option<Value>, LinkError> + Send + Sync>;
+pub type CurrentGrant = Arc<std::sync::RwLock<Grant>>;
+/// Projected replay plus the same one-frame transform for every subsequent live frame.
+pub struct ProjectedAttachment {
+    pub response: SessionAttachResponse,
+    pub replay: Vec<FrameValue>,
+    pub live: broadcast::Receiver<Frame>,
+    pub project: FrameProjection,
+    /// A widened or narrowed viewer must be replaced by its currently permitted view.
+    pub read_only: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub session_id: Option<String>,
+    pub remote_chat_id: String,
 }
 
 /// The live half of an overview subscription, including the replay cursor already registered.
@@ -109,7 +126,7 @@ impl LocalComputerHost {
         }
     }
 
-    fn visible_chat(&self, chat: &Arc<Chat>) -> bool {
+    pub(crate) fn visible_chat(&self, chat: &Arc<Chat>) -> bool {
         self.state.adapter_for(&chat.harness_id).is_some_and(|adapter|self.harness_granted(adapter.as_ref()))
             && self.folder_granted(&chat.workspace)
             && chat.side_id().is_none()
@@ -196,7 +213,35 @@ impl LocalComputerHost {
         projected
     }
 
+    /// A reader keeps transcript rows, but not pending inputs or the prompts an interactive user may act on.
+    fn mask_interactive_bodies(value: &mut Value) {
+        for key in ["request", "pending", "questions"] {
+            if let Some(body) = value.get_mut(key) {
+                *body = json!([]);
+            }
+        }
+        // A real request's prompt and actionable id never appear on an ordinary read-only wire.
+        if let Some(item) = value.get_mut("item").filter(|item| item.get("kind").and_then(Value::as_str) == Some("request")) { Self::mask_request_item(item); }
+        if let Some(snapshot) = value.get_mut("snapshot") {
+            snapshot["pending"] = json!([]);
+            snapshot["readOnly"] = json!(true);
+            if let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items.iter_mut().filter(|item|item.get("kind").and_then(Value::as_str)==Some("request")) { Self::mask_request_item(item); }
+            }
+        }
+    }
+
+    fn mask_request_item(item: &mut Value) {
+        item["request"] = json!({"id":item.get("id").cloned().unwrap_or(Value::Null),"kind":"unknown","title":"Question available on the target","createdAt":0});
+        item["readOnly"] = json!(true);
+    }
+
     fn bounded_snapshot(&self, source: &mut Value, writable: bool, handed: bool) -> Result<ChatSnapshot, LinkError> {
+        self.project_snapshot(source, writable, handed, MAX_HISTORY_BYTES)?;
+        serde_json::from_value(source.clone()).map_err(|_| internal())
+    }
+
+    fn project_snapshot(&self, source: &mut Value, writable: bool, handed: bool, byte_limit: usize) -> Result<(), LinkError> {
         // Keep caller-visible chat metadata, but not workspace roots, shell launch details, or tool credentials.
         // An absolute path on a recognised file field is reduced to a project-relative label, never a host path.
         let root = source.get("workspace").and_then(|w|w.get("path")).and_then(Value::as_str).map(str::to_string);
@@ -216,17 +261,96 @@ impl LocalComputerHost {
         // commands do not yet cross a link, so a read-only remote view needs none of them.
         if let Some(object) = source.as_object_mut() {
             for field in ["checkpoints","lineage","chain","chainPaused","sideChats","side"] { object.remove(field); }
+            if !writable || handed {
+                for field in ["queue","pending"] { object.insert(field.into(), if field=="pending" {json!([])} else {json!({"steering":[],"followUp":[]})}); }
+            }
         }
-        let mut snapshot: ChatSnapshot = serde_json::from_value(source.clone()).map_err(|_| internal())?;
-        snapshot.title = bounded_text(&snapshot.title, MAX_TITLE_CHARS);
-        let (items, truncated) = bound_items(source.get("items").cloned().unwrap_or_else(||json!([])));
-        snapshot.items = items;
-        if truncated { snapshot.extra.insert("truncated".into(), json!(true)); }
+        if !writable || handed {
+            Self::mask_interactive_bodies(source);
+            // Reply shapes stay decodable; only actionable bodies are withheld.
+            if let Some(items)=source.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items.iter_mut().filter(|item|item.get("kind").and_then(Value::as_str)==Some("request")) { Self::mask_request_item(item); }
+            }
+            source["pending"] = json!([]);
+        }
         let capabilities = Self::permitted_capabilities(source.get("capabilities").cloned().unwrap_or_else(||json!({})), writable, handed);
-        if !writable||handed { snapshot.extra.insert("readOnly".into(), json!(true)); }
-        snapshot.capabilities = capabilities;
-        if serde_json::to_vec(&snapshot).map_err(|_| internal())?.len() > MAX_HISTORY_BYTES { return Err(refusal(ErrorCode::Limit,"History payload exceeds its 8 MiB bound")); }
-        Ok(snapshot)
+        source["capabilities"] = serde_json::to_value(capabilities).map_err(|_|internal())?;
+        if !writable || handed { source["readOnly"] = json!(true); }
+        if let Some(title) = source.get("title").and_then(Value::as_str).map(str::to_string) { source["title"] = json!(bounded_text(&title, MAX_TITLE_CHARS)); }
+        let (items, truncated) = page_items(source.get("items").cloned().unwrap_or_else(||json!([])), byte_limit.saturating_sub(64 * 1024), true);
+        source["items"] = json!(items);
+        if truncated { source["truncated"] = json!(true); }
+        if serde_json::to_vec(source).map_err(|_| internal())?.len() > byte_limit { return Err(refusal(ErrorCode::Limit,"History payload exceeds its bound")); }
+        Ok(())
+    }
+
+    /// One target-owned attachment carries the session's workspace and handover state with its
+    /// receiver. Every replayed and incremental frame therefore follows the original snapshot,
+    /// rather than bypassing it with the chat's raw event log.
+    pub fn project_attachment(&self, attachment: ChatAttachment) -> Result<ProjectedAttachment, LinkError> {
+        self.project_attachment_for_task(attachment, false)
+    }
+
+    pub(crate) fn project_attachment_for_task(&self, attachment: ChatAttachment, task: bool) -> Result<ProjectedAttachment, LinkError> {
+        let grant = self.grant.clone();
+        self.project_attachment_with_grant(attachment, Arc::new(std::sync::RwLock::new(grant)), task)
+    }
+
+    pub fn project_attachment_with_grant(&self, attachment: ChatAttachment, grant: CurrentGrant, task: bool) -> Result<ProjectedAttachment, LinkError> {
+        let state=self.state.clone();
+        let remote_chat_id=attachment.response.remote_chat_id.clone();
+        let session_id=attachment.response.snapshot.session_id.clone();
+        let read_only_session=session_id.clone();
+        let read_only_grant=grant.clone();
+        let read_only_state=state.clone();
+        let read_only_chat=remote_chat_id.clone();
+        let read_only=Arc::new(move||read_only_session.as_deref().is_some_and(|id|read_only_state.handovers().has(id)) || !read_only_grant.read().unwrap_or_else(|error|error.into_inner()).allows(Capability::SessionsWrite) || read_only_state.chats().get(&read_only_chat).is_some_and(|chat|chat.read_only_harness()));
+        let required_session=session_id.clone();
+        let retained_chat=remote_chat_id.clone();
+        if required_session.is_none(){return Err(refusal(ErrorCode::NotFound,"The attached chat has no target session"));}
+        let projection=move |mut payload:Value| {
+            let grant=grant.read().unwrap_or_else(|error|error.into_inner()).clone();
+            let handed=session_id.as_deref().is_some_and(|session_id|state.handovers().has(session_id));
+            let current=LocalComputerHost::named(state.clone(),grant.clone(),"linked projection");
+            let chat=state.chats().get(&remote_chat_id).ok_or_else(||refusal(ErrorCode::NotFound,"The attached chat is no longer live"))?;
+            let workspace=chat.workspace.path.clone();
+            if !grant.allows(Capability::SessionsRead) || (task && !grant.allows(Capability::TaskRun)) || !current.visible_chat(&chat) { return Err(refusal(ErrorCode::Forbidden,"The current grant no longer allows this attachment")); }
+            let writable=grant.allows(Capability::SessionsWrite)&&!chat.read_only_harness()&&!handed;
+            if !current.project_frame(&mut payload,&workspace,writable,handed,task)? { return Ok(None); }
+            RpcConnection::validate_push("",0,&payload)?;
+            Ok(Some(payload))
+        };
+        let mut replay=Vec::new();
+        for frame in attachment.replay {
+            let payload=serde_json::to_value(frame.event.as_ref()).map_err(|_|internal())?;
+            if let Some(event)=projection(payload)?{replay.push(FrameValue{id:frame.id,event});}
+        }
+        Ok(ProjectedAttachment { response:attachment.response,replay,live:attachment.live,project:Arc::new(projection),read_only,session_id:required_session,remote_chat_id:retained_chat })
+    }
+
+
+    fn project_frame(&self, value: &mut Value, workspace: &str, writable: bool, handed: bool, task: bool) -> Result<bool, LinkError> {
+        let read_only = !writable;
+        if read_only && !task && matches!(value.get("type").and_then(Value::as_str), Some("request"|"request_resolved")) { return Ok(false); }
+        if read_only && matches!(value.get("type").and_then(Value::as_str), Some("queue"|"checkpoints"|"chain"|"side_chats")) { return Ok(false); }
+        // Redact host paths before transport. Raster bytes come from the target's own image store.
+        redact_paths(value, Some(workspace));
+        materialize_frame_images(value);
+        for field in ["checkpoints","lineage","chain","chainPaused","sideChats","side"] { if let Some(body)=value.as_object_mut(){body.remove(field);} }
+        if let Some(config)=value.get_mut("config").and_then(Value::as_object_mut) {
+            config.retain(|key,_|matches!(key.as_str(),"model"|"models"|"thinkingLevel"|"thinkingLevels"|"permissionMode"|"permissionModes"));
+        }
+        if let Some(capabilities)=value.get("capabilities").cloned() {
+            value["capabilities"] = serde_json::to_value(Self::permitted_capabilities(capabilities,writable,handed)).map_err(|_|internal())?;
+        }
+        if read_only && !task { Self::mask_interactive_bodies(value); }
+        if value.get("type").and_then(Value::as_str)==Some("snapshot")
+            && let Some(snapshot)=value.get_mut("snapshot")
+        {
+            // Reserve the outer request/envelope so this frame never becomes a transport-level refusal.
+            self.project_snapshot(snapshot,writable,handed,MAX_FRAME_BYTES.saturating_sub(64 * 1024))?;
+        }
+        Ok(true)
     }
 
     fn session_summary(&self, mut row: Value) -> SessionSummary {
@@ -541,6 +665,13 @@ fn include_image_bytes(value:&mut Value){
     match value {
         Value::Array(items)=>for item in items{include_image_bytes(item)},
         Value::Object(fields)=>{
+            // Never carry inline non-raster markup or a caller-supplied image URL across the link.
+            if fields.get("mimeType").and_then(Value::as_str).is_some_and(|mime|!matches!(mime,"image/png"|"image/jpeg"|"image/gif"|"image/webp")) {
+                fields.remove("data");fields.remove("url");
+            }
+            if let Some(images)=fields.get_mut("images").and_then(Value::as_array_mut) {
+                images.retain(|image|matches!(image.get("mimeType").and_then(Value::as_str),Some("image/png"|"image/jpeg"|"image/gif"|"image/webp")));
+            }
             for key in ["id","imageId"] {
                 let Some(id)=fields.get(key).and_then(Value::as_str).map(str::to_string)else{continue};
                 let mime=fields.get("mimeType").and_then(Value::as_str).unwrap_or("");
@@ -591,7 +722,6 @@ fn page_items(value: Value, budget: usize, tail: bool) -> (Vec<Value>,bool) {
     (kept.into_iter().collect(),truncated)
 }
 
-fn bound_items(value: Value) -> (Vec<Value>, bool) { page_items(value, MAX_HISTORY_BYTES, true) }
 
 fn items_title(items: &[Value]) -> Value {
     items.iter().find(|item|item.get("kind").and_then(Value::as_str)==Some("user")).and_then(|item|item.get("text").and_then(Value::as_str)).map(|text|json!(bounded_text(text,MAX_TITLE_CHARS))).unwrap_or_else(||json!("New chat"))

@@ -199,6 +199,86 @@ async fn nearby_window_refuses_the_seventeenth_pending_request_without_pinning()
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_attachment_applies_interactive_masks_and_post_attach_grant_narrowing(){
+    let computers=Box::new(TwoComputers::start("projection").await);
+    computers.link_level(ComputerLevel::SeeSessions).await;
+    let session=computers.session("b/allowed","Before attaching").await;
+    let sid=session["sessionId"].as_str().unwrap().to_string();
+    let b=session_handle(&computers.b,&sid);
+    let opened=computers.a_client.async_open_remote_session(&computers.a_client.async_computers().await.unwrap().computers[0].id,&sid).await.unwrap();
+    assert_eq!(opened["snapshot"]["readOnly"],true);
+    assert_eq!(opened["snapshot"]["capabilities"]["supportsInteractiveRequests"],false);
+    let rpc=computers.a.app_state().computers().unwrap().manager.connection(&fp_of_b(&computers).await).unwrap();
+    let stream=format!("chat:projection-{}",rand::random::<u64>());
+    let mut receiver=rpc.subscribe(&stream);
+    let _guard=rpc.open_stream(stream.clone()).unwrap();
+    let attachment=rpc.request_typed::<_,awui_link::protocol::SessionAttachResponse>(awui_link::protocol::LinkMethod::SessionAttach,&awui_link::protocol::SessionAttachRequest{session_id:sid.clone(),after_seq:Some(0),stream:Some(stream.clone())}).await.unwrap();
+    assert!(attachment.snapshot.capabilities.get("supportsInteractiveRequests")==Some(&false));
+    let head=attachment.seq;
+    while let Some(_) = receiver.try_recv().ok() {}
+    let before_count=b.pending_requests().len();
+    b.send("ask later");until_local(||b.pending_requests().len()>before_count,"later target question").await;
+    let mut ordinary=Vec::new();
+    while let Ok(Some(event))=tokio::time::timeout(Duration::from_secs(6),receiver.recv()).await { if event.0>head {ordinary.push(event);} }
+    let ordinary:Vec<(u64,Value)>=ordinary.into_iter().collect();
+    assert!(ordinary.iter().any(|(_,event)|event["type"]=="status"),"later ordinary events did not reach the receiver: {ordinary:?}");
+    assert!(ordinary.iter().all(|(_,event)|event["type"]!="request"&&event["type"]!="request_resolved"),"later interactive frames leaked over the real link: {ordinary:?}");
+    let no_pending=ordinary.iter().all(|(_,event)|event["type"]!="status"||event.get("pending").is_none_or(|pending|pending.as_array().is_some_and(Vec::is_empty)));
+    assert!(no_pending,"later pending bodies leaked: {ordinary:?}");
+    assert!(ordinary.iter().any(|(_,event)|event["type"]=="item"&&event["item"]["kind"]=="request"&&event["item"]["request"]["title"].as_str()==Some("Question available on the target")),"request row was not masked: {ordinary:?}");
+    b.answer("fake-ask-1",json!({"kind":"confirm","confirmed":true}),None).unwrap();
+    settled(&b).await;
+    while receiver.try_recv().is_ok() {}
+    let b_peer=computers.b_client.async_computers().await.unwrap().computers.first().unwrap().id.clone();
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    let second=stream.replace("projection","grant");
+    let mut receiver=rpc.subscribe(&second);
+    let _guard=rpc.open_stream(second.clone()).unwrap();
+    let attachment=rpc.request_typed::<_,awui_link::protocol::SessionAttachResponse>(awui_link::protocol::LinkMethod::SessionAttach,&awui_link::protocol::SessionAttachRequest{session_id:sid.clone(),after_seq:Some(0),stream:Some(second)}).await.unwrap();
+    while receiver.try_recv().is_ok() {}
+    let writable_head=attachment.seq;
+    b.send("ask after writable grant");until_local(||!b.pending_requests().is_empty(),"writable later question").await;
+    while let Ok(Some(event))=tokio::time::timeout(Duration::from_secs(1),receiver.recv()).await {
+        if event.0>writable_head&&event.1["type"]=="request" { break; }
+    }
+    b.answer("fake-ask-1",json!({"kind":"confirm","confirmed":true}),None).unwrap();
+    settled(&b).await;
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::SeeSessions),..Default::default()}),..Default::default()}).await.unwrap();
+    let narrowed=stream.replace("projection","narrowed");
+    let mut receiver=rpc.subscribe(&narrowed);
+    let _guard=rpc.open_stream(narrowed.clone()).unwrap();
+    let attachment=rpc.request_typed::<_,awui_link::protocol::SessionAttachResponse>(awui_link::protocol::LinkMethod::SessionAttach,&awui_link::protocol::SessionAttachRequest{session_id:sid.clone(),after_seq:Some(0),stream:Some(narrowed)}).await.unwrap();
+    assert!(attachment.snapshot.capabilities.get("supportsInteractiveRequests")==Some(&false),"narrowed attachment supports interactive requests: {:?}",attachment.snapshot.capabilities);
+    let narrowed_head=attachment.seq;
+    while receiver.try_recv().is_ok() {}
+    b.send("ask after the grant narrowed");until_local(||!b.pending_requests().is_empty(),"read-only later question").await;
+    let mut masked=Vec::new();
+    let until=Instant::now()+Duration::from_secs(5);
+    while let Ok(Some(event))=tokio::time::timeout_at(until.into(),receiver.recv()).await {if event.0>narrowed_head {masked.push(event);}}
+    assert!(masked.iter().any(|(_,event)|event["type"]=="status"),"narrowed ordinary events did not arrive");
+    assert!(masked.iter().all(|(_,event)|!matches!(event.get("type").and_then(Value::as_str),Some("request"|"request_resolved"))),"request crossed the narrowed read-only grant: {masked:?}");
+    assert!(masked.iter().all(|(_,event)|event["type"]!="status"||event.get("pending").is_none_or(|pending|pending.as_array().is_some_and(Vec::is_empty))),"pending bodies crossed the narrowed grant: {masked:?}");
+    assert!(masked.iter().any(|(_,event)|event.pointer("/item/request/title").and_then(Value::as_str)==Some("Question available on the target")),"narrowed request row was not masked: {masked:?}");
+    b.abort();settled(&b).await;
+    while let Ok((seq,event))=receiver.try_recv() { if seq>narrowed_head {masked.push((seq,event));}}
+    assert!(masked.iter().any(|(_,event)|event["type"]=="status"),"narrowed ordinary events did not arrive");
+    assert!(masked.iter().all(|(_,event)|!matches!(event.get("type").and_then(Value::as_str),Some("request"|"request_resolved"))),"request crossed the narrowed read-only grant: {masked:?}");
+    assert!(masked.iter().all(|(_,event)|event["type"]!="status"||event.get("pending").is_none_or(|pending|pending.as_array().is_some_and(Vec::is_empty))),"pending bodies crossed the narrowed grant: {masked:?}");
+    assert!(masked.iter().any(|(_,event)|event.pointer("/item/request/title").and_then(Value::as_str)==Some("Question available on the target")),"narrowed request row was not masked: {masked:?}");
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{folders:Some(vec![computers.root.join("outside").to_string_lossy().into_owned()]),..Default::default()}),..Default::default()}).await.unwrap();
+    b.note("must never reach this viewer",None);
+    assert!(b.items().iter().any(|item|item["text"]=="must never reach this viewer"));
+    // Frames already queued before the folder grant changed have reached the viewer legitimately.
+    // A marker produced after the patch must remain wholly outside the narrowed stream.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    while receiver.try_recv().is_ok() {}
+    let late=tokio::time::timeout(Duration::from_millis(1000),receiver.recv()).await;
+    assert!(late.is_err(),"a post-narrowing event reached the viewer: {late:?}");
+    computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::LinkInfo>(&fp_of_b(&computers).await,awui_link::protocol::LinkMethod::LinkInfo,&awui_link::protocol::EmptyRequest{}).await.unwrap();
+    assert!(!rpc.is_closed(),"grant narrowing closed the underlying transport");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn linked_sessions_stream_read_only_and_apply_folder_grants() {
     let computers=Box::new(TwoComputers::start("sessions").await);
     let allowed=computers.session("b/allowed","Visible session").await;
@@ -499,6 +579,7 @@ async fn remote_proxy(computers:&TwoComputers,text:&str)->(String,String,String)
     assert_eq!(opened["snapshot"]["readOnly"],Value::Null,"{opened}");
     (cid,sid,proxy)
 }
+async fn until_async<F:Future<Output=bool>>(mut predicate:impl FnMut()->F,what:&str){let deadline=Instant::now()+Duration::from_secs(6);while !predicate().await{assert!(Instant::now()<deadline,"timed out waiting for {what}");tokio::time::sleep(Duration::from_millis(20)).await;}}
 async fn until_local(mut predicate:impl FnMut()->bool,what:&str){let deadline=Instant::now()+Duration::from_secs(6);while !predicate(){assert!(Instant::now()<deadline,"{what}");tokio::time::sleep(Duration::from_millis(20)).await;}}
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn linked_session_open_uses_the_target_catalogue(){
@@ -533,7 +614,6 @@ async fn linked_session_send_and_approvals_share_the_target_writer(){
     assert!(got.0==200,"{got:?}");settled(&b).await;
     assert!(b.pending_requests().is_empty());
     assert!(b.items().iter().any(|item|item["text"].as_str().is_some_and(|text|text.starts_with("Echo: ask from linked computer"))),"no target answer: {}",serde_json::to_string(&b.items()).unwrap());
-                    eprintln!("THE_APPROVAL_RESULT_FETCH mock a fields {}",serde_json::to_string(&b.items()).unwrap());
     assert!(b.pending_requests().is_empty());
     assert_proxy_resolution(&agents,"first remote answer");
     guard.shutdown();
@@ -624,6 +704,41 @@ async fn unsupported_proxy_gets_refuse_native_features_but_snapshot_stream_and_i
     assert_eq!(awui_core::html_render::read(&computers.a.app_state().config().state_dir,&local_page).unwrap(),"<html><body><h1>Team report</h1></body></html>");
     let local_answer=call(move||ureq::get(format!("http://{}/api/chats/{}/html-render/{local_page}",computers.a.local_addr(),native.chat_id)).call().unwrap()).await;assert_eq!(local_answer.status(),200);
     assert!(local_answer.into_body().read_to_string().unwrap().contains("Team report"),"ordinary chat page was not served");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn proxy_replay_evicts_count_and_bytes_keeping_materialized_images(){
+    tokio::time::timeout(Duration::from_secs(120),async{
+    let computers=Box::new(TwoComputers::start("proxy-ring").await);
+    let (_cid,sid,proxy)=remote_proxy(&computers,"imagecall").await;
+    until_async(||async{computers.a.app_state().computers().unwrap().remotes.proxy_frame_facts(&proxy).await.is_some_and(|frames|frames.iter().any(|frame|frame.2>0))},"raster image materialized into the replay ring").await;
+    let b=session_handle(&computers.b,&sid);
+    let image_id=b.items().into_iter().find_map(|item|item.pointer("/images/0/id").and_then(Value::as_str).map(str::to_string)).expect("target image id");
+    assert!(awui_core::image_store::stored_image(&image_id).is_some(),"target retains the source raster");
+    let target_bytes=awui_core::image_store::stored_image(&image_id).unwrap().bytes;
+    let original_url=format!("http://{}/api/images/{proxy}/{image_id}",computers.a.local_addr());
+    for _ in 0..40 {b.send("manycalls");settled(&b).await;tokio::time::sleep(Duration::from_millis(150)).await;}
+    until_async(||async{computers.a.app_state().computers().unwrap().remotes.proxy_frame_facts(&proxy).await.is_some_and(|frames|frames.len()>=awui_link::protocol::MAX_PROXY_FRAMES)},"count bound applied after live delivery").await;
+    let facts=computers.a.app_state().computers().unwrap().remotes.proxy_frame_facts(&proxy).await.unwrap();
+    let before=facts.last().map(|frame|frame.0).unwrap_or(0).max(computers.a.app_state().computers().unwrap().remotes.proxy_bounds(&proxy).await.unwrap().2 as u64);
+    assert_eq!(facts.len(),awui_link::protocol::MAX_PROXY_FRAMES);
+    assert!(facts.iter().map(|frame|frame.1).sum::<usize>()<=awui_link::protocol::MAX_PROXY_BYTES);
+    let fetched=call(move||ureq::get(original_url).call().unwrap().into_body().read_to_vec().unwrap()).await;
+    assert_eq!(fetched, target_bytes,"fetched raster must match the target's retained PNG bytes");
+    assert!(fetched.starts_with(&[137,80,78,71,13,10,26,10]),"the image endpoint returned a non-PNG payload");
+    b.send("imagecall");settled(&b).await;
+    let live_image=b.snapshot().get("lastEventId").and_then(Value::as_u64).expect("target snapshot cursor");
+    assert!(live_image>before,"the new target image must follow the retained cursor");
+    until_async(||async{computers.a.app_state().computers().unwrap().remotes.proxy_bounds(&proxy).await.is_some_and(|bounds|bounds.2 as u64>=live_image)},"proxy cursor reaches the post-eviction image call").await;
+    let delivered=computers.a.app_state().computers().unwrap().remotes.proxy_frame_facts(&proxy).await.unwrap();
+    assert!(delivered.iter().any(|frame|frame.0>=before&&frame.2>0),"post-eviction image survived the bounded ring: {delivered:?}");
+    for index in 0..80 {b.note(&format!("byte marker {index}: {}", "x".repeat(64*1024)),None);}
+    until_async(||async{computers.a.app_state().computers().unwrap().remotes.proxy_bounds(&proxy).await.is_some_and(|bounds|bounds.1>=4*1024*1024&&bounds.1<=awui_link::protocol::MAX_PROXY_BYTES)},"byte-bounded live delivery").await;
+    let facts=computers.a.app_state().computers().unwrap().remotes.proxy_frame_facts(&proxy).await.unwrap();
+    assert!(facts.len()<=awui_link::protocol::MAX_PROXY_FRAMES);
+    let bytes=facts.iter().map(|frame|frame.1).sum::<usize>();
+    assert!(bytes<=awui_link::protocol::MAX_PROXY_BYTES,"replay bytes {bytes}");
+    }).await.expect("linked proxy ring did not finish within 120 seconds");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]

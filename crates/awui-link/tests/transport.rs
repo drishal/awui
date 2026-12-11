@@ -391,3 +391,54 @@ async fn push_frame_reaches_named_stream_subscribers_and_stream_names_are_bounde
     assert!(left.open_stream("another".into()).is_ok());
     left.shutdown(); right.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_overflow_closes_only_that_subscription_and_preserves_other_streams() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connect = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+    let (client, accepted) = tokio::join!(connect, listener.accept());
+    let (server, _) = accepted.unwrap();
+    let host: Arc<dyn awui_link::rpc::Host> = Arc::new(TestHost { name: "backpressure", hanging: false, invocations: Arc::new(Mutex::new(vec![])) });
+    let left = RpcConnection::start(client.unwrap(), host.clone(), RpcConfig::default());
+    let right = RpcConnection::start(server, host, RpcConfig::default());
+    let mut full = right.subscribe("chat:bounded");
+    let _stream = left.open_stream("chat:bounded".into()).unwrap();
+    for seq in 0..300 { left.push("chat:bounded".into(), seq, json!(seq)).await.unwrap(); }
+    // The ping response proves every earlier push was dispatched on this ordered connection.
+    let before: Value = left.request(LinkMethod::Ping, &empty()).await.unwrap();
+    assert_eq!(before, json!({}), "the saturated stream must not close its healthy link");
+    for seq in 0..256 { assert_eq!(tokio::time::timeout(Duration::from_secs(2), full.recv()).await.unwrap(), Some((seq, json!(seq)))); }
+    let after=full.recv().await;
+    assert!(after.is_none(),"a saturated receiver must notice lost frames; after={after:?}, closed={}",full.is_closed());
+    drop(full);
+    assert!(!left.is_closed() && !right.is_closed());
+    let mut fresh = right.subscribe("chat:bounded");
+    left.push("chat:bounded".into(), 1000, json!({"image":"materialized"})).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), fresh.recv()).await.unwrap().unwrap(), (1000,json!({"image":"materialized"})));
+    let answer: Value = left.request(LinkMethod::Ping, &empty()).await.unwrap();
+    assert_eq!(answer,json!({}));
+    left.shutdown(); right.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversize_push_fails_before_the_writer_and_leaves_the_link_healthy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connect = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+    let (client, accepted) = tokio::join!(connect, listener.accept());
+    let (server, _) = accepted.unwrap();
+    let client = client.unwrap();
+    let host: Arc<dyn awui_link::rpc::Host> = Arc::new(TestHost { name: "push", hanging: false, invocations: Arc::new(Mutex::new(vec![])) });
+    let left = RpcConnection::start(client, host.clone(), RpcConfig::default());
+    let right = RpcConnection::start(server, host, RpcConfig::default());
+    let mut receiver = right.subscribe("chat:r123");
+    let _stream = left.open_stream("chat:r123".into()).unwrap();
+    // The payload alone is exactly the frame cap, so its envelope is over it. Validation rejects it locally.
+    assert!(matches!(left.push("chat:r123".into(), 1, json!("x".repeat(MAX_FRAME_BYTES))).await, Err(RpcError::Link(ref error)) if error.code == ErrorCode::Limit));
+    assert!(!left.is_closed());
+    assert!(!right.is_closed());
+    left.push("chat:r123".into(), 2, json!({"answer":"done"})).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_millis(400), receiver.recv()).await.unwrap().unwrap(), (2, json!({"answer":"done"})));
+    let answer: Value = left.request(LinkMethod::Ping, &empty()).await.unwrap();
+    assert_eq!(answer, json!({}));
+    left.shutdown(); right.shutdown();
+}
