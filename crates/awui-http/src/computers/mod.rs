@@ -12,6 +12,9 @@ use awui_link::discovery::CommandRunner as _;
 use crate::app::{AppState, error_response, object_body, require_grant, trusted_of};
 
 pub mod asks;
+pub mod continue_on;
+pub(crate) mod files;
+pub(crate) mod handoffs;
 pub mod local_host;
 pub mod remote_chats;
 pub mod remote_host;
@@ -64,6 +67,8 @@ pub struct Computers {
     revoke_lock: tokio::sync::Mutex<()>,
     audit: Arc<Mutex<Audit>>,
     pub remotes: remote_chats::RemoteChats,
+    pub(crate) pace: files::WritePace,
+    pub(crate) handoffs: std::sync::Mutex<handoffs::Store>,
     pub writes: local_host::SharedWrites,
     pub asks: asks::AskQueue,
     attachments: tokio::sync::Mutex<HashMap<(String,String),tokio::task::AbortHandle>>,
@@ -83,7 +88,7 @@ impl Computers {
             let host: Arc<dyn PeerHost> = Arc::new(ComputerPeerHost(weak.clone()));
             let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, redeem_audit: Some({ let audit = transport_audit.clone(); Arc::new(move |event| audit.lock().expect("audit lock poisoned").record_best_effort(event)) }), ..Default::default() });
             let (stopping, _) = tokio::sync::watch::channel(false);
-            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
+            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), stopping, state }
         });
         for record in store_records(&this) { this.install(&record); }
         Ok(this)
@@ -102,11 +107,14 @@ impl Computers {
         if !self.records().is_empty() { self.manager.listen(self.settings.socket).await.map_err(|error| format!("linked-computer listener: {error}"))?; }
         self.manager.start().await;
         self.spawn_overview_loop();
+        self.spawn_handoff_sweep();
         Ok(())
     }
 
     pub async fn drain(&self) {
         self.stopping.send_replace(true);
+        let store=self.handoffs.lock().unwrap_or_else(|error|error.into_inner()).clone();
+        let _ = store.sweep(&self.state.config().state_dir, now_ms(), awui_core::bundle::DEFAULT_KEEP_MS).await;
         self.pairing_lock().take();
         self.manager.pairing_window().close();
         self.remotes.stop().await;
@@ -282,6 +290,19 @@ impl Computers {
             for (_,task) in known { task.abort(); }
         });
     }
+    fn spawn_handoff_sweep(self:&Arc<Self>) {
+        let this=self.clone();
+        tokio::spawn(async move {
+            let mut stopping=this.stopping.subscribe();
+            loop {
+                let now=now_ms();
+                let store=this.handoffs.lock().unwrap_or_else(|error|error.into_inner()).clone();
+                store.reap_now().await;
+                let _ = store.sweep(&this.state.config().state_dir, now, awui_core::bundle::DEFAULT_KEEP_MS).await;
+                tokio::select!{_=tokio::time::sleep(Duration::from_secs(60))=>{},_=stopping.changed()=>{if *stopping.borrow(){break;}}}
+            }
+        });
+    }
     fn spawn_overview_for(self:&Arc<Self>,id:String)->tokio::task::JoinHandle<()> {
         let this=self.clone();
         tokio::spawn(async move {
@@ -443,6 +464,8 @@ pub fn routes()->Router<AppState>{
         .route("/api/computers/{id}/delete",delete(delete_computer).post(delete_computer))
         .route("/api/computers/{id}/activity",get(activity))
         .route("/api/computers/{id}/workspaces/{workspace}/chats",post(remote_chats::start))
+        .route("/api/chats/{id}/computers/{computer}/continue",post(continue_on::continue_chat))
+        .route("/api/chats/{id}/bring-back",post(continue_on::bring_back))
         .route("/api/sessions/@{cid}/{sid}/open",post(remote_chats::open))
 }
 fn service(state:&AppState)->Result<Arc<Computers>,Response>{state.computers().cloned().ok_or_else(||error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None))}
@@ -451,7 +474,7 @@ pub(crate) fn remote_refusal(state:&AppState,req:&Request,id:&str)->Option<Respo
     let computers=state.computers()?;if !computers.remotes.contains(id){return None};
     let path=req.uri().path();
     let suffix=path.strip_prefix(&format!("/api/chats/{id}/")).unwrap_or("");
-    let permitted=matches!(suffix,"messages"|"abort"|"queue"| "config"|"rename")|| (suffix.strip_prefix("requests/").is_some_and(|tail|!tail.is_empty()&&!tail.contains('/')));
+    let permitted=matches!(suffix,"messages"|"abort"|"queue"|"config"|"rename"|"bring-back")|| (suffix.strip_prefix("requests/").is_some_and(|tail|!tail.is_empty()&&!tail.contains('/')));
     if permitted {return None;}
     Some(error_response(StatusCode::FORBIDDEN,"remote_chat_paths","A linked chat cannot fork, rewind, hand off, or run local project commands",None))
 }

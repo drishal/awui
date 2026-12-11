@@ -41,15 +41,20 @@ impl TwoComputers {
         let a_client=client(&a).await;let b_client=client(&b).await;
         Self{root,a,b,a_client,b_client}
     }
-    async fn link(&self)->(String,String) {
+    async fn link_level(&self, level:ComputerLevel)->(String,String) {
         let folders=vec![self.root.join("b").to_string_lossy().into_owned()];
-        let code=self.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::RunAgents,folders,ttl:None}).await.unwrap();
+        let code=self.b_client.async_open_pairing(&PairingRequest{level,folders,ttl:None}).await.unwrap();
         let linked=self.a_client.async_link_computer(&code.code).await.unwrap();
+        if level==ComputerLevel::FullControl {
+            let b_peer=self.b_client.async_computers().await.unwrap().computers.first().expect("B records A").id.clone();
+            self.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{ask_first:Some(false),..Default::default()}),..Default::default()}).await.unwrap();
+        }
         let remote=self.a_client.async_computers().await.unwrap();
         let id=remote.computers.iter().find(|computer|computer.name=="B").map(|computer|computer.id.clone()).unwrap_or_else(||panic!("B is not linked on A: {remote:?}"));
         assert_eq!(linked.name,"B");
         (id,code.code)
     }
+    async fn link(&self)->(String,String) { self.link_level(ComputerLevel::RunAgents).await }
     async fn session(&self,project:&str,text:&str)->Value{self.session_optional_settle(project,text,true).await}
     async fn session_optional_settle(&self,project:&str,text:&str,wait:bool)->Value{
         let folder=self.root.join(project);let response=self.b_client.async_create_chat_with_message(&folder.to_string_lossy(),&json!({"harnessId":"fake"}),text).await.unwrap();
@@ -431,6 +436,111 @@ async fn remote_link_loss_is_snapshot_data_not_a_settled_run(){
     assert!(snapshot["link"]["lastUpdateAt"].as_u64().is_some());
     assert!(snapshot["capabilities"]["readOnly"].as_bool().unwrap_or(false));
 }
+async fn repo(root:&std::path::Path)->String {
+    std::fs::create_dir_all(root).unwrap();
+    let options=awui_core::git::Options::default();
+    for args in [vec!["init","-q"],vec!["config","user.email","l10@awui"],vec!["config","user.name","L10 tests"]] {
+        let args=args.into_iter().map(str::to_string).collect::<Vec<_>>();awui_core::git::run(std::path::Path::new("git"),root,&args,options.clone()).await.unwrap();
+    }
+    std::fs::write(root.join("base.txt"),"base\n").unwrap();
+    for args in [vec!["add","--all","--","."],vec!["commit","-qm","base"]] {
+        let args=args.into_iter().map(str::to_string).collect::<Vec<_>>();awui_core::git::run(std::path::Path::new("git"),root,&args,options.clone()).await.unwrap();
+    }
+    root.to_string_lossy().into_owned()
+}
+async fn git_text(repo:&std::path::Path,args:&[&str])->String {
+    let args=args.iter().map(|arg|(*arg).to_string()).collect::<Vec<_>>();
+    awui_core::git::text(&awui_core::git::run(std::path::Path::new("git"),repo,&args,awui_core::git::Options::default()).await.unwrap()).trim().to_string()
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn files_never_follow_a_final_symlink_and_writes_are_target_paced(){
+    let computers=Box::new(TwoComputers::start("l10-fs").await);
+    computers.link_level(ComputerLevel::FullControl).await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    use awui_link::protocol::*;
+    let folder=computers.root.join("b/allowed");std::fs::write(folder.join("ordinary.txt"),"inside").unwrap();
+    #[cfg(unix)]std::os::unix::fs::symlink(computers.root.join("outside/private"),folder.join("outside")).unwrap();
+    #[cfg(unix)]std::os::unix::fs::symlink(folder.join("ordinary.txt"),folder.join("alias.txt")).unwrap();
+    let fp=fp_of_b(&computers).await;let service=computers.a.app_state().computers().unwrap();
+    for path in [folder.join("outside"),folder.join("outside/secret.txt")] {
+        let request=FsStatRequest{path:path.to_string_lossy().into_owned()};
+        let result=service.call::<_,FsStatResponse>(&fp,LinkMethod::FsStat,&request).await;
+        assert!(result.is_err(),"target followed {}",path.display());
+    }
+    use base64::Engine as _;
+    let alias=service.call::<_,FsReadResponse>(&fp,LinkMethod::FsRead,&FsReadRequest{path:folder.join("alias.txt").to_string_lossy().into_owned(),offset:None,length:None}).await;
+    assert!(alias.is_err(),"fs.read followed an in-root final symlink");
+    let write=FsWriteRequest{path:folder.join("alias.txt").to_string_lossy().into_owned(),data:base64::engine::general_purpose::STANDARD.encode(b"replaced"),mode:FsWriteMode::Overwrite,expect_mtime_ms:None};
+    assert!(service.call::<_,FsWriteResponse>(&fp,LinkMethod::FsWrite,&write).await.is_err(),"fs.write replaced a final symlink");
+    let direct=service.call::<_,FsStatResponse>(&fp,LinkMethod::FsStat,&FsStatRequest{path:folder.join("ordinary.txt").to_string_lossy().into_owned()}).await.unwrap();
+    assert_eq!(direct.kind,FsEntryType::File);
+    for index in 0..33 {
+        let path=folder.join(format!("written-{index}"));let write=FsWriteRequest{path:path.to_string_lossy().into_owned(),data:"eA==".into(),mode:FsWriteMode::Create,expect_mtime_ms:None};
+        let result=service.call::<_,FsWriteResponse>(&fp,LinkMethod::FsWrite,&write).await;
+        if index<31 {assert!(result.is_ok(),"write {index}: {result:?}");assert_eq!(std::fs::read_to_string(path).unwrap(),"x");}
+        else {let error=result.expect_err("a write after the 32-call target window was accepted");assert!(error.message().contains("limit:"),"{error:?}");}
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn continue_on_carries_untracked_work_and_return_is_ref_only(){
+    let computers=Box::new(TwoComputers::start("l10-continue").await);
+    let (computer_id,_)=computers.link_level(ComputerLevel::FullControl).await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let a_repo=computers.root.join("a/workspace");let b_repo=computers.root.join("b/allowed");repo(&a_repo).await;repo(&b_repo).await;
+    std::fs::write(a_repo.join("base.txt"),"uncommitted\n").unwrap();std::fs::write(a_repo.join("untracked.txt"),"new work\n").unwrap();
+    let source=computers.a_client.async_create_chat_with_message(&a_repo.to_string_lossy(),&json!({"harnessId":"fake"}),"Continue the linked work").await.unwrap();
+    let before_head=git_text(&a_repo,&["rev-parse","HEAD"]).await;let before_status=git_text(&a_repo,&["status","--porcelain"]).await;
+    let response=http(&computers.a,"POST",&format!("/api/chats/{}/computers/{computer_id}/continue",source.chat_id),Some(json!({"targetRepo":b_repo.to_string_lossy(),"harness":"fake"}))).await;
+    assert_eq!(response.0,201,"{response:?}");
+    let worktree=PathBuf::from(response.1["worktree"].as_str().unwrap());
+    assert!(worktree.starts_with(b_repo.join(".awui/worktrees")));
+    assert_eq!(std::fs::read_to_string(worktree.join("untracked.txt")).unwrap(),"new work\n");
+    assert_eq!(std::fs::read_to_string(worktree.join("base.txt")).unwrap(),"uncommitted\n");
+    assert_eq!(git_text(&a_repo,&["rev-parse","HEAD"]).await,before_head);assert_eq!(git_text(&a_repo,&["status","--porcelain"]).await,before_status);
+    std::fs::write(worktree.join("result.txt"),"finished remotely\n").unwrap();
+    for args in [vec!["add","--all","--","."],vec!["commit","-qm","remote work"]] {git_text(&worktree,&args).await;}
+    let back=http(&computers.a,"POST",&format!("/api/chats/{}/bring-back",response.1["chatId"].as_str().unwrap()),Some(json!({}))).await;
+    assert_eq!(back.0,200,"{back:?}");assert!(back.1["ref"].as_str().unwrap().starts_with("refs/awui/from/"));
+    let branches=git_text(&a_repo,&["for-each-ref","refs/heads"]).await;let index=std::fs::read(a_repo.join(".git/index")).unwrap();
+    assert_eq!(git_text(&a_repo,&["rev-parse","HEAD"]).await,before_head);assert_eq!(git_text(&a_repo,&["status","--porcelain"]).await,before_status);
+    assert_eq!(git_text(&a_repo,&["for-each-ref","refs/heads"]).await,branches);assert_eq!(std::fs::read(a_repo.join(".git/index")).unwrap(),index);
+    let returned=git_text(&a_repo,&["show",&format!("{}:result.txt",back.1["ref"].as_str().unwrap())]).await;assert_eq!(returned,"finished remotely");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn target_rejects_a_small_injected_package_cap(){
+    let computers=Box::new(TwoComputers::start("l10-cap").await);
+    computers.link_level(ComputerLevel::FullControl).await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let target=computers.root.join("b/allowed");repo(&target).await;
+    let service=computers.b.app_state().computers().unwrap();service.set_test_bundle_cap(32);
+    let fp=fp_of_b(&computers).await;
+    let error=computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::HandoffBeginResponse>(&fp,awui_link::protocol::LinkMethod::HandoffBegin,&awui_link::protocol::HandoffBeginRequest{repo_cwd:target.to_string_lossy().into_owned(),size:33,sha256:"0".repeat(64)}).await;
+    assert!(error.is_err(),"target accepted a bundle above its injected cap");
+    assert!(computers.root.join("b/state/link/handoff").read_dir().map(|mut entries|entries.next().is_none()).unwrap_or(true));
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn the_sweep_keeps_young_and_dirty_continuation_trees(){
+    let computers=Box::new(TwoComputers::start("l10-sweep").await);
+    let records=computers.root.join("b/state/link/handoffs.json");
+    let base=repo(&computers.root.join("b/repo")).await;
+    for (id,dirty,young) in [("ho_dirty",true,false),("ho_young",false,true),("ho_old",false,false)] {
+        let worktree=computers.root.join(format!("b/repo/.awui/worktrees/continue-{id}"));std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+        git_text(std::path::Path::new(&base),&["update-ref",&format!("refs/awui/handoff/{id}"),"HEAD"]).await;
+        git_text(std::path::Path::new(&base),&["worktree","add",&worktree.to_string_lossy(),"HEAD","--detach"]).await;
+        if dirty {std::fs::write(worktree.join("new.txt"),"remote draft").unwrap();}
+        let record=awui_core::bundle::Record{id:id.into(),computer:"A".into(),repo:PathBuf::from(&base),worktree,reference:format!("refs/awui/handoff/{id}"),created_at:if young{1_700_000_000_000}else{0}};
+        let mut existing=awui_core::bundle::read_records(&records).await.unwrap_or_default();existing.push(record);awui_core::bundle::write_records(&records,existing).await.unwrap();
+    }
+    let sweep=awui_core::bundle::sweep(&records,1_700_000_001_000,7*86_400_000,None,false).await.unwrap();
+    assert_eq!(sweep.removed.len(),1);assert_eq!(sweep.kept.len(),2);
+    assert!(computers.root.join("b/repo/.awui/worktrees/continue-ho_dirty").exists());assert!(computers.root.join("b/repo/.awui/worktrees/continue-ho_young").exists());
+    assert!(!computers.root.join("b/repo/.awui/worktrees/continue-ho_old").exists());
+}
+
 async fn overview_stream(server:&Server)->String {
     let origin=server.local_addr();
     tokio::task::spawn_blocking(move|| {

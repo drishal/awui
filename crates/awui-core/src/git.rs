@@ -42,11 +42,14 @@ pub struct Options<'a> {
     pub ok_exit: &'a [i32],
     pub max_output: usize,
     pub input: Option<Vec<u8>>,
+    /// The one explicitly permitted inherited-looking GIT_* override: a private temporary index.
+    /// Nothing else from the caller's environment can redirect the repository.
+    pub index_file: Option<std::path::PathBuf>,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Self { timeout: DEFAULT_TIMEOUT, ok_exit: &[], max_output: DEFAULT_OUTPUT_BYTES, input: None }
+        Self { timeout: DEFAULT_TIMEOUT, ok_exit: &[], max_output: DEFAULT_OUTPUT_BYTES, input: None, index_file: None }
     }
 }
 
@@ -90,10 +93,11 @@ async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Optio
     // Remove every GIT_* variable, including the numbered GIT_CONFIG_KEY_*/VALUE_*
     // family and future additions; the explicit no-prompt setting is the exception.
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") && key != "GIT_TERMINAL_PROMPT" {
+        if key.to_string_lossy().starts_with("GIT_") && key != "GIT_TERMINAL_PROMPT" && (key != "GIT_INDEX_FILE" || options.index_file.is_none()) {
             command.env_remove(key);
         }
     }
+    if let Some(index)=options.index_file.as_ref() { command.env("GIT_INDEX_FILE",index); }
     command.args(hardened_args(program, args));
     let mut child = command.spawn().map_err(|error| Error { message: spawn_message(program, &error), code: None })?;
     if let Some(input)=options.input {
@@ -214,6 +218,18 @@ mod tests {
         assert_eq!(first, vec!["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "--literal-pathspecs", "status", ":(top)**"]);
         let gh: Vec<&str> = hardened_args(Path::new("gh"), &args);
         assert_eq!(gh, args);
+    }
+
+    #[test]
+    fn the_explicit_temporary_index_survives_ambient_git_stripping() {
+        let root=std::env::temp_dir().join(format!("awui-git-index-{}",rand::random::<u64>()));std::fs::create_dir_all(&root).unwrap();
+        let output=std::process::Command::new("git").current_dir(&root).args(["init","-q"]).output().unwrap();assert!(output.status.success());
+        let result=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            run(Path::new("git"),&root,&["write-tree".into()],Options{index_file:Some(root.join("private-index")),..Default::default()}).await
+        });
+        assert!(result.is_ok(),"{result:?}");
+        assert!(root.join("private-index").is_file());assert!(!root.join(".git/index").exists());
+        let _=std::fs::remove_dir_all(root);
     }
 
     #[test]
