@@ -16,3 +16,4 @@ pub mod store;
 pub mod spawn;
 pub mod transport;
 pub mod task_host;
+pub mod task_lifecycle;
