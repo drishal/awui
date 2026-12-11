@@ -148,6 +148,20 @@ async fn a_handover_lease_reads_recorded_history_without_opening_a_writer() {
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn project_matching_uses_real_remotes_and_keeps_basename_fallback() {
+    let app=fixture().await;let mut grant=Grant::new(Level::RunAgents);grant.folders=vec![app.root.clone()];let host=LocalComputerHost::named(app.state.clone(),grant,"Desk");
+    for project in ["one","two"] {
+        let args=vec!["init".into(),"-q".into()];awui_core::git::run(std::path::Path::new("git"),&app.root.join(project),&args,awui_core::git::Options::default()).await.unwrap();
+    }
+    let args=vec!["config".into(),"remote.origin.url".into(),"git@example.test:owner/awui.git".into()];
+    awui_core::git::run(std::path::Path::new("git"),&app.root.join("one"),&args,awui_core::git::Options::default()).await.unwrap();
+    let remote=host.projects_match(ProjectsMatchRequest{remote_urls:vec!["git@example.test:owner/awui".into()],basename:"one".into()}).await.unwrap();
+    assert_eq!(remote.projects.iter().map(|project|project.name.as_str()).collect::<Vec<_>>(),vec!["one"]);
+    let basename=host.projects_match(ProjectsMatchRequest{remote_urls:Vec::new(),basename:"two".into()}).await.unwrap();
+    assert_eq!(basename.projects.iter().map(|project|project.name.as_str()).collect::<Vec<_>>(),vec!["two"]);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn no_read_permission_means_no_session_lookup_and_no_overview_rows() {
     let app=fixture().await;let chat=app.session("one","private session").await;
     let mut grant=Grant::new(Level::NotAllowed);grant.folders=vec![app.root.clone()];let host=LocalComputerHost::named(app.state.clone(),grant,"Desk");

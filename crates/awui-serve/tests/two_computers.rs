@@ -613,7 +613,7 @@ async fn continue_on_carries_untracked_work_and_return_is_ref_only(){
     let computers=Box::new(TwoComputers::start("l10-continue").await);
     let (computer_id,_)=computers.link_level(ComputerLevel::FullControl).await;
     wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
-    let a_repo=computers.root.join("a/workspace");let b_repo=computers.root.join("b/allowed");repo(&a_repo).await;repo(&b_repo).await;
+    let a_repo=computers.root.join("a/workspace");let b_repo=computers.root.join("b/allowed");let outside_repo=computers.root.join("outside/private");repo(&a_repo).await;repo(&b_repo).await;repo(&outside_repo).await;
     std::fs::write(a_repo.join("base.txt"),"uncommitted\n").unwrap();std::fs::write(a_repo.join("untracked.txt"),"new work\n").unwrap();
     let source=computers.a_client.async_create_chat_with_message(&a_repo.to_string_lossy(),&json!({"harnessId":"fake"}),"Continue the linked work").await.unwrap();
     let before_head=git_text(&a_repo,&["rev-parse","HEAD"]).await;let before_status=git_text(&a_repo,&["status","--porcelain"]).await;
@@ -626,12 +626,27 @@ async fn continue_on_carries_untracked_work_and_return_is_ref_only(){
     assert_eq!(git_text(&a_repo,&["rev-parse","HEAD"]).await,before_head);assert_eq!(git_text(&a_repo,&["status","--porcelain"]).await,before_status);
     std::fs::write(worktree.join("result.txt"),"finished remotely\n").unwrap();
     for args in [vec!["add","--all","--","."],vec!["commit","-qm","remote work"]] {git_text(&worktree,&args).await;}
-    let back=http(&computers.a,"POST",&format!("/api/chats/{}/bring-back",response.1["chatId"].as_str().unwrap()),Some(json!({}))).await;
+    let continued=response.1["chatId"].as_str().unwrap();
+    for field in ["repo","targetRepo"] {
+        for supplied in [outside_repo.clone(),a_repo.join("..").join("workspace").join("..").join("..").join("outside/private")] {
+            let refused=http(&computers.a,"POST",&format!("/api/chats/{continued}/bring-back"),Some(json!({field:supplied.to_string_lossy()}))).await;
+            assert_eq!(refused.0,403,"{field} escaped the source repository: {refused:?}");
+            assert_eq!(refused.1["code"],"folder_refused","{refused:?}");
+            assert_eq!(git_text(&outside_repo,&["for-each-ref","refs/awui/from"]).await,"","the refused request wrote a ref: {refused:?}");
+        }
+    }
+    #[cfg(unix)] {
+        std::os::unix::fs::symlink(&a_repo,computers.root.join("a/source-alias")).unwrap();
+        let back=http(&computers.a,"POST",&format!("/api/chats/{continued}/bring-back"),Some(json!({"targetRepo":computers.root.join("a/source-alias").to_string_lossy()}))).await;
+        assert_eq!(back.0,200,"the real source repository through a symlink was refused: {back:?}");assert!(back.1["ref"].as_str().unwrap().starts_with("refs/awui/from/"));
+    }
+    let back=http(&computers.a,"POST",&format!("/api/chats/{continued}/bring-back"),Some(json!({"repo":a_repo.to_string_lossy()}))).await;
     assert_eq!(back.0,200,"{back:?}");assert!(back.1["ref"].as_str().unwrap().starts_with("refs/awui/from/"));
     let branches=git_text(&a_repo,&["for-each-ref","refs/heads"]).await;let index=std::fs::read(a_repo.join(".git/index")).unwrap();
     assert_eq!(git_text(&a_repo,&["rev-parse","HEAD"]).await,before_head);assert_eq!(git_text(&a_repo,&["status","--porcelain"]).await,before_status);
     assert_eq!(git_text(&a_repo,&["for-each-ref","refs/heads"]).await,branches);assert_eq!(std::fs::read(a_repo.join(".git/index")).unwrap(),index);
     let returned=git_text(&a_repo,&["show",&format!("{}:result.txt",back.1["ref"].as_str().unwrap())]).await;assert_eq!(returned,"finished remotely");
+    assert_eq!(git_text(&outside_repo,&["for-each-ref","refs/awui/from"]).await,"");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
