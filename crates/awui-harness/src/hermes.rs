@@ -121,6 +121,66 @@ fn find_token(line: &str, version: bool) -> Option<String> {
     None
 }
 
+/// The interpreter a Python console script runs with: its shebang, or pip's long-path line.
+/// Null for anything else, including a shell wrapper or a binary.
+fn script_python(text: &str) -> Option<&str> {
+    let mut lines = text.splitn(3, '\n');
+    let shebang = lines.next().unwrap_or_default().strip_prefix("#!")?.trim_start();
+    let split_at = shebang.find(|c: char| c.is_whitespace());
+    let (program, rest) = split_at.map_or((shebang, ""), |at| (&shebang[..at], &shebang[at..]));
+    let argument = rest.trim_start().split_once(char::is_whitespace).map_or_else(|| rest.trim_start(), |(arg, _)| arg);
+    let argument = (!argument.is_empty()).then_some(argument);
+    let is_python = |path: &str| path.rsplit('/').next().is_some_and(|name| {
+        let Some(suffix) = name.strip_prefix("python") else { return false };
+        !name.is_empty() && (suffix.is_empty() || suffix.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    });
+    if is_python(program) { return Some(program) }
+    if program.rsplit('/').next() == Some("env") && argument.is_some_and(is_python) { return argument }
+    let pip_long = lines.next().unwrap_or_default().strip_prefix("'''exec' \"").and_then(|line| line.split_once("\" \"$0\"").map(|(python, _)| python));
+    if program.rsplit('/').next() == Some("sh") && pip_long.is_some_and(is_python) { return pip_long }
+    None
+}
+
+/// A `gateway.pid` record's identifying fields, as far as this server needs them.
+fn gateway_record(text: &str) -> Option<(u32, Option<f64>)> {
+    let record: Value = serde_json::from_str(text).ok()?;
+    let pid = num_of(record.get("pid")).filter(|pid| *pid > 0.0)?;
+    let pid = u32::try_from(pid as u64).ok().filter(|pid| *pid > 0)?;
+    Some((pid, num_of(record.get("start_time"))))
+}
+
+/// A process's start-time fingerprint (field 22 of `/proc/<pid>/stat`, in clock ticks since boot),
+/// or null where there is no `/proc`. Hermes records the same number in `gateway.pid`, so the pair
+/// survives pid reuse.
+fn process_start_time(pid: u32) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The comm field is parenthesized and may hold spaces, so field 22 is counted from its last ')'.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.trim_start().split(' ').collect();
+    let started = fields.get(19)?.parse::<f64>().ok()?;
+    (started.is_finite() && started.fract() == 0.0).then_some(started)
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    const EPERM: i32 = 1;
+    unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // SAFETY: `kill` takes two integers and owns no memory. A zero signal only probes the pid.
+    let result = unsafe { kill(pid, 0) };
+    if result == 0 { return true }
+    // EPERM is a live process this user does not own; anything else means the pid is gone.
+    std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    // Windows has no kill(2): tasklist's CSV rows, rather than its success status, identify the process.
+    let output = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output();
+    let Ok(output) = output else { return false };
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().any(|line| line.split(',').next().is_some_and(|field| field.trim_matches('"') != "INFO"))
+}
+
 // ---- text the gateway sends -------------------------------------------------------------------
 
 /// Hermes prepends a reasoning block to the answer on a surface with `show_reasoning` on:
@@ -1709,17 +1769,25 @@ impl HermesAdapter {
     /// The interpreter that can import the retired gateway module, for the stdio fallback.
     fn spawn_spec(&self) -> Result<(String, Vec<String>), String> {
         if self.direct { return Ok((self.program.clone(), self.args.clone())) }
-        // HERMES_PYTHON wins while that interpreter can import the gateway; the launcher's own
-        // `--print-runtime-command` answers the installer's shape when it can.
+        // HERMES_PYTHON wins while that interpreter can import the gateway; a Python console
+        // script's shebang is otherwise the launch command, and only the other shapes need the
+        // installer's own `--print-runtime-command` answer.
         if let Ok(explicit) = std::env::var("HERMES_PYTHON")
             && !explicit.trim().is_empty()
             && run_command(&explicit, &["-c", "import tui_gateway.entry"], Duration::from_secs(15)).is_ok()
         {
             return Ok((explicit, vec!["-m".to_string(), "tui_gateway.entry".to_string()]));
         }
+        if let Ok(text) = std::fs::read_to_string(&self.launcher)
+            && let Some(python) = script_python(&text)
+        {
+            return Ok((python.to_string(), vec!["-m".to_string(), "tui_gateway.entry".to_string()]));
+        }
         if let Ok((stdout, _)) = run_command(&self.launcher, &["--print-runtime-command", "--module", "tui_gateway.entry"], Duration::from_secs(15))
             && let Ok(Value::Array(argv)) = serde_json::from_str::<Value>(stdout.trim())
-            && let Some(first) = argv.first().and_then(Value::as_str)
+            && !argv.is_empty()
+            && argv.iter().all(Value::is_string)
+            && let Some(first) = argv.first().and_then(Value::as_str).filter(|first| !first.is_empty())
         {
             let args = argv.iter().skip(1).filter_map(Value::as_str).map(str::to_string).collect();
             return Ok((first.to_string(), args));
@@ -1742,18 +1810,11 @@ impl HermesAdapter {
 }
 
 fn gateway_owner(home: &Path) -> Option<u32> {
-    let record: Value = serde_json::from_str(&std::fs::read_to_string(home.join("gateway.pid")).ok()?).ok()?;
-    let pid = record.get("pid").and_then(Value::as_u64)? as u32;
-    // `kill -0` answers success for a live pid, this user's or another's, and fails when it is gone.
-    let alive = Command::new("kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
-    if !alive { return None }
-    // A recycled pid is not the gateway: a recorded start time must still match where both are known.
-    if let Some(recorded) = record.get("start_time").and_then(Value::as_u64) {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-        let started: u64 = fields.get(19)?.parse().ok()?;
-        if started != recorded { return None }
-    }
+    let (pid, recorded) = gateway_record(&std::fs::read_to_string(home.join("gateway.pid")).ok()?)?;
+    if !process_alive(pid) { return None }
+    let started = process_start_time(pid);
+    // A recycled pid is not the gateway: the recorded start time must still match where both are known.
+    if recorded.is_some() && started.is_some() && recorded != started { return None }
     Some(pid)
 }
 
@@ -2109,6 +2170,76 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").join(name)
     }
 
+    #[test]
+    fn a_console_script_names_its_python_and_other_launchers_do_not() {
+        assert_eq!(script_python("#!/home/u/.hermes/hermes-agent/venv/bin/python\nimport sys\n"), Some("/home/u/.hermes/hermes-agent/venv/bin/python"));
+        assert_eq!(script_python("#!/usr/bin/python3.12\n"), Some("/usr/bin/python3.12"));
+        assert_eq!(script_python("#!/usr/bin/env python3\n"), Some("python3"));
+        assert_eq!(script_python("#!/bin/sh\n'''exec' \"/very/long/venv/bin/python3\" \"$0\" \"$@\"\n' '''\n"), Some("/very/long/venv/bin/python3"));
+        assert_eq!(script_python("#!/nix/store/x-bash/bin/bash\nexport HERMES_PYTHON=/p\nexec /x \"$@\"\n"), None);
+        assert_eq!(script_python("\u{7f}ELF"), None);
+    }
+
+    #[test]
+    fn a_console_scripts_shebang_wins_over_the_printed_fallback() {
+        let scratch = crate::testing::Scratch::new("hermes-console-python");
+        let python = scratch.path.join("venv/bin/python3");
+        let launcher = scratch.path.join("hermes");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "#!/bin/sh\necho unexpected >&2\nexit 1\n").unwrap();
+        std::fs::write(&launcher, format!("#!{}\nfrom hermes_cli.main import main\nmain()\n", python.display())).unwrap();
+        let mut adapter = HermesAdapter::new();
+        adapter.launcher = launcher.to_string_lossy().to_string();
+        let (program, args) = adapter.spawn_spec().unwrap();
+        assert_eq!(program, python.to_string_lossy());
+        assert_eq!(args, ["-m", "tui_gateway.entry"]);
+    }
+
+    #[test]
+    fn a_gateway_record_reads_only_the_identifying_numbers() {
+        assert_eq!(gateway_record(r#"{"pid":12,"start_time":34,"kind":"hermes-gateway"}"#), Some((12, Some(34.0))));
+        assert_eq!(gateway_record(r#"{"pid":12}"#), Some((12, None)));
+        for text in [r#"{"kind":"hermes-gateway"}"#, r#"{"pid":0}"#, r#"{"pid":-1}"#, r#"{"pid":"12"}"#, "\u{7f}ELF"] {
+            assert_eq!(gateway_record(text), None, "input: {text:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    struct OwnedProcess(Child);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for OwnedProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_live_owned_pid_is_known_and_an_exited_one_is_not() {
+        let scratch = crate::testing::Scratch::new("hermes-owner-liveness");
+        let mut child = OwnedProcess(Command::new("sh").args(["-c", "read _"]).stdin(Stdio::piped()).spawn().unwrap());
+        // Waiting for the child's /proc entry avoids depending on the scheduler after `spawn`.
+        let started = (0..100).find_map(|_| {
+            let started = process_start_time(child.0.id());
+            if started.is_none() { std::thread::sleep(Duration::from_millis(10)); }
+            started
+        }).expect("our spawned child has a proc entry");
+        assert!(process_alive(child.0.id()));
+        std::fs::write(scratch.path.join("gateway.pid"), json!({ "pid": child.0.id(), "kind": "hermes-gateway", "start_time": started }).to_string()).unwrap();
+        assert_eq!(gateway_owner(&scratch.path), Some(child.0.id()));
+        std::fs::write(scratch.path.join("gateway.pid"), json!({ "pid": child.0.id(), "start_time": started + 1.0 }).to_string()).unwrap();
+        assert_eq!(gateway_owner(&scratch.path), None, "a recycled pid is not the recorded owner");
+        std::fs::write(scratch.path.join("gateway.pid"), json!({ "pid": child.0.id(), "start_time": 1.5 }).to_string()).unwrap();
+        assert_eq!(gateway_owner(&scratch.path), None, "a nonintegral start time is not /proc's fingerprint");
+        std::fs::write(scratch.path.join("gateway.pid"), json!({ "pid": child.0.id(), "kind": "hermes-gateway" }).to_string()).unwrap();
+        assert_eq!(gateway_owner(&scratch.path), Some(child.0.id()), "an old record without a start time is accepted");
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert!(!process_alive(child.0.id()));
+        assert_eq!(gateway_owner(&scratch.path), None, "an exited child no longer owns the home");
+    }
     #[test]
     fn the_event_vocabulary_folds_to_awui_s_events() {
         let chat = HermesChat {
