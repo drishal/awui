@@ -94,6 +94,12 @@ impl ResumeIntents {
         pending.into_iter().map(|(id,_,_)|id).collect()
     }
 }
+/// Record ordinary running sessions at a graceful stop. Selection excludes hidden
+/// server workers in app.rs; the store handles the one-use file and day bound.
+pub fn record_shutdown(state: &crate::app::AppState, at: f64) {
+    let ids = crate::app::sessions_to_resume(state.chats().list().iter());
+    if !ids.is_empty() { state.resume_intents().mark_many(&ids, at); }
+}
 
 fn valid_id(id:&str)->bool { !id.is_empty()&&id.len()<=MAX_SESSION_ID_LEN }
 

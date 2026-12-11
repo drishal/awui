@@ -251,6 +251,9 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         sampler.abort();
         scheduled.abort();
         // End remote subscriptions before removing the HTTP endpoint or session state.
+        // Preserve the person's interrupted intent before this process loses its
+        // harness children. No harness is opened here; the next explicit open decides.
+        awui_http::resume_intents::record_shutdown(&task_app_state,now_ms() as f64);
         if let Some(computers) = task_app_state.computers() { computers.drain().await; }
         // A stopped server leaves no endpoint for a client to attach to.
         let _ = tokio::fs::remove_file(&endpoint_file).await;
