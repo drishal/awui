@@ -111,8 +111,8 @@ impl Computers {
         let record=self.record_remote(&computer)?;
         let native_session=session.clone();
         if !record.outbound_grant.as_ref().is_some_and(|grant| grant.allows(Capability::FsRead)) { return Err(refused(StatusCode::FORBIDDEN, "not_granted", "The linked computer does not allow file reads")); }
-        let source_chat=self.state.chats().list().into_iter().find(|chat|chat.lineage().is_some_and(|lineage|lineage["continuedSessionId"]==json!(session)));
-        let local_repo = body.get("repo").or_else(|| body.get("targetRepo")).and_then(Value::as_str).map(PathBuf::from).or_else(||source_chat.map(|chat|PathBuf::from(chat.workspace.path.clone()))).ok_or_else(||refused(StatusCode::BAD_REQUEST,"repo_required","Choose the local repository for the returned ref"))?;
+        let source_chat=self.state.chats().list().into_iter().find(|chat|chat.lineage().is_some_and(|lineage|lineage["continuedSessionId"]==json!(session))).ok_or_else(||refused(StatusCode::NOT_FOUND,"not_continued","The continued session no longer belongs to a local source chat"))?;
+        let local_repo=self.return_repo(&source_chat,&body).await?;
         let worktree=self.call_long::<_,ContinuationResponse>(&record.fingerprint,LinkMethod::HandoffContinued,&ContinuationRequest{session_id:native_session},BUNDLE_TIMEOUT).await?.worktree;
         let exported = self.call_long::<_, HandoffExportResponse>(&record.fingerprint, LinkMethod::HandoffExport, &HandoffExportRequest { worktree }, BUNDLE_TIMEOUT).await?;
         if exported.size > git::MAX_BUNDLE_BYTES { return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "bundle_too_large", "The linked computer's export exceeds 256 MiB")); }
@@ -140,6 +140,28 @@ impl Computers {
         let reference = git::fetch_return(&local_repo, &file, &record.fingerprint, &exported.head).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "return_refused", error.to_string()))?;
         drop(cleanup);
         Ok(json!({"ref":reference,"head":exported.head,"size":exported.size}))
+    }
+
+    /// Resolve the destination from the recorded source chat before any remote export. A path in a
+    /// different repository cannot read its bundle or write a return ref, even inside a granted root.
+    async fn return_repo(&self, source: &awui_harness::chats::Chat, body: &Value) -> Result<PathBuf, ComputerError> {
+        let workspace = std::fs::canonicalize(&source.workspace.path).map_err(|_| refused(StatusCode::NOT_FOUND, "workspace_missing", "The source chat's workspace no longer exists"))?;
+        if !self.state.workspaces().root_list().iter().any(|root| workspace.starts_with(root)) {
+            return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source chat's configured workspace roots"));
+        }
+        let source_repo = git::repository_root(&workspace).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", error.to_string()))?;
+        let source_repo = std::fs::canonicalize(&source_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The source repository no longer exists"))?;
+        if !self.state.workspaces().root_list().iter().any(|root| source_repo.starts_with(root)) {
+            return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source repository's configured workspace roots"));
+        }
+        let requested = body.get("repo").or_else(|| body.get("targetRepo")).and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| workspace.clone());
+        let requested = std::fs::canonicalize(&requested).map_err(|_| refused(StatusCode::BAD_REQUEST, "repo_missing", "The local repository does not exist"))?;
+        let requested_repo = git::repository_root(&requested).await.map_err(|error| refused(StatusCode::UNPROCESSABLE_ENTITY, "workspace_unsupported", error.to_string()))?;
+        let requested_repo = std::fs::canonicalize(&requested_repo).map_err(|_| refused(StatusCode::NOT_FOUND, "repo_missing", "The local repository no longer exists"))?;
+        if requested_repo != source_repo || !requested.starts_with(&source_repo) {
+            return Err(refused(StatusCode::FORBIDDEN, "folder_refused", "The returned ref must stay in the source chat's repository"));
+        }
+        Ok(source_repo)
     }
 }
 

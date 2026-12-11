@@ -840,7 +840,14 @@ impl LocalHost for LocalComputerHost {
             for candidate in paths.into_iter().filter_map(|path|std::fs::canonicalize(path).ok()) {
                 if matches.contains(&candidate) || !self.known_root(&candidate) || self.grant.resolve_path(&candidate,&self.state.config().workspace_roots).is_err() {continue}
                 let mut remotes=Vec::new();
-                for remote in ["origin","upstream"] {if let Ok(url)=tokio::process::Command::new("git").arg("-c").arg("core.hooksPath=/dev/null").arg("-C").arg(&candidate).args(["config","--get",&format!("remote.{remote}.url")]).output().await.map(|output|String::from_utf8_lossy(&output.stdout).trim().to_string()) {remotes.push(normalize_remote(&url));}}
+                for remote in ["origin","upstream"] {
+                    let args=vec!["config".into(),"--get".into(),format!("remote.{remote}.url")];
+                    // Exit 1 means this remote is absent, not that its URL is empty. The runner's
+                    // hardening and 30 s / 64 KiB bounds still apply to that ordinary no-match case.
+                    if let Ok(output)=awui_core::git::run(Path::new("git"),&candidate,&args,awui_core::git::Options{timeout:std::time::Duration::from_secs(30),ok_exit:&[1],max_output:64*1024,..Default::default()}).await && output.code == Some(0) {
+                        remotes.push(normalize_remote(awui_core::git::text(&output).trim()));
+                    }
+                }
                 let basename=candidate.file_name().map(|name|name.to_string_lossy()).unwrap_or_default();
                 let url_match=!request.remote_urls.is_empty()&&request.remote_urls.iter().any(|url|remotes.contains(&normalize_remote(url)));
                 let basename_match=remotes.is_empty()&&basename==request.basename;
