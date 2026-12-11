@@ -97,6 +97,18 @@ Any model or harness, including bare ones (Pi, OpenCode, ACP agents) that bring 
 
 When briefing a delegate on UI work, paste this section's four items and the sibling to copy into the brief; do not rely on the model finding this file.
 
+## Porting a web component to Rune (arrows, indicators, cards)
+
+How a smaller model carries a web component over without inventing anything:
+
+1. **Find the web original** (docs/ui.md's region table → the component and `src/web/styles/<area>.css`) and write down its
+   measured numbers with `node scripts/ui-shot.mjs` (padding, radius, height, font). Those numbers go in the Rune code as the
+   same values, from `theme.rs` tokens where one exists.
+2. **Find the nearest Rune sibling** in `crates/awui-rune/src/` (cards: `output_ui.rs`, `chat_ui.rs`; rows and chips: `inbox.rs`, `computers_ui.rs`; sheets: `pairing_ui.rs`, `dialog.rs`; icons: `icons.rs`; controls: `controls.rs`) and copy its structure; a second copy of a control that already exists is a defect.
+3. **Motion map** (web → Rune): a box that moves or changes between states takes `.transition_motion(theme::SPRING_ANIM, theme::LEAVE)` (enter on the spring, leave quick and never sprung, as `chat_ui.rs` does for its cards); press feedback is `PRESS`; `EASE_OUT`, `ENTER` and `LEAVE` are the plain tweens. A fold arrow is `chevron()` in `chat_ui.rs` (reuse it, do not draw a second one); a status dot that pulses is `.looping(crate::pulse())` as in `chat_ui.rs`; a selection indicator glides to its new row on the same spring. Honour the reduced-motion switch the sibling honours. Do not write a new curve.
+4. **Indicator and arrow states** are drawn from the view model (`crates/awui-view`), never decided in the drawing code: online/connecting/offline, read-only, pending, failed each have one glyph, one colour role from `theme.rs`, and one place that words them.
+5. **Prove it**: register one scene per state (dark, light, phone width), render with `--snap`, open the PNGs, crop the changed region at 2x, walk the edges, run `scripts/rune-align-check.py`. A change with no PNGs opened is not finished.
+
 ## Interaction hierarchy
 
 1. Current work: prompt, response, ongoing tool stream, approvals, next action.

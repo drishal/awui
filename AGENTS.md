@@ -354,6 +354,37 @@ design/                       App icon drafts. .todo/ is gitignored: private not
 Every source file opens with a comment saying what it is for and why it is
 shaped that way. Read it before changing the file.
 
+## The Rust workspace (the port that is replacing the TypeScript server)
+
+The Rust port runs beside the Node server and is checked against it: **the TypeScript server and its tests are the golden**
+(parity fixtures, recorded wire shapes). When Rust and TS disagree, TS is right until a decision says otherwise. Work happens on
+the `rust` branch; merging to it is routine, `main` needs the owner's approval. `.todo/` is gitignored, so a git worktree does
+**not** contain the plans: whoever briefs you pastes what you need, or says to read the main checkout's `~/awui/.todo/notes/`.
+
+| Crate | Owns | Never |
+|---|---|---|
+| `awui-proto` | Wire types shared by server and clients (what routes and SSE frames carry) | logic, IO |
+| `awui-api`, `awui-client` | Sans-IO request/SSE/replay rules; the blocking native HTTP client (ureq) | threads in `api` |
+| `awui-view` | View models every native client draws (chat fold, turns, sessions, computers, PRs) | drawing, presentation state |
+| `awui-core` | Config, state folder JSON, theme, settings writer, git; no HTTP | HTTP types |
+| `awui-harness` | The harness boundary and the fake adapter used by tests | SDK/wire types leaving an adapter |
+| `awui-http` | Router (axum), auth/trust gate, SSE, static web, the computers feature (`computers/`) | harness wire shapes |
+| `awui-orchestrate` | Delegation records, admission limits, roles, lifecycle | HTTP or harness types |
+| `awui-link` | Linked computers: wire contract, TLS pinning, pairing, rpc, discovery | HTTP or harness dependencies |
+| `awui-cli`, `awui-serve` | Headless commands; the executable and embeddable server | work before the server is built |
+| `awui-tui`, `awui-desktop` | Terminal client; native shell | |
+| `awui-rune` | The GUI client (its own cargo workspace and `Cargo.lock`, excluded from the root workspace) | |
+
+Commands (cargo is only on PATH inside the dev shell; run from the repo or worktree root):
+
+- Test a crate: `CARGO_TARGET_DIR=$HOME/.cache/awui-target-<yourpackage> CARGO_INCREMENTAL=0 devenv shell -- cargo test --no-fail-fast -p awui-link -p awui-http`. Test only the crates you touched, never the whole workspace for a small change; a full run is for a merge gate.
+- Rune: `cd crates/awui-rune && nix shell nixpkgs#zig nixpkgs#mold -c devenv shell -- cargo test --profile fast` (the terminal engine needs zig). Its `Cargo.lock` is separate: a dependency added to a root crate that Rune uses (for example `awui-link`) must also be locked there.
+- Rune headless render: `awui-rune --scene NAME --size 1280x800 --scale 2 --settle --snap OUT.png`; `--tree` prints the layout; scripted interactions live in `crates/awui-rune/scripts/*.json`; scenes are registered in `src/main.rs` (`scenes: &[…]`). Open the PNG. The guard: `python3 scripts/rune-align-check.py --binary <built awui-rune>` must report 0 violations.
+- A wire shape that crosses to another computer or to the TS server gets a golden fixture (`crates/awui-link/tests/golden/`): change the type, the fixture and the test together.
+- Several agents share one machine: always set your own `CARGO_TARGET_DIR` (see the disk rule below), never touch another worktree, and never run the release e2e or a full `cargo test --workspace` unless asked. For the web e2e use `npm run test:e2e:fast` (sharded), never the one-hour serial run.
+- Git: use `git -c core.fsmonitor=false …` (status can miss edits otherwise); commit green slices as `type(scope): description`, no `Co-Authored-By` or "Generated with" lines, never `--no-verify`, never commit `.todo/`, `target/`, or `__pycache__`.
+- A flaky test is a bug (a race in the code or the test). Loop it 20 times while another build runs, find the race, fix it, and say so; do not rerun until green.
+
 ## Rules that must hold
 
 These are product promises (most are in the README). Breaking one is a bug even
