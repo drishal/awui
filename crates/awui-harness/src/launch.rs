@@ -20,11 +20,11 @@ pub fn child_env(own: &[(String, String)]) -> Vec<(String, String)> {
 
 /// When no explicit session directory was saved, Pi itself receives its per-project default.
 pub fn session_dir(cwd: &Path, agent: Option<&str>) -> Option<PathBuf> {
-    agent.map(|dir| {
-        // `--<cwd with / and : replaced>--`, as pi's getDefaultSessionDirPath.
-        let key = cwd.to_string_lossy().replace(['/', ':'], "-");
-        let home = std::env::var("HOME").unwrap_or_default();
-        let dir = if let Some(rest) = dir.strip_prefix("~/") { PathBuf::from(home).join(rest) } else { PathBuf::from(dir) };
-        dir.join("sessions").join(format!("--{key}--"))
-    })
+    // The native folder name strips one leading path separator, not the Windows drive marker.
+    let raw = cwd.to_string_lossy();
+    let key = crate::pi_sessions::sessions_dir_name(raw.strip_prefix(['/', '\\']).unwrap_or(&raw));
+    let Some(dir) = agent else { return Some(PathBuf::from(key)) };
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dir = if let Some(rest) = dir.strip_prefix("~/") { PathBuf::from(home).join(rest) } else { PathBuf::from(dir) };
+    Some(dir.join("sessions").join(key))
 }

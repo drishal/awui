@@ -139,7 +139,7 @@ pub fn list_recent_sessions(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, ses
 }
 
 fn list_files(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &Path, roots: &[PathBuf]) -> Vec<PiSession> {
-    let paths = folded_paths(sessions_root);
+    let paths = record_paths(sessions_root);
     let folded = crate::jsonl::fold_lines_parallel(cache, paths.clone(), PiMetaFold::default, fold_meta_line);
     let mut out = Vec::new();
     for (file, fold) in paths.into_iter().zip(folded) {
@@ -154,19 +154,23 @@ fn list_files(cache: &mut crate::jsonl::FoldStore<PiMetaFold>, sessions_root: &P
     out
 }
 
-fn folded_paths(sessions_root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let Ok(dirs) = std::fs::read_dir(sessions_root) else { return files };
-    for dir in dirs.flatten() {
-        let Ok(entries) = std::fs::read_dir(dir.path()) else { continue };
-        for file in entries.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl")
-                || !file.file_type().map(|kind| kind.is_file()).unwrap_or(false)
-            { continue; }
-            files.push(path);
+/// Session files live directly under an override, or in one project bucket below the store root.
+/// Do not follow links or descend into a session's subagent-artifact folders while listing parents.
+fn record_paths(sessions_root: &Path) -> Vec<PathBuf> {
+    fn visit(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if depth > 0 { visit(&entry.path(),depth-1,out); }
+            } else if kind.is_file() && entry.path().extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
+                out.push(entry.path());
+            }
         }
     }
+    let mut files = Vec::new();
+    visit(sessions_root,1,&mut files);
+    files.sort_unstable();
     files
 }
 
@@ -178,6 +182,77 @@ pub fn session_items(text: &str) -> Vec<Value> { crate::history::pi_items(text) 
 
 pub fn session_items_file(file: &Path) -> std::io::Result<Vec<Value>> { crate::history::pi_items_file(file) }
 
+/// Every model call in a Pi-family file, on every branch, as `agent-events.ts`'s
+/// `usageEntries` states them. Only the assistant usage fields are parsed; prompts,
+/// tool results and image bytes never enter the usage report.
+#[derive(Default)]
+struct UsageFold {
+    entries: Vec<crate::types::UsageEntry>,
+    cwd: Option<String>,
+    first: bool,
+}
+
+impl UsageFold {
+    fn line(&mut self, text: &str) {
+        // The first record supplies omp's header, which can follow a title slot in Pi.
+        if self.first {
+            self.first = false;
+            if let Ok(entry) = serde_json::from_str::<RawUsageEntry>(text) {
+                self.cwd = entry.cwd.map(str::to_string);
+            }
+        }
+        if !text.contains("\"usage\"") { return }
+        let Ok(entry) = serde_json::from_str::<RawUsageEntry>(text) else { return };
+        if entry.kind != Some("message") { return }
+        let Some(message) = entry.message else { return };
+        let Ok(message) = serde_json::from_str::<RawUsageMessage>(message.get()) else { return };
+        if message.role != Some("assistant") { return }
+        let Some(usage) = message.usage else { return };
+        let number = |key: &str| usage.get(key).and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0) as i64;
+        let (input,cached_input,cache_write,output) = (number("input"),number("cacheRead"),number("cacheWrite"),number("output"));
+        // Handoff records and zero-usage retries never made a model call.
+        if input + cached_input + cache_write + output <= 0 { return }
+        let cost = usage.get("cost").and_then(Value::as_object).and_then(|cost| cost.get("total")).and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n != 0.0);
+        self.entries.push(crate::types::UsageEntry {
+            at: message.timestamp.and_then(|at| at.as_i64()).or_else(|| entry.timestamp.as_ref().and_then(timestamp)).unwrap_or(0),
+            model: message.model.filter(|model| !model.is_empty()).map(str::to_string),
+            input,cached_input,cache_write,output,cost,
+        });
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RawUsageEntry<'a> {
+    #[serde(rename = "type")]
+    kind: Option<&'a str>,
+    #[serde(borrow)]
+    cwd: Option<&'a str>,
+    timestamp: Option<Value>,
+    #[serde(borrow)]
+    message: Option<&'a serde_json::value::RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawUsageMessage<'a> {
+    #[serde(borrow)]
+    role: Option<&'a str>,
+    timestamp: Option<Value>,
+    model: Option<&'a str>,
+    usage: Option<Value>,
+}
+
+/// Stream a recorded file one line at a time, and check its project before returning calls.
+/// No harness is spawned and no native session is opened for writing.
+pub fn native_usage_file(file: &Path, cwd: &Path) -> Option<Vec<crate::types::UsageEntry>> {
+    let mut fold = UsageFold { first:true,..Default::default() };
+    crate::jsonl::stream_lines(file,|line| fold.line(line)).ok()?;
+    if let Some(ran) = fold.cwd
+        && std::path::absolute(ran).ok() != std::path::absolute(cwd).ok()
+    { return None }
+    Some(fold.entries)
+}
+
 #[cfg(test)]
 /// Test-only real-file parser hooks (never spawning an agent or writing session stores).
 pub fn file_meta_for_test(file: &Path) -> Option<PiSession> {
@@ -186,23 +261,13 @@ pub fn file_meta_for_test(file: &Path) -> Option<PiSession> {
     finish_meta(fold,file.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.rsplit_once('_').map(|(_,id)|id)).unwrap_or(""))
 }
 
-/// The file of one session id under `sessions_root`, wherever its folder is.
+/// The file of one session id under `sessions_root`, in either a flat override or a project bucket.
+/// Only regular .jsonl files count. A subagent transcript beside a session is not a parent session.
 pub fn session_file(sessions_root: &Path, native_id: &str) -> Option<PathBuf> {
-    let dirs = std::fs::read_dir(sessions_root).ok()?;
-    for dir in dirs.flatten() {
-        let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if stem.rsplit_once('_').map(|(_, id)| id) == Some(native_id) {
-                return Some(path);
-            }
-        }
-    }
-    None
+    if native_id.is_empty() || native_id == "." || native_id == ".." || native_id.contains(['/', '\\', ':']) { return None }
+    record_paths(sessions_root).into_iter().find(|path|
+        path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.rsplit_once('_')).is_some_and(|(_,id)| id == native_id)
+    )
 }
 
 
@@ -443,5 +508,27 @@ mod tests {
         let recent = list_recent_sessions(&mut cache, &root, &[PathBuf::from("/w/code")], 10);
         assert_eq!(recent.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["newer", "older"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn native_usage_follows_the_first_record_and_skips_torn_or_non_message_lines() {
+        let scratch = crate::testing::Scratch::new("native-usage-record");
+        let file = scratch.path.join("native.jsonl");
+        let lines = [
+            serde_json::json!({"type":"title","title":"recorded title"}),
+            serde_json::json!({"type":"session","id":"native","cwd":scratch.path}),
+            serde_json::json!({"type":"message","timestamp":"2026-12-06T10:00:01.000Z","message":{"role":"user","content":"no model call"}}),
+            serde_json::json!({"type":"message","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","usage":{"output":3}}}),
+        ];
+        std::fs::write(&file,lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        assert_eq!(native_usage_file(&file,&scratch.path).unwrap()[0].output,3);
+        assert_eq!(native_usage_file(&file,Path::new("/elsewhere")).unwrap().len(),1,"Pi skips its leading title slot when checking the project header");
+        assert_eq!(native_usage_file(&file,&scratch.path).unwrap()[0].at,1_796_551_202_000);
+        assert!(native_usage_file(&file.with_file_name("missing.jsonl"),&scratch.path).is_none());
+
+        let nested = scratch.path.join("2026-12-06T10-00-00-000Z_native");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("agent_native.jsonl"),lines[1].to_string()).unwrap();
+        assert!(session_file(&scratch.path,"native").is_some());
+        assert!(session_file(&scratch.path,"agent").is_none(),"an artifact file name cannot impersonate a session");
     }
 }

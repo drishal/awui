@@ -358,7 +358,7 @@ impl PiAdapter {
     }
     fn session_override(&self, cwd: &Path) -> Option<PathBuf> {
         if let Some(agent) = &self.isolated_agent { return crate::launch::session_dir(cwd,Some(&agent.to_string_lossy())) }
-        if self.is_omp() { return Some(self.session_root()?.join(crate::pi_sessions::sessions_dir_name(&cwd.to_string_lossy()))) }
+        if self.is_omp() { return Some(self.session_root()?.join(crate::launch::session_dir(cwd, None)?)) }
         let explicit = self.own("PI_CODING_AGENT_SESSION_DIR");
         if let Some(dir) = explicit { return Some(PathBuf::from(dir)) }
         self.agent_root().and_then(|root| crate::launch::session_dir(cwd,Some(&root.to_string_lossy())))
@@ -366,8 +366,12 @@ impl PiAdapter {
     fn file_for(&self, cwd: &Path, native_id: &str) -> Option<PathBuf> {
         if let Some(path) = self.resume_paths.lock().ok()?.get(&(cwd.to_path_buf(),native_id.to_string())).cloned() { return Some(path) }
         let root = self.session_root()?;
-        // A per-project Pi directory narrows both history reads and new copies to this cwd.
-        let dir = self.session_override(cwd).filter(|dir| dir.is_dir());
+        // An explicit Pi session directory replaces the per-project default, even when both exist.
+        // omp's custom root can instead hold a flat file or a project bucket, so search the root itself.
+        let dir = if self.is_omp() { Some(root.clone()) } else {
+            self.own("PI_CODING_AGENT_SESSION_DIR").or_else(|| std::env::var("PI_CODING_AGENT_SESSION_DIR").ok()).filter(|dir| !dir.is_empty()).map(PathBuf::from)
+                .or_else(|| self.session_override(cwd).filter(|dir| dir.is_dir()))
+        };
         if let Some(dir) = dir { return crate::pi_sessions::session_file(&dir,native_id).or_else(|| crate::pi_sessions::session_file(&root,native_id)) }
         crate::pi_sessions::session_file(&root,native_id)
     }
@@ -524,6 +528,10 @@ impl Adapter for PiAdapter {
         crate::pi_sessions::list_recent_sessions(&mut cache,&root,roots,limit + hidden.len()).into_iter().filter(|session| !hidden.contains(&session.id)).take(limit).map(|session| SessionRow { native_id: session.id,title: session.title,cwd: session.cwd,updated_at: session.updated_at }).collect()
     }
     fn awui_agent_dir(&self) -> Option<PathBuf> { self.agent_dir() }
+    fn native_usage_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> { self.recent_sessions(roots,limit) }
+    fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
+        self.file_for(cwd,native_id).and_then(|file| crate::pi_sessions::native_usage_file(&file,cwd)).unwrap_or_default()
+    }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         let Some(file) = self.file_for(cwd,native_id) else { return Vec::new() };
         if let Ok(mut paths) = self.resume_paths.lock() { paths.insert((cwd.to_path_buf(),native_id.to_string()),file.clone()); }
@@ -748,6 +756,80 @@ mod tests {
         let native=crate::pi_sessions::session_file(&adapter.session_root().unwrap(),&id).expect("seed is indexed");
         assert!(adapter.history(&scratch.path,&id).iter().any(|item|item["text"]=="carried"));
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(native).unwrap().permissions().mode()&0o777,0o600);}
+    }
+
+    #[test]
+    fn omp_session_buckets_follow_pi_and_windows_project_path_syntax() {
+        assert_eq!(crate::pi_sessions::sessions_dir_name("C:\\work\\awui"), "--C--work-awui--");
+        assert_eq!(crate::launch::session_dir(Path::new("C:\\work\\awui"),None).unwrap(),PathBuf::from("--C--work-awui--"));
+        assert_eq!(crate::launch::session_dir(Path::new("/work/awui"),None).unwrap(),PathBuf::from("--work-awui--"));
+        assert_eq!(crate::launch::session_dir(Path::new("work/awui"),None).unwrap(),PathBuf::from("--work-awui--"));
+    }
+
+    #[test]
+    fn native_usage_reads_compacted_default_stores_and_custom_stores_without_spawning() {
+        for base in ["pi","omp"] {
+            let scratch = crate::testing::Scratch::new(&format!("native-usage-{base}"));
+            let agent = scratch.path.join("agent");
+            let bucket = crate::launch::session_dir(&scratch.path,Some(&agent.to_string_lossy())).unwrap();
+            let (root,override_dir,environ) = if base == "omp" {
+                let sessions = scratch.path.join("custom-sessions");
+                (sessions.clone(),None,vec![("OMP_AGENT_DIR".into(),agent.to_string_lossy().to_string()),("OMP_SESSION_DIR".into(),sessions.to_string_lossy().to_string())])
+            } else {
+                (agent.join("sessions"),Some(agent.join("flat-sessions")),vec![("PI_CODING_AGENT_DIR".into(),agent.to_string_lossy().to_string())])
+            };
+            let bucket = if base == "omp" { root.clone() } else { bucket };
+            std::fs::create_dir_all(&bucket).unwrap();
+            let file = bucket.join("2026-12-06T10-00-00-000Z_native.jsonl");
+            std::fs::write(&file,[
+                serde_json::json!({"type":"session","id":"native","cwd":scratch.path}).to_string(),
+                serde_json::json!({"type":"message","id":"u","parentId":null,"timestamp":"2026-12-06T10-00:01.000Z","message":{"role":"user","content":"do not expose this prompt or its image bytes"}}).to_string(),
+                serde_json::json!({"type":"message","id":"priced","parentId":"u","timestamp":"2026-12-06T10:00:02.000Z","message":{"role":"assistant","content":"ok","model":"priced-model","timestamp":100,"usage":{"input":20,"cacheRead":4,"cacheWrite":2,"output":8,"cost":{"total":0.01}}}}).to_string(),
+                serde_json::json!({"type":"message","id":"unpriced","parentId":"priced","timestamp":"2026-12-06T10:00:03.000Z","message":{"role":"assistant","content":"also ok","model":"unpriced-model","usage":{"input":5,"output":2,"cost":{"total":0}}}}).to_string(),
+                serde_json::json!({"type":"message","id":"handoff","parentId":"unpriced","timestamp":"2026-12-06T10:00:04.000Z","message":{"role":"assistant","model":"handoff","usage":{"input":0,"cacheRead":0,"cacheWrite":0,"output":0,"cost":{"total":0}}}}).to_string(),
+                serde_json::json!({"type":"message","id":"result","parentId":"handoff","timestamp":"2026-12-06T10:00:05.000Z","message":{"role":"toolResult","content":"no model call","usage":{"input":0}}}).to_string(),
+            ].join("\n")).unwrap();
+            let before = std::fs::read(&file).unwrap();
+            let adapter = PiAdapter::with_launch(base,Some(&awui_core::user_config::LaunchSetting {
+                // A mistaken model probe or session open fails this test.
+                command:Some("/this/harness/must/not/spawn".into()),args:Vec::new(),env:awui_core::user_config::EnvMap(environ.clone()),
+            }));
+            if base == "omp" {
+                let nested = root.join("project").join("2026-12-06T10-00-00-000Z_nested.jsonl");
+                std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+                std::fs::copy(&file,&nested).unwrap();
+                assert_eq!(adapter.native_usage(&scratch.path,"nested").len(),2,"omp also scans one project bucket below its store");
+            }
+            let rows = adapter.native_usage_sessions(std::slice::from_ref(&scratch.path),10);
+            assert_eq!(rows.len(),if base == "omp" { 2 } else { 1 },"{base} lists its native sessions without a model or ACP probe");
+            assert_eq!(rows[0].native_id,"native");
+            let usage = adapter.native_usage(&scratch.path,"native");
+            assert_eq!(usage.len(),2,"{base} counts calls on every branch but excludes handoffs");
+            assert_eq!(usage[0].at,100);
+            assert_eq!(usage[0].model.as_deref(),Some("priced-model"));
+            assert_eq!(usage[0].input,20);
+            assert_eq!(usage[0].cached_input,4);
+            assert_eq!(usage[0].cache_write,2);
+            assert_eq!(usage[0].output,8);
+            assert_eq!(usage[0].cost,Some(0.01));
+            assert_eq!(usage[1].at,1_796_551_203_000);
+            assert_eq!(usage[1].cost,None,"zero is unknown, not a claimed free call");
+            assert_eq!(std::fs::read(&file).unwrap(),before,"the native session is read-only");
+            assert!(adapter.native_usage(Path::new("/another/project"),"native").is_empty());
+            assert!(adapter.native_usage(&scratch.path,"missing").is_empty());
+            assert!(adapter.native_usage(&scratch.path,"agent").is_empty(),"a nested subagent artifact is not a parent session");
+
+            if let Some(flat) = override_dir {
+                let flat_file = flat.join(file.file_name().unwrap());
+                std::fs::create_dir_all(&flat).unwrap();
+                std::fs::copy(&file,&flat_file).unwrap();
+                let env = awui_core::user_config::EnvMap(vec![("PI_CODING_AGENT_SESSION_DIR".into(),flat.to_string_lossy().to_string())]);
+                let override_adapter = PiAdapter::with_launch(base,Some(&awui_core::user_config::LaunchSetting { command:None,args:Vec::new(),env }));
+                assert!(!override_adapter.history(&scratch.path,"native").is_empty(),"a flat Pi override restores its history");
+                let flat_usage = override_adapter.native_usage(&scratch.path,"native");
+                assert_eq!(flat_usage.len(),2,"a flat Pi override wins even when the default bucket exists: {flat_usage:?}");
+            }
+        }
     }
 
     #[test]
