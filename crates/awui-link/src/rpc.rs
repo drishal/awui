@@ -58,6 +58,9 @@ pub trait Host: Send + Sync + 'static {
 /// The target's request-level view of a TLS-authenticated caller. The default method keeps L1 hosts source-compatible.
 pub trait PeerHost: Send + Sync + 'static {
     fn call(&self, peer: [u8; 32], method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>>;
+    fn call_id(&self, peer:[u8;32], method:LinkMethod, params:Value, _id:u64) -> std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        self.call(peer, method, params)
+    }
     /// Pairing redemption only: the host holds the code secret and decides how to expose its pairing state.
     /// Ordinary dispatch never receives channel keying material; the default keeps unsupported hosts explicit.
     fn redeem(&self, _channel: RedeemChannel) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
@@ -457,7 +460,7 @@ impl RpcConnection {
                     let _=done.send(Finished{id,result});id
                 }),
                 LinkMethod::OverviewSubscribe => calls.spawn(async move {let result=host.subscribe_overview(peer,rpc).await;let _=done.send(Finished{id,result});id}),
-                _ => calls.spawn(async move {let result=host.call(peer,method,params).await;let _=done.send(Finished{id,result});id}),
+                _ => calls.spawn(async move {let result=host.call_id(peer,method,params,id).await;let _=done.send(Finished{id,result});id}),
             }
         } else if method==LinkMethod::LinkRequest && let Some(peer)=peer && self.discovery_connection() {
             let rpc=self.clone();
@@ -468,7 +471,7 @@ impl RpcConnection {
                 let _=done.send(Finished{id,result});id
             })
         } else {
-            calls.spawn(async move {let result=host.call(peer.unwrap_or([0;32]),method,params).await;let _=done.send(Finished{id,result});id})
+            calls.spawn(async move {let result=host.call_id(peer.unwrap_or([0;32]),method,params,id).await;let _=done.send(Finished{id,result});id})
         };
         self.incoming.lock().expect("rpc calls lock poisoned").insert(id,task);
     }
@@ -527,10 +530,10 @@ impl Drop for PushStream {
     }
 }
 
-async fn dispatch(host: &dyn LocalHost, method: LinkMethod, params: Value) -> Result<Value, LinkError> { dispatch_local(host, method, params).await }
+async fn dispatch(host: &dyn LocalHost, method: LinkMethod, params: Value) -> Result<Value, LinkError> { dispatch_local(host, method, params, u64::MAX).await }
 
 /// A peer-aware application may dispatch ordinary target reads after resolving its own caller's grant.
-pub async fn dispatch_local(host: &dyn LocalHost, method: LinkMethod, params: Value) -> Result<Value, LinkError> {
+pub async fn dispatch_local(host: &dyn LocalHost, method: LinkMethod, params: Value, request_id: u64) -> Result<Value, LinkError> {
     use crate::protocol::*;
     fn input<T: DeserializeOwned>(params: Value) -> Result<T, LinkError> { serde_json::from_value(params).map_err(|_| LinkError::new(ErrorCode::InvalidParams, "the request payload does not match its method")) }
     fn output(value: impl Serialize) -> Result<Value, LinkError> { serde_json::to_value(value).map_err(|_| LinkError::new(ErrorCode::InternalError, "could not encode the local response")) }
@@ -553,6 +556,6 @@ pub async fn dispatch_local(host: &dyn LocalHost, method: LinkMethod, params: Va
         LinkMethod::HandoffFinish => call!(HandoffFinishRequest, handoff_finish), LinkMethod::HandoffAbort => call!(HandoffAbortRequest, handoff_abort),
         LinkMethod::TermOpen => call!(TermOpenRequest, term_open), LinkMethod::TermInput => call!(TermInputRequest, term_input), LinkMethod::TermResize => call!(TermResizeRequest, term_resize),
         LinkMethod::TermDetach => call!(TermDetachRequest, term_detach),
-        LinkMethod::TermClose => call!(TermCloseRequest, term_close), LinkMethod::TermAttach => call!(TermAttachRequest, term_attach), LinkMethod::TermList => call!(term_list),
+        LinkMethod::TermClose => call!(TermCloseRequest, term_close), LinkMethod::TermAttach => output(host.term_attach_with_id(input::<TermAttachRequest>(params)?,request_id).await?), LinkMethod::TermList => call!(term_list),
     }
 }

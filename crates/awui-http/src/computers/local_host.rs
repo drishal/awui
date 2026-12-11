@@ -942,7 +942,8 @@ impl LocalHost for LocalComputerHost {
     fn term_input(&self, request: TermInputRequest) -> HostFuture<'_,EmptyResponse> { Box::pin(async move{self.term_input_call(request).await?;Ok(EmptyResponse{})}) }
     fn term_resize(&self, request: TermResizeRequest) -> HostFuture<'_,EmptyResponse> { Box::pin(async move{self.term_resize_call(request).await?;Ok(EmptyResponse{})}) }
     fn term_close(&self, request: TermCloseRequest) -> HostFuture<'_,EmptyResponse> { Box::pin(async move{self.term_close_call(request).await?;Ok(EmptyResponse{})}) }
-    fn term_attach(&self, request: TermAttachRequest) -> HostFuture<'_,TermAttachResponse> { Box::pin(async move{self.term_poll_call(request).await}) }
+    fn term_attach(&self, request: TermAttachRequest) -> HostFuture<'_,TermAttachResponse> { Box::pin(async move{self.term_poll_call(request, u64::MAX).await}) }
+    fn term_attach_with_id(&self, request: TermAttachRequest, request_id:u64) -> HostFuture<'_,TermAttachResponse> { Box::pin(async move{self.term_poll_call(request, request_id).await}) }
     fn term_list(&self) -> HostFuture<'_,TermListResponse> { Box::pin(async move{self.term_list_call().await}) }
 
     fn catalog_get(&self)->HostFuture<'_,CatalogGetResponse>{

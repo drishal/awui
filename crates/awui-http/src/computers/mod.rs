@@ -421,7 +421,8 @@ impl PeerHost for ComputerPeerHost {
         let service=self.service();Box::pin(async move {Computers::incoming(service?,peer,rpc,params).await})
     }
     fn supports_nearby(&self)->bool { true }
-    fn call(&self,peer:[u8;32],method:LinkMethod,params:Value)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {        let this=self.0.clone();Box::pin(async move {
+    fn call(&self,peer:[u8;32],method:LinkMethod,params:Value)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {self.call_id(peer,method,params,u64::MAX)}
+    fn call_id(&self,peer:[u8;32],method:LinkMethod,params:Value,id:u64)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {        let this=self.0.clone();Box::pin(async move {
             let service=ComputerPeerHost(this).service()?;
             match method {
                 LinkMethod::LinkHello=>return serde_json::to_value(Self::hello(&service, peer)?).map_err(internal),
@@ -440,7 +441,7 @@ impl PeerHost for ComputerPeerHost {
             let grant=Self::grant(&service,peer)?;
             if let Some(cap)=method.capability()&&!grant.allows(cap){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow this call"));}
             let host=local_host::LocalComputerHost::named(service.state.clone(),grant,service.owner_name()).with_caller(Fingerprint(peer).to_hex());
-            awui_link::rpc::dispatch_local(&host,method,params).await
+            awui_link::rpc::dispatch_local(&host,method,params,id).await
         })
     }
     fn nearby_decision(&self,peer:[u8;32],request:LinkApprovalsRequest)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {

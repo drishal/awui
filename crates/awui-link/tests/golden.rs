@@ -129,7 +129,7 @@ fn every_v1_method_has_a_request_and_response_golden() {
     cases!(term_resize, TermResizeRequest { term_id: "term-1".into(), cols: 160, rows: 48, viewer_id: Some("viewer-1".into()) }, EmptyResponse {});
     cases!(term_close, TermCloseRequest { term_id: "term-1".into(), viewer_id: Some("viewer-1".into()) }, EmptyResponse {});
     cases!(term_detach, TermDetachRequest { term_id: "term-1".into(), viewer_id: "viewer-1".into() }, EmptyResponse {});
-    cases!(term_attach, TermAttachRequest { term_id: "term-1".into(), after_seq: 20, viewer_id: "viewer-1".into(), stream: Some("term:viewer-1".into()), wait: Some(true) }, TermAttachResponse { replayed: 21, gap: false, output: vec![TermOutputFrame { seq: 21, data: "AAEC".into(), code: None }] });
+    cases!(term_attach, TermAttachRequest { term_id: "term-1".into(), after_seq: 20, viewer_id: "viewer-1".into(), stream: Some("term:viewer-1".into()), wait: Some(true) }, TermAttachResponse { replayed: 21, gap: false, output: vec![TermOutputFrame::output(21, "AAEC".into())] });
     cases!(term_list, TermListResponse { terminals: vec![TermInfo { term_id: "term-1".into(), cwd: "/work/awui".into(), cols: 120, rows: 40, created_at: 1_700_000_000_000, exited: false, last_seq: 1 }] });
 
     let names = std::fs::read_dir(golden_dir()).expect("golden directory").map(|entry| entry.expect("readable fixture").file_name().to_string_lossy().into_owned()).collect::<std::collections::BTreeSet<_>>();
@@ -212,6 +212,26 @@ fn task_routing_accepts_only_the_two_documented_legacy_aliases() {
     let routing: TaskRouting = serde_json::from_value(json!({"peer":"desk","peer_cwd":"/work"})).expect("legacy delegate arguments");
     assert_eq!(routing, TaskRouting { computer: Some("desk".into()), folder: Some("/work".into()) });
     assert!(!serde_json::to_string(&routing).unwrap().contains("peer"), "outbound wire always says computer/folder");
+}
+
+#[test]
+fn terminal_output_accepts_legacy_and_explicit_exits() {
+    let output: TermOutputFrame = serde_json::from_value(json!({"seq":1,"data":"AAEC","code":null})).unwrap();
+    assert_eq!(output, TermOutputFrame::output(1, "AAEC".into()));
+    assert!(!output.is_exit());
+    assert_eq!(serde_json::to_value(&output).unwrap(), json!({"seq":1,"data":"AAEC","code":null}));
+    for code in [Some(0), Some(1), None] {
+        let exit = TermOutputFrame::exit(2, code);
+        let encoded = serde_json::to_value(&exit).unwrap();
+        assert_eq!(encoded["kind"], "exit");
+        assert!(exit.is_exit());
+        assert_eq!(serde_json::from_value::<TermOutputFrame>(encoded).unwrap(), exit);
+        if let Some(code) = code {
+            let legacy = serde_json::from_value::<TermOutputFrame>(json!({"seq":2,"data":"","code":code})).unwrap();
+            assert!(legacy.is_exit(), "legacy code {code} must remain an exit");
+            assert_eq!(legacy.kind, TermOutputKind::Output);
+        }
+    }
 }
 
 #[test]
