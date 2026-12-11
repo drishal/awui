@@ -4,5 +4,6 @@
 
 pub mod handshake;
 pub mod identity;
+pub mod pairing;
 pub mod policy;
 pub mod store;
