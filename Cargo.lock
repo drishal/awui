@@ -282,6 +282,8 @@ dependencies = [
 name = "awui-mesh"
 version = "0.1.0"
 dependencies = [
+ "awui-core",
+ "awui-harness",
  "base64 0.22.1",
  "hkdf",
  "hmac",
