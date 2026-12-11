@@ -467,6 +467,7 @@ pub fn routes()->Router<AppState>{
         .route("/api/chats/{id}/computers/{computer}/continue",post(continue_on::continue_chat))
         .route("/api/chats/{id}/bring-back",post(continue_on::bring_back))
         .route("/api/sessions/@{cid}/{sid}/open",post(remote_chats::open))
+        .route("/api/computers/{id}/catalog",get(catalog))
 }
 fn service(state:&AppState)->Result<Arc<Computers>,Response>{state.computers().cloned().ok_or_else(||error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None))}
 fn settings(state:&AppState,req:&Request)->Result<(),Response>{require_grant(state,trusted_of(req).as_ref(),"settings.manage").map_or(Ok(()),Err)}
@@ -480,6 +481,12 @@ pub(crate) fn remote_refusal(state:&AppState,req:&Request,id:&str)->Option<Respo
 }
 
 async fn list(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};Json(ComputersResponse{this_computer:service.self_view(),computers:service.views(),pairing:service.pairing(),pending:service.asks.cards().into_iter().map(|ask|serde_json::to_value(ask).unwrap_or(Value::Null)).collect()}).into_response()}
+async fn catalog(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{
+    if let Err(error)=settings(&state,&req){return error}
+    let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)}
+    let record=match service.record_remote(&id){Ok(record)=>record,Err(error)=>return error.into_response()};
+    match service.call(&record.fingerprint,LinkMethod::CatalogGet,&EmptyRequest{}).await {Ok(value)=>Json(value).into_response(),Err(error)=>error.into_response()}
+}
 async fn presence(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}match service(&state){Ok(service)=>Json(service.records().iter().filter_map(|record|service.computer_info(&record.fingerprint)).collect::<Vec<_>>()).into_response(),Err(error)=>error}}
 async fn get_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let service=match service(&state){Ok(service)=>service,Err(error)=>return error};let record=match service.record_by_id(&id){Ok(record)=>record,Err(error)=>return error.into_response()};match service.view(&record){Ok(view)=>Json(view).into_response(),Err(error)=>error.into_response()}}
 async fn patch_self(State(state):State<AppState>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let body=match object_body(req,MAX_REQUEST_BYTES).await{Ok(body)=>body,Err(error)=>return error};let patch:SelfPatch=match serde_json::from_value(body){Ok(patch)=>patch,Err(_)=>return invalid("name and reachable_on have their expected types")};if patch.name.as_ref().is_some_and(|name|validate_name(name).is_err()){return invalid("name must be 1-128 printable characters")};if patch.reachable_on.as_ref().is_some_and(|value|Some(value)!=service.settings.reachable_on.as_ref()){return ComputerError::new(StatusCode::CONFLICT,"restart_required","Changing reachable_on requires a restart").into_response()}
