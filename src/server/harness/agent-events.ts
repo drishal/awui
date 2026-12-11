@@ -12,8 +12,10 @@ import { imageRefs } from "../image-store.js";
 import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, notifyReports, runsFromArgs, runsFromDetails, settleRuns, type AgentReport } from "./subagents.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
 import { planFromArgs } from "./plans.js";
-import { applyJobReports, jobReports, jobsFromCall } from "./jobs.js";
+import { applyJobReports, backgroundTasksFromState, jobReports, jobsFromCall } from "./jobs.js";
 import { mergeScript, scriptCallFromEvent, scriptInfo, scriptOutput, settleScript, type DescribeCall } from "./codemode.js";
+import { activeBranch, chainTo } from "./session-branches.js";
+import { branchMessagesOfEntries } from "./session-files.js";
 import type { HarnessEvent, StepUsage, UsageEntry } from "./types.js";
 
 export const MAX_TOOL_OUTPUT_CHARS = 16_000;
@@ -424,6 +426,15 @@ export function piTodos(messages: unknown[]): TodoItem[] {
   return [];
 }
 
+/** The active branch's newest rpiv-todo snapshot, including an explicitly cleared list. */
+export function piTodosFromEntries(entries: Obj[]): TodoItem[] {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.type === "custom" && entry.customType === "rpiv-todo-state") return todoItemsFromDetails(entry.data);
+  }
+  return [];
+}
+
 /** The actions rpiv-todo's `todo` takes; any other `action` belongs to another tool. */
 const TODO_ACTIONS = new Set(["create", "update", "list", "get", "delete", "clear"]);
 
@@ -604,7 +615,11 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
   if (parent !== undefined) {
     if (event.type === "tool_execution_update") return [];
     const call = scriptCallFromEvent(event, describeCall);
-    return call ? [{ type: "script_call", toolCallId: parent, call }] : [];
+    if (!call) return [];
+    const details = event.type === "tool_execution_end" && isObj(event.result) ? event.result.details : undefined;
+    const jobs = jobsFromCall(String(event.toolName ?? "tool"), event.args, details, "");
+    const todoSnapshot = isObj(details) && (Array.isArray(details.tasks) || Array.isArray(details.todos) || Array.isArray(details.phases));
+    return [{ type: "script_call", toolCallId: parent, call, ...(todoSnapshot || jobs !== null ? { facts: { ...(todoSnapshot ? { todos: todoItemsFromDetails(details), todoSnapshot: true } : {}), ...(jobs !== null ? { jobs } : {}) } } : {}) }];
   }
   switch (event.type) {
     case "agent_start":
@@ -795,8 +810,8 @@ function handoffRecord(raw: Obj, text: string, thinking: string, id: () => strin
   };
 }
 
-/** Rebuild display items from the active branch's message list. */
-export function historyToItems(messages: unknown[]): ChatItem[] {
+/** Rebuild display items from the active branch's message list, plus Pi's persisted extension entries when given. */
+export function historyToItems(messages: unknown[], extension?: { entries: Obj[]; leafId?: string }): ChatItem[] {
   const items: ChatItem[] = [];
   const tools = new Map<string, ToolItem>();
   // Tool calls that are the render tool, decided from their raw args at the call.
@@ -817,7 +832,30 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
       if (next) tool.jobs = next;
     }
   };
-  for (const raw of messages) {
+  // Native codemode results are attached to state, not model transcript messages. Read only this
+  // branch's state; an old branch or another script must not donate its jobs to this history.
+  const branch = extension ? typeof extension.leafId === "string" ? chainTo(extension.entries, extension.leafId) : activeBranch(extension.entries) : [];
+  const history = extension ? branchMessagesOfEntries(branch) : messages;
+  const scripts = new Map<string, Obj[]>();
+  if (extension) {
+    for (const message of messages) {
+      if (!isObj(message)) continue;
+      if (message.role === "assistant") {
+        for (const block of Array.isArray(message.content) ? message.content : []) if (isObj(block) && block.type === "toolCall" && block.name === "codemode" && typeof block.id === "string") scripts.set(block.id, []);
+      }
+    }
+  }
+  const durableJobs = new Map<string, BackgroundJob[]>();
+  if (extension) {
+    const states = branch.filter((entry) => entry.type === "custom" && entry.customType === "kendex-background-tasks:state");
+    const evidence = states.flatMap((entry) => isObj(entry.data) ? [entry.data, entry.data.state].filter(isObj) : []);
+    const owners = new Set([...scripts.keys()].filter((id) => evidence.some((state) => state.scriptCallId === id)));
+    const owner = owners.size === 1 ? [...owners][0] : undefined;
+    const state = [...states].reverse().find((entry) => isObj(entry.data) && entry.data.scriptCallId === owner);
+    if (owner && isObj(state?.data) && state.data.fullSnapshot !== false) durableJobs.set(owner as string, backgroundTasksFromState(state.data) ?? []);
+    for (const id of scripts.keys()) if (!durableJobs.has(id)) durableJobs.set(id, []);
+  }
+  for (const raw of history) {
     if (!isObj(raw)) continue;
     const at = typeof raw.timestamp === "number" ? raw.timestamp : undefined;
     const stamp = at !== undefined ? { at } : {};
@@ -901,6 +939,10 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
           // A script's calls, from the record Pi keeps on its result (whole arguments in `nestedCalls`).
           const calls = script ? scriptInfo(raw.details, raw.nestedCalls, describeCall) : null;
           if (calls) tool.script = settleScript(mergeScript(tool.script, calls));
+          if (script) {
+            // Persisted extension state is the job's source when the script's own result carries no inner output.
+            if (extension) tool.jobs = durableJobs.get(String(raw.toolCallId)) ?? [];
+          }
           tool.output = bounded.text;
           tool.truncated = bounded.truncated;
           tool.status = raw.isError === true ? "error" : "done";
@@ -978,6 +1020,13 @@ export function historyToItems(messages: unknown[]): ChatItem[] {
     tool.unfinished = true;
     if (tool.script) tool.script = settleScript(tool.script);
     if (!tool.output) tool.output = NO_RESULT_TEXT;
+  }
+  if (extension) {
+    for (const raw of history) {
+      if (!isObj(raw) || raw.role !== "custom") continue;
+      const jobs = jobReports(raw.customType, raw.content, raw.details);
+      if (jobs.length > 0) reportJobs(jobs, typeof raw.timestamp === "number" ? raw.timestamp : undefined);
+    }
   }
   return items;
 }

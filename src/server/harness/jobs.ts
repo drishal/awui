@@ -227,6 +227,12 @@ export function claudeTaskNotice(text: string): BackgroundJob | null {
  * finished job never goes back to running (a late, stale snapshot), and a
  * widget or output it does not carry stays as last seen.
  */
+/** One full kendex background-task snapshot, normalized like its direct tool results. */
+export function backgroundTasksFromState(data: unknown): BackgroundJob[] | null {
+  const jobs = jobsFromCall("bg_status", {}, data, "");
+  return jobs ?? (isObj(data) && Array.isArray(data.tasks) ? [] : null);
+}
+
 export function mergeJob(prior: BackgroundJob, report: BackgroundJob): BackgroundJob {
   if (prior.status !== "running" && report.status === "running") return prior;
   const label = report.label === report.id && prior.label !== prior.id ? prior.label : report.label;
