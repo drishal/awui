@@ -51,6 +51,7 @@ pub struct LinkManager {
     trust: TrustStore,
     discovered:std::sync::Arc<std::sync::RwLock<HashSet<[u8;32]>>>,
     pairing_connections:std::sync::Arc<Mutex<Vec<Arc<RpcConnection>>>>,
+    approved_nearby: Arc<Mutex<HashMap<([u8; 32], usize), Arc<RpcConnection>>>>,
     host: Arc<dyn PeerHost>,
     config: ManagerConfig,
     computers: Arc<Mutex<HashMap<String, Computer>>>,
@@ -80,7 +81,7 @@ impl LinkManager {
         let fingerprint = fingerprint_of_public_key_der(identity.public_key_spki());
         let (listeners, _) = broadcast::channel(128);
         Self {
-            identity, certificate: Arc::new(certificate), fingerprint, trust: TrustStore::new([], PairingWindow::closed()), discovered:std::sync::Arc::new(std::sync::RwLock::new(HashSet::new())),pairing_connections:std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), host, config: ManagerConfig::default(),
+            identity, certificate: Arc::new(certificate), fingerprint, trust: TrustStore::new([], PairingWindow::closed()), discovered:std::sync::Arc::new(std::sync::RwLock::new(HashSet::new())),pairing_connections:std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), approved_nearby: Arc::new(Mutex::new(HashMap::new())), host, config: ManagerConfig::default(),
             computers: Arc::new(Mutex::new(HashMap::new())), live: Arc::new(Mutex::new(HashMap::new())), reconnect_tasks: Arc::new(Mutex::new(HashMap::new())), explicit_dials: Arc::new(Mutex::new(std::collections::HashSet::new())),
             tasks: AsyncMutex::new(JoinSet::new()), next_generation: std::sync::atomic::AtomicU64::new(1), listeners,
             stopping: tokio::sync::watch::channel(false).0, listener: AsyncMutex::new(None), listener_stopping: tokio::sync::watch::channel(false).0, address: Mutex::new(None),
@@ -137,6 +138,53 @@ impl LinkManager {
     pub fn nearby_permissions(&self, fingerprint: [u8;32]) -> bool { self.discovered.read().expect("discovered lock poisoned").contains(&fingerprint) }
     pub fn clear_nearby_permissions(&self) { self.discovered.write().expect("discovered lock poisoned").clear(); }
     pub fn pin(&self, fingerprint: [u8; 32]) { self.trust.add(fingerprint); }
+    pub fn pairing_for(&self, fingerprint: [u8; 32]) -> Option<std::sync::Arc<RpcConnection>> { self.pairing_connections.lock().expect("pairing connections lock poisoned").iter().find(|rpc|rpc.peer_fingerprint()==Some(fingerprint)).cloned() }
+
+    /// Bind an owner decision to the original socket. A redial with the same fingerprint cannot inherit it.
+    pub fn approve_nearby(&self, rpc: &Arc<RpcConnection>) -> Result<(), crate::protocol::LinkError> {
+        let peer = rpc.peer_fingerprint().ok_or_else(|| crate::protocol::LinkError::new(crate::protocol::ErrorCode::NotLinked, "The nearby request has no verified peer"))?;
+        let mut approvals = self.approved_nearby.lock().expect("nearby approval lock poisoned");
+        if approvals.contains_key(&(peer,Arc::as_ptr(rpc) as usize)) { return Err(crate::protocol::LinkError::new(crate::protocol::ErrorCode::Conflict, "The peer already has a nearby decision")); }
+        rpc.approve_nearby(peer)?;
+        approvals.insert((peer,Arc::as_ptr(rpc) as usize), rpc.clone());
+        Ok(())
+    }
+
+    /// Install only the actual original socket holding one owner-approved request.
+    pub fn promote_nearby(self: &Arc<Self>, rpc: &Arc<RpcConnection>) -> Result<(), crate::protocol::LinkError> {
+        let peer = rpc.peer_fingerprint().ok_or_else(|| crate::protocol::LinkError::new(crate::protocol::ErrorCode::NotLinked, "The nearby request has no verified peer"))?;
+        let approved = {
+            let mut approvals=self.approved_nearby.lock().expect("nearby approval lock poisoned");
+            let matches=approvals.get(&(peer,Arc::as_ptr(rpc) as usize)).is_some_and(|approved|Arc::ptr_eq(approved,rpc));
+            if matches { approvals.remove(&(peer,Arc::as_ptr(rpc) as usize)) } else { None }
+        };
+        let Some(_) = approved else {return Err(crate::protocol::LinkError::new(crate::protocol::ErrorCode::NotLinked, "This socket is not the approved original socket"))};
+        rpc.promote_nearby(peer)?;
+        self.pairing_connections.lock().expect("pairing connections lock poisoned").retain(|existing|!Arc::ptr_eq(existing,rpc));
+        self.trust.add(peer);
+        let id=Fingerprint(peer).to_hex();
+        let generation={
+            let mut live=self.live.lock().expect("link live lock poisoned");
+            let generation=self.next_generation.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            if live.get(&id).is_some_and(|installed|!installed.rpc.is_closed() && !Arc::ptr_eq(&installed.rpc,rpc)) {return Err(crate::protocol::LinkError::new(crate::protocol::ErrorCode::Conflict,"A different live socket already carries this peer"))}
+            live.insert(id.clone(),Installed{rpc:rpc.clone(),generation,direction:keep_direction(self.fingerprint,peer)});
+            generation
+        };
+        let direction=keep_direction(self.fingerprint,peer);
+        let _=self.listeners.send(Presence{computer_id:id.clone(),state:PresenceState::Online,direction});
+        let this=self.clone();let watched=rpc.clone();
+        tokio::spawn(async move{this.watch_closed(watched,id,generation,direction).await;});
+        Ok(())
+    }
+    pub fn retire_nearby(&self, rpc:&Arc<RpcConnection>) {
+        if let Some(peer)=rpc.peer_fingerprint() { if self.approved_nearby.lock().expect("nearby approval lock poisoned").get(&(peer,Arc::as_ptr(rpc) as usize)).is_some() {self.approved_nearby.lock().expect("nearby approval lock poisoned").remove(&(peer,Arc::as_ptr(rpc) as usize));} }
+    }
+    /// Cancel forgotten owner decisions when their window closes; live promoted sockets remain in `live`.
+    pub fn retire_nearby_requests(&self) {
+        self.approved_nearby.lock().expect("nearby approval lock poisoned").clear();
+        for rpc in self.pairing_connections.lock().expect("pairing connections lock poisoned").iter() { rpc.close(CloseReason::Closed); }
+        self.clear_nearby_permissions();
+    }
 
     /// An explicit pairing connection stays pair-only even when the other side is already pinned.
     /// The ordinary pinned dialer never uses it, so an unpinned stranger cannot claim an existing computer's identity.
@@ -340,21 +388,23 @@ impl LinkManager {
         Some(rpc)
     }
 
-    fn watch_pairing(&self, rpc:Arc<RpcConnection>) {
+    fn watch_pairing(self:&Arc<Self>,rpc:Arc<RpcConnection>) {
         {
             let mut connections=self.pairing_connections.lock().expect("pairing connections lock poisoned");
-            connections.retain(|existing|!existing.is_closed());
+            let dead=connections.drain(..).filter(|socket|socket.is_closed()).collect::<Vec<_>>();
+            for socket in dead {self.retire_nearby(&socket);}
             connections.push(rpc.clone());
         }
-        let connections=self.pairing_connections.clone();
+        let connections=self.pairing_connections.clone();let approved=self.approved_nearby.clone();
         let mut closed=rpc.subscribe_closed();
         tokio::spawn(async move {
             let _=closed.changed().await;
+            if let Some(peer)=rpc.peer_fingerprint() {approved.lock().expect("nearby approval lock poisoned").remove(&(peer,Arc::as_ptr(&rpc) as usize));}
             connections.lock().expect("pairing connections lock poisoned").retain(|existing|!existing.is_closed());
         });
     }
 
-    fn close_pairings_for(&self, fingerprint:[u8;32]) {
+    pub(crate) fn close_pairings_for(&self, fingerprint:[u8;32]) {
         let remaining={let mut connections=self.pairing_connections.lock().expect("pairing connections lock poisoned");let (remove,keep): (Vec<_>,Vec<_>)=connections.drain(..).partition(|rpc|rpc.peer_fingerprint()==Some(fingerprint));*connections=keep;remove};
         for rpc in remaining {rpc.close(CloseReason::Closed);}
     }

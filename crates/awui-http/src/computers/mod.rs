@@ -381,11 +381,17 @@ impl PeerHost for ComputerPeerHost {
             if request.words!=words {return Err(LinkError::new(ErrorCode::Forbidden,"comparison words differ"))}
             if request.grant.level==Level::NotAllowed {
                 service.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").remove(&peer);
+                service.manager.retire_nearby(&pending.rpc);pending.rpc.close(awui_link::rpc::CloseReason::Closed);service.manager.pairing_window().close();service.manager.clear_nearby_permissions();
                 return serde_json::to_value(EmptyResponse{}).map_err(internal)
             }
+            if pending.rpc.is_closed(){return Err(LinkError::new(ErrorCode::NotLinked,"The original nearby request is closed"));}
+            service.manager.approve_nearby(&pending.rpc)?;
+            service.manager.promote_nearby(&pending.rpc)?;
+            service.manager.pairing_window().close();service.manager.clear_nearby_permissions();
             let record=ComputerRecord{id:fp.clone(),name:pending.name.clone(),fingerprint:fp.clone(),grant:run_joiner_grant(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:Some(request.grants_to_you.into())};
             service.insert(record.clone()).map_err(|e|LinkError::new(ErrorCode::Conflict,e.message))?;
-            if let Some(pending)=service.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").remove(&peer){service.manager.add_computer(PeerComputer{id:fp.clone(),name:pending.name,addresses:pending.address.parse().ok().into_iter().collect()});}
+            service.install(&record);
+            if let Some(pending)=service.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").remove(&peer){service.manager.retire_nearby(&pending.rpc);service.manager.clear_nearby_permissions();}
             Ok(serde_json::to_value(EmptyResponse{}).map_err(internal)?)
         })
     }
@@ -491,8 +497,8 @@ async fn link(State(state):State<AppState>,req:Request)->Response{if let Err(err
 async fn patch_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let body=match object_body(req,MAX_REQUEST_BYTES).await{Ok(body)=>body,Err(error)=>return error};let patch:ComputerPatch=match serde_json::from_value(body){Ok(patch)=>patch,Err(_)=>return invalid("The computer patch is invalid")};match service.patch(&id,patch){Ok(record)=>Json(record).into_response(),Err(error)=>error.into_response()}}
 async fn revoke_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}match service(&state){Ok(service)=>match service.unlink(&id).await{Ok(())=>Json(json!({"deleted":true})).into_response(),Err(error)=>error.into_response()},Err(error)=>error}}
 async fn delete_computer(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{revoke_computer(State(state),HttpPath(id),req).await}
-async fn approve(State(state):State<AppState>,HttpPath(id):HttpPath<u64>,req:Request)->Response{let service=match nearby::service(&state,&req){Ok(service)=>service,Err(error)=>return error};match service.decide(id,true).await{Ok(())=>Json(json!({"approved":true})).into_response(),Err(error)=>error.into_response()}}
-async fn decline(State(state):State<AppState>,HttpPath(id):HttpPath<u64>,req:Request)->Response{let service=match nearby::service(&state,&req){Ok(service)=>service,Err(error)=>return error};match service.decide(id,false).await{Ok(())=>Json(json!({"declined":true})).into_response(),Err(error)=>error.into_response()}}
+async fn approve(State(state):State<AppState>,HttpPath(id):HttpPath<u64>,req:Request)->Response{let service=match nearby::service(&state,&req){Ok(service)=>service,Err(error)=>return error};match service.decide(id,true).await{Ok(Some(record))=>Json(record).into_response(),Ok(None)=>not_found().into_response(),Err(error)=>error.into_response()}}
+async fn decline(State(state):State<AppState>,HttpPath(id):HttpPath<u64>,req:Request)->Response{let service=match nearby::service(&state,&req){Ok(service)=>service,Err(error)=>return error};match service.decide(id,false).await{Ok(Some(_))=>not_found().into_response(),Ok(None)=>Json(json!({"declined":true})).into_response(),Err(error)=>error.into_response()}}
 async fn activity(State(state):State<AppState>,HttpPath(id):HttpPath<String>,req:Request)->Response{if let Err(error)=settings(&state,&req){return error}let Ok(service)=service(&state)else{return error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None)};let record=match service.record_by_id(&id){Ok(record)=>record,Err(error)=>return error.into_response()};let text=tokio::fs::read_to_string(service.state.config().state_dir.join("link").join("audit.jsonl")).await.unwrap_or_default();let events=text.lines().rev().filter_map(|line|serde_json::from_str::<Value>(line).ok()).filter(|event|event.get("computer").and_then(Value::as_str).is_none_or(|fp|fp==record.fingerprint)).take(100).collect::<Vec<_>>();Json(json!({"tasks":[],"events":events})).into_response()}
 
 fn internal(error:serde_json::Error)->LinkError{LinkError::new(ErrorCode::InternalError,format!("Could not encode response: {error}"))}

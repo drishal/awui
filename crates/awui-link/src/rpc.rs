@@ -12,6 +12,9 @@ use crate::{frame::{FrameError, FrameReader, write_frame}, protocol::{Envelope, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust { Pinned, Pairing }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NearbyState { Pending, Approved, Pinned, Retired }
+
 /// Later target packages inject this small JSON service boundary; no HTTP or harness types cross it.
 pub trait Host: Send + Sync + 'static {
     fn call(&self, method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>>;
@@ -134,6 +137,7 @@ pub struct RpcConnection {
     activity: Mutex<Instant>,
     bounds: RpcBounds,
     trust: Trust,
+    nearby: Mutex<NearbyState>,
     pairing_open: Arc<dyn Fn() -> bool + Send + Sync>,
     nearby_peer: Arc<dyn Fn([u8;32]) -> bool + Send + Sync>,
     outgoing_permits: Arc<Semaphore>,
@@ -142,6 +146,10 @@ pub struct RpcConnection {
     subscriptions: Mutex<PushReceivers>,
     writer: Mutex<Option<tokio::task::AbortHandle>>,
     peer_fingerprint: Option<[u8; 32]>,
+}
+
+impl NearbyState {
+    fn pairing(self) -> bool { self != Self::Pinned && self != Self::Retired }
 }
 
 impl RpcConnection {
@@ -154,7 +162,7 @@ impl RpcConnection {
         let (closed, _) = watch::channel(None);
         let connection = Arc::new(Self {
             next_id: AtomicU64::new(1), pending: Mutex::new(HashMap::new()), incoming: Mutex::new(HashMap::new()),
-            write_tx, done_tx, close_tx, closed, activity: Mutex::new(Instant::now()), bounds: config.bounds, trust: config.trust,
+            write_tx, done_tx, close_tx, closed, activity: Mutex::new(Instant::now()), bounds: config.bounds, trust: config.trust, nearby: Mutex::new(NearbyState::Pending),
             pairing_open: config.pairing_open.clone(), nearby_peer: config.nearby_peer.clone(), outgoing_permits: Arc::new(Semaphore::new(config.bounds.in_flight)), pending_ping: AtomicU64::new(0),
             peer_fingerprint: config.peer,
             streams: Mutex::new(HashMap::new()), subscriptions: Mutex::new(HashMap::new()), writer: Mutex::new(None),
@@ -220,13 +228,32 @@ impl RpcConnection {
 
 
     pub fn close(&self, reason: CloseReason) {
-        if self.close_reason().is_none() { let _ = self.closed.send(Some(reason.clone())); }
+        if self.close_reason().is_none() { self.retire_if_pairing(); let _ = self.closed.send(Some(reason.clone())); }
         let _ = self.close_tx.send(reason);
     }
     pub fn peer_fingerprint(&self) -> Option<[u8; 32]> { self.peer_fingerprint }
+    fn nearby_mode(&self) -> NearbyState { if self.trust == Trust::Pinned { NearbyState::Pinned } else { *self.nearby.lock().expect("nearby state lock poisoned") } }
+    /// Owner approval is not discovery. It authorizes this exact socket, once, while its window is open.
+    pub fn approve_nearby(&self, peer: [u8; 32]) -> Result<(), LinkError> {
+        let mut state = self.nearby.lock().expect("nearby state lock poisoned");
+        if self.trust != Trust::Pairing || self.peer_fingerprint != Some(peer) || self.is_closed() || !(self.pairing_open)() || *state != NearbyState::Pending { return Err(LinkError::new(ErrorCode::NotLinked, "This pairing request cannot be approved")); }
+        *state = NearbyState::Approved;
+        Ok(())
+    }
+    /// No window permission is needed after the one-shot owner decision has completed promotion.
+    pub fn promote_nearby(&self, peer: [u8; 32]) -> Result<(), LinkError> {
+        let mut state = self.nearby.lock().expect("nearby state lock poisoned");
+        if self.trust != Trust::Pairing || self.peer_fingerprint != Some(peer) || self.is_closed() || !(self.pairing_open)() || *state != NearbyState::Approved { return Err(LinkError::new(ErrorCode::NotLinked, "The approved pairing socket cannot be promoted")); }
+        *state = NearbyState::Pinned;
+        Ok(())
+    }
+    /// Closing an approved socket must never revoke its installed pinned transport record.
+    fn retire_if_pairing(&self) {
+        if self.trust == Trust::Pairing && self.nearby_mode() == NearbyState::Pending { *self.nearby.lock().expect("nearby state lock poisoned") = NearbyState::Retired; }
+    }
     /// `link.request.reply/decision` work only on a discovered requester's original socket.
-    pub fn permits_decision(&self)->bool {self.trust==Trust::Pairing&&self.peer_fingerprint.is_some_and(|fp|(self.nearby_peer)(fp))}
-    pub fn discovery_connection(&self)->bool {self.trust==Trust::Pairing&&self.peer_fingerprint.is_some_and(|fp|(self.nearby_peer)(fp))}
+    pub fn permits_decision(&self)->bool {self.nearby_mode()==NearbyState::Pending&&self.peer_fingerprint.is_some_and(|fp|(self.nearby_peer)(fp))}
+    pub fn discovery_connection(&self)->bool {self.nearby_mode()==NearbyState::Pending&&self.peer_fingerprint.is_some_and(|fp|(self.nearby_peer)(fp))}
     pub fn close_reason(&self) -> Option<CloseReason> { self.closed.borrow().clone() }
     pub fn is_closed(&self) -> bool { self.closed.borrow().is_some() }
     pub fn subscribe_closed(&self) -> watch::Receiver<Option<CloseReason>> { self.closed.subscribe() }
@@ -290,7 +317,7 @@ impl RpcConnection {
                 Some(joined) = calls.join_next() => {
                     if let Err(error) = joined && !error.is_cancelled() { eprintln!("awui-link: local handler failed: {error}"); }
                 }
-                _ = pings.tick(), if config.trust == Trust::Pinned => {
+                _ = pings.tick(), if self.nearby_mode() == NearbyState::Pinned => {
                     if self.age() >= config.intervals.dead { break CloseReason::Deadline; }
                     if self.pending_ping.load(Ordering::Relaxed) == 0 {
                         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -298,7 +325,7 @@ impl RpcConnection {
                         let _ = self.write_tx.send(Envelope::Request { id, m: "ping".into(), p: Value::Object(Default::default()) }).await;
                     }
                 }
-                _ = tokio::time::sleep_until(pairing_deadline), if config.trust == Trust::Pairing => {
+                _ = tokio::time::sleep_until(pairing_deadline), if self.nearby_mode().pairing() => {
                     break CloseReason::Io("unpinned pairing grace expired".into());
                 }
             }
@@ -335,7 +362,7 @@ impl RpcConnection {
         let Ok(method) = serde_json::from_value::<LinkMethod>(Value::String(method)) else {
             return self.answer(id, Err(LinkError::new(ErrorCode::MethodNotFound, "unknown link method"))).await;
         };
-        if self.trust == Trust::Pairing && (!matches!(method, LinkMethod::LinkHello | LinkMethod::LinkRedeem | LinkMethod::LinkRequest | LinkMethod::LinkRequestReply | LinkMethod::LinkRequestDecision) || !(self.pairing_open)()) {
+        if self.nearby_mode().pairing() && (!matches!(method, LinkMethod::LinkHello | LinkMethod::LinkRedeem | LinkMethod::LinkRequest | LinkMethod::LinkRequestReply | LinkMethod::LinkRequestDecision) || !(self.pairing_open)()) {
             return self.answer(id, Err(LinkError::new(ErrorCode::NotLinked, "the pairing window admits only hello, redeem, and request"))).await;
         }
         if method == LinkMethod::Ping { return self.answer(id, Ok(Value::Object(Default::default()))).await; }
@@ -346,13 +373,13 @@ impl RpcConnection {
             return self.answer(id,Err(LinkError::new(ErrorCode::Busy,"request capacity is exhausted"))).await;
         }
         let done=self.done_tx.clone();let host=host.clone();let peer=self.peer_fingerprint;
-        if self.trust==Trust::Pairing && method==LinkMethod::LinkRequest && host.supports_nearby() && let Some(peer)=peer {
+        if self.nearby_mode().pairing() && method==LinkMethod::LinkRequest && host.supports_nearby() && let Some(peer)=peer {
             let rpc=self.clone();
             let task=calls.spawn(async move {let result=host.nearby_request(peer,params,rpc).await;let _=done.send(Finished{id,result});id});
             self.incoming.lock().expect("rpc calls poisoned").insert(id,task);
             return;
         }
-        let task=if self.trust==Trust::Pinned && let Some(peer)=peer {
+        let task=if self.nearby_mode()==NearbyState::Pinned && let Some(peer)=peer {
             let rpc=self.clone();
             match method {
                 LinkMethod::SessionAttach => calls.spawn(async move {
@@ -371,7 +398,7 @@ impl RpcConnection {
         } else if method==LinkMethod::LinkRequest && let Some(peer)=peer && self.discovery_connection() {
             let rpc=self.clone();
             calls.spawn(async move {let result=host.nearby_request(peer,params,rpc).await;let _=done.send(Finished{id,result});id})
-        } else if self.trust==Trust::Pairing && matches!(method,LinkMethod::LinkRequestReply|LinkMethod::LinkRequestDecision) && let Some(peer)=peer && self.discovery_connection() {
+        } else if self.nearby_mode().pairing() && matches!(method,LinkMethod::LinkRequestReply|LinkMethod::LinkRequestDecision) && let Some(peer)=peer && self.discovery_connection() {
             calls.spawn(async move {
                 let result=match serde_json::from_value::<crate::protocol::LinkApprovalsRequest>(params) {Ok(request)=>host.nearby_decision(peer,request).await,Err(_)=>Err(LinkError::new(ErrorCode::InvalidParams,"the nearby decision payload does not match its method"))};
                 let _=done.send(Finished{id,result});id

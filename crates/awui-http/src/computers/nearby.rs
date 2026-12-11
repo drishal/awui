@@ -84,7 +84,7 @@ impl Computers {
         if self.manager.address().is_none() {self.manager.listen(self.settings.socket).await.map_err(|_|ComputerError::new(StatusCode::BAD_GATEWAY,"nearby_listener","Nearby discovery cannot start its temporary listener"))?;}
         self.manager.pairing_window().open();
         self.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").insert(peer,NearbySocket{rpc:rpc.clone(),words:response.words.clone(),address:computer.address,name:computer.name});
-        Ok(NearbyLinkResponse{id:0,words:response.words})
+        Ok(NearbyLinkResponse{words:response.words})
     }
     fn expire_nearby(&self){
         let ids={let mut pairing=self.pairing_lock();if let Some(pairing)=pairing.as_mut(){pairing.prune_nearby_requests(now_ms());pairing.nearby_requests().iter().map(|request|request.id).collect::<Vec<_>>()}else{Vec::new()}};
@@ -102,46 +102,35 @@ impl Computers {
         service.nearby.incoming.lock().expect("nearby incoming lock poisoned").insert(request.id,(request,words.clone(),rpc));
         Ok(serde_json::to_value(LinkRequestResponse{words}).map_err(internal)?)
     }
-    pub(crate) async fn decide(self:&Arc<Self>,id:u64,approve_now:bool)->Result<(),ComputerError>{
-        let (request,words,rpc)={
+    pub(crate) async fn decide(self:&Arc<Self>,id:u64,approve_now:bool)->Result<Option<Computer>,ComputerError>{
+        let (request,words,rpc,grant)={
             let mut pairing=self.pairing_lock();let Some(pairing)=pairing.as_mut()else{return Err(not_found())};
             pairing.prune_nearby_requests(now_ms());let request=pairing.take_nearby_request(id).ok_or_else(||not_found())?;
-            let (_,words,rpc)=self.nearby.incoming.lock().expect("nearby incoming lock poisoned").remove(&id).ok_or_else(||not_found())?;
-            (request,words,rpc)
+            let grant=pairing.grant();
+            let Some((_,words,rpc))=self.nearby.incoming.lock().expect("nearby incoming lock poisoned").remove(&id) else {return Err(not_found())};
+            (request,words,rpc,grant)
         };
         if awui_link::manager::parse_fingerprint(&request.fingerprint).is_none_or(|fp|sas_words(&fp,&self.manager.fingerprint())!=words || rpc.peer_fingerprint()!=Some(fp)) {
             return Err(ComputerError::new(StatusCode::FORBIDDEN,"words_mismatch","The nearby request does not match this computer's comparison words"));
         }
         if !approve_now {
             let _=rpc.request(LinkMethod::LinkRequestDecision,&LinkApprovalsRequest{id,words,grant:LinkGrant::default(),grants_to_you:LinkGrant::default()}).await;
+            self.manager.retire_nearby(&rpc);rpc.close(CloseReason::Closed);
+            self.pairing_lock().take();self.update_pairing_window();
             self.record(AuditEvent::new("link.nearby.decline").computer(request.fingerprint).outcome("deny"));
-            rpc.close(CloseReason::Closed);
-            self.pairing_lock().take();
-            self.manager.pairing_window().close();
-            self.advertisement_close();
-            self.expire_nearby();
-            rpc.close(CloseReason::Closed);
-            self.expire_nearby();
-            return Ok(());
+            return Ok(None);
         }
-        let peer=awui_link::manager::parse_fingerprint(&request.fingerprint).ok_or_else(||not_found())?;
-        let grant=self.pairing_lock().as_ref().ok_or_else(||not_found())?.grant();
-        let address:Option<SocketAddr>=None;
-        let record=ComputerRecord{id:request.fingerprint.clone(),name:request.name.clone(),fingerprint:request.fingerprint,grant:grant.clone(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:None};
-        match rpc.request_typed::<_,EmptyResponse>(LinkMethod::LinkRequestReply,&LinkApprovalsRequest{id,words,grant:grant.clone().into(),grants_to_you:run_joiner_grant().into()}).await {
-            Ok(response)=>{let _=response;
-                let mut computer=PeerComputer::new(peer,address.unwrap_or_else(||"127.0.0.1:0".parse().expect("literal loopback")));
-                computer.addresses=address.into_iter().collect();
-                computer.name=record.name.clone();
-                self.insert(record.clone())?;
-                self.manager.add_computer(computer);
-                self.pairing_lock().take();self.update_pairing_window();self.advertisement_close();
-                Ok(())
-            },
-            Err(error)=>Err(nearby_rpc_error(error)),
-        }
+        let record=ComputerRecord{id:request.fingerprint.clone(),name:request.name.clone(),fingerprint:request.fingerprint.clone(),grant:grant.clone(),created_at:now_ms()/1000,last_seen:None,revoked:false,paused:false,addresses:Vec::new(),outbound_grant:Some(run_joiner_grant())};
+        self.insert(record.clone())?;
+        if let Err(error)=self.manager.approve_nearby(&rpc) {let _=self.unlink(&request.fingerprint).await;return Err(nearby_rpc_error(error.into()));}
+        let reply=rpc.request_typed::<_,EmptyResponse>(LinkMethod::LinkRequestReply,&LinkApprovalsRequest{id,words,grant:grant.into(),grants_to_you:run_joiner_grant().into()}).await;
+        if let Err(error)=reply {let _=self.unlink(&request.fingerprint).await;return Err(nearby_rpc_error(error));}
+        if let Err(error)=self.manager.promote_nearby(&rpc) {let _=self.unlink(&request.fingerprint).await;return Err(nearby_rpc_error(error.into()));}
+        self.pairing_lock().take();self.update_pairing_window();self.manager.clear_nearby_permissions();
+        self.record(AuditEvent::new("link.nearby.approve").computer(request.fingerprint.clone()).outcome("allow"));
+        self.pairing_lock().take();self.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").clear();
+        self.view(&record).map(Some)
     }
-    fn advertisement_close(&self){self.nearby.advertisement.lock().expect("nearby advertisement lock poisoned").take();}
 }
 
 fn nearby_transport_error(_:awui_link::manager::ManagerError)->ComputerError{ComputerError::new(StatusCode::BAD_GATEWAY,"nearby_unreachable","The nearby computer could not be reached")}

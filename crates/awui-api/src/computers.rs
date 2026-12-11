@@ -98,7 +98,7 @@ pub struct NearbyComputerResponse {
 }
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
-pub struct NearbyLinkResponse {pub id:u64,pub words:[String;4]}
+pub struct NearbyLinkResponse {pub words:[String;4]}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

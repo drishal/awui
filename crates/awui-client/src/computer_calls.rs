@@ -14,6 +14,9 @@ impl Client {
     pub fn unlink_computer(&self, id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::revoke_computer(id)?, None)) }
     pub fn delete_computer(&self, id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::delete_computer(id), None)) }
     pub fn computer_activity(&self, id: &str) -> Result<serde_json::Value, ClientError> { self.decode(self.execute(api::endpoints::computer_activity(id), None)) }
+    pub fn nearby_computers(&self) -> Result<Vec<api::NearbyComputerResponse>, ClientError> { self.decode(self.execute(api::endpoints::nearby_computers(), None)) }
+    /// Show the owner the comparison words returned by the peer's open pairing window.
+    pub fn link_nearby_computer(&self, fingerprint: &str) -> Result<api::NearbyLinkResponse, ClientError> { self.decode(self.execute(api::endpoints::request_nearby_link(fingerprint)?, None)) }
     pub fn approve_link_request(&self, id: u64) -> Result<api::Computer, ClientError> { self.decode(self.execute(api::endpoints::approve_link_request(id)?, None)) }
     pub fn reject_link_request(&self, id: u64) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::reject_link_request(id)?, None)) }
     pub fn computer_presence(&self) -> Result<Vec<api::ComputerInfo>, ClientError> { self.decode(self.execute(api::endpoints::computer_presence(), None)) }
