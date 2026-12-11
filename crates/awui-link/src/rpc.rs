@@ -58,6 +58,9 @@ pub trait Host: Send + Sync + 'static {
 /// The target's request-level view of a TLS-authenticated caller. The default method keeps L1 hosts source-compatible.
 pub trait PeerHost: Send + Sync + 'static {
     fn call(&self, peer: [u8; 32], method: LinkMethod, params: Value) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>>;
+    fn call_id(&self, peer:[u8;32], method:LinkMethod, params:Value, id:u64) -> std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
+        self.call(peer, method, params)
+    }
     /// Pairing redemption only: the host holds the code secret and decides how to expose its pairing state.
     /// Ordinary dispatch never receives channel keying material; the default keeps unsupported hosts explicit.
     fn redeem(&self, _channel: RedeemChannel) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {

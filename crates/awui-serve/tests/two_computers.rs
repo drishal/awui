@@ -1027,6 +1027,66 @@ async fn receipt_open_revalidates_revoked_folder_without_starting_a_shell(){
     assert_eq!(l11_spawn_count(&computers),1);
 }
 
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_terminal_replays_binary_pages_then_ordered_zero_exit(){
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    use awui_link::protocol::*;
+    let computers=l11_fixture("retained-events",false).await;
+    let fp=fp_of_b(&computers).await;
+    let service=computers.a.app_state().computers().unwrap();
+    let folder=computers.root.join("b/allowed");
+    let id=service.call::<_,TermOpenResponse>(&fp,LinkMethod::TermOpen,&TermOpenRequest{cwd:folder.to_string_lossy().into(),cols:80,rows:24,client_request_id:None}).await.unwrap().term_id;
+    for command in ["printf 'retained-zero-exit\\n'; head -c 800000 /dev/zero\r"] {
+        service.call::<_,EmptyResponse>(&fp,LinkMethod::TermInput,&TermInputRequest{term_id:id.clone(),data:STANDARD.encode(command),viewer_id:None}).await.unwrap();
+    }
+    let mut attach=TermAttachRequest{term_id:id.clone(),after_seq:0,viewer_id:"retained-pages".into(),stream:None,wait:Some(false)};
+    let mut marker=false;let until=Instant::now()+Duration::from_secs(5);
+    while !marker {
+        let page=service.call::<_,TermAttachResponse>(&fp,LinkMethod::TermAttach,&attach).await.unwrap();
+
+        attach.after_seq=page.replayed;
+        marker=page.output.iter().any(|frame|String::from_utf8_lossy(&STANDARD.decode(&frame.data).unwrap()).contains("retained-zero-exit"));
+        assert!(Instant::now()<until);tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    service.call::<_,EmptyResponse>(&fp,LinkMethod::TermInput,&TermInputRequest{term_id:id.clone(),data:STANDARD.encode("exit 0\r"),viewer_id:None}).await.unwrap();
+    let deadline=Instant::now()+Duration::from_secs(12);
+    let mut binary=false;let mut after=0;let mut exit=None;let mut pages=0;
+    loop {
+        let page=service.call::<_,TermAttachResponse>(&fp,LinkMethod::TermAttach,&attach).await.unwrap();
+        assert!(page.fits_response());
+        assert!(page.output.windows(2).all(|pair|pair[0].seq < pair[1].seq));
+        assert!(page.output.iter().all(|frame|frame.seq > after));
+        after=page.replayed;
+        attach.after_seq=after;
+        pages+=1;
+        for frame in page.output {
+            if frame.is_exit(){assert_eq!(frame.code,Some(0));exit=Some(frame.seq);continue;}
+            assert!(exit.is_none(),"ordinary output followed exit(0)");
+            let bytes=STANDARD.decode(&frame.data).unwrap();
+            if bytes.contains(&0){binary=true;}
+        }
+        if exit.is_some() {break;}
+        assert!(Instant::now()<deadline,"binary stream did not end in a retained exit(0)");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(binary);assert!(pages >= 2);
+    assert!(attach.after_seq == exit.unwrap(), "the consumed page includes the distinct pending zero-exit sequence");
+    let repeat=service.call::<_,TermAttachResponse>(&fp,LinkMethod::TermAttach,&TermAttachRequest{after_seq:exit.unwrap(),..attach}).await.unwrap();
+    assert!(repeat.output.is_empty()&&repeat.replayed==exit.unwrap());
+    // Confirm the retained exit crosses remote_terminal.next into SSE even when it arrives between polls.
+    let workspace=l11_workspace(&computers.a,&folder).await;
+    let proxy=computers.a_client.terminal_create_remote(&workspace,&awui_client::RemoteTerminalTarget{computer:computers.a_client.computers().unwrap().computers.first().unwrap().id.clone(),cwd:folder.to_string_lossy().into_owned(),client_request_id:None},80,24).unwrap().id;
+    computers.a_client.terminal_write(&workspace,&proxy,"printf queued-proxy-marker; exit 0\r").unwrap();
+    let stream=std::thread::spawn({let client=computers.a_client.clone();let workspace=workspace.clone();let proxy=proxy.clone();move||{
+        let (mut stream,_stop)=awui_client::TerminalStream::open(&client,&workspace,&proxy).unwrap();
+        let deadline=Instant::now()+Duration::from_secs(5);
+        while Instant::now()<deadline {if let Ok(Some(frame))=stream.next_frame(){if frame.event=="exit" {return serde_json::from_str::<Value>(&frame.data).unwrap()["code"].as_i64()==Some(0);}}}
+        false
+    }}).join().unwrap();
+    assert!(stream,"terminal code 0 did not reach SSE");
+    service.call::<_,EmptyResponse>(&fp,LinkMethod::Ping,&EmptyRequest{}).await.unwrap();
+}
+
 fn adapter_workspace(root:&PathBuf,folder:&str)->awui_core::workspaces::WorkspaceInfo{let path=root.join(folder).canonicalize().unwrap();awui_core::workspaces::WorkspaceInfo{id:awui_core::workspaces::workspace_id(&path),name:path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default(),path:path.to_string_lossy().into_owned(),direnv:None}}
 fn session_handle(server:&Server,session:&str)->std::sync::Arc<awui_harness::chats::Chat>{
     let native=session.split_once(':').map(|(_,native)|native).unwrap_or(session);

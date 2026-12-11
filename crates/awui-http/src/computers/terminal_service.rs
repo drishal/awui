@@ -1,7 +1,7 @@
 //! Shared linked-terminal service: target grants, PTY fan-out, replay, and viewer cleanup.
 use std::{path::{Path, PathBuf}, sync::Arc};
 use awui_link::{grants::Grant, protocol::*};
-use super::{Computers, local_host::LocalComputerHost, terms};
+use super::{Computers, local_host::LocalComputerHost};
 
 impl Computers {
     pub(crate) fn fresh_terminal_grant(&self, caller: &str) -> Result<Grant, LinkError> {

@@ -1138,9 +1138,35 @@ pub struct TermAttachResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output: Vec<TermOutputFrame>,
 }
+impl TermAttachResponse {
+    /// Include the complete envelope and the worst-case request ID when sizing the response page.
+    pub fn fits_response(&self) -> bool {
+        serde_json::to_value(self).is_ok_and(|value| {
+            let envelope = Envelope::Response { id: u64::MAX, ok: true, r: Some(value), e: None };
+            serde_json::to_vec(&envelope).is_ok_and(|body| body.len() <= MAX_FRAME_BYTES)
+        })
+    }
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermOutputKind { #[default] Output, Exit }
+impl TermOutputKind { fn is_output(&self) -> bool { *self == Self::Output } }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TermOutputFrame { pub seq: u64, pub data: String, pub code: Option<i32> }
+pub struct TermOutputFrame {
+    pub seq: u64,
+    pub data: String,
+    pub code: Option<i32>,
+    /// An exit without a known code still has an explicit kind; old output JSON is unchanged.
+    #[serde(default, skip_serializing_if = "TermOutputKind::is_output")]
+    pub kind: TermOutputKind,
+}
+impl TermOutputFrame {
+    pub fn output(seq: u64, data: String) -> Self { Self { seq, data, code: None, kind: TermOutputKind::Output } }
+    pub fn exit(seq: u64, code: Option<i32>) -> Self { Self { seq, data: String::new(), code, kind: TermOutputKind::Exit } }
+    pub fn is_exit(&self) -> bool { self.kind == TermOutputKind::Exit || self.code.is_some() }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TermInfo {
@@ -1202,5 +1228,10 @@ pub trait LocalHost: Send + Sync {
     fn term_resize(&self, request: TermResizeRequest) -> HostFuture<'_, EmptyResponse>;
     fn term_close(&self, request: TermCloseRequest) -> HostFuture<'_, EmptyResponse>;
     fn term_attach(&self, request: TermAttachRequest) -> HostFuture<'_, TermAttachResponse>;
+    /// Actual RPC request id used by the concrete computer's pager. Non-terminal hosts need no paging changes.
+    fn term_attach_with_id(&self, request: TermAttachRequest, request_id: u64) -> HostFuture<'_, TermAttachResponse> {
+        let _ = request_id;
+        self.term_attach(request)
+    }
     fn term_list(&self) -> HostFuture<'_, TermListResponse>;
 }

@@ -29,14 +29,32 @@ impl RemoteTerminal {
         let id = format!("term-{computer}-{target}");
         Self { id, computer, target_id: target, viewer, seq: Arc::new(Mutex::new(0)), identity: Arc::new(()), opened_at }
     }
-    fn next(&self, seq: u64, payload: &Value, first: bool) -> Option<TerminalEvent> {
+    fn next(&self, frame: TermOutputFrame, _first: bool) -> Option<TerminalEvent> {
         let mut last = self.seq.lock().unwrap_or_else(|error| error.into_inner());
-        if payload.get("exited").and_then(Value::as_bool) == Some(true) { return Some(TerminalEvent::Exit(payload.get("code").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok()))); }
-        if seq <= *last { return None; }
-        *last = seq;
-        let data = STANDARD.decode(payload.get("data").and_then(Value::as_str).unwrap_or("")).ok()?;
-        let _ = first;
+        if frame.seq <= *last { return None; }
+        *last = frame.seq;
+        if frame.is_exit() { return Some(TerminalEvent::Exit(frame.code)); }
+        let data = STANDARD.decode(&frame.data).ok()?;
         Some(TerminalEvent::Data(data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_and_legacy_exits_are_typed_and_never_replayed_again() {
+        let terminal = RemoteTerminal::new("computer".into(), "target".into());
+        let data = STANDARD.encode(b"binary\0marker");
+        assert!(matches!(terminal.next(TermOutputFrame::output(2, data.clone()), true), Some(TerminalEvent::Data(bytes)) if bytes == b"binary\0marker"));
+        assert!(terminal.next(TermOutputFrame::output(2, data), true).is_none());
+        for frame in [TermOutputFrame::exit(3, Some(0)), serde_json::from_value(json!({"seq":4,"data":"","code":0})).unwrap(), TermOutputFrame::exit(5, None)] {
+            assert!(frame.is_exit());
+            assert!(matches!(terminal.next(frame, true), Some(TerminalEvent::Exit(_))));
+        }
+        assert!(terminal.next(TermOutputFrame::exit(5,None), true).is_none());
+        assert!(terminal.next(TermOutputFrame::output(2, STANDARD.encode("duplicate")), false).is_none());
     }
 }
 
@@ -140,9 +158,8 @@ async fn follow(service: &Arc<Computers>, terminal: &RemoteTerminal, sender: &mp
             sender.send(Ok(Bytes::from_static(notice))).await.map_err(|_| ())?;
         }
         for frame in response.output {
-            let exit = frame.code.is_some();
-            let seq = frame.seq;
-            let Some(event) = terminal.next(seq, &serde_json::to_value(&frame).unwrap_or_default(), replay) else { continue; };
+            let exit = frame.is_exit();
+            let Some(event) = terminal.next(frame, replay) else { continue; };
             let text = match event {
                 TerminalEvent::Data(bytes) => format!("event: {}\ndata: {}\n\n", if replay { "replay" } else { "terminal" }, json!({"text":String::from_utf8_lossy(&bytes)})),
                 TerminalEvent::Exit(code) => format!("event: exit\ndata: {}\n\n", json!({"code":code,"signal":null})),

@@ -56,23 +56,21 @@ impl LocalComputerHost {
         let cwd = service.terminal_path(&caller, &request.term_id)?;
         service.authorize_terminal(&caller, self, Some(&cwd)).await?;
         let (frames, mut lease, gap) = service.attach_for_poll(caller.clone(), &request)?;
-        let mut output: Vec<TermOutputFrame> = frames.into_iter().map(|frame| {
-            use base64::Engine as _;
-            TermOutputFrame { seq: frame.seq, data: base64::engine::general_purpose::STANDARD.encode(frame.data), code: None }
-        }).collect();
+        let mut output: Vec<TermOutputFrame> = frames.into_iter().map(|frame| frame.wire()).collect();
         if output.is_empty() && request.wait.unwrap_or(false) {
             // The proxy caller cancels at 20 s; answer early so this request cannot retain a lease.
             let event = tokio::time::timeout(TERMINAL_WAIT, lease.live.recv()).await.ok().flatten();
             if let Some(event) = event {
                 use base64::Engine as _;
                 match event {
-                    crate::terminal::TerminalEvent::Data(data) => output.push(TermOutputFrame { seq: request.after_seq + 1, data: base64::engine::general_purpose::STANDARD.encode(data), code: None }),
-                    crate::terminal::TerminalEvent::Exit(code) => output.push(TermOutputFrame { seq: request.after_seq + 1, data: String::new(), code }),
+                    crate::terminal::TerminalEvent::Data(data) => output.push(TermOutputFrame::output(request.after_seq + 1, base64::engine::general_purpose::STANDARD.encode(data))),
+                    crate::terminal::TerminalEvent::Exit(code) => output.push(TermOutputFrame::exit(request.after_seq + 1, code)),
                 }
             }
         }
         // Dropping the lease, including on cancellation, detaches only its own generation.
         drop(lease);
         Ok(TermAttachResponse { replayed: output.len() as u64, gap, output })
+
     }
 }
