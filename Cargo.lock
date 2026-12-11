@@ -285,12 +285,14 @@ dependencies = [
  "base64 0.22.1",
  "hkdf",
  "hmac",
+ "libc",
  "rand 0.9.5",
  "ring",
  "serde",
  "serde_json",
  "serde_norway",
  "sha2",
+ "signal-hook",
  "tokio",
 ]
 

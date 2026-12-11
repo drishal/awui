@@ -13,4 +13,5 @@ pub mod rpc;
 pub mod policy;
 pub mod serve;
 pub mod store;
+pub mod spawn;
 pub mod transport;

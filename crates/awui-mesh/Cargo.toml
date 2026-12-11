@@ -16,3 +16,9 @@ rand.workspace = true
 ring = { version = "0.17", features = ["std"] }
 hkdf = "0.12"
 hmac.workspace = true
+
+[dev-dependencies]
+signal-hook = "0.3"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
