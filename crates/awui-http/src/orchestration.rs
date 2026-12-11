@@ -40,7 +40,7 @@ pub struct ServerChatHost {
     operations: Arc<Mutex<Option<crate::operations::Operations>>>,
     waiting: Arc<Mutex<HashMap<String, watch::Receiver<Option<ChildSettled>>>>>,
     observers: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
-    pub service: std::sync::OnceLock<OrchestrationService>,
+    pub service: std::sync::Arc<std::sync::OnceLock<OrchestrationService>>,
 }
 
 impl ServerChatHost {
@@ -104,19 +104,21 @@ impl ChatHost for ServerChatHost {
                 workspace.path = tree.info.path.clone();
                 isolated = Some(awui_orchestrate::WorktreeIsolation { worktree_id: tree.info.id, branch: tree.info.branch, fork });
             }
-            // The bare explicit open disables inherited credentials and preserves read-only flags.
-            let child = if launch.link_origin.is_some() {
-                let service=self.service.get().cloned().expect("the live host is bound to its service");
+            let child = if let Some(service)=self.service.get().cloned() {
+                // Bind the exact token before the first child prompt can ask a decision.
                 let (token,url)=service.mint();
                 let mut options=adapter.open_options(Path::new(&workspace.path));
                 options.read_only=launch.read_only;
                 options.tool_env=Some(vec![("AWUI_ORCH_TOKEN".into(),token),("AWUI_ORCH_URL".into(),url),("AWUI_ORCH_TOOLS_FILE".into(),service.catalogue_file().to_string_lossy().into_owned())]);
-                self.chats.create_with_options(adapter.as_ref(),workspace.clone(),None,Vec::new(),Some(options))
-            } else {self.chats.create_bare(adapter.as_ref(), workspace.clone(), launch.read_only)};
+                let child=self.chats.create_with_options(adapter.as_ref(),workspace.clone(),None,Vec::new(),Some(options));
+                service.register_chat(&child.chat_id);
+                child
+            } else if launch.link_origin.is_some() { unreachable!("linked spawns always have their owning service") } else {
+                self.chats.create_bare(adapter.as_ref(),workspace.clone(),launch.read_only)
+            };
             child.hide();
-            if let Some(link_origin)=launch.link_origin.clone() {
-                child.set_lineage(json!({"kind":"delegate","linkOrigin":link_origin,"remainingDepth":launch.remaining_depth,"parentTitle":launch.parent_chat_id.title}));
-                if let Some(service)=self.service.get().cloned(){service.register_chat(&child.chat_id);}
+            if launch.link_origin.is_some() {
+                child.set_lineage(json!({"kind":"delegate","linkOrigin":launch.link_origin.clone(),"remainingDepth":launch.remaining_depth,"parentTitle":launch.parent_chat_id.title}));
             } else {
                 child.set_lineage(json!({"kind":"delegate", "parentChatId":launch.parent_chat_id.chat_id.to_string(), "parentTitle":launch.parent_chat_id.title.clone(), "depth":launch.parent_chat_id.depth + 1}));
             }
@@ -493,7 +495,7 @@ impl OrchestrationService {
             return self.review_of(chat,task).await;
         }
         let (limits, roles) = self.settings();
-        let mut context = self.context(chat).await;
+        let mut context = self.context(chat.clone()).await;
         context.limits = limits;
         context.roles = roles;
         let mut decisions=self.inner.decisions.lock().await;
@@ -507,7 +509,7 @@ impl OrchestrationService {
                 task.activity=host.activity_text();
             }
         }
-        let result = tools::dispatch(ToolCall { name, arguments }, &mut *engine, &context, &mut services).await;
+        let result = tools::dispatch(ToolCall { name: name.clone(), arguments }, &mut *engine, &context, &mut services).await;
         let effects = engine.take_effects();
         if result.is_ok() { let output=std::mem::take(&mut services.plans); *plans=output;plans.persist(&context.caller).await?; }
         drop(plans);
@@ -519,6 +521,10 @@ impl OrchestrationService {
         self.observe_children(children).await;
         self.announce().await;
         self.dispatch_effects(effects).await;
+        self.announce().await;
+        if name=="request_decision" && let Ok(output)=&result
+            && let Some(request)=output.data.get("gateRequest") { self.publish_gate(&context.caller.chat_id,request).await; }
+        self.refresh_decision_task(&chat).await;
         self.announce().await;
         result
     }
@@ -580,7 +586,11 @@ impl OrchestrationService {
         let outcome = tools::dispatch(ToolCall::new("request_decision", serde_json::json!({"question":"Keep this decision?", "decisionId":"restart"})), &mut *engine, &child_context, &mut services).await;
         drop(engine);
         if let Some(store) = services.decisions { *decisions = store; }
-        match outcome { Ok(output) => Ok(output.data), Err(error) => Err(error) }
+        match outcome { Ok(output) => {
+            if let Some(request)=output.data.get("gateRequest") { self.publish_gate(&child_context.caller.chat_id,request).await; }
+            let child=self.host_child(child_context.caller.chat_id).await?;self.refresh_decision_task(&child).await;
+            self.announce().await;
+            Ok(output.data) }, Err(error) => Err(error) }
     }
 
     async fn host_child(&self, id: ChatId) -> Result<Arc<Chat>, OrchestrationError> {
@@ -710,6 +720,7 @@ impl OrchestrationService {
         let session = chat.session_id();
         let views = tasks.into_iter().filter(|task|task.parent_chat_id.as_str()==chat.chat_id || session.as_ref().is_some_and(|session|task.parent_session_id.as_ref().is_some_and(|id|id.as_str()==session))).map(|task|serde_json::to_value(task.view()).unwrap_or(Value::Null)).collect();
         chat.replace_delegated(views,false);
+        self.restore_pending_decisions(chat).await;
     }
     pub async fn sync_chat(&self, chat: &Arc<Chat>) { self.announce().await; let _ = chat; }
     pub async fn latest_plan(&self,chat:Arc<Chat>)->Result<Option<awui_orchestrate::plan_store::StoredPlan>,OrchestrationError>{let context=self.context(chat).await;Ok(self.inner.plans.lock().await.latest_for(&context.caller).cloned())}
@@ -765,6 +776,68 @@ impl OrchestrationService {
         Ok(self.inner.proposals.get_or_init(||crate::proposal_tools::Proposals::new(root,operations.board)))
     }
     pub async fn answer_proposal(&self,chat:Arc<Chat>,request_id:&str,answer:&Value)->bool {match self.proposals(){Ok(proposals)=>proposals.answer(chat,request_id,answer).await,Err(_)=>false}}
+    /// A record becomes a normal request only on the worker's own chat.
+    async fn publish_gate(&self,id:&ChatId,request:&Value){
+        let Some(chat)=self.inner.host.chats.get(id.as_str()) else{return};
+        let Some(id)=request.get("id").and_then(Value::as_str) else{return};
+        let Some(kind)=request.get("kind").and_then(Value::as_str).filter(|kind|matches!(*kind,"select"|"confirm"|"input"|"editor"|"form")) else{return};
+        if chat.pending_requests().iter().any(|pending|pending.get("id").and_then(Value::as_str)==Some(id)){return}
+        let request=awui_harness::types::InteractionRequest{id:id.to_string(),kind:kind.to_string(),title:request.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),message:request.get("message").and_then(Value::as_str).map(str::to_string),options:request.get("options").and_then(Value::as_array).map(|options|options.iter().filter_map(|option|option.as_str().map(str::to_string)).collect()),option_details:None,secret:None,created_at:request.get("createdAt").and_then(Value::as_i64).unwrap_or_else(now_ms)};
+        chat.publish_orchestration_event(awui_harness::types::HarnessEvent::Request(request));
+    }
+    /// Pending questions stay pending across a restart; their owner is the native session.
+    pub async fn restore_pending_decisions(&self,chat:&Arc<Chat>){
+        let pending={self.inner.decisions.lock().await.decisions().iter().filter(|decision|decision.state==awui_orchestrate::decisions::DecisionState::Pending&&(decision.child_chat_id.as_ref().is_some_and(|id|id.as_str()==chat.chat_id)||decision.child_session_id.as_ref().is_some_and(|session|Some(session.as_str())==chat.session_id().as_deref()))).cloned().collect::<Vec<_>>()};
+        if pending.is_empty(){return}
+        let existing=chat.pending_requests();let session=chat.session_id();let child=ChatId::parse(&chat.chat_id).ok();
+        for decision in pending {
+            let request=awui_orchestrate::decisions::gate_request_of(&decision);
+            if existing.iter().any(|pending|pending.get("id").and_then(Value::as_str)==Some(request.id.as_str())){continue}
+            if let Some(child)=child.as_ref()
+                && self.inner.decisions.lock().await.rebind_child(&decision.id,child,session.as_deref()) {
+                let mut engine=self.inner.engine.lock().await;
+                if let Some(task)=engine.ledger.task_mut(&decision.task_id){task.child_chat_id=Some(child.clone());let _=engine.save().await;}
+            }
+            self.publish_gate(&ChatId::parse(&chat.chat_id).unwrap(),&serde_json::to_value(request).unwrap_or(Value::Null)).await;
+        }
+        self.refresh_decision_task(chat).await;
+    }
+    /// Persist the human answer before consuming the visible question. A refusal keeps it.
+    pub async fn answer_decision(&self,chat:&Chat,request_id:&str,answer:&Value,denial_reason:Option<&str>)->Result<bool,String>{
+        let request=chat.pending_requests().into_iter().find(|request|request.get("id").and_then(Value::as_str)==Some(request_id)).ok_or_else(||"This request was already answered or cancelled".to_string())?;
+        let answer=match answer.get("kind").and_then(Value::as_str) {
+            Some("confirm")=>awui_orchestrate::decisions::InteractionAnswer::Confirm{confirmed:answer.get("confirmed").and_then(Value::as_bool).unwrap_or(false)},
+            Some("select")=>awui_orchestrate::decisions::InteractionAnswer::Select{value:answer.get("value").and_then(Value::as_str).unwrap_or("").to_string()},
+            Some("input")=>awui_orchestrate::decisions::InteractionAnswer::Input{value:answer.get("value").and_then(Value::as_str).unwrap_or("").to_string()},
+            Some("editor")=>awui_orchestrate::decisions::InteractionAnswer::Editor{value:answer.get("value").and_then(Value::as_str).unwrap_or("").to_string()},
+            Some("form")=>awui_orchestrate::decisions::InteractionAnswer::Form{data:answer.get("data").and_then(Value::as_object).cloned().unwrap_or_default().into_iter().collect()},
+            _=>awui_orchestrate::decisions::InteractionAnswer::Cancel,
+        };
+        let outcome=match &answer {
+            awui_orchestrate::decisions::InteractionAnswer::Confirm{confirmed}=>if *confirmed{"Approved".to_string()}else{"Denied".to_string()},
+            awui_orchestrate::decisions::InteractionAnswer::Select{value}=>format!("Chose “{value}”"),
+            awui_orchestrate::decisions::InteractionAnswer::Form{..}=>"Submitted".to_string(),
+            awui_orchestrate::decisions::InteractionAnswer::Cancel=>"Dismissed".to_string(),
+            _=>if request.get("kind").and_then(Value::as_str)==Some("editor"){"Edited".to_string()}else{"Answered".to_string()},
+        };
+        let child=ChatId::parse(&chat.chat_id).map_err(|_|"The worker's chat id is invalid".to_string())?;
+        let mut decisions=self.inner.decisions.lock().await;
+        decisions.answer(request_id,&child,answer,outcome,denial_reason.map(str::to_string),now_ms()).map_err(|error|error.to_string())?;
+        drop(decisions);
+        self.refresh_decision_task(chat).await;
+        Ok(true)
+    }
+    async fn refresh_decision_task(&self,chat:&Chat){
+        let Some(child)=ChatId::parse(&chat.chat_id).ok() else{return};
+        let mut engine=self.inner.engine.lock().await;
+        let Some(id)=engine.task_by_child(&child).map(|task|task.id.clone()) else{return};
+        let pending={self.inner.decisions.lock().await.pending_for_task(&id).into_iter().next().cloned()};
+        if let Some(task)=engine.ledger.task_mut(&id)
+            && task.state.is_live() {
+            task.state=if let Some(decision)=pending{task.asking=Some(decision.question);awui_orchestrate::TaskState::WaitingForUser}else{task.asking=None;awui_orchestrate::TaskState::Working};
+            if let Err(error)=engine.save().await{(self.inner.log)(&format!("orchestration decision state: {error}"));}
+        }
+    }
     pub async fn restore_proposals(&self,chat:&Arc<Chat>){
         let bot=chat.bot_identity().and_then(|(id,_,_)|self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).as_ref().and_then(|ops|ops.board.bot(&id)));
         if let Ok(memory)=self.memory_tools(){memory.restore(chat,bot).await;}
@@ -865,17 +938,26 @@ mod tests {
     async fn pending_ask_persists_between_service_instances() {
         let root = std::env::temp_dir().join(format!("awui-o3b-restart-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root); std::fs::create_dir_all(&root).unwrap();
-        let (_chats, service, parent, _adapter) = fake_host(&root).await;
-        let started = service.call(parent.clone(), "delegate_task".into(), json!({"brief":"inspect"})).await.unwrap();
-        let id = started.data["id"].as_str().unwrap();
-        let child_caller = service.ask_decision_once(parent.clone(), id).await.unwrap();
-        assert!(child_caller["decision"]["state"].as_str().is_some());
-        let (chats, adapter, _, root2) = (Arc::new(Chats::new()), awui_harness::fake::FakeAdapter::default(), (), root);
-        let continued = OrchestrationService::open(chats, vec![Arc::new(adapter)], &root2, 4977, Arc::new(||(OrchestrationLimits::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
-        let decisions = continued.all_decisions().await;
-        assert_eq!(decisions.len(), 1);
-        assert_eq!(decisions[0].state, awui_orchestrate::decisions::DecisionState::Pending);
-        let _ = std::fs::remove_dir_all(root2);
+        let child=awui_orchestrate::types::ChatId::parse("old-child").unwrap();
+        let old_session=awui_orchestrate::SessionId::parse("fake:old-worker").unwrap();
+        let task=awui_orchestrate::TaskId::parse("restart1").unwrap();
+        let record=awui_orchestrate::decisions::StoredDecision{id:awui_harness::chats::uuid_v4(),decision_id:"restart".into(),task_id:task.clone(),parent_chat_id:awui_orchestrate::types::ChatId::parse("parent").unwrap(),child_chat_id:Some(child),child_session_id:Some(old_session),question:"Continue with this migration?".into(),message:None,kind:awui_orchestrate::decisions::DecisionKind::Confirm,options:Vec::new(),state:awui_orchestrate::decisions::DecisionState::Pending,answer:None,outcome:None,denial_reason:None,created_at:10,answered_at:None};
+        awui_orchestrate::decisions::DecisionStore::new(Some(root.join("orchestration/decisions.json"))).ask(record.clone(),10).unwrap();
+        let chats=Arc::new(Chats::new());chats.set_self();
+        let adapter:Arc<dyn Adapter>=Arc::new(awui_harness::fake::FakeAdapter::default());
+        let continued=OrchestrationService::open(chats.clone(),vec![adapter.clone()],&root,4977,Arc::new(||(OrchestrationLimits::default(),Vec::new())),Arc::new(|_|{})).await.unwrap();
+        assert_eq!(continued.all_decisions().await[0].state,awui_orchestrate::decisions::DecisionState::Pending);
+        let reopened=chats.create_with_options(adapter.as_ref(),WorkspaceInfo{id:"project".into(),path:root.to_string_lossy().into(),name:"root".into(),direnv:None},Some("old-worker"),Vec::new(),None);
+        assert_ne!(reopened.chat_id,"old-child");
+        continued.restore_pending_decisions(&reopened).await;
+        let expected=format!("dc-{}",record.id);
+        assert_eq!(reopened.pending_requests()[0]["id"],expected);
+        continued.answer_decision(&reopened,&expected,&json!({"kind":"confirm","confirmed":true}),None).await.unwrap();
+        reopened.answer(&expected,json!({"kind":"confirm","confirmed":true}),None).unwrap();
+        assert_eq!(continued.all_decisions().await[0].answer,Some(awui_orchestrate::decisions::InteractionAnswer::Confirm{confirmed:true}));
+        assert_eq!(continued.all_decisions().await[0].outcome.as_deref(),Some("Approved"));
+        assert_eq!(continued.all_decisions().await[0].child_chat_id,awui_orchestrate::types::ChatId::parse(&reopened.chat_id).ok());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test(flavor="multi_thread",worker_threads=2)]

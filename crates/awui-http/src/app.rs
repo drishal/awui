@@ -4158,6 +4158,27 @@ pub(crate) async fn answer_request(
     let Some(chat) = state.chats().get(&id) else {
         return error_response(StatusCode::NOT_FOUND, "not_found", "Chat not found", None);
     };
+    if request_id.starts_with("dc-") && !request_id.starts_with("dc-pr-") {
+        if state.orchestration().is_some()
+            && denial_reason.is_none()
+            && matches!(chat.pending_requests().iter().find(|request|request.get("id").and_then(Value::as_str)==Some(request_id.as_str())),Some(request) if request.get("kind").and_then(Value::as_str)==Some("confirm"))
+            && answer.get("confirmed").and_then(Value::as_bool)==Some(false) {
+            return error_response(StatusCode::BAD_REQUEST,"bad_denial_reason","A denied decision needs the person's corrective reason",None);
+        }
+        if let Some(service)=state.orchestration() {
+            match service.answer_decision(&chat,&request_id,&answer,denial_reason.as_deref()).await {
+                Ok(true) => return match chat.answer_local(&request_id,answer.clone(),denial_reason.as_deref()){
+                    Ok(outcome)=>Json(json!({"outcome":outcome})).into_response(),
+                    Err((status,code,message))=>error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),code,message,None),
+                },
+                Ok(false)=>{}
+                Err(message)=>{
+                    let (status,code)=if message.starts_with("invalid_request: "){(StatusCode::BAD_REQUEST,"invalid_request")}else if message.starts_with("store_failed: "){(StatusCode::INTERNAL_SERVER_ERROR,"store_failed")}else if message.starts_with("not_your_decision: "){(StatusCode::CONFLICT,"not_your_decision")}else{(StatusCode::CONFLICT,"request_resolved")};
+                    return error_response(status,code,message.split_once(": ").map(|(_,reason)|reason).unwrap_or(&message),None)
+                },
+            }
+        }
+    }
     if request_id.starts_with("dc-pr-") {
         if let Some(service)=state.orchestration(){
             if service.pr_answer(&chat,&request_id,&answer).await{

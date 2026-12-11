@@ -1169,7 +1169,7 @@ impl Chat {
             }
             outcome
         };
-        if !request_id.starts_with("rtn-") && !request_id.starts_with("dc-pr-") { self.live.respond(request_id, answer.clone()); }
+        if !request_id.starts_with("rtn-") && !request_id.starts_with("dc-") { self.live.respond(request_id, answer.clone()); }
         let mut resolved = json!({ "type": "request_resolved", "requestId": request_id, "outcome": outcome });
         if let Some(reason) = denial_reason {
             resolved["denialReason"] = Value::String(reason.to_string());
@@ -1212,6 +1212,8 @@ impl Chat {
     /// source of conversation events; owui's own review cards use this deliberately small door.
     pub fn publish_orchestration_event(&self, event: crate::types::HarnessEvent) { self.apply(event); }
     pub fn orchestration_token(&self) -> Option<String> { self.orchestration_token.lock().ok()?.clone() }
+    /// A resumed worker's new scoped token is server metadata, not a harness credential.
+    pub fn orchestration_slot(&self)->&std::sync::Mutex<Option<String>> { &self.orchestration_token }
     /// Set the model the next run starts on, as the composer's picker does.
     pub fn set_model(&self, model: &str) {
         self.apply(HarnessEvent::Config { config: serde_json::json!({ "model": model }) });

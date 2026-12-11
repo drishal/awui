@@ -76,3 +76,41 @@ async fn streamable_mcp_uses_bearer_auth_and_returns_its_catalogue() {
     let (status,wrong)=request(&app,"POST","/api/orchestration/mcp",Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),true,Some("bad")).await;assert_eq!(status,401);assert_eq!(wrong["code"],"bad_orch_token");
     std::fs::remove_dir_all(app.root.clone()).unwrap();
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn local_decision_answers_persist_before_the_question_closes(){
+    let app=start().await;let parent=token(&app);
+    let (_,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;
+    let worker=app.credentials.lock().unwrap().last().and_then(|record|record.iter().find_map(|(name,value)|(name=="AWUI_ORCH_TOKEN").then(||value.clone()))).expect("worker token");
+    assert_ne!(worker,parent,"each worker has its own scoped token");
+    let (status,pending)=call(&app,&worker,"request_decision",json!({"question":"Which approach?","kind":"select","options":["Expand","Big bang"],"decisionId":"choice"})).await;
+    assert_eq!(status,200,"{pending}");
+    let id=pending["data"]["gateRequest"]["id"].as_str().unwrap().to_string();
+    let (_,tasks)=request(&app,"GET",&format!("/api/chats/{}/tasks",app.parent.chat_id),None,false,None).await;
+    let child=tasks["tasks"].as_array().unwrap().iter().find(|task|task["id"]==started["data"]["id"]).unwrap()["childChatId"].as_str().unwrap().to_string();
+    let (_,chat)=request(&app,"GET",&format!("/api/chats/{child}"),None,false,None).await;
+    let choice=chat["items"].as_array().unwrap().iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==id).unwrap()["request"]["options"][0].as_str().unwrap().to_string();
+    let (status,_)=request(&app,"POST",&format!("/api/chats/{child}/requests/{id}"),Some(json!({"answer":{"kind":"select","value":choice}})),false,None).await;
+    assert_eq!(status,200);
+    let recorded:Value=serde_json::from_str(&std::fs::read_to_string(app.root.join("state/orchestration/decisions.json")).unwrap()).unwrap();
+    assert_eq!(recorded["decisions"][0]["state"],"answered");
+    let (status,retry)=call(&app,&worker,"request_decision",json!({"question":"Which approach?","decisionId":"choice"})).await;
+    assert_eq!(status,200,"{retry}");assert_eq!(retry["data"]["state"],"answered");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn decision_denial_has_a_reason_and_leaves_a_refused_card_pending(){
+    let app=start().await;let parent=token(&app);
+    let (_,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;
+    let worker=app.credentials.lock().unwrap().last().and_then(|record|record.iter().find_map(|(name,value)|(name=="AWUI_ORCH_TOKEN").then(||value.clone()))).unwrap();
+    let (_,pending)=call(&app,&worker,"request_decision",json!({"question":"Rewrite the parser?","decisionId":"choice"})).await;
+    let id=pending["data"]["gateRequest"]["id"].as_str().unwrap().to_string();
+    let (_,tasks)=request(&app,"GET",&format!("/api/chats/{}/tasks",app.parent.chat_id),None,false,None).await;
+    let child=tasks["tasks"].as_array().unwrap().iter().find(|task|task["id"]==started["data"]["id"]).unwrap()["childChatId"].as_str().unwrap().to_string();
+    let (bad,_)=request(&app,"POST",&format!("/api/chats/{child}/requests/{id}"),Some(json!({"answer":{"kind":"confirm","confirmed":false}})),false,None).await;
+    assert_eq!(bad,400);
+    let (status,_)=request(&app,"POST",&format!("/api/chats/{child}/requests/{id}"),Some(json!({"answer":{"kind":"confirm","confirmed":false},"denialReason":"Keep the existing assertion and explain why."})),false,None).await;
+    assert_eq!(status,200);
+    let (status,retry)=call(&app,&worker,"request_decision",json!({"question":"Rewrite the parser?","decisionId":"choice"})).await;
+    assert_eq!(status,200,"{retry}");assert_eq!(retry["data"]["decision"]["denialReason"],"Keep the existing assertion and explain why.");
+}

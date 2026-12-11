@@ -190,6 +190,14 @@ impl DecisionStore {
         if let Err(error) = self.save(now) { self.decisions.remove(0); return Err(error); }
         Ok(&self.decisions[0])
     }
+    /// Only a native-session match can give a reopened chat the unanswered card.
+    pub fn rebind_child(&mut self,id:&str,child:&ChatId,session:Option<&str>)->bool{
+        let Some(index)=self.decisions.iter().position(|decision|decision.id==id)else{return false};
+        if !session.is_some_and(|session|self.decisions[index].child_session_id.as_ref().is_some_and(|owned|owned.as_str()==session)){return false}
+        if self.decisions[index].child_chat_id.as_ref()==Some(child){return true}
+        if self.decisions[index].state==DecisionState::Answered{return false}
+        self.decisions[index].child_chat_id=Some(child.clone());true
+    }
     /// Only the first answer through the worker's own chat wins. A denial is not completed
     /// without the person's corrective reason; it cannot be replaced by an inferred approval.
     pub fn answer(&mut self, request_id: &str, child: &ChatId, answer: InteractionAnswer, outcome: String, denial_reason: Option<String>, now: i64) -> Result<DecisionView, DecisionError> {
