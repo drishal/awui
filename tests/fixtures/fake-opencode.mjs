@@ -268,6 +268,25 @@ async function turn(s, text) {
     await step([{ text: `You chose ${chosen}` }]);
     return r.stop;
   }
+  // A form left pending across a reopen: it is created on the session, not answered by
+  // this turn, so a chat reopened on the session re-asks its cards (`reopenRequests`).
+  if (/waitform/.test(text)) {
+    const form = pendingForm(s);
+    r.pending.set(form.id, { form, resolve: () => {} });
+    emit("form.created", { form }, s.location.directory);
+    await step([{ text: "Waiting for your form" }]);
+    return r.stop;
+  }
+  // The same form announced twice in one turn: the second announce is a replay, and the
+  // chat must not stack its cards twice (the duplicate guard in opencode.rs).
+  if (/waittwice/.test(text)) {
+    const form = pendingForm(s);
+    r.pending.set(form.id, { form, resolve: () => {} });
+    emit("form.created", { form }, s.location.directory);
+    emit("form.created", { form }, s.location.directory);
+    await step([{ text: "Waiting for your form" }]);
+    return r.stop;
+  }
   if (/slow/.test(text)) {
     await step([{ text: Array.from({ length: 30 }, (_, i) => `${i + 1} `).join(""), chunks: Array.from({ length: 30 }, (_, i) => `${i + 1} `) }]);
     // A steer waits for the step's end, as OpenCode's does.
@@ -369,6 +388,28 @@ async function subagent(parent, callId, input) {
   emit("session.execution.succeeded", { sessionID: child });
   save();
   return { child, text };
+}
+
+/** The one-field form the `waitform` scenario leaves pending on the session. */
+function pendingForm(s) {
+  return {
+    id: id("frm"),
+    sessionID: s.id,
+    title: "Questions",
+    metadata: { kind: "question" },
+    fields: [
+      {
+        key: "q0",
+        title: "Indentation",
+        description: "Tabs or spaces?",
+        type: "string",
+        options: [
+          { value: "Tabs", label: "Tabs", description: "Indent with tabs" },
+          { value: "Spaces", label: "Spaces", description: "Indent with spaces" },
+        ],
+      },
+    ],
+  };
 }
 
 async function form(s) {

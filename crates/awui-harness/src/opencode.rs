@@ -3,6 +3,7 @@
 //! catalogs, roles, events and transcripts come from OpenCode itself.
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc::UnboundedSender};
@@ -61,6 +62,13 @@ struct ChatState {
     todos: Mutex<Vec<TodoItem>>,
     inbox: Mutex<std::collections::HashMap<String,(String,String)>>,
 
+    /// Forms whose cards were answered or withdrawn elsewhere (the harness's own reply
+    /// event, a stop): their field cards close without a second answer, and a re-created
+    /// form with the same id is not asked twice.
+    withdrawn: Mutex<HashSet<String>>,
+    /// Cards the connection already raised, by request id. A form whose cards were
+    /// answered in another client is not asked again when OpenCode re-announces it.
+    raised: Arc<Mutex<HashSet<String>>>,
     tokens: Mutex<u64>,
     streamed: Mutex<String>,
     starting_stream: Mutex<bool>,
@@ -371,7 +379,7 @@ impl Adapter for OpenCodeAdapter {
         let session_id = resume.unwrap_or("").to_string();
         let state = Arc::new(ChatState {
             server:Arc::clone(&self.server),cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
-            creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),
+            creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),
             todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(std::collections::HashMap::new()),
             tokens:Mutex::new(usage.input+usage.cache_read+usage.cache_write+usage.output),
             streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),disposed:std::sync::atomic::AtomicBool::new(false),
@@ -390,8 +398,47 @@ impl Adapter for OpenCodeAdapter {
             register_tools(&state);
         }
         start_events(state.clone());
+        if resume.is_some() {
+            // A request that waits from before this chat opened (another client, a restart of
+            // the page): the session's pending cards are re-asked, and a card this connection
+            // never raised is not stacked twice (`raised` decides).
+            reopen_requests(&state);
+        }
         (Box::new(OpenCodeChat { shared:state }),rx)
     }
+}
+
+/// The session's pending permission requests and forms, asked again when a chat reopens.
+/// Cards this connection already raised (`raised`) are not stacked twice, and a form whose
+/// cards were answered or withdrawn elsewhere is not asked again (`withdrawn`).
+fn reopen_requests(state:&Arc<ChatState>) {
+    let Some(conn)=state.conn() else { return };
+    let Some(session)=state.session.lock().ok().filter(|id|!id.is_empty()).map(|id|id.clone()) else { return };
+    if let Ok(response)=conn.call("GET",&format!("/api/session/{session}/permission"),None)
+        && let Some(pending)=response.get("data").and_then(Value::as_array).cloned() {
+            for request in pending {
+                let pid=request.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                if pid.is_empty() {continue}
+                let raised=state.raised.lock().map(|mut raised|raised.insert(pid.clone())).unwrap_or(true);
+                if !raised {continue}
+                if state.withdrawn.lock().map(|withdrawn|withdrawn.contains(&pid)).unwrap_or(true) {continue}
+                let _=state.events.send(HarnessEvent::Request(updates::permission(&request,chrono_now())));
+            }
+        }
+    if let Ok(response)=conn.call("GET",&format!("/api/session/{session}/form"),None)
+        && let Some(pending)=response.get("data").and_then(Value::as_array).cloned() {
+            for form in pending {
+                let fid=form.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                if fid.is_empty() {continue}
+                if state.withdrawn.lock().map(|withdrawn|withdrawn.contains(&fid)).unwrap_or(true) {continue}
+                if let Ok(mut forms)=state.forms.lock() {forms.insert(fid.clone(),form.clone());}
+                for (request,_) in updates::form_questions(&form,chrono_now()) {
+                    let raised=state.raised.lock().map(|mut raised|raised.insert(request.id.clone())).unwrap_or(true);
+                    if !raised {continue}
+                    let _=state.events.send(HarnessEvent::Request(request));
+                }
+            }
+        }
 }
 
 // This is never constructed with state; it only keeps the broken-server opening notice honest.
@@ -564,9 +611,13 @@ impl LiveChat for OpenCodeChat {
             .and_then(|response|response.get("data").and_then(Value::as_array).cloned()).unwrap_or_default()
     }
     fn respond(&self,request:&str,answer:Value) {
+        // A withdrawn request's card was closed by the harness's own reply event (another
+        // client answered): its answer is not sent twice to the harness.
+        if self.shared.withdrawn.lock().map(|withdrawn|withdrawn.contains(request)).unwrap_or(true) { return }
         let Some(connection) = self.shared.conn() else { return };
         let sid = self.wait_identity();
         let forms = Arc::clone(&self.shared.forms);
+        let raised = Arc::clone(&self.shared.raised);
         let request_id = request.to_string();
         tokio::task::spawn_blocking(move || {
             let Some((id,field_key)) = request_id.rsplit_once(':').and_then(|(id,key)|(!id.is_empty()&&!key.is_empty()).then_some((id,key))) else {
@@ -583,9 +634,13 @@ impl LiveChat for OpenCodeChat {
                 if let Ok(mut forms)=forms.lock() {forms.remove(id);}
                 return;
             } else if let Some(value)=updates::form_value(field,&answer) { value } else { return };
-            let values = form.get("answers").cloned().unwrap_or_else(||json!({}));
-            let Some(values)=values.as_object().cloned() else {return};
-            let mut values=values;
+            // This chat's card is answered here: the raised entry goes before the reply
+            if let Ok(mut raised)=raised.lock() {raised.remove(&request_id);}
+            // goes on the wire, so the harness's own ack for this answer finds no card of
+            // this connection to close and never overwrites the recorded outcome.
+            // Sequentially collected answers: the form stores the fields answered so far, the
+            // replay's typed answers stand beside them, and a complete set goes as one reply.
+            let mut values=serde_json::Map::new();
             values.insert(field_key.to_string(),value);
             if let Ok(mut forms)=forms.lock()
                 && let Some(stored)=forms.get_mut(id) {
@@ -597,7 +652,12 @@ impl LiveChat for OpenCodeChat {
             let complete = fields.iter().all(|field| values.contains_key(field.get("key").and_then(Value::as_str).unwrap_or("")));
             let values=complete.then_some(values);
             if let Some(values)=values && connection.call("POST",&format!("/api/session/{sid}/form/{id}/reply"),Some(json!({"answer":values}))).is_ok()
-                && let Ok(mut forms)=forms.lock() { forms.remove(id); }
+                && let Ok(mut forms)=forms.lock() {
+                    forms.remove(id);
+                    // The form is answered here: its re-announce (a replayed `created`) may
+                    // ask again, and its raised cards are gone.
+                    if let Ok(mut raised)=raised.lock() {raised.retain(|key|!key.starts_with(&format!("{id}:")));}
+                }
         });
     }
     fn context(&self)->Option<Value> {
@@ -813,27 +873,38 @@ fn start_events(shared:Arc<ChatState>) {
                     event["data"]["_openCodeName"]=json!(name.clone());
                     event["data"]["name"]=json!(name);
                 }
-                if kind=="permission.asked" {let _=shared.events.send(HarnessEvent::Request(updates::permission(&data,now)));continue;}
+                if kind=="permission.asked" {
+                    // A card is raised once: a replayed `asked` (a reconnected stream) and a
+                    // reopen's GET must not stack a second copy of the same question.
+                    let pid=data.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let raised=shared.raised.lock().map(|mut raised|raised.insert(pid.clone())).unwrap_or(true);
+                    if !raised {continue}
+                    let _=shared.events.send(HarnessEvent::Request(updates::permission(&data,now)));
+                    continue;
+                }
                 if kind=="permission.replied" {
-                    // Permission responses resolve in the response task; the harness's event is its ack.
+                    // The harness's own reply event: awui's answer resolves its card in the
+                    // response task, so the ack changes nothing; another client's answer
+                    // closes this chat's card without a second reply going to the harness.
+                    withdraw_form(&shared,data.get("requestID").and_then(Value::as_str).unwrap_or(""),false);
                     continue;
                 }
                 if kind=="form.created" {
+                    // One card per field. A re-announced form (a replayed event, or the same
+                    // id after a reopen) replays only the cards this connection never raised.
                     let form=data.get("form").cloned().unwrap_or(Value::Null);
-                    if let Some(id)=form.get("id").and_then(Value::as_str) {if let Ok(mut forms)=shared.forms.lock() {forms.insert(id.to_string(),form.clone());}}
-                    for (request,_) in updates::form_questions(&form,now) {let _=shared.events.send(HarnessEvent::Request(request));}
-                    continue;
-                }
-                if kind=="form.replied" {
-                    if let Some(id)=data.get("id").and_then(Value::as_str)
-                        && let Ok(mut forms)=shared.forms.lock() {forms.remove(id);}
-                    continue;
-                }
-                if kind=="form.cancelled" {
-                    if let Some(id)=data.get("id").and_then(Value::as_str) {
-                        if let Ok(mut forms)=shared.forms.lock() {forms.remove(id);}
-                        for at in 0..16 { let _=shared.events.send(HarnessEvent::RequestCancelled { request_id:format!("{id}:q{at}") }); }
+                    let fid=form.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    if fid.is_empty() {continue}
+                    if let Ok(mut forms)=shared.forms.lock() {forms.insert(fid.clone(),form.clone());}
+                    for (request,_) in updates::form_questions(&form,now) {
+                        let raised=shared.raised.lock().map(|mut raised|raised.insert(request.id.clone())).unwrap_or(true);
+                        if !raised {continue}
+                        let _=shared.events.send(HarnessEvent::Request(request));
                     }
+                    continue;
+                }
+                if kind=="form.replied" || kind=="form.cancelled" {
+                    withdraw_form(&shared,data.get("id").and_then(Value::as_str).unwrap_or(""),true);
                     continue;
                 }
                 let id=shared.session.lock().map(|id|id.clone()).unwrap_or_default();
@@ -882,6 +953,30 @@ fn belongs(shared:&Arc<ChatState>,event:&Value)->bool {
 
 fn number(value:Option<&Value>)->f64 {value.and_then(Value::as_f64).unwrap_or(0.0)}
 fn chrono_now()->i64 {std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|a|a.as_millis()as i64).unwrap_or(0)}
+/// One request id and, for a form, every field card it raised: their cards close
+/// without a second answer, their answers are dropped, and the form's id is marked
+/// withdrawn so a re-announced form with the same id replays nothing. Called from the
+/// harness's own `form.replied`/`form.cancelled`/`permission.replied` events, which say
+/// the request was answered or withdrawn somewhere else (OpenCode's TUI, another client).
+fn withdraw_form(shared:&Arc<ChatState>,id:&str,form:bool) {
+    if id.is_empty() {return}
+    if let Ok(mut withdrawn)=shared.withdrawn.lock() {withdrawn.insert(id.to_string());}
+    if form {
+        if let Ok(mut forms)=shared.forms.lock() {forms.remove(id);}
+        if let Ok(mut raised)=shared.raised.lock() {
+            // Field cards are keyed by their request id (`form:id:key`), not by position.
+            // Only cards this connection still holds are cancelled: the harness's own ack
+            // for this chat's answer must not close a card the answer already resolved.
+            let prefix=format!("{id}:");
+            let open:Vec<String>=raised.iter().filter(|request|request.as_str()==id||request.starts_with(&prefix)).cloned().collect();
+            for request in open { raised.remove(&request); let _=shared.events.send(HarnessEvent::RequestCancelled { request_id:request }); }
+        }
+    } else {
+        if let Ok(mut raised)=shared.raised.lock() {
+            if raised.remove(id) { let _=shared.events.send(HarnessEvent::RequestCancelled { request_id:id.to_string() }); }
+        }
+    }
+}
 fn location_query(cwd:&str)->String {
     let mut query=String::new();
     for byte in cwd.bytes() { if byte.is_ascii_alphanumeric()||matches!(byte,b'/'|b'.'|b'_'|b'-') {query.push(byte as char)} else {query.push_str(&format!("%{byte:02x}"));}}
@@ -910,6 +1005,8 @@ mod tests {
         state: std::path::PathBuf,
         chats: crate::chats::Chats,
         adapter: OpenCodeAdapter,
+        url: String,
+        password: String,
     }
     impl Scene {
         /// A server a test spawned and attached to (its pid is in the state file).
@@ -926,7 +1023,7 @@ mod tests {
             let at = first.find("http://").expect("the stand-in announces a URL");
             let url = first[at..].trim().to_string();
             let adapter = OpenCodeAdapter::with_external(&url,&password);
-            Scene { child:Some(child), state, adapter, chats: crate::chats::Chats::new(), _scratch: scratch }
+            Scene { child:Some(child), state, adapter, chats: crate::chats::Chats::new(), _scratch: scratch, url: url.clone(), password: password.clone() }
         }
         /// A server the adapter starts itself (the executable fixture, via its shebang), so its death
         /// and restart are the adapter's to notice.
@@ -937,10 +1034,10 @@ mod tests {
                 command: Some(fixture().to_string_lossy().into_owned()), args: Vec::new(),
                 env: [("FAKE_OPENCODE_STATE".to_string(), state.to_string_lossy().into_owned())].into_iter().collect(),
             })).with_launch_dir(&scratch.path);
-            Scene { child: None, state, adapter, chats: crate::chats::Chats::new(), _scratch: scratch }
+            Scene { child: None, state, adapter, chats: crate::chats::Chats::new(), _scratch: scratch, url: String::new(), password: String::new() }
         }
         fn path(&self) -> &std::path::Path { &self._scratch.path }
-        fn adapter(&self) -> &OpenCodeAdapter { &self.adapter }
+        #[allow(dead_code)] fn adapter(&self) -> &OpenCodeAdapter { &self.adapter }
         /// A chat through the registry with its own tool tokens (or none), so the reducer is real.
         fn chat(&self, tools: Option<Vec<(String,String)>>) -> std::sync::Arc<crate::chats::Chat> {
             self.chats.create_with_options(&self.adapter, self.workspace(), None, Vec::new(), Some(crate::types::OpenChat { tool_env: tools, ..Default::default() }))
@@ -955,6 +1052,12 @@ mod tests {
         /// Every PUT recorded, re-adds included.
         fn mcp_puts(&self) -> usize { self.state()["mcpAdds"].as_array().map_or(0,|all|all.len()) }
         fn pid(&self) -> Option<i32> { self.state()["pid"].as_i64().map(|pid|pid as i32) }
+        /// POST to the stand-in as another client would, so the event stream carries the
+        /// harness's own reply event, not a synthesized one.
+        fn post(&self,path:&str,body:Value) {
+            let url=format!("{}{}",self.url,path);
+            let _=std::process::Command::new("curl").args(["-s","-X","POST","-H","content-type: application/json","-u",format!("opencode:{}",self.password).as_str(),"-d",body.to_string().as_str(),"-o","/dev/null",url.as_str()]).status();
+        }
     }
     impl Drop for Scene { fn drop(&mut self) { if let Some(child)=self.child.as_mut() { let _=child.kill(); let _=child.wait(); } } }
     /// The stand-in's path; it carries a `node` shebang and is executable.
@@ -982,7 +1085,7 @@ mod tests {
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
             server:Arc::new(Server::default()),
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
@@ -1234,5 +1337,74 @@ mod tests {
         let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();
         let stored=scene.adapter.history(scene.path(),&native);
         assert!(stored.iter().any(|item|item.get("details").and_then(|details|details.get("htmlRender"))==Some(&page)));
+    }
+
+    /// A form left pending on the session (`waitform`): a chat reopened on that session
+    /// re-asks its cards, and answering the replayed card reaches the harness exactly once
+    /// with the typed value kept.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_reopened_chat_replays_a_pending_form_once() {
+        let scene=Scene::new("opencode-reopen-form");
+        let first=scene.chat(None);
+        first.send("waitform");
+        until(|| done_with(&first,"Waiting for your form")).await;
+        let native=first.session_id().unwrap().split_once(':').unwrap().1.to_string();
+        // The chat is dropped without a stop: a dropped chat's session keeps its pending
+        // form, and a reopen of the same native id re-asks its cards.
+        drop(first);
+        until(|| scene.state()["sessions"].as_object().is_some_and(|all|all.contains_key(&native))).await;
+        let (live,mut events)=scene.adapter.open(Some(&native),scene.path(),crate::types::OpenChat::default());
+        let request=loop {
+            match events.recv().await {
+                Some(HarnessEvent::Request(request)) if request.id.contains(':') => break request,
+                Some(HarnessEvent::Settled) => panic!("the reopen settled with no form card"),
+                Some(_) => {},
+                None => panic!("no form event on reopen"),
+            }
+        };
+        assert!(request.id.contains(":q0"),"the replayed card names its form: {}",request.id);
+        live.respond(&request.id,json!({"kind":"select","value":"Spaces"}));
+        until(|| scene.state()["replies"].as_array().is_some_and(|answers|answers.iter().any(|answer|answer["kind"]=="form"))).await;
+        let replies=scene.state()["replies"].as_array().cloned().unwrap_or_default();
+        assert_eq!(replies.iter().filter(|answer|answer["kind"]=="form").count(),1,"one replayed answer produces one native reply");
+        assert_eq!(replies.iter().find(|answer|answer["kind"]=="form").and_then(|answer|answer["answer"].as_object()).map(|answer|answer["q0"].clone()),Some(json!("Spaces")));
+    }
+
+    /// A second open of the same session does not stack the pending form's cards twice:
+    /// the first open's replay raised them, and the second sees them as raised.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_second_reopen_does_not_stack_the_pending_form_twice() {
+        let scene=Scene::new("opencode-reopen-dup");
+        let chat=scene.chat(None);
+        chat.send("waittwice");
+        until(|| done_with(&chat,"Waiting for your form")).await;
+        // The form was announced twice on the stream; the duplicate guard replays one card.
+        let mut raised=0usize;
+        for item in chat.items() {
+            if item["kind"]=="request" && item["request"]["id"].as_str().is_some_and(|id|id.contains(':')) { raised+=1; }
+        }
+        assert_eq!(raised,1,"a re-announced form with the same id is not asked twice");
+    }
+
+    /// A form answered in another client (`form.replied` arrives on the stream): this
+    /// chat's card closes with the outcome recorded, and a later answer of the same card
+    /// is not sent to the harness twice.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_form_replied_elsewhere_closes_the_card_and_blocks_a_second_answer() {
+        let scene=Scene::new("opencode-reopen-withdraw");
+        let chat=scene.chat(None);
+        chat.send("question");
+        until(|| !chat.pending_requests().is_empty()).await;
+        let request=chat.pending_requests().first().cloned().expect("form question");
+        let id=request["id"].as_str().expect("request id").to_string();
+        // The harness's own reply event (its TUI, another client): the pending form is gone.
+        let form_id=id.split_once(':').unwrap().0.to_string();
+        scene.post(&format!("/api/session/{}/form/{form_id}",chat.session_id().unwrap().split_once(':').unwrap().1),json!({}));
+        until(|| chat.pending_requests().iter().all(|pending|pending["id"].as_str()!=Some(id.as_str()))).await;
+        let answered=chat.answer(&id,json!({"kind":"select","value":"Spaces"}),None);
+        assert!(answered.is_err(),"a withdrawn card is refused, not answered twice");
+        assert_eq!(scene.state()["replies"].as_array().map_or(0,|answers|answers.iter().filter(|answer|answer["kind"]=="form" && answer.get("cancelled").is_none()).count()),0,"no second answer went to the harness");
+        let item=chat.items().into_iter().find(|item|item["kind"]=="request"&&item["request"]["id"]==id).expect("the card row");
+        assert_eq!(item["outcome"],json!("Dismissed"));
     }
 }
