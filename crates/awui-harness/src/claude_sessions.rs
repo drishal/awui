@@ -17,6 +17,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::chats::now_ms;
+
+/// A call the settle pass closes: the transcript was read whole, so its run is over.
+const NO_RESULT: &str = "No result: the run ended before this call answered.";
+
 /// A session the CLI wrote to disk, as a listing shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeSession {
@@ -427,6 +432,7 @@ pub fn session_items_of(entries: &[Value]) -> Vec<Value> {
         fold.items.push(json!({ "kind": "notice", "id": id, "level": "info", "text": "Earlier conversation was compacted", "at": 0 }));
     }
     for entry in &chain { fold.entry(entry); }
+    fold.settle();
     fold.items
 }
 
@@ -435,6 +441,7 @@ pub fn session_items_of(entries: &[Value]) -> Vec<Value> {
 fn session_items_in_order(entries: &[Value]) -> Vec<Value> {
     let mut fold = SessionFold::default();
     for entry in entries { fold.entry(entry); }
+    fold.settle();
     fold.items
 }
 
@@ -468,9 +475,17 @@ impl SessionFold {
             self.items.push(json_item(id, "user", at, prompt));
             return;
         }
-        if let Some(summary) = task_notice(entry) {
+        if let Some(text) = task_notice(entry) {
+            // A displayed custom message is a notice row inside the turn it arrived in. Its task's
+            // id and state ride along as job details, so the call that started it is told how it ended.
             let id = self.new_id();
-            self.items.push(json!({ "kind": "notice", "id": id, "title": "Background task", "level": "info", "text": summary, "at": at }));
+            let mut item = json!({ "kind": "notice", "id": id, "title": "Background task", "level": "info", "text": text.0, "at": at });
+            if let Some(job) = text.1 {
+                let mut job_row = json!({ "id": job.0, "status": job.1, "label": job.2 });
+                if let Some(title) = job.3 { job_row["title"] = json!(title); }
+                item["details"] = json!({ "jobs": [job_row] });
+            }
+            self.items.push(item);
             return;
         }
         match entry.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -479,15 +494,39 @@ impl SessionFold {
                 if let Some(blocks) = content.as_array() {
                     let results = blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")).collect::<Vec<_>>();
                     if !results.is_empty() {
+                        let single = results.len() == 1;
                         for block in results {
                             let Some(call) = block.get("tool_use_id").and_then(Value::as_str) else { continue };
-                            let output = text_of(block.get("content").unwrap_or(&Value::Null));
+                            // render_html's MCP result carries its page on its last line: the card shows the rest.
+                            let (output, marked) = crate::render_token::split_render_marker(&text_of(block.get("content").unwrap_or(&Value::Null)));
                             if let Some(index) = self.tools.get(call).copied()
                                 && let Some(item) = self.items.get_mut(index)
                             {
-                                item["output"] = Value::String(output);
-                                item["status"] = Value::String("done".to_string());
-                                if block.get("is_error").and_then(Value::as_bool) == Some(true) { item["isError"] = Value::Bool(true); }
+                                let category = item.get("category").and_then(Value::as_str).unwrap_or("").to_string();
+                                let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                                item["output"] = Value::String(output.clone());
+                                item["status"] = Value::String(if is_error { "error".to_string() } else { "done".to_string() });
+                                item["endedAt"] = json!(at);
+                                if is_error { item["isError"] = Value::Bool(true); }
+                                if let Some(page) = &marked { item["htmlRender"] = page.clone(); }
+                                // The entry's structured result (an edit's structuredPatch, a Write's
+                                // content) says what the call changed; a single result owns it.
+                                let structured = marked.clone().map(|page| json!({ "htmlRender": page }))
+                                    .or_else(|| if single { entry.get("toolUseResult").cloned().filter(|result| result.is_object()) } else { None });
+                                if let Some(structured) = structured {
+                                    let args = serde_json::from_str::<Value>(item.get("args").and_then(Value::as_str).unwrap_or_default()).unwrap_or(Value::Null);
+                                    if let Some(jobs) = crate::jobs::jobs_from_call(&item.get("name").and_then(Value::as_str).unwrap_or(""), &args, Some(&structured), &output) {
+                                        item["jobs"] = json!(jobs.iter().map(crate::jobs::BackgroundJob::to_json).collect::<Vec<_>>());
+                                    }
+                                    if matches!(category.as_str(), "edit" | "write")
+                                        && let Some(diff) = crate::tool_diff::result_diff(&structured, &output)
+                                    {
+                                        // The harness's own diff wins over the call arguments'; an
+                                        // errored edit draws no count.
+                                        item["diff"] = diff.to_json();
+                                        if is_error { item["diffStat"] = Value::Null; } else { item["diffStat"] = json!({"added": diff.added, "removed": diff.removed}); }
+                                    }
+                                }
                             }
                         }
                         return;
@@ -536,11 +575,23 @@ impl SessionFold {
                             let Some(call_id) = block.get("id").and_then(Value::as_str) else { continue };
                             let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                             let args = block.get("input").cloned().unwrap_or_else(|| serde_json::json!({}));
+                            let category = crate::tool_kind::tool_category(name).as_str().to_string();
                             let mut item = json_item(call_id.to_string(), "tool", at, String::new());
                             item["name"] = Value::String(name.to_string());
                             item["args"] = Value::String(crate::chats::stringify_args(&args));
                             item["status"] = Value::String("running".to_string());
-                            item["category"] = Value::String(crate::tool_kind::tool_category(name).as_str().to_string());
+                            item["truncated"] = Value::Bool(false);
+                            item["category"] = Value::String(category.clone());
+                            item["summary"] = Value::String(crate::chats::tool_summary(&args));
+                            item["paths"] = json!(crate::chats::tool_paths(&args));
+                            // An edit's call-side old/new text is the diff a result may refine.
+                            if matches!(category.as_str(), "edit" | "write")
+                                && !crate::chats::tool_paths(&args).is_empty()
+                                && let Some(diff) = crate::tool_diff::args_diff(&args)
+                            {
+                                item["diffStat"] = json!({"added": diff.added, "removed": diff.removed});
+                                item["diff"] = diff.to_json();
+                            }
                             if let Some(plan) = crate::tool_kind::plan_from_args(name, Some(&args)) { item["plan"] = Value::String(plan); }
                             self.tools.insert(call_id.to_string(), self.items.len());
                             self.items.push(item);
@@ -564,6 +615,62 @@ impl SessionFold {
         self.assistant_index = Some(self.items.len() - 1);
         self.items.len() - 1
     }
+
+    /// The transcript is settled, so a call that never answered was interrupted: no spinner, and a
+    /// note where its output was. A task (a delegated run) still shown running can never report
+    /// again; a shell job can (a backgrounded command outlives the settle). Background-task
+    /// notices fold onto the call that started them first.
+    fn settle(&mut self) {
+        let now = now_ms();
+        let reports = self.job_reports();
+        if !reports.is_empty() {
+            for item in self.items.iter_mut() {
+                if item.get("kind").and_then(Value::as_str) != Some("tool") { continue }
+                let Some(jobs) = item.get_mut("jobs").and_then(Value::as_array_mut) else { continue };
+                for row in jobs.iter_mut() {
+                    let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
+                    let Some(report) = reports.iter().find(|report| report.0 == id) else { continue };
+                    let finished = row.get("status").and_then(Value::as_str) != Some("running");
+                    if finished && report.1 == "running" {
+                        // A stale poll never reopens a row that already ended.
+                        continue;
+                    }
+                    row["status"] = json!(report.1);
+                    if let Some(title) = &report.2 { row["title"] = json!(title); }
+                    if !finished { row["endedAt"] = json!(now); }
+                }
+            }
+        }
+        for item in self.items.iter_mut() {
+            if item.get("kind").and_then(Value::as_str) != Some("tool") { continue }
+            // A task run a call still shows running is over: the transcript is settled.
+            if let Some(jobs) = item.get_mut("jobs").and_then(Value::as_array_mut) {
+                for row in jobs.iter_mut() {
+                    if row.get("kind").and_then(Value::as_str) == Some("task") && row.get("status").and_then(Value::as_str) == Some("running") {
+                        row["status"] = json!("stopped");
+                        row["endedAt"] = json!(now);
+                    }
+                }
+            }
+            if item.get("status").and_then(Value::as_str) != Some("running") { continue }
+            item["status"] = json!("done");
+            item["unfinished"] = json!(true);
+            if item.get("output").and_then(Value::as_str).is_none_or(|text| text.is_empty()) {
+                item["output"] = json!(NO_RESULT);
+            }
+        }
+    }
+
+    /// The `<task-notification>` notices this fold kept, as (id, status, title) rows.
+    fn job_reports(&self) -> Vec<(String, String, Option<String>)> {
+        self.items.iter().filter_map(|item| {
+            if item.get("kind").and_then(Value::as_str) != Some("notice") { return None }
+            if item.get("title").and_then(Value::as_str) != Some("Background task") { return None }
+            let jobs = item.get("details")?.get("jobs")?.as_array()?;
+            let row = jobs.first()?;
+            Some((row.get("id")?.as_str()?.to_string(), row.get("status")?.as_str()?.to_string(), row.get("title").and_then(Value::as_str).map(str::to_string)))
+        }).collect()
+    }
 }
 
 
@@ -583,11 +690,23 @@ fn entry_text(value: Option<&Value>) -> Option<String> { value.and_then(Value::a
 
 fn task_notification(text: &str) -> bool { text.trim_start().starts_with("<task-notification>") }
 
-/// A queued task completion is a notice, not a new turn.
-fn task_notice(entry: &Value) -> Option<String> {
+/// A queued task completion is a notice, not a new turn. Its summary is the row's text, and its
+/// task's id and state ride along as the job details a call's row folds.
+fn task_notice(entry: &Value) -> Option<(String, Option<(String, String, String, Option<String>)>)> {
     let text = queued_text(entry)?;
     if !task_notification(&text) { return None }
-    Some(tag(&text, "summary").filter(|summary| !summary.is_empty()).unwrap_or_else(|| "A background task finished".to_string()))
+    let summary = tag(&text, "summary").filter(|summary| !summary.is_empty()).unwrap_or_else(|| "A background task finished".to_string());
+    let job = claude_task_job(&text).map(|(id, status, title)| (id.clone(), status, id, title));
+    Some((summary, job))
+}
+
+/// A `<task-notification>`'s task as a background job row: its id, its state in our words, and its
+/// summary as the title. None when the notification names no task.
+fn claude_task_job(text: &str) -> Option<(String, String, Option<String>)> {
+    let id = tag(text, "task-id")?;
+    if id.is_empty() { return None }
+    let state = tag(text, "status").unwrap_or_default();
+    Some((id, crate::jobs::status_of(&state).to_string(), tag(text, "summary").filter(|title| !title.is_empty())))
 }
 
 /// A queued mid-turn prompt, but never a task completion.
@@ -905,6 +1024,94 @@ mod tests {
         // The same prompts and turns as without it: titles, forks and usage count only what was sent.
         assert_eq!(session_meta_of(&entries).unwrap().prompts, 3);
         assert_eq!(usage_baseline(&entries).turns, 3);
+    }
+
+    #[test]
+    fn a_task_notification_carries_its_job_and_the_call_that_started_it_shows_how_it_ended() {
+        let mut c = Chain::new();
+        c.assistant("m1", json!({"type": "tool_use", "id": "bg1", "name": "Bash", "input": {"command": "npm test", "run_in_background": true}}));
+        let notification = "<task-notification>\n<task-id>b8</task-id>\n<status>failed</status>\n<summary>Background command \"Launch\" failed with exit code 144</summary>\n</task-notification>";
+        // The CLI's own record of a backgrounded command names its task.
+        c.user(json!([{"type": "tool_result", "tool_use_id": "bg1", "content": "started in background", "is_error": false}]), json!({"toolUseResult": {"backgroundTaskId": "b8"}}));
+        let last = c.entries.iter().rev().find_map(|entry| entry.get("uuid").cloned()).unwrap_or(Value::Null);
+        let mut entries = c.entries;
+        entries.push(json!({"type": "assistant", "uuid": "a2", "parentUuid": last, "sessionId": "s1", "cwd": "/work/proj", "isSidechain": false, "message": {"role": "assistant", "content": []}}));
+        entries.push(json!({"type": "attachment", "uuid": "notify1", "parentUuid": "a2", "sessionId": "s1", "cwd": "/work/proj", "isSidechain": false, "attachment": {"type": "queued_command", "prompt": notification}}));
+        let items = items_of(&entries);
+        // The notice carries its task as job details.
+        let notice = items.iter().find(|item| item.get("kind").and_then(Value::as_str) == Some("notice")).expect("a notice");
+        assert_eq!(notice.get("title").and_then(Value::as_str), Some("Background task"));
+        let jobs = notice.get("details").and_then(|details| details.get("jobs")).and_then(Value::as_array).expect("job details");
+        assert_eq!(jobs[0].get("id").and_then(Value::as_str), Some("b8"));
+        assert_eq!(jobs[0].get("status").and_then(Value::as_str), Some("failed"));
+        assert_eq!(jobs[0].get("label").and_then(Value::as_str), Some("b8"));
+        assert_eq!(jobs[0].get("title").and_then(Value::as_str), Some("Background command \"Launch\" failed with exit code 144"));
+        // The call that started a backgrounded command folds the report in.
+        let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("bg1")).expect("the call");
+        let jobs = tool.get("jobs").and_then(Value::as_array).expect("the call's jobs");
+        assert_eq!(jobs[0].get("id").and_then(Value::as_str), Some("b8"));
+        assert_eq!(jobs[0].get("status").and_then(Value::as_str), Some("failed"), "the report wins");
+    }
+
+    #[test]
+    fn a_call_that_never_answered_reads_as_interrupted_not_stuck_running() {
+        let mut c = Chain::new();
+        c.assistant("m1", json!({"type": "tool_use", "id": "t9", "name": "Read", "input": {"file_path": "README.md"}}));
+        // The transcript ends with the call still open: it was interrupted.
+        let items = items_of(&c.entries);
+        let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("t9")).expect("the call");
+        assert_eq!(tool.get("status").and_then(Value::as_str), Some("done"));
+        assert_eq!(tool.get("unfinished").and_then(Value::as_bool), Some(true));
+        assert_eq!(tool.get("output").and_then(Value::as_str), Some("No result: the run ended before this call answered."));
+    }
+
+    #[test]
+    fn a_tool_row_carries_its_summary_paths_and_bounds() {
+        let mut c = Chain::new();
+        c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "npm test"}}));
+        c.user(json!([{"type": "tool_result", "tool_use_id": "t1", "content": "3 passing", "is_error": false}]), json!({}));
+        let items = items_of(&c.entries);
+        let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("t1")).expect("the call");
+        assert_eq!(tool.get("summary").and_then(Value::as_str), Some("npm test"));
+        assert_eq!(tool.get("paths").and_then(Value::as_array).map(|paths| paths.len()), Some(0), "a command names no file");
+        assert_eq!(tool.get("truncated").and_then(Value::as_bool), Some(false));
+        assert!(tool.get("endedAt").and_then(Value::as_i64).is_some(), "the result stamps when it ended");
+    }
+
+    #[test]
+    fn an_errored_tool_result_reads_as_an_error() {
+        let mut c = Chain::new();
+        c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "a.ts", "oldText": "a", "newText": "b"}}));
+        c.user(json!([{"type": "tool_result", "tool_use_id": "t1", "content": "no match", "is_error": true}]), json!({"toolUseResult": {"type": "update", "structuredPatch": [{"oldStart": 1, "newStart": 1, "lines": [" a", "-b"]}]}}));
+        let items = items_of(&c.entries);
+        let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("t1")).expect("the call");
+        assert_eq!(tool.get("status").and_then(Value::as_str), Some("error"));
+        assert_eq!(tool.get("isError").and_then(Value::as_bool), Some(true));
+    }
+
+    #[test]
+    fn an_edit_result_diff_follows_the_entry_s_structured_patch() {
+        let mut c = Chain::new();
+        c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "a.ts", "oldText": "old", "newText": "new"}}));
+        c.user(json!([{"type": "tool_result", "tool_use_id": "t1", "content": "applied", "is_error": false}]), json!({"toolUseResult": {"type": "update", "structuredPatch": [{"oldStart": 5, "newStart": 5, "lines": [" ctx", "-gone", "+here"]}]}}));
+        let items = items_of(&c.entries);
+        let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("t1")).expect("the call");
+        let diff = tool.get("diff").expect("the harness's own diff wins");
+        assert_eq!(diff["added"], 1);
+        assert_eq!(diff["removed"], 1);
+        assert_eq!(tool.get("diffStat").and_then(|stat| stat.get("added")).and_then(Value::as_u64), Some(1));
+    }
+
+    #[test]
+    fn a_write_result_diff_reads_the_content_whole() {
+        let mut c = Chain::new();
+        c.assistant("m1", json!({"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "notes.md", "content": "one\ntwo"}}));
+        c.user(json!([{"type": "tool_result", "tool_use_id": "t1", "content": "created", "is_error": false}]), json!({"toolUseResult": {"type": "create", "content": "one\ntwo", "structuredPatch": []}}));
+        let items = items_of(&c.entries);
+        let tool = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some("t1")).expect("the call");
+        let diff = tool.get("diff").expect("a create's content is the diff");
+        assert_eq!(diff["added"], 2);
+        assert_eq!(diff["removed"], 0);
     }
 
     #[test]

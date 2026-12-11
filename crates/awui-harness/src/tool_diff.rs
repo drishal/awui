@@ -384,6 +384,16 @@ pub fn result_diff(details: &Value, output: &str) -> Option<ToolDiff> {
         if let Some(changes) = object.get("changes").and_then(Value::as_array).filter(|changes| !changes.is_empty())
             && let Some(diff) = parse_file_changes(changes)
         { return Some(diff); }
+        // Claude Code's Edit result carries its hunks as `structuredPatch`: ` `/`-`/`+` lines
+        // with the old and new start each hunk cuts at.
+        if let Some(hunks) = object.get("structuredPatch").and_then(Value::as_array).filter(|hunks| !hunks.is_empty())
+            && let Some(diff) = parse_structured_patch(hunks)
+        { return Some(diff); }
+        // Claude Code's Write of a new file: no patch, only the content.
+        if object.get("type").and_then(Value::as_str) == Some("create")
+            && let Some(content) = object.get("content").and_then(Value::as_str)
+            && let Some(diff) = all_added(content)
+        { return Some(diff); }
     }
     let trimmed = output.trim_start();
     if trimmed.starts_with('{') && trimmed.contains("\"diff\"")
@@ -391,6 +401,39 @@ pub fn result_diff(details: &Value, output: &str) -> Option<ToolDiff> {
         && let Some(diff) = payload.get("diff").and_then(Value::as_str)
     { return unified_diff(diff); }
     None
+}
+
+/// Claude Code's `structuredPatch`: hunks of ` `/`-`/`+` lines with their start lines.
+/// Context and additions count the new file, deletions the old one; a `\` line is the
+/// "No newline at end of file" marker and draws nothing.
+fn parse_structured_patch(hunks: &[Value]) -> Option<ToolDiff> {
+    let mut out: Vec<DiffLine> = Vec::new();
+    for hunk in hunks {
+        let Some(lines) = hunk.get("lines").and_then(Value::as_array) else { continue };
+        if !out.is_empty() {
+            out.push(DiffLine { kind: "gap", text: String::new(), line: None });
+        }
+        let mut old_no = hunk.get("oldStart").and_then(Value::as_u64).unwrap_or(1);
+        let mut new_no = hunk.get("newStart").and_then(Value::as_u64).unwrap_or(1);
+        for raw in lines {
+            let Some(line) = raw.as_str() else { continue };
+            let body = &line[1.min(line.len())..];
+            if let Some(body) = line.strip_prefix('+') {
+                out.push(DiffLine { kind: "add", text: body.to_string(), line: Some(new_no as u32) });
+                new_no += 1;
+            } else if let Some(body) = line.strip_prefix('-') {
+                out.push(DiffLine { kind: "del", text: body.to_string(), line: Some(old_no as u32) });
+                old_no += 1;
+            } else if line.starts_with('\\') {
+                continue;
+            } else {
+                out.push(DiffLine { kind: "ctx", text: body.to_string(), line: Some(new_no as u32) });
+                old_no += 1;
+                new_no += 1;
+            }
+        }
+    }
+    finish(out)
 }
 
 fn all_added(content: &str) -> Option<ToolDiff> {
@@ -840,6 +883,44 @@ mod tests {
         assert_eq!(diff.lines.iter().find(|line| line.kind == "del").unwrap().line, Some(1));
         assert!(result_diff(&json!({ "changes": changes }), "").is_some());
         assert_eq!(result_diff(&Value::Null, "{\"diff\":\"@@ -1 +1 @@\\n-a\\n+b\\n\"}").unwrap().added, 1);
+    }
+    #[test]
+    fn a_claude_structured_patch_hunks_with_start_lines() {
+        // The reference's own case: context and adds count the new file, dels the old one.
+        let claude = result_diff(&json!({ "type": "update", "structuredPatch": [{ "oldStart": 5, "newStart": 5, "lines": [" a", "-b", "+c"] }] }), "The file was updated").expect("a diff");
+        let numbered: Vec<(String, Option<u32>)> = claude.lines.iter().map(|line| (line.kind.to_string(), line.line)).collect();
+        assert_eq!(numbered, vec![("ctx".to_string(), Some(5)), ("del".to_string(), Some(6)), ("add".to_string(), Some(6))]);
+        assert_eq!((claude.added, claude.removed), (1, 1));
+    }
+
+    #[test]
+    fn a_claude_structured_patch_counts_hunks_apart_by_a_gap() {
+        let diff = result_diff(&json!({ "structuredPatch": [
+            { "oldStart": 1, "newStart": 1, "lines": ["-a", "+b"] },
+            { "oldStart": 9, "newStart": 9, "lines": [" ctx", "+d"] },
+        ]}), "").expect("a diff");
+        assert_eq!((diff.added, diff.removed), (2, 1));
+        assert!(diff.lines.iter().any(|line| line.kind == "gap" && line.text.is_empty()), "the hunks are separated");
+        let del = diff.lines.iter().find(|line| line.kind == "del").unwrap();
+        assert_eq!(del.line, Some(1));
+    }
+
+    #[test]
+    fn a_claude_write_result_is_every_line_added() {
+        // The reference's own case: a create with an empty patch, only the content.
+        let diff = result_diff(&json!({ "type": "create", "content": "new\nfile", "structuredPatch": [] }), "").expect("a diff");
+        assert_eq!((diff.added, diff.removed), (2, 0));
+        assert_eq!(diff.lines[0].line, Some(1));
+        assert_eq!(diff.lines[1].line, Some(2));
+    }
+
+    #[test]
+    fn a_structured_patch_without_lines_claims_nothing() {
+        assert!(result_diff(&json!({ "structuredPatch": [{ "oldStart": 1 }] }), "").is_none());
+        assert!(result_diff(&json!({ "structuredPatch": [] }), "").is_none());
+        // The hunks win over the output's own JSON, as in the reference.
+        let diff = result_diff(&json!({ "structuredPatch": [{ "oldStart": 1, "newStart": 1, "lines": ["-a", "+b"] }] }), "{\"diff\":\"@@ -1 +1 @@\\n-x\\n+y\\n\"}").expect("a diff");
+        assert_eq!((diff.added, diff.removed), (1, 1));
     }
 
     #[test]
