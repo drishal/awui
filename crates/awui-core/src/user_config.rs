@@ -411,8 +411,9 @@ pub struct UserConfig {
     pub orchestration: Option<OrchestrationBlock>,
     /// `link:`: reachability for linked computers. Their trust records stay in the state folder.
     pub link: Option<LinkFileConfig>,
-    /// The legacy mesh service's validated settings. This is configuration, not a running daemon.
-    pub mesh: Option<awui_mesh::config::MeshFileConfig>,
+    /// The untouched mesh YAML node. Core cannot depend on its owning composition's mesh types,
+    /// so typed parsing and validation belong to `awui-http`'s mesh configuration resolver.
+    pub mesh: Option<Value>,
 }
 
 /// A parsed config.yml, the file it came from, and whether its mode was tightened to 0600.
@@ -567,7 +568,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.normalizer = normalizer(file, doc)?;
     config.orchestration = orchestration(file, doc)?;
     config.link = link(file, doc)?;
-    config.mesh = awui_mesh::config::parse_mesh(doc.get("mesh").unwrap_or(&Value::Null)).map_err(|error| type_error(file, "mesh", &error))?;
+    config.mesh = doc.get("mesh").cloned().filter(|mesh| !mesh.is_null());
     match doc.get("auth") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(auth)) => {
@@ -1437,9 +1438,20 @@ mod tests {
             let error = check_user_config(&serde_norway::from_str(yaml).expect("valid YAML"), &file());
             assert!(error.is_err(), "invalid link config was accepted: {yaml}");
         }
+    }
+
+    #[test]
+    fn mesh_is_preserved_as_raw_yaml_for_its_owner_to_validate() {
         let parsed = check_user_config(&serde_norway::from_str("mesh:\n  enabled: true\n").unwrap(), &file()).unwrap();
-        assert_eq!(parsed.mesh.as_ref().and_then(|mesh| mesh.enabled), Some(true));
-        assert!(check_user_config(&serde_norway::from_str("mesh:\n  listen:\n    host: 'bad host'\n").unwrap(), &file()).is_err());
+        assert_eq!(parsed.mesh.as_ref().and_then(|mesh| mesh.get("enabled")).and_then(Value::as_bool), Some(true));
+        // Core keeps the source data intact; only the composing HTTP owner knows MeshFileConfig.
+        for yaml in ["mesh:\n  listen:\n    host: 'bad host'\n", "mesh:\n  future_key: true\n"] {
+            let parsed = check_user_config(&serde_norway::from_str(yaml).unwrap(), &file()).unwrap();
+            assert_eq!(parsed.mesh, Some(serde_norway::from_str::<serde_norway::Value>(yaml).unwrap().get("mesh").unwrap().clone()));
+        }
+        for yaml in ["mesh:\n", "{}\n"] {
+            assert_eq!(check_user_config(&serde_norway::from_str(yaml).unwrap(), &file()).unwrap().mesh, None);
+        }
     }
 
     #[test]

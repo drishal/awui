@@ -39,28 +39,30 @@ use awui_mesh::store::{merge_peers, pending_node_id, peer_transport, PinBook, Pe
 /// The one refusal every mutating route makes while the mesh is off: the same words the CLI exits 78 with.
 const MESH_OFF_MESSAGE: &str = "The mesh is turned off: set mesh.enabled true in config.yml";
 
+/// The mesh config is validated by the same owner loader the routes use; a supplied record can still be core-read.
+fn mesh_config(state: &AppState) -> Option<awui_mesh::config::MeshFileConfig> {
+    let read = state.user_config()?;
+    match crate::mesh_config::resolve_mesh(&read) {
+        Ok(mesh) => mesh,
+        Err(error) => {
+            state.log(&format!("{error}"));
+            None
+        }
+    }
+}
+
 /// The mesh name the way the CLI spells it: config.yml's, else the hostname sanitized.
 /// The TS server reads the real hostname; this port cannot without libc-wide calls in a
 /// route, so an unnamed node is "awui" — the same default config.yml's parser applies.
 fn mesh_name(state: &AppState) -> String {
-    state
-        .user_config()
-        .as_ref()
-        .and_then(|read| read.config.mesh.as_ref())
-        .and_then(|mesh| mesh.name.clone())
-        .unwrap_or_else(|| "awui".into())
+    mesh_config(state).and_then(|mesh| mesh.name).unwrap_or_else(|| "awui".into())
 }
 
 /// Whether the mesh is on: `enabled: true` in config.yml is the only switch (`AWUI_MESH=0`
 /// is an env force-off this port's Env never carries into a handler; the launcher, not the
 /// route, owns it). A null mesh block is an off service.
 fn mesh_enabled(state: &AppState) -> bool {
-    state
-        .user_config()
-        .as_ref()
-        .and_then(|read| read.config.mesh.as_ref())
-        .map(|mesh| mesh.enabled == Some(true))
-        .unwrap_or(false)
+    mesh_config(state).is_some_and(|mesh| mesh.enabled == Some(true))
 }
 
 /// The file-backed stores, one per process-wide path (the PinBook serializes its own
@@ -76,8 +78,7 @@ fn peer_store(state: &AppState) -> PeerStore {
 /// Reads only answer the configured address: whether a listener is up is the service's own
 /// runtime fact, and this module never starts one.
 fn listen_of(state: &AppState) -> Option<Value> {
-    let read = state.user_config()?;
-    let listen = read.config.mesh.as_ref()?.listen.as_ref()?;
+    let listen = mesh_config(state)?.listen?;
     Some(json!({ "host": listen.host, "port": listen.port }))
 }
 
@@ -106,7 +107,7 @@ async fn json_object(req: Request, limit: usize) -> Result<Value, Response> {
 /// A peer entry config.yml would not accept is skipped: the config parse already refuses
 /// such a file at startup, so a row here is always one the routes can name.
 fn peer_rows(state: &AppState, pinned: &std::collections::BTreeSet<String>) -> Vec<Value> {
-    let Some(config_mesh) = state.user_config().as_ref().and_then(|read| read.config.mesh.clone()) else { return Vec::new() };
+    let Some(config_mesh) = mesh_config(state) else { return Vec::new() };
 
     let saved = peer_store(state).read().unwrap_or_default();
     let from_config = config_mesh.peers.iter().map(|peer| peer.name.to_ascii_lowercase()).collect::<std::collections::BTreeSet<_>>();
@@ -188,7 +189,7 @@ async fn overview(State(state): State<AppState>, req: Request) -> Response {
         "name": mesh_name(&state),
         "nodeId": identity.as_ref().map(|identity| node_id_of(identity.public_key())),
         "listen": if enabled { listen_of(&state) } else { None },
-        "policies": policy_names(state.user_config().as_ref().and_then(|read| read.config.mesh.as_ref())),
+        "policies": policy_names(mesh_config(&state).as_ref()),
         "peers": peer_rows(&state, &pinned),
         "pending": pending,
         "approvals": approvals,
@@ -254,7 +255,7 @@ async fn accept_pending(
     if !policy.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') || policy.is_empty() || policy.len() > 32 {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "policy: must be a lowercase name of letters, digits, '_' or '-', 1..32 characters", None);
     }
-    if !policy_names(state.user_config().as_ref().and_then(|read| read.config.mesh.as_ref())).iter().any(|name| name == policy) {
+    if !policy_names(mesh_config(&state).as_ref()).iter().any(|name| name == policy) {
         return error_response(StatusCode::BAD_REQUEST, "unknown_policy", &format!("no mesh policy named \"{policy}\" is configured here"), None);
     }
     if let Err(response) = path_segment(&state, &node_id) {

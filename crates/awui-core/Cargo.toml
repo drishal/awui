@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 awui-api.workspace = true
 awui-orchestrate.workspace = true
-awui-mesh = { path = "../awui-mesh" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = { workspace = true }

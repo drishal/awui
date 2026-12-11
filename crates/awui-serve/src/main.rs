@@ -1,7 +1,8 @@
 //! The `awui-serve` executable: command-line parsing and process signals only.
 //! The server itself lives in this crate's library so a native shell can embed it.
 use awui_core::config::{Env, EXIT_CONFIG, load_config, migrate_config_dir, migrate_state_dir};
-use awui_core::user_config::{UserConfigError, read_user_config};
+use awui_core::user_config::UserConfigError;
+use awui_http::mesh_config::read_user_config;
 use awui_serve::{ServeError, VERSION, serve};
 
 const HELP: &str = "awui-serve — the awui web UI and API server
@@ -201,5 +202,28 @@ mod tests {
         assert_eq!(flags.port.as_deref(), Some("4800"));
         assert!(parse_flags(["nope".to_string()].into_iter()).is_err());
         assert!(parse_flags(["--port".to_string()].into_iter()).is_err());
+    }
+
+    #[test]
+    fn startup_uses_the_mesh_owner_loader_and_keeps_config_failure_status() {
+        let root = std::env::temp_dir().join(format!("awui-start-config-mesh-{}", rand::random::<u64>()));
+        let config = root.join("config");
+        let project = root.join("project");
+        let home = root.join("home");
+        for dir in [&config, &project, &home] { std::fs::create_dir_all(dir).unwrap(); }
+        let env = Env::from_pairs(&[
+            ("HOME", home.to_str().unwrap()), ("AWUI_CONFIG_DIR", config.to_str().unwrap()),
+            ("AWUI_STATE_DIR", root.join("state").to_str().unwrap()), ("WORKSPACE_ROOTS", project.to_str().unwrap()),
+        ]);
+        std::fs::write(config.join(awui_core::user_config::CONFIG_FILE), "mesh:\n  enabled: true\n").unwrap();
+        let mut settings = None;
+        start_config(&env, &mut settings).unwrap();
+        assert!(settings.as_ref().unwrap().config.mesh.as_ref().is_some_and(|mesh| mesh.get("enabled").is_some()));
+
+        std::fs::write(config.join(awui_core::user_config::CONFIG_FILE), "mesh:\n  listen:\n    host: 'bad host'\n").unwrap();
+        assert!(matches!(start_config(&env, &mut settings), Err(code) if code == EXIT_CONFIG as u8));
+        // Core alone retains the invalid YAML; its composition applies startup validation.
+        assert!(settings.as_ref().unwrap().config.mesh.as_ref().is_some_and(|mesh| mesh.get("enabled").is_some()));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

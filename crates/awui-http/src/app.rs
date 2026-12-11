@@ -19,7 +19,7 @@ use tokio_stream::StreamExt;
 use awui_core::config::{Env, ServerConfig};
 use awui_core::pressure::SharedPressure;
 use awui_core::theme::{BootTheme, Polarity, ThemeInfo, ThemeStore, boot_theme_of};
-use awui_core::user_config::{ReadUserConfig, UserConfig, read_user_config, theme_choice};
+use awui_core::user_config::{ReadUserConfig, UserConfig, theme_choice};
 use awui_core::workspaces::{WorkspaceInfo, Workspaces};
 
 use awui_harness::chats::{Chat, Chats};
@@ -244,7 +244,7 @@ impl AppState {
             let cache_file = options.config.state_dir.join("normalizer-cache.json");
             Arc::new(awui_harness::normalizer::service::NormalizerService::new(
                 Arc::new(move || {
-                    let read = awui_core::user_config::read_user_config(config_dir.as_deref()).ok().flatten().or_else(|| initial_config.clone());
+                    let read = crate::mesh_config::read_user_config(config_dir.as_deref()).ok().flatten().or_else(|| initial_config.clone());
                     let file = read.map(|read| read.config.normalizer).flatten();
                     Some(awui_harness::normalizer::config::normalizer_config_of(file.as_ref(), &env))
                 }),
@@ -484,7 +484,7 @@ impl AppState {
     /// config.yml as it is now; a file broken since startup keeps the last good answer.
     pub fn user_config(&self) -> Option<ReadUserConfig> {
         let dir = self.inner.options.config.config_dir.as_deref();
-        match read_user_config(dir) {
+        match crate::mesh_config::read_user_config(dir) {
             Ok(Some(read)) => Some(read),
             Ok(None) => None,
             Err(error) => {
