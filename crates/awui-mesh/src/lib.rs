@@ -8,5 +8,6 @@ pub mod handshake;
 pub mod audit;
 pub mod identity;
 pub mod pairing;
+pub mod rpc;
 pub mod policy;
 pub mod store;

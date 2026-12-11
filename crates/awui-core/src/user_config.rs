@@ -411,6 +411,8 @@ pub struct UserConfig {
     pub orchestration: Option<OrchestrationBlock>,
     /// `link:`: reachability for linked computers. Their trust records stay in the state folder.
     pub link: Option<LinkFileConfig>,
+    /// The legacy mesh service's validated settings. This is configuration, not a running daemon.
+    pub mesh: Option<awui_mesh::config::MeshFileConfig>,
 }
 
 /// A parsed config.yml, the file it came from, and whether its mode was tightened to 0600.
@@ -565,6 +567,7 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.normalizer = normalizer(file, doc)?;
     config.orchestration = orchestration(file, doc)?;
     config.link = link(file, doc)?;
+    config.mesh = awui_mesh::config::parse_mesh(doc.get("mesh").unwrap_or(&Value::Null)).map_err(|error| type_error(file, "mesh", &error))?;
     match doc.get("auth") {
         None | Some(Value::Null) => {}
         Some(Value::Mapping(auth)) => {
@@ -1434,7 +1437,9 @@ mod tests {
             let error = check_user_config(&serde_norway::from_str(yaml).expect("valid YAML"), &file());
             assert!(error.is_err(), "invalid link config was accepted: {yaml}");
         }
-        assert!(check_user_config(&serde_norway::from_str("mesh:\n  enabled: true\n").unwrap(), &file()).is_ok(), "the retired mesh block is ignored");
+        let parsed = check_user_config(&serde_norway::from_str("mesh:\n  enabled: true\n").unwrap(), &file()).unwrap();
+        assert_eq!(parsed.mesh.as_ref().and_then(|mesh| mesh.enabled), Some(true));
+        assert!(check_user_config(&serde_norway::from_str("mesh:\n  listen:\n    host: 'bad host'\n").unwrap(), &file()).is_err());
     }
 
     #[test]
