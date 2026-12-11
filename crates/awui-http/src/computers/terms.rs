@@ -327,32 +327,37 @@ fn replay_page(request_id: u64, after_seq: u64, pending: Vec<TerminalFrame>, gap
 }
 
 #[cfg(test)]
-mod tests {
+mod replay_tests {
     use super::*;
     fn frame(seq:u64,bytes:usize)->TerminalFrame { TerminalFrame{seq,data:vec![0xff;bytes],exit:None} }
     #[test]
     fn adversarial_replay_is_bounded_and_continues_at_its_actual_sequence() {
         let original=(1..=40).map(|seq|frame(seq,64*1024)).collect::<Vec<_>>();
         let mut all=Vec::new();let mut cursor=0;
-        while cursor<40 {
-            let page=replay_page(u64::MAX,cursor, original.iter().filter(|frame|frame.seq>cursor).cloned().collect(), false);
-            assert!(page.fits_response(u64::MAX));assert_eq!(page.replayed,page.output.last().map(|f|f.seq).unwrap());
-            assert!(page.output.iter().all(|f|f.seq>cursor));cursor=page.replayed;all.extend(page.output);
-        };
-        assert_eq!(all.len(),original.len());
-        assert_eq!(all.last().unwrap().seq,40);
-        assert!(original.iter().zip(all).all(|(a,b)|a.wire()==b));
+        for request_id in [1, u64::MAX] {
+            all.clear();cursor=0;
+            while cursor<40 {
+                let page=replay_page(request_id,cursor, original.iter().filter(|frame|frame.seq>cursor).cloned().collect(), false);
+                assert!(page.fits_response(request_id));
+                assert_eq!(page.gap, page.output.last().map(|frame|frame.seq<40).unwrap_or(false),"paging must report only actual omissions");
+                assert!(!page.output.is_empty());
+                assert_eq!(page.replayed,page.output.last().map(|f|f.seq).unwrap());
+                assert!(page.output.iter().all(|f|f.seq>cursor));cursor=page.replayed;all.extend(page.output);
+            };
+            assert_eq!(all.len(),original.len());
+            assert_eq!(all.last().unwrap().seq,40);
+            assert_eq!(all.iter().map(|frame| frame.seq).collect::<Vec<_>>(), (1..=40).collect::<Vec<_>>());
+            assert!(original.iter().zip(all.iter()).all(|(a,b)|a.wire()==*b));
+        }
     }
     #[test]
     fn pinned_response_id_does_not_discard_a_page_that_really_fits() {
-        let mut frames=Vec::new();
-        for id in [0u64,u64::MAX] {
-            for seq in 1..=20 {
-                let candidate=replay_page(id, seq-1, (seq..=20).map(|next|frame(next,65536)).collect(),false);
-                if id==0 {frames.push(candidate.output.len());}
-            }
-        }
-        assert_eq!(frames.iter().collect::<std::collections::BTreeSet<_>>().len(),1);
+        let one=replay_page(1,0,(1..=20).map(|next|frame(next,65536)).collect(),false);
+        let other=replay_page(u64::MAX,0,(1..=20).map(|next|frame(next,65536)).collect(),false);
+        assert!(one.output.len() >= other.output.len());
+        assert!(!one.output.is_empty());
+        assert!(one.fits_response(1));
+        assert!(other.fits_response(u64::MAX));
     }
     #[test]
     fn binary_then_zero_exit_retains_order_and_kind() {
@@ -362,6 +367,21 @@ mod tests {
         assert!(!page.output[0].is_exit());assert!(page.output[1].is_exit());
         assert_eq!(page.output[1].code,Some(0));
     }
+    #[test]
+    fn truncated_history_retains_exit_event_and_its_actual_cursor() {
+        let frame=TerminalFrame { seq:7,data:Vec::new(),exit:Some(Some(0)) };
+        let answer=replay_page(11,0,vec![frame],true);
+        assert!(answer.gap);
+        assert_eq!(answer.replayed,7);
+        assert_eq!(answer.output.last().unwrap().kind,TermOutputKind::Exit);
+        assert_eq!(answer.output[0].code,Some(0));
+        assert!(answer.output[0].data.is_empty());
+        let reconnect = replay_page(11, answer.replayed, Vec::new(), answer.gap);
+        assert!(reconnect.output.is_empty());
+        assert_eq!(reconnect.replayed,answer.replayed);
+        assert!(answer.fits_response(11));
+    }
+
     #[test]
     fn a_retention_or_paging_omission_is_reported_as_gap() {
         let first=frame(8,64*1024);
@@ -376,7 +396,7 @@ pub(crate) type SharedTerms = Arc<Mutex<Terms>>;
 pub(crate) fn shared(registry: Arc<Terminals>) -> SharedTerms { Arc::new(Mutex::new(Terms::new(Arc::new(crate::security::now_ms), registry))) }
 
 #[cfg(test)]
-mod tests {
+mod lease_tests {
     use super::*;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::Duration;
@@ -405,8 +425,49 @@ mod tests {
     fn attach(terms: &SharedTerms, id: &str) -> PollLease {
         let request = TermAttachRequest { term_id: id.into(), after_seq: 0, viewer_id: "viewer".into(), stream: None, wait: Some(true) };
         let terms_for_attach = terms.clone();
-        let (_, _, lease) = terms_for_attach.lock().unwrap().attach("caller", &request, &terms_for_attach).unwrap();
+        let (_, _, lease) = terms_for_attach.lock().unwrap().attach("caller", &request, 1, &terms_for_attach).unwrap();
         lease
+    }
+
+    #[test]
+    fn eviction_and_truncation_keep_one_ordered_history_and_its_exit() {
+        let (terms, _, _, _) = fixture();
+        let opened = open(&terms);
+        let mut terms = terms.lock().unwrap();
+        for _ in 0..(MAX_REPLAY_BYTES / MAX_FRAME_BYTES) + 2 {
+            terms.output(&opened.term_id, TerminalEvent::Data(vec![0xff; MAX_FRAME_BYTES]));
+        }
+        terms.output(&opened.term_id, TerminalEvent::Exit(Some(0)));
+        let terminal = &terms.records.get(&opened.term_id).unwrap().1;
+        assert_eq!(terminal.bytes, MAX_REPLAY_BYTES);
+        assert_eq!(terminal.frames.back().unwrap().exit, Some(Some(0)));
+        assert!(!terminal.frames.iter().take(terminal.frames.len() - 1).any(|frame| frame.exit.is_some()));
+        let request = TermAttachRequest { term_id: opened.term_id.clone(), after_seq: 0, viewer_id: "retained".into(), stream: None, wait: Some(false) };
+        let first = terms.replay("caller", &request, 1).unwrap();
+        assert!(first.gap);
+        assert!(!first.output.is_empty());
+        assert!(first.output.iter().all(|frame| !frame.is_exit()));
+        assert!(first.fits_response(1));
+        let mut cursor = first.replayed;
+        loop {
+            let page = terms.replay("caller", &TermAttachRequest { after_seq: cursor, ..request.clone() }, 1).unwrap();
+            assert!(page.fits_response(1));
+            assert_eq!(page.replayed, page.output.last().map_or(cursor, |frame| frame.seq));
+            cursor = page.replayed;
+            if page.output.last().is_some_and(TermOutputFrame::is_exit) {
+                assert_eq!(page.output.last().unwrap().code, Some(0));
+                break;
+            }
+        }
+        let last_seq = terms.records.get(&opened.term_id).unwrap().1.last_seq;
+        assert_eq!(cursor, last_seq);
+        terms.truncate_replay(&opened.term_id);
+        let page = terms.replay("caller", &TermAttachRequest { after_seq: 0, ..request }, 1).unwrap();
+        assert!(page.gap);
+        assert_eq!(page.replayed, cursor);
+        assert_eq!(page.output.len(), 1);
+        assert!(page.output[0].is_exit());
+        assert_eq!(page.output[0].code, Some(0));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

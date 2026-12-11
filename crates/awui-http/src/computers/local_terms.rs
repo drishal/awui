@@ -59,17 +59,12 @@ impl LocalComputerHost {
         if answer.output.is_empty() && request.wait.unwrap_or(false) {
             // Retain the same generation while checking whether any retained event arrived.
             let event = tokio::time::timeout(TERMINAL_WAIT, lease.live.recv()).await.ok().flatten();
-            if let Some(event) = event {
-                match event {
-                    crate::terminal::TerminalEvent::Data(data) => frames.push(super::terms::TerminalFrame { seq: request.after_seq + 1, data, exit: None }),
-                    crate::terminal::TerminalEvent::Exit(code) => frames.push(super::terms::TerminalFrame { seq: request.after_seq + 1, data: Vec::new(), exit: Some(code) }),
-                }
-                answer.output.extend(frames.into_iter().map(|frame| frame.wire()));
+            if event.is_some() {
+                answer = service.terms.lock().unwrap_or_else(|error| error.into_inner()).replay(&caller, &request, request_id)?;
             }
         }
         answer.replayed = answer.output.last().map_or(request.after_seq, |frame| frame.seq);
         drop(lease);
         Ok(answer)
-
     }
 }

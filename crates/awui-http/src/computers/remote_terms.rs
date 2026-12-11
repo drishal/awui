@@ -40,12 +40,12 @@ impl RemoteTerminal {
 }
 
 #[cfg(test)]
-mod tests {
+mod replay_tests {
     use super::*;
 
     #[test]
     fn explicit_and_legacy_exits_are_typed_and_never_replayed_again() {
-        let terminal = RemoteTerminal::new("computer".into(), "target".into());
+        let terminal = RemoteTerminal::new("computer".into(), "target".into(),0);
         let data = STANDARD.encode(b"binary\0marker");
         assert!(matches!(terminal.next(TermOutputFrame::output(2, data.clone()), true), Some(TerminalEvent::Data(bytes)) if bytes == b"binary\0marker"));
         assert!(terminal.next(TermOutputFrame::output(2, data), true).is_none());

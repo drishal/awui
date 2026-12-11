@@ -1,7 +1,7 @@
 //! Shared linked-terminal service: target grants, PTY fan-out, replay, and viewer cleanup.
 use std::{path::{Path, PathBuf}, sync::Arc};
 use awui_link::{grants::Grant, protocol::*};
-use super::{Computers, local_host::LocalComputerHost};
+use super::{Computers, local_host::LocalComputerHost, terms};
 
 impl Computers {
     pub(crate) fn fresh_terminal_grant(&self, caller: &str) -> Result<Grant, LinkError> {
@@ -61,7 +61,7 @@ impl Computers {
 
     pub(crate) fn attach_for_poll(&self, caller: String, request: &TermAttachRequest, request_id: u64) -> Result<(TermAttachResponse, Vec<terms::TerminalFrame>, terms::PollLease), LinkError> {
         let shared = self.terms.clone();
-        let (response, frames, lease) = shared.lock().unwrap_or_else(|error| error.into_inner()).attach(&caller, request, &shared, request_id)?;
+        let (response, frames, lease) = shared.lock().unwrap_or_else(|error| error.into_inner()).attach(&caller, request, request_id, &shared)?;
         Ok((response, frames, lease))
     }
 
