@@ -1016,8 +1016,7 @@ async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Re
         Err(refusal) => return error_response(refusal.status, refusal.code, refusal.message, None),
     };
     let path = req.uri().path().to_string();
-    if req.method() != axum::http::Method::GET
-        && let Some(id) = path.strip_prefix("/api/chats/").and_then(|rest|rest.split('/').next())
+    if let Some(id) = path.strip_prefix("/api/chats/").and_then(|rest|rest.split('/').next())
         && let Some(refusal) = crate::computers::remote_refusal(&state, &req, id)
     {
         return refusal;

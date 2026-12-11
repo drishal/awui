@@ -232,6 +232,27 @@ mod tests {
         let _=std::fs::remove_dir_all(root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_malicious_commit_hook_never_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let root=std::env::temp_dir().join(format!("awui-git-hook-{}",rand::random::<u64>()));std::fs::create_dir_all(&root).unwrap();
+        let run=|args: &[&str]| {
+            let args=args.iter().map(|arg|(*arg).to_string()).collect::<Vec<_>>();
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(super::run(Path::new("git"),&root,&args,Options::default())).unwrap()
+        };
+        run(&["init","-q"]);run(&["-c","core.hooksPath=.git/hooks","config","user.email","hook-test@awui.local"]);run(&["-c","core.hooksPath=.git/hooks","config","user.name","Hook test"]);
+        let marker=root.join("hook-ran");
+        let hook=root.join(".git/hooks/pre-commit");
+        std::fs::write(&hook,format!("#!/bin/sh\ntouch '{}'\n",marker.display())).unwrap();
+        std::fs::set_permissions(&hook,std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("tracked.txt"),"committed without its hook\n").unwrap();
+        run(&["add","--","tracked.txt"]);run(&["commit","-qm","hardened commit"]);
+        assert!(!marker.exists(),"git executed the repository's pre-commit hook");
+        assert_eq!(String::from_utf8(run(&["show","HEAD:tracked.txt"]).stdout).unwrap(),"committed without its hook\n");
+        let _=std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn diagnostics_are_bounded_without_losing_the_first_words() {
         assert_eq!(failure_text("first\nsecond\nthird\nfourth\n", Some(1)), "first second third");

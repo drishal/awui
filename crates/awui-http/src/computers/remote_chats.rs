@@ -34,6 +34,7 @@ pub struct RemoteChats {
     overview:broadcast::Sender<Value>,
     overview_replay:Arc<std::sync::RwLock<VecDeque<Value>>>,
     index:Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    opening:Arc<Mutex<()>>,
     stopping:tokio::sync::watch::Sender<bool>,
 }
 impl Default for RemoteChats { fn default()->Self { Self::new() } }
@@ -41,7 +42,7 @@ impl RemoteChats {
     pub fn new()->Self {
         let (overview,_)=broadcast::channel(512);
         let (stopping,_)=tokio::sync::watch::channel(false);
-        Self { inner:Arc::new(Mutex::new(HashMap::new())),overview,overview_replay:Arc::new(std::sync::RwLock::new(VecDeque::new())),index:Arc::new(std::sync::RwLock::new(Default::default())),stopping }
+        Self { inner:Arc::new(Mutex::new(HashMap::new())),overview,overview_replay:Arc::new(std::sync::RwLock::new(VecDeque::new())),index:Arc::new(std::sync::RwLock::new(Default::default())),opening:Arc::new(Mutex::new(())),stopping }
     }
     pub(crate) fn chat_id(proxy:&Arc<Proxy>)->String{proxy.id.clone()}
     pub(crate) async fn remote_session(&self,id:&str)->Option<(String,String)>{self.proxy(id).await.map(|proxy|(proxy.computer.clone(),proxy.session.clone()))}
@@ -115,6 +116,7 @@ impl RemoteChats {
     }
     async fn proxy(&self,id:&str)->Option<Arc<Proxy>> { self.inner.lock().await.get(id).cloned() }
     pub(crate) async fn open(&self,service:&Arc<Computers>,cid:&str,sid:&str)->Result<(Arc<Proxy>,Value),ComputerError> {
+        let _opening=self.opening.lock().await;
         if sid.is_empty()||sid.len()>512 { return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_session","The linked session id is invalid")); }
         let record=service.record_remote(cid)?;
         let id=proxy_id(&record.fingerprint,sid);
@@ -127,8 +129,17 @@ impl RemoteChats {
             }
         };
         let chat=self.proxy(&id).await.ok_or_else(||ComputerError::new(StatusCode::INTERNAL_SERVER_ERROR,"proxy_open_failed","Could not open the linked chat"))?;
+        // Claim the proxy identity before attaching: every later request must refuse unsupported
+        // native paths, including one that arrives before the first snapshot has materialized.
+        if let Ok(mut index)=self.index.write() { index.insert(id.clone()); }
         let needs_attach=fresh || chat.snapshot.lock().await.is_none();
-        if needs_attach { self.attach(service.clone(),chat.clone(),false).await?; }
+        if needs_attach
+            && let Err(error)=self.attach(service.clone(),chat.clone(),false).await
+        {
+            self.inner.lock().await.remove(&id);
+            if let Ok(mut index)=self.index.write() { index.remove(&id); }
+            return Err(error);
+        }
         if let Ok(mut index)=self.index.write() { index.insert(id); }
         let snapshot=chat.snapshot.lock().await.clone().ok_or_else(||ComputerError::new(StatusCode::BAD_GATEWAY,"empty_proxy","The linked computer returned no chat snapshot"))?;
         Ok((chat,snapshot))
