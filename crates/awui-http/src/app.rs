@@ -986,6 +986,7 @@ pub fn build_app(
         .layer(middleware::from_fn_with_state(state.clone(), gate))
         .layer(middleware::from_fn(helmet))
         .layer(middleware::from_fn_with_state(state.clone(), compress_api));
+    state.limits().warm(state.adapters().into());
     (router, state)
 }
 
@@ -8409,8 +8410,8 @@ async fn limits(State(state): State<AppState>, req: Request) -> Response {
     // Native queries run on the blocking pool; they read the harness's own account state, never
     // an awui store that could invent token use. A forced refresh waits, a route reader just asks.
     let service = state.limits().clone();
-    let adapters = state.adapters().to_vec();
-    let result = tokio::spawn(async move { service.get_refresh(&adapters, true).await }).await.unwrap_or_default();
+    let adapters = state.adapters().into();
+    let result = service.get_refresh(adapters, query_param(&req, "refresh").as_deref() == Some("1")).await;
     Json(json!({ "accounts": result.accounts, "errors": result.errors })).into_response()
 }
 

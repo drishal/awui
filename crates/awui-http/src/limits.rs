@@ -67,21 +67,42 @@ impl Limits {
         if let Err(error) = write_json_now(file, &stored) { eprintln!("awui: could not save limits: {error}"); }
     }
 
-    /// Cached or refreshed quota. A stale ordinary read returns first and only
-    /// refreshes after its caller has received that answer.
-    pub async fn get_rest(&self) -> LimitsView { self.view() }
-    pub async fn get_refresh(&self, adapters: &[Arc<dyn awui_harness::types::Adapter>], refresh: bool) -> LimitsView {
-        let elapsed = { self.current.lock().ok().and_then(|held| held.at).map(|at| (self.clock)() - at) };
-        let needs = refresh || elapsed.is_none_or(|age| age > POLL_MS);
-        if !needs { return self.view(); }
-        let _guard = self.poll.lock().await;
-        // A poll finished while this request waited. A forced refresh asks for
-        // a new reading anyway; ordinary reads share that fresh result.
-        let elapsed = { self.current.lock().ok().and_then(|held| held.at).map(|at| (self.clock)() - at) };
-        if !refresh && elapsed.is_some_and(|age| age <= POLL_MS) { return self.view(); }
+    /// First and forced reads await the shared poll. Stale reads answer immediately
+    /// and schedule it in the background instead of waiting for the native probe.
+    pub async fn get_rest(self: &Arc<Self>, adapters: Arc<[Arc<dyn awui_harness::types::Adapter>]>) -> LimitsView { self.get_refresh(adapters, false).await }
+    pub async fn get_refresh(self: &Arc<Self>, adapters: Arc<[Arc<dyn awui_harness::types::Adapter>]>, refresh: bool) -> LimitsView {
+        let at = { self.current.lock().ok().and_then(|held| held.at) };
+        let stale = at.is_none_or(|at| (self.clock)() - at > POLL_MS);
+        if !refresh && !stale { return self.view(); }
+        if let Ok(guard) = self.poll.clone().try_lock_owned() {
+            if stale && at.is_some() && !refresh {
+                let service = Arc::downgrade(self);
+                // The app's Arc owns this service. The background weak reference
+                // cannot retain it after shutdown, so no task can recreate it.
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    if let Some(service) = service.upgrade() { service.poll_native(&adapters).await; }
+                });
+                return self.view();
+            }
+            self.poll_native(&adapters).await;
+            drop(guard);
+            return self.view();
+        }
+        if stale && !refresh { return self.view(); }
+        let _guard = self.poll.clone().lock_owned().await;
+        self.view()
+    }
+    async fn poll_native(&self, adapters: &[Arc<dyn awui_harness::types::Adapter>]) -> LimitsView {
         let polled = read_adapters(adapters).await;
         if let Ok(mut held) = self.current.lock() { *held = Current { at: Some((self.clock)()), accounts: polled.accounts, errors: polled.errors }; }
         self.view()
+    }
+    /// Native startup warming is never required outside a live Tokio runtime.
+    pub fn warm(self: &Arc<Self>, adapters: Arc<[Arc<dyn awui_harness::types::Adapter>]>) {
+        if tokio::runtime::Handle::try_current().is_err() { return; }
+        let service = self.clone();
+        drop(tokio::spawn(async move { let _ = service.get_refresh(adapters, false).await; }));
     }
     pub fn view(&self) -> LimitsView {
         let held = self.current.lock().ok();
@@ -129,21 +150,22 @@ fn account_rows(raw: Value, harness: &str, display: &str) -> Vec<Value> {
 
 async fn read_adapters(adapters: &[Arc<dyn awui_harness::types::Adapter>]) -> LimitsView {
     let readers = adapters.iter().filter(|adapter| adapter.status().available).map(|adapter| {
+        let name = adapter.display_name().to_string();
         let adapter = adapter.clone();
-        tokio::task::spawn_blocking(move || {
+        (name, tokio::task::spawn_blocking(move || {
             let status = adapter.status();
             if !status.available { return Err(format!("{}: {}", adapter.display_name(), status.reason.unwrap_or_else(|| "not available".to_string()))); }
             Ok::<_, String>(adapter.usage_limits().map(|value| {
                 account_rows(value, adapter.id(), adapter.display_name())
             }).unwrap_or_default())
-        })
+        }))
     }).collect::<Vec<_>>();
     let mut response = LimitsView::default();
-    for task in readers {
+    for (name, task) in readers {
         match task.await {
             Ok(Ok(accounts)) => response.accounts.extend(accounts),
             Ok(Err(error)) => response.errors.push(error),
-            Err(error) => response.errors.push(format!("Harness limit read failed: {error}")),
+            Err(error) => response.errors.push(format!("{}: {}", name, error.to_string().lines().next().unwrap_or("read failed"))),
         }
     }
     response
@@ -172,6 +194,41 @@ fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX
 mod tests {
     use super::*;
 
+    #[derive(Clone)]
+    struct Probe { calls: Arc<(Mutex<(usize, bool)>, std::sync::Condvar)> }
+    impl Drop for Probe { fn drop(&mut self) { self.release(); } }
+    impl Probe {
+        fn new() -> Self { Self { calls: Arc::new((Mutex::new((0, false)), std::sync::Condvar::new())) } }
+        fn calls(&self) -> usize { self.calls.0.lock().unwrap().0 }
+        fn release(&self) { self.calls.0.lock().unwrap().1 = true; self.calls.1.notify_all(); }
+        async fn reached(&self, expected: usize) {
+            let probe = Arc::clone(&self.calls);
+            tokio::task::spawn_blocking(move || {
+                let (lock, wake) = &*probe;
+                let mut held = lock.lock().unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                while held.0 < expected {
+                    let (next, wait) = wake.wait_timeout(held, std::time::Duration::from_millis(10)).unwrap();
+                    assert!(std::time::Instant::now() < deadline, "probe did not start");
+                    held = next;
+                    assert!(!wait.timed_out() || held.0 >= expected);
+                }
+            }).await.unwrap();
+        }
+    }
+    impl awui_harness::types::Adapter for Probe {
+        fn id(&self) -> &str { "probe" }
+        fn display_name(&self) -> &str { "Probe" }
+        fn capabilities(&self) -> awui_harness::types::Capabilities { Default::default() }
+        fn usage_limits(&self) -> Option<Value> {
+            let (lock, wake) = &*self.calls;
+            let mut held = lock.lock().unwrap();
+            held.0 += 1; let call = held.0; wake.notify_all();
+            while call == 2 && !held.1 { held = wake.wait_timeout(held, std::time::Duration::from_millis(100)).unwrap().0; }
+            Some(serde_json::json!({"id":"probe", "source":"Probe", "at":call, "windows":[]}))
+        }
+        fn open(&self, _: Option<&str>, _: &std::path::Path, _: awui_harness::types::OpenChat) -> (Box<dyn awui_harness::types::LiveChat>, tokio::sync::mpsc::UnboundedReceiver<awui_harness::types::HarnessEvent>) { unreachable!() }
+    }
     fn account(at: i64, provider: &str) -> Value {
         serde_json::json!({"id":"claude", "source":"Claude Code", "provider":provider, "at":at, "windows":[], "limited":false})
     }
@@ -192,15 +249,35 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_reads_schedule_one_background_probe_without_waiting() {
+        let at = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let clock = { let at = at.clone(); Arc::new(move || at.load(std::sync::atomic::Ordering::Relaxed)) as Clock };
+        let store = Arc::new(Limits::with_clock(None, clock));
+        let probe = Probe::new();
+        let adapter = Arc::new(probe.clone()) as Arc<dyn awui_harness::types::Adapter>;
+        let adapters: Arc<[Arc<dyn awui_harness::types::Adapter>]> = vec![adapter].into();
+        assert_eq!(store.get_refresh(adapters.clone(), false).await.accounts[0]["at"], 1);
+        at.store(61_000, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(store.get_rest(adapters.clone()).await.accounts[0]["at"], 1);
+        probe.reached(2).await;
+        assert_eq!(store.get_rest(adapters.clone()).await.accounts[0]["at"], 1);
+        assert_eq!(probe.calls(), 2);
+        probe.release();
+        let held = store.poll.lock().await;
+        drop(held);
+        assert_eq!(store.view().accounts[0]["at"], 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_reads_return_without_polling_and_an_explicit_refresh_shares_one_poll() {
         let at = Arc::new(std::sync::atomic::AtomicI64::new(0));
         let clock = { let at = at.clone(); Arc::new(move || at.load(std::sync::atomic::Ordering::Relaxed)) as Arc<dyn Fn() -> i64 + Send + Sync> };
-        let store = Limits::with_clock(None, clock);
-        assert_eq!(store.get_refresh(&[], false).await.accounts.len(), 0);
+        let store = Arc::new(Limits::with_clock(None, clock));
+        assert_eq!(store.get_refresh([].into(), false).await.accounts.len(), 0);
         at.store(61_000, std::sync::atomic::Ordering::Relaxed);
         // The first native read has completed, so an ordinary next read is cached.
-        assert_eq!(store.get_rest().await.accounts.len(), 0);
-        let (left, right) = tokio::join!(store.get_refresh(&[], true), store.get_refresh(&[], false));
+        assert_eq!(store.get_rest([].into()).await.accounts.len(), 0);
+        let (left, right) = tokio::join!(store.get_refresh([].into(), true), store.get_refresh([].into(), false));
         assert_eq!(left.accounts, right.accounts);
     }
 }
