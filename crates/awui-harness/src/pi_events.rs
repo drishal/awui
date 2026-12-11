@@ -90,7 +90,9 @@ impl PiFold {
                     "assistant" => vec![HarnessEvent::AssistantStart { model: message.get("model").and_then(Value::as_str).map(str::to_string) }],
                     "user" => {
                         let count = message.get("content").and_then(Value::as_array).map_or(0, |blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count()) as u32;
-                        vec![HarnessEvent::UserMessage { text: text_of(message.get("content")), image_count: Some(count), images: Vec::new(), source: None, interjected: false }]
+                        // Every image block is turned into an id. Valid base64 is stored; an opaque reference stays opaque.
+                        let images = user_image_refs(message.get("content"));
+                        vec![HarnessEvent::UserMessage { text: text_of(message.get("content")), image_count: Some(count), images, source: None, interjected: false }]
                     }
                     "custom" => {
                         let mut reports = (message.get("customType").and_then(Value::as_str) == Some("async-result")).then(|| crate::pi_jobs::task_reports(message)).unwrap_or_default();
@@ -300,8 +302,14 @@ fn step_usage(usage: Option<&Value>) -> Option<StepUsage> {
 }
 pub fn number(value: Option<&Value>) -> u64 { value.and_then(Value::as_u64).unwrap_or(0) }
 fn strings(value: Option<&Value>) -> Vec<String> { value.and_then(Value::as_array).map(|rows| rows.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default() }
+/// Prompt images are references, never inline bytes on a chat snapshot. Native inline attachments
+/// use the store's 32-hex id. A non-decodable block keeps its opaque reference, never a fake digest.
+fn user_image_refs(content: Option<&Value>) -> Vec<Value> {
+    inline_images(content).into_iter().filter_map(|image|awui_core::image_store::remember_image(&image.mime_type,&image.data).or_else(||(!image.data.is_empty()).then(||json!({"id":image.data,"mimeType":image.mime_type})))).collect()
+}
+
 fn inline_images(content: Option<&Value>) -> Vec<InlineImage> {
-    content.and_then(Value::as_array).into_iter().flatten().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).filter_map(|block| Some(InlineImage { mime_type: block.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string(), data: block.get("data").and_then(Value::as_str)?.to_string() })).take(8).collect()
+    content.and_then(Value::as_array).into_iter().flatten().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).filter_map(|block| Some(InlineImage { mime_type: block.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string(), data: block.get("data").and_then(Value::as_str)?.to_string() })).filter(|image|!image.data.is_empty()).take(8).collect()
 }
 fn script_output(text: String) -> String {
     let Some(rest) = text.strip_prefix("Script completed").or_else(|| text.strip_prefix("Script failed")) else { return text };

@@ -127,13 +127,15 @@ if (args[0] === "acp") {
   let running = false;
   const ok = (id, command, data) => out({ id, type: "response", command, success: true, ...(data !== undefined ? { data } : {}) });
   const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+  const imageCommands = [];
+  const userContent = (message, images) => [...(images ?? []), { type: "text", text: message }];
 
-  async function runPrompt(id, message) {
+  async function runPrompt(id, message, images) {
     running = true;
     aborted = false;
     out({ type: "agent_start" });
-    persist({ role: "user", content: message });
-    out({ type: "message_start", messageId: "u", message: { role: "user", content: message } });
+    persist({ role: "user", content: userContent(message, images) });
+    out({ type: "message_start", messageId: "u", message: { role: "user", content: userContent(message, images) } });
     if (/\bform\b/.test(message)) {
       // The whole form omp 19.1's ask tool sends; the host answers with data.
       const uiId = randomUUID();
@@ -291,10 +293,14 @@ if (args[0] === "acp") {
         }
         if (running) return out({ id: cmd.id, type: "response", command: "prompt", success: false, error: "busy" });
         ok(cmd.id, "prompt", { agentInvoked: true });
-        void runPrompt(cmd.id, cmd.message);
+        if (cmd.images) imageCommands.push({ type: "prompt", message: cmd.message, images: cmd.images });
+        save({ ...load(), imageCommands });
+        void runPrompt(cmd.id, cmd.message, cmd.images);
         return;
       case "steer":
       case "follow_up":
+        if (cmd.images) imageCommands.push({ type: cmd.type, message: cmd.message, images: cmd.images });
+        save({ ...load(), imageCommands });
         ok(cmd.id, cmd.type);
         return out({ type: "queue_update", steering: cmd.type === "steer" ? [cmd.message] : [], followUp: cmd.type === "follow_up" ? [cmd.message] : [] });
       case "remove_queued_message":

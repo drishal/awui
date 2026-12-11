@@ -64,13 +64,15 @@ impl PiChat {
 
 impl LiveChat for PiChat {
     fn native_id(&self) -> String { self.fold.lock().map(|fold| fold.session.clone()).unwrap_or_default() }
-    fn prompt(&self, text: String, _source: Option<&'static str>) {
+    fn prompt(&self, text: String, source: Option<&'static str>) { self.prompt_with_images(text,source,Vec::new()) }
+    fn prompt_with_images(&self, text: String, _source: Option<&'static str>, images: Vec<Value>) {
         // Acceptance is synchronous; output and settling stream separately from the child's events.
         // An ordinary prompt that cannot be sent is reported by a synthetic local notice event in
         // the adapter's event channel, without echoing secret input or inventing a successful turn.
         let command = self.omp && text.trim_start().starts_with('/');
         if command && let Ok(mut fold) = self.fold.lock() { fold.command_outputs.clear(); }
-        match self.method("prompt",json!({"message":text.clone()})) {
+        let Ok(fields) = image_fields(text.clone(),&images) else { let _ = self.events.send(HarnessEvent::Rejected { message:"an attached image is missing".into() }); let _ = self.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:"an attached image is missing".into() }); return };
+        match self.method("prompt",fields) {
             Ok(answer) if self.omp && answer.get("agentInvoked").and_then(Value::as_bool) == Some(false) => {
                 let outputs = self.fold.lock().map(|mut outputs| std::mem::take(&mut outputs.command_outputs)).unwrap_or_default().join("\n\n");
                 let _ = self.events.send(HarnessEvent::UserMessage { text,image_count:None,images:Vec::new(),source:None,interjected:false });
@@ -97,6 +99,8 @@ impl LiveChat for PiChat {
     }
     fn steer(&self, text: String) -> bool { self.message(text,"steer") }
     fn follow_up(&self, text: String) -> bool { self.message(text,"follow_up") }
+    fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool { image_fields(text,&images).ok().is_some_and(|fields|self.method("steer",fields).is_ok()) }
+    fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool { image_fields(text,&images).ok().is_some_and(|fields|self.method("follow_up",fields).is_ok()) }
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
         if self.omp { self.remove_queued(); } else if self.method("clear_queue",json!({})).is_err() { return false }
         for text in steering { if !self.message(text.clone(),"steer") { return false } }
@@ -645,6 +649,23 @@ impl PiAdapter {
         Ok(id)
     }
 }
+/// Input refs become pi-ai ImageContent from their stored bytes. Inline bytes are preserved for direct callers.
+fn prompt_fields(message: String, images: &[Value], stored: impl Fn(&str) -> Option<awui_core::image_store::StoredImage>) -> Result<Value,String> {
+    let mut fields = json!({"message":message});
+    let inline = images.iter().map(|image| {
+        if image.get("type").and_then(Value::as_str) != Some("image") && image.get("data").and_then(Value::as_str).is_none() { return Err("the image attachment shape is not pi-ai ImageContent".to_string()) }
+        let mime = image.get("mimeType").and_then(Value::as_str).unwrap_or("image/png");
+        if let Some(data) = image.get("data").and_then(Value::as_str) { return Ok(json!({"type":"image","data":data,"mimeType":mime})) }
+        let image = image.get("id").and_then(Value::as_str).and_then(&stored).ok_or_else(||"an attached image is no longer stored".to_string())?;
+        Ok(json!({"type":"image","data":base64::Engine::encode(&base64::engine::general_purpose::STANDARD,image.bytes),"mimeType":image.mime_type}))
+    }).collect::<Result<Vec<_>,_>>()?;
+    if !inline.is_empty() { fields["images"] = Value::Array(inline); }
+    Ok(fields)
+}
+fn image_fields(message: String, images: &[Value]) -> Result<Value,String> {
+    prompt_fields(message,images,|id|awui_core::image_store::stored_image(id))
+}
+
 
 fn push_extension(args: &mut Vec<String>, file: &str) { if let Some(path) = extension_file(file) { args.extend(["-e".to_string(),path.to_string_lossy().to_string()]); } }
 pub fn extension_file(name: &str) -> Option<PathBuf> {
@@ -702,6 +723,8 @@ impl PiAdapter {
 mod tests {
     use super::*;
 
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
     fn fixture(name:&str) -> String { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").join(name).to_string_lossy().to_string() }
     fn omp_adapter(scratch:&crate::testing::Scratch) -> PiAdapter {
         PiAdapter::with_launch("omp",Some(&awui_core::user_config::LaunchSetting {
@@ -758,6 +781,58 @@ mod tests {
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(native).unwrap().permissions().mode()&0o777,0o600);}
     }
 
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pi_and_omp_keep_inline_images_on_all_three_message_paths() {
+        for base in ["pi","omp"] {
+            let scratch = crate::testing::Scratch::new(&format!("{base}-images"));
+            let state = scratch.path.join("commands.jsonl");
+            let args = vec![fixture(if base == "omp" { "fake-omp.mjs" } else { "fake-pi.mjs" }),"--mode".into(),if base == "omp" { "rpc-ui".into() } else { "rpc".into() }];
+            let env = vec![("PATH".into(),std::env::var("PATH").unwrap()),(if base == "omp" { "FAKE_OMP_STATE".into() } else { "FAKE_PI_STATE".into() },state.to_string_lossy().to_string())];
+            let (rpc,stdout) = PiRpc::spawn("node",&args,&scratch.path,&env).unwrap();
+            let (events,_rx) = tokio::sync::mpsc::unbounded_channel();
+            let answers = Arc::clone(&rpc.answers);
+            let omp = base == "omp";
+            let reader_events = events.clone();
+            std::thread::spawn(move||crate::pi_rpc::read_records(stdout,answers,omp,|_|Vec::new(),reader_events));
+            let chat = PiChat { rpc,fold:Arc::new(Mutex::new(crate::pi_events::PiFold::default())),omp,events,ready:Arc::new((Mutex::new(false),std::sync::Condvar::new())) };
+            let image = json!({"type":"image","data":PNG,"mimeType":"image/png"});
+            chat.prompt_with_images("prompt".into(),None,vec![image.clone()]);
+            assert!(chat.steer_with_images("steer".into(),vec![image.clone()]));
+            assert!(chat.follow_up_with_images("follow_up".into(),vec![image.clone()]));
+            chat.dispose();
+            drop(chat);
+            if base == "omp" {
+                let state: Value = serde_json::from_str(&std::fs::read_to_string(state).unwrap()).unwrap();
+                let sent = state["imageCommands"].as_array().unwrap();
+                assert_eq!(sent.len(),3);
+                assert_eq!(sent.iter().map(|command|command["type"].as_str()).collect::<Vec<_>>(),vec![Some("prompt"),Some("steer"),Some("follow_up")]);
+                assert!(sent.iter().all(|command|command["images"]==json!([image])));
+            } else {
+                let commands = std::fs::read_to_string(state).unwrap().lines().filter_map(|line|serde_json::from_str::<Value>(line).ok().and_then(|row|row.get("commands").cloned())).filter(|command|matches!(command["type"].as_str(),Some("prompt"|"steer"|"follow_up"))).collect::<Vec<_>>();
+                assert_eq!(commands.len(),3);
+                assert_eq!(commands.iter().map(|command|command["type"].as_str()).collect::<Vec<_>>(),vec![Some("prompt"),Some("steer"),Some("follow_up")]);
+                assert!(commands.iter().all(|command|command["images"]==json!([image])));
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_image_fields_preserve_the_ref_shape_and_omit_empty_inputs() {
+        let images = vec![json!({"type":"image","data":"first","mimeType":"image/png"}),json!({"type":"image","data":"second","mimeType":"image/png"})];
+        assert_eq!(prompt_fields("look".into(),&images,|_|None).unwrap(),json!({"message":"look","images":images}));
+        assert!(prompt_fields("stored".into(),&[json!({"id":"missing","mimeType":"image/png"})],|_|None).is_err());
+        assert_eq!(prompt_fields("plain".into(),&[],|_|None).unwrap(),json!({"message":"plain"}));
+        let echoed = json!({"type":"message_start","message":{"role":"user","content":[{"type":"image","data":"aGVsbG8gdG8gaGVyZQ==","mimeType":"image/png"},{"type":"image","data":"stored-picture","mimeType":"image/png"},{"type":"image","data":"","mimeType":"image/png"},{"type":"text","text":"prompt"}]}});
+        let mut fold = crate::pi_events::PiFold::default();
+        let events = fold.record(&echoed,false);
+        let HarnessEvent::UserMessage { image_count,images,.. } = &events[0] else { panic!("user echo") };
+        assert_eq!(*image_count,Some(3));
+        assert_eq!(images.len(),2);
+        assert_eq!(images[0]["id"],awui_core::image_store::image_refs(Some(&echoed["message"]["content"]))[0]["id"]);
+        assert_eq!(images[1]["id"],"stored-picture","an unknown block is kept as an id, not claimed as bytes");
+        assert!(images.iter().all(|image|image.get("data").is_none()&&image.get("id").is_some()));
+    }
     #[test]
     fn omp_session_buckets_follow_pi_and_windows_project_path_syntax() {
         assert_eq!(crate::pi_sessions::sessions_dir_name("C:\\work\\awui"), "--C--work-awui--");
