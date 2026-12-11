@@ -535,8 +535,17 @@ impl SessionFold {
                 if let Some(prompt) = classify_user(entry) {
                     self.open_message = None;
                     self.assistant_index = None;
+                    // The person's pictures ride on the row: a count the card shows and the
+                    // references the browser fetches through /api/images/:id, as the TS fold
+                    // stamps them in historyToItems.
+                    let content = user_content(entry.get("message").and_then(|message| message.get("content")).unwrap_or(&Value::Null));
+                    let count = image_count(&content);
+                    let images = awui_core::image_store::image_refs(Some(&content));
                     let id = self.new_id();
-                    self.items.push(json_item(id, "user", at, prompt));
+                    let mut item = json_item(id, "user", at, prompt);
+                    if count > 0 { item["imageCount"] = json!(count); }
+                    if !images.is_empty() { item["images"] = Value::Array(images); }
+                    self.items.push(item);
                 } else if let Some(stdout) = user_command_output(entry) {
                     self.open_message = None;
                     self.assistant_index = None;
@@ -778,6 +787,43 @@ fn classify_user(entry: &Value) -> Option<String> {
     }
     Some(trimmed.to_string())
 }
+/// An image block in the Pi-family shape: Claude keeps the bytes in `source`
+/// (`{type: "base64", media_type, data}`), the shared readers want them on the block.
+fn pi_image(block: &Value) -> Value {
+    let source = block.get("source").cloned().unwrap_or_else(|| json!({}));
+    match (
+        source.get("type").and_then(Value::as_str),
+        source.get("data").and_then(Value::as_str),
+        source.get("media_type").and_then(Value::as_str),
+    ) {
+        (Some("base64"), Some(data), Some(media_type)) => {
+            json!({ "type": "image", "data": data, "mimeType": media_type })
+        }
+        _ => json!({ "type": "image" }),
+    }
+}
+
+/// User content in the Pi-family shape: its text and image blocks, the rest dropped.
+fn user_content(content: &Value) -> Value {
+    let Some(blocks) = content.as_array() else { return content.clone() };
+    Value::Array(
+        blocks
+            .iter()
+            .filter_map(|block| match block.get("type").and_then(Value::as_str) {
+                Some("text") => Some(json!({ "type": "text", "text": block.get("text").and_then(Value::as_str).unwrap_or_default() })),
+                Some("image") => Some(pi_image(block)),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// How many pictures a projected content holds.
+fn image_count(content: &Value) -> usize {
+    content
+        .as_array()
+        .map_or(0, |blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count())
+}
 
 /// The inside of `<name>…</name>`, when the text holds one.
 fn tag(text: &str, name: &str) -> Option<String> {
@@ -1007,6 +1053,40 @@ mod tests {
         ], "items were {items:?}");
     }
 
+    #[test]
+    fn a_user_prompt_with_pictures_counts_them_and_keeps_only_their_references() {
+        let mut c = Chain::new();
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let entries = vec![
+            c.user(json!("look"), json!({})),
+            c.user(
+                json!([
+                    {"type": "text", "text": "and this one"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/svg+xml", "data": png}},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "not base64!"}},
+                ]),
+                json!({}),
+            ),
+        ];
+        let items = items_of(&entries);
+        let with = items.iter().find(|item| item.get("text").and_then(Value::as_str) == Some("and this one")).expect("the picture prompt");
+        assert_eq!(with.get("kind").and_then(Value::as_str), Some("user"));
+        assert_eq!(with.get("imageCount").and_then(Value::as_u64), Some(3), "every picture block counts, even an unreadable one");
+        let refs = with.get("images").and_then(Value::as_array).expect("references");
+        assert_eq!(refs.len(), 1, "only the readable picture is kept");
+        let id = refs[0]["id"].as_str().expect("an id");
+        assert_eq!(id.len(), 32, "the id is the shared store's hash, not a second scheme");
+        assert_eq!(refs[0]["mimeType"], "image/png");
+        let stored = awui_core::image_store::stored_image(id).expect("the bytes the id names");
+        assert_eq!(stored.mime_type, "image/png");
+        assert!(stored.bytes.starts_with(&[0x89, b'P', b'N', b'G']), "the bytes survive whole, never a leak into the row");
+        assert!(with.get("data").is_none(), "no base64 rides on the item");
+        // A text-only prompt carries neither field, as the TS fold stamps them truthy-only.
+        let plain = items.first().expect("a row");
+        assert!(plain.get("imageCount").is_none());
+        assert!(plain.get("images").is_none());
+    }
     #[test]
     fn a_background_task_notification_is_a_notice_not_a_prompt_or_a_turn() {
         let mut entries = session();
