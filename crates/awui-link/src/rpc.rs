@@ -70,9 +70,7 @@ pub trait PeerHost: Send + Sync + 'static {
     fn attach_task(&self,_peer:[u8;32],_task_id:String,_after_seq:Option<u64>,_stream:Option<String>,_rpc:Arc<RpcConnection>)->std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
         Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported,"live task attachment is not implemented by this host")) })
     }
-    fn attach_terminal(&self, _peer: [u8;32], _request: crate::protocol::TermAttachRequest, _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value,LinkError>>+Send+'_>> {
-        Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "terminal attachment is not implemented by this host")) })
-    }
+    /// The subscription receiver's owner forwards projected metadata only, bounded by the RPC queues.
     fn subscribe_overview(&self, _peer: [u8; 32], _rpc: Arc<RpcConnection>) -> std::pin::Pin<Box<dyn Future<Output=Result<Value, LinkError>> + Send + '_>> {
         Box::pin(async { Err(LinkError::new(ErrorCode::Unsupported, "live overview subscription is not implemented by this host")) })
     }
