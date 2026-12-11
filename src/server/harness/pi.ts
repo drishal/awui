@@ -27,7 +27,7 @@ import {
   type SubagentRun,
   type TodoItem,
 } from "../../shared/protocol.js";
-import { asksForSecret, historyToItems, isObj, normalizeAgentEvent, piTodos, type Obj, usageEntries } from "./agent-events.js";
+import { asksForSecret, historyToItems, isObj, normalizeAgentEvent, piTodos, piTodosFromEntries, type Obj, usageEntries } from "./agent-events.js";
 import { PendingRequests, StderrTail, terminateChild } from "./child-process.js";
 import { seedTranscript, type HandoffSeed } from "./handoff.js";
 import { branchMessagesOfEntries, readFileMessages, seedSessionText, sessionFileTimestamp, uuidv7 } from "./session-files.js";
@@ -36,7 +36,7 @@ import { orchestrateExtensionArgs, renderHtmlExtension, renderHtmlExtensionArgs 
 import { versionLabel } from "./version.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
 import { foldJsonlFile, FoldStore, readJsonlEntries } from "./jsonl.js";
-import { chainTo, sessionBranches } from "./session-branches.js";
+import { activeBranch, chainTo, sessionBranches } from "./session-branches.js";
 import type {
   HarnessAdapter,
   HarnessDiscovery,
@@ -383,30 +383,6 @@ class PiRpc {
   }
 }
 
-/** Session entries of the active branch, oldest first (leaf walk like pi's getBranch). */
-function activeBranch(entries: Obj[]): Obj[] {
-  const byId = new Map<string, Obj>();
-  for (const entry of entries) if (typeof entry.id === "string") byId.set(entry.id, entry);
-  let leaf: Obj | undefined;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
-    if (entry && typeof entry.id === "string") {
-      leaf = entry;
-      break;
-    }
-  }
-  const chain: Obj[] = [];
-  const seen = new Set<string>();
-  let current = leaf;
-  while (current && typeof current.id === "string" && !seen.has(current.id)) {
-    seen.add(current.id);
-    chain.unshift(current);
-    const parent = current.parentId;
-    current = typeof parent === "string" ? byId.get(parent) : undefined;
-  }
-  return chain;
-}
-
 export class PiAdapter implements HarnessAdapter {
   readonly id: HarnessId = asHarnessId("pi");
   readonly displayName: string = "Pi";
@@ -651,7 +627,7 @@ export class PiAdapter implements HarnessAdapter {
     const meta = (await listSessionFiles(dir)).find((m) => m.id === req.nativeId);
     if (!meta || (meta.cwd && path.resolve(meta.cwd) !== path.resolve(req.cwd))) return null;
     const entries = await readJsonlEntries(meta.path).catch(() => null);
-    return entries === null ? null : { items: historyToItems(branchMessagesOfEntries(entries)), title: meta.name || null };
+    return entries === null ? null : { items: historyToItems(branchMessagesOfEntries(entries), { entries }), title: meta.name || null };
   }
 
   protected spawnEnv(cwd: string, toolEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -904,8 +880,10 @@ class PiLiveChat implements LiveChat {
   }
 
   async history(): Promise<ChatItem[]> {
-    const data = await this.live.command<Obj>("get_messages");
-    return historyToItems(Array.isArray(data?.messages) ? data.messages : []);
+    const [data, session] = await Promise.all([this.live.command<Obj>("get_messages"), this.live.command<Obj>("get_entries")]);
+    const messages = Array.isArray(data?.messages) ? data.messages : [];
+    const entries = Array.isArray(session?.entries) ? session.entries.filter(isObj) : [];
+    return historyToItems(messages, { entries, ...(typeof session?.leafId === "string" ? { leafId: session.leafId } : {}) });
   }
 
   private async availableModels(): Promise<ModelInfo[]> {
@@ -977,9 +955,15 @@ class PiLiveChat implements LiveChat {
   }
 
   /** Pi has no built-in todo list; a todo extension's lives in its tool results. */
+  /** Nested todo calls have no toolResult. The todo extension persists its full snapshot in the session instead. */
   async getTodos(): Promise<TodoItem[]> {
-    const data = await this.live.command<Obj>("get_messages");
-    return piTodos(Array.isArray(data?.messages) ? data.messages : []);
+    const data = await this.live.command<Obj>("get_entries");
+    const entries = Array.isArray(data?.entries) ? data.entries.filter(isObj) : [];
+    const branch = typeof data?.leafId === "string" ? chainTo(entries, data.leafId) : [];
+    if (branch.some((entry) => entry.type === "custom" && entry.customType === "rpiv-todo-state")) return piTodosFromEntries(branch);
+    // Older extensions and plain standalone todo calls keep the result-based path.
+    const messages = await this.live.command<Obj>("get_messages");
+    return piTodos(Array.isArray(messages?.messages) ? messages.messages : []);
   }
 
   async prompt(text: string, images?: ImageAttachment[]): Promise<void> {

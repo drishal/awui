@@ -560,9 +560,12 @@ class EventReducer {
         const item = this.get(`t:${event.toolCallId}`);
         if (!item || item.kind !== "tool") break;
         const next: ToolItem = { ...item, script: mergeScript(item.script, [event.call]) };
+        if (event.facts?.jobs) next.jobs = mergeCallJobs(item.jobs, event.facts.jobs);
         next.toolKind = this.toolKinds.get(event.toolCallId) ?? toolKindOf(next);
         this.upsert(next);
         this.dirtyTools.add(item.id);
+        if (event.facts?.todoSnapshot) this.fx.applyTodos(event.facts.todos ?? []);
+        if (event.call.status === "done" || event.call.status === "error") this.fx.refreshTodos();
         this.scheduleFlush();
         break;
       }

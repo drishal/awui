@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { isObj, type Obj } from "./agent-events.js";
 import { toolRecordText, type SeedEntry } from "./handoff.js";
 import { parseJsonlLine, scanJsonlLines } from "./jsonl.js";
-import { chainTo } from "./session-branches.js";
+import { activeBranch, chainTo } from "./session-branches.js";
 
 /** Time-ordered session id, the shape both harnesses mint for new sessions. */
 export function uuidv7(now = Date.now()): string {
@@ -21,21 +21,6 @@ export function uuidv7(now = Date.now()): string {
 /** File name prefix omp/Pi use for a session started now: ISO with : and . as -. */
 export function sessionFileTimestamp(date: Date): string {
   return date.toISOString().replace(/[:.]/g, "-");
-}
-
-/** The file's active branch, root first. Session files are append-only, so the last entry is the leaf. */
-function activeBranch(entries: Obj[]): Obj[] {
-  const byId = new Map<string, Obj>();
-  for (const entry of entries) if (typeof entry.id === "string") byId.set(entry.id, entry);
-  const chain: Obj[] = [];
-  const seen = new Set<string>();
-  let current: Obj | undefined = entries[entries.length - 1];
-  while (current && typeof current.id === "string" && !seen.has(current.id)) {
-    seen.add(current.id);
-    chain.push(current);
-    current = typeof current.parentId === "string" ? byId.get(current.parentId) : undefined;
-  }
-  return chain.reverse();
 }
 
 export interface ForkOptions {

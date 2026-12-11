@@ -37,6 +37,12 @@ function replyOf(entry: Obj | undefined): string | null {
 }
 
 /** The entries from the first one down to `leafId`, root first; empty when the id is not in the tree. */
+/** The file's current branch, root first; a session is append-only, so its last id is the leaf. */
+export function activeBranch(entries: Obj[]): Obj[] {
+  const leaf = [...entries].reverse().find((entry) => typeof entry.id === "string");
+  return typeof leaf?.id === "string" ? chainTo(entries, leaf.id) : [];
+}
+
 export function chainTo(entries: Obj[], leafId: string): Obj[] {
   const byId = new Map<string, Obj>();
   for (const entry of entries) {
