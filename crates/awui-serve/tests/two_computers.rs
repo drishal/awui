@@ -793,7 +793,9 @@ async fn l11_fixture(name:&str,ask_first:bool)->TwoComputers {
     let root=std::env::temp_dir().join(format!("awui-l11-{name}-{}",rand::random::<u64>()));
     for dir in ["b/allowed","outside/private","a/workspace"]{std::fs::create_dir_all(root.join(dir)).unwrap();}
     let shell=root.join("fake-shell.sh");
-    std::fs::write(&shell,"#!/bin/sh\nprintf 'started\\n' >> \"$HOME/spawns.log\"\nexec /bin/sh -i \"$@\"\n").unwrap();
+    // The poll-cancellation race uses a quiet child: output never completes a waiting poll.
+    let script= if name=="poll-lease" { "#!/bin/sh\nexec /bin/cat\n" } else { "#!/bin/sh\nprintf 'started\\n' >> \"$HOME/spawns.log\"\nexec /bin/sh -i \"$@\"\n" };
+    std::fs::write(&shell,script).unwrap();
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt as _; let mut mode=std::fs::metadata(&shell).unwrap().permissions();mode.set_mode(0o700);std::fs::set_permissions(&shell,mode).unwrap(); }
     let a=start_l11(&root,"a",&shell).await;let b=start_l11(&root,"b",&shell).await;
     let a_client=client(&a).await;let b_client=client(&b).await;
@@ -911,6 +913,80 @@ async fn linked_terminal_detach_reaps_after_hour_and_attach_cancels(){
 
 
 
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn cancelled_and_replaced_remote_polls_leave_no_target_viewer(){
+    let computers=l11_fixture("poll-lease",false).await;
+    let fp=fp_of_b(&computers).await;
+    let a=computers.a.app_state().computers().unwrap();
+    let b=computers.b.app_state().computers().unwrap();
+    l11_open(&computers,&computers.root.join("b/allowed")).await;
+    let target=b.terminal_lifecycle().into_iter().next().unwrap().0;
+    let request=awui_link::protocol::TermAttachRequest{term_id:target.clone(),after_seq:0,viewer_id:"cancelled-lease".into(),stream:None,wait:Some(true)};
+    let cancelled=tokio::spawn({let a=a.clone();let fp=fp.clone();let request=request.clone();async move{a.call::<_,awui_link::protocol::TermAttachResponse>(&fp,awui_link::protocol::LinkMethod::TermAttach,&request).await}});
+    until_local(||b.terminal_lifecycle().iter().any(|(id,empty,detached)|id==&target&&!*empty&&!detached),"poll did not acquire its viewer").await;
+    cancelled.abort();
+    let _=cancelled.await;
+    until_local(||b.terminal_lifecycle().iter().any(|(id,empty,detached)|id==&target&&*empty &&*detached),"cancelled poll kept its lease").await;
+
+    let older=tokio::spawn({let a=a.clone();let fp=fp.clone();let request=request.clone();async move{a.call::<_,awui_link::protocol::TermAttachResponse>(&fp,awui_link::protocol::LinkMethod::TermAttach,&request).await}});
+    until_local(||b.terminal_lifecycle().iter().any(|(id,empty,detached)|id==&target&&!*empty&&!detached),"older poll did not acquire its viewer").await;
+    let newer=tokio::spawn({let a=a.clone();let fp=fp.clone();let request=request.clone();async move{a.call::<_,awui_link::protocol::TermAttachResponse>(&fp,awui_link::protocol::LinkMethod::TermAttach,&request).await}});
+    until_local(||!older.is_finished(),"older poll should still await output while replaced").await;
+    newer.abort();
+    let _=newer.await;
+    until_local(||b.terminal_lifecycle().iter().any(|(id,empty,detached)|id==&target&&!*empty&&!detached),"cancelled replacement detached the older viewer").await;
+    older.abort();
+    let _=older.await;
+    until_local(||b.terminal_lifecycle().iter().any(|(id,empty,detached)|id==&target&&*empty&&*detached),"cancelled polls kept a target lease").await;
+    b.reap_terminals_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64+3_600_001);
+    assert!(b.terminal_lifecycle().is_empty(),"cancelled or replaced polls kept a target viewer");
+}
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn linked_terminal_duplicate_open_is_one_pty_and_closed_receipt_is_final(){
+    let computers=l11_fixture("idempotent",false).await;
+    let workspace=l11_workspace(&computers.a,&computers.root.join("b/allowed")).await;
+    let computer=computers.a_client.computers().unwrap().computers.first().unwrap().id.clone();
+    let target=awui_client::RemoteTerminalTarget{computer,cwd:computers.root.join("b/allowed").to_string_lossy().into_owned(),client_request_id:Some("g3-same-open".into())};
+    let mut opens=Vec::new();
+    for _ in 0..8 {
+        let client=computers.a_client.clone();let workspace=workspace.clone();let target=target.clone();
+        opens.push(tokio::spawn(async move{tokio::task::spawn_blocking(move||client.terminal_create_remote(&workspace,&target,80,24)).await.unwrap()}));
+    }
+    let mut id=None;
+    for open in opens { let answer=open.await.unwrap().unwrap();assert!(id.replace(answer.id.clone()).is_none_or(|previous|previous==answer.id)); }
+    until_local(||l11_spawn_count(&computers)==1,"duplicate opens spawned more than one PTY").await;
+    assert_eq!(l11_spawn_count(&computers),1);
+    let fp=fp_of_b(&computers).await;
+    let target_term=computers.b.app_state().computers().unwrap().terminal_lifecycle().into_iter().next().unwrap().0;
+    computers.a.app_state().computers().unwrap().call::<_,awui_link::protocol::EmptyResponse>(&fp,awui_link::protocol::LinkMethod::TermClose,&awui_link::protocol::TermCloseRequest{term_id:target_term,viewer_id:None}).await.unwrap();
+    let count=computers.b.app_state().terminals().count_for_test();
+    assert_eq!(count,0,"target close left its PTY registered");
+    let error=computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap_err();
+    assert!(error.to_string().contains("not_found"),"{error}");
+    assert_eq!(l11_spawn_count(&computers),1);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn receipt_open_revalidates_revoked_folder_without_starting_a_shell(){
+    let computers=l11_fixture("folder-revoked",false).await;
+    let workspace=l11_workspace(&computers.a,&computers.root.join("b/allowed")).await;
+    let computer=computers.a_client.computers().unwrap().computers.first().unwrap().id.clone();
+    let target=awui_client::RemoteTerminalTarget{computer,cwd:computers.root.join("b/allowed").to_string_lossy().into_owned(),client_request_id:Some("g3-revoked-folder".into())};
+    computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap();
+    until_local(||l11_spawn_count(&computers)==1,"receipt fixture did not record its initial shell").await;
+    std::fs::create_dir_all(computers.root.join("b/not-granted")).unwrap();
+    let b_peer=computers.b_client.computers().unwrap().computers.first().unwrap().id.clone();
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{grant:Some(awui_client::GrantPatch{folders:Some(vec![computers.root.join("b/not-granted").to_string_lossy().into_owned()]),ask_first:Some(false),..Default::default()}),..Default::default()}).await.unwrap();
+    let removed=computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap_err();
+    assert!(removed.to_string().contains("forbidden"),"{removed}");
+    assert_eq!(l11_spawn_count(&computers),1,"the receipt bypassed the revoked path");
+    let before=computers.b.app_state().terminals().count_for_test();
+    let reopened=computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap_err();
+    assert!(reopened.to_string().contains("forbidden"),"{reopened}");
+    assert_eq!(computers.b.app_state().terminals().count_for_test(),before);
+    assert_eq!(l11_spawn_count(&computers),1);
+}
 
 fn adapter_workspace(root:&PathBuf,folder:&str)->awui_core::workspaces::WorkspaceInfo{let path=root.join(folder).canonicalize().unwrap();awui_core::workspaces::WorkspaceInfo{id:awui_core::workspaces::workspace_id(&path),name:path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default(),path:path.to_string_lossy().into_owned(),direnv:None}}
 fn session_handle(server:&Server,session:&str)->std::sync::Arc<awui_harness::chats::Chat>{

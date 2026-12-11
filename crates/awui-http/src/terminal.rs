@@ -361,6 +361,11 @@ impl Terminals {
         Ok(terminal)
     }
 
+    #[doc(hidden)]
+    pub fn count_for_test(&self) -> usize {
+        self.by_id.lock().map(|shells| shells.len()).unwrap_or(0)
+    }
+
     pub fn get(&self, id: &str) -> Option<Arc<Terminal>> {
         self.by_id.lock().ok()?.get(id).cloned()
     }

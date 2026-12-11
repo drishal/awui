@@ -78,7 +78,6 @@ pub struct Computers {
     pub writes: local_host::SharedWrites,
     pub asks: asks::AskQueue,
     pub(crate) terms: terms::SharedTerms,
-    pub(crate) terminal_jobs: Mutex<HashMap<String,tokio::task::AbortHandle>>,
     attachments: tokio::sync::Mutex<HashMap<(String,String),tokio::task::AbortHandle>>,
     stopping: tokio::sync::watch::Sender<bool>,
     pub state: AppState,
@@ -96,7 +95,7 @@ impl Computers {
             let host: Arc<dyn PeerHost> = Arc::new(ComputerPeerHost(weak.clone()));
             let manager = LinkManager::with_peer_host(identity, certificate, host).with_config(ManagerConfig { reconnect: ReconnectIntervals { initial: Duration::from_millis(200), maximum: Duration::from_secs(1), ..Default::default() }, redeem_audit: Some({ let audit = transport_audit.clone(); Arc::new(move |event| audit.lock().expect("audit lock poisoned").record_best_effort(event)) }), ..Default::default() });
             let (stopping, _) = tokio::sync::watch::channel(false);
-            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), terms: terms::shared(), terminal_jobs: Default::default(), stopping, state }
+            Self { settings: settings.clone(), owner_name: Mutex::new(settings.name), manager: Arc::new(manager), store: Mutex::new(store), pairing: Mutex::new(None), outbound_pairing: tokio::sync::Mutex::new(()), nearby:nearby::Nearby::new(Arc::new(awui_link::discovery::Probes(vec![Arc::new(TailscaleProbe::default()),Arc::new(MdnsProbe)])),Box::new(MdnsService)),nearby_peers:Mutex::new(HashMap::new()), revoke_lock: tokio::sync::Mutex::new(()), audit: transport_audit, remotes: remote_chats::RemoteChats::new(), pace: Default::default(), handoffs: Default::default(), writes: Default::default(), asks: Default::default(), attachments: tokio::sync::Mutex::new(HashMap::new()), terms: terms::shared(state.terminals().clone()), stopping, state }
         });
         for record in store_records(&this) { this.install(&record); }
         Ok(this)
@@ -595,6 +594,15 @@ fn not_found()->ComputerError{ComputerError::new(StatusCode::NOT_FOUND,"computer
 fn invalid(message:&str)->Response{ComputerError::new(StatusCode::BAD_REQUEST,"invalid_request",message).into_response()}
 fn store_error(error:awui_link::store::StoreError)->ComputerError{match error{awui_link::store::StoreError::UnknownComputer(_)=>not_found(),awui_link::store::StoreError::DuplicateId(_)|awui_link::store::StoreError::DuplicateFingerprint|awui_link::store::StoreError::AtCapacity=>ComputerError::new(StatusCode::CONFLICT,"already_linked",error.to_string()),_=>ComputerError::new(StatusCode::BAD_REQUEST,"invalid_computer",error.to_string())}}
 async fn timeout_call<F:Future<Output=Result<R,awui_link::rpc::RpcError>>,R>(call:F)->Result<R,ComputerError>{match tokio::time::timeout(Duration::from_secs(20),call).await{Ok(Ok(result))=>Ok(result),Ok(Err(error))=>Err(ComputerError::new(StatusCode::BAD_GATEWAY,"link_call_failed",match &error{awui_link::rpc::RpcError::Link(link)=>format!("{}: {}",link.code.as_str(),link.message),_=>error.to_string()})),Err(_)=>Err(ComputerError::new(StatusCode::GATEWAY_TIMEOUT,"link_call_timeout","The linked computer did not answer in time"))}}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn target_terminal_wait_finishes_before_the_caller_deadline() {
+    let result = timeout_call(async {
+        tokio::time::timeout(crate::computers::local_terms::TERMINAL_WAIT, std::future::pending::<Result<EmptyResponse, awui_link::rpc::RpcError>>()).await.unwrap_or(Ok(EmptyResponse {}))
+    }).await;
+    assert!(result.is_ok());
+}
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,serde::Deserialize)]
 #[serde(rename_all="snake_case")]

@@ -13,6 +13,7 @@ use super::local_host::refusal;
 
 pub(crate) const DETACHED_TTL_MS: i64 = 3_600_000;
 const MAX_OPENS_PER_MINUTE: usize = 30;
+const MAX_OPEN_RECEIPTS: usize = 1_000;
 const MAX_VIEWER_ID: usize = 512;
 pub(crate) const MAX_REPLAY_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -20,6 +21,11 @@ pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct TerminalFrame { pub seq: u64, pub data: Vec<u8> }
+
+struct Viewer {
+    generation: u64,
+    sender: mpsc::Sender<TerminalEvent>,
+}
 
 struct RemoteTerminal {
     terminal: Arc<Terminal>,
@@ -30,9 +36,8 @@ struct RemoteTerminal {
     frames: VecDeque<TerminalFrame>,
     bytes: usize,
     last_seq: u64,
-    viewers: HashMap<String, mpsc::Sender<TerminalEvent>>,
+    viewers: HashMap<String, Viewer>,
 }
-
 
 impl RemoteTerminal {
     fn publish(&mut self, data: Vec<u8>) {
@@ -40,7 +45,7 @@ impl RemoteTerminal {
             self.last_seq += 1;
             self.bytes += part.len();
             self.frames.push_back(TerminalFrame { seq: self.last_seq, data: part.to_vec() });
-            self.viewers.retain(|_, viewer| viewer.try_send(TerminalEvent::Data(part.to_vec())).is_ok());
+            self.viewers.retain(|_, viewer| viewer.sender.try_send(TerminalEvent::Data(part.to_vec())).is_ok());
         }
         while self.bytes > MAX_REPLAY_BYTES {
             let Some(frame) = self.frames.pop_front() else { break; };
@@ -55,43 +60,64 @@ impl RemoteTerminal {
 
 pub(crate) struct Terms {
     records: HashMap<String, (String, RemoteTerminal)>,
+    /// A completed response is also a closed-shell tombstone after its record is removed.
     receipts: HashMap<(String, String), (TermOpenRequest, TermOpenResponse)>,
+    receipt_order: VecDeque<(String, String)>,
     opens: HashMap<String, VecDeque<i64>>,
     detached: HashMap<String, i64>,
+    jobs: HashMap<String, tokio::task::AbortHandle>,
+    registry: Arc<Terminals>,
+    next_generation: u64,
     clock: Clock,
 }
 
 impl Terms {
-    pub(crate) fn reap_at(&mut self, now: i64) {
-        let expired = self.records.iter().filter(|(id, (_, terminal))| terminal.viewers.is_empty() && self.detached.get(*id).is_some_and(|at| now.saturating_sub(*at) >= DETACHED_TTL_MS)).map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        for id in expired {
-            if let Some((_, terminal)) = self.records.remove(&id) { terminal.terminal.close(); }
-            self.detached.remove(&id);
-        }
+    pub(crate) fn new(clock: Clock, registry: Arc<Terminals>) -> Self {
+        Self { records: HashMap::new(), receipts: HashMap::new(), receipt_order: VecDeque::new(), opens: HashMap::new(), detached: HashMap::new(), jobs: HashMap::new(), registry, next_generation: 0, clock }
     }
-    pub(crate) fn new(clock: Clock) -> Self { Self { records: HashMap::new(), receipts: HashMap::new(), opens: HashMap::new(), detached: HashMap::new(), clock } }
+
+    /// Both registries and the output task share one retirement path. `remove` also closes the PTY.
+    fn forget(&mut self, id: &str) {
+        self.records.remove(id);
+        self.detached.remove(id);
+        self.registry.remove(id);
+        if let Some(job) = self.jobs.remove(id) { job.abort(); }
+    }
+
+    fn reap_expired(&mut self, now: i64) {
+        let expired = self.records.iter().filter(|(id, (_, terminal))| terminal.viewers.is_empty() && self.detached.get(*id).is_some_and(|at| now.saturating_sub(*at) >= DETACHED_TTL_MS)).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        for id in expired { self.forget(&id); }
+    }
+
+    pub(crate) fn reap_at(&mut self, now: i64) { self.reap_expired(now); }
 
     fn count(&self, caller: &str) -> usize { self.records.values().filter(|(owner, terminal)| owner == caller && !terminal.terminal.has_exited()).count() }
 
-    pub(crate) fn idempotent_open(&mut self, caller: &str, request: &TermOpenRequest) -> Result<Option<TermOpenResponse>, LinkError> {
+    fn receipt(&mut self, caller: &str, request: &TermOpenRequest) -> Result<Option<TermOpenResponse>, LinkError> {
         let Some(key) = request.client_request_id.as_deref() else { return Ok(None); };
+        if !crate::idempotency::key_ok(key) { return Err(refusal(ErrorCode::InvalidParams, "clientRequestId must be 8-128 letters, digits, or _ . : -")); }
         self.receipts.retain(|(owner, _), _| owner == caller);
-        if key.len() > 128 || !crate::idempotency::key_ok(key) { return Err(refusal(ErrorCode::InvalidParams, "clientRequestId must be 8-128 letters, digits, or _ . : -")); }
+        self.receipt_order.retain(|(owner, _)| owner == caller);
         let Some((previous, response)) = self.receipts.get(&(caller.into(), key.into())) else { return Ok(None); };
         if previous != request { return Err(refusal(ErrorCode::Conflict, "This clientRequestId was used for a different terminal")); }
+        // Retrying a closed receipt is a lookup failure, never permission to open a replacement.
+        if !self.records.contains_key(&response.term_id) { return Err(refusal(ErrorCode::NotFound, "The terminal for this clientRequestId has closed")); }
         Ok(Some(response.clone()))
     }
 
-    pub(crate) fn open(&mut self, caller: &str, cwd: PathBuf, request: &TermOpenRequest, terminals: &Arc<Terminals>, shell: Option<String>, home: Option<String>, max_tasks: Option<usize>) -> Result<TermOpenResponse, LinkError> {
-        let cap = max_tasks.unwrap_or(4).min(MAX_TERMINALS_PER_COMPUTER);
+    /// Authorization and path resolution happen before this synchronous critical section.
+    /// No await separates the receipt lookup from PTY creation, so duplicate misses cannot race.
+    pub(crate) fn open(&mut self, caller: &str, cwd: PathBuf, request: &TermOpenRequest, shell: Option<String>, home: Option<String>, max_tasks: Option<usize>) -> Result<TermOpenResponse, LinkError> {
         self.reap();
+        if let Some(response) = self.receipt(caller, request)? { return Ok(response); }
+        let cap = max_tasks.unwrap_or(4).min(MAX_TERMINALS_PER_COMPUTER);
         if self.count(caller) >= cap { return Err(refusal(ErrorCode::Limit, format!("At most {cap} live terminals are open for this linked computer"))); }
         let now = (self.clock)();
         let opens = self.opens.entry(caller.into()).or_default();
         while opens.front().is_some_and(|at| now.saturating_sub(*at) >= 60_000) { opens.pop_front(); }
         if opens.len() >= MAX_OPENS_PER_MINUTE { return Err(refusal(ErrorCode::Limit, "This linked computer opened too many terminals in the last minute")); }
         let workspace = format!("link-terminal:{caller}");
-        let terminal = terminals.create_with_environment(&workspace, &cwd, request.cols, request.rows, shell, home, true).map_err(terminal_error)?;
+        let terminal = self.registry.create_with_environment(&workspace, &cwd, request.cols, request.rows, shell, home, true).map_err(terminal_error)?;
         opens.push_back(now);
         let response = TermOpenResponse { term_id: terminal.id.clone(), created_at: now };
         self.records.insert(terminal.id.clone(), (caller.into(), RemoteTerminal {
@@ -100,7 +126,15 @@ impl Terms {
         }));
         // Opening without a viewer is detached immediately; a later attach cancels this initial deadline.
         self.detached.insert(response.term_id.clone(), now);
-        if let Some(key) = request.client_request_id.as_deref() { self.receipts.insert((caller.into(), key.into()), (request.clone(), response.clone())); }
+        if let Some(key) = request.client_request_id.as_deref() {
+            let receipt = (caller.into(), key.into());
+            self.receipts.insert(receipt.clone(), (request.clone(), response.clone()));
+            self.receipt_order.push_back(receipt);
+            while self.receipts.len() > MAX_OPEN_RECEIPTS {
+                let Some(oldest) = self.receipt_order.pop_front() else { break; };
+                self.receipts.remove(&oldest);
+            }
+        }
         Ok(response)
     }
 
@@ -112,6 +146,10 @@ impl Terms {
         self.records.get(id).filter(|(owner, _)| owner == caller).map(|(_, terminal)| terminal.cwd.clone()).ok_or_else(|| refusal(ErrorCode::NotFound, "Terminal not found"))
     }
 
+    pub(crate) fn track_output(&mut self, id: &str, job: tokio::task::AbortHandle) {
+        if self.records.contains_key(id) { self.jobs.insert(id.into(), job); } else { job.abort(); }
+    }
+
     pub(crate) fn truncate_replay(&mut self, id: &str) {
         if let Some((_, terminal)) = self.records.get_mut(id) {
             while terminal.frames.len() > 1 {
@@ -120,14 +158,11 @@ impl Terms {
         }
     }
 
-
-
-
     pub(crate) fn output(&mut self, id: &str, event: TerminalEvent) {
         let Some((_, terminal)) = self.records.get_mut(id) else { return; };
         match event {
             TerminalEvent::Data(data) => terminal.publish(data),
-            TerminalEvent::Exit(code) => terminal.viewers.retain(|_, viewer| viewer.try_send(TerminalEvent::Exit(code)).is_ok()),
+            TerminalEvent::Exit(code) => terminal.viewers.retain(|_, viewer| viewer.sender.try_send(TerminalEvent::Exit(code)).is_ok()),
         }
     }
 
@@ -153,9 +188,7 @@ impl Terms {
     pub(crate) fn close(&mut self, caller: &str, request: &TermIdRequest) -> Result<(), LinkError> {
         let terminal = self.record_mut(caller, &request.term_id)?;
         check_viewer(terminal, request.viewer_id.as_deref())?;
-        terminal.terminal.close();
-        self.records.remove(&request.term_id);
-        self.detached.remove(&request.term_id);
+        self.forget(&request.term_id);
         Ok(())
     }
 
@@ -171,42 +204,48 @@ impl Terms {
         TermListResponse { terminals: self.records.values().filter(|(owner, _)| owner == caller).map(|(_, terminal)| terminal.info()).collect() }
     }
 
-    pub(crate) fn attach(&mut self, caller: &str, request: &TermAttachRequest) -> Result<(TermAttachResponse, Vec<TerminalFrame>, mpsc::Receiver<TerminalEvent>, mpsc::Sender<TerminalEvent>), LinkError> {
+    pub(crate) fn attach(&mut self, caller: &str, request: &TermAttachRequest, terms: &SharedTerms) -> Result<(TermAttachResponse, Vec<TerminalFrame>, PollLease), LinkError> {
         valid_viewer(&request.viewer_id)?;
         if request.stream.as_deref().is_some_and(|stream| stream.len() > MAX_VIEWER_ID || !stream.starts_with("term:")) { return Err(refusal(ErrorCode::InvalidParams, "A terminal stream must use the term namespace")); }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
         let terminal = self.record_mut(caller, &request.term_id)?;
-        terminal.viewers.remove(&request.viewer_id);
         let (sender, receiver) = mpsc::channel(256);
-        terminal.viewers.insert(request.viewer_id.clone(), sender.clone());
+        terminal.viewers.insert(request.viewer_id.clone(), Viewer { generation, sender });
         let oldest = terminal.frames.front().map_or(terminal.last_seq + 1, |frame| frame.seq);
         let gap = request.after_seq.saturating_add(1) < oldest;
         let frames = terminal.frames.iter().filter(|frame| frame.seq > request.after_seq).cloned().collect::<Vec<_>>();
         self.detached.remove(&request.term_id);
-        Ok((TermAttachResponse { replayed: request.after_seq + frames.len() as u64, gap, output: Vec::new() }, frames, receiver, sender))
+        let response = TermAttachResponse { replayed: request.after_seq + frames.len() as u64, gap, output: Vec::new() };
+        let lease = PollLease { terms: terms.clone(), caller: caller.into(), term_id: request.term_id.clone(), viewer_id: request.viewer_id.clone(), generation, live: receiver };
+        Ok((response, frames, lease))
     }
 
-    pub(crate) fn detach_peer(&mut self, caller: &str) {
-        for (id, (owner, terminal)) in self.records.iter_mut() {
-            if owner == caller { terminal.viewers.clear(); self.detached.insert(id.clone(), (self.clock)()); }
-        }
+    fn detach_generation(&mut self, caller: &str, term_id: &str, viewer_id: &str, generation: u64) {
+        let Ok(terminal) = self.record_mut(caller, term_id) else { return; };
+        if terminal.viewers.get(viewer_id).is_some_and(|viewer| viewer.generation != generation) { return; }
+        terminal.viewers.remove(viewer_id);
+        if terminal.viewers.is_empty() { self.detached.insert(term_id.into(), (self.clock)()); }
     }
-
 
     pub(crate) fn reap(&mut self) {
         let now = (self.clock)();
-        let expired = self.records.iter().filter(|(id, (_, terminal))| terminal.viewers.is_empty() && self.detached.get(*id).is_some_and(|at| now.saturating_sub(*at) >= DETACHED_TTL_MS)).map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        for id in expired {
-            if let Some((_, terminal)) = self.records.remove(&id) { terminal.terminal.close(); }
-            self.detached.remove(&id);
-        }
+        self.reap_expired(now);
         let exited = self.records.iter().filter(|(_, (_, terminal))| terminal.terminal.has_exited() && terminal.viewers.is_empty()).map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        for id in exited { self.records.remove(&id); self.detached.remove(&id); }
+        for id in exited { self.forget(&id); }
+    }
+
+    /// Attaching and its generation check replace that generation's monitoring only.
+    pub(crate) fn viewer_count(&self, id: &str, viewer_id: &str) -> Option<(usize, Option<i64>)> {
+        let (_, terminal) = self.records.get(id)?;
+        Some((terminal.viewers.get(viewer_id).map_or(0, |_| 1), self.detached.get(id).copied()))
     }
 
     pub(crate) fn shutdown(&mut self) {
-        for (_, (_, terminal)) in self.records.drain() { terminal.terminal.close(); }
+        let ids = self.records.keys().cloned().collect::<Vec<_>>();
+        for id in ids { self.forget(&id); }
         self.receipts.clear();
-        self.detached.clear();
+        self.receipt_order.clear();
         self.detached.clear();
     }
 
@@ -214,6 +253,24 @@ impl Terms {
         self.records.iter().map(|(id, (_, terminal))| (id.clone(), terminal.viewers.is_empty(), self.detached.get(id).is_some())).collect()
     }
 }
+
+/// Dropping a poll at any await releases only the generation it registered.
+/// An explicit detach for a replacement viewer remains an ordinary, whole-viewer detach.
+pub(crate) struct PollLease {
+    terms: SharedTerms,
+    caller: String,
+    term_id: String,
+    viewer_id: String,
+    generation: u64,
+    pub(crate) live: mpsc::Receiver<TerminalEvent>,
+}
+
+impl Drop for PollLease {
+    fn drop(&mut self) {
+        self.terms.lock().unwrap_or_else(|error| error.into_inner()).detach_generation(&self.caller, &self.term_id, &self.viewer_id, self.generation);
+    }
+}
+
 fn check_viewer(terminal: &RemoteTerminal, viewer: Option<&str>) -> Result<(), LinkError> {
     if viewer.is_none() || terminal.viewers.contains_key(viewer.unwrap_or("")) { Ok(()) } else { Err(refusal(ErrorCode::Forbidden, "Attach to this terminal before writing to it")) }
 }
@@ -228,4 +285,126 @@ fn terminal_error(error: TerminalError) -> LinkError {
 }
 
 pub(crate) type SharedTerms = Arc<Mutex<Terms>>;
-pub(crate) fn shared() -> SharedTerms { Arc::new(Mutex::new(Terms::new(Arc::new(crate::security::now_ms)))) }
+pub(crate) fn shared(registry: Arc<Terminals>) -> SharedTerms { Arc::new(Mutex::new(Terms::new(Arc::new(crate::security::now_ms), registry))) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::time::Duration;
+
+    fn fixture() -> (SharedTerms, Arc<Terminals>, Arc<AtomicI64>, PathBuf) {
+        let registry = Arc::new(Terminals::new());
+        let now = Arc::new(AtomicI64::new(10_000));
+        let clock = now.clone();
+        let terms = Arc::new(Mutex::new(Terms::new(Arc::new(move || clock.load(Ordering::SeqCst)), registry.clone())));
+        let cwd = std::env::temp_dir().join(format!("awui-g3-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        (terms, registry, now, cwd)
+    }
+
+    fn request(key: Option<&str>) -> TermOpenRequest {
+        TermOpenRequest { cwd: String::new(), cols: 80, rows: 24, client_request_id: key.map(str::to_string) }
+    }
+
+    fn open(terms: &SharedTerms) -> TermOpenResponse {
+        let cwd = terms.lock().unwrap().records.values().next().map(|(_, terminal)| terminal.cwd.clone())
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("awui-g3-{}", rand::random::<u64>())));
+        std::fs::create_dir_all(&cwd).unwrap();
+        terms.lock().unwrap().open("caller", cwd, &request(None), Some("/bin/sh".into()), None, Some(4)).unwrap()
+    }
+
+    fn attach(terms: &SharedTerms, id: &str) -> PollLease {
+        let request = TermAttachRequest { term_id: id.into(), after_seq: 0, viewer_id: "viewer".into(), stream: None, wait: Some(true) };
+        let terms_for_attach = terms.clone();
+        let (_, _, lease) = terms_for_attach.lock().unwrap().attach("caller", &request, &terms_for_attach).unwrap();
+        lease
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_and_replaced_polls_release_only_their_generation() {
+        let (terms, _, _, _) = fixture();
+        let opened = open(&terms);
+        let cancelled = tokio::spawn({ let terms = terms.clone(); let id = opened.term_id.clone(); async move { attach(&terms, &id) } }).await.unwrap();
+        drop(cancelled);
+        assert_eq!(terms.lock().unwrap().viewer_count(&opened.term_id, "viewer"), Some((0, Some(10_000))));
+
+        let older = attach(&terms, &opened.term_id);
+        let mut newer = attach(&terms, &opened.term_id);
+        drop(older);
+        assert_eq!(terms.lock().unwrap().viewer_count(&opened.term_id, "viewer"), Some((1, None)), "older completion detached the replacement");
+        newer.live.close();
+        drop(newer);
+        terms.lock().unwrap().reap_at(10_000 + DETACHED_TTL_MS);
+        assert!(terms.lock().unwrap().viewer_count(&opened.term_id, "viewer").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn close_both_reaps_and_shutdown_forget_the_registry_and_output_task() {
+        let (terms, registry, _, _) = fixture();
+        let opened = open(&terms);
+        let (_sender, mut receiver) = mpsc::channel::<()>(1);
+        let task = tokio::spawn(async move { receiver.recv().await });
+        terms.lock().unwrap().track_output(&opened.term_id, task.abort_handle());
+        terms.lock().unwrap().close("caller", &TermIdRequest { term_id: opened.term_id.clone(), viewer_id: None }).unwrap();
+        assert_eq!(registry.count_for_test(), 0);
+        assert!(task.await.unwrap_err().is_cancelled(), "close did not cancel the shell output task");
+
+        for _ in 0..12 {
+            let opened = open(&terms);
+            terms.lock().unwrap().close("caller", &TermIdRequest { term_id: opened.term_id, viewer_id: None }).unwrap();
+        }
+        assert_eq!(registry.count_for_test(), 0, "closed PTYs accumulate across repeats");
+
+        let detached = open(&terms);
+        let detached_job = tracked_job(&terms, &detached.term_id);
+        tokio::task::yield_now().await;
+        terms.lock().unwrap().reap_at(10_000 + DETACHED_TTL_MS);
+        assert!(registry.get(&detached.term_id).is_none());
+        assert!(detached_job.await.unwrap_err().is_cancelled(), "detached reap did not cancel output");
+        let next = open(&terms);
+        let shutdown_job = tracked_job(&terms, &next.term_id);
+        tokio::task::yield_now().await;
+        terms.lock().unwrap().reap();
+        assert_eq!(registry.count_for_test(), 1, "young live shells survive the ordinary reap");
+        terms.lock().unwrap().shutdown();
+        assert_eq!(registry.count_for_test(), 0);
+        assert!(shutdown_job.await.unwrap_err().is_cancelled(), "shutdown did not cancel output");
+        assert_eq!(terms.lock().unwrap().records.len(), 0);
+        assert!(registry.get(&next.term_id).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_duplicate_opens_create_one_pty_and_a_closed_receipt_stays_closed() {
+        let (terms, registry, _, cwd) = fixture();
+        let request = TermOpenRequest { cwd: cwd.to_string_lossy().into_owned(), cols: 80, rows: 24, client_request_id: Some("ordered-open-key".into()) };
+        let mut attempts = Vec::new();
+        for _ in 0..8 {
+            let terms = terms.clone();
+            let cwd = cwd.clone();
+            let request = request.clone();
+            attempts.push(tokio::spawn(async move { tokio::task::yield_now().await; terms.lock().unwrap().open("caller", cwd, &request, Some("/bin/sh".into()), None, Some(4)) }));
+        }
+        let opened = futures_join_all(attempts).await;
+        let first = opened[0].as_ref().unwrap().term_id.clone();
+        assert!(opened.iter().all(|response| response.as_ref().unwrap().term_id == first));
+        assert_eq!(registry.count_for_test(), 1);
+        terms.lock().unwrap().close("caller", &TermIdRequest { term_id: first, viewer_id: None }).unwrap();
+        let error = terms.lock().unwrap().open("caller", cwd, &request, Some("/bin/sh".into()), None, Some(4)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(registry.count_for_test(), 0);
+    }
+
+    fn tracked_job(terms: &SharedTerms, id: &str) -> tokio::task::JoinHandle<()> {
+        let (_sender, receiver) = mpsc::channel::<()>(1);
+        let task = tokio::spawn(async move { let _receiver = receiver; std::future::pending::<()>().await });
+        terms.lock().unwrap().track_output(id, task.abort_handle());
+        task
+    }
+
+    async fn futures_join_all(tasks: Vec<tokio::task::JoinHandle<Result<TermOpenResponse, LinkError>>>) -> Vec<Result<TermOpenResponse, LinkError>> {
+        let mut answers = Vec::new();
+        for task in tasks { answers.push(tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap()); }
+        answers
+    }
+}
