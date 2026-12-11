@@ -3,6 +3,7 @@
 //! boots with. None of it knows about HTTP.
 pub mod chat_search;
 pub mod accounts;
+pub mod bundle;
 pub mod checkpoints;
 pub mod config;
 pub mod direnv;
