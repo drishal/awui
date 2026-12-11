@@ -142,6 +142,8 @@ struct Inner {
     opinions: crate::second_opinions::SecondOpinions,
     /// Linked computers are armed once by awui-serve after building the router.
     computers: std::sync::OnceLock<std::sync::Arc<crate::computers::Computers>>,
+    /// The mesh's ask-approval queue: one per process, so a decision reaches its waiter.
+    mesh_approvals: awui_mesh::approvals::ApprovalQueue,
 }
 
 /// The router's shared state.
@@ -310,6 +312,7 @@ impl AppState {
                 routines,
                 heartbeats,
                 opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
+                mesh_approvals: awui_mesh::approvals::ApprovalQueue::new(),
                 computers: std::sync::OnceLock::new(),
             }),
         };
@@ -379,6 +382,9 @@ impl AppState {
     }
 
     pub fn computers(&self) -> Option<&std::sync::Arc<crate::computers::Computers>> { self.inner.computers.get() }
+
+    /// The mesh's one ask-approval queue: a decision names a card this process still holds.
+    pub fn mesh_approvals(&self) -> &awui_mesh::approvals::ApprovalQueue { &self.inner.mesh_approvals }
     pub fn set_computers(&self, computers: std::sync::Arc<crate::computers::Computers>) -> Result<(), String> { self.inner.computers.set(computers).map_err(|_| "linked computers were already armed".into()) }
 
     pub fn github(&self) -> &awui_core::github::Runner {
@@ -970,6 +976,7 @@ pub fn build_app(
         // Each area's own routes: they state their grants, shapes, and refusals.
         .merge(crate::routines::routes())
         .merge(crate::notify::routes())
+        .merge(crate::mesh_routes::routes())
         .merge(crate::computers::routes());
     let router = Router::new()
         .merge(api)

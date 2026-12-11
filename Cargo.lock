@@ -229,6 +229,7 @@ dependencies = [
  "awui-core",
  "awui-harness",
  "awui-link",
+ "awui-mesh",
  "awui-orchestrate",
  "awui-view",
  "axum",

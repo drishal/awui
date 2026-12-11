@@ -712,6 +712,42 @@ pub static ROUTES: &[Route] = &[
         local_only: false,
     },
     Route {
+        method: "GET",
+        path: "/api/mesh",
+        body: false,
+        local_only: false,
+    },
+    Route {
+        method: "POST",
+        path: "/api/mesh/approvals/:id",
+        body: true,
+        local_only: false,
+    },
+    Route {
+        method: "POST",
+        path: "/api/mesh/pending/:nodeId/accept",
+        body: true,
+        local_only: false,
+    },
+    Route {
+        method: "POST",
+        path: "/api/mesh/pending/:nodeId/reject",
+        body: false,
+        local_only: false,
+    },
+    Route {
+        method: "GET",
+        path: "/api/mesh/tasks",
+        body: false,
+        local_only: false,
+    },
+    Route {
+        method: "GET",
+        path: "/api/mesh/terms",
+        body: false,
+        local_only: false,
+    },
+    Route {
         method: "POST",
         path: "/api/login",
         body: true,

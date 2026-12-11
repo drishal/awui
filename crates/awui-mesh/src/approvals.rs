@@ -75,7 +75,8 @@ impl ApprovalQueue {
     }
     /// Wait for a person. A duplicated scope joins the existing card, not a second card.
     /// Subscribe before awaiting a person. This ordering means a fast answer cannot be lost.
-    fn watch(&self, link: &LinkGrants, info: &ApprovalAsk, now: i64) -> Option<broadcast::Receiver<Outcome>> {
+    /// Crate-visible so the HTTP owner routes subscribe before their answer, exactly as the wire does.
+    pub fn watch(&self, link: &LinkGrants, info: &ApprovalAsk, now: i64) -> Option<broadcast::Receiver<Outcome>> {
         if let Some(node_id) = link.state.lock().ok().and_then(|state| state.as_ref().and_then(|state| state.node_id.clone()))
             && node_id != info.node_id { return None }
         if let Ok(mut state) = link.state.lock() && let Some(state) = state.as_mut() { state.node_id = Some(info.node_id.clone()); }
