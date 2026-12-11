@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use awui_core::config::{Env, load_config};
 use awui_core::saved_prompts::SavedPrompts;
-use awui_core::user_config::read_user_config;
+use awui_http::mesh_config::read_user_config;
 use awui_core::workspaces::Workspaces;
 use awui_harness::chats::Chats;
 use awui_harness::fake::FakeAdapter;
@@ -152,6 +152,22 @@ async fn an_off_mesh_switch_refuses_mutations_and_hides_the_listener() {
     let (status, refused) = call(&app, "POST", "/api/mesh/pending/node-1/reject", json!({})).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(refused["code"], "mesh_off");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bad_mesh_edit_keeps_the_last_good_settings_for_owner_routes() {
+    let (t, app, _state) = fixture(MESH_ON).await;
+    let before = get(&app, "/api/mesh").await;
+    assert_eq!(before.0, StatusCode::OK, "{before:?}");
+    assert_eq!(before.1["enabled"], true);
+    assert_eq!(before.1["peers"][0]["name"], "from-yaml");
+
+    std::fs::write(t.path("config/config.yml"), "mesh:\n  listen:\n    host: 'bad host'\n").unwrap();
+    let after = get(&app, "/api/mesh").await;
+    // AppState::user_config owns the same last-good fallback the general settings routes use.
+    assert_eq!(after.0, StatusCode::OK, "{after:?}");
+    assert_eq!(after.1["enabled"], true);
+    assert_eq!(after.1["peers"], before.1["peers"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -18,6 +18,7 @@ pub mod herdr;
 pub mod html_render;
 pub mod harness_marks;
 pub mod theme_routes;
+pub mod mesh_config;
 pub mod mesh_routes;
 pub mod idempotency;
 pub mod invites;

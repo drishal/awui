@@ -95,6 +95,11 @@ impl Drop for Server {
 /// an OS-assigned port. Its concrete port is published to the router, server.json,
 /// and this handle before this function returns.
 pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, env: Env) -> Result<Server, ServeError> {
+    // Compose raw core settings with HTTP-owned mesh validation for embedded and CLI callers alike.
+    // A None still reads config.yml through AppState::user_config; it is not a listener or lifecycle change.
+    if let Some(raw) = &settings {
+        awui_http::mesh_config::resolve_mesh(raw).map_err(|error| ServeError::config(error.to_string()))?;
+    }
     // Bind first: the port selects the cookie name, so zero must become the actual port
     // before Security is built. An ownership error drops this listener with the error.
     let listener = tokio::net::TcpListener::bind((config.host.as_str(), config.port)).await.map_err(|error| {
@@ -174,7 +179,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     };
     let service_settings = options.config.config_dir.clone();
     let service_settings = move || {
-        let read = awui_core::user_config::read_user_config(service_settings.as_deref()).ok().flatten();
+        let read = awui_http::mesh_config::read_user_config(service_settings.as_deref()).ok().flatten();
         let config = read.as_ref().map(|read|&read.config);
         (awui_core::user_config::orchestration_limits(config),
          config.and_then(|config|config.orchestration.as_ref()).map(|orch|orch.delegation_roles()).unwrap_or_default())
