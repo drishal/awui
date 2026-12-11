@@ -1,6 +1,6 @@
 //! Native remote-terminal proxy. A caller chooses only a linked computer, target folder, and grid.
 //! Target replay and live frames use the same SSE shapes as ordinary local terminals.
-use std::{collections::HashMap, sync::{Arc, Mutex}};
+use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}};
 
 use awui_link::protocol::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -19,13 +19,15 @@ pub(crate) struct RemoteTerminal {
     pub target_id: String,
     pub viewer: String,
     seq: Arc<Mutex<u64>>,
+    identity: Arc<()>,
+    pub opened_at: i64,
 }
 
 impl RemoteTerminal {
-    pub fn new(computer: String, target: String) -> Self {
+    pub fn new(computer: String, target: String, opened_at: i64) -> Self {
         let viewer = format!("viewer-{}", awui_harness::chats::uuid_v4());
         let id = format!("term-{computer}-{target}");
-        Self { id, computer, target_id: target, viewer, seq: Arc::new(Mutex::new(0)) }
+        Self { id, computer, target_id: target, viewer, seq: Arc::new(Mutex::new(0)), identity: Arc::new(()), opened_at }
     }
     fn next(&self, seq: u64, payload: &Value, first: bool) -> Option<TerminalEvent> {
         let mut last = self.seq.lock().unwrap_or_else(|error| error.into_inner());
@@ -39,11 +41,29 @@ impl RemoteTerminal {
 }
 
 #[derive(Default)]
-pub(crate) struct RemoteTerminals { records: HashMap<String, RemoteTerminal> }
+pub(crate) struct RemoteTerminals { records: HashMap<String, RemoteTerminal>, closed: HashMap<(String, String), String>, next_view: AtomicU64 }
 impl RemoteTerminals {
-    fn get(&self, id: &str) -> Result<RemoteTerminal, ComputerError> { self.records.get(id).cloned().ok_or_else(|| ComputerError::new(axum::http::StatusCode::NOT_FOUND, "terminal_gone", "That remote shell is closed")) }
-    fn insert(&mut self, record: RemoteTerminal) { self.records.insert(record.id.clone(), record); }
-    fn remove(&mut self, id: &str) { self.records.remove(id); }
+    fn next_viewer(&mut self) -> String { format!("viewer-{}", self.next_view.fetch_add(1, Ordering::Relaxed) + 1) }
+    fn get(&self, id: &str) -> Result<RemoteTerminal, ComputerError> {
+        self.records.get(id).cloned().filter(|terminal| !self.closed.contains_key(&(terminal.computer.clone(), terminal.target_id.clone()))).ok_or_else(|| ComputerError::new(axum::http::StatusCode::NOT_FOUND, "terminal_gone", "That remote shell is closed"))
+    }
+    fn insert(&mut self, record: RemoteTerminal) -> Result<(String, i64), Response> {
+        if self.closed.contains_key(&(record.computer.clone(), record.target_id.clone())) { return Err(ComputerError::new(axum::http::StatusCode::NOT_FOUND, "terminal_gone", "That remote shell is closed").into_response()); }
+        if let Some(existing) = self.records.get(&record.id) { return Ok((existing.id.clone(), existing.opened_at)); }
+        let reply = (record.id.clone(), record.opened_at);
+        self.records.insert(record.id.clone(), record);
+        Ok(reply)
+    }
+    fn close_target(&mut self, terminal: &RemoteTerminal) {
+        self.closed.insert((terminal.computer.clone(), terminal.target_id.clone()), terminal.id.clone());
+    }
+    fn remove(&mut self, id: &str, terminal: &RemoteTerminal) {
+        self.close_target(terminal);
+        // A request closing an older record cannot remove its idempotent replacement.
+        if self.records.get(id).is_some_and(|current| Arc::ptr_eq(&current.identity, &terminal.identity)) { self.records.remove(id); }
+    }
+    #[cfg(test)]
+    fn len(&self) -> usize { self.records.len() }
 }
 
 #[derive(serde::Deserialize)]
@@ -66,10 +86,8 @@ pub(crate) async fn create(state: &AppState, body: Value) -> Result<(String, i64
     let service = service(state)?;
     let computer = service.resolve_remote(&request.computer).map_err(ComputerError::into_response)?;
     let opened = service.call::<_, TermOpenResponse>(&computer, LinkMethod::TermOpen, &TermOpenRequest { cwd: request.computer_cwd, cols: request.cols, rows: request.rows, client_request_id: request.client_request_id }).await.map_err(ComputerError::into_response)?;
-    let terminal = RemoteTerminal::new(computer, opened.term_id);
-    let id = terminal.id.clone();
-    state.remote_terminals().lock().unwrap_or_else(|error| error.into_inner()).insert(terminal);
-    Ok((id, opened.created_at))
+    let terminal = RemoteTerminal::new(computer, opened.term_id, opened.created_at);
+    state.remote_terminals().lock().unwrap_or_else(|error| error.into_inner()).insert(terminal)
 }
 
 pub(crate) async fn write(state: &AppState, id: &str, data: String) -> Result<(), Response> {
@@ -86,20 +104,26 @@ pub(crate) async fn resize(state: &AppState, id: &str, cols: u16, rows: u16) -> 
 
 pub(crate) async fn close(state: &AppState, id: &str) -> Result<(), Response> {
     let terminal = lookup(state, id).map_err(ComputerError::into_response)?;
-    service(state)?.call::<_, EmptyResponse>(&terminal.computer, LinkMethod::TermClose, &TermCloseRequest { term_id: terminal.target_id, viewer_id: None }).await.map_err(ComputerError::into_response)?;
-    state.remote_terminals().lock().unwrap_or_else(|error| error.into_inner()).remove(id);
+    service(state)?.call::<_, EmptyResponse>(&terminal.computer, LinkMethod::TermClose, &TermCloseRequest { term_id: terminal.target_id.clone(), viewer_id: None }).await.map_err(ComputerError::into_response)?;
+    state.remote_terminals().lock().unwrap_or_else(|error| error.into_inner()).remove(id, &terminal);
     Ok(())
 }
 
 pub(crate) fn events(state: AppState, id: String, sender: mpsc::Sender<Result<Bytes, std::io::Error>>) {
     tokio::spawn(async move {
         if sender.send(Ok(Bytes::from_static(b"event: heartbeat\ndata: {}\n\n"))).await.is_err() { return; }
-        let terminal = match lookup(&state, &id) { Ok(terminal) => terminal, Err(_) => return };
+        let terminal = match lookup(&state, &id) {
+            Ok(mut terminal) => {
+                terminal.viewer = state.remote_terminals().lock().unwrap_or_else(|error| error.into_inner()).next_viewer();
+                terminal
+            },
+            Err(_) => return,
+        };
         let service = match service(&state) { Ok(service) => service, Err(_) => return };
         let result = follow(&service, &terminal, &sender).await;
         let _ = result;
         drop(sender);
-        // A viewer leaving starts the detached clock; it never kills the remote shell.
+        // A viewer leaving starts its own detached clock; it never kills the remote shell.
         if let Some(connection) = service.manager.connection(&terminal.computer) {
             let _ = connection.request_typed::<_, EmptyResponse>(LinkMethod::TermDetach, &TermDetachRequest { term_id: terminal.target_id, viewer_id: terminal.viewer }).await;
         }
@@ -133,5 +157,47 @@ async fn follow(service: &Arc<Computers>, terminal: &RemoteTerminal, sender: &mp
 }
 
 fn lookup(state: &AppState, id: &str) -> Result<RemoteTerminal, ComputerError> { state.remote_terminals().lock().unwrap_or_else(|error| error.into_inner()).get(id) }
+
 fn service(state: &AppState) -> Result<Arc<Computers>, Response> { state.computers().cloned().ok_or_else(|| error_response(axum::http::StatusCode::NOT_FOUND, "computers_off", "Linked computers are not enabled", None)) }
 fn invalid(message: &str) -> Response { error_response(axum::http::StatusCode::BAD_REQUEST, "invalid_request", message, None) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leased_viewers_are_never_aliased() {
+        let mut store = RemoteTerminals::default();
+        let first = store.next_viewer();
+        let second = store.next_viewer();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn duplicate_opens_share_one_record_and_stale_close_cannot_revive_a_target() {
+        let mut terminals = RemoteTerminals::default();
+        let first = RemoteTerminal::new("peer".into(), "target".into(), 100);
+        let id = first.id.clone();
+        assert_eq!(terminals.insert(first.clone()).unwrap(), (id.clone(), 100));
+        assert_eq!(terminals.insert(RemoteTerminal::new("peer".into(), "target".into(), 101)).unwrap(), (id.clone(), 100));
+        assert_eq!(terminals.len(), 1);
+        terminals.remove(&id, &first);
+        let error = terminals.insert(RemoteTerminal::new("peer".into(), "target".into(), 102)).unwrap_err();
+        assert_eq!(error.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(terminals.len(), 0);
+    }
+
+    #[test]
+    fn a_stale_close_does_not_remove_a_replaced_record() {
+        let mut terminals = RemoteTerminals::default();
+        let old = RemoteTerminal::new("peer".into(), "old-target".into(), 100);
+        let current = RemoteTerminal::new("peer".into(), "new-target".into(), 200);
+        let id = current.id.clone();
+        terminals.insert(old.clone()).unwrap();
+        terminals.records.insert(id.clone(), current);
+        terminals.remove(&id, &old);
+        assert!(terminals.get(&id).is_ok(), "old close detached its replacement");
+        terminals.remove(&id, &old);
+        assert!(terminals.get(&id).is_ok(), "a target tombstone must not erase a different live target");
+    }
+}

@@ -17,35 +17,29 @@ impl Computers {
         super::asks::require_path(&host.state, &host.grant, Some(caller), Capability::TermOpen, "term.check", cwd).await.map(|_| ())
     }
 
-    pub(crate) fn term_receipt(&self, caller: &str, request: &TermOpenRequest) -> Result<Option<TermOpenResponse>, LinkError> {
-        self.fresh_terminal_grant(caller)?;
-        self.terms.lock().unwrap_or_else(|error| error.into_inner()).idempotent_open(caller, request)
-    }
-
-    pub(crate) async fn open_terminal(self: &Arc<Self>, caller: String, cwd: PathBuf, request: &TermOpenRequest, shell: Option<String>, home: Option<String>, max_tasks: Option<usize>) -> Result<TermOpenResponse, LinkError> {
-        let response = {
+    pub(crate) fn open_terminal(self: &Arc<Self>, caller: String, cwd: PathBuf, request: &TermOpenRequest, shell: Option<String>, home: Option<String>, max_tasks: Option<usize>) -> Result<TermOpenResponse, LinkError> {
+        let (response, terminal) = {
             let mut terms = self.terms.lock().unwrap_or_else(|error| error.into_inner());
-            terms.open(&caller, cwd, request, self.state.terminals(), shell, home, max_tasks)?
+            let response = terms.open(&caller, cwd, request, shell, home, max_tasks)?;
+            let terminal = self.state.terminals().get(&response.term_id).ok_or_else(|| LinkError::new(ErrorCode::InternalError, "The terminal registry lost the new shell"))?;
+            (response, terminal)
         };
-        if let Some(terminal) = self.state.terminals().get(&response.term_id) {
-            let terms = self.terms.clone();
-            let id = response.term_id.clone();
-            let mut receiver = terminal.subscribe();
-            let task = tokio::spawn(async move {
-                loop {
-                    match receiver.recv().await {
-                        Ok(event) => terms.lock().unwrap_or_else(|error| error.into_inner()).output(&id, event),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            // A dropped live receiver cannot silently fabricate an ordered continuation. Its next attach gets a gap.
-                            let mut terms = terms.lock().unwrap_or_else(|error| error.into_inner());
-                            terms.truncate_replay(&id);
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        let terms = self.terms.clone();
+        let id = response.term_id.clone();
+        let mut receiver = terminal.subscribe();
+        let task = tokio::spawn(async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(event) => terms.lock().unwrap_or_else(|error| error.into_inner()).output(&id, event),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // A dropped live receiver cannot silently fabricate an ordered continuation. Its next attach gets a gap.
+                        terms.lock().unwrap_or_else(|error| error.into_inner()).truncate_replay(&id);
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-            });
-            self.terminal_jobs.lock().unwrap_or_else(|error| error.into_inner()).insert(response.term_id.clone(), task.abort_handle());
-        }
+            }
+        });
+        self.terms.lock().unwrap_or_else(|error| error.into_inner()).track_output(&response.term_id, task.abort_handle());
         Ok(response)
     }
 
@@ -65,16 +59,13 @@ impl Computers {
         }
     }
 
-    pub(crate) async fn attach_for_poll(&self, caller: String, request: &TermAttachRequest) -> Result<(Vec<terms::TerminalFrame>, tokio::sync::mpsc::Receiver<crate::terminal::TerminalEvent>, bool), LinkError> {
-        let (response, frames, receiver, _) = self.terms.lock().unwrap_or_else(|error| error.into_inner()).attach(&caller, request)?;
-        Ok((frames, receiver, response.gap))
+    pub(crate) fn attach_for_poll(&self, caller: String, request: &TermAttachRequest) -> Result<(Vec<terms::TerminalFrame>, terms::PollLease, bool), LinkError> {
+        let shared = self.terms.clone();
+        let (response, frames, lease) = shared.lock().unwrap_or_else(|error| error.into_inner()).attach(&caller, request, &shared)?;
+        Ok((frames, lease, response.gap))
     }
 
-
-    pub(crate) fn shutdown_terminals(&self) {
-        self.terminal_jobs.lock().unwrap_or_else(|error| error.into_inner()).drain().for_each(|(_, job)| job.abort());
-        self.terms.lock().unwrap_or_else(|error| error.into_inner()).shutdown();
-    }
+    pub(crate) fn shutdown_terminals(&self) { self.terms.lock().unwrap_or_else(|error| error.into_inner()).shutdown(); }
 
     #[doc(hidden)]
     pub fn terminal_lifecycle(&self) -> Vec<(String, bool, bool)> { self.terms.lock().unwrap_or_else(|error| error.into_inner()).lifecycle() }
