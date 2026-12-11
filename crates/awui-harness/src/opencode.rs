@@ -576,23 +576,25 @@ impl LiveChat for OpenCodeChat {
                 return;
             };
             let Some(form)=forms.lock().ok().and_then(|forms|forms.get(id).cloned()) else { return };
-            let Some(field) = form.get("fields").and_then(Value::as_array).into_iter().flatten().find(|field|field.get("key").and_then(Value::as_str)==Some(field_key)) else { return };
+            let fields=updates::fields(&form);
+            let Some(field)=fields.iter().find(|field|field.get("key").and_then(Value::as_str)==Some(field_key)) else { return };
             let value = if answer.get("kind").and_then(Value::as_str)==Some("cancel") {
                 let _=connection.call("DELETE",&format!("/api/session/{sid}/form/{id}"),None);
                 if let Ok(mut forms)=forms.lock() {forms.remove(id);}
                 return;
-            } else if answer.get("kind").and_then(Value::as_str)==Some("confirm") { Value::Bool(answer.get("confirmed").and_then(Value::as_bool).unwrap_or(false)) }
-            else {
-                let selected = answer.get("value").and_then(Value::as_str).unwrap_or("");
-                match field.get("options").and_then(Value::as_array).into_iter().flatten().find(|option|option.get("label").or_else(||option.get("value")).and_then(Value::as_str)==Some(selected)) {
-                    Some(option)=>option.get("value").cloned().unwrap_or_else(||json!(selected)),None=>json!(selected)
-                }
-            };
+            } else if let Some(value)=updates::form_value(field,&answer) { value } else { return };
             let values = form.get("answers").cloned().unwrap_or_else(||json!({}));
             let Some(values)=values.as_object().cloned() else {return};
             let mut values=values;
             values.insert(field_key.to_string(),value);
-            let complete = form.get("fields").and_then(Value::as_array).into_iter().flatten().all(|field| values.contains_key(field.get("key").and_then(Value::as_str).unwrap_or("")));
+            if let Ok(mut forms)=forms.lock()
+                && let Some(stored)=forms.get_mut(id) {
+                if let Some(previous)=stored.get("answers").and_then(Value::as_object).cloned() {
+                    for (key,value) in previous { values.entry(key).or_insert(value); }
+                }
+                stored["answers"]=json!(values.clone());
+            }
+            let complete = fields.iter().all(|field| values.contains_key(field.get("key").and_then(Value::as_str).unwrap_or("")));
             let values=complete.then_some(values);
             if let Some(values)=values && connection.call("POST",&format!("/api/session/{sid}/form/{id}/reply"),Some(json!({"answer":values}))).is_ok()
                 && let Ok(mut forms)=forms.lock() { forms.remove(id); }
@@ -1164,6 +1166,29 @@ mod tests {
         assert!(!scene.state()["replies"].to_string().contains("\"cancelled\":true"));
     }
 
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn typed_form_fields_are_kept_until_the_native_form_is_complete() {
+        let scene=Scene::new("opencode-shaped-forms");
+        let (live,mut events)=scene.adapter.open(None,scene.path(),crate::types::OpenChat::default());
+        live.prompt("question".into(),None);
+        let request=loop {
+            match events.recv().await {
+                Some(HarnessEvent::Request(request)) if request.id.contains(':') => break request,
+                Some(_) => {},
+                None => panic!("no form event"),
+            }
+        };
+        // The unit test's form mirrors the fields accepted by opencode-messages.ts.
+        let form=json!({"id":"frm_extra","fields":[
+            {"key":"pick","title":"Pick","type":"multiselect","options":[{"value":"a","label":"Alpha"}]},
+            {"key":"n","title":"How many","type":"integer"}
+        ]});
+        assert_eq!(updates::form_value(&form["fields"][0],&json!({"kind":"select","value":"Alpha"})),Some(json!(["a"])));
+        assert_eq!(updates::form_value(&form["fields"][1],&json!({"kind":"input","value":"3"})),Some(json!(3.0)));
+        live.respond(&request.id,json!({"kind":"select","value":"Spaces"}));
+        until(|| scene.state()["replies"].as_array().is_some_and(|replies|replies.len()==1)).await;
+        assert_eq!(scene.state()["replies"][0]["answer"],json!({"q0":"Spaces"}));
+    }
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn an_answered_form_reaches_the_harness_and_the_run_settles() {
         let scene=Scene::new("opencode-form-response");

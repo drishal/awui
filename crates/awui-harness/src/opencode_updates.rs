@@ -195,19 +195,42 @@ pub fn permission_reply(answer: &Value) -> &'static str {
     }
 }
 
+/// Both form containers read alike on the card and answer paths.
+pub(crate) fn fields(form: &Value) -> Vec<Value> {
+    form.get("fields").and_then(Value::as_array).cloned().or_else(|| form.get("fields").and_then(Value::as_object).and_then(|fields| fields.get("fields")).and_then(Value::as_array).cloned()).unwrap_or_default()
+}
+
+/// A card's answer as the form field's value: the option's value for its label,
+/// a number, or the one-element list a single multiselect answer represents.
+pub(crate) fn form_value(field: &Value, answer: &Value) -> Option<Value> {
+    if field.get("type").and_then(Value::as_str) == Some("boolean") {
+        return Some(Value::Bool(answer.get("kind").and_then(Value::as_str) == Some("confirm") && answer.get("confirmed").and_then(Value::as_bool) == Some(true)));
+    }
+    let selected = answer.get("value").and_then(Value::as_str).unwrap_or("");
+    let value = field.get("options").and_then(Value::as_array).into_iter().flatten()
+        .find(|option| option.get("label").or_else(|| option.get("value")).and_then(Value::as_str) == Some(selected))
+        .map(|option| option.get("value").or_else(|| option.get("label")).and_then(Value::as_str).unwrap_or("").to_string())
+        .unwrap_or_else(|| selected.to_string());
+    match field.get("type").and_then(Value::as_str) {
+        Some("multiselect") => Some(json!([value])),
+        Some("integer" | "number") => value.parse::<f64>().ok().filter(|value| value.is_finite()).map(|number| serde_json::Number::from_f64(number).map_or(Value::Null,Value::Number)),
+        _ => Some(Value::String(value)),
+    }
+}
+
 /// A form's first field whose option labels are answers; additional fields use
 /// distinct `form:id:field` request IDs, as the queue needs them.
 pub fn form_questions(form: &Value, now: i64) -> Vec<(crate::types::InteractionRequest, String)> {
     let form_ref = form.get("form").unwrap_or(form);
-    let Some(fields) = form_ref.get("fields").and_then(Value::as_array) else { return Vec::new() };
     let id = form_ref.get("id").and_then(Value::as_str).unwrap_or("");
-    fields.iter().enumerate().filter_map(|(index, field)| {
+    fields(form_ref).iter().enumerate().filter_map(|(index, field)| {
+        if !field.is_object() { return None }
         let key = field.get("key").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("q{index}"));
         let title = field.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).or_else(|| form_ref.get("title").and_then(Value::as_str)).unwrap_or("OpenCode asks").to_string();
         let message = field.get("description").and_then(Value::as_str).map(str::to_string).filter(|text| !text.is_empty());
         let options: Vec<Value> = field.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
         let kind = if field.get("type").and_then(Value::as_str) == Some("boolean") { "confirm" } else if options.is_empty() { "input" } else { "select" };
-        let request = crate::types::InteractionRequest { id: format!("{id}:{key}"), kind: kind.to_string(), title, message, options: (!options.is_empty()).then(|| options.iter().map(|option| option.get("label").or_else(|| option.get("value")).and_then(Value::as_str).unwrap_or("").to_string()).collect()), option_details: (!options.is_empty()).then(|| options.iter().map(|opt| opt.get("description").and_then(Value::as_str).unwrap_or("").to_string()).collect()), secret: None, created_at: now };
+        let request = crate::types::InteractionRequest { id: format!("{id}:{key}"), kind: kind.to_string(), title, message, options: (!options.is_empty()).then(|| options.iter().filter(|option| option.is_object()).map(|option| option.get("label").or_else(|| option.get("value")).and_then(Value::as_str).unwrap_or("").to_string()).collect()), option_details: (!options.is_empty()).then(|| options.iter().filter(|option| option.is_object()).map(|opt| opt.get("description").and_then(Value::as_str).unwrap_or("").to_string()).collect()), secret: None, created_at: now };
         Some((request, key))
     }).collect()
 }
@@ -218,4 +241,33 @@ pub fn todos_of(raw: &Value) -> Vec<TodoItem> {
         let text = todo.get("content").or_else(|| todo.get("text")).or_else(|| todo.get("title")).and_then(Value::as_str).unwrap_or("");
         (!text.is_empty()).then(|| TodoItem { text: text.to_string(), status: todo.get("status").and_then(Value::as_str).unwrap_or("pending").to_string(), phase: None })
     }).collect()
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    #[test]
+    fn fields_keep_their_types_and_container_shapes() {
+        let form = json!({"id":"frm_1","title":"Questions","fields":[
+            {"key":"pick","title":"Pick","type":"multiselect","options":[{"value":"a","label":"Alpha"}]},
+            {"key":"ok","title":"OK?","type":"boolean"},
+            {"key":"n","title":"How many","type":"integer"},
+            {"key":"why","type":"string"}
+        ]});
+        let questions = form_questions(&form,1);
+        assert_eq!(questions.iter().map(|(request,key)| (request.kind.as_str(),key.as_str())).collect::<Vec<_>>(),[("select","pick"),("confirm","ok"),("input","n"),("input","why")]);
+        assert_eq!(questions[3].0.title,"Questions");
+        assert_eq!(form_value(&form["fields"][0],&json!({"kind":"select","value":"Alpha"})),Some(json!(["a"])));
+        assert_eq!(form_value(&form["fields"][1],&json!({"kind":"confirm","confirmed":true})),Some(json!(true)));
+        assert_eq!(form_value(&form["fields"][2],&json!({"kind":"input","value":"3"})),Some(json!(3.0)));
+        assert_eq!(form_value(&form["fields"][3],&json!({"kind":"input","value":"because"})),Some(json!("because")));
+        assert_eq!(form_value(&form["fields"][2],&json!({"kind":"input","value":"NaN"})),None);
+        assert_eq!(form_value(&form["fields"][2],&json!({"kind":"input","value":"1e309"})),None);
+        let grouped = json!({"id":"frm_2","fields":{"fields":[{"key":"choice","type":"integer"}]}});
+        let fields = fields(&grouped);
+        assert_eq!(form_value(&fields[0],&json!({"kind":"input","value":"3"})),Some(json!(3.0)));
+        let grouped = json!({"id":"frm_2","fields":{"fields":[{"key":"choice","type":"string"}]}});
+        assert_eq!(form_questions(&grouped,1)[0].0.id,"frm_2:choice");
+    }
 }
