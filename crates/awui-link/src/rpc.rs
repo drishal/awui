@@ -258,19 +258,29 @@ impl RpcConnection {
         Ok(PushStream { connection: self.clone(), stream })
     }
 
+    /// Reject locally oversized pushes before they reach the writer and kill the whole link.
+    pub fn validate_push(stream:&str,seq:u64,payload:&Value)->Result<(),LinkError>{
+        let envelope=Envelope::Push{s:stream.to_string(),seq,p:payload.clone()};
+        let bytes=serde_json::to_vec(&envelope).map_err(|error|LinkError::new(ErrorCode::ParseError,error.to_string()))?;
+        if bytes.len()>crate::protocol::MAX_FRAME_BYTES{return Err(LinkError::new(ErrorCode::Limit,"Push frame exceeds its bound"));}
+        Ok(())
+    }
+
     pub async fn push(&self, stream: String, seq: u64, payload: Value) -> Result<(), RpcError> {
         if !self.streams.lock().expect("rpc streams lock poisoned").contains_key(&stream) {
             return Err(LinkError::new(ErrorCode::NotFound, "stream is not open").into());
         }
+        Self::validate_push(&stream,seq,&payload)?;
         if self.send(Envelope::Push { s: stream, seq, p: payload }).await { Ok(()) } else { Err(RpcError::Closed) }
     }
 
+    /// Backpressure closes only the lagging subscription so its owner can replay projected history.
+    /// Keeping the receiver alive after a dropped delta would silently corrupt the ordered stream.
     pub fn subscribe(&self, stream: &str) -> mpsc::Receiver<(u64, Value)> {
         let (sender, receiver) = mpsc::channel(256);
         self.subscriptions.lock().expect("rpc subscriptions lock poisoned").entry(stream.to_owned()).or_default().push(sender);
         receiver
     }
-
 
     pub fn close(&self, reason: CloseReason) {
         if self.close_reason().is_none() { self.retire_if_pairing(); let _ = self.closed.send(Some(reason.clone())); }
@@ -398,8 +408,8 @@ impl RpcConnection {
                 let mut subscriptions = self.subscriptions.lock().expect("rpc subscriptions lock poisoned");
                 if let Some(receivers) = subscriptions.get_mut(&s) {
                     receivers.retain(|receiver| match receiver.try_send((seq, p.clone())) {
-                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => !receiver.is_closed(),
-                        Err(mpsc::error::TrySendError::Closed(_)) => false,
+                        Ok(()) => !receiver.is_closed(),
+                        Err(mpsc::error::TrySendError::Full(_) | mpsc::error::TrySendError::Closed(_)) => false,
                     });
                 }
             }

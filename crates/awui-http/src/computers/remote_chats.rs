@@ -114,6 +114,13 @@ impl RemoteChats {
         if let Ok(mut index)=self.index.write() { for id in removed { index.remove(&id); } }
     }
     async fn proxy(&self,id:&str)->Option<Arc<Proxy>> { self.inner.lock().await.get(id).cloned() }
+    #[doc(hidden)]
+    pub async fn proxy_bounds(&self,id:&str)->Option<(usize,usize,usize)> { let proxy=self.proxy(id).await?; let frames=proxy.frames.lock().await; Some((frames.len(),*proxy.bytes.lock().await,proxy.seq.load(Ordering::Acquire) as usize)) }
+    #[doc(hidden)]
+    pub async fn proxy_frame_facts(&self,id:&str)->Option<Vec<(u64,usize,usize)>> {
+        let proxy=self.proxy(id).await?;let frames=proxy.frames.lock().await;
+        Some(frames.iter().map(|(seq,event)|{let images=count_computer_images(event);(*seq,serde_json::to_vec(event).map_or(0,|data|data.len()),images)}).collect())
+    }
     pub(crate) async fn open(&self,service:&Arc<Computers>,cid:&str,sid:&str)->Result<(Arc<Proxy>,Value),ComputerError> {
         if sid.is_empty()||sid.len()>512 { return Err(ComputerError::new(StatusCode::BAD_REQUEST,"invalid_session","The linked session id is invalid")); }
         let record=service.record_remote(cid)?;
@@ -231,7 +238,8 @@ impl RemoteChats {
     }
 
     async fn remember(&self,chat:&Proxy,seq:u64,event:Value) {
-        let size=serde_json::to_vec(&event).map_or(0,|data|data.len());
+        let size=serde_json::to_vec(&event).map_or(usize::MAX,|data|data.len());
+        if size>MAX_PROXY_BYTES { return; }
         let mut frames=chat.frames.lock().await;
         let mut bytes=chat.bytes.lock().await;
         while !frames.is_empty()&&(frames.len()>=MAX_PROXY_FRAMES||*bytes+size>MAX_PROXY_BYTES) {
@@ -497,3 +505,10 @@ pub async fn image(State(_state):State<AppState>,Path((_proxy,id)):Path<(String,
     crate::app::image(State(_state),Path(id),req).await
 }
 async fn send(tx:&tokio::sync::mpsc::Sender<Result<bytes::Bytes,std::io::Error>>,seq:u64,event:Value)->bool { tx.send(Ok(bytes::Bytes::from(format!("id: {seq}\nevent: chat\ndata: {event}\n\n")))).await.is_ok() }
+fn count_computer_images(value:&Value)->usize {
+    match value {
+        Value::Array(values)=>values.iter().map(count_computer_images).sum(),
+        Value::Object(fields)=>fields.get("computerProxy").and_then(Value::as_str).map_or(0,|_|1)+fields.values().map(count_computer_images).sum::<usize>(),
+        _=>0,
+    }
+}
