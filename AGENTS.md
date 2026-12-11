@@ -596,6 +596,12 @@ if every test passes.
   unit, with live chats in it. Tests use other ports (e2e 4791; unit tests pick
   free ones). Do not stop or restart it without checking for live chats
   (`GET /api/sessions`, entries with a `liveChatId`) and asking.
+- **Keep the disk under 85 %** (a full disk stops every agent mid-run with SQLITE_FULL and loses a night's work).
+  Each delegate builds in its own `CARGO_TARGET_DIR=~/.cache/awui-target-<package>` (10 GB and up each). When a
+  package merges, remove its worktree, its branch and its target dir in the same step; never leave detached check
+  worktrees behind. Check `df -h /` before starting a build, and when it reads 85 % or more run
+  `scripts/disk-cleanup.sh` (a dry run; `--apply` deletes merged clean worktrees and stale target dirs, `--hard` also
+  the shared release target). A scheduled task in T3 Code runs the same check every few hours.
 - **Long jobs** (the e2e suite, a real-harness probe) go in a named `tmux`
   session so a human can watch (`tmux attach -r -t <name>`), and are torn down
   when they finish: no tmux session, no leftover harness process, no busy port.
