@@ -10,7 +10,7 @@ pub const DEFAULT_MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct RawPolicy {
-    #[serde(default)] pub caps: Vec<String>, #[serde(default)] pub ask: Vec<String>, #[serde(default)] pub roots: Vec<String>, #[serde(default)] pub harnesses: Vec<String>,
+    #[serde(default)] pub caps: Option<Vec<String>>, #[serde(default)] pub ask: Option<Vec<String>>, #[serde(default)] pub roots: Option<Vec<String>>, #[serde(default)] pub harnesses: Option<Vec<String>>,
     #[serde(default)] pub permission_ceiling: Option<String>, #[serde(default)] pub max_tasks: Option<usize>, #[serde(default)] pub max_file_bytes: Option<usize>, #[serde(default)] pub approvals_at: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -26,9 +26,11 @@ fn base(name: &str) -> Policy {
 }
 fn unique(values: Vec<String>) -> Vec<String> { let mut out = values; out.sort(); out.dedup(); out }
 fn merge(name: &str, raw: &RawPolicy) -> Policy {
-    let base = base(name); let ask = if raw.ask.is_empty() { base.ask } else { unique(raw.ask.clone()) };
-    Policy { caps: unique(if raw.caps.is_empty() { base.caps } else { raw.caps.clone() }).into_iter().filter(|cap| !ask.contains(cap)).collect(), ask,
-        roots: if raw.roots.is_empty() { base.roots } else { unique(raw.roots.clone()) }, harnesses: if raw.harnesses.is_empty() { base.harnesses } else { unique(raw.harnesses.clone()) },
+    let base = base(name);
+    let ask = raw.ask.clone().map_or_else(|| base.ask.clone(), unique);
+    let caps = raw.caps.clone().map_or_else(|| base.caps.clone(), unique).into_iter().filter(|cap| !ask.contains(cap)).collect();
+    Policy { caps, ask,
+        roots: raw.roots.clone().map_or_else(|| base.roots.clone(), unique), harnesses: raw.harnesses.clone().map_or_else(|| base.harnesses.clone(), unique),
         permission_ceiling: raw.permission_ceiling.clone().unwrap_or(base.permission_ceiling), max_tasks: raw.max_tasks.unwrap_or(base.max_tasks), max_file_bytes: raw.max_file_bytes.unwrap_or(base.max_file_bytes), approvals_at: raw.approvals_at.clone().unwrap_or(base.approvals_at) }
 }
 pub fn resolve_policies(raw: &BTreeMap<String, RawPolicy>) -> Result<BTreeMap<String, Policy>, String> {
@@ -88,11 +90,13 @@ pub fn get_limit(body: &Value) -> Option<usize> { body.get("maxFileBytes")?.as_u
         assert_eq!(map["worker"].max_tasks, 4); assert_eq!(decide(&map["worker"], "fs.read"), Decision::Allow);
         assert_eq!(decide(&map["worker"], "fs.write"), Decision::Ask("origin".into())); assert_eq!(map["peer"].permission_ceiling, "read-only");
         assert_eq!(resolve_policies(&BTreeMap::from([("none".into(), RawPolicy::default())])).unwrap_err(), "The built-in mesh policy \"none\" cannot be overridden");
-        let configured = resolve_policies(&BTreeMap::from([("worker".into(), RawPolicy { caps: vec!["fs.write".into(), "fs.write".into(), "discover".into()], ask: vec![], roots: vec!["~/code".into()], harnesses: vec!["pi".into()], permission_ceiling: Some("read-only".into()), max_tasks: Some(2), approvals_at: Some("both".into()), ..Default::default() })])).unwrap();
+        let configured = resolve_policies(&BTreeMap::from([("worker".into(), RawPolicy { caps: Some(vec!["fs.write".into(), "fs.write".into(), "discover".into()]), ask: None, roots: Some(vec!["~/code".into()]), harnesses: Some(vec!["pi".into()]), permission_ceiling: Some("read-only".into()), max_tasks: Some(2), approvals_at: Some("both".into()), ..Default::default() })])).unwrap();
         assert_eq!(configured["worker"].caps, ["discover"], "a duplicated capability is ask only");
         assert_eq!(configured["worker"].ask, ["fs.write", "term.open"]);
         assert_eq!(configured["worker"].roots, ["~/code"]);
         assert_eq!(configured["worker"].approvals_at, "both");
+        let cleared = resolve_policies(&BTreeMap::from([("worker".into(), RawPolicy { ask: Some(vec![]), ..Default::default() })])).unwrap();
+        assert_eq!(cleared["worker"].ask, [] as [&str; 0], "explicitly empty ask overrides inheritance");
     }
     #[test] fn clamps_and_requires_real_roots() {
         assert_eq!(clamp_ceiling(&base("worker"), Some("read-only")), "read-only");

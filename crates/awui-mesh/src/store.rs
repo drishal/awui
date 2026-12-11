@@ -19,9 +19,9 @@ pub struct PendingPin { #[serde(rename = "publicKey")] pub public_key: String, p
 pub struct Invited { #[serde(rename = "inviteId")] pub invite_id: String, pub policy: String }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerFile { pub v: u8, pub peers: Vec<PeerEntry> }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PeerEntry { pub name: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub ssh: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub docker: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub tls: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub engine: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub inbound_policy: Option<String> }
+pub struct PeerEntry { pub name: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub ssh: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub docker: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub tls: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub ssh_opts: Option<Vec<String>>, #[serde(default, skip_serializing_if = "Option::is_none")] pub awui_path: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub engine: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub inbound_policy: Option<String> }
 fn public_bytes(where_: &str, value: &str) -> Result<[u8; 32], String> {
     if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return Err(format!("{where_} has no base64url publicKey")) }
     value.as_bytes().try_into().map_err(|_| format!("{where_} has a public key that is not 32 bytes")).and_then(|bytes: [u8; 43]| URL_SAFE_NO_PAD.decode(bytes).map_err(|error| error.to_string()))?.try_into().map_err(|_: Vec<u8>| format!("{where_} has a public key that is not 32 bytes"))
@@ -169,8 +169,8 @@ impl PinBook {
 #[cfg(test)] mod tests {
     use super::*;
     #[test] fn config_wins_over_saved_names_and_transport_has_one_shape() {
-        let a = PeerEntry { name: "lab".into(), ssh: Some("a@host".into()), docker: None, tls: None, engine: None, inbound_policy: None };
-        let b = PeerEntry { name: tls_name(), ssh: None, docker: None, tls: Some("127.0.0.1:4784".into()), engine: None, inbound_policy: None };
+        let a = PeerEntry { name: "lab".into(), ssh: Some("a@host".into()), docker: None, tls: None, ssh_opts: None, awui_path: None, engine: None, inbound_policy: None };
+        let b = PeerEntry { name: tls_name(), ssh: None, docker: None, tls: Some("127.0.0.1:4784".into()), ssh_opts: None, awui_path: None, engine: None, inbound_policy: None };
         assert_eq!(peer_transport(&b), Some("tls"));
         assert_eq!(merge_peers(std::slice::from_ref(&a), &[a.clone(), b]).len(), 2);
     }
@@ -187,7 +187,7 @@ impl PinBook {
     #[test] fn peers_and_pins_survive_another_store_instance_and_revoke() {
         let root = std::env::temp_dir().join(format!("awui-stores-{}", rand::random::<u64>())); std::fs::create_dir_all(&root).unwrap();
         let peers = PeerStore::new(root.join("peers.json"));
-        peers.add(PeerEntry { name: "lab".into(), ssh: None, docker: None, tls: Some("127.0.0.1:4784".into()), engine: None, inbound_policy: Some("worker".into()) }).unwrap();
+        peers.add(PeerEntry { name: "lab".into(), ssh: None, docker: None, tls: Some("127.0.0.1:4784".into()), ssh_opts: None, awui_path: None, engine: None, inbound_policy: Some("worker".into()) }).unwrap();
         assert_eq!(PeerStore::new(root.join("peers.json")).read().unwrap().len(), 1);
         let pin = PinBook::new(root.join("pins.json"));
         pin.set_outbound("lab", [4; 32], 50).unwrap();

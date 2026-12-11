@@ -3,6 +3,7 @@
 //! codes, grants, and wire shapes, so this crate does not alias either into the other.
 
 pub mod approvals;
+pub mod config;
 pub mod handshake;
 pub mod audit;
 pub mod identity;
