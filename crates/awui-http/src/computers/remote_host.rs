@@ -163,7 +163,7 @@ impl ChatHost for RemoteChatHost {
             let resolved_folder=response.attach.snapshot.extra.get("workspace").and_then(|workspace|workspace.get("path")).and_then(Value::as_str).map(str::to_string).or_else(||response.config.get("workspacePath").and_then(Value::as_str).map(str::to_string)).or_else(||Some(launch.workspace_path.clone()));
             let proxy=super::remote_chats::proxy_id(&self.computer,&session_id);
             self.tasks.write().unwrap_or_else(|error|error.into_inner()).remove(&proxy);
-            self.insert(proxy.clone(),RemoteTask{data:TaskComputer{id:self.computer.clone(),name:self.name(),folder:resolved_folder,remote_task:Some(response.remote_task_id.clone())},session_id:session_id.clone(),isolated:Self::isolate(response.isolated.clone()),brief:String::new(),settled:watch::channel(None).0,last_seq:response.attach.seq,watching:false});
+            self.insert(proxy.clone(),RemoteTask{data:TaskComputer{id:self.computer.clone(),name:self.name(),folder:resolved_folder,remote_task:Some(response.remote_task_id.clone()),link_origin:None},session_id:session_id.clone(),isolated:Self::isolate(response.isolated.clone()),brief:String::new(),settled:watch::channel(None).0,last_seq:response.attach.seq,watching:false});
             let task=self.get(&ChatId::parse(&proxy).expect("generated proxy id"))?;
             task.lock().await.brief=String::new();
             self.watch_task(&proxy);

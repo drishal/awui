@@ -52,6 +52,7 @@ impl TwoComputers {
         let remote=self.a_client.async_computers().await.unwrap();
         let id=remote.computers.iter().find(|computer|computer.name=="B").map(|computer|computer.id.clone()).unwrap_or_else(||panic!("B is not linked on A: {remote:?}"));
         assert_eq!(linked.name,"B");
+        self.b_client.async_close_pairing().await.unwrap();
         (id,code.code)
     }
     async fn link(&self)->(String,String) { self.link_level(ComputerLevel::RunAgents).await }
@@ -94,8 +95,7 @@ impl TwoComputers {
 async fn start(root:&PathBuf,side:&str)->Server{
     let state=root.join(side).join("state");let config_dir=root.join(side).join("config");let home=root.join(side).join("home");let workspace=root.to_path_buf();
     for dir in [&state,&config_dir,&home]{std::fs::create_dir_all(dir).unwrap();}
-    if side=="b"{std::fs::write(config_dir.join("config.yml"),"link:\n  enabled: true\n  name: B\n  reachable_on: 127.0.0.1:0\n  port: 0\n").unwrap();}
-    if side=="a"{std::fs::write(config_dir.join("config.yml"),"link:\n  enabled: true\n  name: A\n  reachable_on: 127.0.0.1:0\n  port: 0\n").unwrap();}
+    if ["a","b","c"].contains(&side){std::fs::write(config_dir.join("config.yml"),format!("link:\n  enabled: true\n  name: {}\n  reachable_on: 127.0.0.1:0\n  port: 0\n",side.to_ascii_uppercase())).unwrap();}
     let env=Env::from_pairs(&[("HOST","127.0.0.1"),("PORT","0"),("HOME",home.to_str().unwrap()),("AWUI_CONFIG_DIR",config_dir.to_str().unwrap()),("AWUI_STATE_DIR",state.to_str().unwrap()),("WORKSPACE_ROOTS",workspace.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0"),("AWUI_HARNESSES","fake"),("AWUI_TESTING","1")]);
     let config=load_config(&env,None).unwrap();let settings=awui_core::user_config::read_user_config(Some(&config_dir)).unwrap();
     let server=serve(config,settings,env).await.unwrap();
@@ -315,12 +315,18 @@ async fn link_origin_hop_guard_local_fanout_decision_and_dedup() {
     assert_eq!(hop.code,"no_second_hop");
     let tool=bh.tools_for(&root.orchestration_token().unwrap()).into_iter().find(|tool|tool.name=="delegate_task").unwrap();
     assert!(tool.parameters["properties"].get("computer").is_none(),"link-origin child was offered a second hop");
+    let a_fp=computers.a_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let target=bh.link_task(&root_id,&a_fp).await.unwrap();
+    assert_ne!(target.id.to_string(),id,"B's adopted task id is distinct from A's ordinary leader task id");
+    assert_eq!(target.computer.as_ref().unwrap().remote_task.as_deref(),Some(root_id.as_str()),"forwarding uses B's adopted target id");
     let ask=bh.call(root.clone(),"request_decision".into(),json!({"question":"Deploy from the linked computer?","decisionId":"link-approval"})).await.unwrap();
     assert_eq!(ask.data["state"],"pending");
     let pending=computers.a.app_state().orchestration().unwrap().all_decisions().await;
     assert_eq!(pending.len(),1);assert_eq!(pending[0].question,"Deploy from the linked computer?");
     assert!(bh.all_decisions().await.is_empty(),"the target stored a second decision instead of forwarding it");
-    let response=computers.a.app_state().orchestration().unwrap().task_decision_answer(awui_link::protocol::TaskDecisionAnswerRequest{remote_task_id:pending[0].task_id.to_string(),decision_id:"link-approval".into(),answer:awui_link::protocol::InteractionAnswer::Confirm{confirmed:true},outcome:Some("Approved for deployment".into()),denial_reason:None}).await.unwrap();
+    assert_eq!(pending[0].task_id.to_string(),id,"the human answers A's original leader task id");
+    assert_eq!(target.computer.as_ref().unwrap().id,a_fp,"B records the authenticated leader fingerprint");
+    computers.a.app_state().orchestration().unwrap().task_decision_answer(awui_link::protocol::TaskDecisionAnswerRequest{remote_task_id:pending[0].task_id.to_string(),decision_id:"link-approval".into(),answer:awui_link::protocol::InteractionAnswer::Confirm{confirmed:true},outcome:Some("Approved for deployment".into()),denial_reason:None}).await.unwrap();
     let answered=bh.call(root.clone(),"request_decision".into(),json!({"question":"Deploy from the linked computer?","decisionId":"link-approval"})).await.unwrap();
     assert_eq!(answered.data["decision"]["answer"]["confirmed"],true);
     assert!(bh.all_decisions().await.is_empty());
@@ -332,7 +338,40 @@ async fn link_origin_hop_guard_local_fanout_decision_and_dedup() {
     assert_eq!(again.data["childChatId"],delegated.data["childChatId"]);
     let after=computers.b.app_state().chats().list().into_iter().filter(|chat|chat.lineage().is_some_and(|lineage|lineage["linkOrigin"].is_string())).count();
     assert_eq!(before,after,"clientRequestId spawned a second child after reconnection");
-    let _=id;let _=root_id;let _=response;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_third_peer_cannot_mutate_a_linked_task_over_tls() {
+    let computers=Box::new(TwoComputers::start("caller-ownership").await);computers.link().await;
+    wait_for(||computers.a_client.computers().map(|reply|reply.computers.first().is_some_and(|computer|computer.state==awui_client::ComputerState::Online)),Duration::from_secs(5)).await;
+    let parent=computers.parent(&computers.a).await;
+    let delegated=computers.tool(&computers.a,parent.clone(),"delegate_task",json!({"computer":"B","folder":computers.root.join("b/allowed").to_string_lossy(),"clientRequestId":"owner-live","brief":"halfdone"})).await;
+    let root=loop {
+        if let Some(root)=computers.b.app_state().chats().list().into_iter().find(|chat|chat.lineage().is_some_and(|lineage|lineage["linkOrigin"].is_string())){break root;}
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let target_id=root.lineage().unwrap()["linkOrigin"].as_str().unwrap().to_string();
+    computers.b_client.async_close_pairing().await.unwrap();
+    std::fs::create_dir_all(computers.root.join("c/home")).unwrap();
+    let c=Box::new(start(&computers.root,"c").await);let c_client=client(&c).await;
+    let code=computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::RunAgents,folders:vec![computers.root.join("b").to_string_lossy().into_owned()],ttl:None}).await.unwrap();
+    c_client.async_link_computer(&code.code).await.unwrap();
+    computers.b_client.async_close_pairing().await.unwrap();
+    let c_fp=c_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let c_record=computers.b.app_state().computers().unwrap().records().into_iter().find(|computer|computer.fingerprint==c_fp).expect("B records C");
+    let b_peer=computers.b_client.async_computers().await.unwrap().computers.into_iter().find(|computer|computer.name==c_record.name).expect("B lists C").id;
+    computers.b_client.async_patch_computer(&b_peer,&ComputerPatch{remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::RunAgents),..Default::default()}),..Default::default()}).await.unwrap();
+    let b_fp=c.app_state().computers().unwrap().records().iter().find(|computer|computer.name=="B").expect("C records B").fingerprint.clone();
+    let stolen_decision=computers.b.app_state().orchestration().unwrap().task_decision(awui_link::protocol::TaskDecisionRequest{remote_task_id:delegated.data["id"].as_str().unwrap().to_string(),decision:awui_link::protocol::Decision{decision_id:"stolen".into(),question:"C owns this?".into(),message:None,kind:awui_link::protocol::DecisionKind::Confirm,options:Vec::new()}},&c_fp).await.unwrap_err();
+    assert_eq!(stolen_decision.code,"unknown_task");
+    let attaches=c.app_state().computers().unwrap().call::<_,awui_link::protocol::SessionAttachResponse>(&b_fp,awui_link::protocol::LinkMethod::TaskAttach,&awui_link::protocol::TaskAttachRequest{remote_task_id:target_id.clone(),after_seq:None,stream:Some("task:adversary".into())}).await;
+    assert!(matches!(&attaches,Err(error) if error.message().starts_with("not_found:")),"{attaches:?}");
+    let cancels=c.app_state().computers().unwrap().call::<_,awui_link::protocol::EmptyResponse>(&b_fp,awui_link::protocol::LinkMethod::TaskCancel,&awui_link::protocol::TaskCancelRequest{remote_task_id:target_id.clone()}).await;
+    assert!(matches!(cancels,Err(ref error) if error.message().starts_with("not_found: ")),"{cancels:?}");
+    let decision=c.app_state().computers().unwrap().call::<_,awui_link::protocol::TaskDecisionResponse>(&b_fp,awui_link::protocol::LinkMethod::TaskDecision,&awui_link::protocol::TaskDecisionRequest{remote_task_id:target_id.clone(),decision:awui_link::protocol::Decision{decision_id:"stolen".into(),question:"Another peer".into(),message:None,kind:awui_link::protocol::DecisionKind::Confirm,options:Vec::new()}}).await;
+    assert!(matches!(decision,Err(ref error) if error.message().starts_with("not_found: ")),"{decision:?}");
+    assert_eq!(computers.b.app_state().chats().get(&root.chat_id).unwrap().status(),awui_harness::chats::Status::Running);
+    computers.tool(&computers.a,parent,"task_cancel",json!({"taskId":delegated.data["id"].as_str().unwrap()})).await;
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
