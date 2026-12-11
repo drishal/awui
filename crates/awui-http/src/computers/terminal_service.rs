@@ -59,10 +59,10 @@ impl Computers {
         }
     }
 
-    pub(crate) fn attach_for_poll(&self, caller: String, request: &TermAttachRequest) -> Result<(Vec<terms::TerminalFrame>, terms::PollLease, bool), LinkError> {
+    pub(crate) fn attach_for_poll(&self, caller: String, request: &TermAttachRequest, request_id: u64) -> Result<(TermAttachResponse, Vec<terms::TerminalFrame>, terms::PollLease), LinkError> {
         let shared = self.terms.clone();
-        let (response, frames, lease) = shared.lock().unwrap_or_else(|error| error.into_inner()).attach(&caller, request, &shared)?;
-        Ok((frames, lease, response.gap))
+        let (response, frames, lease) = shared.lock().unwrap_or_else(|error| error.into_inner()).attach(&caller, request, &shared, request_id)?;
+        Ok((response, frames, lease))
     }
 
     pub(crate) fn shutdown_terminals(&self) { self.terms.lock().unwrap_or_else(|error| error.into_inner()).shutdown(); }

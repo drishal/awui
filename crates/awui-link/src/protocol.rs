@@ -1139,10 +1139,10 @@ pub struct TermAttachResponse {
     pub output: Vec<TermOutputFrame>,
 }
 impl TermAttachResponse {
-    /// Include the complete envelope and the worst-case request ID when sizing the response page.
-    pub fn fits_response(&self) -> bool {
+    /// Measure the exact response envelope instead of wasting valid payload on a hypothetical long ID.
+    pub fn fits_response(&self, request_id: u64) -> bool {
         serde_json::to_value(self).is_ok_and(|value| {
-            let envelope = Envelope::Response { id: u64::MAX, ok: true, r: Some(value), e: None };
+            let envelope = Envelope::Response { id: request_id, ok: true, r: Some(value), e: None };
             serde_json::to_vec(&envelope).is_ok_and(|body| body.len() <= MAX_FRAME_BYTES)
         })
     }
@@ -1229,8 +1229,7 @@ pub trait LocalHost: Send + Sync {
     fn term_close(&self, request: TermCloseRequest) -> HostFuture<'_, EmptyResponse>;
     fn term_attach(&self, request: TermAttachRequest) -> HostFuture<'_, TermAttachResponse>;
     /// Actual RPC request id used by the concrete computer's pager. Non-terminal hosts need no paging changes.
-    fn term_attach_with_id(&self, request: TermAttachRequest, request_id: u64) -> HostFuture<'_, TermAttachResponse> {
-        let _ = request_id;
+    fn term_attach_with_id(&self, request: TermAttachRequest, _request_id: u64) -> HostFuture<'_, TermAttachResponse> {
         self.term_attach(request)
     }
     fn term_list(&self) -> HostFuture<'_, TermListResponse>;

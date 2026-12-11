@@ -51,26 +51,25 @@ impl LocalComputerHost {
         Ok(service.terms.lock().unwrap_or_else(|error| error.into_inner()).list(&caller))
     }
 
-    pub(crate) async fn term_poll_call(&self, request: TermAttachRequest) -> Result<TermAttachResponse, LinkError> {
+    pub(crate) async fn term_poll_call(&self, request: TermAttachRequest, request_id:u64) -> Result<TermAttachResponse, LinkError> {
         let (service, caller) = self.service()?;
         let cwd = service.terminal_path(&caller, &request.term_id)?;
         service.authorize_terminal(&caller, self, Some(&cwd)).await?;
-        let (frames, mut lease, gap) = service.attach_for_poll(caller.clone(), &request)?;
-        let mut output: Vec<TermOutputFrame> = frames.into_iter().map(|frame| frame.wire()).collect();
-        if output.is_empty() && request.wait.unwrap_or(false) {
-            // The proxy caller cancels at 20 s; answer early so this request cannot retain a lease.
+        let (mut answer, _pending, mut lease) = service.attach_for_poll(caller.clone(), &request, request_id)?;
+        if answer.output.is_empty() && request.wait.unwrap_or(false) {
+            // Retain the same generation while checking whether any retained event arrived.
             let event = tokio::time::timeout(TERMINAL_WAIT, lease.live.recv()).await.ok().flatten();
             if let Some(event) = event {
-                use base64::Engine as _;
                 match event {
-                    crate::terminal::TerminalEvent::Data(data) => output.push(TermOutputFrame::output(request.after_seq + 1, base64::engine::general_purpose::STANDARD.encode(data))),
-                    crate::terminal::TerminalEvent::Exit(code) => output.push(TermOutputFrame::exit(request.after_seq + 1, code)),
+                    crate::terminal::TerminalEvent::Data(data) => frames.push(super::terms::TerminalFrame { seq: request.after_seq + 1, data, exit: None }),
+                    crate::terminal::TerminalEvent::Exit(code) => frames.push(super::terms::TerminalFrame { seq: request.after_seq + 1, data: Vec::new(), exit: Some(code) }),
                 }
+                answer.output.extend(frames.into_iter().map(|frame| frame.wire()));
             }
         }
-        // Dropping the lease, including on cancellation, detaches only its own generation.
+        answer.replayed = answer.output.last().map_or(request.after_seq, |frame| frame.seq);
         drop(lease);
-        Ok(TermAttachResponse { replayed: output.len() as u64, gap, output })
+        Ok(answer)
 
     }
 }
