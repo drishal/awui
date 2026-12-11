@@ -301,10 +301,25 @@ impl MeshTaskHost {
         request: &TaskOpenRequest,
     ) -> Result<OpenedTask, MeshError> {
         validate_open(request)?;
+        if !crate::policy::harness_allowed(policy, &request.harness) {
+            return Err(MeshError::new("denied", format!("harness \"{}\" is not in the policy's allowlist", request.harness)));
+        }
+        match crate::policy::decide(policy, "task.run") {
+            crate::policy::Decision::Allow => {}
+            crate::policy::Decision::Ask(_) => return Err(MeshError::new("needs_approval", "task.open needs a target-owner approval")),
+            crate::policy::Decision::Deny(reason) => return Err(MeshError::new("denied", reason)),
+        }
         let gate = self.gate.lock().await;
         match self.reserve(node_id, &request.client_request_id, request.max_tasks)? {
             Admission::Existing(opened) => Ok(opened),
-            Admission::New(reservation) => self.open_new(node_id, peer_name, policy, request, reservation, gate).await,
+            Admission::New(reservation) => {
+                let request = TaskOpenRequest {
+                    ceiling: crate::policy::clamp_ceiling(policy, Some(&request.ceiling)).to_string(),
+                    max_tasks: policy.max_tasks,
+                    ..request.clone()
+                };
+                self.open_new(node_id, peer_name, policy, &request, reservation, gate).await
+            },
         }
     }
 
@@ -562,7 +577,7 @@ fn enforce_ceiling(chat: &Chat, capabilities: &Capabilities, launch_read_only: b
         Some(_) | None => None,
     };
     match mode {
-        Some(mode) => chat.set_config(&json!({ "permissionMode": mode })).map_err(|(_, code)| MeshError::new("invalid_params", format!("the harness refused the ceiling: {code}"))),
+        Some(mode) => chat.set_config(&json!({ "permissionMode": mode })).map_err(|(_, code)| MeshError::new(if code == "unsupported" { "denied" } else { "invalid_params" }, format!("the harness refused the ceiling: {code}"))),
         None => Ok(config),
     }
 }
@@ -580,21 +595,33 @@ pub fn task_event_json(remote_task_id: &str, event: &TaskEvent) -> Result<Value,
     Ok(json!({ "remoteTaskId": remote_task_id, "seq": event.seq, "event": event_json(&event.event)? }))
 }
 
-/// Exhaustive serialization preserves each Rust variant's discriminant and
-/// semantic properties. Limits carries `account`; request cancellation has no
-/// outcome in Rust; tool images still carry their base64 payloads.
+/// Exhaustive serialization preserves each Rust variant's semantic properties.
+/// Absent optional fields stay absent, and raw image bytes become shared references.
 fn event_json(event: &HarnessEvent) -> Result<Value, serde_json::Error> {
     use HarnessEvent as E;
     Ok(match event {
         E::UserMessage { text, image_count, images, source, interjected } => {
-            let mut fields = json!({ "text": text, "images": images, "interjected": interjected });
+            let mut fields = json!({ "text": text });
+            if !images.is_empty() { fields["images"] = json!(images); }
+            if *interjected { fields["interjected"] = json!(true); }
             if let Some(count) = image_count { fields["imageCount"] = json!(count); }
             if let Some(source) = source { fields["source"] = json!(source); }
             wire("user_message", fields)
         }
-        E::AssistantStart { model } => wire("assistant_start", json!({ "model": model })),
+        E::AssistantStart { model } => {
+            let mut fields = json!({});
+            if let Some(model) = model { fields["model"] = json!(model); }
+            wire("assistant_start", fields)
+        }
         E::AssistantDelta { field, delta } => wire("assistant_delta", json!({ "field": field.as_str(), "delta": delta })),
-        E::AssistantEnd { text, thinking, error, usage } => wire("assistant_end", json!({ "text": text, "thinking": thinking, "error": error, "usage": usage.map(serde_json::to_value).transpose()? })),
+        E::AssistantEnd { text, thinking, error, usage } => {
+            let mut fields = json!({ "text": text, "thinking": thinking });
+            if let Some(error) = error { fields["error"] = json!(error); }
+            if let Some(usage) = usage {
+                fields["usage"] = json!({ "input": usage.input, "output": usage.output, "cachedInput": usage.cache_read, "cacheWrite": usage.cache_write, "cost": usage.cost });
+            }
+            wire("assistant_end", fields)
+        }
         E::Delegate { title, brief } => wire("delegate", json!({ "title": title, "brief": brief })),
         E::Rejected { message } => wire("rejected", json!({ "message": message })),
         E::Compacting { active } => wire("compacting", json!({ "active": active })),
@@ -604,9 +631,9 @@ fn event_json(event: &HarnessEvent) -> Result<Value, serde_json::Error> {
         E::ToolUpdate { tool_call_id, output, details } => wire("tool_update", json!({ "toolCallId": tool_call_id, "output": output, "details": details })),
         E::ToolEnd { tool_call_id, output, is_error, details } => wire("tool_end", json!({ "toolCallId": tool_call_id, "output": output, "isError": is_error, "details": details })),
         E::JobReports { jobs } => wire("job_reports", json!({ "jobs": jobs })),
-        E::ToolImages { tool_call_id, images } => wire("tool_images", json!({ "toolCallId": tool_call_id, "images": images.iter().map(|image| json!({ "mimeType": image.mime_type, "data": image.data })).collect::<Vec<_>>() })),
+        E::ToolImages { tool_call_id, images } => wire("tool_images", json!({ "toolCallId": tool_call_id, "images": images.iter().map(|image| awui_core::image_store::remember_image(&image.mime_type, &image.data)).collect::<Vec<_>>() })),
         E::Fatal { message } => wire("fatal", json!({ "message": message })),
-        E::RequestCancelled { request_id } => wire("request_cancelled", json!({ "requestId": request_id })),
+        E::RequestCancelled { request_id } => wire("request_cancelled", json!({ "requestId": request_id, "outcome": "Dismissed" })),
         E::Notice { level, text } => wire("notice", json!({ "level": level.as_str(), "text": text })),
         E::Limits(account) => wire("limits", json!({ "account": account })),
         E::ExtensionMessage { level, title, text, detail, markdown } => wire("extension_message", json!({ "level": level.as_str(), "title": title, "text": text, "detail": detail, "detailFormat": if *markdown { "markdown" } else { "text" } })),
@@ -658,6 +685,7 @@ mod tests {
         hold: Arc<(Mutex<Hold>, std::sync::Condvar)>,
         fail_config: Arc<std::sync::atomic::AtomicBool>,
         prompts: Arc<Mutex<Vec<String>>>,
+        synchronous_session: bool,
     }
     #[derive(Default)]
     struct Hold { requested: bool, entered: bool }
@@ -671,7 +699,7 @@ mod tests {
     }
 
     impl LiveChat for ProbeChat {
-        fn native_id(&self) -> String { self.native.clone() }
+        fn native_id(&self) -> String { if self.probe.synchronous_session { self.native.clone() } else { String::new() } }
         fn prompt(&self, text: String, _source: Option<&'static str>) { self.probe.prompts.lock().unwrap().push(text); }
         fn stop(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); }
         fn dispose(&self) { self.stop(); }
@@ -758,7 +786,7 @@ mod tests {
             })])).unwrap().remove("worker").unwrap();
             let chats = Arc::new(Chats::new());
             chats.set_self();
-            let probe = Probe { options: Arc::new(Mutex::new(Vec::new())), events: Arc::new(Mutex::new(Vec::new())), hold: Arc::new((Mutex::new(Hold::default()), std::sync::Condvar::new())), fail_config: Arc::new(std::sync::atomic::AtomicBool::new(false)), prompts: Arc::new(Mutex::new(Vec::new())) };
+            let probe = Probe { options: Arc::new(Mutex::new(Vec::new())), events: Arc::new(Mutex::new(Vec::new())), hold: Arc::new((Mutex::new(Hold::default()), std::sync::Condvar::new())), fail_config: Arc::new(std::sync::atomic::AtomicBool::new(false)), prompts: Arc::new(Mutex::new(Vec::new())), synchronous_session: true };
             Self { root, policy, chats, probe }
         }
         fn host(&self, adapter: Arc<ScriptedAdapter>) -> MeshTaskHost { MeshTaskHost::new(Arc::clone(&self.chats), vec![adapter as Arc<dyn Adapter>], Arc::new(FakeDiscovery), self.root.clone()) }
@@ -845,7 +873,7 @@ mod tests {
             HarnessEvent::ToolUpdate { tool_call_id:"call".into(), output:"running".into(), details:Some(json!({"jobs":[]})) },
             HarnessEvent::ToolEnd { tool_call_id:"call".into(), output:"done".into(), is_error:false, details:Some(json!({"jobs":[]})) },
             HarnessEvent::JobReports { jobs:vec![json!({"id":"job"})] },
-            HarnessEvent::ToolImages { tool_call_id:"read".into(), images:vec![InlineImage { mime_type:"image/png".into(), data:"base64".into() }] },
+            HarnessEvent::ToolImages { tool_call_id:"read".into(), images:vec![InlineImage { mime_type:"image/png".into(), data:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==".into() }] },
             HarnessEvent::Fatal { message:"fatal".into() },
             HarnessEvent::RequestCancelled { request_id:"req".into() },
             HarnessEvent::Notice { level:NoticeLevel::Info, text:"notice".into() },
@@ -864,8 +892,19 @@ mod tests {
             match &event {
                 HarnessEvent::UserMessage { text, image_count, images: _, source, interjected } => assert_eq!((json["type"].as_str(), json["text"].as_str(), json["imageCount"].as_u64(), json["source"].as_str(), json["interjected"].as_bool()), (Some("user_message"), Some(text.as_str()), image_count.map(u64::from), *source, Some(*interjected))),
                 HarnessEvent::Config { config } => assert_eq!(json["config"], *config),
-                HarnessEvent::ToolImages { images, .. } => assert_eq!(json["images"][0]["data"], images[0].data),
+                HarnessEvent::ToolImages { .. } => {
+                    assert!(json["images"][0]["id"].as_str().is_some_and(|id| id.len() == 32));
+                    assert_eq!(json["images"][0]["mimeType"], "image/png");
+                    assert!(json["images"][0].get("data").is_none());
+                },
+                HarnessEvent::AssistantEnd { usage: Some(usage), .. } => {
+                    assert_eq!(json["usage"]["cachedInput"], usage.cache_read);
+                    assert_eq!(json["usage"]["cacheWrite"], usage.cache_write);
+                    assert!(json.get("error").is_none());
+                },
+                HarnessEvent::AssistantStart { .. } => assert_eq!(json, json!({"type":"assistant_start","model":"fake/echo"})),
                 HarnessEvent::JobReports { jobs } => assert_eq!(json["jobs"], json!(jobs)),
+                HarnessEvent::RequestCancelled { .. } => assert_eq!(json["outcome"], "Dismissed"),
                 HarnessEvent::Request(_) => assert_eq!(json["request"]["createdAt"], 42),
                 HarnessEvent::Limits(limits) => assert_eq!(json["account"], *limits),
                 _ => assert!(json["type"].is_string()),
@@ -875,7 +914,9 @@ mod tests {
         assert_eq!(found, 25, "all variants in the current Rust enum are exercised");
         assert_eq!(event_json(&HarnessEvent::Session { native_id:"one".into() }).unwrap(), json!({"type":"session","nativeId":"one"}));
         let task = TaskEvent { seq:9, event:HarnessEvent::RequestCancelled { request_id:"req".into() } };
-        assert_eq!(task_event_json("rt-a", &task).unwrap(), json!({"remoteTaskId":"rt-a","seq":9,"event":{"type":"request_cancelled","requestId":"req"}}));
+        assert_eq!(task_event_json("rt-a", &task).unwrap(), json!({"remoteTaskId":"rt-a","seq":9,"event":{"type":"request_cancelled","requestId":"req","outcome":"Dismissed"}}));
+        assert_eq!(event_json(&HarnessEvent::UserMessage { text:"plain".into(), image_count:None, images:vec![], source:None, interjected:false }).unwrap(), json!({"type":"user_message","text":"plain"}));
+        assert_eq!(event_json(&HarnessEvent::AssistantStart { model:None }).unwrap(), json!({"type":"assistant_start"}));
     }
 
     #[test]
@@ -1078,5 +1119,43 @@ mod tests {
         let readonly = host.open("node-a", "A", &f.policy, &f.request("read", "read-only", 2)).await.unwrap();
         assert_eq!(readonly.config["permissionMode"], "default");
         assert!(f.probe.options.lock().unwrap()[1].read_only);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_announced_after_open_appears_on_the_idempotent_retry() {
+        let mut f = Fixture::new();
+        f.probe.synchronous_session = false;
+        let adapter = Arc::new(ScriptedAdapter::new(&f.probe));
+        let host = f.host(adapter.clone());
+        let first = host.open("node-a", "A", &f.policy, &f.request("late", "auto-edit", 1)).await.unwrap();
+        assert!(first.native_id.is_none(), "a launching adapter can legitimately have no session id yet");
+        adapter.late(HarnessEvent::Session { native_id: "session-later".into() });
+        f.wait_for(|| host.owner("node-a", &first.remote_task_id).unwrap().chat.session_id().is_some()).await;
+        let reopened = host.open("node-a", "A", &f.policy, &f.request("late", "auto-edit", 1)).await.unwrap();
+        assert_eq!(reopened.remote_task_id, first.remote_task_id);
+        assert_eq!(reopened.native_id.as_deref(), Some("session-later"));
+        assert_eq!(f.chats.list().len(), 1, "a late session does not cause another child");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn target_policy_blocks_harnesses_requests_and_clamps_the_ceiling() {
+        let f = Fixture::new();
+        let host = f.host(Arc::new(ScriptedAdapter::new(&f.probe)));
+        let mut denied = f.policy.clone();
+        denied.harnesses.retain(|id| id != "fake");
+        assert_eq!(host.open("node-a", "A", &denied, &f.request("harness", "auto-edit", 1)).await.unwrap_err().code(), "denied");
+        let mut ask = f.policy.clone();
+        ask.caps.retain(|cap| cap != "task.run");
+        ask.ask.push("task.run".into());
+        assert_eq!(host.open("node-a", "A", &ask, &f.request("cap", "auto-edit", 1)).await.unwrap_err().code(), "needs_approval");
+        let mut few = f.policy.clone();
+        few.max_tasks = 1;
+        assert_eq!(host.open("node-a", "A", &few, &f.request("first", "auto-edit", few.max_tasks)).await.unwrap().config["permissionMode"], "acceptEdits");
+        assert_eq!(host.open("node-a", "A", &few, &f.request("second", "auto-edit", few.max_tasks)).await.unwrap_err().code(), "limit");
+        let mut read_only = f.policy.clone();
+        read_only.permission_ceiling = "read-only".into();
+        let held = host.open("node-b", "B", &read_only, &f.request("clamp", "auto-edit", 9)).await.unwrap();
+        assert_eq!(held.config["permissionMode"], "default");
+        assert!(f.probe.options.lock().unwrap().last().unwrap().read_only);
     }
 }
