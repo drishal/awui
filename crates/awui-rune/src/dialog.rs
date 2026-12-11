@@ -7,7 +7,7 @@ use crate::State;
 
 pub fn shell(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), close: impl Fn(&mut State) + Clone + 'static, body: El) -> El {
     let t = &s.theme;
-    let room = col().key(format!("{key}-room")).w(width.clamp(280.0, window.0 - 40.0)).max_h(window.1 - 36.0)
+    let room = col().key(format!("{key}-room")).w(width.clamp(280.0, (window.0 - 40.0).max(280.0))).max_h((window.1 - 36.0).max(160.0))
         .radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0, t.hairline_strong()).shadow(16.0, 48.0, t.bg.alpha(0.55))
         .on_press(|_s: &mut State| {}).on_escape({ let close = close.clone(); move |s: &mut State, _tx| close(s) })
         .transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
@@ -15,7 +15,7 @@ pub fn shell(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), 
             .child(text(title).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0))
             .child(icon_button(format!("{key}-close"), icons::X, "Close dialog", t.muted, t).on_press(close.clone())))
         .child(hairline(t))
-        .child(col().key(format!("{key}-scroll")).w_full().max_h(window.1 - 140.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(body));
+        .child(col().key(format!("{key}-scroll")).w_full().max_h((window.1 - 140.0).max(72.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(body));
     col().key(format!("{key}-scrim")).absolute(0.0, 0.0).w(window.0).h(window.1).center().fill(rune::Color::BLACK.alpha(0.30))
         .on_press(close).child(room)
 }

@@ -59,14 +59,17 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         body = body.child(rail(s, &mut layer));
     }
     body = body.child(centre(s, &mut layer));
-    body = body.child(if s.room_ui.members_open {
+    // A phone's context pane is a modal, not a second squeezed column (the web's ContextPanel sheet).
+    body = body.child(if s.ctx_open && narrow && !s.room_ui.members_open && !s.side.open && s.file_open.is_none() {
+        el()
+    } else if s.room_ui.members_open {
         crate::room_ui::members_drawer(s)
     } else if s.side.open {
         crate::side_ui::panel(s)
     } else if s.file_open.is_some() {
         crate::code_ui::panel(s)
     } else if s.ctx_open {
-        crate::context_ui::panel(s)
+        crate::context_ui::panel_at(s, window_w)
     } else {
         crate::context_ui::rail(s)
     });
@@ -76,6 +79,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut frame = col().key("root").w_full().h_full().fill(t.bg).child(body);
     if narrow {
         frame = frame.child(sidebar_sheet(s, shown, window_w));
+        if s.ctx_open && !s.side.open && s.file_open.is_none() {
+            frame = frame.child(crate::context_ui::sheet(s, window_w));
+        }
     }
     if s.overlay {
         frame = frame.child(overlay(s, cx));

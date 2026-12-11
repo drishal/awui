@@ -58,13 +58,13 @@ pub fn timing_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let at = s.timeline.turn?;
     let turn = if s.timeline.side { &s.side.source } else { &s.source }.get(at)?;
     let t = &s.theme;
-    let width = (window.0 * 0.68).clamp(560.0, window.0 - 24.0);
+    let width = (window.0 - 24.0).min(560.0).max(280.0);
     Some(dialog::shell(s, "timing", "Timing", width, window, close_timeline, timing_body(s, turn, width - 40.0)))
 }
 
 pub fn file_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     if !s.timeline.open || s.timeline.turn.is_some() { return None; }
-    let width = (window.0 * 0.68).clamp(560.0, window.0 - 24.0);
+    let width = (window.0 - 24.0).min(560.0).max(280.0);
     Some(dialog::shell(s, "timeline", "File timeline", width, window, close_timeline, body(s, width)))
 }
 

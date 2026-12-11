@@ -116,7 +116,7 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
 }
 
 /// The whole column: its header, then the stack of cards in a scroller.
-pub fn panel(s: &State) -> El {
+pub fn panel_at(s: &State, window_width: f32) -> El {
     let t = &s.theme;
     let chapters = chapters(s);
     let agents = agent_rows(s);
@@ -178,13 +178,43 @@ pub fn panel(s: &State) -> El {
 
     row()
         .key("context-panel")
-        .w(PANEL_W)
+        .w(placement_width(window_width, window_width < 820.0))
         .h_full()
         .fill(well(t))
         .transition(Transition::opacity())
         .transition_motion(theme::ENTER, theme::LEAVE)
         .child(el().w(1.0).h_full().fill(t.hairline()))
         .child(col().key("context-col").grow(1.0).min_w(0.0).h_full().child(head).child(scroller))
+}
+
+/// The phone's sheet takes the window; desktop keeps its established panel width.
+pub fn placement_width(window: f32, narrow: bool) -> f32 {
+    if narrow { window } else { PANEL_W }
+}
+
+/// On a phone the panel is a modal over the whole conversation, never a second compressed transcript.
+/// Its cards, insets and scroller are the inline panel's; the scrim and Close button answer like any other sheet.
+pub fn sheet(s: &State, width: f32) -> El {
+    col()
+        .key("context-sheet-scrim")
+        .absolute(0.0, 0.0)
+        .w(width)
+        .h_full()
+        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
+        .on_press(|s: &mut State| s.open_context())
+        .child(panel_at(s, width).on_press(|_s: &mut State| {}))
+}
+
+#[cfg(test)]
+mod phone_layout_tests {
+    #[test]
+    fn context_is_a_full_width_phone_sheet_but_a_clamped_desktop_pane() {
+        for width in [320.0, 390.0, 819.0] {
+            assert_eq!(super::placement_width(width, true), width);
+        }
+        assert_eq!(super::placement_width(1280.0, false), super::PANEL_W);
+        assert_eq!(super::placement_width(1100.0, false), super::PANEL_W);
+    }
 }
 
 /// The chat's computer as one card: Settings → Computers' round mark (its status dot for a linked computer), the name, and

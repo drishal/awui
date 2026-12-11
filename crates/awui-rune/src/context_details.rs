@@ -192,7 +192,7 @@ pub fn body(s:&State)->El {
 
 pub fn dialog_ui(s:&State,window:(f32,f32))->Option<El> {
     if !s.context_details_open {return None}
-    Some(dialog::shell(s,"context-details","Context, usage, and timing",(window.0*0.68).clamp(560.0,window.0-24.0),window,|s|s.context_details_open=false,body(s)))
+    Some(dialog::shell(s,"context-details","Context, usage, and timing",(window.0 - 24.0).min(560.0).max(280.0),window,|s|s.context_details_open=false,body(s)))
 }
 
 pub fn scene(s:&mut State,percent:Option<f64>,draft:bool,compacting:bool,flight:bool) {
