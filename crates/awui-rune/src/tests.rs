@@ -43,6 +43,28 @@ fn _old(socket: &mut std::net::TcpStream, remaining: &[&str]) {
 }
 
 #[test]
+fn native_pi_codemode_jobs_and_persisted_clear_survive_rune_projection() {
+    let mut s = fixture("chat", Default::default());
+    s.session.as_mut().unwrap().value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi-native-codemode.json"))).unwrap();
+    s.session.as_mut().unwrap().value["status"] = "idle".into();
+    s.apply_session();
+    assert!(!s.working);
+    assert_eq!(s.background_jobs.len(),1,"plan-dropped script rows retain actual background jobs");
+    assert_eq!(s.background_jobs[0].kind,model::JobKind::Shell);
+    assert_eq!(s.background_jobs[0].status,model::JobStatus::Running);
+    assert_eq!(s.jobs.as_ref().unwrap().running,1);
+    assert_eq!(s.todos[0].text,"native work");
+    // Replaying the persisted clear leaves no stale task behind, even when idle.
+    session::apply(&mut s.session.as_mut().unwrap().value,&serde_json::from_value(serde_json::json!({"type":"todos","todos":[]})).unwrap());
+    s.apply_session();
+    assert!(s.todos.is_empty());
+    assert_eq!(s.background_jobs[0].status,model::JobStatus::Running);
+    s.session.as_mut().unwrap().value["items"][1]["jobs"][0]["status"] = "done".into();
+    s.apply_session();
+    assert!(s.jobs.is_none(),"settling the real job, not chat busy state, clears the counter");
+}
+
+#[test]
 fn queue_events_redraw_without_waiting_for_another_snapshot() {
     let queue = awui_api::QueueState { steering: vec!["first".into()], follow_up: vec!["later".into()] };
     let mut s = fixture("chat", queue);

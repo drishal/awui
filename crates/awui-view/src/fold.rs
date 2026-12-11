@@ -32,6 +32,9 @@ pub struct Folded {
     pub turns: Vec<Turn>,
     pub requests: Vec<Request>,
     pub todos: Vec<Todo>,
+    /// The same jobs as `context_panel::job_entries`, transferred from the record before
+    /// turn projection. Older callers that drop plans keep a second, turn-derived view.
+    pub jobs: Vec<BackgroundJob>,
     pub working: bool,
     pub title: String,
     /// The same items grouped by the web's own turn rules (`turns.ts`), for the ported readers that take them: find in
@@ -68,6 +71,7 @@ pub fn fold(snapshot: &Value) -> Folded {
     // refuses would leave the two out of step (a missing answer, a shifted group), so then every group keeps its own rules.
     let aligned = whole && source.len() == groups.len();
     let mut todos = todos_at(snapshot, "todos");
+    let mut jobs = Vec::new();
     let turns = groups
         .iter()
         .enumerate()
@@ -83,7 +87,7 @@ pub fn fold(snapshot: &Value) -> Folded {
             let running = web.map_or(working && at + 1 == groups.len(), |turn| turn.live);
             // One id for both shapes, so a match or a chapter found in the web's turn names the drawn one.
             let id = web.map_or(id, |turn| turn.id.clone());
-            fold_turn(id, group, at, running, web, &mut todos, workspace)
+            fold_turn(id, group, at, running, web, &mut todos, &mut jobs, workspace)
         })
         .collect::<Vec<_>>();
 
@@ -108,7 +112,7 @@ pub fn fold(snapshot: &Value) -> Folded {
         .map(pending_request)
         .collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
-    Folded { turns, requests, todos, working, title, source, queue, items: typed }
+    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed }
 }
 
 /// The snapshot's items as the web groups them. Items are read one by one, so one the typed protocol does not know
@@ -122,7 +126,7 @@ fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool, Vec<
     (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
 }
 
-fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, todos: &mut Vec<Todo>, workspace: &str) -> Turn {
+fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, todos: &mut Vec<Todo>, jobs: &mut Vec<BackgroundJob>, workspace: &str) -> Turn {
     let prompt_at = group.iter().position(|item| kind_of(item) == "user");
     let prompt = prompt_at.and_then(|at| group.get(at));
     let rest = prompt_at.map_or(group, |at| &group[at + 1..]);
@@ -151,6 +155,7 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
                     steps.push(Step::Tool(tool_call(item, workspace)));
                 }
                 change_files(item, &mut files, &mut totals, &mut shared);
+                for job in jobs_of(item) { jobs.push(job); }
             }
             "thinking" => push_thought(&mut steps, item, string_at(item, "text")),
             "assistant" => {

@@ -25,6 +25,8 @@ pub struct PiFold {
     pub models_pending: bool,
     /// One agent run is over; a duplicate terminal frame does not end any next run.
     pub settled: bool,
+    /// The custom todo entry is projection-only in Pi: it must not create a transcript message.
+    pub todos: Option<Vec<crate::types::TodoItem>>,
 }
 
 impl PiFold {
@@ -93,6 +95,7 @@ impl PiFold {
                     "custom" => {
                         let mut reports = (message.get("customType").and_then(Value::as_str) == Some("async-result")).then(|| crate::pi_jobs::task_reports(message)).unwrap_or_default();
                         reports.extend(crate::pi_jobs::notify_reports(message));
+                        reports.extend(crate::jobs::kendex_reports(message.get("customType").and_then(Value::as_str), message.get("details")).iter().map(crate::jobs::BackgroundJob::to_json));
                         let mut out = Vec::new();
                         if !reports.is_empty() { out.push(HarnessEvent::JobReports { jobs: reports }); }
                         let notice = crate::history::extension_message(message.get("customType").and_then(Value::as_str),message.get("content"));
@@ -112,7 +115,14 @@ impl PiFold {
                 inner.get("delta").and_then(Value::as_str).filter(|delta| !delta.is_empty()).map(|delta| vec![HarnessEvent::AssistantDelta { field,delta:delta.to_string() }]).unwrap_or_default()
             }
             "message_end" => {
-                let Some(message) = event.get("message").filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant")) else { return Vec::new() };
+                let Some(message) = event.get("message") else { return Vec::new() };
+                if message.get("role").and_then(Value::as_str) == Some("custom") {
+                    if message.get("customType").and_then(Value::as_str) == Some("rpiv-todo-state") {
+                        self.todos = Some(crate::todos::normalize(message.get("data").unwrap_or(&Value::Null)));
+                    }
+                    return Vec::new();
+                }
+                if message.get("role").and_then(Value::as_str) != Some("assistant") { return Vec::new() }
                 let (text, thinking) = assistant_parts(message);
                 let error = match message.get("stopReason").and_then(Value::as_str) {
                     Some("error") => Some(message.get("errorMessage").and_then(Value::as_str).filter(|text| !text.is_empty()).unwrap_or("Request failed").to_string()),
@@ -128,7 +138,8 @@ impl PiFold {
                 if let Some(parent) = nested_parent(event) {
                     // The script's parent row may not exist yet (its start is streamed first, but a fixture
                     // can interleave). Keep the nested call as a detail for the parent's existing row.
-                    return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(json!({"nestedCalls":{"calls":[{"name":name,"arguments":args,"id":id,"status":"running"}]}})) }];
+                    let details = json!({"nestedCalls":{"calls":[{"name":name,"arguments":args,"id":id,"status":"running"}]}});
+                    return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(details) }];
                 }
                 vec![HarnessEvent::ToolStart { tool_call_id: id, name, args }]
             }
@@ -137,6 +148,13 @@ impl PiFold {
                 let result = event.get("partialResult").cloned().unwrap_or(Value::Null);
                 let mut output = result_text(&result);
                 let details = result.get("details").cloned();
+                if let Some(parent) = nested_parent(event) {
+                    // A partial inner result is real progress, not an outer-call delta. Keep it
+                    // beside the same nested id so the reducer can merge it with start and end.
+                    let mut nested = details.unwrap_or_else(|| json!({}));
+                    nested["nestedCalls"] = json!({"calls":[{"id":id,"name":event.get("toolName").and_then(Value::as_str).unwrap_or("tool"),"arguments":event.get("args").cloned().unwrap_or(json!({})),"status":"running","output":output}]});
+                    return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(nested) }];
+                }
                 if event.get("toolName").and_then(Value::as_str) == Some("codemode") { output = script_output(output); }
                 vec![HarnessEvent::ToolUpdate { tool_call_id: id.to_string(), output, details }]
             }
@@ -149,11 +167,22 @@ impl PiFold {
                 let is_error = event.get("isError").and_then(Value::as_bool) == Some(true);
                 let mut details = result.get("details").cloned();
                 if let Some(parent) = nested_parent(event) {
-                    return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(json!({"nestedCalls":{"calls":[{"name":name,"arguments":event.get("args").cloned().unwrap_or(json!({})),"id":id,"status":if is_error { "error" } else { "done" }}]}})) }];
+                    let mut row = json!({"name":name,"arguments":event.get("args").cloned().unwrap_or(json!({})),"id":id,"status":if is_error { "error" } else { "done" },"output":output});
+                    if let Some(duration) = event.get("durationMs").cloned() { row["durationMs"] = duration; }
+                    if is_error { row["error"] = json!(output.chars().take(500).collect::<String>()); }
+                    if let Some(details) = details { row["details"] = details; }
+                    return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(json!({"nestedCalls":{"calls":[row]}})) }];
                 }
                 if let Some(render) = crate::render_token::html_render_from_details(name, event.get("args").unwrap_or(&Value::Null), details.as_ref().unwrap_or(&Value::Null)) {
                     let reference = render.clone();
                     if let Some(details) = details.as_mut() { details["htmlRender"] = reference; }
+                }
+                // Native Pi persists nested calls beside the result rather than under details.
+                // Present both records to the same reducer without duplicating a partial table.
+                if name == "codemode" && result.get("nestedCalls").is_some() {
+                    let mut facts = details.unwrap_or_else(|| json!({}));
+                    facts["nestedCalls"] = result.get("nestedCalls").cloned().unwrap_or(Value::Null);
+                    details = Some(facts);
                 }
                 let images = inline_images(result.get("content"));
                 let mut out = vec![HarnessEvent::ToolEnd { tool_call_id: id.clone(), output, is_error, details }];
@@ -308,6 +337,17 @@ pub fn model_info(model: &Value, omp: bool) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_partial_progress_keeps_its_own_output_and_details() {
+        let mut fold = PiFold::default();
+        let events = fold.record(&json!({"type":"tool_execution_update","toolCallId":"outer/1","parentToolCallId":"outer","toolName":"bg_task","args":{"action":"spawn","command":"cargo test"},"partialResult":{"content":[{"type":"text","text":"started"}],"details":{"task":{"id":"bg-1","command":"cargo test","status":"running"}}}}),false);
+        assert_eq!(events.len(),1);
+        let HarnessEvent::ToolUpdate { output, details, .. } = &events[0] else { panic!("nested update") };
+        assert!(output.is_empty());
+        assert_eq!(details.as_ref().unwrap()["nestedCalls"]["calls"][0]["output"],"started");
+        assert_eq!(details.as_ref().unwrap()["nestedCalls"]["calls"][0]["status"],"running");
+    }
 
     #[test]
     fn the_recorded_tool_result_carries_its_details_and_not_a_duplicate_session() {

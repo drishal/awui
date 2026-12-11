@@ -121,7 +121,7 @@ pub fn panel(s: &State) -> El {
     let chapters = chapters(s);
     let agents = agent_rows(s);
     let asking = s.requests.len();
-    let jobs = awui_view::model::background_jobs(&s.turns);
+    let jobs = if s.chat_items.is_empty() { awui_view::model::background_jobs(&s.turns) } else { s.background_jobs.clone() };
     // The server's delegated-task card supersedes the transcript-derived one when it has rows (it knows the child chats).
     let agents = if s.work.section("tasks").is_some() { Vec::new() } else { agents };
     let idle = agents.is_empty() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();

@@ -13,6 +13,7 @@ pub mod registry;
 pub mod discovery;
 pub mod launch;
 pub mod chats;
+pub mod codemode;
 pub mod checkpoints;
 pub mod deferred;
 pub mod fake;
