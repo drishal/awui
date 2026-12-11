@@ -31,6 +31,19 @@ async fn duplicate_delegation_spawns_one_child_even_after_settle() {
 }
 
 #[tokio::test]
+async fn an_excessive_depth_never_spawns_a_child_or_underflows_the_remaining_budget() {
+    let (host, _, mut engine) = engine().await;
+    let mut parent=caller();parent.remaining_depth=Some(0);
+    let error=engine.spawn(parent,&request("too-deep",None)).await.unwrap_err();
+    assert_eq!(error.code,"max_depth");
+    assert!(engine.ledger.tasks.is_empty());assert!(host.launches.lock().unwrap().is_empty());
+    let mut parent=caller();parent.depth=u32::MAX;parent.remaining_depth=Some(0);
+    let error=engine.spawn(parent,&request("overflow",None)).await.unwrap_err();
+    assert_eq!(error.code,"max_depth");
+    assert!(engine.ledger.tasks.is_empty());assert!(host.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn cancel_interrupts_the_child_and_terminal_settle_does_not_become_done() {
     let (host, _, mut engine) = engine().await;
     let slow = DelegateRequest { brief: "hold".into(), client_request_id: None, ..request("cancel", None) };
