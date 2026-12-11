@@ -97,6 +97,8 @@ struct Inner {
     pressure: SharedPressure,
     idempotency: Idempotency,
     session_marks: crate::session_marks::SessionMarks,
+    /// Sessions whose interrupted runs wait for a person's explicit open.
+    resume_intents: std::sync::Arc<crate::resume_intents::ResumeIntents>,
     /// The adapters Settings may replace while idle; live chats hold their own Arc.
     adapters: std::sync::RwLock<Vec<std::sync::Arc<dyn awui_harness::types::Adapter>>>,
     agent_statuses: crate::agent_status::AgentStatuses,
@@ -187,6 +189,7 @@ impl AppState {
         let build = build_id_of(shell.as_deref());
         let guests = GuestStore::open(Some(guests_file_of(&options.config.state_dir)));
         let session_marks = crate::session_marks::SessionMarks::open(&options.config.state_dir);
+        let resume_intents = std::sync::Arc::new(crate::resume_intents::ResumeIntents::open(&options.config.state_dir));
         let agent_statuses = crate::agent_status::AgentStatuses::open(&options.config.state_dir);
         let handovers = crate::handover::Handovers::open(&options.config.state_dir);
         let project_icons = crate::project_icons::ProjectIcons::open(&options.config.state_dir, &options.config.home);
@@ -291,6 +294,7 @@ impl AppState {
                 pressure: SharedPressure::new(),
                 idempotency: Idempotency::new(),
                 session_marks,
+                resume_intents,
                 agent_statuses,
                 review_threads,
                 pr_tours,
@@ -595,6 +599,11 @@ impl AppState {
 
     pub fn chats(&self) -> &Arc<Chats> {
         &self.inner.options.chats
+    }
+
+    /// The one store shared with shutdown recording and explicit chat opens.
+    pub fn resume_intents(&self) -> &std::sync::Arc<crate::resume_intents::ResumeIntents> {
+        &self.inner.resume_intents
     }
 
     /// The hand-made session orders, as `GET /api/sessions` reports them.
@@ -2688,6 +2697,24 @@ async fn create_chat(State(state): State<AppState>, req: Request) -> Response {
 ///
 /// A session the store does not hold is a 404, not a chat with nothing in it: an empty chat that
 /// claims to be a session is the one answer a person cannot tell apart from a bug.
+
+/// The user's running chats that a shutdown should carry on at their next explicit open.
+pub fn sessions_to_resume<'a>(chats: impl IntoIterator<Item = &'a Arc<Chat>>) -> Vec<String> {
+    chats.into_iter().filter_map(|chat| {
+        if chat.side_meta().is_some() || chat.bot_identity().is_some() || chat.is_hidden() || !matches!(chat.status(), awui_harness::chats::Status::Running | awui_harness::chats::Status::Starting | awui_harness::chats::Status::Compacting) { return None; }
+        chat.session_id()
+    }).collect()
+}
+
+const RESUME_TEXT: &str = "Resume working.";
+
+/// Only this explicit resume route consumes an intent; app construction never opens work.
+fn resume_after_explicit_open(state: &AppState, chat: &Arc<Chat>) {
+    if chat.side_meta().is_some() || chat.bot_identity().is_some() || chat.is_hidden() { return; }
+    let Some(session_id) = chat.session_id() else { return };
+    if state.resume_intents().take(&session_id, now_ms() as f64) { chat.send(RESUME_TEXT); }
+}
+
 async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.write") {
         return refusal;
@@ -2723,6 +2750,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     // The live registry is authoritative: reopening an open session attaches to its writer,
     // instead of constructing a second child that could write the same native session.
     if let Some(chat) = state.chats().live_for(harness_id, native) {
+        resume_after_explicit_open(&state, &chat);
         return Json(chat.snapshot_json()).into_response();
     }
     // A herdr pane already runs this session's harness: a resume here would write the same
@@ -2768,6 +2796,10 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     }
     let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
     attach_metadata(&state,&chat).await;
+    if let Some(record) = state.side_chats().for_session(session_id) {
+        chat.attach_side(awui_harness::chats::SideMeta { id: record.id, parent_session_id: record.parent_session_id, read_only: record.read_only, context_mode: record.context_mode, anchor_turn: record.anchor_turn, through_turn: record.through_turn, created_at: record.created_at });
+    }
+    resume_after_explicit_open(&state, &chat);
     (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
 }
 
