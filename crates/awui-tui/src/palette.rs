@@ -1,11 +1,15 @@
 //! The command palette and the Ctrl+X which-key panel. One table supplies the hints, bindings and actions.
-//! Ranking belongs to awui-view; unsupported future surfaces are named rather than silently mapped to another feature.
+//! Ranking belongs to awui-view; commands the server and the view model can already serve run here,
+//! and the ones that still need a surface this client does not draw say so by name rather than
+//! aliasing another feature.
+use crate::actions::{Command, Outcome};
 use crate::app::App;
+use crate::conversation_ops;
 use crate::input::KeyBinding;
 use crate::picker::PickerKind;
+use crate::request_pane;
 use awui_view::palette::{PaletteItem, rank_items};
 use std::ops::Range;
-
 
 pub const UNAVAILABLE: &str = "That command needs a surface this Rust client does not have yet. See docs/terminal.md.";
 
@@ -17,6 +21,16 @@ pub enum PaletteAction {
     History, ShowFailedCall, RenameDraft, CycleWidth, SetWidth(awui_view::chat_width::ChatWidth),
     OpenSession(String), Delegated, Board, Team, Undo, PutBack,
     WorkPane(crate::app::WorkPaneKind),
+    /// A server-backed command this module and a key both route.
+    Run(Command),
+    /// The two-step searches: open the query sheet, run its text, then open a hit.
+    SearchChats, SearchNow, OpenFound { harness: String, workspace: String, session: String, live: Option<String> },
+    /// The prompt editor: the palette is the text field, `SubmitEdit` replaces the message.
+    SubmitEdit { through: u64 },
+    /// The project file picker, then one file's read-only content.
+    PickFile, OpenFile { path: String },
+    /// A read-only row in a content surface; Enter closes it without running anything.
+    Content,
     Unavailable(&'static str),
 }
 
@@ -32,21 +46,37 @@ pub struct Palette {
     pub title: String,
     pub query: String,
     pub selected: usize,
+    /// A content surface closes on Enter instead of running the selected row.
+    pub content: bool,
     entries: Vec<Entry>,
     matches: Vec<Entry>,
+    retain: bool,
+    limit: usize,
 }
 
 impl Palette {
     pub fn new(title: &str, entries: Vec<Entry>) -> Self {
-        let matches = rank(&entries, "");
-        Self { title: title.into(), query: String::new(), selected: 0, entries, matches }
+        let matches = rank(&entries, "", 60);
+        Self { title: title.into(), query: String::new(), selected: 0, content: false, entries, matches, retain: false, limit: 60 }
+    }
+    /// A sheet whose rows do not filter: the query is the text being typed (a search, or the prompt
+    /// an edit replaces), so the one row under it must stay reachable through every keystroke.
+    pub fn querying(title: &str, query: &str, entries: Vec<Entry>) -> Self {
+        Self { title: title.into(), query: query.into(), selected: 0, content: false, matches: entries.clone(), entries, retain: true, limit: 400 }
+    }
+    /// Read-only server content: searchable, one row per line, Enter closes.
+    pub fn content(title: &str, entries: Vec<Entry>) -> Self {
+        Self { title: title.into(), query: String::new(), selected: 0, content: true, matches: rank(&entries, "", 400), entries, retain: false, limit: 400 }
     }
     pub fn selected(&self) -> Option<&Entry> { self.matches.get(self.selected) }
     pub fn matches(&self) -> &[Entry] { &self.matches }
     pub fn insert(&mut self, character: char) { self.query.push(character); self.refine(); }
     pub fn backspace(&mut self) { self.query.pop(); self.refine(); }
     pub fn paste(&mut self, text: &str) { self.query.push_str(text); self.refine(); }
-    fn refine(&mut self) { self.matches = rank(&self.entries, &self.query); self.selected = 0; }
+    fn refine(&mut self) {
+        self.matches = if self.retain { self.entries.clone() } else { rank(&self.entries, &self.query, self.limit) };
+        self.selected = 0;
+    }
     pub fn previous(&mut self) { self.selected = self.selected.saturating_sub(1); }
     pub fn next(&mut self) { self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1)); }
     pub fn page(&self, height: usize) -> (Range<usize>, usize) {
@@ -56,9 +86,9 @@ impl Palette {
     }
 }
 
-fn rank(entries: &[Entry], query: &str) -> Vec<Entry> {
+fn rank(entries: &[Entry], query: &str, limit: usize) -> Vec<Entry> {
     let items = entries.iter().map(|entry| entry.item.clone()).collect::<Vec<_>>();
-    rank_items(&items, query, 60).iter().filter_map(|item| entries.iter().find(|entry| entry.item.id == item.id).cloned()).collect()
+    rank_items(&items, query, limit).iter().filter_map(|item| entries.iter().find(|entry| entry.item.id == item.id).cloned()).collect()
 }
 
 /// The same LEADER_KEYS labels as `src/atui/keys.ts`; every key invokes the same table lookup.
@@ -106,10 +136,10 @@ pub fn leader_bindings() -> Vec<KeyBinding> {
 
 fn group(id: &str) -> &'static str {
     match id {
-        "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" => "Chats",
+        "new" | "new-tab" | "next-tab" | "prev-tab" | "close-tab" | "history" | "find" | "queue" | "timing" | "copy-answer" | "copy-turn" | "sessions" | "retry" | "edit" | "undo" | "fork" | "branches" | "put-back" | "quote" | "search-chats" => "Chats",
         "stop" | "review" | "board" | "rooms" | "team" | "delegated" | "active-work" | "run" | "compact" | "model" | "thinking" | "permission" | "refresh-models" | "harness" | "presets" => "Agent",
         "sidebar" | "panel" | "work" | "thoughts" | "keybinds" | "glass" | "icons" => "View",
-        "git" | "github" | "usage" | "compare" | "race" => "Project",
+        "git" | "github" | "usage" | "compare" | "race" | "open-file" | "refresh" => "Project",
         _ if id.starts_with("width:") => "View",
         _ => "More",
     }
@@ -123,6 +153,12 @@ fn command(items: &mut Vec<Entry>, id: &str, label: &str, hint: &str, action: Pa
 
 fn unsupported(items: &mut Vec<Entry>, id: &str, label: &str, hint: &str, available: bool) {
     if available { command(items, id, label, hint, PaletteAction::Unavailable(UNAVAILABLE), None); }
+}
+
+/// A command's palette row: one availability rule for the palette, a key, and the tests.
+fn run_row(items: &mut Vec<Entry>, app: &App, action: Command, hint: &str) {
+    let disabled = action.availability(app);
+    command(items, action.id(), &action.label(), hint, PaletteAction::Run(action), disabled);
 }
 
 pub fn catalogue(app: &App) -> Vec<Entry> {
@@ -145,11 +181,14 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
         command(&mut items, &format!("tab:{}", tab.key), &tab.title, &hint, PaletteAction::SwitchTab(at), None);
     }
     if working { command(&mut items, "stop", "Stop the agent", "Esc", PaletteAction::Stop, None); }
-    unsupported(&mut items, "retry", "Retry the last message", "", last);
-    unsupported(&mut items, "edit", "Edit the last message", "", last);
+    // The last real prompt owns retry, edit and fork; work-only groups and slash commands number 0 and are skipped.
+    if let Some(prompt) = conversation_ops::last_prompt(app) {
+        run_row(&mut items, app, Command::Retry { through: prompt.through }, "");
+        run_row(&mut items, app, Command::Edit { through: prompt.through }, "replace rewind");
+        run_row(&mut items, app, Command::Fork { through: prompt.through }, "branch new tab");
+    }
     command(&mut items, "undo", "Undo file changes from the last message…", "checkpoint restore selected files", PaletteAction::Undo, (!chat.is_some_and(|chat| chat.get("checkpoints").and_then(serde_json::Value::as_array).is_some_and(|checkpoint| !checkpoint.is_empty()))).then(|| "No checkpoint is available in this chat".into()));
     unsupported(&mut items, "branches", "Branches: continue a path an edit left behind…", "tree branch fork edit retry rewind history paths", last && caps("supportsBranches"));
-    unsupported(&mut items, "fork", "Fork this chat into a new tab", "", last && caps("supportsFork"));
     if has_chat { command(&mut items, "review", "Review changes", "C-x d", PaletteAction::WorkPane(crate::app::WorkPaneKind::Review), None); }
     command(&mut items, "board", "Agents board and Board rooms", "C-x k", PaletteAction::Board, None);
     command(&mut items, "rooms", "Board rooms", "agents room mentions transcript", PaletteAction::Board, None);
@@ -161,10 +200,14 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     unsupported(&mut items, "run", "Run a command from the answer…", "C-x x", has_chat);
     unsupported(&mut items, "quote", "Quote the selection into the message", "M-q", has_chat);
     if app.undo_receipt.is_some() { command(&mut items, "put-back", "Put the undone files back", "C-x z", PaletteAction::PutBack, None); }
-    unsupported(&mut items, "copy-answer", "Copy the last answer", "", last);
-    unsupported(&mut items, "copy-turn", "Copy the last turn as Markdown", "", last);
-    unsupported(&mut items, "timing", "Timing of the last turn", "waterfall slow speed duration steps calls", last);
-    unsupported(&mut items, "usage", "Usage across chats", "tokens cost spend cache models harnesses", true);
+    if conversation_ops::last_done(app).is_some() {
+        run_row(&mut items, app, Command::CopyAnswer, "clipboard");
+        run_row(&mut items, app, Command::CopyTurn, "markdown clipboard");
+    }
+    if let Some(done) = conversation_ops::last_done(app) {
+        run_row(&mut items, app, Command::Timing { through: done.through as u64 }, "waterfall slow speed duration steps calls");
+    }
+    run_row(&mut items, app, Command::Usage { days: 7 }, "tokens cost spend cache models harnesses");
     if has_chat { command(&mut items, "find", "Find in chat…", "C-s", PaletteAction::Find, None); }
     if app.find.as_ref().is_some_and(|find| !find.query.is_empty()) { command(&mut items, "find-clear", "Clear find marks", "M-n / M-p stop stepping", PaletteAction::ClearFind, None); }
     if has_chat && caps("supportsRename") { command(&mut items, "rename", "Rename this chat…", "title name call retitle", PaletteAction::RenameDraft, None); }
@@ -173,8 +216,9 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     unsupported(&mut items, "timeline", "File timeline…", "checkpoints undo restore files before each prompt history changes", chat.is_some_and(|chat| chat.get("checkpoints").and_then(serde_json::Value::as_array).is_some_and(|rows| !rows.is_empty())));
     unsupported(&mut items, "compare", "Compare agents on the draft in worktrees…", "one prompt, each agent its own checkout", true);
     unsupported(&mut items, "worktrees", "Worktrees…", "make one, or open a chat in one", true);
-    unsupported(&mut items, "open-file", "Open a file…", "view read mention attach project files path", true);
-    unsupported(&mut items, "search-chats", "Search every chat…", "find text sessions history all projects harnesses grep", true);
+    let file_reason = conversation_ops::workspace_id(app).is_none().then(|| "This chat names no project".into());
+    command(&mut items, "open-file", "Open a file…", "view read mention attach project files path", PaletteAction::PickFile, file_reason);
+    command(&mut items, "search-chats", "Search every chat…", "find text sessions history all projects harnesses grep", PaletteAction::SearchChats, None);
     command(&mut items, "history", "History…", "C-r / C-x r", PaletteAction::History, None);
     command(&mut items, "sessions", "Browse sessions", "C-x s", PaletteAction::BrowseSessions, None);
     command(&mut items, "sidebar", if app.sidebar_visible { "Fold the side panel" } else { "Unfold the side panel" }, "C-x b", PaletteAction::ToggleSidebar, None);
@@ -197,7 +241,8 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
         }
     }
     unsupported(&mut items, "queue", "Edit queued messages…", "steering follow-up pending waiting", has_chat);
-    unsupported(&mut items, "refresh-models", "Refresh models", "reload default list", true);
+    run_row(&mut items, app, Command::RefreshModels, "reload default list catalogue");
+    run_row(&mut items, app, Command::RefreshPanel, "reload refetch stale sessions");
     command(&mut items, "harness", "Choose harness for a new chat…", "C-x h", PaletteAction::Unavailable("Open a Harness row to start a new chat; handoff is not in this Rust client yet"), None);
     if let Some(boot) = &app.boot {
         for harness in boot.harnesses.iter().filter(|harness| harness.available) {
@@ -241,10 +286,161 @@ pub fn open_history(app: &mut App) {
 }
 
 pub fn accept(app: &mut App) {
-    let Some(entry) = app.palette.as_ref().and_then(|palette| palette.selected()).cloned() else { app.palette = None; return };
+    let Some(palette) = app.palette.as_ref() else { app.palette = None; return };
+    let entry = palette.selected().cloned();
+    let query = palette.query.clone();
+    let content = palette.content;
+    // A content surface is read-only: Enter closes it, and nothing is run from a row.
+    if content { app.palette = None; return; }
     app.palette = None;
+    let Some(entry) = entry else { return };
     if let Some(disabled) = entry.disabled { app.notice = disabled; return; }
-    execute(app, entry.action);
+    match entry.action {
+        PaletteAction::SearchNow => search(app, &query),
+        PaletteAction::SubmitEdit { through } => submit_edit(app, through, &query),
+        action => execute(app, action),
+    }
+}
+
+/// The query sheet: the palette is the text field, Enter asks the server.
+pub fn open_search(app: &mut App) {
+    let entries = vec![Entry {
+        item: PaletteItem { id: "search:run".into(), section: "Search".into(), label: "Search every chat for this text".into(), hint: Some("Enter runs the search · Esc closes".into()), search_only: None, ..Default::default() },
+        action: PaletteAction::SearchNow,
+        disabled: None,
+    }];
+    app.palette = Some(Palette::querying("Search every chat · type the text, then Enter", "", entries));
+    app.picker = None;
+    app.show_help = false;
+    app.leader = false;
+}
+
+/// Ask the server for sessions whose transcripts hold `query` and show them as searchable rows.
+pub fn search(app: &mut App, query: &str) {
+    let query = query.trim();
+    if query.is_empty() {
+        app.notice = "Type the text to find in every chat.".into();
+        open_search(app);
+        return;
+    }
+    match conversation_ops::search_chats(app, query) {
+        Ok((found, scanned, total)) if found.is_empty() => {
+            app.notice = format!("No chat contains {query:?} · {scanned} of {total} chats scanned");
+        }
+        Ok((found, sampled, total)) => {
+            let count = found.len();
+            let entries = found.into_iter().map(|chat| {
+                let hint = if chat.snippet.is_empty() { None } else { Some(chat.snippet) };
+                let open = app.tabs.tabs.iter().position(|tab| tab.session_id.as_deref() == Some(chat.id.as_str()) || (chat.live.is_some() && tab.chat_id.as_deref() == chat.live.as_deref()));
+                let action = match open {
+                    Some(index) => PaletteAction::SwitchTab(index),
+                    None => PaletteAction::OpenFound { harness: chat.harness.clone(), workspace: chat.workspace.clone(), session: chat.id.clone(), live: chat.live.clone() },
+                };
+                Entry {
+                    item: PaletteItem { id: format!("found:{}", chat.id), section: "Sessions".into(), label: chat.title, hint, keywords: Some(chat.harness), search_only: None },
+                    action,
+                    disabled: None,
+                }
+            }).collect();
+            app.palette = Some(Palette::new(&format!("Search · {query:?} · {count} chats · {sampled}/{total} scanned"), entries));
+            app.notice.clear();
+        }
+        Err(error) => app.notice = format!("Could not search chats: {error}"),
+    }
+}
+
+/// The prompt editor: the query starts as the recorded text, and Enter replaces the message with it.
+pub fn open_edit(app: &mut App, through: u64) {
+    let Some(prompt) = conversation_ops::prompt(app, through) else {
+        app.notice = "That prompt is no longer in this chat".into();
+        return;
+    };
+    let entries = vec![Entry {
+        item: PaletteItem { id: "edit:run".into(), section: "Edit".into(), label: format!("Replace message {through} with this text"), hint: Some("Enter replaces · Esc drops the edit".into()), search_only: None, ..Default::default() },
+        action: PaletteAction::SubmitEdit { through },
+        disabled: None,
+    }];
+    app.palette = Some(Palette::querying(&format!("Edit message {through}"), &prompt.text, entries));
+    app.picker = None;
+    app.show_help = false;
+    app.leader = false;
+}
+
+fn submit_edit(app: &mut App, through: u64, text: &str) {
+    let Some(prompt) = conversation_ops::prompt(app, through) else {
+        app.notice = "That prompt is no longer in this chat".into();
+        return;
+    };
+    if text.trim().is_empty() {
+        app.notice = "Type the replacement text first.".into();
+        open_edit(app, through);
+        return;
+    }
+    match conversation_ops::rerun(app, &prompt, text) {
+        Ok(message) => app.notice = message,
+        Err(error) => app.notice = error,
+    }
+}
+
+/// The project's files as rows; picking one reads it through the confined project-file route.
+pub fn open_file_picker(app: &mut App) {
+    let Some(workspace) = conversation_ops::workspace_id(app) else {
+        app.notice = "This chat names no project, so there is no file to open.".into();
+        return;
+    };
+    let files = match app.client.project_files(&workspace, "") {
+        Ok(value) => value.get("files").and_then(serde_json::Value::as_array).cloned().unwrap_or_default(),
+        Err(error) => { app.notice = format!("Could not list the project's files: {error}"); return; }
+    };
+    let entries = files.iter().filter_map(serde_json::Value::as_str).map(|path| Entry {
+        item: PaletteItem { id: format!("file:{path}"), section: "Project".into(), label: path.into(), hint: Some("read-only".into()), search_only: None, ..Default::default() },
+        action: PaletteAction::OpenFile { path: path.into() },
+        disabled: None,
+    }).collect::<Vec<_>>();
+    if entries.is_empty() {
+        app.notice = "The project lists no files to open.".into();
+        return;
+    }
+    app.palette = Some(Palette::new(&format!("Open a file · {} files", entries.len()), entries));
+    app.picker = None;
+    app.show_help = false;
+    app.leader = false;
+}
+
+fn open_file(app: &mut App, path: &str) {
+    let pane = request_pane::file(app, path);
+    show_pane(app, pane);
+}
+
+fn open_found(app: &mut App, harness: &str, workspace: &str, session: &str, live: Option<&str>) {
+    let found = conversation_ops::FoundChat { id: session.into(), harness: harness.into(), workspace: workspace.into(), live: live.map(str::to_string), title: String::new(), snippet: String::new() };
+    if let Err(error) = conversation_ops::open_found(app, &found) { app.notice = error; }
+}
+
+/// Read-only server content through the palette's rows until a work pane draws the same `Pane`.
+pub fn show_pane(app: &mut App, pane: request_pane::Pane) {
+    let entries = pane.rows.iter().enumerate().map(|(at, row)| Entry {
+        item: PaletteItem { id: format!("pane:{at}"), section: String::new(), label: row.text.clone(), hint: None, search_only: None, ..Default::default() },
+        action: PaletteAction::Content,
+        disabled: None,
+    }).collect();
+    app.palette = Some(Palette::content(&pane.title, entries));
+    app.picker = None;
+    app.show_help = false;
+    app.leader = false;
+}
+
+fn run(app: &mut App, command: Command) {
+    match command.run(app) {
+        Outcome::Done(message) => app.notice = message,
+        Outcome::Failed(error) => app.notice = error,
+        Outcome::Copied { label, text } => {
+            conversation_ops::emit(&conversation_ops::osc52(&text));
+            app.notice = format!("{label} copied");
+        }
+        Outcome::Edit { through } => open_edit(app, through),
+        Outcome::Pane(pane) => show_pane(app, pane),
+    }
 }
 
 pub fn execute(app: &mut App, action: PaletteAction) {
@@ -285,6 +481,14 @@ pub fn execute(app: &mut App, action: PaletteAction) {
         PaletteAction::ToggleWork => app.toggle_work(),
         PaletteAction::ToggleStyle => app.toggle_style(),
         PaletteAction::Quit => app.quit = true,
+        PaletteAction::Run(command) => run(app, command),
+        PaletteAction::SearchChats => open_search(app),
+        PaletteAction::SearchNow => open_search(app),
+        PaletteAction::SubmitEdit { through } => open_edit(app, through),
+        PaletteAction::OpenFound { harness, workspace, session, live } => open_found(app, &harness, &workspace, &session, live.as_deref()),
+        PaletteAction::PickFile => open_file_picker(app),
+        PaletteAction::OpenFile { path } => open_file(app, &path),
+        PaletteAction::Content => {}
         PaletteAction::Unavailable(why) => app.notice = why.into(),
     }
 }

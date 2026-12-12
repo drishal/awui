@@ -143,6 +143,20 @@ through title, target branch and description, then creates the pull request. **r
 and **Esc** cancels the form or closes the pane. The terminal never sends credentials or
 starts its own GitHub process. Reading status does not push, create or merge anything.
 
+**Past prompts and cross-chat lookup** (the palette; the same `actions` module is ready
+for a prompt's own row). **Retry** replaces the last prompt through the server's
+rewind route where the harness declares it, else runs it in a branch from before it (a
+fork, or a fresh chat for the first prompt) and sends the text again on the same model
+and thinking level. **Edit** loads the recorded text into a palette field; Enter replaces
+the message with it and Esc drops it. **Fork** opens the session through that prompt in a
+tab of its own. **Copy** writes the last answer, or the last turn as Markdown, with OSC 52.
+**Timing**, **Usage** and **Open a file** read the turn's waterfall, the server's usage
+report, and one project file (through the confined project-file route); they show the real
+rows as a read-only searchable sheet until a work pane draws the same `request_pane` rows.
+**Search every chat** asks `/api/sessions/search`, lists the sessions with their first hit,
+and opens one. **Refresh** re-reads this chat and the session list; **Refresh models** asks
+the harness to re-read its list.
+
 **--vim** selects NORMAL-first vim keys and **--no-vim** leaves them off. The choice is
 also read from `ATUI_KEYBINDS=vim`, `ATUI_VIM=1`, or the keybind setting in atui's
 `atui.json`; a switch here updates that preference. NORMAL draws the mode under the

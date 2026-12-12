@@ -1,11 +1,13 @@
 //! The terminal client's reusable state, input and drawing modules. The binary owns
 //! terminal modes; integration tests drive this same boundary through `TestBackend`.
 #![forbid(unsafe_code)]
+pub mod actions;
 pub mod app;
 pub mod assist;
 pub mod board;
 pub mod composer;
 pub mod config;
+pub mod conversation_ops;
 pub mod delegated;
 pub mod diff_words;
 pub mod dock;
@@ -24,6 +26,7 @@ pub mod minimap;
 pub mod palette;
 pub mod panes;
 pub mod picker;
+pub mod request_pane;
 pub mod review;
 pub mod shot;
 pub mod sidebar;
