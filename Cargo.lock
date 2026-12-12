@@ -289,13 +289,17 @@ dependencies = [
  "hmac",
  "libc",
  "rand 0.9.5",
+ "rcgen",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "serde_norway",
  "sha2",
  "signal-hook",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
