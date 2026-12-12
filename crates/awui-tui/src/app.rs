@@ -16,13 +16,31 @@ use crate::theme::Theme;
 use crate::transcript::Visible;
 use crate::vim::Vim;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkPaneKind { Review, Git, Github }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkPaneKind {
+    Review,
+    Git,
+    Github,
+    Info,
+    Active,
+    Terminal,
+    File(String),
+    Request(crate::request_pane::Pane),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneKey { Close, Move(i32), NextFile(i32), NextPage(i32), Activate, Character(char), Space, Backspace, Delete, Left, Right }
 /// A full work pane: the renderer owns its chrome, the feature owns its contents and local keys.
 pub struct WorkView { pub title: String, pub rows: Vec<ratatui::text::Line<'static>>, pub footer: String }
-pub enum WorkPane { Review(crate::review::State), Git(crate::git_pane::State), Github(crate::github_pane::State) }
+pub enum WorkPane {
+    Review(crate::review::State),
+    Git(crate::git_pane::State),
+    Github(crate::github_pane::State),
+    Info(crate::workview::info::State),
+    Active(crate::workview::active::State),
+    Terminal(crate::workview::terminal::State),
+    Files(crate::workview::files::State),
+    Request(crate::request_pane::Pane),
+}
 pub struct TabLive {
     pub session: Session,
     pub open: HashSet<String>,
@@ -154,9 +172,30 @@ impl App {
             WorkPaneKind::Review => WorkPane::Review(crate::review::State::open(self)),
             WorkPaneKind::Git => WorkPane::Git(crate::git_pane::State::open(self)),
             WorkPaneKind::Github => WorkPane::Github(crate::github_pane::State::open(self)),
+            WorkPaneKind::Info => WorkPane::Info(crate::workview::info::State::open(self)),
+            WorkPaneKind::Active => WorkPane::Active(crate::workview::active::State::open(self)),
+            WorkPaneKind::Terminal => match crate::workview::terminal::State::open(self, self.viewport.0 as u16, self.viewport.1.saturating_sub(4)) {
+                Ok(state) => WorkPane::Terminal(state),
+                Err(error) => { self.notice = error; return; },
+            },
+            WorkPaneKind::File(path) => WorkPane::Files(crate::workview::files::State::open(self, &path)),
+            WorkPaneKind::Request(pane) => WorkPane::Request(pane),
         });
     }
-    pub fn close_work_pane(&mut self) { self.work_pane = None; }
+    pub fn open_request_pane(&mut self, pane: crate::request_pane::Pane) {
+        self.palette = None;
+        self.picker = None;
+        self.show_help = false;
+        self.find = None;
+        self.work_pane = Some(WorkPane::Request(pane));
+    }
+
+    pub fn close_work_pane(&mut self) {
+        if let Some(WorkPane::Terminal(state)) = &self.work_pane {
+            state.close(self);
+        }
+        self.work_pane = None;
+    }
 
     pub fn work_items(&self) -> Vec<awui_view::turns::ChatItem> { self.session.as_ref().and_then(|session| session.value.get("items")).and_then(|items| serde_json::from_value(items.clone()).ok()).unwrap_or_default() }
     pub fn work_workspace(&self) -> Option<String> { self.session.as_ref().and_then(|session| session.value.pointer("/workspace/id").and_then(serde_json::Value::as_str).map(str::to_string)).or_else(|| self.workspace_id.clone()) }
@@ -212,6 +251,11 @@ impl App {
             }
             Some(WorkPane::Git(state)) => self.work_pane = Some(WorkPane::Git(state)),
             Some(WorkPane::Github(state)) => { self.work_pane = Some(WorkPane::Github(state)); crate::github_pane::tick(self); }
+            Some(WorkPane::Info(state)) => { self.work_pane = Some(WorkPane::Info(state)); },
+            Some(WorkPane::Active(state)) => { self.work_pane = Some(WorkPane::Active(state)); },
+            Some(WorkPane::Terminal(state)) => { state.tick(self); self.work_pane = Some(WorkPane::Terminal(state)); },
+            Some(WorkPane::Files(state)) => { self.work_pane = Some(WorkPane::Files(state)); },
+            Some(WorkPane::Request(state)) => { self.work_pane = Some(WorkPane::Request(state)); },
             None => {}
         }
         if self.last_list.elapsed() >= Duration::from_secs(4) {
@@ -309,10 +353,15 @@ impl App {
         match action {
             Action::WorkPane(kind) => self.open_work_pane(kind),
             Action::None => {}
-            Action::Pane(key) => match &mut self.work_pane {
-                Some(WorkPane::Review(_)) => crate::review::handle(self, key),
-                Some(WorkPane::Git(_)) => crate::git_pane::handle(self, key),
-                Some(WorkPane::Github(_)) => crate::github_pane::handle(self, key),
+            Action::Pane(key) => match self.work_pane.take() {
+                Some(WorkPane::Review(state)) => { self.work_pane = Some(WorkPane::Review(state)); crate::review::handle(self, key); },
+                Some(WorkPane::Git(state)) => { self.work_pane = Some(WorkPane::Git(state)); crate::git_pane::handle(self, key); },
+                Some(WorkPane::Github(state)) => { self.work_pane = Some(WorkPane::Github(state)); crate::github_pane::handle(self, key); },
+                Some(WorkPane::Info(state)) => { self.work_pane = crate::workview::info::handle(state, self, key).map(WorkPane::Info); },
+                Some(WorkPane::Active(state)) => { self.work_pane = crate::workview::active::handle(state, self, key).map(WorkPane::Active); },
+                Some(WorkPane::Terminal(state)) => { self.work_pane = crate::workview::terminal::handle(state, self, key).map(WorkPane::Terminal); },
+                Some(WorkPane::Files(state)) => { self.work_pane = crate::workview::files::handle(state, self, key).map(WorkPane::Files); },
+                Some(WorkPane::Request(_)) => { if matches!(key, PaneKey::Close | PaneKey::Character('q')) { self.work_pane = None; } },
                 None => {}
             },
             Action::LeaderStart => { self.picker = None; self.palette = None; self.leader = true; }

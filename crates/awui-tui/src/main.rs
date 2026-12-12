@@ -5,8 +5,8 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
-use awui_tui::app::{App, PaneKey};
-use awui_tui::{dock, endpoint, minimap, panes, shot, tabs, view, vim};
+use awui_tui::app::{App, PaneKey, WorkPane};
+use awui_tui::{dock, endpoint, links, minimap, panes, shot, tabs, view, vim};
 use awui_tui::input::{Action, Focus, decide};
 use awui_tui::{handle_key, key_name};
 use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
@@ -26,13 +26,8 @@ fn run() -> Result<(), String> {
         println!("awui-tui — a client of a running awui server\n\nusage: awui-tui [--url http://127.0.0.1:4783] [--vim|--no-vim]\n\n--url overrides $AWUI_URL; then <state folder>/awui/server.json, then the default port.\n\nTab focus · arrows select/scroll · Enter open/send · Shift+Enter newline/list · ↑/↓ prompt history\n@ project files · / commands · Tab complete · Ctrl+K palette · Ctrl+X action table · Ctrl+S find\nC-x a new tab · C-x ]/[ switch · C-x w close · Alt+1–9 select · Alt+Left/Right move\nSpace process / sidebar fold · n new chat · G follow · m model · p mode · e effort · ? help\ny approve · n deny · 1-9 choose · Esc stop · Ctrl+C quit · C-x v / SPC v vim keys\n\nThe TypeScript atui is unchanged; this client reuses its composer helpers and motion rules.");
         return Ok(());
     }
-    let style = raw.iter().find_map(|argument| vim::flag(argument.as_str()));
-    let mut skip_value = false;
-    let raw = raw.into_iter().filter(|argument| {
-        if skip_value { skip_value = false; return false; }
-        if argument == "--keybinds" { skip_value = true; return false; }
-        vim::flag(argument.as_str()).is_none()
-    }).collect::<Vec<_>>();
+    let style = vim::parse_keybinds(&raw)?;
+    let raw = crate::vim::process_options(&raw);
     let options = endpoint::args(raw)?;
     let home = std::env::var_os("HOME").map_or_else(|| Path::new(".").to_path_buf(), |home| Path::new(&home).to_path_buf());
     let state = endpoint::state_dir(&|name| std::env::var(name).ok().filter(|value| !value.is_empty()), &home);
@@ -52,6 +47,8 @@ fn run() -> Result<(), String> {
 }
 
 fn terminal(app: &mut App, home: &Path) -> Result<(), String> {
+    // Real graphics detection and fetching; only explicit App::new fixtures use generated pixels.
+    app.images = awui_tui::images::Store::detect();
     enable_raw_mode().map_err(|error| format!("enable raw mode: {error}"))?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste).map_err(|error| {
@@ -77,12 +74,43 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
             while let Some(character) = pending_paste.pop_front() { app.action(Action::Pane(PaneKey::Character(character)), areas.chat.height as usize); }
         }
         terminal.draw(|frame| view::draw(frame, app)).map_err(|error| error.to_string())?;
+        if app.links.enabled() { let _ = links::write(&mut terminal.backend_mut(), &app.link_cells); }
         while crossterm::event::poll(Duration::from_millis(50)).map_err(|error| error.to_string())? {
             let event = crossterm::event::read().map_err(|error| error.to_string())?;
             match event {
                 Event::Key(event) if app.pane.is_some() && panes::handle_key(app, &event, areas.chat.height as usize) => {
                     app.recompute(false);
                     continue;
+                }
+                Event::Key(event) if matches!(app.work_pane, Some(WorkPane::Terminal(_))) && event.kind != KeyEventKind::Release => {
+                    let Some(WorkPane::Terminal(state)) = &app.work_pane else { continue };
+                    let keys = &state.keys;
+                    let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+                    let bytes: &[u8] = match event.code {
+                        KeyCode::Enter => keys.enter.as_bytes(),
+                        KeyCode::Tab => keys.tab.as_bytes(),
+                        KeyCode::Backspace => keys.backspace.as_bytes(),
+                        KeyCode::Up => keys.up.as_bytes(),
+                        KeyCode::Down => keys.down.as_bytes(),
+                        KeyCode::Left => keys.left.as_bytes(),
+                        KeyCode::Right => keys.right.as_bytes(),
+                        KeyCode::Home => keys.home.as_bytes(),
+                        KeyCode::End => keys.end.as_bytes(),
+                        KeyCode::PageUp => keys.page_up.as_bytes(),
+                        KeyCode::PageDown => keys.page_down.as_bytes(),
+                        KeyCode::Delete => keys.delete.as_bytes(),
+                        KeyCode::Esc => b"\x1b",
+                        KeyCode::Char('c') if ctrl => keys.ctrl_c.as_bytes(),
+                        KeyCode::Char('d') if ctrl => keys.ctrl_d.as_bytes(),
+                        KeyCode::Char('l') if ctrl => keys.ctrl_l.as_bytes(),
+                        KeyCode::Char(ch) if !ctrl => {
+                            let mut encoded = [0u8; 4];
+                            state.send(ch.encode_utf8(&mut encoded));
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    state.send(std::str::from_utf8(bytes).expect("keys data is valid UTF-8"));
                 }
                 // An overlay owns navigation. Paste stays on its query input; mouse clicks never edit the chat behind it.
                 Event::Mouse(_) if app.overlay() => {}

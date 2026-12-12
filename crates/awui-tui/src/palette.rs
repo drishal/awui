@@ -106,7 +106,7 @@ pub fn leader_action(key: char) -> PaletteAction {
     match key {
         'b' => PaletteAction::ToggleSidebar, 's' => PaletteAction::BrowseSessions,
         'r' => PaletteAction::History,
-        'i' => PaletteAction::Unavailable("The Info panel is not in this Rust client yet"),
+        'i' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Info),
         'n' => PaletteAction::New, 'a' => PaletteAction::NewTab,
         ']' => PaletteAction::StepTab(1), '[' => PaletteAction::StepTab(-1), 'w' => PaletteAction::CloseTab,
         'm' => PaletteAction::Picker(PickerKind::Model),
@@ -118,7 +118,9 @@ pub fn leader_action(key: char) -> PaletteAction {
         'z' => PaletteAction::PutBack, 'j' => PaletteAction::Delegated, 'k' => PaletteAction::Board, 'T' => PaletteAction::Team,
         'd' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Review),
         'u' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Git),
-        'p' | 'x' | 'f' => PaletteAction::Unavailable(UNAVAILABLE),
+        'p' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Active),
+        'x' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Terminal),
+        'f' => PaletteAction::WorkPane(crate::app::WorkPaneKind::Info),
         'e' => PaletteAction::ToggleWork,
         'v' => PaletteAction::ToggleStyle, 'g' => PaletteAction::Unavailable(UNAVAILABLE), 'l' => PaletteAction::CycleWidth,
         'N' => PaletteAction::StepTab(1), 'P' => PaletteAction::StepTab(-1),
@@ -194,7 +196,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "rooms", "Board rooms", "agents room mentions transcript", PaletteAction::Board, None);
     command(&mut items, "team", "Team: bots and their threads", "C-x T", PaletteAction::Team, None);
     command(&mut items, "delegated", "Delegated work: workers, runs and jobs", "C-x j cancel", PaletteAction::Delegated, (!has_chat).then(|| "Open a chat first".into()));
-    unsupported(&mut items, "active-work", "Active work", "C-x p", has_chat);
+    command(&mut items, "active-work", "Active work", "C-x p", PaletteAction::WorkPane(crate::app::WorkPaneKind::Active), (!has_chat).then(|| "Open a chat first".into()));
     if has_chat { command(&mut items, "git", "Git", "C-x u", PaletteAction::WorkPane(crate::app::WorkPaneKind::Git), None); }
     command(&mut items, "github", "GitHub", "C-x H · pull request and checks", PaletteAction::WorkPane(crate::app::WorkPaneKind::Github), None);
     unsupported(&mut items, "run", "Run a command from the answer…", "C-x x", has_chat);
@@ -222,7 +224,7 @@ pub fn catalogue(app: &App) -> Vec<Entry> {
     command(&mut items, "history", "History…", "C-r / C-x r", PaletteAction::History, None);
     command(&mut items, "sessions", "Browse sessions", "C-x s", PaletteAction::BrowseSessions, None);
     command(&mut items, "sidebar", if app.sidebar_visible { "Fold the side panel" } else { "Unfold the side panel" }, "C-x b", PaletteAction::ToggleSidebar, None);
-    unsupported(&mut items, "panel", "Show info: context, usage, git, limits", "C-x i", true);
+    command(&mut items, "panel", "Show info: context, usage, git, limits", "C-x i", PaletteAction::WorkPane(crate::app::WorkPaneKind::Info), None);
     command(&mut items, "work", if app.work_expanded { "Fold the work" } else { "Show the work of every turn" }, "C-x e", PaletteAction::ToggleWork, None);
     if has_chat { command(&mut items, "thoughts", if app.thoughts_open { "Fold all reasoning" } else { "Show all reasoning" }, "C-t / C-x o", PaletteAction::ToggleThoughts, None); }
     command(&mut items, "keybinds", if app.vim.style == crate::vim::KeybindStyle::Vim { "Vim keybinds: NORMAL keys, Space actions" } else { "Emacs keybinds: C-x actions" }, "emacs vim keys mode style C-x v", PaletteAction::ToggleStyle, None);
@@ -439,7 +441,7 @@ fn run(app: &mut App, command: Command) {
             app.notice = format!("{label} copied");
         }
         Outcome::Edit { through } => open_edit(app, through),
-        Outcome::Pane(pane) => show_pane(app, pane),
+        Outcome::Pane(pane) => app.open_request_pane(pane),
     }
 }
 
