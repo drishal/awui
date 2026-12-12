@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use awui_core::config::Env;
 pub use commands::{RunOptions, is_subcommand, run_command};
+pub use computer::retired_peer;
 pub use doctor::{Check, CheckStatus, DoctorContext, DoctorInput, evaluate as evaluate_doctor, gather as gather_doctor, render as render_doctor, run as run_doctor};
 pub use headless::{Command, DEFAULT_WAIT_SECONDS, EXIT_FAILED, EXIT_OK, EXIT_TIMEOUT, EXIT_USAGE, Outcome, is_health, live_chats, outcome_of, parse_command};
 pub use service::{InstallOptions, Systemctl, UninstallOptions, default_unit_dir, install_service, uninstall_service, unit_for};

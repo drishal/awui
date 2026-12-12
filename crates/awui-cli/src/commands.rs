@@ -32,11 +32,7 @@ pub fn run_command(
     let code = match name.as_str() {
         "run" | "send" | "wait" | "chats" | "inspect" | "logs" | "attach" => crate::headless::run(args, env, context, out, err)?,
         "computer" => crate::computer::run(&args[1..], env, out, err)?,
-        "peer" => {
-            // No terminal is reachable through these streams, so a question is never asked here: --yes is the scripted answer.
-            let mut io = crate::peer::PeerIo { env, out, err, ask: None, run_step: None };
-            crate::peer::run(&args[1..], &mut io)
-        }
+        "peer" => crate::computer::retired_peer(out)?,
         "doctor" => crate::doctor::run(&args[1..], env, out, err),
         "setup" => crate::mcp_setup::run(&args[1..], env, context.current_exe, out, err),
         "desktop" => crate::desktop::run(&args[1..], env, context.current_exe, out, err),

@@ -260,6 +260,13 @@ fn expand_folders(folders: &[String], env: &Env) -> Vec<String> {
     folders.iter().map(|folder| if folder == "~" { home.clone().unwrap_or_else(|| folder.clone()) } else if let Some(rest) = folder.strip_prefix("~/") { home.as_ref().map(|home| format!("{home}/{rest}")).unwrap_or_else(|| folder.clone()) } else { folder.clone() }).collect()
 }
 
+/// The old `awui peer` surface is retired in favour of `awui computer`: it prints the one
+/// hand-off line and exits 2 without reaching a server.
+pub fn retired_peer(out: &mut dyn Write) -> Result<u8, String> {
+    writeln!(out, "awui peer is retired: use awui computer").map_err(|error| error.to_string())?;
+    Ok(EXIT_USAGE)
+}
+
 pub(crate) fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<u8, String> {
     let command = match parse_command(args) {
         Ok(command) => command,

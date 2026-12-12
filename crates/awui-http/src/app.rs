@@ -1062,10 +1062,13 @@ pub fn build_app(
         // Each area's own routes: they state their grants, shapes, and refusals.
         .merge(crate::routines::routes())
         .merge(crate::notify::routes())
-        .merge(crate::mesh_routes::routes())
         .merge(crate::computers::routes());
     let router = Router::new()
         .merge(api)
+        // The mesh's REST surface is retired in favour of /api/computers: these routes answer
+        // the owner with 410 before the general fallback can call them unported.
+        .route("/api/mesh", axum::routing::any(mesh_retired))
+        .route("/api/mesh/{*rest}", axum::routing::any(mesh_retired))
         .fallback(fallback)
         .method_not_allowed_fallback(unported_method)
         .with_state(state.clone())
@@ -1553,6 +1556,21 @@ async fn theme_css(State(state): State<AppState>) -> Response {
 }
 
 /// Everything else: `/api` answers 404 JSON, the web app answers the shell or a file.
+async fn mesh_retired(req: Request) -> Response {
+    let path = req.uri().path();
+    // The wildcard route also matches other methods and non-mesh shapes only when axum
+    // matched them; this guard keeps the 410 exactly on the retired paths.
+    if path != "/api/mesh" && !path.starts_with("/api/mesh/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    error_response(
+        StatusCode::GONE,
+        "mesh_retired",
+        "Retired mesh API; use /api/computers",
+        None,
+    )
+}
+
 async fn fallback(State(state): State<AppState>, req: Request) -> Response {
     if req.uri().path().starts_with("/api") {
         return unported_response(&state, req).await;

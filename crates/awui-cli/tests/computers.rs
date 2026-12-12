@@ -117,6 +117,7 @@ async fn owner_cli_mints_redeems_changes_and_reports_a_link() {
     let (code, _, error) = computers.command("a", &["code", "--ttl", "10minutes"]);
     assert_eq!(code, 2);
     assert!(error.contains("--ttl"));
+    // `peer` is retired: it prints the one hand-off line and exits 2 without a server.
     let args = ["peer".into()];
     let options = CliOptions::default();
     let current_exe = PathBuf::from("/tmp/awui-serve");
@@ -124,8 +125,13 @@ async fn owner_cli_mints_redeems_changes_and_reports_a_link() {
     let mut err = Vec::new();
     let code = run_with_io(&args, &Env::default(), CliContext { options: &options, current_exe: &current_exe, working_dir: &computers.root }, &mut out, &mut err);
     assert_eq!(code, 2);
-    assert!(out.is_empty());
-    assert!(String::from_utf8(err).unwrap().starts_with("awui peer — the mesh's peer commands"));
+    assert!(String::from_utf8(out).unwrap() == "awui peer is retired: use awui computer\n");
+    assert!(err.is_empty());
+    // The pure helper agrees with the dispatch: same line, same exit code.
+    let mut helper_out = Vec::new();
+    let helper_code = awui_cli::retired_peer(&mut helper_out).unwrap();
+    assert_eq!(helper_code, 2);
+    assert_eq!(String::from_utf8(helper_out).unwrap(), "awui peer is retired: use awui computer\n");
     });
     stop(a, b, root).await;
 }
