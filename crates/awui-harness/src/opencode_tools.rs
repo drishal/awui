@@ -20,27 +20,21 @@ pub fn tool_name<'a>(name:&'a str,family:&str)->Option<&'a str>{
 pub fn family_of(name:&str)->Option<&'static str>{if tool_name(name,"render").is_some(){Some("render")}else if tool_name(name,"orchestrate").is_some(){Some("orchestrate")}else{None}}
 fn chat_id(env:&[(String,String)]) ->String{let mut digest=Sha256::new();digest.update(format!("{}\n{}\n",value_of(env,"AWUI_RENDER_TOKEN"),value_of(env,"AWUI_ORCH_TOKEN")));let hex=format!("{:x}",digest.finalize());hex[..16].to_string()}
 fn value_of(env:&[(String,String)],name:&str)->String{env.iter().find(|(key,_)|key==name).map(|(_,value)|value.clone()).filter(|s|!s.is_empty()).unwrap_or_default()}
-fn extension(name:&str)->std::path::PathBuf{std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions").join(name)}
-/// The Node that would run a bridge: `NODE_BIN`, else `node` on PATH, as the other harnesses resolve theirs.
-pub fn node_bin()->Option<String>{
-    if let Ok(program)=std::env::var("NODE_BIN"){if !program.is_empty(){return Some(program)}}
-    let path=std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir|dir.join("node")).find(|candidate|candidate.is_file()).map(|found|found.to_string_lossy().into_owned())
-}
-/// Whether a chat's render pages can reach a bridge at all: the extension file and a Node to run it.
-pub fn render_available()->bool{node_bin().is_some()&&extension("render-html-mcp.mjs").is_file()}
+/// Whether a chat can reach the render bridge at all. The bridge is this executable's own
+/// `awui render` stdio server, so no Node runtime and no checkout extension file gates it.
+pub fn render_available()->bool{true}
 
-/// Server definitions and token-scoped rules. An absent pair does not create an inert bridge, and
-/// neither does a bridge file this checkout does not carry.
+/// Server definitions and token-scoped rules. An absent pair does not create an inert bridge.
+/// Both servers are this executable speaking MCP itself: `render` (render_html/browser_action)
+/// and `mcp` (the orchestration tools), with the chat's URL and token in the environment only.
 pub fn open_code_tools(env:&[(String,String)])->Option<(Vec<(String,Value)>,Vec<Value>)>{
     if env.is_empty(){return None}
-    let node=node_bin()?;
+    let program=crate::tool_launch::awui_program();
     let mut servers=Vec::new();let id=chat_id(env);
-    for (family,file,url_key,token_key) in [("render","render-html-mcp.mjs","AWUI_RENDER_URL","AWUI_RENDER_TOKEN"),("orchestrate","orchestrate-mcp.mjs","AWUI_ORCH_URL","AWUI_ORCH_TOKEN")] {
+    for (family,arg,url_key,token_key) in [("render","render","AWUI_RENDER_URL","AWUI_RENDER_TOKEN"),("orchestrate","mcp","AWUI_ORCH_URL","AWUI_ORCH_TOKEN")] {
         let url=value_of(env,url_key);let token=value_of(env,token_key);if url.is_empty()||token.is_empty(){continue}
-        let bridge=extension(file);if !bridge.is_file(){continue}
         let mut environment=BTreeMap::new();environment.insert(url_key.to_string(),url);environment.insert(token_key.to_string(),token);
-        let config=json!({"type":"local","command":[node,bridge.to_string_lossy()],"environment":environment,"codemode":false});
+        let config=json!({"type":"local","command":[program.clone(),arg],"environment":environment,"codemode":false});
         servers.push((server_name(family,&id).expect("fixed family"),config));
     }
     if servers.is_empty(){return None}
@@ -74,7 +68,7 @@ mod tests {
         let(other_servers,other_rules)=open_code_tools(&others).unwrap();assert_ne!(*names[0],*other_servers[0].0);assert_eq!(other_rules.len(),3);
         assert_eq!(tool_name(&format!("{}_render_html",servers[0].0),"render"),Some("render_html"));assert_eq!(family_of(&format!("{}_thread_wait",servers[1].0)),Some("orchestrate"));assert_eq!(tool_name("github_list_issues","render"),None);assert_eq!(tool_name("awui-zzz1_render_html","render"),None);assert_eq!(tool_name("render_html","render"),None);
         assert!(crate::render_token::is_html_render_call(&format!("{}_render_html",servers[0].0),&json!({})));assert!(!crate::render_token::is_html_render_call(&format!("{}_other",servers[0].0),&json!({})));assert!(!crate::render_token::is_html_render_call("myserver_render_html",&json!({})));
-        assert!(servers.iter().all(|(_,config)|config["codemode"]==false));assert!(servers[0].1["command"][1].as_str().unwrap().ends_with("render-html-mcp.mjs"));assert!(servers[1].1["command"][1].as_str().unwrap().ends_with("orchestrate-mcp.mjs"));assert_eq!(servers[0].1["environment"]["AWUI_RENDER_TOKEN"],"a".repeat(32));assert!(servers[0].1["environment"].get("AWUI_ORCH_TOKEN").is_none());
+        assert!(servers.iter().all(|(_,config)|config["codemode"]==false));assert_eq!(servers[0].1["command"][1],"render");assert_eq!(servers[1].1["command"][1],"mcp");assert!(servers.iter().all(|(_,config)|!config["command"][0].as_str().unwrap_or("").contains("node")));assert_eq!(servers[0].1["environment"]["AWUI_RENDER_TOKEN"],"a".repeat(32));assert!(servers[0].1["environment"].get("AWUI_ORCH_TOKEN").is_none());
     }
     #[test]fn only_the_given_families_get_servers_and_rules(){
         let only_render=env().into_iter().filter(|(key,_)|!key.starts_with("AWUI_ORCH")).collect::<Vec<_>>();let(servers,rules)=open_code_tools(&only_render).unwrap();assert_eq!(servers.len(),1);assert_eq!(rules.len(),2);assert!(servers[0].1["environment"].get("AWUI_ORCH_TOKEN").is_none());
@@ -99,11 +93,16 @@ mod tests {
         // A session with no rules is only the pair.
         assert_eq!(scoped_rules(&[],&rules),rules);
     }
-    /// A bridge needs both its file and a Node: the capability follows the same check.
-    #[test]fn a_render_bridge_needs_its_file_and_a_node(){
-        // The checkout carries the extension, and these tests run under a Node on PATH.
-        assert!(node_bin().is_some());
+    /// The bridge is the native executable: no Node, and no checkout `.mjs` file, is needed.
+    #[test]fn the_native_bridge_needs_no_node_or_extension(){
         assert!(render_available());
-        assert!(crate::opencode_tools::open_code_tools(&env()).is_some());
+        let(servers,_)=crate::opencode_tools::open_code_tools(&env()).expect("the native bridge is always available");
+        for (_,config) in &servers {
+            let command=config["command"].as_array().unwrap();
+            assert_eq!(command.len(),2);
+            assert!(matches!(command[1].as_str(),Some("render"|"mcp")));
+            assert!(!command[0].as_str().unwrap_or("").contains("node"));
+            assert!(!command.iter().any(|part|part.as_str().unwrap_or("").contains(".mjs")));
+        }
     }
 }
