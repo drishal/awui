@@ -1,10 +1,13 @@
-import { firstStop, gapSpan, moveCursor, moveFile, nearestGap, openGaps, reviewRows, windowStart } from "../../../src/atui/review.js";
+import { firstStop, gapSpan, moveCursor, moveFile, nearestGap, openGaps, reviewRows, windowStart } from "../../../vendor/tern/src/atui/review.js";
+import type { ReviewRow } from "../../../vendor/tern/src/atui/review.js";
+import type { DiffLine } from "../../../src/shared/protocol.js";
+import type { FileChanges } from "../../../src/shared/review.js";
 
 function fileOf(
   path: string,
   toolId: string,
-  lines: import("../../../src/shared/protocol.js").DiffLine[],
-): import("../../../src/shared/review.js").FileChanges {
+  lines: DiffLine[],
+): FileChanges {
   const edit = {
     turn: 1,
     tool: {
@@ -36,7 +39,7 @@ const rows = reviewRows(files);
 
 export const golden = {
   name: "atui-review",
-  fns: { firstStop, moveCursor, moveFile, gapSpan, nearestGap, openGaps: (rows: import("../../../src/atui/review.js").ReviewRow[], opened: Record<string, string[]>) => openGaps(rows, new Map(Object.entries(opened))), windowStart: (total: number, at: number, height: number) => windowStart(total, at, height) },
+  fns: { firstStop, moveCursor, moveFile, gapSpan, nearestGap, openGaps: (rows: ReviewRow[], opened: Record<string, string[]>) => openGaps(rows, new Map(Object.entries(opened))), windowStart: (total: number, at: number, height: number) => windowStart(total, at, height) },
   cases: [
     ["firstStop", [rows]],
     ["moveCursor", [rows, 2, 1]],

@@ -2,35 +2,29 @@
 
 ## Install
 
-A self-contained `awui` binary runs the whole thing with no Node on the machine — the server, the web bundle, and the harness extensions are all embedded. Take one from the [releases page](https://github.com/drishal/awui/releases), or build it from a checkout:
+The packaged product is the native Rust server **awui-serve**: the web bundle, harness extensions, and orchestration skills are embedded, and the native terminal client `awui-tui` is staged beside it (and embedded when packaging builds it). Take the tarball, AppImage, or `.deb` from the [releases page](https://github.com/drishal/awui/releases), or build it from a checkout.
 
-`./setup.sh` in a checkout does all of the below for you: it asks, builds (inside `devenv shell` when there is one), links `~/.local/bin/awui`, and enables the user service, with the desktop app only if you say so (`./setup.sh --desktop` adds or repairs it later). If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which pulls, rebuilds (with the desktop app when the install has it), puts the link back in place (a copied binary is moved aside to `awui.bak`), and restarts the service, asking first when chats are live, since a restart stops them. By hand:
+`./setup.sh` in a checkout asks, builds with the pinned toolchain, links `~/.local/bin/awui` to the native server, and enables the user service. If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which pulls, rebuilds, relinks, and restarts the service, asking first when chats are live. By hand:
 
 ```bash
 git clone https://github.com/drishal/awui.git
 cd awui
 npm ci
-npm run build:binary               # → dist/bin/<platform>/awui (inside devenv shell; no desktop app)
-npm run build:desktop              # the same binary, carrying the desktop app too (~257 MB vs ~95 MB)
-npm run build:desktop --electron   # the same, and package the desktop app from apps/desktop first
-# a build links ~/.local/bin/awui when that folder exists; otherwise copy it:
-cp dist/bin/linux-x64/awui ~/.local/bin/awui   # macOS: dist/bin/darwin-arm64/awui; Windows: dist/bin/windows-x64/awui.exe
-awui                 # web UI + API on http://127.0.0.1:4783
-awui tui             # the terminal client (also `awui install tui` for an `atui` command)
-awui doctor          # check the setup (config, harnesses, state folder, port); --json for machines
-awui setup mcp       # how awui's own tools reach each harness; --apply runs a one-time step
-awui tern            # in a Tern pane: awui drawn natively by Tern
+npm run build:binary       # native awui-serve + awui-tui package under dist/packages
+tar xzf dist/packages/awui-serve-*.tar.gz -C /tmp/awui
+/tmp/awui/awui-serve       # web UI + API on http://127.0.0.1:4783
+/tmp/awui/awui-serve tui   # the native terminal client
+./target/release/awui-serve install tui      # puts `atui` on PATH
+./target/release/awui-serve install service  # systemd user unit (Linux)
+./target/release/awui-serve doctor
+./target/release/awui-serve setup mcp
 ```
 
-The binary carries both terminal clients: `awui tui` is atui and `awui tern` is the Tern client, bundled at build time, so a binary needs no Bun and no fetched copy, and its clients always match its server. `awui install tui` puts an `atui` command on your PATH — a symlink to the binary, which acts as atui when run under that name.
-
-`bun run scripts/build-binary.ts --all` cross-compiles every target. State goes to `$XDG_STATE_HOME/awui`, so a binary and source run share one config and one set of sessions. Build with `--no-link`, or set `AWUI_NO_LINK=1` / `CI`, to leave PATH links alone. `awui install desktop` links an already built desktop app; `awui desktop --install-icon` adds the XDG menu entry. The bundled terminal uses Bun's native PTY and doesn't load a module alongside the app. The optional agent-page screenshot preview needs an installed Chromium browser and its small `node_modules/playwright-core` runtime beside `awui` (included in `dist/bin/<platform>`), so keep that directory intact rather than copying only the executable. BiDi is not loaded for this preview transport and is not required by it.
-
-`awui install service` puts the binary at `~/.local/bin/awui` and writes a systemd user unit, `~/.config/systemd/user/awui.service`, that runs it and starts with your session; a leftover `agent-web-ui.service` from before the rename is retired first, so the two never share the port. It also puts `atui` beside the binary. Add `--link` to symlink the binary instead of copying it — what a dev checkout wants, so a rebuild is live after `systemctl --user restart awui`. Running `bin/awui install service --link` from a checkout installs the binary the build wrote, not the node running the script.
+The vendored Tern client is not carried by the native server yet: run it from a checkout with `npm run tern` (Bun with `--conditions=browser`; see [terminal.md](terminal.md)). The Node server remains the reference implementation: `npm run dev` runs it with Vite, `npm run build && npm start` runs the built copy, and `npm run service -- install` installs it from a checkout. It never starts the native clients.
 
 ## From source
 
-Requirements: Node ≥ 22.19 (24 LTS recommended), npm, and `pi`, `omp`, `hermes`, `claude`, `codex`, `opencode`, `grok`, and/or `dsh` installed and logged in. A missing harness shows as unavailable instead of crashing the app. The build is the [install](install.md#install) flow above; `npm link` also puts `awui` (the server) and `atui` (the terminal client) on your PATH. From a checkout the terminal clients run from source under Bun (`atui`, or `awui tui`/`awui tern`); the compiled binary carries them instead. The Tern client is vendored as its own self-contained package (`vendor/tern`, its own package.json and tsconfig): its dependencies (`@stencil-hq/tern`, `solid-js`, `zod`) are the root lock's pinned versions, resolved from the root `node_modules` — `npm ci` at the root installs everything it needs, and `cd vendor/tern && npm run typecheck` (or `npm test`) checks it standalone.
+Requirements: Node ≥ 22.19 (24 LTS recommended), npm, a Rust toolchain (inside `devenv shell` on NixOS), and `pi`, `omp`, `hermes`, `claude`, `codex`, `opencode`, `grok`, and/or `dsh` installed and logged in. A missing harness shows as unavailable instead of crashing the app. The native build is the flow above; the reference web server is `npm run dev`, or `npm run build` then `npm start`. From a checkout the Tern client runs under Bun 1.3.14+ as `npm run tern`; its dependencies (`@stencil-hq/tern`, `solid-js`, `zod`) are the root lock's pinned versions, resolved from the root `node_modules` (the vendored package is not a separate install). The compiled native server carries `awui-tui`; the Rune desktop client (`crates/awui-rune`) is a separate package and `awui desktop` launches it.
 
 ### Windows
 
@@ -38,18 +32,17 @@ awui also runs natively on Windows (x64). The harnesses it drives — pi, omp's 
 
 - Settings default to `%APPDATA%\awui` and state to `%LOCALAPPDATA%\awui` (an explicit `XDG_CONFIG_HOME`/`XDG_STATE_HOME` still wins).
 - A stopping harness is killed with `taskkill /PID <pid> /T /F`, since Windows has no SIGTERM/SIGKILL, so a CLI shim's real `node.exe` tree dies too.
-- `awui install service` installs awui and starts it with your session: on Linux/macOS it copies the binary to `~/.local/bin/awui` and writes a systemd user unit; on Windows it copies `awui.exe` to `%LOCALAPPDATA%\Programs\awui`, adds that dir to your PATH, and sets the per-user `HKCU\…\CurrentVersion\Run` value so it starts at logon (the mechanism Electron and node-auto-launch use). Re-run it after an update to refresh. `awui install tui` is Linux/macOS-only; on Windows run the terminal client as `awui tui` (an `atui` file symlink needs Developer Mode or admin).
+- `awui-serve install service` installs the native server and starts it with your session: on Linux it copies the binary to `~/.local/bin` and writes a systemd user unit; on Windows native service installation is not available yet, so start `awui-serve` from a shell or a Scheduled Task. Re-run it after an update to refresh. `awui-serve install tui` is Linux-only; on Windows run the terminal client as `awui-serve tui`.
 - herdr and the web "Run" code-block shells are POSIX; on win32 the Run block's `sh`/`bash` fence maps to cmd/PowerShell.
 
-The releases page has a Windows `.exe`; the build also cross-compiles, so you can produce one from Linux or macOS. Inside `devenv shell` (for the toolchain):
+The releases page has a Windows package. Build it on Windows (the packaging step builds the host target), inside `devenv shell` where one exists:
 
 ```bash
 npm ci
-bun run scripts/build-binary.ts --all         # cross-compile every target (no single-target flag)
-# → dist/bin/windows-x64/awui.exe   (the linux/darwin binaries land beside it in dist/bin/)
+npm run build:binary         # native package under dist/packages
 ```
 
-Copy `dist/bin/windows-x64/awui.exe` onto the Windows machine and run `awui.exe` — the web UI and API come up on `http://127.0.0.1:4783`. The harnesses (`pi`, `omp`, `claude`) must be installed and signed in there first.
+Unpack the Windows tarball and run `awui-serve.exe` — the web UI and API come up on `http://127.0.0.1:4783`. The harnesses (`pi`, `omp`, `claude`) must be installed and signed in there first.
 
 Open http://127.0.0.1:4783/ on this machine. No token and no sign-in: local use is open.
 
@@ -68,94 +61,34 @@ then restart. Other devices get a sign-in form; this machine still opens directl
 |---|---|
 | `npm run dev` | Backend under `tsx watch` plus Vite on :5173, proxying `/api`. Prints a `Dev UI: http://127.0.0.1:5173/` link. |
 | `npm run set-password` | Alternative to `auth.password`: sets the login for other devices, storing a salted scrypt hash only. Changing it signs every device out. |
-| `npm run typecheck` | Strict TypeScript for server, web, tests, and atui (four projects) |
+| `npm run typecheck` | Strict TypeScript for server, web, and tests (three projects) |
 | `npm test` | Vitest integration plus scripts; `tests/smoke` opts itself out unless `SMOKE=1`. No model tokens by default. |
+| `npm run test:tern` | Build first, then the Tern client's tests under Bun with Solid's reactive build (`--conditions=browser`) |
 | `npm run test:e2e` | Builds, then runs Playwright (Chromium) against the fake harnesses (roughly 12 min, depends on host load) |
 | `npm run test:e2e:fast` | The same suite in parallel shards (one per four cores, `AWUI_E2E_SHARDS` to choose) with distinct ports, state folders and output dirs (about 6 min on a 36-thread box) |
 | `npm run smoke` | Opt-in checks against the real installed Pi, omp, Hermes, Claude Code, Grok Build, and DeepSeek Harness (see [Testing](testing.md)) |
-| `npm run build` / `npm start` | Production build, then a single process serving UI and API |
-| `npm run build:binary` / `npm run build:desktop` | Compile into `dist/bin/<platform>`. `build:desktop` carries the packaged AppImage. It refreshes a stale or missing shell from source automatically, reuses a source-matched AppImage otherwise, and pins the build toolchain if needed. `--electron` forces repackaging before append. Run inside devenv shell. |
-| `npm run desktop` | The optional desktop app from a checkout (`apps/desktop`; `npm ci` there once first) |
+| `npm run build` / `npm start` | Build and run the reference Node web UI + API from source |
+| `npm run build:binary` | Build and package the native `awui-serve` and `awui-tui` under `dist/packages` (run inside devenv shell) |
+| `npm run tern` | The Tern client from a checkout, under Bun with `--conditions=browser` |
 
-## Desktop app (optional)
+## Desktop client (optional)
 
-[`apps/desktop`](../apps/desktop/README.md) is an Electron shell over the same
-server — a window, a tray, a menu, `awui://` links, and the title count in the
-taskbar. It is a client like the browser: it loads the page the server serves, so
-there is no second UI and no change to the security model. On launch it attaches
-to an awui already running (a systemd unit, say) and only starts one — from the
-binary shipped beside it, or `awui` on the PATH — when no port answers. Quitting
-stops the server it started and never one it attached to.
+The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune` (its own cargo workspace). It loads the page the server serves, so there is no second UI, and it is a client like the browser. The native `awui-serve`'s `awui desktop` launches it when `awui-rune` sits beside the server, is on `PATH`, or is named by `AWUI_RUNE_BIN`.
 
 ```bash
-cd apps/desktop
-npm ci               # electron + electron-builder, this package's own toolchain
-npm start            # build, then open the window
-npm run dist:linux   # AppImage (dist:mac, dist:win); stage:bin embeds awui
+awui desktop          # from the native package: launches awui-rune
+awui desktop --help   # what it will launch, without launching
 ```
 
-Then, from anywhere:
-
-```bash
-awui install desktop   # link the built app as `awui-desktop` on the PATH
-awui desktop           # start it — attaches to a running server, or starts one
-```
-
-`awui desktop --install-icon` puts it in the application menu: an entry at
-`$XDG_DATA_HOME/applications/awui.desktop` (default `~/.local/share`) and the
-icon under `icons/hicolor/512x512/apps`, running `awui desktop`. macOS and
-Windows get theirs from the app bundle and the installer. To see this command and
-which app it will choose, without launching anything, use `awui desktop --help`.
-
-A running server writes its port into `$XDG_STATE_HOME/awui/server.json` (with
-its pid), so a client that has the state folder but not the port can find it —
-that is how the desktop app attaches to a server on a port `config.yml` chose
-instead of starting a second one.
-
-`awui desktop` looks for the app in `AWUI_DESKTOP_BIN`, then the copy this
-binary carries, then the `awui-desktop` that `install desktop` linked, then any
-`awui-desktop` on the PATH, then this checkout's `apps/desktop` (a development
-run through Electron). A repeated launch
-activates the existing window without reloading its chat. On Linux, the launcher
-waits for the first native owner to register, then wakes that process; repeat
-invocations do not create a second Electron app. The first launch waits until
-that owner registration completes; subsequent launches return immediately.
-Close and relaunch the desktop app itself after updating its shell: restarting
-only the server cannot replace an already-running Electron process.
-
-A binary can carry the app itself:
-
-```bash
-npm run build:desktop   # ~257 MB instead of ~95 MB
-awui desktop            # "bundled with this awui"
-```
-
-`build:desktop` fingerprints desktop sources, scripts, and packaging config so a
-changed shell or dependency layout repackages rather than leaving stale code. The
-internal server and its sibling provider stay included together in the AppImage.
-
-```bash
-npm run build:desktop           # host binary + matching desktop app, linked as awui when ~/.local/bin exists
-systemctl --user restart awui   # apply the newly built service binary; do this for your own running service
-awui desktop                     # extract/run the app carried by this binary
-```
-
-If you change `apps/desktop/src`, use `npm run build:desktop --electron` instead —
-it forces the desktop shell package to update too.
-
-The payload is appended to the executable (the trick an AppImage plays with its
-own filesystem) and extracted into the state folder on first use, so one binary
-is the whole install. `--all` cannot carry it: each platform needs its own
-Electron build.
-
-Nothing here is needed for the server, atui or Tern, and `npm ci` at the root
-does not install Electron.
+There is no Electron shell, no `apps/desktop`, and no `awui install desktop`; those retired with the native client. A running server writes its port into `$XDG_STATE_HOME/awui/server.json` (with its pid), so a client with the state folder but not the port can find it.
 
 ## Developer environment
 
-`devenv` gives the pinned toolchain (Node 22, the nixpkgs `bun` the binary build needs, the e2e browsers): `devenv shell` enters it, `devenv tasks run awui:binary` builds the binary, `devenv up` runs `npm run dev` as a process. The nixpkgs-built bun inside the shell is what makes the compiled binary run on this machine (the upstream bun binary segfaults here); build binaries only inside the shell. Without `devenv`, install Bun (≥ 1.3.14) yourself from [bun.sh](https://bun.sh/docs/installation) — macOS/Linux/WSL: `curl -fsSL https://bun.sh/install | bash`; Windows: `powershell -c "irm bun.sh/install.ps1 | iex"` (or `npm i -g bun`). From a checkout the terminal clients need Bun too (the doctor check flags a missing one; the binary carries them instead).
+`devenv` gives the pinned toolchain (Node 22, Rust, Bun for the Tern client, the e2e browsers): `devenv shell` enters it, `devenv up` runs `npm run dev` as a process. `npm run build:binary` builds and packages the native server and terminal client; run it inside the shell so cargo and the system libraries match. Without `devenv`, install Node 22.19+, a Rust toolchain, and Bun 1.3.14+ (the Tern client needs Bun; the native `awui-tui` does not). The doctor check flags a missing harness, not a missing Bun.
 
 ## Autostart (systemd user service)
+
+For the native package, run `awui-serve install service` (Linux). The section below is the reference Node checkout's own service.
 
 [`contrib/systemd/awui.service`](../contrib/systemd/awui.service) runs the checkout's build as a systemd user service. Build first, then install it:
 

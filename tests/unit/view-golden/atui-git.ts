@@ -1,5 +1,5 @@
 import type { GitStatus } from "../../../src/shared/protocol.js";
-import { firstStop, gitRows, moveCursor, moveGroup, rowPaths, rowWords, settleCursor } from "../../../src/atui/git.js";
+import { firstStop, gitRows, moveCursor, moveGroup, rowPaths, rowWords, settleCursor } from "../../../vendor/tern/src/atui/git.js";
 
 const status: GitStatus = {
   root: "/p", branch: "main", head: "abc12", upstream: "origin/main", ahead: 1, behind: 0,

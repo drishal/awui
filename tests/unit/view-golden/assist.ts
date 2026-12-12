@@ -1,4 +1,4 @@
-import { applyMention, ghostCompletion, matchSpans, mentionAt, quoteText } from "../../../src/atui/assist.js";
+import { applyMention, ghostCompletion, matchSpans, mentionAt, quoteText } from "../../../vendor/tern/src/atui/assist.js";
 import type { Fn, GoldenModule } from "./types.js";
 
 const commands = [

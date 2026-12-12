@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Build awui from this checkout and install it for this user.
+# Build the native awui from this checkout and install it for this user.
 #
-#   ./setup.sh            ask, then build the binary, link ~/.local/bin/awui, and enable the user
-#                         service (the desktop app only when you say so)
-#   ./setup.sh --desktop  (re)install the desktop app, if the first run skipped it or it broke
-#   ./setup.sh --update   git pull, rebuild (with the desktop app when this install has it), put the
-#                         ~/.local/bin/awui link back in place, and restart the service when no chat is live
+#   ./setup.sh            ask, then build awui-serve and awui-tui, link ~/.local/bin/awui, and enable
+#                         the user service (Linux)
+#   ./setup.sh --update   git pull, rebuild, relink, and restart the service when no chat is live
 #
-# Inside a checkout with devenv (NixOS), every build runs in `devenv shell`: its Node and its nixpkgs Bun
-# are what make the compiled binary run there. Elsewhere it needs Node 22.19+, npm, and Bun 1.3.14+.
+# The desktop client is awui-rune and ships as its own package: this script installs no desktop app.
+#
+# Inside a checkout with devenv (NixOS), every build runs in `devenv shell` for its Rust toolchain.
+# Elsewhere it needs Node 22.19+, npm, and a Rust toolchain.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,42 +60,21 @@ check_prereqs() {
   fi
   command -v node >/dev/null 2>&1 || die "Node 22.19+ is needed (https://nodejs.org)"
   command -v npm >/dev/null 2>&1 || die "npm is needed (it comes with Node)"
-  command -v bun >/dev/null 2>&1 || die "Bun 1.3.14+ is needed for the build (curl -fsSL https://bun.sh/install | bash)"
+  command -v cargo >/dev/null 2>&1 || die "a Rust toolchain is needed (https://rustup.rs); on NixOS use ./setup.sh inside devenv"
   version_at_least "$(node -p 'process.versions.node')" 22.19.0 || die "Node $(node -p 'process.versions.node') is too old: 22.19+ is needed"
-  version_at_least "$(bun --version)" 1.3.14 || die "Bun $(bun --version) is too old: 1.3.14+ is needed"
 }
 
-platform() {
-  local os arch
-  case "$(uname -s)" in
-    Linux) os=linux ;;
-    Darwin) os=darwin ;;
-    *) die "setup.sh builds on Linux and macOS; on Windows see docs/install.md" ;;
-  esac
-  case "$(uname -m)" in
-    x86_64 | amd64) arch=x64 ;;
-    aarch64 | arm64) arch=arm64 ;;
-    *) die "unsupported CPU: $(uname -m)" ;;
-  esac
-  echo "$os-$arch"
-}
-
-BIN="$ROOT/dist/bin/$(platform)/awui"
+BIN="${AWUI_SERVE_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/release/awui-serve}"
 
 # ---- the steps ----------------------------------------------------------------------------
 
-# Dependencies and the binary in one toolchain session; with the desktop app, the binary carries it.
+# Dependencies and the native package in one toolchain session.
 build() {
-  local with_desktop="$1" target=build:binary
-  [ "$with_desktop" = y ] && target=build:desktop
-  say "Installing dependencies and building ($target)"
+  say "Installing dependencies and building the native package"
   mkdir -p "$LOCAL_BIN"
-  in_toolchain "npm ci --no-audit --no-fund && npm run $target"
-  [ -x "$BIN" ] || die "the build wrote no binary at $BIN"
+  in_toolchain "npm ci --no-audit --no-fund && npm run build:binary"
+  [ -x "$BIN" ] || die "the build wrote no native server at $BIN (set AWUI_SERVE_BIN if your cargo target dir is elsewhere)"
 }
-
-# Whether the built binary carries the desktop app: its last ten bytes are the payload's magic.
-carries_desktop() { [ -f "$BIN" ] && [ "$(tail -c 10 "$BIN" 2>/dev/null)" = "AWUIDESK01" ]; }
 
 # ~/.local/bin/awui as a link to this checkout's binary. A copied binary (an older `install service`
 # without --link) is kept as awui.bak, so a rebuild is what the link, and so the service, runs.
@@ -126,12 +105,6 @@ install_service() {
   fi
   say "Enabling the awui user service"
   "$BIN" install service --link
-}
-
-install_desktop() {
-  say "Installing the desktop app"
-  "$BIN" install desktop
-  "$BIN" desktop --install-icon
 }
 
 # The port the running server published in the state folder; empty when it has published none.
@@ -185,31 +158,15 @@ cmd_install() {
   local existing
   if existing=$(command -v awui 2>/dev/null); then
     warn "awui is already installed ($existing): run ./setup.sh --update to update it"
-    if ! command -v awui-desktop >/dev/null 2>&1 && ask "The desktop app is not installed. Install it?" n; then
-      cmd_desktop
-    fi
     exit 0
   fi
-  ask "Install awui (build it from this checkout, link ~/.local/bin/awui, and run it as a user service)?" y || exit 0
-  local desktop=n
-  ask "Also install the desktop app (Electron, about 160 MB more)?" n && desktop=y
+  ask "Install awui (build the native server, link ~/.local/bin/awui, and run it as a user service)?" y || exit 0
   check_prereqs
-  build "$desktop"
+  build
   link_awui
   install_service
-  [ "$desktop" = y ] && install_desktop
   path_hint
   done_hint
-}
-
-cmd_desktop() {
-  check_prereqs
-  build y
-  link_awui
-  install_desktop
-  # The binary the service runs now carries the app: a restart runs it (asked first when chats are live).
-  restart_service
-  path_hint
 }
 
 cmd_update() {
@@ -217,11 +174,8 @@ cmd_update() {
   [ -d "$ROOT/.git" ] || die "$ROOT is not a git checkout"
   say "Pulling the latest changes"
   git -C "$ROOT" pull --ff-only
-  local desktop=n
-  if carries_desktop || command -v awui-desktop >/dev/null 2>&1; then desktop=y; fi
-  build "$desktop"
+  build
   link_awui
-  [ "$desktop" = y ] && install_desktop
   restart_service
   path_hint
   say "Updated to $(git -C "$ROOT" log -1 --format='%h %s')"
@@ -229,7 +183,6 @@ cmd_update() {
 
 case "${1:-}" in
   "") cmd_install ;;
-  --desktop) cmd_desktop ;;
   --update) cmd_update ;;
   -h | --help) usage ;;
   *)

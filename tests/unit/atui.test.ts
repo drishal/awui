@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem, InteractionRequest, LimitAccount, ToolItem } from "../../src/shared/protocol.js";
-import { parseArgs } from "../../src/atui/args.js";
-import { accountName, ago, clip, clipPath, fileUrl, foldLabel, outputTail, streamedChars, tokens, toolTarget, unifiedDiff, windowLabel } from "../../src/atui/format.js";
-import { isApproval, optionsOf } from "../../src/atui/requests.js";
-import { DARK, themeFrom } from "../../src/atui/theme.js";
+import { parseArgs } from "../../vendor/tern/src/atui/args.js";
+import { accountName, ago, clip, clipPath, fileUrl, foldLabel, outputTail, streamedChars, tokens, toolTarget, unifiedDiff, windowLabel } from "../../vendor/tern/src/atui/format.js";
+import { isApproval, optionsOf } from "../../vendor/tern/src/atui/requests.js";
+import { DARK, themeFrom } from "../../vendor/tern/src/atui/theme.js";
 import { buildTurns } from "../../src/web/turns.js";
 
 const tool = (extra: Partial<ToolItem> = {}): ToolItem => ({

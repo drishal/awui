@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,9 +14,9 @@ import { findHits } from "../../vendor/tern/src/tern/find.js";
 import { timingNode } from "../../vendor/tern/src/tern/timing.js";
 import { contextNode } from "../../vendor/tern/src/tern/context.js";
 import { conversation, firstFailedCall, foldHead, foldHeadSpans, foldTitle, PAGE_ID, planBody, singleCall, toolNode, type ConversationCx } from "../../vendor/tern/src/tern/view.js";
+import { clientCommand } from "../../src/shared/client-command.js";
 import { parseTernArgs } from "../../vendor/tern/src/tern/args.js";
-import { clientCommand, sourceRun } from "../../src/server/clients.js";
-import { DARK, LIGHT } from "../../src/atui/theme.js";
+import { DARK, LIGHT } from "../../vendor/tern/src/atui/theme.js";
 import { buildTurns, type Turn, type WorkSegment } from "../../src/web/turns.js";
 
 const key = (name: string, over: Partial<Key> = {}): Key => ({ name, ctrl: false, alt: false, shift: false, meta: false, ...(name.length === 1 ? { text: name } : {}), ...over });
@@ -670,19 +670,13 @@ describe("awui tern's command line", () => {
     expect(clientCommand(["doctor"], "awui")).toBeNull();
   });
 
-  it("runs the clients from source under Bun with their settings", () => {
-    const repo = mkdtempSync(path.join(tmpdir(), "awui-checkout-"));
-    mkdirSync(path.join(repo, "vendor", "tern"), { recursive: true });
-    writeFileSync(path.join(repo, "package.json"), "{}");
-    // atui rides OpenTUI's Solid transform; Tern rides Solid's reactive build (--conditions=browser).
-    const atui = sourceRun("atui", repo);
-    expect(atui.entry).toBe(path.join(repo, "src", "atui", "main.tsx"));
-    expect(atui.bunArgs.join(" ")).toContain("preload");
-    expect(atui.needs).toBe(path.join("@opentui", "solid"));
-    const tern = sourceRun("tern", repo);
-    expect(tern.entry).toBe(path.join(repo, "vendor", "tern", "main.ts"));
-    expect(tern.bunArgs).toContain("--conditions=browser");
-    expect(tern.needs).toBe(path.join("vendor", "tern"));
+  it("runs the Tern client from source under Bun with its settings", () => {
+    // The checkout's own launcher runs vendor/tern/main.ts under Bun with
+    // Solid's reactive build (--conditions=browser; the default Bun build is
+    // Solid's server one, where effects never run).
+    const launcher = readFileSync(path.resolve(import.meta.dirname, "../../scripts/use-tern.mjs"), "utf8");
+    expect(launcher).toContain(path.posix.join("vendor", "tern", "main.ts"));
+    expect(launcher).toContain("--conditions=browser");
   });
 });
 

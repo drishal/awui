@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runHeadlessCli } from "../../src/server/cli-run.js";
-import { idempotencyKey, Server } from "../../src/atui/client.js";
+import { idempotencyKey, Server } from "../../vendor/tern/src/atui/client.js";
 import { IDEMPOTENCY_KEY_HEADER } from "../../src/shared/protocol.js";
 
 interface Sent {

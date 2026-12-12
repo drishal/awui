@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createHerdrReporter, herdrPane, paneReport, resumeArgv } from "../../src/atui/herdr.js";
+import { createHerdrReporter, herdrPane, paneReport, resumeArgv } from "../../vendor/tern/src/atui/herdr.js";
 import { Herdr, herdrRequest, herdrSocketPath, paneSessionId, panesFrom } from "../../src/server/herdr.js";
 import type { ProjectSession, SessionsOverview, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { makeTestApp, signedIn, tempDir, type TestApp } from "../helpers/app.js";

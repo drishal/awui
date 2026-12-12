@@ -9,15 +9,18 @@ disagree, the code is the truth: fix whichever is stale.
 
 **awui** (agent web UI) is a local, private web UI for the **Pi**, **omp**
 (oh-my-pi), **Hermes** (hermes-agent), **Claude Code**, **Codex**, **OpenCode**, **Grok Build**, and
-**DeepSeek Harness** (dsh) coding-agent harnesses. **atui** is its terminal client, and **awui tern** draws it natively in a
-Tern pane. All are thin clients of one Node server:
+**DeepSeek Harness** (dsh) coding-agent harnesses. **awui-tui** (also installed as `atui`) and **awui-rune** are the native
+terminal and desktop clients, and **awui tern** draws the web UI natively in a Tern pane. The Node server remains the
+reference implementation: the browser, the native clients, and Tern all speak its HTTP + SSE API.
 
 ```
-browser (src/web, React)  ─┐
-                            ├─ HTTP + SSE ─▶ server (src/server, Express 5) ─▶ HarnessAdapter ─▶ pi / omp / hermes / claude / opencode / grok / dsh
-atui    (src/atui, Solid) ─┤                 127.0.0.1:4783 by default             (one child process per live chat)
-tern    (vendor/tern, TSP) ─┘
+browser (src/web, React)       ─┐
+                                 ├─ HTTP + SSE ─▶ Node reference server (src/server, Express 5) ─▶ HarnessAdapter ─▶ pi / omp / hermes / claude / opencode / grok / dsh
+awui-tui (crates/awui-tui)     ─┤                 127.0.0.1:4783 by default                        (one child process per live chat)
+awui-rune (crates/awui-rune)   ─┤
+tern (vendor/tern, TSP)        ─┘
 ```
+The native `awui-serve` (`crates/awui-serve`) serves the same API and web bundle.
 
 The harness is always the agent and the source of truth: its own models, auth,
 settings, tools, trust decisions, and session files. awui only drives it,
@@ -34,7 +37,7 @@ Match the task to a guide before opening code:
 | **Any UI work on any surface** (web, Rune, terminal): a new or changed control, card, list, dialog, or screen; "misaligned" or "looks wrong" | [DESIGN.md](DESIGN.md): the shared scale, component anatomy, layout rules, and the proof a UI change carries | then docs/ui.md below (web), `crates/awui-rune/src/theme.rs` (Rune), `crates/awui-tui/src/theme.rs` (terminal) |
 | A part of the web UI is broken or "looks off"; restyle or move one; add any new control, card, pane, or menu | [docs/ui.md](docs/ui.md), section 0 (the procedure), then section 2 | Its region table: the component and `src/web/styles/<area>.css` |
 | Messages wrong or out of order in every harness | [docs/ui.md](docs/ui.md), section 1 | `src/server/chats/chat.ts` (the reducer), `src/web/turns.ts` |
-| A new route, setting, or tool rendering; an atui feature | [Making common changes](#making-common-changes) | The files it lists |
+| A new route, setting, or tool rendering; a Tern or native client feature | [Making common changes](#making-common-changes) | The files it lists |
 
 ## Commands
 
@@ -43,28 +46,27 @@ Match the task to a guide before opening code:
 | `npm ci` | Install. Never `npm -g`, never `npx playwright install` (see Environment). |
 | `npm run dev` | Backend under `tsx watch` plus Vite on http://127.0.0.1:5173 (proxies `/api` to the backend's port). |
 | `npm run build` | `vite build` → `dist/web`, then `tsc -p tsconfig.server.json` → `dist/server`. The server entry is `dist/server/server/index.js`. |
-| `npm run build:binary` / `npm run build:desktop` | The compiled binary in `dist/bin/<platform>`; `build:desktop` appends this platform's packaged desktop app, creating the AppImage when missing (installing its locked toolchain if necessary). It uses a matching-sidecar binary rather than nesting the previous app. `--electron` explicitly refreshes both, for `apps/desktop/src` changes. Run inside `devenv shell`. |
-| `npm start` / `bin/awui` | Run the built server. |
-| `bin/atui` (`npm run atui`) | Run the terminal client under Bun (from a checkout; the binary runs it as `awui tui`). Needs a running server. |
-| `npm run typecheck` | Four projects: server, web, tests, atui. **Run it before every commit.** |
+| `npm run build:binary` | Packages the native `awui-serve` (`scripts/package-serve.mjs`): a tarball, AppImage, and `.deb` under `dist/packages`, with the native `awui-tui` staged beside it and embedded when cargo can build it. Run inside `devenv shell`. |
+| `npm start` / `bin/awui` | Run the legacy Node web UI + API from a checkout (the reference runtime; the native `awui-serve` is the packaged product). |
+| `npm run typecheck` | Three projects: server, web, tests. **Run it before every commit.** |
 | `npm test` | Vitest: `tests/unit/**` (and `tests/smoke/**`, which skips itself unless `SMOKE=1`). |
 | `npm run test:e2e` | Build, then Playwright (`tests/e2e`) against the built server with fake harnesses on port 4791. ~12 min. |
 | `npm run test:e2e:fast` | The same suite in parallel shards (`scripts/e2e-parallel.mjs`, rules in `scripts/e2e-plan.mjs`): one per four cores, 3–10 (`AWUI_E2E_SHARDS` overrides), one server each on ports 20 apart from 4801 (`AWUI_E2E_PORT_BASE`; `AWUI_E2E_PORT_A`…`D` name the first four), output in `test-results/shard-N`. ~6 min on a 36-thread box. Files run whole except one too big for a shard (app.spec.ts), packed by the per-test seconds in `tests/e2e/shards.json` (by file and title, so a moved test keeps its time and a new one counts as the median); `npm run e2e:shards` refreshes it from the last run's reports. A spec that starts its own server takes its shard's port plus an offset under 20 (team.spec +10, all-work +14). |
-| `npm run test:atui` | Build, then `bun test tests/atui` (atui in OpenTUI's test renderer, and the Tern client against a stand-in Tern, both against a real server). |
+| `npm run test:tern` | Build first, then `bun --conditions=browser test tests/atui` (the Tern client against a stand-in Tern and a real server; `--conditions=browser` is Solid's reactive build and must not be dropped). |
 | `npm run eval:normalizer [-- --sweep\|--live]` | The tool-card normalizer's eval (`tests/evals/normalizer-eval.ts`): recorded replay by default, no network; `--live` is opt-in, needs `CMD_API_KEY`, and spends money. |
-| `npm run desktop` | The optional desktop app from a checkout (`apps/desktop`, after `npm ci` there). It attaches to a running server or starts one; `npm run smoke` in that folder drives it under Playwright (needs a display or Xvfb). |
 | `awui doctor [--json]` | Checks config.yml, Node/Bun, each harness, workspace roots, the state folder's mode, the port, remote sign-in, herdr; prints ✓/!/✗ lines, exit 1 on a ✗ (`src/server/doctor.ts`). |
 | `awui setup mcp [--json] [--apply [harness]] [--yes]` | How awui's own tools reach each harness's chats (`src/server/mcp-setup.ts`); read-only unless `--apply`, which runs the harness's own command (Hermes's `mcp add`) after asking. |
-| `awui desktop` / `awui install desktop` | Start the optional Electron app (detached; it attaches to a running server) and link a built one as `awui-desktop` (`src/server/desktop-app.ts`). |
-| `awui tern` | The Tern client in a Tern pane (from a checkout: `bun --conditions=browser vendor/tern/main.ts` or `node scripts/use-tern.mjs`; Solid's default Bun build is its server one, where effects never run; the binary runs it built in). |
+| `awui desktop` | The native Rune client is launched by the packaged `awui-serve`; this Node reference server refuses the command instead of starting Electron. |
+| `npm run tern` | The Tern client from a checkout (`scripts/use-tern.mjs` runs `vendor/tern/main.ts` under Bun with `--conditions=browser`; the packaged native binary carries its own launcher). Needs a running server. |
 | `npm run smoke` | Opt-in tests against the real installed harnesses. No model is called unless `SMOKE_MODEL` (and `SMOKE_CLAUDE_MODEL`, `SMOKE_GROK_MODEL`, `SMOKE_DSH_MODEL`) name one. |
 | `node scripts/ui-shot.mjs <url> <selector> <out.png>` | Screenshot one element of a running UI and print every control's size, radius, padding, and font (`--phone`, `--narrow`, `--light`). See docs/ui.md. |
 | `npm run set-password` | Store an scrypt login for other devices. |
 | `npm run service -- install\|uninstall\|print` | The systemd user unit (`contrib/systemd/awui.service`). |
 
 A change is done when `npm run typecheck`, `npm test`, and the relevant one of
-`npm run test:e2e` (web changes) or `npm run test:atui` (atui or Tern client changes) pass.
-Server changes that the browser sees need e2e too.
+`npm run test:e2e` (web changes) or `npm run test:tern` (Tern client changes) pass.
+Server changes that the browser sees need e2e too. Native Rust client changes run
+the Rust crate's own tests.
 
 ## Map of the code
 
@@ -91,33 +93,25 @@ src/shared/output-facts.ts   Facts read from a call's output (test runs, tsc/esl
                               `ToolCandidate` (with the line it came from) for a later decision. The fold runs it once
                               per settled call; clients keep it as the fallback for old snapshots.
 src/shared/model-prefs.ts    A harness's model prefs (config.yml's `models:`: favorite, hidden, custom models) laid over its list; every model
-                              menu (web, atui, Tern) draws with it, so the server never reshapes a harness's own list. web/model-prefs.ts is the page's store.
+                              menu (web, Tern, the native clients) draws with it, so the server never reshapes a harness's own list. web/model-prefs.ts is the page's store.
 src/shared/time-words.ts, relative-path.ts   A duration or an age ("2m 5s", "3m ago") and a project-relative path, so the
                               server and every client word them alike (web/turns.ts re-exports both).
 src/server/
   index.ts                    Startup: config, state-folder migration, registry, routes, listen, shutdown. A running server
-                              writes server.json (port, pid) into the state folder for clients that have no port. Subcommands: `desktop`, `tui`, `tern`, `doctor`, `setup mcp`, `mcp`, `install tui|desktop|service`.
+                              writes server.json (port, pid) into the state folder for clients that have no port. Subcommands: the headless CLI,
+                              `doctor`, `setup mcp`, `mcp`; `desktop`, `tui`, `tern`, and `install` refuse with the native command to use.
 
   app.ts                      Every route (Express 5), SSE, error mapping. All /api routes but health/login/logout need auth. POST /api/render additionally requires AWUI_RENDER_TOKEN; trusted /terminal-shell.html is a web entry that reuses those origin/message checks for the PTY iframe.
-  embedded.ts                 The binary's baked-in assets: embedded web bundle, extension sources, version; materializes extensions into state dir for `-e`.
+  embedded.ts                 The legacy runtime's embedded-asset fallback (empty from source); the native awui-serve bakes the web bundle, extensions, and version into its own build.
   compress.ts, static-web.ts  Text assets as brotli/gzip, compressed once and kept (compress.ts also gzips large `/api` JSON per request, and a chat's event stream when the client passes `?z=1`); static-web.ts serves the web folder and the binary's embedded copy through it (hashed /assets files immutable, index.html and sw.js never cached), and writes the theme a signed-in page boots with into that index.html (`data-theme`/`data-scheme` plus a `/theme.css?h=` link, never an inline style the CSP refuses); theme.ts retires that stylesheet on its first paint.
-  clients.ts                  The terminal clients behind the command line: `awui tui` (or the binary symlinked as `atui`) runs atui, `awui tern` the Tern client. In the binary they run in-process (the `awui:clients` module); from source under Bun.
-  clients-module.d.ts         The `awui:clients` module's types: the binary's bundled terminal clients (scripts/build-binary.ts bundles src/atui/embed.ts as it).
   cli-run.ts                  The headless CLI: `awui run|send|wait|chats` drives a server that is already running (found by `$AWUI_URL`, else server.json in the state folder), through the same JSON API the browser uses; it starts no harness and writes nothing.
-  install-tui.ts              `awui install tui`: the `~/.local/bin/atui` symlink (to the binary, which carries atui, or the checkout's bin/atui); retires the old fetched copy.
   mcp-setup.ts                `awui setup mcp`: which harness gets awui's own tools per chat, and the one harness
                               (Hermes) whose single entry only its own CLI can make. Reads a harness's own `mcp list`,
                               never edits its config; `--apply` runs that command after asking.
   mcp-bridge.ts               `awui mcp`: the orchestration bridge on stdio for a harness config that names a program,
                               the embedded `extensions/orchestrate-mcp.mjs` (inert without a chat's variables).
   platform-win.ts             Native Windows process/env rules (shared by harness adapters and PTY lifecycle).
-  install-service.ts          `awui install service`: the binary + systemd unit (or Windows Run key), plus the `atui` link beside it.
-  desktop-app.ts              `awui desktop` / `awui install desktop` / `awui desktop --install-icon`: finds the optional Electron
-                              app (env, the copy the binary carries, ~/.local/bin link, PATH, a checkout's apps/desktop), starts it
-                              detached, links it, or writes the XDG menu entry + icon.
-  desktop-embed.ts            The app a binary can carry: `--with-desktop` appends [payload][len u64][magic] after the
-                              executable image; this reads it back and extracts it into the state folder once.
-  assets.gen.ts               Checked-in stub replaced by the generated embed map at binary-build time.
+  assets.gen.ts               Checked-in empty registration for the legacy runtime; native embedding lives in crates/awui-serve/build.rs.
   config.ts, user-config.ts   Environment + ~/.config/awui/config.yml → ServerConfig. settings.ts edits config.yml for the Settings dialog.
   security.ts, auth.ts        Host/Origin/Tailscale checks, local vs remote, scrypt logins, signed cookies, lockout.
 
@@ -213,16 +207,16 @@ src/server/
   project-search.ts           Search in project: bounded `git grep -F` (else a scan of project-files' walk).
   file-view.ts                The file viewer: one of the project's own files (project-files' list), realpath-confined, bounded.
   saved-prompts.ts            Saved prompts: the server's list for every device, names unique, bounded, in the state folder.
-  agent-presets.ts            Agent presets: atui's named harness + model + level + permission-mode bundles, one list on the server for every client, replaced whole, names unique, bounded, in the state folder.
+  agent-presets.ts            Agent presets: the native clients' named harness + model + level + permission-mode bundles, one list on the server for every client, replaced whole, names unique, bounded, in the state folder.
   usage-report.ts             Usage across chats: each session's calls (adapter.readUsage), added up by day, harness, model, chat.
   model-catalog.ts            The start screen's models, levels, and default per harness and project: served at once, refreshed behind, saved across restarts.
   chat-search.ts              Search every chat: the sidebar's sessions read (never started), matched, bounded, cached per version.
-  herdr.ts                    herdr's JSON socket: its panes by session (sidebar marks, the resume guard), focusing one; atui reports through it.
+  herdr.ts                    herdr's JSON socket: its panes by session (sidebar marks, the resume guard), focusing one; the native TUI reports through it.
   harness/plans.ts            A plan call's plan (ExitPlanMode, plan_mode_complete) onto its tool item, bounded.
 src/web/                      React 19 + Vite client. App.tsx is the shell; components/ the pieces; styles.css imports
                               styles/*.css (one file per area) in cascade order. docs/ui.md maps which part is where.
   api.ts, stream.ts           fetch wrapper (ApiError) and the reconnecting SSE stream.
-  turns.ts                    Items → turns (prompt, process fold, answer); shared with atui.
+  turns.ts                    Items → turns (prompt, process fold, answer); shared with Tern and the native TUI.
   rotation.ts                 Free context rotation: the 80 % offer, its words, and the read of a chat's own context figure.
   attribution.ts              The review panel's attribution hook: the server's present-line read over shared/review.ts's rule,
                               grouped per edit and counted per file. Only the review panel asks (the transcript's diffs would
@@ -265,7 +259,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   limit-stop.ts               A run stopped on a usage limit, and when the limit resets.
   limit-words.ts              Subscription limits in words (whose account, window usage level, reset timing); pure, shared by limits.ts and the Tern client.
   attention.ts                What needs you: the title and favicon count, and the chime.
-  saved-prompts.ts, prompt-blanks.ts   The # menu's list (the server's, kept in step) and its {{blanks}} (pure; atui uses them).
+  saved-prompts.ts, prompt-blanks.ts   The # menu's list (the server's, kept in step) and its {{blanks}} (pure; Tern and the native TUI use them).
   chat-actions.ts             A pane's chat actions (send, stop, answer, configure, handoff), for the chat beside the main one.
   usage.ts                    Usage across chats, for drawing: short numbers, the cache's share, day labels, bars by harness.
   dashboard.ts                The agent dashboard's board: columns (needs you / working / done), delegated children nesting
@@ -305,13 +299,7 @@ src/web/                      React 19 + Vite client. App.tsx is the shell; comp
   components/GitHubPanel.tsx  Existing/current PR display, explicit push and bounded PR create/checks.
   components/PrTour.tsx       File-by-file PR reader: current diff, source/tests/generated/mechanical navigation, stale-head warning and explicit rebuild.
   components/HtmlRenderFrame.tsx  Agent-page theme, explicit bounded caller-owned preview screenshot, and capped console text served by server/render-preview.ts.
-src/atui/                     The terminal client (Bun + OpenTUI + Solid). state.ts is the app state; ui/ the components.
-  format.ts, neat.ts, vim.ts  Pure formatting and key logic, unit-tested from tests/unit.
-  herdr.ts                    In a herdr pane: what the pane reports (pure) and the reporter main.tsx feeds.
-  fx.ts, minimap.ts, words.ts, markdown.ts, assist.ts, images.ts   Pure logic for the look: shimmer, paced
-                              streaming, meters, eased scrolls, the turn gutter, word-level diffs, task boxes,
-                              @mentions, ghost text, toasts, desktop notifications, image protocol and drops.
-vendor/tern/ (src/tern/)      The Tern client (`awui tern`): atui's state (atui/state.ts) drawn as one inline Tern surface
+vendor/tern/ (src/tern/)      The Tern client (`awui tern`): the client state and pure helpers under vendor/tern/src/atui, drawn as one inline Tern surface
                               through the Tern Surface Protocol (@stencil-hq/tern). app.ts: the controller (effect → view,
                               keys, menus); view.ts the conversation (web/turns.ts as Tern nodes); dock.ts the composer card,
                               requests, status strip; overlays.ts the picker sheets and caret menus; draft.ts the composer's
@@ -327,27 +315,19 @@ extensions/orchestrate-mcp.mjs  The same tools as an MCP server, for Claude Code
 extensions/eval-python.ts     An awui-harness extension registering eval_python: runs a snippet in a scratch tmp dir (no workspace).
 extensions/acp-flow.mjs       A DSH Cordis plugin, loaded per chat by a --patch overlay: runs the stock ACP bridge inside it and streams live text as _acp-flow/assistant_stream.
 contrib/                      systemd unit and home-manager modules (templates; users copy them).
-apps/desktop/                 The optional desktop app: an Electron shell that attaches to a running server or starts one.
-                              src/main.ts publishes its native PID via src/activation.ts; server/desktop-instance.ts
-                              holds the CLI launch mutex through that publication: repeat Linux invocations
-                              wake the existing window instead of spawning again. Other platforms use native handoff.
-                              test/activation.mjs asserts concurrent CLI child spawn counts, signal focus and restart.
-                              It loads the served page — never a second copy of the UI. Its bundled server needs
-                              resources/node_modules/playwright-core staged by scripts/stage-binary.mjs, included
-                              explicitly in electron-builder.yml's extraResources. check-packaged.mjs starts it standalone.
 tests/unit                    Vitest. tests/helpers/app.ts builds a real app with fake adapters (makeTestApp).
 tests/evals                   Deterministic real-tool orchestration failure/repair replays: same-request dedup, scope guard, cancellation interrupt, blocked group wake, recovered interrupted once-only report. normalizer-eval.ts / normalizer-replay.test.ts: the normalizer's labelled corpus replayed with fetch stubbed (no network), the scoring module `scripts/normalizer-eval.mjs` runs.
 tests/fixtures/normalizer     The normalizer's labelled traces and recorded replies (bodies marked "source": "synthetic" until a live run replaces them).
 tests/fixtures                Scripted stand-ins: fake-omp.mjs, fake-hermes.mjs, fake-claude.mjs, fake-codex.mjs, fake-grok.mjs, fake-dsh.mjs, fake-acp.mjs, themes/.
 tests/e2e                     Playwright. global-setup.ts starts the built server with AWUI_HARNESSES=fake,fake-b.
-tests/atui                    bun:test against a real server; helpers.tsx mounts atui in the test renderer;
-                              tern-fake.tsx is a stand-in Tern (handshake, frames applied to a document, acks).
+tests/atui                    bun:test against a real server: the Tern client driven through a stand-in Tern
+                              (handshake, frames applied to a document, acks). Run with `--conditions=browser`.
 docs/harnesses.md             Adding or fixing a harness: the contract, capabilities, every file a new one touches, tests, pitfalls.
 DESIGN.md                      The design language for every surface: the shared scale (insets, radii, heights) mapped to web, Rune and the terminal, component anatomy, layout rules, the failures that taught them, and the proof a UI change carries. Read first for any UI work.
 docs/ui.md                    Finding and fixing a part of the web UI: regions → components → styles → e2e specs, tokens, a sandbox, measuring.
 docs/install.md, configuration.md, usage.md, terminal.md, architecture.md, security.md, theme.md, testing.md, credits.md
                              The user guide the README points at: install (release, source, desktop, service), settings, the interface, the terminal clients, the harnesses, security, theming, tests, credits.
-scripts/                      dev.mjs (npm run dev), build-binary.ts, service.mjs, set-password.mjs, ui-shot.mjs (see Commands), rune-align-check.py (Rune's edge-alignment guard: every scene's --tree, text or child cards within 6 px of a container's edge; run before merging any Rune UI change).
+scripts/                      dev.mjs (npm run dev), package-serve.mjs (the native package), use-tern.mjs, service.mjs, set-password.mjs, ui-shot.mjs (see Commands), rune-align-check.py (Rune's edge-alignment guard: every scene's --tree, text or child cards within 6 px of a container's edge; run before merging any Rune UI change).
 design/                       App icon drafts. .todo/ is gitignored: private notes, never committed.
 ```
 
@@ -431,7 +411,7 @@ if every test passes.
    written through `state-file.ts` (`writeJson`: temp file + rename, mode 0600).
    User settings live in `~/.config/awui/` and are edited only through
    `settings.ts`, which checks a save the way startup checks the file.
-9. **Runs outlive clients.** Closing a browser or quitting atui never stops a
+9. **Runs outlive clients.** Closing a browser or quitting a client never stops a
    run; only an idle chat with no viewers is reaped (its session file stays).
 
 ## House style
@@ -451,12 +431,11 @@ if every test passes.
   `snapshotSoon`. Booleans and helpers are short and literal.
 - **Small pure modules for logic, thin components for drawing.** Wording,
   parsing, and key handling go in pure functions (`tool-diff.ts`,
-  `subagents.ts`, `atui/neat.ts`, `atui/vim.ts`) with unit tests; components
+  `subagents.ts`, `vendor/tern/src/atui/neat.ts`, `vendor/tern/src/atui/vim.ts`) with unit tests; components
   stay mostly layout.
 - **No new runtime dependencies** without a strong reason. The server needs
   only express, helmet, yaml, and zod; the clients add React, react-markdown,
-  and remark-gfm (web), OpenTUI with Solid (atui), and Stencil's
-  `@stencil-hq/tern` SDK, pinned (the Tern client). Prefer `node:` built-ins.
+  and remark-gfm (web), and Stencil's `@stencil-hq/tern` SDK with Solid, pinned (the Tern client). The native clients are Rust crates with no npm runtime. Prefer `node:` built-ins.
 - **Web UI:** colours are CSS custom properties on `:root`; a base16 theme
   overrides the base tokens and everything else derives from them with
   `color-mix`, so never hard-code a colour. Motion is short and eased out, and
@@ -512,8 +491,7 @@ if every test passes.
   you checked in the hand-off. Models without a built-in design prompt (Pi, OpenCode, ACP agents) get no help from the
   harness here: this paragraph is the help. Code that compiles and passes tests can still be ugly; the picture is the test.
   The Rune alignment guard (`scripts/rune-align-check.py`) runs over every scene and must stay clean.
-- **atui:** the theme comes from the server's tokens (`theme.ts`); mouse and
-  keyboard both work; new keys go into the palette and the help strings.
+- **Native clients and Tern:** the theme comes from the server's tokens (`theme.ts`); mouse and keyboard both work; new keys go into the palette and the help strings. Tern's source lives in `vendor/tern` and the native clients in `crates/awui-tui` and `crates/awui-rune`.
 
 ## Review guidance
 
@@ -582,7 +560,7 @@ if every test passes.
   rather than mocking deeper.
 - **herdr** is a stand-in socket (`tests/helpers/fake-herdr.ts`): unit tests give
   `makeTestApp({ herdr })` their own; the e2e server asks one whose panes are the
-  `agents.json` in `$AWUI_E2E_HERDR` (calls land in `calls.jsonl`); the atui test
+  `agents.json` in `$AWUI_E2E_HERDR` (calls land in `calls.jsonl`); the Tern test
   server runs with `AWUI_HERDR=0`. Never point a test at the developer's herdr.
 - **Scripted CLIs** (`tests/fixtures/fake-omp.mjs`, `fake-hermes.mjs`,
   `fake-claude.mjs`, `fake-codex.mjs`, `fake-opencode.mjs`, `fake-grok.mjs`, `fake-dsh.mjs`, `fake-hermes-attach.mjs`, `fake-hermes-gateway.mjs`, `fake-acp.mjs`) speak each harness's real wire protocol
@@ -604,7 +582,7 @@ if every test passes.
   throwaway script, read only. Never open the session the current agent is itself running in.
 - **Screenshots** for visual work: `node scripts/ui-shot.mjs` for one element
   and its controls' sizes against a sandbox server (docs/ui.md, sections 4–5);
-  `AWUI_SCREENSHOTS=<dir> npx playwright test screenshots` writes frames; for atui, render frames in `tests/atui` and read
+  `AWUI_SCREENSHOTS=<dir> npx playwright test screenshots` writes frames; for the native TUI, render frames in `crates/awui-tui` and read
   them; for the Tern client, run a headless `tern serve --control <port>` (in
   tmux) and drive it in real time with `tern ctl --control <port> run|type|key|shot`
   (a `tern shot` scenario's `wait` is virtual time, too short for the server's
@@ -651,8 +629,8 @@ existing adapter to copy for the agent's transport, the `HarnessAdapter` /
 `LiveChat` contract (`src/server/harness/types.ts`), what each capability turns
 on, the full list of files a new harness touches (registry, config, README,
 tests), and the pitfalls earlier harnesses hit. Clients need no code for a new
-harness: they draw what the adapter declares (atui's optional mark and spinner
-aside).
+harness: they draw what the adapter declares (the native clients' optional marks
+and spinners aside).
 
 **A new tool rendering.** Tool calls arrive as `ToolItem` (category from
 `toolCategory()`, or from the adapter's own `toolKind` when it states one).
@@ -660,7 +638,7 @@ Structured extras (a diff, subagent runs) are put on the item server-side: an
 adapter states what its result says as `facts` (exitCode, diff, plan, todos,
 jobs) on `tool_end`, and the fold reads those first, falling back to
 shape-sniffing `details` for what no adapter states yet. The web (`ToolBody.tsx`,
-`Conversation.tsx`) and atui (`neat.ts`, `transcript.tsx`) only draw them. A
+`Conversation.tsx`) and Tern (`vendor/tern/src/atui/neat.ts`, `vendor/tern/src/tern/view.ts`) only draw them. A
 result's output facts (a test tally, a compiler error) come from
 `shared/output-facts.ts`, once per settled call, and their `candidates` are the
 proposals a later decision may choose among. Handle the live path (chat.ts) and
@@ -691,10 +669,7 @@ the table already has. Do not stop at "it works": a control with browser
 defaults, a size one pixel off its neighbours, or a missing motion is
 unfinished.
 
-**atui features.** State and server calls in `src/atui/state.ts`; keys in
-`ui/app.tsx` (the palette, the Ctrl+X leader, `LEADER_HELP`, `VIM_HELP`, and
-vim's NORMAL mode in `vim.ts` all need to agree); pure logic in a module with a
-unit test; a `tests/atui` case that drives it by keys or clicks.
+**Tern client features.** The vendored client (`vendor/tern`) is a frozen contract with its own package: state and server calls under `vendor/tern/src/atui/state.ts`, the surface under `vendor/tern/src/tern/`, pure logic in a module with a unit test, and a `tests/atui` case that drives it against the stand-in Tern. Build first, then `npm run test:tern`. Native client features live in `crates/awui-tui` and `crates/awui-rune` and are tested in Rust.
 
 ## Commits and docs
 
@@ -716,7 +691,7 @@ unit test; a `tests/atui` case that drives it by keys or clicks.
   - `chore`: maintenance with no behaviour change (dependency bumps, build
     scripts, CI). `chore: bump @playwright/test to 1.56`
 
-  The scope is the part it changes: `web`, `atui`, `tern`, `server`, a
+  The scope is the part it changes: `web`, `tui`, `rune`, `tern`, `server`, a
   harness (`pi`, `omp`, `hermes`, `claude`, `opencode`, `grok`, `dsh`, `awui`), or a
   narrower area when that reads better (`composer`, `sidebar`, `tabs`,
   `security`, `doctor`, `e2e`). Leave it out (`docs: …`) when the change is
@@ -727,7 +702,7 @@ unit test; a `tests/atui` case that drives it by keys or clicks.
   out when the subject says it all. Older commits use present-tense sentences
   ("Checkpoint restore takes file names literally"); new ones use this form.
 - **Update the docs in the same commit** as the behaviour they describe
-  (features in `docs/usage.md`, atui keys in `docs/terminal.md`, routes and
+  (features in `docs/usage.md`, terminal-client keys in `docs/terminal.md`, routes and
   limits in `docs/security.md`, tests in `docs/testing.md`; the README keeps
   only the pitch, install, and a docs index).
 - Never commit `.todo/`, `dist/`, `test-results/`, secrets, or exported session

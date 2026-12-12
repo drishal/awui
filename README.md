@@ -2,7 +2,7 @@
 
 awui is a local, private web UI for the coding agents you already use: **Pi**, **omp**, **Hermes**, **Claude Code**, **Codex**, **OpenCode**, **Grok Build**, and **DeepSeek Harness** — plus any other [ACP](https://agentclientprotocol.com) agent (Gemini CLI, Qwen Code, Goose, Cline, …) from a few lines in `config.yml`.
 
-Each agent keeps its own models, logins, settings, tools, and session files. awui gives it one window — on your desktop, on your phone over Tailscale, or in a terminal with `atui` and `awui tern` — and adds what a terminal does not have: tabs, checkpoints, search across chats, review comments, usage, and notifications.
+Each agent keeps its own models, logins, settings, tools, and session files. awui gives it one window — on your desktop, on your phone over Tailscale, or in a terminal with the native `awui-tui` (also installed as `atui`) and `awui tern` — and adds what a terminal does not have: tabs, checkpoints, search across chats, review comments, usage, and notifications.
 
 [![A one-minute tour of awui](docs/awui-poster.jpg)](docs/awui.mp4)
 
@@ -12,66 +12,37 @@ Each agent keeps its own models, logins, settings, tools, and session files. awu
 
 ### From a release (beta)
 
-Download one file for your platform from the [releases page](https://github.com/drishal/awui/releases), make it executable, and run it. No Node or Bun is needed.
-
-| Platform | File |
-|---|---|
-| Linux x64 | `awui-linux-x64` (also carries the desktop app) |
-| Linux arm64 | `awui-linux-arm64` |
-| macOS arm64 / x64 | `awui-darwin-arm64` / `awui-darwin-x64` |
-| Windows x64 | `awui-windows-x64.exe` |
+Download the native `awui-serve` package for your platform from the [releases page](https://github.com/drishal/awui/releases): the tarball (any Linux, macOS, or Windows), the AppImage, or the `.deb`. The native `awui-tui` terminal client is staged beside the server and embedded in the packaged binary; the `awui-rune` desktop client is a separate package. No Node or Bun is needed for either.
 
 ```bash
-chmod +x awui-linux-x64
-./awui-linux-x64
+tar xzf awui-serve-<version>-<triple>.tar.gz
+./awui-serve            # web UI + API on http://127.0.0.1:4783
+./awui-serve tui        # the native terminal client
 ```
 
 Open http://127.0.0.1:4783. macOS and Windows builds are unsigned, so the system will ask you to allow them; checksums are on the release page.
 
 ### From source
 
-You need Node 22.19+, npm, and Bun 1.3.14+ for the build (Bun 1.3.5+ supplies the compiled terminal's native PTY; the minimum client version remains Bun 1.3.14). On NixOS use `devenv shell`. This builds the same self-contained binary the releases ship, and links it into `~/.local/bin` when that folder exists.
+You need Node 22.19+ and npm for the reference web server, and a Rust toolchain (inside `devenv shell` on NixOS) plus Bun 1.3.14+ for the Tern client and packaging. `npm run build:binary` builds the native `awui-serve` and packages it under `dist/packages`.
 
 ```bash
 git clone https://github.com/drishal/awui.git
 cd awui
-./setup.sh               # asks, builds, links ~/.local/bin/awui, enables the user service
-./setup.sh --update      # later: git pull, rebuild, relink, restart the service when no chat is live
-./setup.sh --desktop     # add (or repair) the desktop app; the first run asks too, and skips it by default
-```
-
-`setup.sh` builds inside `devenv shell` when the checkout has devenv. By hand, the same is:
-
-```bash
 npm ci
-npm run build:binary     # → dist/bin/<platform>-<arch>/awui
-awui
+npm run build:binary      # native awui-serve + awui-tui package (dist/packages)
+npm run dev               # legacy Node reference server + Vite on http://127.0.0.1:5173
+# or run the native package:
+./target/release/awui-serve
 ```
+
+`npm run build` then `npm start` serves the reference web UI from `dist/` without the Vite dev server. The native package is the product; the Node server is the parity reference.
 
 The agent CLIs you use are installed and logged in separately; a missing one shows as unavailable instead of breaking the app.
 
-### The desktop app (optional)
+### Desktop client (optional)
 
-The Linux build carries an Electron app: a window, a tray, and `awui://` links over the same server, with no second copy of the UI. It extracts itself into awui's state folder the first time it runs.
-
-From a release:
-
-```bash
-./awui-linux-x64 desktop                  # attach to a running server, or start one
-./awui-linux-x64 install desktop          # link it as ~/.local/bin/awui-desktop
-./awui-linux-x64 desktop --install-icon   # add it to the application menu
-```
-
-From a checkout:
-
-```bash
-npm --prefix apps/desktop ci      # once: Electron and its packager
-npm run desktop                   # run the app (attaches to the server on :4783)
-npm run build:desktop             # a binary that carries the app
-npm run build:desktop --electron  # force rebuilding the desktop shell itself
-```
-
-macOS and Windows desktop packages exist (`npm --prefix apps/desktop run dist:mac` or `dist:win`), but only the Linux AppImage is a single file awui's binary can carry today.
+The desktop client is **awui-rune**, a native Rust client in `crates/awui-rune`; it loads the page the server serves, so there is no second UI. The packaged `awui-serve`'s `awui desktop` launches it when `awui-rune` is beside the server or on `PATH`. Electron and `apps/desktop` have retired.
 
 ## First chat
 
@@ -85,11 +56,11 @@ macOS and Windows desktop packages exist (`npm --prefix apps/desktop run dist:ma
 
 | | |
 |---|---|
-| [Install, desktop, service, Windows](docs/install.md) | the long install guide and autostart |
+| [Install, native clients, service, Windows](docs/install.md) | the long install guide and autostart |
 | [Configuration](docs/configuration.md) | `config.yml`, environment, herdr |
 | [Using awui](docs/usage.md) | the interface, turn by turn |
 | [Headless CLI](docs/usage.md#the-headless-cli) | `awui run`, `send`, `wait`, `chats` from a script |
-| [In a terminal](docs/terminal.md) | `atui` and `awui tern` |
+| [In a terminal](docs/terminal.md) | `awui-tui` (atui) and `awui tern` |
 | [Harnesses](docs/harnesses.md) | adding or fixing a harness |
 | [Agents delegating to agents](docs/orchestration.md) | the orchestration tools, their limits, and the council/advisor/handoff skills |
 | [Architecture](docs/architecture.md) | how each agent is driven, adapters, approvals |

@@ -1,4 +1,4 @@
-import { sidebarFolded, sidebarKey, sidebarParentKey, sidebarRows, sidebarSelectedIndex, sidebarTabRow, sidebarProjects, projectOpen, nestDelegated } from "../../../src/atui/sidebar-nav.js";
+import { sidebarFolded, sidebarKey, sidebarParentKey, sidebarRows, sidebarSelectedIndex, sidebarTabRow, sidebarProjects, projectOpen, nestDelegated } from "../../../vendor/tern/src/atui/sidebar-nav.js";
 import { asHarnessId } from "../../../src/shared/protocol.js";
 import type { ProjectSession, SessionsOverview, WorkspaceInfo } from "../../../src/shared/protocol.js";
 import type { GroupOptions } from "../../../src/web/session-groups.js";

@@ -1,6 +1,6 @@
 // The orchestration skills: three plain markdown files an agent in any harness can follow with
 // nothing but the orchestration tools, the route that serves the same words as MCP prompts, and
-// the binary's asset list that must carry them so a compiled awui still has prompts.
+// the native binary's embedded copy that must carry them so a compiled awui still has prompts.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -113,13 +113,15 @@ describe("the orchestration skills", () => {
     expect(ORCH_INSTRUCTIONS).toContain("/prompts?name=");
   });
 
-  it("builds every served skill into the binary's assets", () => {
-    const build = readFileSync(path.join(root, "scripts", "build-binary.ts"), "utf8");
-    const listed = /const SKILLS = (\[[^\]]*\]);/.exec(build);
-    if (!listed?.[1]) throw new Error("scripts/build-binary.ts no longer lists its skills");
-    // One list, two readers: a skill the server serves but the build skips would be missing
-    // from every compiled awui's prompts, and no test would notice until a release.
-    expect(JSON.parse(listed[1])).toEqual([...ORCH_SKILL_NAMES]);
-    expect(build).toContain('path.join(root, "skills", name, "SKILL.md")');
+  it("embeds every served skill in the native binary", () => {
+    const source = readFileSync(path.join(root, "crates", "awui-orchestrate", "src", "skills.rs"), "utf8");
+    for (const name of ORCH_SKILL_NAMES) {
+      expect(source).toContain(`include_str!("../../../skills/${name}/SKILL.md")`);
+    }
+    // One list, two readers: a skill the server serves but the binary skips would be missing
+    // from every compiled awui's prompts, and no test would notice until a release. A stale
+    // extra arm would embed a file that is no longer a served skill.
+    const embedded = [...source.matchAll(/"([a-z-]+)"\s*=>\s*include_str!/g)].map((match) => match[1]);
+    expect(embedded).toEqual([...ORCH_SKILL_NAMES]);
   });
 });

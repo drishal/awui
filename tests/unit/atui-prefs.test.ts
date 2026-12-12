@@ -1,6 +1,6 @@
 // The ordinary terminal client's remembered display preferences, not Vim's.
 import { describe, expect, it } from "vitest";
-import { prefsFile, readPrefs, writePrefs } from "../../src/atui/prefs.js";
+import { prefsFile, readPrefs, writePrefs } from "../../vendor/tern/src/atui/prefs.js";
 import { writeFileSync } from "node:fs";
 import { tempDir } from "../helpers/app.js";
 
