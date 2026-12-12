@@ -267,7 +267,7 @@ armed the watch, matched by its harness session, so a resumed chat still receive
 `pr_unwatch` takes the watch's URL (or, without one, removes the chat's newest watch),
 and one chat can never disarm another's. The pair is read-shaped — nothing pushes — so
 a read-only dispatcher's token carries it.
-On web and atui the PR/CI tools and `routine_propose` have bounded result cards rather than raw JSON: a PR's
+On web and awui-tui the PR/CI tools and `routine_propose` have bounded result cards rather than raw JSON: a PR's
 number, title and state with real check counts (failed and pending, where known), a short watch/rerun summary,
 a routine's name, cadence and accepted, declined, or waiting verdict. `shared/orchestration-card.ts` owns the
 parts for both clients. The server prefixes the same data record to the result text and marks it complete before
