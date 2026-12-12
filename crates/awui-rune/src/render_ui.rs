@@ -11,13 +11,13 @@
 
 use awui_client::Client;
 use awui_view::turns::HtmlRenderRef;
-use rune::{Color, El, Pixels, SurfaceFit, TextEdit, TextStyle, col, el, row, text};
+use rune::{El, Pixels, SurfaceFit, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
-use crate::theme::{self, Theme};
-use crate::ui::{hairline, icon, icons};
+use crate::ui::{icon, icons};
 use crate::State;
 use crate::github_ui;
+use crate::theme;
 
 /// The theme variables the web caller reads from `:root`'s computed styles (`THEME_VAR_NAMES`), the
 /// server's own allow-list in `render_routes::valid_theme`.
@@ -34,6 +34,9 @@ pub struct RenderState {
     pub error: Option<String>,
     /// The scratch editor the runtime hands a focus race; records nothing.
     pub scratch: TextEdit,
+    /// `(chat id, render id)` for the outstanding and most recently accepted capture. A new
+    /// request supersedes the old one; no other chat's worker can replace this result.
+    pub key: Option<(String, String)>,
 }
 
 /// One finished capture: real raster pixels, the page's own console, and the viewport it took.
@@ -43,11 +46,13 @@ pub struct Shot {
     pub width: u32,
     pub height: u32,
     pub appearance: &'static str,
+    /// The image store id returned by the server; never synthesized from the render id.
+    pub image_id: String,
 }
 
 impl Default for RenderState {
     fn default() -> Self {
-        RenderState { shot: None, busy: None, error: None, scratch: TextEdit::new("") }
+        RenderState { shot: None, busy: None, error: None, scratch: TextEdit::new(""), key: None }
     }
 }
 
@@ -77,6 +82,7 @@ impl RenderState {
                     Ok(_) => true, // the image fetch is already out; the shot lands with it
                     Err(error) => {
                         self.busy = None;
+                        self.shot = None;
                         self.error = Some(error);
                         true
                     }
@@ -89,7 +95,10 @@ impl RenderState {
                         self.error = None;
                         self.shot = Some(shot);
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => {
+                        self.shot = None;
+                        self.error = Some(error);
+                    }
                 }
                 true
             }
@@ -116,27 +125,8 @@ pub fn capture(client: &Client, chat_id: &str, render_id: &str, appearance: &'st
 /// a decode failure, never a fake frame.
 pub fn fetch_image(client: &Client, id: &str, console: Vec<String>, width: u32, height: u32, appearance: &'static str) -> Result<Shot, String> {
     let bytes = client.image(id).map_err(|e| e.to_string())?;
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().map_err(|e| format!("The preview image could not be decoded: {e}"))?;
-    let mut buf = vec![0; reader.output_buffer_size().ok_or("The preview image is too large")?];
-    let info = reader.next_frame(&mut buf).map_err(|e| format!("The preview image could not be read: {e}"))?;
-    let data = &buf[..info.buffer_size()];
-    let mut rgba = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-    match info.color_type {
-        png::ColorType::Rgba => rgba.extend_from_slice(data),
-        png::ColorType::Rgb => for px in data.chunks_exact(3) { rgba.extend_from_slice(&[px[0], px[1], px[2], 255]); },
-        png::ColorType::Grayscale => for g in data { rgba.extend_from_slice(&[*g, *g, *g, 255]); },
-        png::ColorType::GrayscaleAlpha => for px in data.chunks_exact(2) { rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]); },
-        png::ColorType::Indexed => return Err("The preview image is not a raster the renderer can draw".into()),
-    }
-    // A mismatched byte count decodes to the empty handle, which draws nothing; the decode
-    // above already proved the frame, so the length check is the only guard needed.
-    if rgba.len() != (info.width as usize) * (info.height as usize) * 4 || rgba.is_empty() {
-        return Err("The preview image was empty".into());
-    }
-    let pixels = Pixels::from_rgba(info.width, info.height, rgba);
-    Ok(Shot { pixels, console, width, height, appearance })
+    let (_, _, pixels) = decode_png(&bytes)?;
+    Ok(Shot { pixels, console, width, height, appearance, image_id: id.to_string() })
 }
 
 // ---- the window's presses ----
@@ -154,6 +144,9 @@ pub fn check_appearance(s: &mut State, render: &HtmlRenderRef) {
     let render_id = render.id.clone();
     s.render_ui.busy = Some("capture");
     s.render_ui.error = None;
+    s.render_ui.key = Some((session.chat_id.clone(), render.id.clone()));
+    s.render_ui.shot = None;
+    let key = s.render_ui.key.clone().expect("the capture key was just assigned");
     let (tx, rx) = std::sync::mpsc::channel();
     s.render_rx = Some(rx);
     std::thread::spawn(move || {
@@ -166,7 +159,7 @@ pub fn check_appearance(s: &mut State, render: &HtmlRenderRef) {
             },
             Err(error) => RenderReply::Captured(Err(error)),
         };
-        let _ = tx.send(reply);
+        let _ = tx.send((key, reply));
     });
 }
 
@@ -184,12 +177,44 @@ fn theme_vars(s: &State) -> Vec<(&'static str, String)> {
     .collect()
 }
 
+/// Decode the bytes the image store returns into Rune pixels. Only a server-issued image id
+/// is retained by `fetch_image`; this only decodes validated server-returned raster bytes.
+fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Pixels), String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| format!("The preview image could not be decoded: {e}"))?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("The preview image is too large")?];
+    let info = reader.next_frame(&mut buf).map_err(|e| format!("The preview image could not be read: {e}"))?;
+    let data = &buf[..info.buffer_size()];
+    let mut rgba = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+    match info.color_type {
+        png::ColorType::Rgba => rgba.extend_from_slice(data),
+        png::ColorType::Rgb => for px in data.chunks_exact(3) { rgba.extend_from_slice(&[px[0], px[1], px[2], 255]); },
+        png::ColorType::Grayscale => for g in data { rgba.extend_from_slice(&[*g, *g, *g, 255]); },
+        png::ColorType::GrayscaleAlpha => for px in data.chunks_exact(2) { rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]); },
+        png::ColorType::Indexed => return Err("The preview image is not a raster the renderer can draw".into()),
+    }
+    if rgba.len() != (info.width as usize) * (info.height as usize) * 4 || rgba.is_empty() {
+        return Err("The preview image was empty".into());
+    }
+    Ok((info.width, info.height, Pixels::from_rgba(info.width, info.height, rgba)))
+}
+
+/// Fold a reply only if it still belongs to the page in flight. A worker for a request
+/// that finished earlier must not replace this page or leave it stuck in its busy state.
+pub fn receive_state(state: &mut RenderState, key: (&str, &str), reply: RenderReply) -> bool {
+    if state.key.as_ref().is_none_or(|active| active.0 != key.0 || active.1 != key.1) { return false; }
+    let changed = state.apply(reply);
+    if state.busy.is_none() { state.key = None; }
+    changed
+}
+
 /// Fold one worker reply; the window's `poll` calls this each frame it holds a receiver.
 pub fn receive(s: &mut State) -> bool {
     let Some(rx) = &s.render_rx else { return false };
     match rx.try_recv() {
-        Ok(reply) => {
-            let changed = s.render_ui.apply(reply);
+        Ok((key, reply)) => {
+            let changed = receive_state(&mut s.render_ui, (&key.0, &key.1), reply);
             s.render_rx = None;
             changed
         }
@@ -197,6 +222,7 @@ pub fn receive(s: &mut State) -> bool {
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
             s.render_rx = None;
             s.render_ui.busy = None;
+            s.render_ui.key = None;
             true
         }
     }
@@ -209,38 +235,40 @@ pub fn receive(s: &mut State) -> bool {
 pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
     let t = &s.theme;
     let capture_action = PaneAction::Capture { chat_id: chat_id.to_string(), render_id: render.id.clone() };
-    let busy = s.render_ui.busy == Some("capture");
+    let current = s.render_ui.key.as_ref().is_some_and(|key| key.0 == chat_id && key.1 == render.id);
+    let busy = current && s.render_ui.busy == Some("capture");
+    let shot = if current { s.render_ui.shot.as_ref() } else { None };
+    let error = if current { s.render_ui.error.as_ref() } else { s.render_ui.busy.is_none().then_some(s.render_ui.error.as_ref()).flatten() };
     let mut column = col().key(format!("render-preview-{}", render.id)).w_full().gap(8.0);
     let mut tools = row().key("render-preview-tools").w_full().gap(8.0).center_y();
     let b = Button::new(if busy { "Checking appearance…" } else { "Check appearance" })
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .on_press(move |st: &mut State| capture_action.clone().run(st))
+        .on_press(move |st: &mut State, tx: &mut rune::Tx| capture_action.clone().run(st, tx))
         .build(&s.kit)
         .key(format!("render-check-{}", render.id))
         .opacity(if s.render_ui.busy.is_some() { 0.45 } else { 1.0 });
     tools = tools.child(crate::ripple::on(b, &format!("render-check-{}", render.id), 8.0, t.text, 0.12));
     tools = tools.child(el().grow(1.0));
-    if let Some(shot) = &s.render_ui.shot {
-        let url = format!("/api/images/{}", render.id);
-        let _ = url;
-        let open = PaneAction::Open { image_id: shot_key(s) };
+    if let Some(shot) = shot {
+        let base = s.session.as_ref().filter(|session| session.chat_id == chat_id).map(|session| session.base.trim_end_matches('/')).unwrap_or("");
+        let open = PaneAction::Open { url: format!("{base}/api/images/{}", shot.image_id) };
         let b = Button::new("Open in browser")
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
-            .on_press(move |st: &mut State| open.clone().run(st))
+            .on_press(move |st: &mut State, tx: &mut rune::Tx| open.clone().run(st, tx))
             .build(&s.kit)
             .key(format!("render-open-{}", render.id));
         tools = tools.child(crate::ripple::on(b, &format!("render-open-{}", render.id), 8.0, t.text, 0.12));
         tools = tools.child(text(format!("{} × {}", shot.width, shot.height)).font(theme::label()).color(t.muted));
     }
     column = column.child(tools);
-    if let Some(error) = &s.render_ui.error {
+    if let Some(error) = error {
         column = column.child(github_ui::notice(t, &format!("render-error-{}", render.id), error, t.danger));
-    } else if s.render_ui.busy.is_some() {
+    } else if current && s.render_ui.busy.is_some() {
         column = column.child(row().key("render-loading").gap(8.0).center_y().child(icon("render-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("Capturing the page…").font(theme::small()).color(t.muted)));
     }
-    if let Some(shot) = &s.render_ui.shot {
+    if let Some(shot) = shot {
         // The captured page at its own aspect ratio, centred: a real raster, never a re-render.
         column = column.child(
             el().key(format!("render-shot-{}", render.id)).w_full().radius(8.0).clip_rounded(8.0).border(1.0, t.hairline())
@@ -259,46 +287,78 @@ pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
     column
 }
 
-/// The image id the shot's "Open in browser" opens, from the last capture.
-fn shot_key(s: &State) -> String {
-    s.render_ui.shot.as_ref().map_or(String::new(), |_| String::new())
-}
-
 /// The preview's own actions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneAction {
     Capture { chat_id: String, render_id: String },
-    Open { image_id: String },
+    Open { url: String },
 }
 
 impl PaneAction {
-    fn run(self, s: &mut State) {
+    fn run(self, s: &mut State, tx: &mut rune::Tx) {
         match self {
             PaneAction::Capture { render_id, .. } => {
                 let render = HtmlRenderRef { id: render_id, title: String::new(), height: 0.0, heights: None, extra: Default::default() };
                 check_appearance(s, &render);
             }
-            PaneAction::Open { .. } => {}
+            PaneAction::Open { url } => {
+                if let Err(error) = tx.open_url(&url) {
+                    s.render_ui.error = Some(format!("Could not open the captured page: {error}"));
+                }
+            }
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: TextStyle, _: Color) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn reference() -> CaptureRef {
-        CaptureRef { id: "abc123".to_string(), console: vec!["hello".into()], width: 1280, height: 900 }.with_id("abc123")
+        CaptureRef { id: "abc123".to_string(), console: vec!["hello".into()], width: 1280, height: 900 }
     }
 
-    impl CaptureRef {
-        fn with_id(mut self, id: &str) -> Self {
-            self.id = id.to_string();
-            self
-        }
+    #[test]
+    fn a_late_capture_from_another_page_cannot_poison_the_current_one() {
+        let mut state = RenderState::default();
+        state.key = Some(("chat-a".into(), "page-new".into()));
+        state.busy = Some("capture");
+        assert!(!receive_state(&mut state, ("chat-b", "page-old"), RenderReply::Captured(Err("late".into()))));
+        assert_eq!(state.key, Some(("chat-a".into(), "page-new".into())));
+        assert_eq!(state.busy, Some("capture"));
+        assert_eq!(state.error, None);
+        assert!(receive_state(&mut state, ("chat-a", "page-new"), RenderReply::Captured(Err("This page is not in the chat".into()))));
+        assert_eq!(state.busy, None);
+        assert!(state.key.is_none());
+        assert_eq!(state.error.as_deref(), Some("This page is not in the chat"));
+    }
+
+    #[test]
+    fn open_preview_in_browser_opens_the_capture_url_through_rune() {
+        let mut state = State::new();
+        state.session = Some(crate::session::Session::recorded("http://127.0.0.1:4783/", "chat-a", serde_json::json!({"chatId":"chat-a"})));
+        let reference = HtmlRenderRef { id: "page-a".into(), title: String::new(), height: 0.0, heights: None, extra: Default::default() };
+        state.render_ui.key = Some(("chat-a".into(), reference.id.clone()));
+        state.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 800, height: 720, appearance: "light", image_id: "actual-image".into() });
+        let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &HtmlRenderRef { id: "page-a".into(), title: String::new(), height: 0.0, heights: None, extra: Default::default() }), (760.0, 240.0), rune::Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.click("render-open-page-a");
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.take_url_requests(), ["http://127.0.0.1:4783/api/images/actual-image"]);
+        assert!(runtime.state.render_ui.error.is_none());
+    }
+
+    #[test]
+    fn malformed_preview_image_clears_the_previous_shot() {
+        let mut state = RenderState::default();
+        state.busy = Some("image");
+        state.key = Some(("chat-a".into(), "page-a".into()));
+        state.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 800, height: 720, appearance: "light", image_id: "outdated-picture".into() });
+        assert!(receive_state(&mut state, ("chat-a", "page-a"), RenderReply::Image(Err("invalid image".into()))));
+        assert!(state.key.is_none());
+        assert_eq!(state.error.as_deref(), Some("invalid image"));
+        assert!(state.busy.is_none());
+        assert!(state.shot.is_none());
     }
 
     #[test]
@@ -334,7 +394,7 @@ mod tests {
         let mut state = RenderState::default();
         state.error = Some("stale".into());
         let pixels = Pixels::from_rgba(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]);
-        state.apply(RenderReply::Image(Ok(Shot { pixels, console: vec![], width: 2, height: 2, appearance: "dark" })));
+        state.apply(RenderReply::Image(Ok(Shot { pixels, console: vec![], width: 2, height: 2, appearance: "dark", image_id: "img1".into() })));
         let shot = state.shot.as_ref().unwrap();
         assert_eq!((shot.width, shot.height), (2, 2));
         assert_eq!(shot.appearance, "dark");
@@ -354,7 +414,7 @@ mod tests {
     // shared client on top, one capture → image fetch sequence over real bytes.
     #[test]
     fn the_capture_image_sequence_roundtrips_over_real_http() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         // A 1×2 red/green PNG, the smallest real raster the route's image store would hold.
         let png = sample_png();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -388,6 +448,7 @@ mod tests {
         assert_eq!((shot.width, shot.height), (1, 2));
         assert_eq!(shot.console, ["page log"]);
         assert_eq!(shot.appearance, "dark");
+        assert_eq!(shot.image_id, "img1");
         server.join().unwrap();
     }
 
@@ -408,7 +469,9 @@ mod tests {
         String::from_utf8(input[..end].to_vec()).unwrap()
     }
 
-    /// A 1×2 RGBA PNG (red over green), hand-assembled once so the roundtrip reads real bytes.
+
+
+    /// A 1×2 red/green PNG, hand-assembled once so the roundtrip reads real bytes.
     fn sample_png() -> Vec<u8> {
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, 1, 2);

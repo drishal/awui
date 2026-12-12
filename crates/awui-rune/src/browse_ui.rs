@@ -38,7 +38,7 @@ pub fn filters(s: &State) -> El {
     body = body.child(heading);
     for group in HIDE_GROUPS.iter().copied() {
         let count = match group { HideGroup::Sleeping => hide_counts.sleeping, HideGroup::DefaultBranch => hide_counts.default_branch, HideGroup::Automation => hide_counts.automation, HideGroup::Agent => hide_counts.agent, HideGroup::Bot => hide_counts.bot };
-        body = body.child(row().key(format!("hide-{group:?}")).w_full().h(32.0).radius(8.0).px(10.0).gap(7.0).center_y().role("checkbox").label(format!("{}; {}", hide_label(group), awui_view::sidebar_filter::hide_hint(group))).checked(s.nav.hide.contains(&group)).focusable(true).fill(if s.nav.hide.contains(&group) { t.active() } else { t.hover() }).hover(t.active()).on_press(move |s| session_nav::toggle_hide(s, group))
+        body = body.child(row().key(format!("hide-{group:?}")).w_full().h(32.0).radius(8.0).px(10.0).gap(7.0).center_y().role("checkbox").label(format!("{}; {}", hide_label(group), awui_view::sidebar_filter::hide_hint(group))).checked(s.nav.hide.contains(&group)).focusable(true).fill(if s.nav.hide.contains(&group) { t.active() } else { t.hover() }).hover(t.active()).on_press(move |s: &mut State| session_nav::toggle_hide(s, group))
             .child(icon("hide-check", if s.nav.hide.contains(&group) { icons::CHECK_SQUARE } else { icons::CIRCLE }, 14.0, t.muted))
             .child(text(hide_label(group)).font(theme::small()).color(t.text).grow(1.0))
             .child(text(count.to_string()).font(theme::label()).color(t.muted)));

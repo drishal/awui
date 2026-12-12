@@ -277,7 +277,7 @@ fn show_tab(s: &State) -> El {
         .leading(icon("copy", if p.copied { icons::CHECK } else { icons::COPY }, 12.0, t.text_2))
         .build(&s.kit)
         .key("pairing-copy")
-        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.computers.pairing.copied = true;
             tx.copy(copy_text.clone());
         });

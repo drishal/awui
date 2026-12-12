@@ -68,7 +68,7 @@ pub fn bar(s: &State) -> Option<El> {
     // A rounded pill on the chat column (never a square strip), centred in a transparent wrapper so the transcript scrolls visibly beside it.
     let pill = row().key(key).role("button").label(awui_view::sticky_prompt::sticky_label(ordinal as f64 + 1.0, &line))
         .focusable(true).w_full().max_w(crate::ui::CHAT_COL).h(32.0).px(12.0).gap(8.0).center_y().radius(16.0).fill(th.dock()).border(1.0, th.hairline_strong()).hover(th.hover())
-        .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_into_view_in("transcript", format!("turn-{click}")))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_into_view_in("transcript", format!("turn-{click}")))
         .child(row().px(6.0).py(1.0).radius(8.0).fill(th.surface).child(text(format!("#{}", ordinal + 1)).font(theme::label()).color(th.muted)))
         .child(text(line).font(theme::small()).color(th.text_2).truncate().grow(1.0).min_w(0.0));
     Some(row().key(format!("sticky-wrap-{id}")).w_full().justify_center().pt(6.0).px(12.0)
@@ -94,6 +94,6 @@ pub fn tick(s: &State, at: usize, turn: &Turn, active: bool) -> El {
     let id = turn.id.clone();
     row().key(key).w(26.0).h(12.0).pr(4.0).center_y().items_end().role("button")
         .label(format!("Turn {}: {label}", at + 1)).focusable(true).hover(th.accent.alpha(0.13))
-        .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_into_view_in("transcript", format!("turn-{id}")))
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_into_view_in("transcript", format!("turn-{id}")))
         .child(el().w(if active { 18.0 } else { 12.0 }).h(3.0).radius(2.0).fill(if active { th.accent } else { th.hairline_strong() }))
 }

@@ -146,7 +146,7 @@ pub(crate) fn copy_icon(s: &State, key: String, path: Glyph, label: &str, done: 
     let feedback = s.copy_state(&key);
     let name = s.copy_button_label(&key, label, done);
     let control = ghost_icon(key.clone(), if feedback == Some(false) { icons::X } else if feedback == Some(true) { icons::CHECK } else { path }, &name, t)
-        .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| {
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
             let key = key.clone();
             tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
         });
@@ -479,7 +479,7 @@ pub(crate) fn copy_text_button(s: &State, key: String, label: &str, done: &str, 
     let t = &s.theme;
     let shown = s.copy_button_label(&key, label, done);
     row().key(format!("text-{key}")).role("button").label(shown.clone()).focusable(true).h(28.0).px(12.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
-        .on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| {
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
             let key = key.clone();
             tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
         })
@@ -1153,7 +1153,7 @@ pub fn button_tx(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl F
         .border(1.0, edge)
         .motion(theme::PRESS)
         .press_scale(0.97)
-        .on_press_tx(on_press)
+        .on_press(rune::TxHandler::new(on_press))
         .child(text(label).font(rune::TextStyle::new(13.5, 600.0).lh(18.0)).color(ink))
 }
 

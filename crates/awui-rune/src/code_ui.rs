@@ -431,7 +431,7 @@ pub(crate) fn file_panel(s: &State, width: f32) -> El {
         for (i, path) in files.iter().take(500).enumerate() {
             list = list.child(row().key(format!("project-file-{i}")).w_full().h(38.0).px(10.0).gap(9.0).radius(8.0).center_y()
                 .role("button").label(format!("Open {path}")).focusable(true).hover(t.hover())
-                .on_press_tx(move |s: &mut State, _tx| {
+                .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
                     let path = s.project_files.as_ref().and_then(|f| f.get(i)).cloned().unwrap_or_default();
                     if !path.is_empty() { s.read_file(&path); }
                 })
@@ -480,9 +480,27 @@ fn file_head(p: &opencode_ui::palette::Pal, path: &str, _status: FileStatus, add
 pub(crate) fn review_panel(s: &State, width: f32) -> El {
     let t = &s.theme;
     let pal = palette(t);
-    let body = opencode_code_view::DiffViewer::<State>::new("review-diff", |s| &s.review_pane.doc, |s| &mut s.review_pane.doc)
-        .file_header(file_head)
-        .build(s, &pal);
+    // The companion no longer re-exports its header customization on `DiffViewer`. Use the kit
+    // view over the same document so awui's existing icon/theme header remains the drawn one.
+    let body = rune_kit::diff::DiffView::<State>::new(|s| &s.review_pane.doc.state, |s| &mut s.review_pane.doc.state)
+        .key("review-diff")
+        .code_font(opencode_code_view::CodeLook::new(&pal).mono)
+        .syntax_theme(pal.syntax.syntax(rune_kit::syntax::SyntaxTheme::from_kit(&opencode_ui::palette::kit(&pal)), pal.diff_add, pal.diff_del))
+        .file_header(move |s, file, collapsed| {
+            let Some(f) = s.review_pane.doc.files().get(file) else { return el() };
+            file_head(&pal, f.path(), f.status, f.additions(), f.deletions())
+                .role("button")
+                .label(if collapsed { "Expand file" } else { "Collapse file" })
+                .expanded(!collapsed)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    tx.instant();
+                    let doc = &mut s.review_pane.doc;
+                    let sticky = doc.sticky_file() == Some(file);
+                    doc.state.set_collapsed(file, !doc.state.collapsed(file));
+                    if sticky { doc.state.scroll_to_file(file, tx); }
+                })
+        })
+        .build(s, &opencode_ui::palette::kit(&pal));
     let files = review_files(&s.turns);
     let counts = format!("{} files · +{} −{}", files.len(), files.iter().map(|f| f.change.added).sum::<u32>(), files.iter().map(|f| f.change.removed).sum::<u32>());
     let controls = row().key("review-meta").w_full().h(36.0).px(12.0).gap(8.0).center_y()
@@ -553,8 +571,12 @@ use crate::fixture;
         assert_eq!((doc.files()[0].path(), doc.files()[1].path()), ("src/main.rs", "src/appearance.rs"));
         let totals = doc.files().iter().fold((0, 0), |(a, d), f| (a + f.additions(), d + f.deletions()));
         assert_eq!(totals, (9, 2));
-        assert!(doc.files()[1].expandable(), "the entire added file can expand its context");
-        assert!(doc.files()[1].text(rune_kit::diff::Side::New).is_some());
+        // The current document stores whole-file text separately from patch-only source descriptions;
+        // its expansion API includes those attached buffers (`FileDiff::strip_sources` docs).
+        assert!(doc.state.can_expand(1), "the entire added file can expand its context");
+        let new_text = doc.state.attached_text(1).expect("whole new-file text retained");
+        assert!(new_text.starts_with("//! Appearance tokens for the file viewer."));
+        assert_eq!(doc.side_line(1, rune_kit::diff::Side::New, 6), Some("// Syntax colours come from the active scheme."));
     }
 
     #[test]

@@ -364,7 +364,7 @@ struct State {
     review_ui: review_threads_ui::ReviewState,
     review_rx: Option<std::sync::mpsc::Receiver<review_threads_ui::ReviewReply>>,
     render_ui: render_ui::RenderState,
-    render_rx: Option<std::sync::mpsc::Receiver<render_ui::RenderReply>>,
+    render_rx: Option<std::sync::mpsc::Receiver<((String, String), render_ui::RenderReply)>>,
     term: terminal_ui::TermState,
     term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
@@ -2523,16 +2523,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     // The preview's worker: the capture's reference, then the image bytes, decoded on the worker.
-    if let Some(rx) = &s.render_rx {
-        match rx.try_recv() {
-            Ok(reply) => {
-                s.render_rx = None;
-                s.render_ui.apply(reply);
-                changed = true;
-            }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
-        }
-    }
+    if render_ui::receive(s) { changed = true; }
+    if s.render_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if let Some(rx) = &s.github_rx {
         match rx.try_recv() {
             Ok((kind, result)) => {

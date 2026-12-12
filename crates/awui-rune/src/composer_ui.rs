@@ -427,7 +427,7 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
                     .label(format!("{kind_word}: {}{}", e.label, counts.clone().unwrap_or_default()))
                     .focusable(true)
                     .hover(t.hover())
-                    .on_press_tx(move |st: &mut State, tx: &mut rune::Tx| {
+                    .on_press(move |st: &mut State, tx: &mut rune::Tx| {
                         if let Some(path) = &path {
                             st.read_file(path);
                             return;
@@ -572,7 +572,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     // permission as its shield alone and drops the context figure; 3 drops the branch, 4 drops the attach button and shortens the model name. The chips and Send never go
     let tier = tier_for(ui::chat_width());
     if tier <= 3 {
-        bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t).on_press_tx(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
+        bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t).on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
     }
     // The screenshot capture is not wired on the native host yet, so its button stays hidden rather than
     // inert (the parity audit's rule: no Attach affordance that nothing answers).
@@ -595,13 +595,13 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         if steer {
             bar = bar
                 .child(el().w(10.0))
-                .child(segment(t, "steer", "Steer", true).on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Steer, tx)));
+                .child(segment(t, "steer", "Steer", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Steer, tx)));
         }
         if follow {
             let pad = if steer { 0.0 } else { 10.0 };
             bar = bar
                 .child(el().w(pad))
-                .child(segment(t, "followup", "Follow-up", true).on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::FollowUp, tx)));
+                .child(segment(t, "followup", "Follow-up", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::FollowUp, tx)));
         }
         bar = bar.child(el().w(8.0));
     } else {
@@ -824,7 +824,7 @@ fn send_button(s: &State) -> El {
     } else {
         let b = btn
             .fill(t.accent)
-            .on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
+            .on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
             .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
         crate::ripple::on(b, "composer-send", 20.0, t.accent_fg, 0.30)
     }
