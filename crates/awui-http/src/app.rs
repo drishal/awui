@@ -4928,7 +4928,7 @@ async fn create_terminal(
     if let Some(extra) = body.as_object().and_then(|object| {
         object
             .keys()
-            .find(|key| !matches!(key.as_str(), "cols" | "rows" | "computer" | "computerCwd" | "clientRequestId"))
+            .find(|key| !matches!(key.as_str(), "cols" | "rows"))
     }) {
         return error_response(
             StatusCode::BAD_REQUEST,
