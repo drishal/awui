@@ -148,6 +148,10 @@ impl Adapter for Instance {
     fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { self.adapter.hidden_session_ids() }
     fn hide_session(&self, id: &str) { self.adapter.hide_session(id); }
     fn replays_on_open(&self) -> bool { self.adapter.replays_on_open() }
+    fn held_elsewhere(&self, native_id: &str) -> Result<bool, String> {
+        if self.refusal.is_some() { return Err("the harness shares its agent folder with another configured harness".into()) }
+        self.adapter.held_elsewhere(native_id)
+    }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<serde_json::Value> {
         if self.refusal.is_some() { Vec::new() } else { self.adapter.history(cwd, native_id) }
     }
