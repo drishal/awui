@@ -99,6 +99,28 @@ async fn local_decision_answers_persist_before_the_question_closes(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn resident_agent_resumes_one_hidden_ordinary_chat_per_name() {
+    let app=start().await;let token=token(&app);
+    // First use creates the once-only chat: a fresh hidden ordinary chat on the caller's
+    // harness, named by a real native session id rather than an invented one.
+    let (status,first)=call(&app,&token,"resident_agent",json!({"name":"watcher","prompt":"Inspect the parser"})).await;
+    assert_eq!(status,200,"{first}");
+    let native=first["data"]["nativeId"].as_str().unwrap_or("").to_string();
+    assert!(native.starts_with("fake:")&&native.len()>"fake:".len(),"{first}");
+    // The same engine dispatch answers the store-backed listing with the same identity.
+    let (status,list)=call(&app,&token,"resident_agent",json!({})).await;
+    assert_eq!(status,200,"{list}");
+    assert!(list["data"]["residents"].as_array().is_some_and(|rows|rows.iter().any(|row|row["name"]=="watcher"&&row["nativeId"]==native)),"{list}");
+    // Second use resumes the same session, never a second writer per call.
+    let (status,again)=call(&app,&token,"resident_agent",json!({"name":"watcher","prompt":"Continue"})).await;
+    assert_eq!(status,200,"{again}");
+    assert_eq!(again["data"]["nativeId"],native);
+    // The store persists the binding: a fresh engine reads the same record back.
+    let store=std::fs::read_to_string(app.root.join("state/orchestration/residents.json")).unwrap_or_default();
+    assert!(store.contains("watcher")&&store.contains(&native),"{store}");
+    std::fs::remove_dir_all(app.root.clone()).unwrap();
+}
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn decision_denial_has_a_reason_and_leaves_a_refused_card_pending(){
     let app=start().await;let parent=token(&app);
     let (_,started)=call(&app,&parent,"delegate_task",json!({"brief":"ask before making the choice"})).await;
