@@ -1,6 +1,6 @@
 // Generates the HTTP route table used as the contract suite's coverage meter.
-// The server has no route manifest, so this reads the Express calls in app.ts
-// (and the mesh sub-router). A line-level parser is enough here: every route is
+// The server has no route manifest, so this reads the Express calls in app.ts.
+// A line-level parser is enough here: every route is
 // `app.<method>("<path>", ...)`, sometimes with an array of paths. The flags
 // come from the route call itself, so a helper defined beside it cannot mark a
 // neighbouring route. The generated JSON is checked in for review.
@@ -10,7 +10,6 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "../..");
 const sources = [
   { file: "src/server/app.ts", receiver: "app", prefix: "" },
-  { file: "src/server/mesh/routes.ts", receiver: "router", prefix: "/api/mesh" },
 ];
 
 /** End of the route's call expression, ignoring parentheses inside strings and comments. */

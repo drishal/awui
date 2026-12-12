@@ -8,10 +8,7 @@
 // settle, so an idle child can be reaped like any other chat. A cancel bumps the task's
 // generation first, which drops late events from the run that was stopped.
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { createHandoffBundle, snapshotWorkingTree, transcriptDigest, uploadHandoff, type HandoffSnapshot } from "../mesh/handoff.js";
 import { isApproval } from "../../shared/approval.js";
 import { orchestrationCardText } from "../../shared/orchestration-card.js";
 import { cadenceLabel, cadenceProblem } from "../../shared/routine-schedule.js";
@@ -47,11 +44,6 @@ import {
   threadReadSchema,
   threadSendSchema,
   threadWaitSchema,
-  peerFilesSchema,
-  peerHandoffSchema,
-  meshPeerAddSchema,
-  meshPeerPairSchema,
-  meshPeerSyncConfigSchema,
   requestDecisionSchema,
   memoryProposeSchema,
   routineProposeSchema,
@@ -92,12 +84,6 @@ import { pushBranch, createPullRequest } from "../github.js";
 import { MEM_REQUEST_PREFIX, looksSecret, type MemoryProposal } from "../boards/bot-memory.js";
 import { checkSpend, emptySpend, foldUsage as foldSpendUsage, raiseOrStop, startOfDayUtc, type BotSpend } from "../boards/budgets.js";
 import { botChatContract } from "../boards/context.js";
-import type { AuditEntry } from "../mesh/audit.js";
-import type { PeerConnection, PeerManager } from "../mesh/manager.js";
-import { PeerHarnessAdapter } from "../mesh/peer-adapter.js";
-import { nodeIdOf } from "../mesh/identity.js";
-import type { MeshPeerEntry } from "../mesh/peer-store.js";
-import { meshPeerSchema } from "../user-config.js";
 import type { AgentProfileConfig } from "../config.js";
 import { denial, formatElapsed, firstLine, isReviewed, MAX_ERROR_CHARS, MAX_RESULT_CHARS, MAX_TITLE_CHARS, viewOf, type StoredTask, type TaskScope } from "./types.js";
 import { GATE_REQUEST_PREFIX, DecisionStore, decisionViewOf, gateRequestOf, type StoredDecision } from "./decisions.js";
@@ -121,13 +107,6 @@ interface BotCaps {
 
 /** How long a cancel waits for the child to settle before it says so. */
 const CANCEL_SETTLE_MS = 5_000;
-/**
- * The request id of a pairing card. `dc-` makes it a gate id the ordinary answer route takes,
- * and the rest can never collide with a StoredDecision's hex id — the decisions' own gate
- * falls through untouched.
- */
-const MESH_PAIR_REQUEST_PREFIX = "dc-mesh-pair-";
-
 /**
  * The request id of a PR tool's approval card (pr_create, ci_rerun). It carries the same
  * `dc-` prefix the ordinary answer route takes, and its own tail so it can never collide
@@ -163,25 +142,8 @@ function environmentSecrets(): string[] {
   return values;
 }
 
-/** One pairing card in flight: the link it was raised over, the key and SAS it showed, and the person's verdict once given. */
-interface MeshPairPending {
-  chatId: string;
-  peer: string;
-  connection: PeerConnection;
-  serverKey: Buffer;
-  /** The SAS the card showed; a later handshake must derive the same one or nothing is pinned. */
-  sas: string;
-  answer: "approve" | "deny" | null;
-  wake: (() => void) | null;
-}
-
 /** A task's last answer line is announced only when the line itself changes. */
 const ACTIVITY_LINE = 300;
-
-/** Whether two peer entries name the same way to reach one machine (the fields add saves). */
-function sameTransport(a: MeshPeerEntry, b: MeshPeerEntry): boolean {
-  return a.tls === b.tls && a.ssh === b.ssh && a.docker === b.docker && a.awui_path === b.awui_path;
-}
 
 export interface OrchestratorDeps {
   chats: ChatManager;
@@ -256,34 +218,6 @@ export interface OrchestratorDeps {
    * saying they are not wired, and the read tools answering without them.
    */
   prWatches?: () => PrWatches | undefined;
-  /**
-   * The mesh peers a delegation may name (manager.ts). Absent, or with enabled() false,
-   * leaves every peer task refused with mesh_off; the rest of the shape is config.yml's
-   * `mesh:` block, read at each use so a file change applies without a restart.
-   */
-  peers?: {
-    manager: PeerManager;
-    enabled: () => boolean;
-    chats: () => "lead-only" | "all";
-    maxRemoteTasks: () => number;
-    /**
-     * The owner's half of the mesh, for the add/pair/sync tools: the same
-     * peers.json store the Settings dialog writes, and the config.yml writer.
-     * Absent leaves those tools answering that administration is not wired.
-     */
-    admin?: {
-      saved: { list(): Promise<MeshPeerEntry[]>; add(entry: unknown): Promise<void> };
-      localName: () => string;
-      syncConfig: (names?: string[]) => Promise<{ moved: string[]; kept: { name: string; reason: string }[]; unknown: string[] }>;
-    };
-    /**
-     * The mesh audit log (mesh/audit.ts): one line per add and per pairing attempt, so a pin
-     * made while the owner was not at the keyboard is still readable in `awui peer log`.
-     * Absent skips the entries. Never carries a SAS — the digits are for the confirmation
-     * card alone, and the log is not a channel to leak them into.
-     */
-    audit?: { append(entry: Omit<AuditEntry, "ts">): Promise<void> };
-  };
 }
 
 export class Orchestrator {
@@ -372,16 +306,6 @@ export class Orchestrator {
         return this.threadSend(caller, threadSendSchema.parse(args));
       case "thread_read":
         return this.threadRead(caller, threadReadSchema.parse(args));
-      case "peer_files":
-        return this.peerFiles(caller, peerFilesSchema.parse(args));
-      case "peer_handoff":
-        return this.peerHandoff(caller, peerHandoffSchema.parse(args));
-      case "mesh_peer_add":
-        return this.meshPeerAdd(caller, meshPeerAddSchema.parse(args));
-      case "mesh_peer_pair":
-        return this.meshPeerPair(caller, meshPeerPairSchema.parse(args));
-      case "mesh_peer_sync_config":
-        return this.meshPeerSyncConfig(caller, meshPeerSyncConfigSchema.parse(args));
       case "request_decision":
         return this.requestDecision(caller, requestDecisionSchema.parse(args));
       case "pr_read":
@@ -410,11 +334,6 @@ export class Orchestrator {
 
   }
 
-
-  /** Peer work runs elsewhere, so no local mode name can prove its restriction. A read-only categorization must not omit the per-peer policy. */
-  private refusePeerDelegationIfReadOnly(caller: Chat, peer: string | undefined): void {
-    if (callerKind(caller) === "read-only-permission" && peer !== undefined) throw denial(403, "caller_read_only", "A read-only caller cannot start a remote task with write access; delegate to a local read-only worker");
-  }
 
   // ---- the tools ----------------------------------------------------------
 
@@ -917,19 +836,7 @@ export class Orchestrator {
   // ---- the tools ----------------------------------------------------------
 
   private async listProfiles(caller: Chat, args: { workspaceId?: string }): Promise<ToolOutput> {
-    return listProfiles(this.context(caller), args, { remainingDepth: this.remainingDepth(caller), remainingTasks: this.remainingTasks(caller), peerLine: this.peerLine() });
-  }
-
-  /**
-   * The one line a listing adds about mesh peers, from the configured inventory alone: no
-   * link is ever started to name a peer, and nothing is listed while the mesh is off.
-   */
-  private peerLine(): string | null {
-    const peers = this.deps.peers;
-    if (!peers || !peers.enabled()) return null;
-    const listed = peers.manager.peers();
-    if (listed.length === 0) return null;
-    return `Peers (mesh): ${listed.map((peer) => `${peer.name} (${peer.kind}${peer.pinned ? "" : ", not pinned"})`).join(", ")} — delegate_task with peer + peerCwd runs on that machine.`;
+    return listProfiles(this.context(caller), args, { remainingDepth: this.remainingDepth(caller), remainingTasks: this.remainingTasks(caller) });
   }
 
   private async status(caller: Chat, args: { taskId?: string }): Promise<ToolOutput> {
@@ -1122,12 +1029,6 @@ export class Orchestrator {
   /** Callers parked in request_decision, by server record id. */
   private readonly decisionWaiters = new Map<string, Set<() => void>>();
 
-  /**
-   * Pairing cards in flight, by request id — in memory only, never a stored record: a restart
-   * ends the wait (the route call died with it) and pins nothing, so no stale key ever waits to
-   * be pinned by an answer nobody gave.
-   */
-  private readonly meshPairs = new Map<string, MeshPairPending>();
   /** PR approval cards in flight (pr_create, ci_rerun), by request id. */
   private readonly prApprovals = new Map<string, PrApprovalPending>();
 
@@ -1780,11 +1681,10 @@ export class Orchestrator {
 
   /** Install the decision, PR-approval, and memory gates on a chat the manager registered. */
   private installGate(chat: Chat): void {
-    // A pairing card and a PR approval card are answered first — each pin or push is this
-    // orchestrator's own business, not a StoredDecision's — and everything else falls through
-    // to the decisions' gate unchanged.
+    // A PR approval card is answered first — a push or a re-run is this orchestrator's own
+    // business, not a StoredDecision's — and everything else falls through to the decisions' gate.
     chat.decisionGate = (requestId, outcome, answer, reason) =>
-      this.answerMeshPair(chat, requestId, answer) || this.answerPrApproval(chat, requestId, answer) || this.answerGate(chat, requestId, outcome, answer, reason);
+      this.answerPrApproval(chat, requestId, answer) || this.answerGate(chat, requestId, outcome, answer, reason);
     // A Remember-this card belongs to the bot whose thread raised it; a harness question is
     // never routed here (chat.answer only calls this for `mem-` ids).
     chat.memoryGate = (requestId, outcome, answer) => this.answerMemory(chat, requestId, answer, outcome);
@@ -1797,7 +1697,7 @@ export class Orchestrator {
    * The gate one PR tool's approval card answers: the person's Approve or Deny through the
    * ordinary request route wakes the parked pr_create or ci_rerun call. Only the chat that
    * raised the card may answer it, and only the first answer counts; anything else falls
-   * through so the mesh pair's gate (or the decisions' own) says what happened.
+   * through so the decisions' own gate says what happened.
    */
   private answerPrApproval(chat: Chat, requestId: string, answer: InteractionAnswer): boolean {
     if (!requestId.startsWith(PR_REQUEST_PREFIX)) return false;
@@ -1809,43 +1709,6 @@ export class Orchestrator {
     pending.answer = answer;
     pending.wake?.();
     return true;
-  }
-
-  /**
-   * The gate half a pairing card answers: the person's Approve or Deny through the ordinary
-   * request route wakes the parked `mesh_peer_pair` call. Only the chat that raised the card
-   * may answer it, and only the first answer counts; anything else falls through so the
-   * decisions' own gate (or the route's 409) says what happened.
-   */
-  private answerMeshPair(chat: Chat, requestId: string, answer: InteractionAnswer): boolean {
-    if (!requestId.startsWith(MESH_PAIR_REQUEST_PREFIX)) return false;
-    const pending = this.meshPairs.get(requestId);
-    if (!pending || pending.answer !== null) return false;
-    // Matched by chat id only: a pairing card is raised on the caller's own live chat, which has no session to resume by.
-    if (pending.chatId !== chat.chatId) return false;
-    // Deny and cancel are the same refusal here: neither pins anything.
-    pending.answer = answer.kind === "confirm" && answer.confirmed === true ? "approve" : "deny";
-    pending.wake?.();
-    return true;
-  }
-
-  /** Park until the person answers the pairing card, or the cap passes. No timer survives the answer. */
-  private waitForMeshPair(pending: MeshPairPending, waitMs: number): Promise<void> {
-    if (pending.answer !== null) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        pending.wake = null;
-        resolve();
-      };
-      pending.wake = () => {
-        if (pending.answer !== null) done();
-      };
-      const timer = setTimeout(done, Math.max(0, waitMs));
-      timer.unref?.();
-      // The card can have been answered between the first check and this registration.
-      pending.wake();
-    });
   }
 
   /** A decision id no live record carries. */
@@ -1953,349 +1816,6 @@ export class Orchestrator {
     if (mine.length >= limits.maxTasksPerChat) throw denial(429, "too_many_tasks", `A chat may start ${limits.maxTasksPerChat} delegated tasks`);
   }
 
-  /**
-   * The mesh gates every peer-naming call shares: the mesh on, a lead chat, one hop, and a
-   * peer the config names. A delegation adds its own checks on top (checkPeerTask); so does
-   * peer_files. Nothing here starts a link — the name is checked against the configured
-   * inventory, and the child chat's open (or the files call) is what connects.
-   */
-  private peerGate(caller: Chat, peerName: string): NonNullable<OrchestratorDeps["peers"]> {
-    const peers = this.deps.peers;
-    if (!peers || !peers.enabled()) throw denial(403, "mesh_off", "The mesh is turned off, so nothing can reach a peer (mesh.enabled in config.yml)");
-    if (peers.chats() === "lead-only" && (caller.lineage?.depth ?? 0) > 0) throw denial(403, "mesh_lead_only", "Only a top-level chat may use mesh peers (mesh.chats is lead-only)");
-    // A chat that arrived over the mesh, or a leader-side relay to a peer, never reaches another one.
-    if (caller.owner?.kind === "peer" || caller.adapter instanceof PeerHarnessAdapter) throw denial(403, "hop_limit", "A task that arrived over the mesh cannot reach another peer (max_hops is 1)");
-    if (!peers.manager.peers().some((peer) => peer.name.toLowerCase() === peerName.toLowerCase())) throw denial(422, "unknown_peer", `No mesh peer called "${peerName}" is configured`);
-    return peers;
-  }
-
-  /**
-   * The gate the owner-only mesh administration tools share: the mesh on, a
-   * top-level chat, and this node's own admin wiring. Stricter than peerGate on
-   * purpose — adding or pinning a machine is never a delegated child's call,
-   * whatever `mesh.chats` says, and a peer-owned chat can never do it.
-   */
-  private meshAdminGate(caller: Chat): { peers: NonNullable<OrchestratorDeps["peers"]>; admin: NonNullable<NonNullable<OrchestratorDeps["peers"]>["admin"]> } {
-    const peers = this.deps.peers;
-    if (!peers || !peers.enabled()) throw denial(403, "mesh_off", "The mesh is turned off, so no peer can be added or paired (mesh.enabled in config.yml)");
-    if ((caller.lineage?.depth ?? 0) > 0) throw denial(403, "mesh_lead_only", "Only a top-level chat may add or pair mesh peers");
-    if (caller.owner?.kind === "peer" || caller.adapter instanceof PeerHarnessAdapter) throw denial(403, "hop_limit", "A chat that arrived over the mesh cannot add or pair peers");
-    const admin = peers.admin;
-    if (!admin) throw denial(501, "mesh_admin_off", "Adding and pairing mesh peers is not wired on this server");
-    return { peers, admin };
-  }
-
-  /**
-   * `mesh_peer_add`: save one machine and make first contact to read its node
-   * id and SAS — never to pin. The key is pinned only by the person's Approve
-   * on the confirmation card mesh_peer_pair raises, so this tool cannot
-   * silently trust a host the user merely named, and the digits it reports
-   * are for the person to compare, never an argument to pass back.
-   */
-  private async meshPeerAdd(
-    caller: Chat,
-    args: { name: string; tls?: string; ssh?: string; docker?: string; awui_path?: string; inbound_policy?: string },
-  ): Promise<ToolOutput> {
-    const { peers, admin } = this.meshAdminGate(caller);
-    const parsed = meshPeerSchema.safeParse({
-      name: args.name,
-      ...(args.tls !== undefined ? { tls: args.tls } : {}),
-      ...(args.ssh !== undefined ? { ssh: args.ssh } : {}),
-      ...(args.docker !== undefined ? { docker: args.docker } : {}),
-      ...(args.awui_path !== undefined ? { awui_path: args.awui_path } : {}),
-      ...(args.inbound_policy !== undefined ? { inbound_policy: args.inbound_policy } : {}),
-    });
-    if (!parsed.success) throw denial(422, "invalid_request", `That is not a peer this node can take: ${parsed.error.issues[0]?.message ?? "invalid entry"}`);
-    const entry = parsed.data;
-    const existing = peers.manager.peers().find((peer) => peer.name.toLowerCase() === entry.name.toLowerCase());
-    // A retry after a failed first contact: the same machine, already saved and still unpinned,
-    // over the same transport is not a duplicate. The store would refuse a second save, so only
-    // the contact is retried. A pinned peer, a config.yml peer, or another transport still collides.
-    const savedSame = existing !== undefined && !existing.pinned ? (await admin.saved.list()).find((saved) => saved.name.toLowerCase() === entry.name.toLowerCase()) : undefined;
-    const retry = savedSame !== undefined && sameTransport(savedSame, entry);
-    if (existing && !retry) {
-      throw denial(409, "peer_exists", `A mesh peer called "${entry.name}" is already configured here${existing.pinned ? " and pinned" : ""}; choose another name, or remove it first`);
-    }
-    if (!retry) {
-      try {
-        await admin.saved.add(entry);
-      } catch (error) {
-        throw denial(409, "peer_not_saved", `The peer was not saved: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    // One line per add, whatever happens next: a machine that entered the inventory through a
-    // chat is visible in `awui peer log` even when no pin ever followed. The SAS never appears.
-    void peers.audit?.append({
-      peer: entry.name,
-      method: "mesh_peer_add",
-      decision: "allow",
-      outcome: retry ? "retried the saved entry's first contact" : "saved to peers.json",
-    });
-    const transport = entry.tls !== undefined ? `tls ${entry.tls}` : entry.ssh !== undefined ? `ssh ${entry.ssh}` : `docker ${entry.docker ?? ""}`;
-    let contact: { nodeId: string; sas: string; paired: boolean; policy: string } | null = null;
-    let contactError: string | null = null;
-    try {
-      const connection = await peers.manager.connect(entry.name, { tofu: true });
-      contact = { nodeId: nodeIdOf(connection.serverKey), sas: connection.sas, paired: connection.paired, policy: connection.policy };
-      connection.close();
-    } catch (error) {
-      contactError = error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500);
-      void peers.audit?.append({ peer: entry.name, method: "mesh_peer_add", decision: "error", outcome: `first contact failed: ${contactError}` });
-    }
-    const accept = `awui peer accept ${admin.localName()} --policy worker`;
-    const lines = [`Added "${entry.name}" to this node's saved peers (peers.json), reached over ${transport}.`];
-    if (contact !== null) {
-      lines.push(
-        `First contact: node ${contact.nodeId}, SAS ${contact.sas}${contact.paired ? ` (already accepted under policy ${contact.policy})` : ""}.`,
-        `To pin its key, call mesh_peer_pair with the name "${entry.name}" — the confirmation card that call raises shows the SAS for the person to compare with \`awui peer status\` on that machine and approve. The digits this conversation carries never authorize the pin.`,
-      );
-      if (!contact.paired) lines.push(`On ${entry.name}, its owner still runs (choosing the policy there): ${accept}`);
-    } else {
-      lines.push(
-        `First contact failed: ${contactError ?? "no answer"}. The peer is saved; check awui is running there with mesh.enabled true and its listener or SSH path reachable, then call this again with the same name to retry the contact.`,
-      );
-    }
-    lines.push(`To keep it in the file you version, call mesh_peer_sync_config (config.yml is written only when it is a plain, writable file).`);
-    return { text: lines.join("\n"), data: { peer: entry.name, transport, contact, ...(contactError !== null ? { contactError } : {}), accept } };
-  }
-
-  /**
-   * `mesh_peer_pair`: pin a key only after the person approves a confirmation card carrying
-   * the SAS this node derives. The digits never travel through the model: the card is raised
-   * on the caller's own chat through the same approval machinery a harness question uses, and
-   * only its Approve pins — a `sas` argument in the call is ignored. The link stays open while
-   * the card waits, so the pin lands on exactly the key the person saw; if it dropped, a fresh
-   * handshake must present that same key or nothing is pinned. No error this path can produce
-   * carries the SAS: an unreachable or changed machine is refused in words alone.
-   */
-  private async meshPeerPair(caller: Chat, args: { name: string }): Promise<ToolOutput> {
-    const { peers, admin } = this.meshAdminGate(caller);
-    const audit = peers.audit;
-    let connection;
-    try {
-      connection = await peers.manager.connect(args.name, { tofu: true });
-    } catch (error) {
-      // No SAS here or in any other refusal: the derived digits are for the person's card, and
-      // an error body the model reads is not a place to echo them.
-      void audit?.append({ peer: args.name, method: "mesh_peer_pair", decision: "error", outcome: `connect failed: ${error instanceof Error ? error.message : String(error)}` });
-      throw denial(502, "peer_unreachable", `No link to "${args.name}" could be made: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const requestId = `${MESH_PAIR_REQUEST_PREFIX}${randomBytes(8).toString("hex")}`;
-    const pending: MeshPairPending = {
-      chatId: caller.chatId,
-      peer: args.name,
-      connection,
-      serverKey: connection.serverKey,
-      sas: connection.sas,
-      answer: null,
-      wake: null,
-    };
-    this.meshPairs.set(requestId, pending);
-    try {
-      // Registered chats carry the gate already; a direct run needs it installed before the
-      // card exists, or the person's answer would have no route into this wait.
-      this.installGate(caller);
-      try {
-        caller.addPendingDecision({
-          id: requestId,
-          kind: "confirm",
-          title: `Pin the key of mesh peer "${args.name}"?`,
-          message:
-            `This node derives SAS ${connection.sas} for "${args.name}" (node ${nodeIdOf(connection.serverKey)}). ` +
-            "Compare it with `awui peer status` on that machine and approve only if the digits match. Approving pins that machine's key here; denying pins nothing.",
-          createdAt: Date.now(),
-        });
-      } catch (error) {
-        connection.close();
-        throw error;
-      }
-      await this.waitForMeshPair(pending, DEFAULT_WAIT_MS);
-    } finally {
-      this.meshPairs.delete(requestId);
-    }
-    const answer = pending.answer;
-    if (answer !== "approve") {
-      connection.close();
-      // A card nobody answered must not linger as answerable for a pin that will never come.
-      if (answer === null) caller.cancelPendingDecision(requestId);
-      void audit?.append({
-        peer: args.name,
-        method: "mesh_peer_pair",
-        decision: "deny",
-        outcome: answer === null ? "not confirmed in time; nothing pinned" : "denied by the person; nothing pinned",
-      });
-      return {
-        text:
-          answer === null
-            ? `The SAS for "${args.name}" has not been confirmed by the person yet; nothing was pinned. Call mesh_peer_pair again when they can compare the digits with \`awui peer status\` on that machine.`
-            : `The person denied pinning "${args.name}"; nothing was pinned. Call mesh_peer_pair again any time they want to compare the digits.`,
-        data: { peer: args.name, pinned: false },
-      };
-    }
-    // Approved: pin the key the person saw. If the link dropped while the card waited, a fresh
-    // handshake must present that same key — a machine that changed under the confirmation is
-    // refused outright, never silently pinned as if the person had vouched for it.
-    let live = connection;
-    let key = pending.serverKey;
-    if (connection.closed) {
-      let fresh;
-      try {
-        fresh = await peers.manager.connect(args.name, { tofu: true });
-      } catch (error) {
-        void audit?.append({ peer: args.name, method: "mesh_peer_pair", decision: "error", outcome: `reconnect failed: ${error instanceof Error ? error.message : String(error)}` });
-        throw denial(502, "peer_unreachable", `The link to "${args.name}" dropped before the confirmation, and no new one could be made: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      if (!fresh.serverKey.equals(pending.serverKey) || fresh.sas !== pending.sas) {
-        fresh.close();
-        void audit?.append({ peer: args.name, method: "mesh_peer_pair", decision: "deny", outcome: "the link changed while the card waited; nothing pinned" });
-        throw denial(409, "peer_changed", `The link to "${args.name}" is not the one the confirmation card showed; nothing was pinned. Call mesh_peer_pair again to compare the machine as it is now.`);
-      }
-      live = fresh;
-      key = fresh.serverKey;
-    }
-    await peers.manager.pin(args.name, key);
-    live.close();
-    const nodeId = nodeIdOf(key);
-    void audit?.append({ peer: args.name, method: "mesh_peer_pair", decision: "allow", outcome: `pinned node ${nodeId}` });
-    const accept = `awui peer accept ${admin.localName()} --policy worker`;
-    const lines = [
-      `Pinned ${args.name} (${nodeId}) after the person approved the SAS on the confirmation card.`,
-      live.paired ? `The target already accepts this node under policy ${live.policy}.` : `On ${args.name}, its owner still runs (choosing the policy there): ${accept}`,
-      `From now on a changed key closes the link until someone runs \`awui peer remove ${args.name}\` and pairs again.`,
-    ];
-    return { text: lines.join("\n"), data: { peer: args.name, nodeId, paired: live.paired, policy: live.policy } };
-  }
-
-  /** `mesh_peer_sync_config`: move saved peers into config.yml where that file is this server's to write. */
-  private async meshPeerSyncConfig(caller: Chat, args: { names?: string[] }): Promise<ToolOutput> {
-    const { admin } = this.meshAdminGate(caller);
-    const result = await admin.syncConfig(args.names);
-    const lines: string[] = [];
-    if (result.moved.length > 0) lines.push(`Moved to config.yml (mesh.peers): ${result.moved.join(", ")}.`);
-    else if (result.kept.length === 0 && result.unknown.length === 0) lines.push("No saved peer was there to move.");
-    for (const kept of result.kept) lines.push(`Kept "${kept.name}" in peers.json: ${kept.reason}`);
-    if (result.unknown.length > 0) lines.push(`No saved peer is named: ${result.unknown.join(", ")}.`);
-    if (result.moved.length > 0) lines.push("The moved peers are now read from config.yml; edit that file to change them.");
-    return { text: lines.join("\n"), data: result };
-  }
-
-  /**
-   * The mesh's own refusals for a peer task, before any local harness check: the worker
-   * judges the harness, the workspace, and the policy on the machine that runs them.
-   * Returns the peers dep it cleared.
-   */
-  private checkPeerTask(caller: Chat, peerName: string, args: { peerCwd?: string; isolation?: "worktree"; writeScope?: string[]; permissionMode?: string }, recheck = false): NonNullable<OrchestratorDeps["peers"]> {
-    if (args.peerCwd === undefined || args.peerCwd.trim() === "") throw denial(400, "invalid_request", "A peer task needs peerCwd too: the project's path on that peer");
-    const peers = this.peerGate(caller, peerName);
-    if (args.isolation !== undefined || (args.writeScope !== undefined && args.writeScope.length > 0)) throw denial(400, "unsupported_with_peer", "Worktree isolation and write scopes do not cross the mesh; the peer's policy is what bounds the worker");
-    if (args.permissionMode !== undefined) throw denial(400, "unsupported_with_peer", "A permission mode does not cross the mesh; the peer's policy ceiling sets it on that machine");
-    const live = this.tasks.filter((task) => task.peer != null && task.state !== "result_available").length;
-    if (live >= peers.maxRemoteTasks()) throw denial(429, "remote_limit", `This server already runs its ${peers.maxRemoteTasks()} allowed remote task(s) at once (mesh.max_remote_tasks)`);
-    return peers;
-  }
-
-  /**
-   * `peer_files`: one file operation on a paired peer, over the same link a delegated task
-   * uses. The shared mesh gates answer first; the peer's own policy — its roots and the
-   * fs.read/fs.write caps — is what actually decides, on the machine that owns the files.
-   * This side only shapes the request and passes the answer through as utf8 text, bounded:
-   * a binary read is refused rather than handed to a model, and a write is at most 1 MiB.
-   */
-  private async peerFiles(caller: Chat, args: { peer: string; op: "stat" | "list" | "read" | "write"; path: string; offset?: number; length?: number; data?: string; mode?: "create" | "overwrite" }): Promise<ToolOutput> {
-    if (args.op === "write" && (caller.adapter.capabilities.readOnlyHarness || callerKind(caller) === "read-only-permission")) throw denial(403, "caller_read_only", `${caller.adapter.displayName} cannot write files, here or on a peer`);
-    const peers = this.peerGate(caller, args.peer);
-    const where = `${args.peer}:${args.path}`;
-    try {
-      switch (args.op) {
-        case "stat": {
-          const st = await peers.manager.stat(args.peer, args.path);
-          return { text: `${where} — ${st.type}, ${st.size} bytes, mode ${st.mode.toString(8)}`, data: st };
-        }
-        case "list": {
-          const listing = await peers.manager.list(args.peer, args.path);
-          const lines = listing.entries.map((entry) => `${entry.name} (${entry.type}${entry.type === "file" ? `, ${entry.size} bytes` : ""})`);
-          const head = listing.truncated ? `${where} (listing truncated at the peer's cap)\n` : "";
-          return { text: head + (lines.length === 0 ? `${where} is empty` : lines.join("\n")), data: listing };
-        }
-        case "read": {
-          const file = await peers.manager.read(args.peer, args.path, { ...(args.offset !== undefined ? { offset: args.offset } : {}), ...(args.length !== undefined ? { length: args.length } : {}) });
-          const text = utf8Text(file.data);
-          if (text === null) throw new ChatError(422, "peer_file_binary", `${where} is not utf8 text; peer_files reads text only`);
-          return { text: file.eof ? text : `${text}\n(the file continues; read the rest with an offset)`, data: { peer: args.peer, path: args.path, size: file.size, eof: file.eof } };
-        }
-        case "write": {
-          if (args.data === undefined) throw denial(400, "invalid_request", "peer_files write needs data: the utf8 text to put in the file");
-          if (args.mode === undefined) throw denial(400, "invalid_request", 'peer_files write needs mode: "create" (fails when the file exists) or "overwrite"');
-          const bytes = Buffer.from(args.data, "utf8");
-          if (bytes.length > MAX_PEER_FILE_TEXT_BYTES) throw denial(400, "invalid_request", `peer_files write takes at most ${MAX_PEER_FILE_TEXT_BYTES} bytes of text`);
-          const written = await peers.manager.write(args.peer, args.path, bytes, { mode: args.mode });
-          return { text: `Wrote ${written.size} bytes to ${where}.`, data: written };
-        }
-      }
-    } catch (error) {
-      throw peerRefusal(args.peer, error);
-    }
-  }
-
-  /**
-   * `peer_handoff {peer, peerRepo, brief?}`: move this chat's work to a peer.
-   * The same mesh gates a peer delegation passes answer first (peerGate), and
-   * the workspace must be a git repo with a commit to parent the snapshot
-   * on. Then, in order and each a clear refusal on its own: the snapshot
-   * (the user's index, worktree, and HEAD never move), the bundle under its
-   * cap, the chunked upload (the peer's policy gates it on arrival), and
-   * the delegated peer task opened in the worktree the peer answered with —
-   * the ordinary delegate() peer path, so its rows, approvals, and result
-   * behave exactly like any peer task's. The local chat's note is this
-   * tool's answer; nothing about the local tree changed.
-   */
-  private async peerHandoff(caller: Chat, args: { peer: string; peerRepo: string; brief?: string }): Promise<ToolOutput> {
-    const peers = this.peerGate(caller, args.peer);
-    const repo = caller.workspace.path;
-    let snap: HandoffSnapshot;
-    try {
-      snap = await snapshotWorkingTree(repo);
-    } catch (error) {
-      throw denial(422, "workspace_unsupported", `This chat's workspace cannot be handed off: ${errorMessage(error)}`);
-    }
-    // The bundle file is scratch, not state: a temp dir that leaves with the call.
-    const scratch = await mkdtemp(path.join(tmpdir(), "awui-handoff-"));
-    let bundle: Awaited<ReturnType<typeof createHandoffBundle>>;
-    try {
-      bundle = await createHandoffBundle(repo, snap, scratch);
-    } catch (error) {
-      await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
-      throw denial(422, "workspace_unsupported", `The handoff bundle could not be made: ${errorMessage(error)}`);
-    }
-    let landed: { worktree: string };
-    try {
-      landed = await uploadHandoff(peers.manager, args.peer, args.peerRepo, bundle.file);
-    } catch (error) {
-      throw peerRefusal(args.peer, error);
-    } finally {
-      // The bundle file is this call's own scratch; the ref it came from is the record.
-      await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
-    }
-    // The brief the far worker reads: the caller's words, then the bounded
-    // digest of the chat whose work is moving, trimmed to one delegate brief.
-    const intro = args.brief !== undefined && args.brief.trim() !== "" ? args.brief.trim() : "Continue the work handed off below.";
-    const budget = Math.max(1_000, MAX_DELEGATE_BRIEF_CHARS - Buffer.byteLength(intro, "utf8") - 200);
-    const digest = transcriptDigest(caller.snapshot().items, { maxBytes: budget });
-    const brief = `${intro}\n\n${digest}`;
-    const out = await this.delegate(caller, {
-      brief,
-      peer: args.peer,
-      peerCwd: landed.worktree,
-      title: `Handoff to ${args.peer}`,
-      notify: "wake",
-    });
-    const taskId = (out.data as { taskId: string }).taskId;
-    return {
-      text: `Handed this chat's work off to ${args.peer} (snapshot ${snap.ref}, task ${taskId}): the peer's copy runs in ${landed.worktree}, and this machine's index, worktree, and HEAD are untouched. Watch it with thread_wait / task_status; bring its committed work home with: awui peer fetch ${args.peer} ${landed.worktree}`,
-      data: { ...(out.data as Record<string, unknown>), handoffRef: snap.ref, worktree: landed.worktree, peer: args.peer },
-    };
-  }
-
   private planView(plan: PlanRecord): Plan & { note: string | null; taskIds: Record<string, string> } {
     const { parentChatId: _owner, parentSessionId: _session, ...view } = plan;
     return view;
@@ -2374,8 +1894,6 @@ export class Orchestrator {
       clientRequestId?: string;
       completionGroup?: string;
       writeScope?: string[];
-      peer?: string;
-      peerCwd?: string;
     },
   ): Promise<ToolOutput> {
     // A read-only surface cannot delegate, except through a dispatcher bot's thread: the chief of
@@ -2383,14 +1901,9 @@ export class Orchestrator {
     if (caller.adapter.capabilities.readOnlyHarness && !(await this.isDispatcher(caller))) {
       throw denial(403, "caller_read_only", `${caller.adapter.displayName} is a read-only surface and cannot delegate work`);
     }
-    this.refusePeerDelegationIfReadOnly(caller, args.peer);
     // A repeated request is the same task, never a second child.
     const repeat = this.repeatOf(caller, args.clientRequestId);
     if (repeat) return this.delegateOutput(repeat);
-    // The mesh's own rules answer first for a peer task; they are checked before any local
-    // harness question, because the worker makes those checks on the machine that runs them.
-    const peerName = args.peer;
-    const peers = peerName === undefined ? null : this.checkPeerTask(caller, peerName, args);
     const depth = (caller.lineage?.depth ?? 0) + 1;
     this.checkRoom(caller, depth);
 
@@ -2400,33 +1913,19 @@ export class Orchestrator {
     const thinkingLevel = args.thinkingLevel ?? bot?.thinkingLevel ?? undefined;
     // A named model is judged now; a harness default is judged below, once the catalog says what that default is.
     if (model !== undefined) this.checkModel({ id: harnessId }, model, bot?.name);
-    // A peer task's child chat is a relay to another machine, so installed, available, and
-    // workspace are the worker's to judge; here the task is only a record plus that relay.
-    const peer = peerName === undefined ? null : { name: peerName, harness: harnessId, cwd: args.peerCwd ?? "" };
-    let adapter: HarnessAdapter;
-    if (peer !== null && peers !== null) {
-      // The open carries the model and thinking level; the relay declares no config surface of
-      // its own below, so nothing else needs to be set on the child after it exists.
-      adapter = new PeerHarnessAdapter(peers.manager, peer.name, harnessId, peer.cwd, { model, thinkingLevel, clientRequestId: args.clientRequestId });
-    } else {
-      const local = this.deps.registry.get(harnessId);
-      if (!local) throw denial(422, "unknown_harness", `No harness called ${harnessId}`);
-      if (local.capabilities.readOnlyHarness) throw denial(422, "harness_unavailable", `${local.displayName} is a read-only surface and cannot host a delegated task`);
-      if (!(await this.deps.registry.available(local.id))) throw denial(422, "harness_unavailable", `${local.displayName} is not available right now`);
-      adapter = local;
-    }
+    const adapter = this.deps.registry.get(harnessId);
+    if (!adapter) throw denial(422, "unknown_harness", `No harness called ${harnessId}`);
+    if (adapter.capabilities.readOnlyHarness) throw denial(422, "harness_unavailable", `${adapter.displayName} is a read-only surface and cannot host a delegated task`);
+    if (!(await this.deps.registry.available(adapter.id))) throw denial(422, "harness_unavailable", `${adapter.displayName} is not available right now`);
     // An open project by id, never a path: the caller's own unless it names another.
     const workspace = args.workspaceId === undefined ? caller.workspace : await this.deps.workspaces.get(args.workspaceId);
     let permissionMode: string | undefined;
-    // The child's own contract: the target bot's when the target names a saved profile, and none for a
-    // harness, a shared profile, or a peer relay (whose brief is the work, not a bot's standing rules).
-    let contract: string | undefined;
-    if (peer === null) {
-      const problem = adapter.workspaceProblem(workspace.path);
-      if (problem) throw denial(422, "workspace_unsupported", problem);
-      permissionMode = await this.permissionModeFor(caller, adapter, args.permissionMode, bot?.permissionMode ?? undefined);
-      contract = await this.contractFor(bot);
-    }
+    // The child's own contract: the target bot's when the target names a saved profile; a harness
+    // or a shared profile has no bot's standing rules, and its brief is the work.
+    const problem = adapter.workspaceProblem(workspace.path);
+    if (problem) throw denial(422, "workspace_unsupported", problem);
+    permissionMode = await this.permissionModeFor(caller, adapter, args.permissionMode, bot?.permissionMode ?? undefined);
+    const contract = await this.contractFor(bot);
     // Spend caps stop a new delegation before anything is created: the running children keep
     // running and settle on their own; only starting more work is refused.
     await this.checkBotBudgets(bot, caller);
@@ -2436,8 +1935,8 @@ export class Orchestrator {
     // default whatever named the target (profile, harness, or a confirmed plan): the chief cannot see or
     // fix the shared tree, so every writable child it starts must land for review. A caller-supplied
     // isolation or scope still wins; shared profiles and ordinary callers keep today's behavior.
-    const noModes = peer === null && bot !== undefined && !bot.id.startsWith("shared:") && !adapter.capabilities.supportsPermissionMode;
-    const isolatedByDefault = peer === null && (noModes || caller.adapter.capabilities.readOnlyHarness);
+    const noModes = bot !== undefined && !bot.id.startsWith("shared:") && !adapter.capabilities.supportsPermissionMode;
+    const isolatedByDefault = noModes || caller.adapter.capabilities.readOnlyHarness;
     const isolation = args.isolation ?? (isolatedByDefault ? "worktree" : undefined);
     // The write scope a delegated child is held to (A5): normalized here, before any work starts,
     // so a bad pattern answers the 400 that names it instead of a child that trusts dead weight.
@@ -2500,7 +1999,6 @@ export class Orchestrator {
       isolation: iso === null ? null : { worktreeId: iso.worktreeId, branch: iso.branch, fork: iso.fork },
       reviewable: iso !== null,
       ...(scope.globs.length > 0 ? { scope: taskScope } : {}),
-      ...(peer !== null ? { peer } : {}),
       bot: caller.bot?.id ?? null,
     };
     // The checks above ran before several awaits, so two calls in flight could both pass them:
@@ -2509,7 +2007,6 @@ export class Orchestrator {
     if (again) return this.delegateOutput(again);
     if (model === undefined) await this.checkDefaultTarget(harnessId, workspace, bot?.name);
     this.checkRoom(caller, depth);
-    if (peerName !== undefined) this.checkPeerTask(caller, peerName, args);
     // A budget is asked again here, beside the other cheap refusals: the first check ran before several
     // awaits, so two calls in flight could each pass it and overshoot a cap by a chat's whole fan-out.
     await this.checkBotBudgets(bot, caller);
@@ -2546,13 +2043,12 @@ export class Orchestrator {
     }
     task.childChatId = child.chatId;
     task.childSessionId = child.sessionId;
-    // host rides along here too: a peer child shows its @host badge from the moment it exists, not only after a reopen.
-    child.lineage = { kind: "delegate", taskId: task.id, parentChatId: caller.chatId, parentTitle: caller.title || null, depth, taskTitle: task.title, ...(task.role ? { role: task.role } : {}), ...(task.peer ? { host: task.peer.name } : {}) };
+    child.lineage = { kind: "delegate", taskId: task.id, parentChatId: caller.chatId, parentTitle: caller.title || null, depth, taskTitle: task.title, ...(task.role ? { role: task.role } : {}) };
     // The boundary judges writes with the task's guard; a task with no scope gets none (the common case).
     const guard = task.scope ? makeGuard(task.scope, (iso?.ws ?? workspace).path, this.guardFields(child)) : null;
     if (guard) this.guards.set(task.id, guard);
     try {
-      if (peer === null && (model !== undefined || thinkingLevel !== undefined || permissionMode !== undefined)) {
+      if (model !== undefined || thinkingLevel !== undefined || permissionMode !== undefined) {
         await child.setConfig({
           ...(model !== undefined ? { model } : {}),
           ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
@@ -3451,26 +2947,6 @@ function sleep(ms: number): Promise<void> {
     const timer = setTimeout(resolve, ms);
     timer.unref?.();
   });
-}
-
-/** The most text one peer_files call carries, in bytes: the tool speaks utf8 (tools.ts). */
-const MAX_PEER_FILE_TEXT_BYTES = 512 * 1024;
-
-/** The buffer as utf8 text, or null when it is not text (a NUL byte, or a sequence utf8 never forms). */
-function utf8Text(data: Buffer): string | null {
-  if (data.includes(0)) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(data);
-  } catch {
-    return null;
-  }
-}
-
-/** A peer's own refusal, as the caller's model reads it: the worker's words, never a local stack. */
-function peerRefusal(peerName: string, error: unknown): ChatError {
-  if (error instanceof ChatError) return error;
-  const message = error instanceof Error ? error.message : String(error);
-  return new ChatError(502, "peer_failed", `${peerName} refused the request: ${message}`);
 }
 
 /** The words a stale review record names: what moved, by the reason the heads check kept. */

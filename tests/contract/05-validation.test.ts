@@ -50,12 +50,6 @@ const beforeValidation: Record<string, { status: number; code: string }> = {
   "POST /api/chats/:id/html-render/:renderId/preview": { status: 404, code: "render_missing" },
   "POST /api/guests/redeem": { status: 410, code: "guest_expired" },
   "POST /api/page-guest/redeem": { status: 410, code: "guest_expired" },
-  "POST /api/mesh/approvals/:id": { status: 409, code: "mesh_off" },
-  "POST /api/mesh/invites": { status: 409, code: "mesh_off" },
-  "POST /api/mesh/join": { status: 409, code: "mesh_off" },
-  "POST /api/mesh/peers": { status: 409, code: "mesh_off" },
-  "POST /api/mesh/pending/:nodeId/accept": { status: 409, code: "mesh_off" },
-  "POST /api/mesh/tasks/:remoteTaskId/answer": { status: 409, code: "mesh_off" },
 };
 
 /** Read the current ids at call time: beforeAll fills them after this module loads. */
@@ -64,7 +58,7 @@ function valueOf(name: string): string {
   if (name === "chatId") return chatId;
   if (name === "nativeId") return nativeId;
   if (name === "termId") return terminalId;
-  return ({ harnessId: "fake", requestId: "r1", taskId: "t1", remoteTaskId: "t1", turn: "1", renderId: "a".repeat(32), messageId: "m1", threadId: "t1", treeId: "t1", stackId: "s1", pasteId: "p1", ownerId: "missing", nodeId: "n1", action: "write", kind: "bot" } as Record<string, string>)[name] ?? "missing";
+  return ({ harnessId: "fake", requestId: "r1", taskId: "t1", turn: "1", renderId: "a".repeat(32), messageId: "m1", threadId: "t1", treeId: "t1", stackId: "s1", pasteId: "p1", ownerId: "missing", action: "write", kind: "bot" } as Record<string, string>)[name] ?? "missing";
 }
 
 function fill(route: Route): string {

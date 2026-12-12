@@ -1,13 +1,15 @@
-// The /api/mesh surface as the Node server ships it (app.ts): a mounted REST
-// router when the app is built with mesh deps (makeTestApp's `mesh:` option),
-// and the express default 404 handler when it is not — most tests, and any
-// server whose config.yml leaves the mesh unset. The routes themselves are
-// covered by tests/unit/mesh-*.test.ts; this file pins only the mounting
-// contract: absent deps means no route, present deps means the router answers
-// its honest GET and refuses a mutating verb while the mesh is off.
+// The mesh's HTTP surface is retired: every old `/api/mesh` path answers 410 with
+// the replacement's route, after the same sign-in and settings.manage gate as the
+// routes it replaces. The config.yml block is kept opaque and preserved, and the
+// rest of the retained TypeScript server (health, harnesses, ordinary chats) still
+// serves. Nothing here starts a harness link or a mesh module.
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeTestApp, type TestApp } from "../helpers/app.js";
+import { readUserConfig } from "../../src/server/user-config.js";
+import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 
 let t: TestApp | null = null;
 afterEach(async () => {
@@ -15,31 +17,77 @@ afterEach(async () => {
   t = null;
 });
 
-describe("the /api/mesh mount", () => {
-  it("answers 404 without the mesh deps, like every feature this app was built without", async () => {
+function settingsDir(text: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "awui-retired-mesh-"));
+  writeFileSync(path.join(dir, "config.yml"), text);
+  return dir;
+}
+
+describe("the retired /api/mesh surface", () => {
+  it("refuses an unauthenticated remote before it says anything about the mesh", async () => {
+    t = await makeTestApp({ withPassword: true, allowedHosts: ["box.tail.ts.net"] });
+    const res = await request(t.server).get("/api/mesh").set("Host", "box.tail.ts.net");
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe("unauthenticated");
+  });
+
+  it("answers 410 mesh_retired on the base and every nested path, and points at /api/computers", async () => {
     t = await makeTestApp();
-    expect((await request(t.server).get("/api/mesh")).status).toBe(404);
+    for (const res of [
+      await request(t.server).get("/api/mesh"),
+      await request(t.server).get("/api/mesh/tasks"),
+      await request(t.server).post("/api/mesh/peers").send({ name: "lab", tls: "lab.internal:4784" }),
+    ]) {
+      expect(res.status).toBe(410);
+      expect(res.body).toEqual({ error: "Retired mesh API; use /api/computers", code: "mesh_retired" });
+    }
   });
 
-  it("answers the router's honest GET with the mesh on, and a mutating verb works", async () => {
-    t = await makeTestApp({ mesh: { enabled: () => true } });
-    const view = (await request(t.server).get("/api/mesh")).body as { enabled: boolean; pending: unknown[]; approvals: unknown[]; listen: unknown };
-    expect(view.enabled).toBe(true);
-    expect(view.pending).toEqual([]);
-    expect(view.approvals).toEqual([]);
-    expect(view.listen).toBeNull();
-    const added = await request(t.server).post("/api/mesh/peers").send({ name: "lab", tls: "lab.internal:4784" });
-    expect(added.status).toBe(200);
-    expect(added.body).toEqual({ added: true });
+  it("leaves health, the harness list, and an ordinary chat working", async () => {
+    t = await makeTestApp();
+    expect((await request(t.server).get("/api/health")).status).toBe(200);
+    expect((await request(t.server).get("/api/harnesses")).status).toBe(200);
+
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project }).expect(200)).body as { id: string };
+    const chat = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id }).expect(201)).body as { chatId: string };
+    expect(typeof chat.chatId).toBe("string");
+    expect((await agent.get(`/api/chats/${chat.chatId}`).expect(200)).body).toMatchObject({ chatId: chat.chatId });
+  });
+});
+
+describe("the retired mesh config block", () => {
+  it("accepts and preserves an old block through an unrelated settings save", async () => {
+    const configDir = settingsDir(
+      [
+        "mesh:",
+        "  enabled: true",
+        "  name: old-box",
+        "  peers:",
+        "    - name: lab",
+        "      tls: lab.internal:4784",
+        "  legacy_alias: keep-me",
+        "normalizer:",
+        "  enabled: false",
+        "show_status_bar: true",
+        "",
+      ].join("\n"),
+    );
+    t = await makeTestApp({ withSettings: true, configDir });
+    const saved = await signedIn(t).then((agent) => agent.put("/api/settings").send({ showStatusBar: false }).expect(200));
+    expect((saved.body as { values: { showStatusBar: boolean } }).values.showStatusBar).toBe(false);
+    const text = readFileSync(path.join(configDir, "config.yml"), "utf8");
+    expect(text).toContain("mesh:");
+    expect(text).toContain("legacy_alias: keep-me");
+    expect(text).toContain("lab.internal:4784");
+    expect(text).toContain("normalizer:");
+    expect(readUserConfig(configDir)?.config.mesh).toBeDefined();
   });
 
-  it("answers the honest GET with the mesh off too, while the mutating verb still refuses", async () => {
-    t = await makeTestApp({ mesh: { enabled: () => false } });
-    const view = (await request(t.server).get("/api/mesh")).body as { enabled: boolean; listen: unknown };
-    expect(view.enabled).toBe(false);
-    expect(view.listen).toBeNull();
-    const refused = await request(t.server).post("/api/mesh/invites").send({ policy: "worker" });
-    expect(refused.status).toBe(409);
-    expect(refused.body.code).toBe("mesh_off");
+  it("tolerates a scalar alias and keeps it when another setting changes", async () => {
+    const configDir = settingsDir("mesh: off\nshow_status_bar: true\n");
+    t = await makeTestApp({ withSettings: true, configDir });
+    await signedIn(t).then((agent) => agent.put("/api/settings").send({ showStatusBar: false }).expect(200));
+    expect(readFileSync(path.join(configDir, "config.yml"), "utf8")).toContain("mesh: off");
   });
 });

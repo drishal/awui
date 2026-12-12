@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ORCH_TOOL_GROUPS, ORCH_TOOLS, isReadOnlyPermissionMode, orchToolGroupOf, toolAllowedForCaller, toolsForCaller, type OrchToolGroup } from "../../src/server/orchestration/tools.js";
 
 const LEGACY_DISPATCHER = ["delegate_task", "plan_workers", "task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait", "list_profiles", "set_status", "request_decision", "request_decision", "memory_propose", "routine_propose", "pr_read", "ci_logs", "pr_watch", "pr_unwatch"];
-const OUTWARD = ["pr_create", "ci_rerun", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config"];
+const OUTWARD = ["pr_create", "ci_rerun"];
 
 describe("the one orchestration tool group table", () => {
   it("puts every tool in exactly one group", () => {
@@ -25,7 +25,6 @@ describe("the one orchestration tool group table", () => {
     const readOnly = toolsForCaller(false, "read-only-permission").map((tool) => tool.name);
     expect(readOnly).toContain("delegate_task");
     expect(readOnly).toContain("resident_agent");
-    expect(readOnly).toContain("peer_files");
     expect(readOnly).toContain("routine_propose");
     for (const name of OUTWARD) expect(readOnly).not.toContain(name);
     expect(toolsForCaller(false)).toEqual(ORCH_TOOLS);

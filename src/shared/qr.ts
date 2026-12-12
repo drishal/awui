@@ -1,4 +1,4 @@
-// A dependency-free QR encoder for the mesh invite codes (SPEC-P2 §3). Byte
+// A dependency-free QR encoder for invite and pairing codes. Byte
 // mode, UTF-8, ECC level M by default, versions 1-15 chosen by the data's
 // length, and the mask the standard's four-rule penalty likes best. The result
 // is a plain boolean matrix (true = dark) that the server, the web UI, and the

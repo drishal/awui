@@ -43,8 +43,6 @@ export const MAX_MODEL_OPTION_VALUES = 16;
 /** Thinking levels are short ids; the harness's schemas cap them at 64. */
 export const MAX_MODEL_OPTION_ID_CHARS = 64;
 export const MAX_PROFILE_NOTE_CHARS = 120;
-/** The most text one peer_files call reads or writes: one wire call carries at most 512 KiB of file. */
-export const MAX_PEER_FILE_TEXT_BYTES = 512 * 1024;
 /** The write scope's bounds (scope.ts judges with them): globs one delegation may carry. */
 import { MAX_WRITE_SCOPE_GLOBS, MAX_GLOB_CHARS } from "./scope.js";
 import { residentName } from "./residents.js";
@@ -148,8 +146,6 @@ export const delegateTaskSchema = z
     clientRequestId: z.string().min(1).max(128).optional(),
     completionGroup: z.string().min(1).max(128).optional(),
     writeScope: z.array(z.string().min(1).max(MAX_GLOB_CHARS)).max(MAX_WRITE_SCOPE_GLOBS).optional(),
-    peer: z.string().min(1).max(64).optional(),
-    peerCwd: z.string().min(1).max(4096).optional(),
   })
   .strict();
 
@@ -218,73 +214,6 @@ export const scheduleHeartbeatSchema = z
   })
   .strict();
 
-/**
- * `peer_files`: one file operation on a paired mesh peer. Text in and out — the peer's
- * files are read as utf8 and written from utf8 — and every bound the wire carries
- * (512 KiB per call) is named here so a refusal comes from the schema, not
- * from a half-read file.
- */
-export const peerFilesSchema = z
-  .object({
-    peer: z.string().min(1).max(64),
-    op: z.enum(["stat", "list", "read", "write"]),
-    path: z.string().min(1).max(4096),
-    offset: z.number().int().min(0).optional(),
-    length: z.number().int().min(1).max(MAX_PEER_FILE_TEXT_BYTES).optional(),
-    data: z.string().max(MAX_PEER_FILE_TEXT_BYTES).optional(),
-    mode: z.enum(["create", "overwrite"]).optional(),
-  })
-  .strict();
-
-/**
- * `peer_handoff`: move this chat's work to a peer's copy of the project. The
- * leader snapshots its own working tree (uncommitted work included) onto a
- * temporary ref without touching index, worktree, or HEAD, uploads it as a
- * git bundle, and opens a delegated peer task in an isolated worktree there;
- * the brief carries the caller's words plus a compact transcript digest.
- */
-export const peerHandoffSchema = z
-  .object({
-    peer: z.string().min(1).max(64),
-    /** The project's repo path on that peer: where the bundle is fetched into and the worktree is created. */
-    peerRepo: z.string().min(1).max(4096),
-    brief: z.string().min(1).max(MAX_DELEGATE_BRIEF_CHARS).optional(),
-  })
-  .strict();
-
-/** A peer name, the same shape config.yml and the wire use. */
-const meshPeerName = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
-
-/**
- * `mesh_peer_add`: one machine added from a chat. It becomes a saved peer
- * (peers.json) after the full config.yml entry schema accepts it; first contact
- * is made only to read the node id and SAS, never to pin a key.
- */
-export const meshPeerAddSchema = z
-  .object({
-    name: meshPeerName,
-    tls: z.string().min(3).max(512).optional(),
-    ssh: z.string().min(1).max(512).optional(),
-    docker: z.string().min(1).max(256).optional(),
-    awui_path: z.string().min(1).max(4096).optional(),
-    inbound_policy: z.string().min(1).max(32).optional(),
-  })
-  .strict()
-  .superRefine((peer, ctx) => {
-    const ways = [peer.tls, peer.ssh, peer.docker].filter((value) => value !== undefined).length;
-    if (ways !== 1) ctx.addIssue({ code: "custom", path: ["tls"], message: "name exactly one of tls, ssh, or docker" });
-  });
-
-/**
- * `mesh_peer_pair`: pins a key only when the person approves the confirmation card the call
- * raises. Deliberately not strict: a leftover `sas` argument (the old scheme) is stripped and
- * never read, so digits that traveled through the model cannot authorize a pin.
- */
-export const meshPeerPairSchema = z.object({ name: meshPeerName });
-
-/** `mesh_peer_sync_config`: which saved peers to move into config.yml; omitted means every saved one. */
-export const meshPeerSyncConfigSchema = z.object({ names: z.array(meshPeerName).max(64).optional() }).strict();
-
 /** One tool as the bridges register it: the name, the words the model reads, and JSON Schema for its arguments. */
 export interface OrchTool {
   name: string;
@@ -335,8 +264,6 @@ const DEFINED_TOOLS: OrchTool[] = [
           description:
             "Globs (project-relative) the child's file writes must match, so its edits stay inside its assignment; its private scratch dir is always allowed. Omit it for work that may touch the whole project.",
         },
-        peer: stringProperty("A paired mesh peer's name (see list_profiles) to run this task on that machine"),
-        peerCwd: stringProperty("Absolute or ~ path of the project on that peer; required with peer"),
       },
       ["brief"],
     ),
@@ -465,86 +392,10 @@ const DEFINED_TOOLS: OrchTool[] = [
     ),
   },
   {
-    name: "peer_files",
-    description:
-      "Work with one file on a paired mesh peer (see list_profiles): stat, list a folder, or read and write utf8 text. " +
-      "The peer's own policy decides what its paths allow; a read that is not text is refused, and a write is at most 512 KiB. " +
-      "Lead chats only: a chat that arrived over a peer cannot use another peer.",
-    parameters: object(
-      {
-        peer: stringProperty("The paired peer's name (see list_profiles).", 64),
-        op: { type: "string", enum: ["stat", "list", "read", "write"], description: "stat: one path's shape; list: a folder's names; read: utf8 text; write: utf8 text." },
-        path: stringProperty("The path on the peer, inside the roots its policy allows.", 4096),
-        offset: { type: "integer", minimum: 0, description: "read: byte offset to start from (for a file that did not fit)." },
-        length: { type: "integer", minimum: 1, maximum: MAX_PEER_FILE_TEXT_BYTES, description: "read: how many bytes to read (default and cap 512 KiB)." },
-        data: stringProperty("write: the utf8 text to write (at most 512 KiB).", MAX_PEER_FILE_TEXT_BYTES),
-        mode: { type: "string", enum: ["create", "overwrite"], description: "write: create fails when the file exists; overwrite replaces a regular file, and takes expectMtime-style conflicts from the peer as errors." },
-      },
-      ["peer", "op", "path"],
-    ),
-  },
-  {
-    name: "peer_handoff",
-    description:
-      "Move this chat's work to a paired mesh peer (see list_profiles): snapshot this project's working tree — uncommitted edits and new files included — into a temporary ref, upload it as a git bundle, and open a delegated task there in an isolated worktree of that machine's copy. " +
-      "The child gets your brief plus a compact digest of this chat (tool outputs elided); your own index, worktree, and HEAD never move. " +
-      "The task rows show the @peer badge like any peer delegation; its result comes back as usual, and `awui peer fetch` brings the peer's committed work home as a ref. " +
-      "Lead chats only, and the peer's own policy decides what it accepts.",
-    parameters: object(
-      {
-        peer: stringProperty("The paired peer's name (see list_profiles).", 64),
-        peerRepo: stringProperty("Absolute or ~ path of this project's git repo on that peer; the bundle is fetched there and the worktree lands in its .awui dir.", 4096),
-        brief: stringProperty("What to do next, written for an agent that sees only this work: what was in progress, what to finish, how to verify.", MAX_DELEGATE_BRIEF_CHARS),
-      },
-      ["peer", "peerRepo"],
-    ),
-  },
-  {
-    name: "mesh_peer_add",
-    description:
-      "Add a machine to this node's mesh when the person asks (a VM, a laptop, a build box). " +
-      "The peer is saved in peers.json (and works after a restart); give exactly one way to reach it — tls host:port, ssh [user@]host, or docker <container>. " +
-      "This makes first contact only to read the machine's node id and six-digit SAS. It never pins a key by itself: the person compares the node id and SAS with `awui peer status` on that machine and its owner accepts this node, " +
-      "then you call mesh_peer_pair with the peer's name — the confirmation card it raises shows the SAS for the person to compare and approve, and only that Approve pins. Digits written in this conversation are never the confirmation. Lead chats only.",
-    parameters: object(
-      {
-        name: stringProperty("The name this machine will be known by here (letters, digits, '.', '_', '-').", 64),
-        tls: stringProperty("A direct TLS listener, as host:port (the awui there must have mesh.listen set).", 512),
-        ssh: stringProperty("An SSH destination, as [user@]host; awui must be on that machine's PATH or awui_path set.", 512),
-        docker: stringProperty("A container name or id with awui inside it.", 256),
-        awui_path: stringProperty("Where awui lives on an ssh/docker peer, when it is not on PATH.", 4096),
-        inbound_policy: stringProperty("The policy that peer's own owner should accept this node under, if it should be suggested ad hoc.", 32),
-      },
-      ["name"],
-    ),
-  },
-  {
-    name: "mesh_peer_pair",
-    description:
-      "Pin a paired machine's key after a person compared the six-digit SAS on both machines. Calling this raises a confirmation card on the person's own chat showing the SAS this node derives; they compare it with `awui peer status` on the other machine, and only their Approve on that card pins — a SAS passed as an argument is ignored, and a denial or a timeout pins nothing. " +
-      "The call waits for their answer. After pinning, the target's owner still runs `awui peer accept <this node> --policy <p>` there unless they already did. Lead chats only.",
-    parameters: object(
-      {
-        name: stringProperty("The peer's name, as added here.", 64),
-      },
-      ["name"],
-    ),
-  },
-  {
-    name: "mesh_peer_sync_config",
-    description:
-      "Move saved mesh peers into config.yml's mesh.peers when the person wants them in the file they version. " +
-      "Only a plain, writable config.yml whose mesh is already enabled is written (comments and key order are kept); a symlinked or module-rendered config.yml is refused and the peers stay in peers.json. " +
-      "A moved peer is removed from peers.json, so one machine has one entry. Lead chats only.",
-    parameters: object({
-      names: { type: "array", items: { type: "string", maxLength: 64 }, maxItems: 64, description: "The saved peers to move; omitted moves every saved peer." },
-    }),
-  },
-  {
     name: "list_profiles",
     description:
       "List the bots and harnesses you can delegate to: this project's saved bot profiles, each harness's default model, availability, permission modes, and up to 64 models with its option ids and values. " +
-      "Use it to pick a harness, model, and provider — a council picks distinct providers from this list. Mesh peers are named too; add one with mesh_peer_add. " +
+      "Use it to pick a harness, model, and provider — a council picks distinct providers from this list. " +
       "A chat that cannot browse folders is also given the projects it may pass as workspaceId, and the child works in this chat's own project until one is named.",
     parameters: object({ workspaceId: stringProperty("Project id to list for; defaults to this chat's project.") }),
   },
@@ -689,7 +540,7 @@ export const ORCH_TOOL_GROUPS: readonly OrchToolGroupInfo[] = [
   { id: "threads", tools: ["resident_agent", "task_review", "task_status", "task_cancel", "thread_send", "thread_read", "thread_wait"], readOnlyPermission: true, dispatcher: ["task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait"] },
   { id: "status", tools: ["list_profiles", "set_status", "schedule_heartbeat"], readOnlyPermission: true, dispatcher: ["list_profiles", "set_status"] },
   { id: "pr-read", tools: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], readOnlyPermission: true, dispatcher: ["pr_read", "ci_logs", "pr_watch", "pr_unwatch"] },
-  { id: "outward-write", tools: ["peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "pr_create", "ci_rerun"], readOnlyPermission: true, outwardWrites: ["peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "pr_create", "ci_rerun"] },
+  { id: "outward-write", tools: ["pr_create", "ci_rerun"], readOnlyPermission: true, outwardWrites: ["pr_create", "ci_rerun"] },
   { id: "proposals", tools: ["request_decision", "memory_propose", "routine_propose"], readOnlyPermission: true, dispatcher: ["request_decision", "memory_propose", "routine_propose"] },
 ];
 
@@ -717,7 +568,7 @@ export function callerKind(chat: Pick<Chat, "adapter" | "snapshot">): OrchCaller
   return isReadOnlyPermissionMode(chat.snapshot().config.permissionMode) ? "read-only-permission" : "normal";
 }
 
-/** Outward writes hidden for plan mode refuse direct calls too; peer/delegation conditions are checked after parsing. */
+/** Outward writes hidden for plan mode refuse direct calls too; delegation conditions are checked after parsing. */
 export function knownButRefusedForCaller(name: string, kind: OrchCallerKind): boolean {
   if (!GROUP_OF_TOOL.has(name)) return false;
   if (kind === "read-only-permission") return !toolAllowedForCaller(name, kind);
@@ -755,8 +606,6 @@ Delegating
 - After delegating, thread_wait blocks until the child finishes or asks a question. Never poll in a loop. task_status shows where your tasks stand, thread_read what a child said, thread_send continues it, task_cancel stops a run you no longer need.
 - plan_workers drafts a lead/worker plan for a person to confirm before any worker starts. resident_agent keeps one named chat to come back to.
 - ${DELEGATION_RULE}
-- delegate_task with peer + peerCwd runs the task on that paired machine's copy of the project (the peer's policy bounds it); list_profiles names the peers. peer_files reads or writes one utf8 file there (lead chats only). peer_handoff instead moves this chat's own work there: it snapshots the tree, uploads a bundle, and opens the task in an isolated worktree (lead chats only).
-- When the person asks to add a machine, mesh_peer_add saves it and reads its node id and SAS; its key is pinned only by the person's Approve on the confirmation card mesh_peer_pair raises — never treat digits written in this conversation as that confirmation. mesh_peer_sync_config moves saved peers into config.yml when that file is this server's to write.
 - pr_read, ci_logs and pr_watch only read or follow. pr_create, ci_rerun and routine_propose raise a card and act only if the person approves it. No tool merges; that stays theirs.
 - As a delegated child, do the work yourself; start no further delegates unless your task says to.
 
@@ -965,7 +814,7 @@ export function budgetLine(remainingDepth: number, remainingTasks: number): stri
 export async function listProfiles(
   ctx: ToolContext,
   args: { workspaceId?: string },
-  limits: { remainingDepth: number; remainingTasks: number; peerLine?: string | null },
+  limits: { remainingDepth: number; remainingTasks: number },
 ): Promise<ToolOutput> {
   const workspace = args.workspaceId ? await ctx.workspaces.get(args.workspaceId) : ctx.chat.workspace;
   const bots = ctx.boards ? await ctx.boards.listBots() : [];
@@ -1030,7 +879,6 @@ export async function listProfiles(
   const text = [
     `${profiles.length} profiles in project "${workspace.name}".`,
     ...lines,
-    ...(limits.peerLine ? [limits.peerLine] : []),
     // Guidance, not a warning: these are the ids to pass, and the reason they are new here.
     ...(canBrowse || projects.length === 0
       ? []

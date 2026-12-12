@@ -28,12 +28,11 @@ tools nor accepted as a delegation target. Board-owned chats get no token either
 
 The one tool-group table in `orchestration/tools.ts` decides both what a harness lists and what the call gate
 accepts. A chat in Claude Code's `plan` or Codex's `read-only` mode (the exact mode ids `plan`, `read-only`, or
-`read_only`) loses the outward writes: `pr_create`, `ci_rerun`, `peer_handoff`, and `mesh_peer_*` (the retained
-TypeScript server's mesh tools, retired with the mesh). It keeps PR reads and follows, peer reads (`peer_files`
-without `op: write`), local status, and the approval-card proposals.
+`read_only`) loses the outward writes: `pr_create` and `ci_rerun`. It keeps PR reads and follows, local status,
+and the approval-card proposals.
 Delegation and named residents remain only when the target actually holds a plan/read-only mode. A cross-harness
 request must name that mode or a saved profile carrying it, since the target's own mode list, not its harness name,
-proves the restriction. Peer delegation is refused because no local mode name can prove the remote worker's policy.
+proves the restriction.
 A plan confirmation runs every task through the same worker check. Memory proposals always wait for a person here,
 never an auto-accepted work-log write. The catalogue is rechecked on each request and call, so a bridge that fetched
 at startup cannot keep stale writes after the person changes mode. An Awui dispatcher keeps its previous reviewed
@@ -207,22 +206,6 @@ record instead of a `cancel_timeout` when the child is slow to settle. Both stay
 | `ci_rerun` | `pr`, `check` | yes |
 | `pr_watch` | `pr` | yes |
 | `pr_unwatch` | `url` (the watch's PR URL; omitted: the newest watch) | yes |
-| `mesh_peer_add` | `name`, one of `tls` / `ssh` / `docker`, `awui_path` (optional), `inbound_policy` (optional) | yes |
-| `mesh_peer_pair` | `name` | yes |
-| `mesh_peer_sync_config` | `names` (saved peers; omitted moves all) | yes |
-
-`mesh_peer_add` is how a person adds a machine by asking: it saves the peer (peers.json) and
-makes first contact only to report the target's node id and six-digit SAS. It never pins the
-key. `mesh_peer_pair` raises a confirmation card on the caller's chat carrying the SAS this
-node derives and parks until the person answers it: only that Approve pins — a `sas` argument
-is ignored, a denial or a timeout pins nothing, and a link that changed while the card waited
-is refused rather than trusted. Both leave a line in the mesh audit log (`awui peer log`),
-never the SAS itself. `mesh_peer_sync_config` moves saved peers into config.yml's
-`mesh.peers` when that file is a plain, writable file whose mesh is already enabled (comments
-and order kept); a symlinked or module-rendered config is refused and the peers stay in
-peers.json. All three are lead-chat only: a delegated child, a peer-owned chat, and a
-lead/worker relay are refused.
-
 `set_status` writes this chat's status line: one word for where the work stands and one
 sentence a person reads in the sidebar's row, the chat's header, and its hover card
 without opening the chat (`$XDG_STATE_HOME/awui/agent-status.json`, the newest 500
