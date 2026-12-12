@@ -42,6 +42,7 @@ fn current_workview(app: &App) -> Option<crate::app::WorkView> {
                 crate::view::line(&app.theme, &[span(&row.text, role)])
             }).collect(),
         }),
+        Some(crate::app::WorkPane::Answer(state)) => Some(crate::request_answer::view(state, app)),
         None => None,
     }
 }
