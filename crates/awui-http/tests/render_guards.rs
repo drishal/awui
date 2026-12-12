@@ -47,9 +47,9 @@ async fn call(app:&App,method:&str,path:&str,body:Value,token:Option<&str>)->(St
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn action_and_preview_keep_their_contract_and_degrade_without_chromium(){
     let app=fixture().await;
-    // Force the no-browser case: an absolute nonexistent Node is refused before any spawn,
-    // so this test exercises TS's degrade path (503, never a hang) on every machine.
-    unsafe { std::env::set_var("AWUI_NODE","/nonexistent/awui-no-node") };
+    // Force the no-browser case: an explicit nonexistent Chromium is refused before any
+    // spawn, so this test exercises TS's degrade path (503, never a hang) on every machine.
+    unsafe { std::env::set_var("AWUI_BROWSER","/nonexistent/awui-no-browser") };
     let workspace=app.state.workspaces().open(app.project.to_str().unwrap()).await.unwrap();
     let adapter=app.state.adapter_for("fake").unwrap();
     let chat=app.state.chats().create(adapter.as_ref(),workspace);
@@ -68,5 +68,5 @@ async fn action_and_preview_keep_their_contract_and_degrade_without_chromium(){
     assert_eq!(status,StatusCode::BAD_REQUEST,"{answer}");assert_eq!(answer["code"],"invalid_request");
     let (status,answer)=call(&app,"POST",&format!("/api/chats/other/html-render/{render_id}/preview"),json!({"appearance":"dark","theme":{}}),None).await;
     assert_eq!(status,StatusCode::NOT_FOUND,"{answer}");
-    unsafe { std::env::remove_var("AWUI_NODE") };
+    unsafe { std::env::remove_var("AWUI_BROWSER") };
 }
