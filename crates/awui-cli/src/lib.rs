@@ -11,7 +11,6 @@ mod headless;
 mod mcp;
 pub mod mcp_inventory;
 mod mcp_setup;
-pub mod peer;
 mod service;
 mod system;
 
@@ -71,11 +70,6 @@ pub fn run_from_process(args: &[String], options: &CliOptions) -> u8 {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if let Some(request) = clients::client_command(args, std::env::args().next().as_deref().unwrap_or("awui")) {
         return clients::run(&request, &exe, &env, &mut clients::ProcessSpawner, &mut std::io::stderr());
-    }
-    if args.first().map(String::as_str) == Some("peer") {
-        // `peer` owns the real streams: serve-stdio speaks its protocol on stdout and add/accept
-        // ask on the terminal, neither of which fits behind with_streams' locked, buffered stdout.
-        return peer::run_from_process(&args[1..], &env);
     }
     let context = CliContext { options, current_exe: &exe, working_dir: &cwd };
     with_streams(|out, err| match run_command(args, &env, context, out, err) {

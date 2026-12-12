@@ -18,10 +18,6 @@ pub mod herdr;
 pub mod html_render;
 pub mod harness_marks;
 pub mod theme_routes;
-pub mod mesh_config;
-#[cfg(unix)]
-pub mod mesh_runtime;
-pub mod mesh_routes;
 pub mod idempotency;
 pub mod invites;
 pub mod limits;

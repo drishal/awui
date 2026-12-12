@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 awui-core = { workspace = true }
-awui-mesh = { workspace = true }
 awui-link = { workspace = true, features = ["mdns"] }
 awui-api = { workspace = true }
 awui-cli = { workspace = true }

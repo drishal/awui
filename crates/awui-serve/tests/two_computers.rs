@@ -362,10 +362,10 @@ async fn linked_sessions_stream_read_only_and_apply_folder_grants() {
     for code in ["awui-link:1:not-json", "garbage"]{assert!(computers.a_client.async_link_computer(code).await.is_err());}
     computers.a_client.async_unlink_computer(&id).await.unwrap();
     let after=computers.a_client.async_sessions_with_computers().await.unwrap();assert!(after.sessions.iter().all(|row|row.computer.is_none()));
+    // The mesh REST surface is retired in favour of /api/computers: the catch-all answers 410.
     let mesh=get(&computers.a,"/api/mesh").await;
-    assert_eq!(mesh.0,200,"{mesh:?}");
-    assert_eq!(mesh.1["enabled"],false,"unlinked computers have no mesh listener: {mesh:?}");
-    assert!(get(&computers.a,"/api/mesh/peers/desk").await.0==404);
+    assert_eq!(mesh.0,410,"{mesh:?}");
+    assert_eq!(mesh.1["code"],"mesh_retired","{mesh:?}");
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]

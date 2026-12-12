@@ -128,7 +128,6 @@ impl LocalComputerHost {
 
     pub(crate) fn visible_chat(&self, chat: &Arc<Chat>) -> bool {
         self.state.adapter_for(&chat.harness_id).is_some_and(|adapter|self.harness_granted(adapter.as_ref()))
-            && !crate::app::is_mesh_peer(chat)
             && self.folder_granted(&chat.workspace)
             && chat.side_id().is_none()
             && (!chat.is_hidden() || chat.lineage().is_some())

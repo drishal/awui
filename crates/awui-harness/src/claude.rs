@@ -107,7 +107,7 @@ pub fn permission_args(extra: &[String], read_only: bool) -> Vec<String> {
 
 /// The agent tools as their MCP names: awui publishes a page, and the orchestration catalogue is
 /// served from awui itself. Kept in the catalogue's order so an allow list cannot drift.
-const ORCH_TOOL_NAMES: [&str; 26] = [
+const ORCH_TOOL_NAMES: [&str; 21] = [
     "delegate_task",
     "resident_agent",
     "task_review",
@@ -119,11 +119,6 @@ const ORCH_TOOL_NAMES: [&str; 26] = [
     "thread_wait",
     "set_status",
     "request_decision",
-    "peer_files",
-    "peer_handoff",
-    "mesh_peer_add",
-    "mesh_peer_pair",
-    "mesh_peer_sync_config",
     "list_profiles",
     "pr_read",
     "ci_logs",
