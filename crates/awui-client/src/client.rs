@@ -379,6 +379,11 @@ impl Client {
     pub fn review_create(&self, chat_id: &str, anchor: &api::ReviewAnchor, text: &str) -> Result<ReviewThread, ClientError> { self.decode(self.execute(api::endpoints::review_create(chat_id, anchor, text)?, None)) }
     pub fn review_reply(&self, chat_id: &str, thread_id: &str, text: &str) -> Result<ReviewThread, ClientError> { self.decode(self.execute(api::endpoints::review_reply(chat_id, thread_id, text)?, None)) }
     pub fn review_status(&self, chat_id: &str, thread_id: &str, status: &str) -> Result<ReviewThread, ClientError> { self.decode(self.execute(api::endpoints::review_status(chat_id, thread_id, status)?, None)) }
+    /// One owning chat's stored page, captured by the server's own browser into its image store.
+    /// The answer carries `{id,url,console,width,height}`; the image bytes arrive through `image`.
+    pub fn render_preview(&self, chat_id: &str, render_id: &str, theme: &Value) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::render_preview(chat_id, render_id, theme)?, None))
+    }
     pub fn review_delete(&self, chat_id: &str, thread_id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::review_delete(chat_id, thread_id), None)) }
     pub fn review_reanchor(&self, chat_id: &str, moves: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::review_reanchor(chat_id, moves)?, None)) }
     pub fn review_send(&self, chat_id: &str, stale: &[String]) -> Result<awui_api::ReviewSendResult, ClientError> { self.decode(self.execute(api::endpoints::review_send(chat_id, stale)?, None)) }
