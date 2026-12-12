@@ -450,6 +450,7 @@ const HANDLERS = {
     usage(thread);
     return { thread: threadView(thread), model: thread.model, modelProvider: "openai", cwd: thread.cwd, approvalPolicy: thread.approvalPolicy, sandbox: thread.sandbox, reasoningEffort: thread.reasoningEffort, runtimeWorkspaceRoots: [thread.cwd], serviceTier: null, disabledPluginIds: [], instructionSources: [], activePermissionProfile: null, multiAgentMode: "explicitRequestOnly" };
   },
+  "thread/unsubscribe": (_params) => ({ status: "unsubscribed" }),
   "thread/list": (params) => {
     const wanted = params.cwd ? (Array.isArray(params.cwd) ? params.cwd : [params.cwd]) : null;
     const threads = allThreads()

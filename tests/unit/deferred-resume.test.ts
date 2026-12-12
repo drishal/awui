@@ -79,6 +79,17 @@ describe("resume from the session file", () => {
     expect(chat.snapshot().config.models.length).toBeGreaterThan(0);
   });
 
+  it("has no native id until the harness has opened the session", async () => {
+    let start!: (live: LiveChat) => void;
+    const pending = new Promise<LiveChat>((resolve) => (start = resolve));
+    const chat = new DeferredLiveChat("saved-name", { items: [], title: null }, () => pending, String);
+    // The constructor's id is the preset a resume asked for, not a session the harness owns.
+    expect(chat.nativeId).toBeNull();
+    start({ nativeId: "opened-id", subscribe: () => () => undefined, getConfig: async () => ({ model: "fake/echo", thinkingLevel: null, models: [], thinkingLevels: [] }), dispose: async () => undefined } as unknown as LiveChat);
+    await until(() => chat.nativeId === "opened-id");
+    await chat.dispose();
+  });
+
   it("a prompt sent while starting runs once the harness is up, with no Idle in between", async () => {
     const { manager, adapter, nativeId } = await storedSession(200);
     const chat = await manager.resume(adapter, ws, nativeId);

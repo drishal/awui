@@ -159,6 +159,21 @@ describe("the codex adapter (scripted app-server)", () => {
     }
   });
 
+  it("publishes a successful model refresh to the chat", async () => {
+    const { live } = await openChat();
+    const configs: Extract<HarnessEvent, { type: "config" }>[] = [];
+    live.subscribe((event) => {
+      if (event.type === "config") configs.push(event);
+    });
+    await live.refreshModels();
+    // The old refresh adopted the list silently: a chat kept the models it was seeded with.
+    const last = configs.at(-1);
+    expect(last).toBeDefined();
+    expect(last?.config.models?.map((m) => m.key)).toEqual(["fake-1", "fake-max"]);
+    // And it asked the app-server again rather than trusting its cache.
+    expect(calls("model/list").length).toBeGreaterThanOrEqual(2);
+  });
+
   it("streams a turn and counts its tokens and the window it filled", async () => {
     const { chat, live } = await openChat();
     await chat.send("hello there", "normal");
@@ -385,6 +400,20 @@ describe("the codex adapter (scripted app-server)", () => {
     await resumed.send("and again", "normal");
     await until(() => resumed.status === "idle" && answered(resumed, "Fake reply: and again"));
     expect((await again.history()).filter((i) => i.kind === "user")).toHaveLength(2);
+  });
+
+  it("releases a disposed thread before its child closes, and resumes it again", async () => {
+    const first = await openChat();
+    const nativeId = first.live.nativeId as string;
+    await first.chat.dispose("done");
+    // The app-server is told the thread is no longer ours while the child is still alive, so the
+    // CLI does not leave the session claimed by a process awui closed.
+    expect(calls("thread/unsubscribe")).toEqual([{ method: "thread/unsubscribe", params: { threadId: nativeId } }]);
+    // And a fresh child resumes the same thread; it does not start a new one in its place.
+    const { live: again } = await openChat(nativeId);
+    expect(again.nativeId).toBe(nativeId);
+    expect(calls("thread/resume").at(-1)?.params).toMatchObject({ threadId: nativeId });
+    expect(calls("thread/start")).toHaveLength(1);
   });
 
   it("switches a resumed session off a model this account cannot run", async () => {
