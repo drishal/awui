@@ -60,8 +60,9 @@ pub fn generic_acp_servers(env:&[(String,String)], http:bool) -> Vec<Value> {
         if http {
             servers.push(json!({"name":"awui-orchestrate","type":"http","url":format!("{url}/mcp"),"headers":[{"name":"Authorization","value":format!("Bearer {token}")}]}));
         }else{
-            servers.push(json!({"name":"awui-orchestrate","type":"stdio","command":std::env::var("NODE_BIN").unwrap_or_else(|_|"node".into()),
-                "args":[crate::acp::extension_file("orchestrate-mcp.mjs").to_string_lossy().to_string()],
+            let program = std::env::var_os("AWUI_BIN").or_else(|| std::env::current_exe().ok().map(std::path::PathBuf::into_os_string)).unwrap_or_else(|| "awui".into());
+            servers.push(json!({"name":"awui-orchestrate","type":"stdio","command":program,
+                "args":["mcp"],
                 "env":[{"name":"AWUI_ORCH_URL","value":url},{"name":"AWUI_ORCH_TOKEN","value":token}]}));
         }
     }
@@ -81,5 +82,17 @@ mod tests {
         assert!(argv.join(" ").contains("[\"mcp\"]"));
         assert!(claude_args(Some(&tools),"awui").join(" ").contains("mcp__awui-orchestrate__delegate_task"));
         assert_eq!(acp_servers(Some(&tools),"awui")[0]["env"]["AWUI_ORCH_TOKEN"],tools.token);
+    }
+    #[test]fn generic_acp_orchestration_is_the_native_bridge_without_node() {
+        let tools = Tools { token:"opaque".into(), url:"http://127.0.0.1:4783/api/orchestration/abc".into(), catalogue:None };
+        for http in [false, true] {
+            let servers = generic_acp_servers(&[("AWUI_ORCH_URL".into(),tools.url.clone()),("AWUI_ORCH_TOKEN".into(),tools.token.clone())],http);
+            let orchestrator = servers.iter().find(|server|server["name"]=="awui-orchestrate").unwrap();
+            if http { assert_eq!(orchestrator["type"],"http"); }
+            else {
+                assert_eq!(orchestrator["args"],json!(["mcp"]));
+                assert!(!orchestrator["command"].as_str().unwrap_or("").contains("node"));
+            }
+        }
     }
 }

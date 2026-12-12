@@ -135,6 +135,8 @@ struct Inner {
     presets: std::sync::Mutex<Vec<serde_json::Value>>,
     /// Recent notifications, subscription keys, and quota readings for the whole app.
     notifier: crate::notify::Notifier,
+    /// In-memory attention tracking; visibility reports never enter the state folder.
+    presence: crate::presence::Presence,
     limits: std::sync::Arc<crate::limits::Limits>,
     /// One process-owned history: a routine's session is hidden before and after settlement.
     routine_runs: crate::routines::SharedRoutineRuns,
@@ -333,6 +335,7 @@ impl AppState {
                 races,
                 presets: std::sync::Mutex::new(loaded_presets),
                 notifier,
+                presence: crate::presence::Presence::default(),
                 limits,
                 routine_runs,
                 routines,
@@ -362,6 +365,43 @@ impl AppState {
         let credentials = self.inner.orchestration.clone();
         for adapter in self.adapters() { self.chats().install_adapter(adapter); }
         let opposite = self.inner.clone();
+        self.chats().set_lifecycle_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |chat, lifecycle| {
+            let Some(inner) = inner.upgrade() else { return };
+            let state = AppState { inner };
+            let now = crate::security::now_ms();
+            let wake = matches!(lifecycle, awui_harness::chats::ChatLifecycle::Asked(_) | awui_harness::chats::ChatLifecycle::Failed(_));
+            match lifecycle {
+                awui_harness::chats::ChatLifecycle::Started => {
+                    if chat.side_id().is_some() || chat.bot_identity().is_some() || chat.is_hidden() { return; }
+                    let Some(session) = chat.session_id() else { return };
+                    state.session_marks().unsettle(&session);
+                    state.session_marks().set(&session, &crate::session_marks::MarkChange { parked: Some(false), ..Default::default() });
+                    state.session_marks().note_worked(&session);
+                }
+                awui_harness::chats::ChatLifecycle::Asked(request) => {
+                    if chat.bot_identity().is_some() && chat.side_id().is_none() { return; }
+                    if state.presence().viewed(Some(&chat.chat_id), None, now) { return; }
+                    if chat.side_id().is_none() && chat.is_hidden() { return; }
+                    let Some(id) = request.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else { return };
+                    let title = if let Some(meta) = chat.side_meta() {
+                        let parent = state.chats().list().into_iter().find(|candidate| candidate.session_id().as_deref() == Some(meta.parent_session_id.as_str())).map_or_else(|| "another chat".to_string(), |candidate| candidate.title());
+                        format!("Side chat · {}", if parent.is_empty() { "another chat" } else { &parent })
+                    } else { let title = chat.title(); if title.is_empty() { "New chat".to_string() } else { title } };
+                    let approval = crate::notify::approval_answers(&request).map(|(approve, deny)| json!({"requestId":id,"approve":approve,"deny":deny}));
+                    state.notifier().notify(crate::notify::NewNote { kind: "ask".to_string(), chat_id: chat.chat_id.clone(), room_id: None, session_id: chat.session_id(), title, body: request.get("title").and_then(Value::as_str).unwrap_or("An answer is needed").to_string(), approval }, None);
+                }
+                awui_harness::chats::ChatLifecycle::Done(_) | awui_harness::chats::ChatLifecycle::Failed(_) if chat.side_id().is_some() || chat.bot_identity().is_some() || chat.is_hidden() || chat.lineage().is_some() => return,
+                lifecycle @ (awui_harness::chats::ChatLifecycle::Done(_) | awui_harness::chats::ChatLifecycle::Failed(_)) => {
+                    if state.presence().viewed(Some(&chat.chat_id), None, now) { return; }
+                    let kind = if matches!(lifecycle, awui_harness::chats::ChatLifecycle::Done(_)) { "done" } else { "error" };
+                    let body = match lifecycle { awui_harness::chats::ChatLifecycle::Done(body) | awui_harness::chats::ChatLifecycle::Failed(body) => body, _ => unreachable!() };
+                    let title = chat.title();
+                    state.notifier().notify(crate::notify::NewNote::new(kind, &chat.chat_id, chat.session_id(), if title.is_empty() { "New chat" } else { &title }, body.as_deref().unwrap_or("Finished")), None);
+                }
+            }
+            if wake && let Some(session) = chat.session_id()
+            { state.session_marks().wake(&session); }
+        } }));
         self.chats().set_structural_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |weak| {
             let (Some(chat), Some(inner)) = (weak.upgrade(), inner.upgrade()) else { return };
             let Some(meta) = chat.side_meta() else { return };
@@ -690,6 +730,7 @@ impl AppState {
     }
 
     pub fn notifier(&self) -> &crate::notify::Notifier { &self.inner.notifier }
+    pub fn presence(&self) -> &crate::presence::Presence { &self.inner.presence }
     pub fn limits(&self) -> &std::sync::Arc<crate::limits::Limits> { &self.inner.limits }
 
     pub fn routines(&self)->&std::sync::Arc<tokio::sync::Mutex<crate::routines::Routines>> { &self.inner.routines }
@@ -842,16 +883,16 @@ pub fn build_app(
         .route("/api/chats/link/{key}", get(chat_link))
         .route("/api/harnesses/{id}/status", get(harness_status))
         .route("/api/harnesses/{id}/models", get(harness_models))
-        .route("/api/harnesses/{id}/sessions", get(harness_sessions))
+        .route("/api/harnesses/{id}/sessions", get(crate::session_discovery::harness_sessions))
         .route("/api/harnesses/{id}/check", post(harness_check))
         .merge(crate::harness_marks::routes())
         .merge(crate::harness_marks::acp_routes())
         .route("/api/awui/settings", get(awui_settings).put(awui_settings))
         .route("/api/mcp/inventory", get(mcp_inventory))
         .route("/api/devices", get(devices))
-        .route("/api/sessions/search", get(sessions_search))
-        .route("/api/sessions/browse", get(sessions_browse))
-        .route("/api/sessions/preview", get(sessions_preview))
+        .route("/api/sessions/search", get(crate::session_discovery::sessions_search))
+        .route("/api/sessions/browse", get(crate::session_discovery::sessions_browse))
+        .route("/api/sessions/preview", get(crate::session_discovery::sessions_preview))
         .route("/api/sessions/resume-command", get(sessions_resume_command))
         .route("/api/sessions/handover", post(sessions_handover))
         .route("/api/sessions/reclaim", post(sessions_reclaim))
@@ -4728,13 +4769,27 @@ async fn presence(State(state): State<AppState>, req: Request) -> Response {
         return refusal;
     }
     match read_json_body(req, 64 * 1024).await {
-        Ok(body) if body.is_object() => Json(json!({ "ok": true })).into_response(),
-        Ok(_) => error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "Expected an object body",
-            None,
-        ),
+        Ok(body) => {
+            let Some(client_id) = body.get("clientId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.chars().count() <= 64) else {
+                return error_response(StatusCode::BAD_REQUEST, "invalid_request", "clientId: required", None);
+            };
+            let target = |key: &str| match body.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(id)) if id.chars().count() <= 128 => Ok(Some(id.as_str())),
+                _ => Err(()),
+            };
+            let (chat_id, room_id) = match (target("chatId"), target("roomId")) {
+                (Ok(chat), Ok(room)) if chat.is_none() || room.is_none() => (chat, room),
+                _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "one target at a time", None),
+            };
+            state.inner.presence.report(
+                client_id, chat_id, room_id,
+                match body.get("visible").and_then(Value::as_bool) { Some(value) => value, None => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "visible: boolean required", None) },
+                match body.get("focused").and_then(Value::as_bool) { Some(value) => value, None => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "focused: boolean required", None) },
+                crate::security::now_ms(),
+            );
+            Json(json!({ "ok": true })).into_response()
+        }
         Err(response) => response,
     }
 }
@@ -7694,32 +7749,6 @@ async fn harness_models(
     }
 }
 
-async fn harness_sessions(
-    State(state): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    req: Request,
-) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    if harness_by_id(&state, &id).is_none() {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "unknown_harness",
-            "No such harness",
-            None,
-        );
-    }
-    // The fake adapter's sessions are the live chats it holds.
-    let sessions: Vec<Value> = state
-        .chats()
-        .list()
-        .iter()
-        .filter(|chat| chat.harness_id == id)
-        .map(|chat| json!({ "id": chat.session_id(), "title": chat.title(), "liveChatId": chat.chat_id }))
-        .collect();
-    Json(json!({ "sessions": sessions })).into_response()
-}
 
 async fn harness_check(
     State(state): State<AppState>,
@@ -7808,131 +7837,8 @@ async fn devices(State(state): State<AppState>, req: Request) -> Response {
     )
 }
 
-/// `GET /api/sessions/search?q=`: the live chats, matched on their own words.
-async fn sessions_search(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    let Some(query) = query_param(&req, "q").map(|q| q.trim().to_string()).filter(|q| q.chars().count() >= 2 && q.chars().count() <= 200) else {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "q: 2-200 characters are required", None);
-    };
-    let harness = query_param(&req, "harnessId");
-    // The words the query names, and the pieces of each chat to look in: the pure search
-    // (`chat-search.ts`) decides what a hit is; this route hands it the live chats' items.
-    let words = awui_core::chat_search::query_words(&query);
-    let mut results: Vec<Value> = Vec::new();
-    let mut workspaces: Vec<Value> = Vec::new();
-    let chats = state.chats().list();
-    let total = chats.len();
-    let mut scanned = 0usize;
-    for chat in &chats {
-        if let Some(harness) = &harness
-            && &chat.harness_id != harness
-        {
-            continue;
-        }
-        scanned += 1;
-        let title = chat.title();
-        let hits = chat.with_items(|items| {
-            let entries = awui_core::chat_search::search_entries(items);
-            awui_core::chat_search::session_hits(&title, &entries, &words)
-        });
-        if hits.is_empty() {
-            continue;
-        }
-        // The row the sidebar draws, and the same evidence rule as Browse: a chat whose transcript
-        // this server holds says so, and one it only lists by title does not claim content.
-        let session = json!({
-            "id": chat.session_id().unwrap_or_else(|| chat.chat_id.clone()),
-            "harnessId": chat.harness_id,
-            "workspaceId": chat.workspace.id,
-            "title": chat.title(),
-            "liveChatId": chat.chat_id,
-            "status": chat.status().as_str(),
-            "updatedAt": chat.talked_at(),
-            "asking": if chat.pending_requests().is_empty() { Value::Null } else { json!(true) },
-        });
-        let shown: Vec<Value> = hits.iter().take(3).cloned().collect();
-        results.push(json!({
-            "session": session,
-            "hits": shown,
-            "more": hits.len().saturating_sub(shown.len()),
-            "contentAvailable": true,
-        }));
-        let workspace = json!({ "id": chat.workspace.id, "name": chat.workspace.name, "path": chat.workspace.path });
-        if !workspaces.iter().any(|w| w.get("id") == workspace.get("id")) {
-            workspaces.push(workspace);
-        }
-        if results.len() >= awui_core::chat_search::MAX_RESULTS {
-            break;
-        }
-    }
-    // What this search read: this server's own chats, which is what it can read without starting a
-    // harness. A session it never opened is not claimed as searched.
-    Json(json!({
-        "results": results,
-        "workspaces": workspaces,
-        "scanned": scanned,
-        "total": total,
-        "truncated": false,
-    }))
-    .into_response()
-}
 
-/// `GET /api/sessions/browse`: the saved sessions the sidebar can open.
-async fn sessions_browse(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    let sessions: Vec<Value> = state
-        .chats()
-        .list()
-        .iter()
-        .map(|chat| json!({ "id": chat.session_id(), "harnessId": chat.harness_id, "title": chat.title(), "workspaceId": chat.workspace.id }))
-        .collect();
-    Json(json!({ "sessions": sessions })).into_response()
-}
 
-/// `GET /api/sessions/preview`: one session's last answer, read without starting anything.
-async fn sessions_preview(State(state): State<AppState>, req: Request) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
-        return refusal;
-    }
-    let (Some(harness_id), Some(workspace_id), Some(session_id)) = (
-        query_param(&req, "harnessId"),
-        query_param(&req, "workspaceId"),
-        query_param(&req, "sessionId"),
-    ) else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "harnessId, workspaceId and sessionId are required",
-            None,
-        );
-    };
-    if harness_by_id(&state, &harness_id).is_none() {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "unknown_harness",
-            "No such harness",
-            None,
-        );
-    }
-    if let Err(response) = workspace_of(&state, &workspace_id).await {
-        return response;
-    }
-    let Some(native) = session_id.strip_prefix(&format!("{harness_id}:")) else {
-        return error_response(StatusCode::BAD_REQUEST, "wrong_harness", "Session belongs to another harness", None);
-    };
-    if native.is_empty() {
-        return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
-    }
-    let Some(chat) = state.chats().live_for(&harness_id, native) else {
-        return error_response(StatusCode::NOT_FOUND, "no_preview", "That session cannot be read without opening it", None);
-    };
-    Json(awui_harness::chats::session_preview(&chat.items(), &chat.workspace.path))
-        .into_response()
-}
 
 /// `PUT /api/chats/{id}/queue`: the whole next steering/follow-up queue.
 /// The harness publishes the accepted queue to every viewer, not just this caller.
