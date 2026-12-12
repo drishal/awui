@@ -28,6 +28,12 @@ pub struct MeshService {
     pub binding: Vec<u8>,
     task_host: Option<Arc<MeshTaskHost>>,
 }
+/// The local UID's forced-command ceiling, carried by the attach prologue rather than the signed wire.
+/// Equality with TS's authorized_keys fields makes stale serialized helpers fail to compile.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForcedPeer { pub policy: String, pub peer: String }
+
 impl MeshService {
     pub fn new(identity: Arc<Identity>, name: String, home: PathBuf, settings: Hook) -> Self {
         Self { identity, name, home, settings, discovery: Arc::new(NoHarnesses), audit: AuditLog::new(None), clock: Arc::new(now_ms), binding: vec![], task_host: None }
@@ -41,8 +47,21 @@ impl MeshService {
     pub fn with_binding(mut self, binding: Vec<u8>) -> Self { self.binding = binding; self }
 
     fn load(&self) -> Result<Settings, MeshError> { (self.settings)().map_err(|_| MeshError::new("internal_error", "internal error")) }
-    fn policy(&self, loaded: &Settings, key: &[u8; 32]) -> Result<(bool, String, Policy), MeshError> {
+    /// Forced mode is the SSH command's ceiling, never a widening or a way to replace
+    /// another key's pin. A same-UID caller must also hold the already-trusted signing key.
+    fn policy(&self, loaded: &Settings, key: &[u8; 32], forced: Option<&ForcedPeer>) -> Result<(bool, String, Policy), MeshError> {
         let identity = loaded.pins.snapshot().map_err(|_| MeshError::new("internal_error", "internal error"))?;
+        if let Some(forced) = forced {
+            let peers = PeerStore::new(&loaded.peers_file).read().map_err(|_| MeshError::new("internal_error", "internal error"))?;
+            let configured = crate::store::merge_peers(&loaded.settings.peers, &peers).into_iter().any(|peer| peer.name == forced.peer);
+            let trusted = identity.inbound.get(&node_id_of(key)).is_some_and(|pin| pin.name == forced.peer);
+            // An unsigned local prologue is not a pin request: no new identity gets authorized here.
+            if !configured || !trusted {
+                return Ok((false, "none".into(), loaded.settings.policies.get("none").expect("built-in none policy").clone()));
+            }
+            let Some(policy) = loaded.settings.policies.get(&forced.policy) else { return Err(MeshError::new("denied", format!("no mesh policy named \"{}\" is configured here", forced.policy))); };
+            return Ok((true, forced.policy.clone(), policy.clone()));
+        }
         let Some(pin) = identity.inbound.get(&node_id_of(key)) else { return Ok((false, "none".into(), loaded.settings.policies.get("none").expect("built-in none policy").clone())); };
         let config = PeerStore::new(&loaded.peers_file).read().map_err(|_| MeshError::new("internal_error", "internal error"))?;
         let entry = crate::store::merge_peers(&loaded.settings.peers, &config).into_iter().find(|entry| entry.name == pin.name);
@@ -101,13 +120,13 @@ impl Drop for TaskAttachments {
 
 /// Per-link serving state; the handshake and the authenticated client never leak to another link.
 struct LinkService {
-    service: Arc<MeshService>, handshake: ServerHandshake, pending_recorded: bool,
+    service: Arc<MeshService>, handshake: ServerHandshake, pending_recorded: bool, forced: Option<ForcedPeer>,
     notifier: Arc<std::sync::OnceLock<StreamControl>>, attachments: Arc<TaskAttachments>,
 }
 impl LinkService {
-    fn new(service: Arc<MeshService>, notifier: Arc<std::sync::OnceLock<StreamControl>>) -> Self {
+    fn new(service: Arc<MeshService>, notifier: Arc<std::sync::OnceLock<StreamControl>>, forced: Option<ForcedPeer>) -> Self {
         let handshake = ServerHandshake::new(service.identity.clone(), service.name.clone(), service.binding.clone());
-        Self { service, handshake, pending_recorded: false, notifier, attachments: Arc::new(TaskAttachments::default()) }
+        Self { service, handshake, pending_recorded: false, forced, notifier, attachments: Arc::new(TaskAttachments::default()) }
     }
     async fn call(&mut self, method: String, params: Value) -> Result<Value, MeshError> {
         let caller = self.handshake.client().map(|client| client.name.clone());
@@ -177,19 +196,21 @@ impl LinkService {
             "peer.auth" => {
                 let loaded_before = loaded.clone();
                 let service = self.service.clone();
+                let forced = self.forced.clone();
                 let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
                 let seen_auth = seen.clone();
                 let result = self.handshake.auth(&params, move |key, name: String| {
                     let loaded = loaded_before.clone();
                     let service = service.clone();
+                    let forced = forced.clone();
                     let seen = seen_auth.clone();
                     async move {
                         *seen.lock().unwrap_or_else(|error| error.into_inner()) = Some((key, name));
-                        match service.policy(&loaded, &key) { Ok((paired, policy, _)) => (paired, policy), Err(_) => (false, "none".into()) }
+                        match service.policy(&loaded, &key, forced.as_ref()) { Ok((paired, policy, _)) => (paired, policy), Err(_) => (false, "none".into()) }
                     }
                 }).await;
                 if let Some((key, name)) = seen.lock().unwrap_or_else(|error| error.into_inner()).take() {
-                    let (paired, _, _) = self.service.policy(&loaded, &key)?;
+                    let (paired, _, _) = self.service.policy(&loaded, &key, self.forced.as_ref())?;
                     if !paired && !self.pending_recorded { self.pending_recorded = true; self.service.add_pending(&loaded, key, &name); }
                 }
                 return result.map_err(MeshError::from);
@@ -197,7 +218,7 @@ impl LinkService {
             _ => {}
         }
         let Some(client) = self.handshake.client().cloned() else { return Err(MeshError::new("not_paired", "The handshake must complete before any other method")); };
-        let (paired, _, policy) = self.service.policy(&loaded, &client.public_key)?;
+        let (paired, _, policy) = self.service.policy(&loaded, &client.public_key, self.forced.as_ref())?;
         if method == "peer.ping" { let _: BTreeMap<String, Value> = MeshService::parse(params, &method)?; return Ok(json!({})); }
         if !paired { return Err(MeshError::new("not_paired", format!("This node has not accepted \"{}\" yet; compare the node id and SAS, then run \"awui peer accept\"", client.name))); }
         match method.as_str() {
@@ -248,9 +269,11 @@ impl LinkService {
 }
 
 /// Public per-link entry: the closure moves one LinkService across awaited wire calls.
-pub async fn serve_link<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(service: Arc<MeshService>, stream: T) -> String {
+pub async fn serve_link<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(service: Arc<MeshService>, stream: T) -> String { serve_link_forced(service, stream, None).await }
+/// Serve one same-UID attach link. Other transports do not accept a forced command pair.
+pub async fn serve_link_forced<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(service: Arc<MeshService>, stream: T, forced: Option<ForcedPeer>) -> String {
     let notifier = Arc::new(std::sync::OnceLock::<StreamControl>::new());
-    let link = Arc::new(AsyncMutex::new(LinkService::new(service.clone(), notifier.clone())));
+    let link = Arc::new(AsyncMutex::new(LinkService::new(service.clone(), notifier.clone(), forced)));
     let peer_slot = Arc::new(std::sync::OnceLock::<StreamControl>::new());
     let slot = peer_slot.clone();
     let handler: crate::rpc::RequestHandler = Arc::new(move |method, params| {
@@ -264,6 +287,7 @@ pub async fn serve_link<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin 
                     || (method == "peer.hello" && phase != crate::handshake::Phase::Init)
                     || (!matches!(method.as_str(), "peer.hello" | "peer.auth") && error.code() == "not_paired" && phase != crate::handshake::Phase::Done)
                     || error.code() == "mesh_off";
+                let terminal = terminal && !matches!(error.code(), "invalid_request" | "invalid_params");
                 if terminal {
                     let peer = peer.clone();
                     let reason = if error.code() == "mesh_off" { "mesh off" } else { "handshake failed" };
@@ -464,6 +488,24 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         }).await.expect("the real harness must emit the expected event kind");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forced_prologue_is_only_a_ceiling_over_the_same_pinned_configured_peer() {
+        let mut f = Fixture::new(1);
+        let index = f.peer("forced-worker", "worker");
+        let peer_entry = crate::store::PeerEntry { name: "forced-worker".into(), ssh: Some("worker.invalid".into()), docker: None, tls: None, ssh_opts: None, awui_path: None, engine: None, inbound_policy: None };
+        crate::store::PeerStore::new(f.root.join("state/peers.json")).write(std::slice::from_ref(&peer_entry)).unwrap();
+        let forced = Some(ForcedPeer { policy: "worker".into(), peer: "forced-worker".into() });
+        let configured = f.settings.lock().unwrap().clone();
+        let ok = MeshService::new(Arc::new(f.identities[0].clone()), "target-box".into(), f.root.clone(), Arc::new({ let pins = f.pins.clone(); let settings = configured.clone(); let path = f.root.join("state/peers.json"); move || Ok(Settings { settings:settings.clone(),pins:pins.clone(),peers_file:path.clone() }) })).with_discovery(f.host.clone());
+        assert!(ok.policy(&Settings { settings: configured.clone(), pins: f.pins.clone(), peers_file: f.root.join("state/peers.json") }, f.identities[index].public_key(), forced.as_ref()).unwrap().0);
+        assert!(!ok.policy(&Settings { settings: configured.clone(), pins: f.pins.clone(), peers_file: f.root.join("state/peers.json") }, &rand::random::<[u8;32]>(), forced.as_ref()).unwrap().0);
+        assert!(!ok.policy(&Settings { settings: configured.clone(), pins: f.pins.clone(), peers_file: f.root.join("state/peers.json") }, f.identities[index].public_key(), Some(&ForcedPeer { policy: "worker".into(), peer: "any".into() })).unwrap().0);
+        let initial = f.pins.snapshot().unwrap();
+        assert_eq!(f.pins.snapshot().unwrap().inbound.len(), initial.inbound.len(), "the exclusion path never TOFU-pins");
+        assert!(ok.discovery.available("fake").await);
+        assert!(!ok.discovery.available("ssh").await);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
