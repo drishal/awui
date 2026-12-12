@@ -39,7 +39,9 @@ const record = (key, value) => {
     state = JSON.parse(readFileSync(statePath, "utf8"));
   } catch {}
   state[key] = [...(state[key] ?? []), value];
-  writeFileSync(statePath, JSON.stringify(state));
+  // A reader may ask at any moment; a rename shows it the old file or the new one, never half.
+  writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state));
+  renameSync(`${statePath}.${process.pid}.tmp`, statePath);
 };
 record("launch", { argv, autoupdateDisabled: process.env.GROK_DISABLE_AUTOUPDATER ?? null });
 
@@ -133,11 +135,14 @@ function writeSummary() {
 
 /** One session/update on the wire, and the same line in the session's jsonl unless `keep` is false (a replay). */
 function send(update, keep = true) {
+  // The store is the record, so it is durable before the client is told the update happened:
+  // a chat that settles on the notification may read history or usage at once.
+  if (keep && sessionDir) {
+    updatedAt = new Date().toISOString();
+    const line = { timestamp: Math.floor(Date.now() / 1000), method: "session/update", params: { update } };
+    appendFileSync(path.join(sessionDir, "updates.jsonl"), `${JSON.stringify(line)}\n`);
+  }
   notify("session/update", { sessionId, update });
-  if (!keep || !sessionDir) return;
-  updatedAt = new Date().toISOString();
-  const line = { timestamp: Math.floor(Date.now() / 1000), method: "session/update", params: { update } };
-  appendFileSync(path.join(sessionDir, "updates.jsonl"), `${JSON.stringify(line)}\n`);
 }
 
 function startSession(id, params) {

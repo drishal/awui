@@ -10,7 +10,7 @@
 // Every method call, approval decision, and steer is recorded in
 // $FAKE_CODEX_STATE so a test can see what went out on the wire.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -39,7 +39,9 @@ const record = (key, value) => {
     state = JSON.parse(readFileSync(statePath, "utf8"));
   } catch {}
   state[key] = [...(state[key] ?? []), value];
-  writeFileSync(statePath, JSON.stringify(state));
+  // A reader may ask at any moment; a rename shows it the old file or the new one, never half.
+  writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state));
+  renameSync(`${statePath}.${process.pid}.tmp`, statePath);
 };
 
 // What awui spawned this child with: the `-c` overrides a test asserts on, and the orchestration
@@ -349,16 +351,18 @@ function usage(thread) {
   writeRollout(thread, [{ timestamp: new Date().toISOString(), type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 2000, cached_input_tokens: 1000, cache_write_input_tokens: 0, output_tokens: 400, total_tokens: 2400 }, last_token_usage: { input_tokens: 1000, cached_input_tokens: 600, cache_write_input_tokens: 0, output_tokens: 200, total_tokens: 1200 } } } }]);
 }
 
-async function runTurn(thread, input, { queued = false } = {}) {
+async function runTurn(thread, input, { queued = false, turn: started = null } = {}) {
   const text = input.filter((i) => i && i.type === "text").map((i) => i.text).join("\n");
   record("prompts", text);
-  const turn = { id: randomUUID(), rootTurnId: null, items: [], itemsView: "full", status: "inProgress", error: null, startedAt: now(), completedAt: null, durationMs: null, startedAtMs: Date.now() };
+  // `turn/start` creates and announces the turn it returns; the run must be that same turn, or
+  // a steer naming the announced id finds a different active turn and is refused.
+  const turn = started ?? { id: randomUUID(), rootTurnId: null, items: [], itemsView: "full", status: "inProgress", error: null, startedAt: now(), completedAt: null, durationMs: null, startedAtMs: Date.now() };
   turn.rootTurnId = turn.id;
   thread.turns.push(turn);
   if (!thread.preview && !queued) thread.preview = text.slice(0, 120);
   state.producing = true;
   state.cancelled = false;
-  emit({ method: "turn/started", params: { threadId: thread.id, turn: { ...turn, itemsView: "notLoaded" } } });
+  if (!started) emit({ method: "turn/started", params: { threadId: thread.id, turn: { ...turn, itemsView: "notLoaded" } } });
   notify("thread/status/changed", { threadId: thread.id, status: { type: "active", activeFlags: [] } });
   writeRollout(thread, [
     { timestamp: new Date().toISOString(), type: "turn_context", payload: { turn_id: turn.id, cwd: thread.cwd, model: thread.model } },
@@ -529,7 +533,7 @@ const HANDLERS = {
     const turn = { id: randomUUID(), rootTurnId: null, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: now(), completedAt: null, durationMs: null, startedAtMs: Date.now() };
     turn.rootTurnId = turn.id;
     notify("turn/started", { threadId: thread.id, turn });
-    void runTurn(thread, params.input ?? []);
+    void runTurn(thread, params.input ?? [], { turn });
     return { turn };
   },
   "turn/steer": (params) => {
