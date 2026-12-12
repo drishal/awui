@@ -1,6 +1,7 @@
 //! Board bots and rooms (`src/server/boards/`), the web-only surfaces: a bot is a
 //! named harness profile, a room is a project's set of members.
 pub mod memory;
+mod budgets;
 mod store;
 pub(crate) mod manager;
 mod sessions;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use self::budgets::Spend;
 
 /// At most this many bots and rooms each.
 const MAX_BOTS: usize = 64;
@@ -421,32 +423,32 @@ impl Board {
     }
     /// Persist a run before exposing it as settled to a reader.
     pub fn append_durable_record(&self, room_id:&str,record:&Value)->bool {if let Some(store)=&self.store{store.append_records(room_id,std::slice::from_ref(record)).is_ok()}else{true}}
-    fn bot_today(&self,bot_id:&str,since:i64)->(usize,Option<f64>){
-        let mut count=0;let mut cost=Some(0.0);
+    fn bot_today(&self,bot_id:&str,since:i64)->Spend{
+        let mut spend=Spend::default();
         for room in self.rooms() {
             let member_ids=room.members.iter().filter(|member|member.bot_id==bot_id).map(|member|member.id.as_str()).collect::<std::collections::BTreeSet<_>>();
             if member_ids.is_empty() {continue;}
             for record in self.runtime_of(&room.id).0 {
                 if record["kind"]!="bot_run"||!member_ids.contains(record["memberId"].as_str().unwrap_or(""))||record["at"].as_i64().unwrap_or(0)<since{continue;}
-            count+=1;
-            match record["usage"]["cost"].as_f64(){Some(value)=>{if let Some(cost)=cost.as_mut(){*cost+=value;}},None=>cost=None}
+                spend.add_run(&record["usage"]);
+            }
         }
-        }
-        (count,cost)
+        spend
     }
     pub fn check_turn_budgets(&self,room_id:&str,direct:&[String])->Result<(),BoardError>{
         let Some(room)=self.room(room_id)else{return Err(BoardError{status:404,code:"no_room",message:"No such room".into()});};
         let records=self.runtime_of(room_id).0;
         if let Some(max)=room.budgets.max_cost {
-            let total=records.iter().filter(|record|record["kind"]=="bot_run").map(|record|record["usage"]["cost"].as_f64()).fold(Some(0.0),|total:Option<f64>,value|value.and_then(|value|total.map(|total|total+value)));
-            if let Some(total)=total.filter(|total|*total>=max) {self.budget_notice(room_id,&format!("room cost cap reached: ${total:.6} / ${max:.6}"));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Room \"{}\" has reached its ${max:.6} cost budget",room.name)});}
+            let mut spend=Spend::default();
+            for record in records.iter().filter(|record|record["kind"]=="bot_run") {spend.add_run(&record["usage"]);}
+            if spend.cost_reached(max) {let total=spend.cost.unwrap_or(0.0);self.budget_notice(room_id,&format!("room cost cap reached: ${total:.6} / ${max:.6}"));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Room \"{}\" has reached its ${max:.6} cost budget",room.name)});}
         }
         let since=now_ms().div_euclid(86_400_000).saturating_mul(86_400_000);
         for member in room.members.iter().filter(|member|direct.contains(&member.id)) {
             let Some(bot)=self.bot(&member.bot_id)else{continue;};
-            let (runs,cost)=self.bot_today(&bot.id,since);
-            if bot.max_invocations.is_some_and(|limit|runs>=limit as usize) {self.budget_notice(room_id,&format!("{} reached today's invocation cap",bot.name));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Bot \"{}\" has used all {} invocations today",bot.name,bot.max_invocations.unwrap_or(0))});}
-            if bot.max_cost.is_some_and(|limit|cost.is_some_and(|cost|cost>=limit)) {self.budget_notice(room_id,&format!("{} reached today's cost cap",bot.name));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Bot \"{}\" has reached today's ${:.6} cost budget",bot.name,bot.max_cost.unwrap_or(0.0))});}
+            let spend=self.bot_today(&bot.id,since);
+            if let Some(limit)=bot.max_invocations&&spend.invocations_reached(limit as usize) {self.budget_notice(room_id,&format!("{} reached today's invocation cap",bot.name));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Bot \"{}\" has used all {} invocations today",bot.name,limit)});}
+            if let Some(limit)=bot.max_cost&&spend.cost_reached(limit) {self.budget_notice(room_id,&format!("{} reached today's cost cap",bot.name));return Err(BoardError{status:429,code:"budget_exceeded",message:format!("Bot \"{}\" has reached today's ${:.6} cost budget",bot.name,limit)});}
         }
         Ok(())
     }
@@ -1413,5 +1415,24 @@ fn durable_queue_is_capped_and_cancellation_is_reversible_by_a_new_turn(){
         let board = Board::open(None);
         let refusal = board.history("missing").unwrap_err();
         assert_eq!((refusal.status, refusal.code), (404, "no_room"));
+    }
+
+    #[test]
+    fn today_sums_priced_runs_beside_unpriced_ones_and_ignores_yesterday() {
+        let board = Board::open(None);
+        let (bot_id, room_id, member_id) = seated(&board);
+        let now = now_ms();
+        let run = |id: &str, at: i64, cost: Value| json!({"kind":"bot_run","id":id,"at":at,"turnId":format!("t-{id}"),"memberId":member_id.clone(),"invocationId":format!("i-{id}"),"status":"done","model":"fake/echo","items":[],"usage":{"cost":cost}});
+        board.append_records(&room_id, vec![
+            run("old", 1, json!(9.0)),
+            run("priced", now, json!(0.04)),
+            run("unpriced", now, Value::Null),
+            run("after", now, json!(0.01)),
+        ]);
+        let spend = board.bot_today(&bot_id, now - 1_000);
+        assert_eq!(spend, Spend { cost: Some(0.05), runs: 3 }, "yesterday stays out, unpriced counts a run, and a later priced run still adds");
+        assert!(spend.cost_reached(0.05));
+        assert!(!spend.cost_reached(0.06));
+        assert!(spend.invocations_reached(3));
     }
 }

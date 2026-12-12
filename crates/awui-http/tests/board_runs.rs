@@ -178,6 +178,36 @@ async fn room_spend_and_daily_bot_caps_refuse_new_work_before_recording_it(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn priced_spend_survives_an_unpriced_run_at_the_bot_and_room_caps(){
+    let app=fixture().await;
+    let lead=bot(&app,"Atlas","fake").await;
+    let scout=bot(&app,"Scout","fake-b").await;
+    let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;
+    let id=created["room"]["id"].as_str().unwrap().to_string();
+    let lead_id=lead["id"].as_str().unwrap().to_string();
+    let lead_member=created["room"]["members"].as_array().unwrap().iter().find(|member|member["botId"].as_str()==Some(lead_id.as_str())).unwrap()["id"].as_str().unwrap().to_string();
+    let run=|name:&str,cost:Value|{let unpriced=if cost.is_null(){1}else{0};json!({"kind":"bot_run","id":name,"turnId":format!("turn-{name}"),"memberId":lead_member.clone(),"invocationId":format!("inv-{name}"),"status":"done","model":"fake/echo","items":[],"usage":{"turns":1,"steps":1,"input":1,"cachedInput":0,"cacheWrite":0,"output":1,"cost":cost,"unpriced":unpriced}})};
+    app.state.boards().try_append_records(&id,vec![run("priced",json!(0.04)),run("unpriced",Value::Null)]).unwrap();
+    let patched=call(&app,"PATCH",&format!("/api/bots/{lead_id}"),Some(json!({"maxCost":0.04}))).await;assert_eq!(patched.0,200,"{patched:?}");
+    let refused=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[lead_member.clone()]}))).await;
+    assert_eq!(refused.0,429,"a priced run followed by an unpriced one must still reach the bot's cap: {refused:?}");
+    assert_eq!(refused.1["code"],"budget_exceeded");
+    assert_eq!(call(&app,"PATCH",&format!("/api/bots/{lead_id}"),Some(json!({"maxCost":null}))).await.0,200);
+    let patched=call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"maxCost":0.04}}))).await;assert_eq!(patched.0,200,"{patched:?}");
+    let refused=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[]}))).await;
+    assert_eq!(refused.0,429,"an unpriced run must not erase the room's priced total: {refused:?}");
+    assert_eq!(call(&app,"PATCH",&format!("/api/rooms/{id}"),Some(json!({"budgets":{"maxCost":null}}))).await.0,200);
+    let patched=call(&app,"PATCH",&format!("/api/bots/{lead_id}"),Some(json!({"maxInvocations":2}))).await;assert_eq!(patched.0,200,"{patched:?}");
+    let refused=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[lead_member.clone()]}))).await;
+    assert_eq!(refused.0,429,"both runs count as invocations, priced or not: {refused:?}");
+    assert!(app.state.chats().list().is_empty(),"a budget refusal starts no harness chat");
+    assert_eq!(call(&app,"PATCH",&format!("/api/bots/{lead_id}"),Some(json!({"maxInvocations":null,"maxCost":0.05}))).await.0,200);
+    let accepted=call(&app,"POST",&format!("/api/rooms/{id}/messages"),Some(json!({"text":"roomtwice","mentions":[lead_member.clone()]}))).await;
+    assert_eq!(accepted.0,202,"$0.04 is under a $0.05 cap even beside an unpriced run: {accepted:?}");
+    settle(&app,&id).await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn adding_and_choosing_a_lead_is_validated_and_durable(){
     let app=fixture().await;let lead=bot(&app,"Atlas","fake").await;let scout=bot(&app,"Scout","fake-b").await;let created=room(&app,lead["id"].as_str().unwrap(),scout["id"].as_str().unwrap()).await;let id=created["room"]["id"].as_str().unwrap();
     let added=call(&app,"POST",&format!("/api/rooms/{id}/members"),Some(json!({"botId":scout["id"],"handle":"reader","consultable":true,"canLead":true,"consultants":[created["room"]["members"][0]["id"]]}))).await;assert_eq!(added.0,200,"{added:?}");
