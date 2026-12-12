@@ -54,6 +54,7 @@ pub mod routine_runner;
 pub mod runtime_runs;
 pub mod security;
 pub mod settings_runtime;
+pub mod session_discovery;
 pub mod session_marks;
 pub mod session_order;
 pub mod side_chats;
