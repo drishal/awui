@@ -413,6 +413,25 @@ impl MeshTaskHost {
             harness: task.harness.clone(), cwd: task.cwd.clone(), created_at: task.created_at, chat: Arc::clone(task.chat.as_ref().expect("committed tasks only")),
         })
     }
+    /// Every peer's real tasks, exposed only to the local owner's authenticated surface.
+    /// Peer-scoped list/owner calls keep their node-id privacy checks unchanged.
+    /// Host-task disposal and detached cleanup belong to the daemon lifecycle slice.
+    pub fn list_all(&self) -> Vec<OwnerTask> {
+        let Ok(tasks) = self.tasks.lock() else { return Vec::new() };
+        tasks.open_order.iter().filter_map(|id| {
+            let task = tasks.entries.get(id)?;
+            let chat = task.chat.as_ref()?;
+            Some(OwnerTask {
+                remote_task_id: id.clone(), node_id: task.node_id.clone(), peer_name: task.peer_name.clone(), peer_bot_id: task.peer_bot_id.clone(),
+                harness: task.harness.clone(), cwd: task.cwd.clone(), created_at: task.created_at, chat: Arc::clone(chat),
+            })
+        }).collect()
+    }
+
+    /// The task any peer opened, only for this machine's owner to answer or abort.
+    pub fn peek(&self, remote_task_id: &str) -> Option<OwnerTask> {
+        self.list_all().into_iter().find(|task| task.remote_task_id == remote_task_id)
+    }
 
     fn chat(&self, node_id: &str, remote_task_id: &str) -> Result<Arc<Chat>, MeshError> {
         Ok(self.owner(node_id, remote_task_id)?.chat)
@@ -532,6 +551,10 @@ impl Adapter for RecordingAdapter {
         self.record_opening_for_test();
         let (live, mut upstream) = self.upstream.open(resume, cwd, options);
         let (events, receiver) = mpsc::unbounded_channel();
+        // A peer's retained native session is not an ordinary session to resume.
+        // Use the adapter's existing hidden-session rule, not another ownership registry.
+        let native = live.native_id();
+        if !native.is_empty() { self.upstream.hide_session(&native); }
         let tap = EventTap { sender: self.tap.sender.clone(), remote_task_id: self.tap.remote_task_id.clone(), tasks: Arc::clone(&self.tap.tasks) };
         tokio::spawn(async move {
             while let Some(event) = upstream.recv().await {

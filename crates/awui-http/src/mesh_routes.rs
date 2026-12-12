@@ -1,26 +1,8 @@
 //! The mesh's owner-facing REST surface (`src/server/mesh/routes.ts`): the Settings
-//! dialog's Peers half. Every route lives under the app's own `/api` behind the same
-//! auth gate as the settings routes, and mutations additionally need the
-//! `settings.manage` grant — the caller app (awui-serve) merges this router; a peer
-//! never reaches it, because the mesh's own ports speak only awui-mesh/1, never `/api/*`.
-//!
-//! Reads answer an honest shape even with the mesh off (the node's own name, id, and
-//! peers stay visible, lists are empty because nothing can be live), while every
-//! mutating route refuses with 409 `mesh_off` first — the same words the CLI exits
-//! with. Ported in this slice, over the committed awui-mesh stores only:
-//!
-//! - `GET /api/mesh` — the one Peers view (identity, pins, peers, pending, approvals)
-//! - `GET /api/mesh/tasks` — every peer-owned task open on this node (empty: the
-//!   orchestrator's link hop is a separate, still-unported record set)
-//! - `GET /api/mesh/terms` — peer terminals (empty: the target-side terminal host is
-//!   a later slice); the route exists so the dialog never draws a dead section
-//! - `POST /api/mesh/pending/:nodeId/accept` — the pin `awui peer accept` would write
-//! - `POST /api/mesh/pending/:nodeId/reject` — forgetting the request only
-//! - `POST /api/mesh/approvals/:id` — one ask approval answered (three decisions)
-//!
-//! Routes that need a live mesh leader side (Test, invites, join) or the real task
-//! host (`answer`/`abort`, terms close) are deliberately absent rather than stubs:
-//! they would answer success without a full bounded cycle behind them.
+//! dialog's Peers half and the real tasks peers own on this machine. Every route lives
+//! under `/api` behind the same auth as settings; mutations additionally need
+//! `settings.manage` and the mesh switch. Reads stay shaped when the mesh is off.
+//! Constructing the shared task host opens no listener and no harness.
 use axum::{
     extract::{Path, Request, State},
     http::StatusCode,
@@ -346,16 +328,138 @@ async fn decide_approval(
     Json(json!({ "decided": true })).into_response()
 }
 
-/// `GET /api/mesh/tasks`: this host's tasks — every peer's — as the owner reads them.
-/// The orchestrator's link-hop records (`StoredTask.computer`) are a separate still-
-/// unported record set, so this port answers the honest empty shape while the mesh is
-/// off, and the same with it on until that record set lands: turning the mesh off
-/// disposed whatever was live, and an empty list is never a refusal.
+/// `GET /api/mesh/tasks`: each real peer-owned Chat and its pending request summaries.
+/// With the mesh off this hides live records without claiming to dispose them; daemon
+/// cleanup is a separate lifecycle slice. No secret values or transcript rows cross it.
 async fn tasks(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
         return refusal;
     }
-    Json(json!({ "tasks": [] })).into_response()
+    if !mesh_enabled(&state) { return Json(json!({ "tasks": [] })).into_response() }
+    let tasks = state.mesh_task_host().list_all().into_iter().map(|task| {
+        json!({
+            "remoteTaskId": task.remote_task_id,
+            "chatId": task.chat.chat_id,
+            "peerName": task.peer_name,
+            "nodeId": task.node_id,
+            "harness": task.harness,
+            "cwd": task.cwd,
+            "state": task.chat.status().as_str(),
+            "pendingRequests": task.chat.pending_requests().into_iter().filter_map(pending_request).collect::<Vec<_>>(),
+            "createdAt": task.created_at,
+        })
+    }).collect::<Vec<_>>();
+    Json(json!({ "tasks": tasks })).into_response()
+}
+
+/// The two plain-approval answers the composer and TS's shared approval rules expose.
+/// Questions without this exact shape have no Approve/Deny shortcut.
+fn approval_answers(request: &Value) -> Option<Value> {
+    let kind = request.get("kind").and_then(Value::as_str)?;
+    if kind == "confirm" {
+        return Some(json!({ "approve": { "kind": "confirm", "confirmed": true }, "deny": { "kind": "confirm", "confirmed": false } }));
+    }
+    if kind != "select" { return None }
+    let options = request.get("options").and_then(Value::as_array)?;
+    if options.len() != 2 { return None }
+    let find = |word: &str| options.iter().find_map(|option| option.as_str().filter(|value| value.eq_ignore_ascii_case(word)));
+    let (Some(approve), Some(deny)) = (find("approve"), find("deny")) else { return None };
+    Some(json!({ "approve": { "kind": "select", "value": approve }, "deny": { "kind": "select", "value": deny } }))
+}
+
+fn pending_request(request: Value) -> Option<Value> {
+    let id = request.get("id").and_then(Value::as_str)?.to_string();
+    let kind = request.get("kind").and_then(Value::as_str)?.to_string();
+    let summary = request.get("title").and_then(Value::as_str)?.to_string();
+    let mut row = json!({ "id": id, "kind": kind, "summary": summary });
+    if let Some(approval) = approval_answers(&request) { row["approval"] = approval; }
+    Some(row)
+}
+// Integration tests check the exact select spelling through the same serializer.
+#[doc(hidden)]
+pub fn pending_for_test(request: Value) -> Value { pending_request(request).expect("the test request has its public identity") }
+
+fn unknown_task() -> Response {
+    error_response(StatusCode::NOT_FOUND, "unknown_task", "No mesh task with that id is open on this node", None)
+}
+
+fn invalid(reason: &str) -> Response {
+    error_response(StatusCode::BAD_REQUEST, "invalid_request", reason, None)
+}
+
+/// The TS answerSchema, including each union member's actual required fields and bounds.
+fn valid_answer(answer: &Value) -> Result<(), Response> {
+    let Some(fields) = answer.as_object() else { return Err(invalid("answer: must be an object")) };
+    let Some(kind) = fields.get("kind").and_then(Value::as_str) else { return Err(invalid("answer.kind: select, confirm, input, editor, form, or cancel is required")) };
+    let string = |name: &str, maximum: usize| -> Result<(), Response> {
+        match fields.get(name).and_then(Value::as_str) {
+            Some(value) if value.chars().count() <= maximum => Ok(()),
+            _ => Err(invalid(&format!("answer.{name}: a string of at most {maximum} characters is required"))),
+        }
+    };
+    let allowed: &[&str] = match kind {
+        "select" => { string("value", 10_000)?; &["kind", "value"] }
+        "confirm" => {
+            if !fields.get("confirmed").is_some_and(Value::is_boolean) { return Err(invalid("answer.confirmed: a boolean is required")) }
+            &["kind", "confirmed"]
+        }
+        "input" => { string("value", 100_000)?; &["kind", "value"] }
+        "editor" => { string("value", 1_000_000)?; &["kind", "value"] }
+        "cancel" => &["kind"],
+        "form" => {
+            let Some(data) = fields.get("data").and_then(Value::as_object).filter(|data| data.len() <= 500) else { return Err(invalid("answer.data: at most 500 form controls are required")) };
+            for (name, value) in data {
+                let valid = match value {
+                    Value::String(text) => text.chars().count() <= 100_000,
+                    Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
+                    Value::Array(values) => !values.is_empty() && values.len() <= 1_000 && values.iter().all(|value| value.as_str().is_some_and(|text| text.chars().count() <= 10_000)),
+                    _ => false,
+                };
+                if name.is_empty() || name.chars().count() > 200 || !valid { return Err(invalid("answer.data: a bounded object of named form controls is required")) }
+            }
+            &["kind", "data"]
+        }
+        _ => return Err(invalid("answer.kind: select, confirm, input, editor, form, or cancel is required")),
+    };
+    if fields.keys().any(|key| !allowed.contains(&key.as_str())) { return Err(invalid("answer: unknown fields are not accepted")) }
+    Ok(())
+}
+
+fn task_answer_body(body: &Value) -> Result<(&str, &Value, Option<&str>), Response> {
+    if body.as_object().is_some_and(|fields| fields.keys().any(|key| !matches!(key.as_str(), "requestId" | "answer" | "denialReason"))) {
+        return Err(invalid("only requestId, answer, and denialReason are accepted"));
+    }
+    let Some(request_id) = body.get("requestId").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 128) else { return Err(invalid("requestId: 1-128 characters are required")) };
+    let Some(answer) = body.get("answer") else { return Err(invalid("answer: an answer object is required")) };
+    valid_answer(answer)?;
+    let denial_reason = match body.get("denialReason") {
+        None => None,
+        Some(value) => match value.as_str().map(str::trim) {
+            Some(reason) if !reason.is_empty() && reason.chars().count() <= 4_000 => Some(reason),
+            _ => return Err(invalid("denialReason: 1-4000 characters are required")),
+        },
+    };
+    Ok((request_id, answer, denial_reason))
+}
+
+/// `POST /api/mesh/tasks/:remoteTaskId/answer`: the real Chat's first-answer-wins rule.
+async fn answer_task(State(state): State<AppState>, Path(remote_task_id): Path<String>, req: Request) -> Response {
+    if let Err(refusal) = owner_gate(&state, &req) { return refusal }
+    let Some(task) = state.mesh_task_host().peek(&remote_task_id) else { return unknown_task() };
+    let body = match json_object(req, 2 * 1024 * 1024).await { Ok(body) => body, Err(response) => return response };
+    let (request_id, answer, denial_reason) = match task_answer_body(&body) { Ok(parsed) => parsed, Err(response) => return response };
+    match task.chat.answer(&request_id, answer.clone(), denial_reason) {
+        Ok(outcome) => Json(json!({ "outcome": outcome })).into_response(),
+        Err((status, code, message)) => error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT), code, message, None),
+    }
+}
+
+/// `POST /api/mesh/tasks/:remoteTaskId/abort`: the same stop as the ordinary chat.
+async fn abort_task(State(state): State<AppState>, Path(remote_task_id): Path<String>, req: Request) -> Response {
+    if let Err(refusal) = owner_gate(&state, &req) { return refusal }
+    let Some(task) = state.mesh_task_host().peek(&remote_task_id) else { return unknown_task() };
+    task.chat.abort();
+    Json(json!({ "aborted": true })).into_response()
 }
 
 /// `GET /api/mesh/terms`: this host's peer terminals. The target-side terminal host is a
@@ -376,6 +480,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/mesh", get(overview))
         .route("/api/mesh/", get(overview))
         .route("/api/mesh/tasks", get(tasks))
+        .route("/api/mesh/tasks/{remote_task_id}/answer", post(answer_task))
+        .route("/api/mesh/tasks/{remote_task_id}/abort", post(abort_task))
         .route("/api/mesh/terms", get(terms))
         .route("/api/mesh/pending/{node_id}/accept", post(accept_pending))
         .route("/api/mesh/pending/{node_id}/reject", post(reject_pending))
