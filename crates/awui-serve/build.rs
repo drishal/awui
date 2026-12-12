@@ -63,10 +63,6 @@ fn main() {
     }
     map.push_str("];\n");
     std::fs::write(Path::new(&out_dir).join("extensions_embed.rs"),map).unwrap_or_else(|error| panic!("cannot embed extensions: {error}"));
-    // The bounded page driver is embedded in awui-http itself and materializes on first use;
-    // touching the same path here refreshes the helper when its source changes.
-    let helper = manifest.parent().unwrap_or(&manifest).join("awui-http/assets/render-browser.mjs");
-    println!("cargo:rerun-if-changed={}", helper.display());
     println!("cargo:rerun-if-changed=build.rs");
     // The awui release version: the repository's package.json, so the binary and the
     // server it replaces report the same number.
