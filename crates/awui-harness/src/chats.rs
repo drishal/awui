@@ -16,7 +16,34 @@ pub type ToolEnvHook = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sy
 pub type RenderEnvHook = Arc<dyn Fn(&str) -> Option<Vec<(String, String)>> + Send + Sync>;
 pub type ChatOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub type ChatStructuralHook = Arc<dyn Fn(std::sync::Weak<Chat>) + Send + Sync>;
+pub type ChatLifecycleHook = Arc<dyn Fn(&Arc<Chat>, ChatLifecycle) + Send + Sync>;
 pub type DelegateHook = Arc<dyn Fn(&Arc<Chat>, DelegateRequest) + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatLifecycle {
+    Started,
+    Asked(Value),
+    Done(Option<String>),
+    Failed(Option<String>),
+}
+
+/// The first line of the newest answer or error notice, as the reference's push text does.
+fn last_line(items: &[Value], notice: bool) -> Option<String> {
+    for item in items.iter().rev() {
+        if item.get("kind").and_then(Value::as_str) == Some("user") { return None; }
+        let text = if notice && item.get("kind").and_then(Value::as_str) == Some("notice") && item.get("level").and_then(Value::as_str) == Some("error") {
+            item.get("text").and_then(Value::as_str).unwrap_or("")
+        } else if !notice && item.get("kind").and_then(Value::as_str) == Some("assistant") {
+            item.get("text").and_then(Value::as_str).unwrap_or("")
+        } else { continue };
+        for line in text.split('\n') {
+            let line = line.trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '>' | '#' | '*' | '+' | '-')).trim_matches(|ch| matches!(ch, '*' | '_' | '`' | ' '));
+            if line.is_empty() { continue; }
+            return Some(if line.chars().count() > 140 { format!("{}…", line.chars().take(139).collect::<String>()) } else { line.to_string() });
+        }
+    }
+    None
+}
 use crate::types::{Adapter, LiveChat};
 use crate::types::{Capabilities,HarnessEvent,NoticeLevel,StepUsage};
 
@@ -135,6 +162,12 @@ struct State {
     /// A secret form's answered value, used only to refuse its repetition in bot memory.
     /// Bounded and in-memory only: it never enters snapshots or a transcript.
     secret_answers: Vec<String>,
+    /// A routine that answers QUIET settles without producing a phone note.
+    quiet: bool,
+    /// A person stopped the run. A later Settled must not count as a fresh completion.
+    stopped: bool,
+    /// The harness rejected a contend-while-running prompt before accepting a turn.
+    rejected: bool,
 }
 
 #[derive(Debug)]
@@ -326,7 +359,11 @@ impl Chat {
             .is_some_and(|id| id == format!("{}:{native_id}", self.harness_id))
     }
 
+    /// A routine's QUIET answer still settles; its own run reports the verdict.
+    fn is_quiet(&self) -> bool { self.state.lock().is_ok_and(|state| state.quiet) }
+
     /// Accept a prompt: it returns once accepted, the run streams as events.
+
     pub fn send(&self, text: &str) {
         self.send_as(text, None);
     }
@@ -672,6 +709,9 @@ impl Chat {
             };
             state.next_item += 1;
             let id = item_id(&self.chat_id, state.next_item);
+            state.stopped = false;
+            state.rejected = false;
+            state.quiet = false;
             // send() owns this prompt's arrival. The harness's echo is its own user item and is
             // not filtered: the first prompt may arrive only this way, and a same-text later
             // turn must still appear. When images arrived, the echo keeps them on that item.
@@ -793,6 +833,7 @@ impl Chat {
         {
             state.status = Status::Idle;
             state.run_started_at = None;
+            state.stopped = true;
             // The reply that was streaming ends as stopped: the page marks that turn with its
             // own pill, and the harness's later deltas are ignored by its generation.
             if let Some(at) = state.stream_item.take()
@@ -1475,7 +1516,30 @@ impl Chat {
         let before = self.status();
         let pending_before = self.pending_requests().len();
         let structural = matches!(event, HarnessEvent::Session { .. } | HarnessEvent::Title { .. } | HarnessEvent::Request { .. } | HarnessEvent::RequestCancelled { .. } | HarnessEvent::ToolStart { .. } | HarnessEvent::Settled);
+        let stopped = self.state.lock().is_ok_and(|state| state.stopped);
+        let rejected = self.state.lock().is_ok_and(|state| state.rejected);
+        let started = before != Status::Running && self.status() == Status::Running;
+        let requesting = matches!(event, HarnessEvent::Request(_));
+        let request = match &event { HarnessEvent::Request(request) => serde_json::to_value(request).unwrap_or(Value::Null), _ => Value::Null };
+        let user_message = matches!(event, HarnessEvent::UserMessage { .. });
         self.apply_event(event);
+        let after = self.status();
+        let lifecycle = if requesting {
+            Some(ChatLifecycle::Asked(request))
+        } else if user_message && started {
+            Some(ChatLifecycle::Started)
+        } else if self.is_hidden() || self.is_quiet() {
+            None
+        } else if after == Status::Error && before != Status::Error && before != Status::Starting {
+            Some(ChatLifecycle::Failed(last_line(&self.items(), true)))
+        } else if matches!(before, Status::Running | Status::Compacting) && after == Status::Idle && !stopped && !rejected {
+            Some(ChatLifecycle::Done(Some(last_line(&self.items(), false).unwrap_or_else(|| "Finished".into()))))
+        } else { None };
+        if let Some(lifecycle) = lifecycle
+            && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
+            && let Some(callback) = registry.lifecycle_hook.lock().ok().and_then(|hook| hook.clone())
+            && let Some(this) = self.self_ref.get().and_then(std::sync::Weak::upgrade)
+        { callback(&this, lifecycle); }
         if structural
             && let Some(registry) = self.registry.as_ref().and_then(std::sync::Weak::upgrade)
             && let Some(callback) = registry.structural_hook.lock().ok().and_then(|hook| hook.clone())
@@ -1632,6 +1696,11 @@ impl Chat {
                     },
                 };
                 // Measured by this server, over the step it just watched: the panel's three figures.
+                if let Ok(mut state) = self.state.lock()
+                    && (text.starts_with("QUIET") || (text.is_empty() && thinking.is_empty() && error.is_none()))
+                {
+                    state.quiet = true;
+                }
                 let ended = now_ms();
                 let timing = {
                     let state = self.state.lock().ok();
@@ -2077,9 +2146,10 @@ impl Chat {
                     {
                         state.items.pop();
                     }
-                    if state.status != Status::Disposed {
+                    if !matches!(state.status, Status::Disposed | Status::Error) {
                         state.status = Status::Idle;
                         state.run_started_at = None;
+                        state.rejected = true;
                     }
                 }
                 let _ = message;
@@ -2119,7 +2189,7 @@ impl Chat {
             }
             HarnessEvent::Settled => {
                 if let Ok(mut state) = self.state.lock()
-                    && state.status != Status::Disposed
+                    && !matches!(state.status, Status::Disposed | Status::Error)
                 {
                     state.status = Status::Idle;
                     state.run_started_at = None;
@@ -2755,6 +2825,7 @@ pub struct Chats {
     dispose_hook: std::sync::OnceLock<ChatOpenHook>,
     chat_open_hook: std::sync::OnceLock<ChatOpenHook>,
     structural_hook: Mutex<Option<ChatStructuralHook>>,
+    lifecycle_hook: Mutex<Option<ChatLifecycleHook>>,
 }
 
 /// The metadata-only overview stream and its replay window: one per server, shared by
@@ -2795,6 +2866,7 @@ impl Chats {
             dispose_hook: std::sync::OnceLock::new(),
             chat_open_hook: std::sync::OnceLock::new(),
             structural_hook: Mutex::new(None),
+            lifecycle_hook: Mutex::new(None),
         }
     }
 
@@ -2842,6 +2914,13 @@ impl Chats {
     pub fn set_chat_open_hook(&self, hook: ChatOpenHook) { let _ = self.chat_open_hook.set(hook); }
     /// Side metadata is attached only when a harness announces structure, never transcript text.
     pub fn set_structural_hook(&self, hook: ChatStructuralHook) { if let Ok(mut current) = self.structural_hook.lock() { *current = Some(hook); } }
+    /// Register before any ordinary run. The callback runs outside the chat status lock.
+    pub fn set_lifecycle_hook(self: &Arc<Self>, hook: ChatLifecycleHook) {
+        // Lifecycle callbacks hold a Weak registry link, like the other hook factories.
+        // Already registered is fine: repeated app initialization is not an ownership cycle.
+        let _ = self.self_ref.set(Arc::downgrade(self));
+        if let Ok(mut current) = self.lifecycle_hook.lock() { *current = Some(hook); }
+    }
     /// Bind the exact reserved token to the registry's own chat id after registration.
 
 
@@ -2987,6 +3066,9 @@ impl Chats {
                 lineage: None,
                 disposed_reason: None,
                 secret_answers: Vec::new(),
+                quiet: false,
+                stopped: false,
+                rejected: false,
             }),
             log: Mutex::new(Log {
                 frames: std::collections::VecDeque::new(),
@@ -3366,6 +3448,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lifecycle_callbacks_exclude_quiet_and_aborted_runs_but_keep_requests_and_errors() {
+        let chats = Arc::new(Chats::new());
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let target = Arc::clone(&reported);
+        chats.set_lifecycle_hook(Arc::new(move |_chat, event| { target.lock().unwrap().push(event); }));
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        chat.publish_orchestration_event(crate::types::HarnessEvent::UserMessage { text:"quiet work".into(),image_count:None,images:Vec::new(),source:None,interjected:false });
+        chat.publish_orchestration_event(crate::types::HarnessEvent::AssistantEnd {text:"QUIET".into(),thinking:String::new(),error:None,usage:None});
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Settled);
+        assert!(!reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Done(_))),"QUIET produces no device note");
+        chat.abort();
+        chat.publish_orchestration_event(crate::types::HarnessEvent::UserMessage { text:"wait".into(), image_count:None, images:Vec::new(), source:None, interjected:false });
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Request(crate::types::InteractionRequest { id:"permission".into(),kind:"confirm".into(),title:"Allow this change".into(),message:None,options:None,option_details:None,secret:None,created_at:0 }));
+        assert!(reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Asked(_))),"human question is news");
+        chat.abort();
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Settled);
+        assert!(!reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Done(_))),"stopping an asking run produces no done note");
+        chat.dispose("test");
+        chat.mark_running();
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Notice {level:NoticeLevel::Error,text:"compiler failed".into()});
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Settled);
+        assert!(!reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Failed(_))),"a closed chat sends no error note");
+    }
+
+    #[tokio::test]
+    async fn completed_and_failed_runs_report_those_events_once() {
+        let chats = Arc::new(Chats::new());
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let target = Arc::clone(&reported);
+        chats.set_lifecycle_hook(Arc::new(move |_chat, event| { target.lock().unwrap().push(event); }));
+        let chat = chats.create(&FakeAdapter::default(),workspace());
+        chat.send("hello");
+        reported.lock().unwrap().clear();
+        chat.publish_orchestration_event(crate::types::HarnessEvent::AssistantEnd {text:"hello complete".into(),thinking:String::new(),error:None,usage:None});
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Settled);
+        assert!(reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Done(Some(text)) if text.contains("hello"))),"{:?}",reported.lock().unwrap());
+        chat.mark_running();
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Fatal {message:"failed model step".into()});
+        chat.publish_orchestration_event(crate::types::HarnessEvent::Settled);
+        assert!(reported.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Failed(_))),"{:?}",reported.lock().unwrap());
+        assert_eq!(reported.lock().unwrap().iter().filter(|event|matches!(event,ChatLifecycle::Done(_))).count(),1);
+    }
+
+    #[tokio::test]
+    async fn fatal_harness_events_publish_error_status_and_notification() {
+        struct Failed;
+        impl Adapter for Failed {
+            fn id(&self) -> &str {"fake"}
+            fn display_name(&self) -> &str {"Fake"}
+            fn capabilities(&self)->Capabilities{Capabilities::default()}
+            fn open(&self, _resume:Option<&str>, _cwd:&std::path::Path, _options:crate::types::OpenChat)->(Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+                let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+                sender.send(HarnessEvent::Fatal {message:"model failed".into()}).unwrap();
+                sender.send(HarnessEvent::Settled).unwrap();
+                struct Inert;
+                impl LiveChat for Inert {
+                    fn native_id(&self)->String{"fail-native".into()}
+                    fn prompt(&self,_text:String,_source:Option<&'static str>){}
+                    fn stop(&self){}
+                }
+                (Box::new(Inert), receiver)
+            }
+        }
+        let chats=Arc::new(Chats::new());
+        let target=Arc::new(Mutex::new(Vec::new()));
+        let seen=Arc::clone(&target);
+        chats.set_lifecycle_hook(Arc::new(move |_chat,event| {seen.lock().unwrap().push(event);}));
+        let chat=chats.create(&Failed,workspace());
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
+        while !target.lock().unwrap().iter().any(|event|matches!(event,ChatLifecycle::Failed(_))) {
+            assert!(deadline.elapsed()<std::time::Duration::from_secs(3),"{:?}; status={:?}",target.lock().unwrap(),chat.status());
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(chat.status(),Status::Error);
+    }
     async fn a_steer_echo_is_one_inline_interjection_not_another_prompt() {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(), workspace());

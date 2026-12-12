@@ -30,6 +30,7 @@ mod memory_tools;
 pub mod network;
 pub mod notify;
 pub mod paste_store;
+pub mod presence;
 pub mod pinned_pages;
 pub mod project_icons;
 pub mod races;
