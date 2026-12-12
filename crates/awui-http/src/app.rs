@@ -1584,6 +1584,21 @@ pub(crate) fn require_grant(
     }
 }
 
+/// The trust-and-grants gate (`requireOwner`): only this machine or a full signed-in
+/// session may change a link. A limited invitation that holds `settings.manage` is still
+/// not the owner (docs/security.md), and an absent trust fails closed.
+pub(crate) fn require_owner(state: &AppState, trusted: Option<&Trusted>) -> Option<Response> {
+    match trusted {
+        Some(trusted) if state.grants(trusted).is_none() => None,
+        _ => Some(error_response(
+            StatusCode::FORBIDDEN,
+            "owner_only",
+            "Only this computer's owner may manage linked computers",
+            None,
+        )),
+    }
+}
+
 pub(crate) fn trusted_of(req: &Request) -> Option<Trusted> {
     req.extensions().get::<Trusted>().cloned()
 }

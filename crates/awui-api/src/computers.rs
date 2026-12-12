@@ -53,6 +53,10 @@ pub struct Computer {
     pub nickname: Option<String>,
     pub state: ComputerState,
     pub grant: ComputerGrant,
+    /// What this computer may do on the linked one: the level that computer granted. An
+    /// answer that omits it means the not-allowed default, so absence never enables a start.
+    #[serde(default)]
+    pub outbound_grant: ComputerGrant,
     pub paused: bool,
     pub created_at: i64,
     pub last_seen: Option<i64>,

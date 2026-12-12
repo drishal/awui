@@ -143,7 +143,10 @@ export interface Computer {
   name: string;
   nickname: string | null;
   state: ComputerState;
+  /** What that computer may do on this one. */
   grant: ComputerGrant;
+  /** What this computer may do on that one (its grant to us); absence is not allowed. */
+  outboundGrant: ComputerGrant;
   paused: boolean;
   createdAt: number;
   lastSeen: number | null;

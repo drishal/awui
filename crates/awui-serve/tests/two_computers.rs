@@ -143,6 +143,43 @@ async fn nearby_request_displays_equal_comparison_words_and_approve_pins_both_si
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn outbound_grant_is_the_targets_level_not_this_sides_inbound_grant() {
+    let computers=Box::new(TwoComputers::start("outbound").await);
+    let (id,_)=computers.link_level(ComputerLevel::RunAgents).await;
+    let view=computers.a_client.async_computers().await.unwrap();
+    let row=view.computers.iter().find(|computer|computer.name=="B").expect("B is linked on A");
+    assert_eq!(row.grant.level,ComputerLevel::SeeSessions,"B may only see sessions here");
+    assert_eq!(row.outbound_grant.level,ComputerLevel::RunAgents,"B granted A run agents there");
+    let patched=computers.a_client.async_patch_computer(&id,&ComputerPatch{grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::FullControl),..Default::default()}),..Default::default()}).await.unwrap();
+    assert_eq!(patched.grant.level,ComputerLevel::FullControl);
+    assert_eq!(patched.outbound_grant.level,ComputerLevel::RunAgents,"inbound edit must not rewrite the outbound grant");
+    let narrowed=computers.a_client.async_patch_computer(&id,&ComputerPatch{remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::SeeSessions),..Default::default()}),..Default::default()}).await.unwrap();
+    assert_eq!(narrowed.outbound_grant.level,ComputerLevel::SeeSessions);
+    assert_eq!(narrowed.grant.level,ComputerLevel::FullControl,"outbound edit must not rewrite the inbound grant");
+    assert!(!narrowed.paused);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_nearby_target_grant_becomes_the_joiners_outbound_grant() {
+    let computers=TwoComputers::start("nearby-outbound").await;
+    computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::RunAgents,folders:vec![],ttl:None}).await.unwrap();
+    computers.near_by_computers().await;
+    let fp=computers.b_client.async_computers().await.unwrap().this_computer.fingerprint;
+    let (status,_)=http(&computers.a,"POST",&format!("/api/computers/nearby/{fp}/link"),None).await;
+    assert_eq!(status,200);
+    let pending=get(&computers.b,"/api/computers").await.1;
+    let id=pending["pending"][0]["id"].as_u64().unwrap();
+    let (status,_)=http(&computers.b,"POST",&format!("/api/computers/requests/{id}/approve"),None).await;
+    assert_eq!(status,200);
+    let a_view=computers.a_client.async_computers().await.unwrap();
+    assert_eq!(a_view.computers[0].outbound_grant.level,ComputerLevel::RunAgents,"A must record the level B pinned it at");
+    assert_eq!(a_view.computers[0].grant.level,ComputerLevel::SeeSessions,"A's own back-grant stays see sessions");
+    let b_view=computers.b_client.async_computers().await.unwrap();
+    assert_eq!(b_view.computers[0].grant.level,ComputerLevel::RunAgents);
+    assert_eq!(b_view.computers[0].outbound_grant.level,ComputerLevel::SeeSessions);
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn nearby_client_hooks_and_window_close_never_authorize_the_wrong_socket() {
     let computers=TwoComputers::start("nearby-hooks").await;
     computers.b_client.async_open_pairing(&PairingRequest{level:ComputerLevel::SeeSessions,folders:vec![],ttl:None}).await.unwrap();

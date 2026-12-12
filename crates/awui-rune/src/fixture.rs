@@ -354,13 +354,16 @@ pub(crate) fn computers() -> awui_client::ComputersResponse {
         "computers": [
             { "id": "laptop01", "name": "Laptop", "nickname": null, "state": "online", "paused": false, "createdAt": now_s - 86_400, "lastSeen": now_s,
               "addresses": ["100.101.12.4:4790"], "runningTasks": 2, "fingerprint": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9", "protoVersion": 1,
-              "grant": { "level": "run_agents", "folders": ["~/code", "~/src/awui"], "harnesses": [], "ceiling": null, "maxTasks": 4, "askFirst": false } },
+              "grant": { "level": "run_agents", "folders": ["~/code", "~/src/awui"], "harnesses": [], "ceiling": null, "maxTasks": 4, "askFirst": false },
+              "outboundGrant": { "level": "run_agents", "folders": ["~/code", "~/src/awui"], "harnesses": [], "ceiling": null, "maxTasks": 4, "askFirst": false } },
             { "id": "lab00002", "name": "Lab", "nickname": null, "state": "offline", "paused": false, "createdAt": now_s - 864_000, "lastSeen": now_s - 10_800,
               "addresses": ["192.168.1.40:4790"],
-              "grant": { "level": "see_sessions", "folders": ["~/projects"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false } },
+              "grant": { "level": "see_sessions", "folders": ["~/projects"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false },
+              "outboundGrant": { "level": "see_sessions", "folders": ["~/projects"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false } },
             { "id": "build003", "name": "Build box", "nickname": null, "state": "identity_changed", "paused": false, "createdAt": now_s - 2_592_000, "lastSeen": now_s - 600,
               "addresses": ["100.90.3.3:4790"],
-              "grant": { "level": "full_control", "folders": ["~/ci"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": true } }
+              "grant": { "level": "full_control", "folders": ["~/ci"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": true },
+              "outboundGrant": { "level": "full_control", "folders": ["~/ci"], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": true } }
         ],
         "pairing": null,
         "pending": [],
@@ -384,7 +387,8 @@ pub(crate) fn desk() -> awui_client::Computer {
     serde_json::from_value(serde_json::json!({
         "id": "desk0004", "name": "Desk", "nickname": null, "state": "online", "paused": false, "createdAt": now_s, "lastSeen": now_s,
         "addresses": ["100.64.0.7:4790"],
-        "grant": { "level": "see_sessions", "folders": [], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false }
+        "grant": { "level": "see_sessions", "folders": [], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false },
+        "outboundGrant": { "level": "see_sessions", "folders": [], "harnesses": [], "ceiling": null, "maxTasks": null, "askFirst": false }
     }))
     .expect("a sample computer")
 }
