@@ -19,7 +19,10 @@ pub fn content(area: Rect) -> Rect {
 }
 
 /// Comfortable, wide, and full share a single `App`-owned width choice.
+/// A pty that has not been sized yet reports zero columns: there is no column to clamp to, and the
+/// old `clamp(1.0, 0.0)` panicked before the first frame. Draw nothing instead of inventing a cell.
 pub fn content_wide(area: Rect, choice: awui_view::chat_width::ChatWidth) -> Rect {
+    if area.width == 0 { return Rect::new(area.x, area.y, 0, area.height); }
     let width = awui_view::chat_width::atui_column(Some(choice), area.width.into()).round().clamp(1.0, area.width.into()) as u16;
     Rect::new(area.x + area.width.saturating_sub(width) / 2, area.y, width, area.height)
 }
@@ -59,6 +62,24 @@ mod tests {
         assert_eq!(content(screen).width, 90);
         assert_eq!(sidebar(Rect::new(0, 0, 160, 48), true).width, 32);
         assert_eq!(content(Rect::new(32, 3, 128, 32)), Rect::new(44, 3, 104, 32));
+    }
+
+    #[test]
+    fn a_pty_with_no_window_size_draws_a_first_frame_instead_of_panicking() {
+        // `script -q -c` starts a pty that reports 0x0 columns/rows until it is resized, and a real
+        // first draw must be an empty column, never `f64::clamp(1.0, 0.0)`. Short frames keep the
+        // rectangles they derive inside the screen instead of pushing content past its edges.
+        let mut app = crate::shot::app(crate::shot::Scene::Plain, false).expect("fixture");
+        for (cols, rows) in [(0u16, 0u16), (1, 1), (80, 0), (80, 1), (40, 2), (80, 3), (80, 9)] {
+            let mut terminal = Terminal::new(TestBackend::new(cols, rows)).expect("terminal");
+            terminal.draw(|frame| crate::view::draw(frame, &mut app)).expect("first frame");
+            let screen = Rect::new(0, 0, cols, rows);
+            let areas = crate::view::areas_for(cols, rows, true, false, 0);
+            let content = areas.content(awui_view::chat_width::ChatWidth::Comfortable);
+            assert!(content.right() <= screen.right() && content.bottom() <= screen.bottom(), "{cols}x{rows}: content {content:?} leaves the {screen:?} screen");
+            assert!(areas.composer.right() <= screen.right() && areas.composer.bottom() <= screen.bottom(), "{cols}x{rows}: composer {:?} leaves the {screen:?} screen", areas.composer);
+        }
+        assert_eq!(content(Rect::new(0, 0, 0, 0)).width, 0);
     }
 
     #[test]
