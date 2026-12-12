@@ -15,7 +15,7 @@ pub struct RunOptions {
 
 /// The server's no-argument startup remains untouched and no unknown word falls through to it.
 pub fn is_subcommand(command: &str) -> bool {
-    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "inspect" | "logs" | "attach" | "computer" | "peer" | "doctor" | "install" | "uninstall" | "setup" | "desktop" | "tui" | "tern" | "--tern")
+    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "render" | "inspect" | "logs" | "attach" | "computer" | "peer" | "doctor" | "install" | "uninstall" | "setup" | "desktop" | "tui" | "tern" | "--tern")
 }
 
 /// Run a recognized command. Its exit code stays small and portable for std::process::ExitCode.
@@ -45,6 +45,8 @@ pub fn run_command(
             crate::clients::run(&request, context.current_exe, env, &mut crate::clients::ProcessSpawner, err)
         }
         "mcp" => crate::mcp::run_stdio(),
+        // The render server: awui-harness's MCP stdio bridge for the chat's own page tools.
+        "render" => awui_harness::render_transport::run_stdio(),
         "install" | "uninstall" => crate::service::run(args, env, context.options, context.current_exe, out, err),
         _ => return Err(format!("unknown command {name}")),
     };

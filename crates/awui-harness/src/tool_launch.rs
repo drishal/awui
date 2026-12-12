@@ -47,20 +47,29 @@ pub fn acp_servers(tools:Option<&Tools>, program:&str) -> Vec<Value> {
     vec![json!({"name":"awui-orchestrate","command":program,"args":["mcp"],"env":{"AWUI_ORCH_TOKEN":tools.token,"AWUI_ORCH_URL":tools.url}})]
 }
 
+/// The native render server: this executable speaks the MCP itself over stdio, so a
+/// chat's `session/new` mounts a non-Node stdio server and the page tools never run
+/// through a bridge process. An inherited AWUI_* pair must never override the chat's own.
+pub fn render_server(env:&[(String,String)]) -> Option<Value> {
+    let url=env_pair(env,"AWUI_RENDER_URL")?;
+    let token=env_pair(env,"AWUI_RENDER_TOKEN")?;
+    let program = awui_program();
+    Some(json!({"name":"awui","type":"stdio","command":program,
+        "args":["render"],
+        "env":[{"name":"AWUI_RENDER_URL","value":url},{"name":"AWUI_RENDER_TOKEN","value":token}]}))
+}
+
 /// ACP's session parameters own the token, not the parent's environment.
 pub fn generic_acp_servers(env:&[(String,String)], http:bool) -> Vec<Value> {
     let mut servers=Vec::new();
-    let render_url=env_pair(env,"AWUI_RENDER_URL");let render_token=env_pair(env,"AWUI_RENDER_TOKEN");
-    if let (Some(url),Some(token))=(render_url,render_token) {
-        servers.push(json!({"name":"awui","type":"stdio","command":std::env::var("NODE_BIN").unwrap_or_else(|_|"node".into()),
-            "args":[crate::acp::extension_file("render-html-mcp.mjs").to_string_lossy().to_string()],
-            "env":[{"name":"AWUI_RENDER_URL","value":url},{"name":"AWUI_RENDER_TOKEN","value":token}]}));
+    if let Some(server)=render_server(env) {
+        servers.push(server);
     }
     if let (Some(url),Some(token))=(env_pair(env,"AWUI_ORCH_URL"),env_pair(env,"AWUI_ORCH_TOKEN")) {
         if http {
             servers.push(json!({"name":"awui-orchestrate","type":"http","url":format!("{url}/mcp"),"headers":[{"name":"Authorization","value":format!("Bearer {token}")}]}));
         }else{
-            let program = std::env::var_os("AWUI_BIN").or_else(|| std::env::current_exe().ok().map(std::path::PathBuf::into_os_string)).unwrap_or_else(|| "awui".into());
+            let program = awui_program();
             servers.push(json!({"name":"awui-orchestrate","type":"stdio","command":program,
                 "args":["mcp"],
                 "env":[{"name":"AWUI_ORCH_URL","value":url},{"name":"AWUI_ORCH_TOKEN","value":token}]}));
@@ -72,9 +81,17 @@ pub fn generic_acp_servers(env:&[(String,String)], http:bool) -> Vec<Value> {
 fn json_literal(text:&str)->String{serde_json::to_string(text).unwrap_or_default()}
 
 #[cfg(test)]
+#[cfg(test)]
 mod tests {
     use super::*;
-    #[test]fn empty_options_do_not_change_the_harness(){let options=crate::types::OpenChat::default();assert!(Tools::from_env(options.tool_env.as_deref().unwrap_or_default()).is_none());assert!(codex_args(None,"awui").is_empty());assert!(claude_args(None,"awui").is_empty());assert!(acp_servers(None,"awui").is_empty());}
+    #[test]fn empty_options_do_not_change_the_harness(){let options=crate::types::OpenChat::default();assert!(Tools::from_env(options.tool_env.as_deref().unwrap_or_default()).is_none());assert!(codex_args(None,"awui").is_empty());assert!(claude_args(None,"awui").is_empty());assert!(acp_servers(None,"awui").is_empty());assert!(render_server(&[]).is_none());}
+    #[test]fn the_render_server_is_the_native_executable_without_node(){
+        let server=render_server(&[("AWUI_RENDER_URL".into(),"http://127.0.0.1:4783/api/render/abc".into()),("AWUI_RENDER_TOKEN".into(),"r0ken".into())]).unwrap();
+        assert_eq!(server["type"],"stdio");
+        assert_eq!(server["args"],json!(["render"]));
+        assert!(!server["command"].as_str().unwrap_or("").contains("node"));
+        assert_eq!(server["env"][1]["name"],"AWUI_RENDER_TOKEN");
+    }
     #[test]fn native_programs_use_own_executable_and_their_own_tokens(){
         let tools=Tools {token:"not on argv".into(),url:"http://localhost:4800/api/orchestration".into(),catalogue:None};
         let argv=codex_args(Some(&tools),"awui");
