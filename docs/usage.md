@@ -193,6 +193,29 @@ Exit codes: **0** the run settled, **1** it failed or the server refused (the re
 
 Three more commands read and reattach rather than start: `awui inspect <chatId>` prints one chat's state — a tab row (`chatId`, status, harness, title), a counts row (items, pending questions, queued messages, project), then the last answer — and `--json` prints the same as one object with usage. `awui logs <chatId>` prints the transcript as it is on the server, one tab-separated item per line (`user`/`assistant` text, `tool` name and target, `notice` level and text, `request` title), with `--tail <n>` keeping only the last n items and `--json` the raw items. `awui attach <sessionId> --harness <id>` resumes a session the sidebar lists as a live chat here — the workspace is resolved from the server's session list, never guessed, and `--reclaim` takes a handed-off session back, `--ignore-herdr` opens one a herdr pane already runs; it prints the new chat id (or `--json` one object), and the same one-writer rules the web resume applies hold.
 
+## Linked computers
+
+**This computer** can link other computers that run awui: after a one-code pairing, their sessions show up in your own sidebar with a computer badge, open in the same chat view, and can run agents there. Linking needs a running server on both machines and one of:
+
+- **Settings → Computers** (in the web UI or the native clients): *Link a computer*, then show or enter a code, or pick a nearby computer shown while the pairing sheet is open.
+- **The CLI**, from a terminal on either machine:
+
+```bash
+awui computer status                       # this computer, its fingerprint, its linked list
+awui computer code --level run --folder ~/code --ttl 10m   # mint a code on the target; plain output pastes straight into `link`
+awui computer link <code>                  # redeem it on the joining computer
+awui computer list                         # the linked rows: name, state, level, id
+awui computer pause <name> / resume <name> # this side's links without losing pins
+awui computer unlink <name>                # forget the link (the other side learns when reachable)
+awui computer log <name> --tail 20         # the local audit: pairing, pin, revoke; no prompts, no credentials
+```
+
+A computer may be named by its name, nickname, short id, or unambiguous fingerprint prefix. Levels are `none` (presence only), `see`, `run` (default), and `full`; each is a fixed set the target enforces on every call, and `full` never maps to a harness's bypass mode. The pairing code is the approval: it carries the level and folders the target's owner chose, and expires in ten minutes (30 s to 24 h by `--ttl`). Durations take `s`, `m`, `h`, or `d`.
+
+Trust is mutual TLS 1.3 whose certificate key is each side's pinned Ed25519 identity (`$XDG_STATE_HOME/awui/link/identity.json`, mode 0600, created on first use); discovery never grants trust, and a key change shows *Identity changed* until the pair is unlinked and linked again. Reachability follows [`link.reachable_on`](configuration.md) (`tailscale`, `network`, or an explicit socket); one connection carries calls both ways, so a laptop behind NAT that only dials out is still fully linked. Nothing listens until a computer is linked or a pairing window is open, the link listener never serves `/api`, and a limited invite session never manages computers (a full signed-in session may).
+
+`awui computer` finds the server the way `awui run` does (`$AWUI_URL`, else the state folder's endpoint file) and starts no server. Exit codes: **0** success, **1** a server or request failure (the reason on stderr), **2** the command line was wrong. `awui computer --help` lists the grammar. The retired `awui peer` mesh commands print their retirement notice and exit 2.
+
 ## The Awui harness
 
 **The Awui harness** is a chat surface in the harness dropdown, web UI only (atui omits it). For reading, asking, and computing, never editing the project: it is a `pi` child with pi's four writing/executing tools denied (`--exclude-tools bash,edit,write,powershell`), so a chat there can read, search the web, and use read-only MCP servers, but cannot edit files or run shell commands. Two awui extensions give it the chat-surface extras: `render_html` publishes a page (a chart, table, or mockup) into the thread — it writes only to awui's own render store, never the workspace — and [`eval_python`](../extensions/eval-python.ts) runs a short snippet in a throwaway tmp dir (stateless, timeout-capped, output-bounded), so it can compute without touching the project. It keeps its own agent directory and per-project sessions under awui's state folder — never the user's `~/.pi/agent` — and declares no fork/rewind capability. Its sidebar shows a flat, dated chat history (Pinned, Today, Yesterday, each day this week, Older), Claude.ai-style, instead of projects; the project tree belongs to the coding harnesses. `Settings → Awui harness` edits the providers it can call (name, base URL, API kind, key — stored only in its own `models.json`, the key never shown back); the `litellm` provider is seeded from `~/.pi/agent/models.json` the first time and never overwritten after that.

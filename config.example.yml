@@ -84,6 +84,18 @@ show_status_bar: false
 # chain steps, or carrying background jobs or subagents is never parked. Unset
 # or 0 turns hibernation off (the plain 30-minute idle dispose still runs).
 # hibernate_after_minutes: 120
+# Linked computers: other machines that run awui, linked with one code. Their
+# sessions show up in your sidebar and can run agents there. This block is only
+# this computer's reachability; the links, grants and names are state in
+# $XDG_STATE_HOME/awui/link/computers.json, managed in Settings → Computers or
+# with `awui computer`. reachable_on is tailscale, network, or an explicit
+# host:port; the link port (4784) never serves /api, and nothing listens until
+# a computer is linked or a pairing window is open. AWUI_LINK=0 forces it off.
+# link:
+#   enabled: true
+#   name: Desk                # default: the hostname, first letter capitalised
+#   reachable_on: tailscale   # tailscale | network | "127.0.0.1:4784"
+#   port: 4784
 
 # The desktop app: closing its window hides it to the tray, so finished runs
 # and approvals still notify you; quit from the tray or with Ctrl+Q. false
