@@ -328,6 +328,7 @@ dependencies = [
  "awui-harness",
  "awui-http",
  "awui-link",
+ "awui-mesh",
  "awui-orchestrate",
  "awui-proto",
  "axum",

@@ -275,6 +275,7 @@ pub struct MeshTaskHost {
     tasks: Arc<Mutex<Tasks>>,
     reservations: Arc<Mutex<Reservations>>,
     gate: AsyncMutex<()>,
+    lifecycle: std::sync::atomic::AtomicU8,
 }
 
 impl MeshTaskHost {
@@ -292,6 +293,7 @@ impl MeshTaskHost {
             tasks: Arc::new(Mutex::new(Tasks::default())),
             reservations: Arc::new(Mutex::new(Reservations::default())),
             gate: AsyncMutex::new(()),
+            lifecycle: std::sync::atomic::AtomicU8::new(0),
         }
     }
 
@@ -303,6 +305,7 @@ impl MeshTaskHost {
         policy: &Policy,
         request: &TaskOpenRequest,
     ) -> Result<OpenedTask, MeshError> {
+        if self.lifecycle.load(std::sync::atomic::Ordering::Acquire) != 0 { return Err(MeshError::new("mesh_off", "the mesh task host is closed")); }
         validate_open(request)?;
         if !crate::policy::harness_allowed(policy, &request.harness) {
             return Err(MeshError::new("denied", format!("harness \"{}\" is not in the policy's allowlist", request.harness)));
@@ -444,6 +447,7 @@ impl MeshTaskHost {
     }
 
     fn reserve(&self, node_id: &str, request_id: &str, cap: usize) -> Result<Admission, MeshError> {
+        if self.lifecycle.load(std::sync::atomic::Ordering::Acquire) != 0 { return Err(MeshError::new("mesh_off", "the mesh task host is closed")); }
         let cap = cap.min(MAX_TASKS);
         if cap == 0 { return Err(MeshError::new("limit", "the policy allows no live tasks")); }
         let tasks = self.tasks.lock().map_err(|_| MeshError::new("internal_error", "task registry unavailable"))?;
@@ -460,6 +464,43 @@ impl MeshTaskHost {
         if total >= cap { return Err(MeshError::new("limit", format!("this peer holds {total} live or opening tasks; the limit is {cap}"))); }
         *held.opening.entry(node_id.into()).or_insert(0) += 1;
         Ok(Admission::New(Reservation { reservations: Arc::clone(&self.reservations), node_id: node_id.into() }))
+    }
+}
+
+/// Discovery stays wired to the same AppState adapter the real task openings use.
+/// This forwards availability only; it creates no second harness registry.
+impl Discovery for MeshTaskHost {
+    fn available<'a>(&'a self, harness: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> { self.discovery.available(harness) }
+}
+
+impl MeshTaskHost {
+    /// Dispose real chats through the ordinary registry and forget their mesh ids.
+    async fn dispose_with(&self, state: u8, reason: &str) {
+        self.lifecycle.store(state, std::sync::atomic::Ordering::Release);
+        {
+            // An adapter may configure synchronously on another worker during open.
+            // Wait for that open's guards before clearing, then disposing, the registry.
+            let _gate = self.gate.lock().await;
+            let chats = {
+                let mut tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let chats = tasks.entries.values().filter_map(|task| task.chat.clone()).collect::<Vec<_>>();
+                *tasks = Tasks::default();
+                chats
+            };
+            for chat in &chats { chat.dispose(reason); }
+            for chat in &chats { self.chats.remove(&chat.chat_id); }
+        }
+        *self.reservations.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Reservations::default();
+    }
+
+    /// Config-off disposal is recoverable on the next valid enabled refresh.
+    pub async fn dispose_all(&self, reason: &str) { self.dispose_with(1, reason).await; }
+
+    /// A final runtime stop is permanent; a config refresh must not revoke that terminal state.
+    pub async fn refuse_opens(&self, reason: &str) { self.dispose_with(2, reason).await; }
+
+    pub fn resume_opens(&self) {
+        let _ = self.lifecycle.compare_exchange(1, 0, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire);
     }
 }
 /// Finish synchronous registration with a real configured Chat. A forced
@@ -758,6 +799,7 @@ mod tests {
             config["permissionMode"] = json!(*self.permission.lock().unwrap());
             Some(config)
         }
+
         fn set_config(&self, patch: &Value) -> bool {
             let (lock, wait) = &*self.probe.hold;
             let mut hold = lock.lock().unwrap();
@@ -905,6 +947,41 @@ mod tests {
         let reopened = host.open("node-a", "A", &f.policy, &f.request("real", "auto-edit", 1)).await.unwrap();
         assert_eq!(reopened.native_id, opened.native_id);
         assert_eq!(f.chats.list().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disabling_disposes_all_peer_chats_without_allowing_late_records() {
+        let f = Fixture::new();
+        let host = f.host(Arc::new(ScriptedAdapter::new(&f.probe)));
+        let first_open = host.open("peer-a", "A", &f.policy, &f.request("one", "auto-edit", 2)).await.unwrap();
+        let second_open = host.open("peer-b", "B", &f.policy, &f.request("two", "auto-edit", 2)).await.unwrap();
+        assert_eq!(f.chats.list().len(), 2);
+        host.dispose_all("config off removes real fake children").await;
+        assert!(host.list_all().is_empty());
+        assert!(f.chats.list().is_empty());
+        for id in [&first_open.remote_task_id, &second_open.remote_task_id] {
+            let error = host.prompt("peer-a", id, "late response", "prompt").await.unwrap_err();
+            assert_eq!(error.code(), "not_found");
+        }
+        host.refuse_opens("permanent shutdown").await;
+        assert_eq!(host.open("peer-a", "A", &f.policy, &f.request("after-stop", "auto-edit", 2)).await.unwrap_err().code(), "mesh_off");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disposal_waits_for_an_in_flight_open_and_removes_its_chat() {
+        let f = Fixture::new();
+        let adapter = Arc::new(ScriptedAdapter::new(&f.probe));
+        let host = Arc::new(f.host(adapter.clone()));
+        adapter.hold_commit(true);
+        let opening = tokio::spawn({ let host = host.clone(); let policy = f.policy.clone(); let request = f.request("opening", "auto-edit", 1); async move { host.open("node-a", "A", &policy, &request).await } });
+        let probe = adapter.clone();
+        tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(move || probe.await_commit())).await.unwrap().unwrap();
+        let disposal = host.dispose_all("config off while an actual adapter is configuring");
+        adapter.hold_commit(false);
+        tokio::time::timeout(Duration::from_secs(5), disposal).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), opening).await.unwrap().unwrap();
+        assert!(f.chats.list().is_empty(), "a late adapter configuration must not re-register a disposed peer Chat");
+        assert!(host.list_all().is_empty());
     }
 
     #[test]

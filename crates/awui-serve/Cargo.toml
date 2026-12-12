@@ -28,6 +28,7 @@ awui-api = { workspace = true }
 awui-client = { workspace = true }
 awui-link = { workspace = true }
 awui-orchestrate = { workspace = true }
+awui-mesh.workspace = true
 base64 = { workspace = true }
 rand = "0.9"
 ureq = { version = "3", default-features = false }

@@ -647,6 +647,11 @@ impl AppState {
         let env = &self.inner.options.env;
         (env.non_empty("SHELL").map(str::to_string), env.non_empty("HOME").map(str::to_string))
     }
+    /// Mesh paths use the embedding caller's Env, not global mutations in a test or a desktop shell.
+    pub(crate) fn mesh_socket_environment(&self) -> (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
+        let env = &self.inner.options.env;
+        (env.non_empty("AWUI_MESH_SOCKET").map(std::ffi::OsString::from), env.non_empty("XDG_RUNTIME_DIR").map(std::ffi::OsString::from))
+    }
     pub(crate) fn remote_terminals(&self) -> &std::sync::Arc<std::sync::Mutex<crate::computers::remote_terms::RemoteTerminals>> { &self.inner.remote_terminals }
     pub fn terminals(&self) -> &Arc<Terminals> {
         &self.inner.terminals

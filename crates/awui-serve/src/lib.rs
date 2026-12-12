@@ -65,6 +65,7 @@ pub struct Server {
     app_state: awui_http::app::AppState,
     stop: tokio::sync::watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<Result<(), ServeError>>>,
+    #[cfg(unix)] mesh: std::sync::Arc<awui_http::mesh_runtime::MeshRuntime>,
 }
 
 impl Server {
@@ -73,6 +74,10 @@ impl Server {
 
     /// The process's state, for embedders and in-process fixtures; no extra HTTP authority is implied.
     pub fn app_state(&self) -> &awui_http::app::AppState { &self.app_state }
+
+    /// The Unix attach lifecycle, when this platform provides it. An off config keeps it cheap and empty.
+    #[cfg(unix)]
+    pub fn mesh_runtime(&self) -> Option<&std::sync::Arc<awui_http::mesh_runtime::MeshRuntime>> { Some(&self.mesh) }
 
     /// Ask the listener to drain existing requests. This never terminates the process.
     pub fn shutdown(&self) { self.stop.send_replace(true); }
@@ -186,6 +191,10 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     };
     options.orchestration = Some(awui_http::orchestration::OrchestrationService::open(options.chats.clone(), options.adapters.clone(), &config.state_dir, address.port(), std::sync::Arc::new(service_settings), options.log.clone()).await.map_err(|error|ServeError::new(format!("awui: orchestration could not start: {error}")))?);
     let (router, app_state) = build_app(options, invites, boards, prompts);
+    // MeshService needs the built app's actual chat registry, adapters and owner routes.
+    // Start every time on Unix: a config edit may enable the attach socket while this process lives.
+    #[cfg(unix)]
+    let mesh = std::sync::Arc::new(awui_http::mesh_runtime::MeshRuntime::start(app_state.clone()).await);
     // Arm linked computers only after the router owns AppState; absent config keeps the socket closed.
     if let Some(settings)=awui_http::computers::LinkSettings::resolve(app_state.user_config().as_ref().map(|read|&read.config)).await.map_err(ServeError::new)? {
         let computers=awui_http::computers::Computers::open(app_state.clone(),settings).map_err(ServeError::new)?;
@@ -244,6 +253,8 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     });
     let (stop, mut stopping) = tokio::sync::watch::channel(false);
     let task_app_state=app_state.clone();
+    #[cfg(unix)]
+    let mut worker = Some(mesh.clone());
     let task = tokio::spawn(async move {
         let _owner_lock = owner_lock;
         let result = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
@@ -256,6 +267,9 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         sampler.abort();
         scheduled.abort();
         // End remote subscriptions before removing the HTTP endpoint or session state.
+        // Consume the sole worker once. Its stop closes the socket, every attach and the fake chats.
+        #[cfg(unix)]
+        if let Some(worker) = worker.take() { worker.stop().await; }
         // Preserve the person's interrupted intent before this process loses its
         // harness children. No harness is opened here; the next explicit open decides.
         awui_http::resume_intents::record_shutdown(&task_app_state,now_ms() as f64);
@@ -265,7 +279,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         println!("awui: stopped");
         result.map_err(|error| ServeError::new(format!("awui: server stopped: {error}")))
     });
-    Ok(Server { address, app_state, stop, task: Some(task) })
+    Ok(Server { address, app_state, #[cfg(unix)] mesh, stop, task: Some(task) })
 }
 
 async fn prepare_state_dir(dir: &Path) -> std::io::Result<()> {
