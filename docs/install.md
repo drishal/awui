@@ -30,7 +30,7 @@ The binary carries both terminal clients: `awui tui` is atui and `awui tern` is 
 
 ## From source
 
-Requirements: Node ≥ 22.19 (24 LTS recommended), npm, and `pi`, `omp`, `hermes`, `claude`, `codex`, `opencode`, `grok`, and/or `dsh` installed and logged in. A missing harness shows as unavailable instead of crashing the app. The build is the [install](install.md#install) flow above; `npm link` also puts `awui` (the server) and `atui` (the terminal client) on your PATH. From a checkout the terminal clients run from source under Bun (`atui`, or `awui tui`/`awui tern`); the compiled binary carries them instead.
+Requirements: Node ≥ 22.19 (24 LTS recommended), npm, and `pi`, `omp`, `hermes`, `claude`, `codex`, `opencode`, `grok`, and/or `dsh` installed and logged in. A missing harness shows as unavailable instead of crashing the app. The build is the [install](install.md#install) flow above; `npm link` also puts `awui` (the server) and `atui` (the terminal client) on your PATH. From a checkout the terminal clients run from source under Bun (`atui`, or `awui tui`/`awui tern`); the compiled binary carries them instead. The Tern client is vendored as its own self-contained package (`vendor/tern`, its own package.json and tsconfig): its dependencies (`@stencil-hq/tern`, `solid-js`, `zod`) are the root lock's pinned versions, resolved from the root `node_modules` — `npm ci` at the root installs everything it needs, and `cd vendor/tern && npm run typecheck` (or `npm test`) checks it standalone.
 
 ### Windows
 

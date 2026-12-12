@@ -31,7 +31,8 @@ describe("the invite store", () => {
     // The secret is 256 random bits; the file keeps only its SHA-256 hash, and the
     // presented secret verifies against it (constant-time on the two hashes).
     expect(await store.verifySecret(invite.id, secret)).toBe(true);
-    expect(await store.verifySecret(invite.id, `${secret.slice(0, -1)}A`)).toBe(false);
+    // The random secret ends in "A" one run in 64, which would make this no-op: pick a last letter the secret does not have.
+    expect(await store.verifySecret(invite.id, `${secret.slice(0, -1)}${secret.endsWith("A") ? "B" : "A"}`)).toBe(false);
     expect(await store.verifySecret("no-such-invite", secret)).toBe(false);
     // Unknown grants are dropped on load, so a hand-edited file widens nothing.
     // The store's write is one async temp+rename; a fresh store (a restart) that reads

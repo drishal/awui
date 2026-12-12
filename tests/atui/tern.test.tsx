@@ -10,7 +10,7 @@ import { createRoot } from "solid-js";
 import { connect } from "@stencil-hq/tern";
 import { Server } from "../../src/atui/client.js";
 import { createAtui, type Atui } from "../../src/atui/state.js";
-import { createTernApp } from "../../src/tern/app.js";
+import { createTernApp } from "../../vendor/tern/src/tern/app.js";
 import { shortTokens, tokensOf } from "../../src/web/usage.js";
 import { BASE, startServer, wait } from "./helpers.js";
 import { FakeTern } from "./tern-fake.js";

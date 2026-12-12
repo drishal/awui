@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEBUG_LOG_WARNING, openDebugLog } from "../../src/tern/debug-log.js";
+import { DEBUG_LOG_WARNING, openDebugLog } from "../../vendor/tern/src/tern/debug-log.js";
 
 const dir = () => mkdtempSync(path.join(tmpdir(), "awui-tern-log-"));
 const modeOf = (file: string) => statSync(file).mode & 0o777;

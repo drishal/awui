@@ -13,5 +13,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/atui/**/*.ts", "src/atui/**/*.tsx", "src/tern/**/*.ts", "tests/atui/**/*.tsx", "tests/atui/**/*.ts"]
+  "include": ["src/atui/**/*.ts", "src/atui/**/*.tsx", "vendor/tern/main.ts", "vendor/tern/src/tern/**/*.ts", "tests/atui/**/*.tsx", "tests/atui/**/*.ts"]
 }
