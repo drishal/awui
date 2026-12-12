@@ -40,6 +40,7 @@ pub enum WorkPane {
     Terminal(crate::workview::terminal::State),
     Files(crate::workview::files::State),
     Request(crate::request_pane::Pane),
+    Answer(crate::request_answer::State),
 }
 pub struct TabLive {
     pub session: Session,
@@ -256,6 +257,7 @@ impl App {
             Some(WorkPane::Terminal(state)) => { state.tick(self); self.work_pane = Some(WorkPane::Terminal(state)); },
             Some(WorkPane::Files(state)) => { self.work_pane = Some(WorkPane::Files(state)); },
             Some(WorkPane::Request(state)) => { self.work_pane = Some(WorkPane::Request(state)); },
+            Some(WorkPane::Answer(state)) => { self.work_pane = Some(WorkPane::Answer(state)); },
             None => {}
         }
         if self.last_list.elapsed() >= Duration::from_secs(4) {
@@ -362,6 +364,7 @@ impl App {
                 Some(WorkPane::Terminal(state)) => { self.work_pane = crate::workview::terminal::handle(state, self, key).map(WorkPane::Terminal); },
                 Some(WorkPane::Files(state)) => { self.work_pane = crate::workview::files::handle(state, self, key).map(WorkPane::Files); },
                 Some(WorkPane::Request(_)) => { if matches!(key, PaneKey::Close | PaneKey::Character('q')) { self.work_pane = None; } },
+                Some(WorkPane::Answer(state)) => { self.work_pane = crate::request_answer::handle(state,self,key).map(WorkPane::Answer); },
                 None => {}
             },
             Action::LeaderStart => { self.picker = None; self.palette = None; self.leader = true; }
@@ -418,8 +421,15 @@ impl App {
             Action::Scroll(lines) => { let previous = if self.follow { bottom.unwrap_or(0) } else { self.scroll }; self.follow = false; self.scroll = previous.saturating_add_signed(lines.clamp(i16::MIN as i32, i16::MAX as i32) as i16); },
             Action::Bottom => { if self.focus == Focus::Sessions { self.selected = self.rows.len().saturating_sub(1); self.remember_selection(); self.process_scroll(); } else { self.follow = true; self.scroll = 0; } },
             Action::Stop => { if self.find.is_some() { crate::find::clear(self); } else { self.stop(); } },
-            Action::Approve => self.answer(Answer::Approve),
-            Action::Deny => self.answer(Answer::Deny),
+            Action::Approve | Action::Deny => {
+                // Approve and Deny are an approval card's two decisions, denied at once with the
+                // real confirmed=false; a question answers through its numbered choices and a typed
+                // request through its own editor pane, so neither travels through the transport's
+                // Select("Approve"/"Deny") fallback by accident.
+                if matches!(self.folded.as_ref().and_then(|folded| folded.requests.first()).map(|request| &request.kind), Some(RequestKind::Approval)) {
+                    if matches!(&action, Action::Approve) { self.answer(Answer::Approve); } else { self.answer(Answer::Deny); }
+                }
+            }
             Action::Choice(index) => {
                 let request = self.folded.as_ref().and_then(|folded| folded.requests.first());
                 if matches!(request.map(|request| &request.kind), Some(RequestKind::Approval)) {
@@ -521,12 +531,31 @@ impl App {
     }
 
     fn enter(&mut self, _height: usize) {
+        if self.open_request_answer() { return; }
+        // Enter is the card's interact key: an approval's optional denial note opens here,
+        // never on the numeric y/n shortcuts, which deny immediately.
+        if self.open_denial_reason() { return; }
         match self.focus {
             Focus::Sessions => self.open_selected(),
             Focus::Processes => self.toggle_process(),
-            Focus::Composer if self.folded.as_ref().map_or(true, |folded| folded.requests.is_empty()) => self.send(),
+            Focus::Composer if self.folded.as_ref().map_or(true, |f| f.requests.is_empty()) => self.send(),
             Focus::Composer => self.toggle_process(),
         }
+    }
+
+    fn open_request_answer(&mut self) -> bool {
+        let Some(request) = self.folded.as_ref().and_then(|f| f.requests.first()).cloned() else { return false };
+        let Some(state) = crate::request_answer::State::open(&request) else { return false };
+        self.palette = None; self.show_help = false; self.find = None;
+        self.work_pane = Some(WorkPane::Answer(state));
+        true
+    }
+
+    fn open_denial_reason(&mut self) -> bool {
+        let Some(request) = self.folded.as_ref().and_then(|f| f.requests.first()).cloned() else { return false };
+        if !matches!(&request.kind, awui_view::model::RequestKind::Approval) { return false }
+        self.work_pane = Some(WorkPane::Answer(crate::request_answer::State::denying(&request)));
+        true
     }
 
     fn move_selection(&mut self, delta: i32) {

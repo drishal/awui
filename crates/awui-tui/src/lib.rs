@@ -27,6 +27,7 @@ pub mod palette;
 pub mod panes;
 pub mod picker;
 pub mod request_pane;
+pub mod request_answer;
 pub mod review;
 pub mod shot;
 pub mod sidebar;

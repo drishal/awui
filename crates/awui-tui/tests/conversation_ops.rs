@@ -381,8 +381,13 @@ fn the_palette_offers_every_implemented_command_and_still_names_the_missing_surf
         assert!(!matches!(entry.action, awui_tui::palette::PaletteAction::Unavailable(_)), "{id} still claims to be unsupported");
         assert!(entry.disabled.is_none(), "{id} is disabled: {:?}", entry.disabled);
     }
+    // Active work and the info panel are real work panes since 36a2cc56; the rest name their missing surface.
+    for id in ["active-work", "panel"] {
+        let entry = entries.iter().find(|entry| entry.item.id == id).unwrap_or_else(|| panic!("no {id} row"));
+        assert!(!matches!(entry.action, awui_tui::palette::PaletteAction::Unavailable(_)), "{id} still claims to be unsupported");
+    }
     // Surfaces whose drawing really is absent stay visible and honest, never aliased to another key.
-    for id in ["branches", "active-work", "run", "quote", "edit-draft", "timeline", "compare", "worktrees", "panel", "glass", "presets"] {
+    for id in ["branches", "run", "quote", "edit-draft", "timeline", "compare", "worktrees", "glass", "presets"] {
         let entry = entries.iter().find(|entry| entry.item.id == id).unwrap_or_else(|| panic!("no {id} row"));
         assert!(matches!(entry.action, awui_tui::palette::PaletteAction::Unavailable(_)), "{id} lost its explicit reason");
     }
@@ -493,18 +498,22 @@ fn the_palette_runs_usage_timing_and_the_edit_sheet() {
         app.palette.as_mut().expect("command palette").insert(character);
     }
     awui_tui::palette::accept(&mut app);
-    let palette = app.palette.as_ref().expect("usage content");
-    assert!(palette.content && palette.title == "Usage · last 7 days", "{}", palette.title);
-    assert!(palette.matches().iter().any(|entry| entry.item.label.contains("12k tokens")), "{:?}", palette.matches());
+    // Usage opens as its work pane since 36a2cc56; the palette closes and the rows move there.
+    assert!(app.palette.is_none(), "usage closed the palette");
+    let awui_tui::app::WorkPane::Request(pane) = app.work_pane.as_ref().expect("usage work pane") else { panic!("usage is not a request pane") };
+    assert_eq!(pane.title, "Usage · last 7 days");
+    let usage_text = joined(pane);
+    assert!(usage_text.contains("12k tokens"), "{usage_text}");
 
     awui_tui::palette::open(&mut app);
     for character in "Timing of the last turn".chars() {
         app.palette.as_mut().expect("command palette").insert(character);
     }
     awui_tui::palette::accept(&mut app);
-    let palette = app.palette.as_ref().expect("timing content");
-    assert!(palette.content && palette.title == "Timing · message 2", "{}", palette.title);
-    assert!(!palette.matches().is_empty(), "timing rows are drawn");
+    assert!(app.palette.is_none(), "timing closed the palette");
+    let awui_tui::app::WorkPane::Request(pane) = app.work_pane.as_ref().expect("timing work pane") else { panic!("timing is not a request pane") };
+    assert_eq!(pane.title, "Timing · message 2");
+    assert!(!pane.rows.is_empty(), "timing rows are drawn");
 
     awui_tui::palette::open(&mut app);
     for character in "Edit the last message".chars() {
