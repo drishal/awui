@@ -4,7 +4,7 @@
 //! do not inherit the browser's Date locale. Blob/URL download remains a client effect.
 
 use crate::strings::{trim_js_end, utf16_slice};
-use crate::chat_state::ChatState;
+use awui_api::state::ChatState;
 use crate::turns::{build_turns, count_summary, work_counts, ChatItem, ChangeLines, ToolItem};
 use crate::words::{js_number_to_string, relative_path};
 

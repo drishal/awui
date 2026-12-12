@@ -27,7 +27,6 @@ pub mod room_state;
 pub mod room_mentions;
 pub mod starter_team;
 pub mod computers;
-pub mod chat_state;
 pub mod chat_actions;
 pub mod session_selection;
 pub mod session_preview;

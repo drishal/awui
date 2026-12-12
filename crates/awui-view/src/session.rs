@@ -260,25 +260,19 @@ pub enum Answer {
     Cancel,
 }
 
-/// Fold one event into the record; true when it changed something. Unknown events are not an error: a newer server
-/// may send kinds this client has not learned, and they leave the record as it was.
+/// Fold one event into the record; true when it changed something. The wire event goes to the shared
+/// fold in `awui_api::state`, the one reducer every native client draws from: item ids, task bounds,
+/// context history and disposal are ruled there, so a live session is never older than its own stream.
 pub fn apply(value: &mut Value, event: &ChatEvent) -> bool {
     let Ok(wire) = serde_json::to_value(event) else { return false };
-    // The golden-tested port owns every event rule: item ids, task bounds, context history and disposal.
-    // Keeping a second partial switch here would make a live session older than its own stream.
-    let next = crate::chat_state::apply_events(value.clone(), std::slice::from_ref(&wire));
-    if next == *value { return false; }
-    *value = next;
-    true
+    awui_api::state::apply(value, &wire)
 }
 
 /// Replace the whole chat, including `computer` and `link` in the snapshot's extension fields.
 /// A refreshed remote snapshot is the authority that clears a prior offline banner.
 fn apply_snapshot(value: &mut Value, snapshot: &awui_client::ChatSnapshot) -> bool {
     let Ok(next) = serde_json::to_value(snapshot) else { return false };
-    if next == *value { return false; }
-    *value = next;
-    true
+    awui_api::state::apply_snapshot(value, &next)
 }
 
 /// A remote chat's link dropped (the proxy's `computer_status` frame): mark the snapshot offline and reconnecting, with the
