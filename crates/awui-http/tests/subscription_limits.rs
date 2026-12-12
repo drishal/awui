@@ -87,7 +87,12 @@ async fn ordinary_reads_share_the_initial_poll_and_forced_reads_wait_again() {
             serde_json::from_slice::<Value>(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
         }
     };
-    let initial = get("").await;
+    gate.hold(1);
+    gate.reached(1).await;
+    let pending_initial = tokio::spawn(get(""));
+    gate.release();
+    let initial = tokio::time::timeout(Duration::from_secs(2), pending_initial).await.expect("the first read did not finish").unwrap();
+    assert!(!initial["accounts"][0].is_null(), "initial GET cannot answer before the blocked probe: {initial}");
     assert_eq!(initial["accounts"][0]["at"], 1);
     gate.hold(2);
     let forced = tokio::spawn(get("?refresh=1"));

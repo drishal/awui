@@ -685,6 +685,7 @@ impl CodexAdapter {
         let result = crate::jsonrpc::block_on(tokio::time::timeout(Duration::from_secs(20), client.call(method, params)))
             .map_err(|_| format!("codex did not answer {method}"))?.map_err(|error| error.to_string());
         if let Ok(mut probe) = self.probe.lock() { if let Some(probe) = probe.as_mut() { probe.used = now_ms(); } }
+
         result
     }
     fn catalog(&self) -> Option<Catalog> {
