@@ -96,7 +96,9 @@ async fn start(root:&PathBuf,side:&str)->Server{
     let state=root.join(side).join("state");let config_dir=root.join(side).join("config");let home=root.join(side).join("home");let workspace=root.to_path_buf();
     for dir in [&state,&config_dir,&home]{std::fs::create_dir_all(dir).unwrap();}
     if ["a","b","c"].contains(&side){std::fs::write(config_dir.join("config.yml"),format!("link:\n  enabled: true\n  name: {}\n  reachable_on: 127.0.0.1:0\n  port: 0\n",side.to_ascii_uppercase())).unwrap();}
-    let env=Env::from_pairs(&[("HOST","127.0.0.1"),("PORT","0"),("HOME",home.to_str().unwrap()),("AWUI_CONFIG_DIR",config_dir.to_str().unwrap()),("AWUI_STATE_DIR",state.to_str().unwrap()),("WORKSPACE_ROOTS",workspace.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0"),("AWUI_HARNESSES","fake"),("AWUI_TESTING","1")]);
+    let mut env=Env::from_pairs(&[("HOST","127.0.0.1"),("PORT","0"),("HOME",home.to_str().unwrap()),("AWUI_CONFIG_DIR",config_dir.to_str().unwrap()),("AWUI_STATE_DIR",state.to_str().unwrap()),("WORKSPACE_ROOTS",workspace.to_str().unwrap()),("AWUI_HERDR","0"),("AWUI_FAKE_DELAY_MS","0"),("AWUI_HARNESSES","fake"),("AWUI_TESTING","1")]);
+    // A test may force the feature off for this side: AWUI_LINK=0 wins over link.enabled.
+    if side=="link-off" { env.set("AWUI_LINK","0"); }
     let config=load_config(&env,None).unwrap();let settings=awui_core::user_config::read_user_config(Some(&config_dir)).unwrap();
     let server=serve(config,settings,env).await.unwrap();
     let deadline=Instant::now()+Duration::from_secs(5);loop{let healthy={let server=Client::new(format!("http://{}",server.local_addr())).unwrap();call(move||server.health().is_ok()).await};if healthy{break;}assert!(Instant::now()<deadline,"health");tokio::time::sleep(Duration::from_millis(10)).await;}
@@ -1206,6 +1208,22 @@ async fn linked_terminal_replays_binary_pages_then_ordered_zero_exit(){
         panic!("queued marker and exit not found in SSE: {text}");
     }}).join().unwrap();
     assert!(stream,"terminal code 0 did not reach SSE");    service.call::<_,EmptyResponse>(&fp,LinkMethod::Ping,&EmptyRequest{}).await.unwrap();
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn awui_link_zero_disables_computers_despite_link_config() {
+    // One server with link: enabled in config.yml but AWUI_LINK=0: the feature stays
+    // unarmed, /api/computers says so, and no link listener or identity is made.
+    let root=std::env::temp_dir().join(format!("awui-two-link-off-{}-{}",std::process::id(),rand::random::<u64>()));
+    std::fs::create_dir_all(root.join("a/workspace")).unwrap();
+    let server=start(&root,"link-off").await;
+    let (status,answer)=get(&server,"/api/computers").await;
+    assert_eq!(status,404,"{answer:?}");
+    assert_eq!(answer["code"],"computers_off","{answer:?}");
+    assert!(!root.join("a/state/link").exists(),"an off server made link state: {:?}",std::fs::read_dir(root.join("a/state/link")));
+    server.shutdown();
+    tokio::time::timeout(Duration::from_secs(10),server).await.unwrap().unwrap();
+    let _=std::fs::remove_dir_all(&root);
 }
 
 fn adapter_workspace(root:&PathBuf,folder:&str)->awui_core::workspaces::WorkspaceInfo{let path=root.join(folder).canonicalize().unwrap();awui_core::workspaces::WorkspaceInfo{id:awui_core::workspaces::workspace_id(&path),name:path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default(),path:path.to_string_lossy().into_owned(),direnv:None}}
