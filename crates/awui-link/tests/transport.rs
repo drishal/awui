@@ -7,7 +7,7 @@ use std::{sync::{Arc, Mutex}, time::Duration};
 use tokio::io::AsyncWriteExt;
 use awui_link::{cert::IdentityCertificate, identity::Identity, manager::{Computer, Direction, LinkManager, ManagerConfig, ReconnectIntervals, keep_direction}, protocol::{ErrorCode, LinkMethod, MAX_CONCURRENT_STREAMS, MAX_FRAME_BYTES, MAX_REQUESTS_IN_FLIGHT}, rpc::{RpcConfig, RpcConnection, RpcError}};
 use serde_json::{Value, json};
-use support::{TestDirectory, TestHost, TwoComputers, empty, until};
+use support::{TestDirectory, TestHost, TwoComputers, empty, settled_request, until};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pinned_link_is_bidirectional_on_one_connection() {
@@ -90,6 +90,22 @@ async fn pairing_dial_requires_the_owner_initiated_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_closes_pairing_sockets_and_refuses_late_installs() {
+    let pair = TwoComputers::start().await;
+    pair.b.pairing_window().open();
+    let identity = Identity::generate();
+    let client = Arc::new(LinkManager::new(identity.clone(), IdentityCertificate::for_identity(&identity).unwrap(), Arc::new(TestHost { name: "stop", hanging: false, invocations: Arc::new(Mutex::new(vec![])) })));
+    client.pairing_window().open();
+    let (rpc, peer) = client.dial_pairing(pair.b.address().unwrap()).await.unwrap();
+    assert_eq!(peer, pair.b.fingerprint());
+    client.stop().await;
+    assert_eq!(tokio::time::timeout(Duration::from_millis(500), rpc.closed()).await.unwrap(), awui_link::rpc::CloseReason::Closed);
+    assert_eq!(client.connection_count(), 0);
+    assert!(matches!(client.dial_once(pair.b.address().unwrap()).await, Err(awui_link::manager::ManagerError::Stopped)));
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_three_prepin_methods_reach_an_open_window_and_none_after_it_closes() {
     let pair = TwoComputers::start().await;
     pair.b.pairing_window().open();
@@ -151,10 +167,16 @@ async fn approved_pairing_sockets_promote_only_the_original_once() {
     let pair=TwoComputers::fast().await;
     pair.a.pairing_window().open();pair.b.pairing_window().open();
     let (outgoing,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
-    let (other,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
     let owner=pair.a.identity().fingerprint();
     let peer=awui_link::manager::parse_fingerprint(&owner).unwrap();
+    // Resolve the peer side while only one pairing socket from A exists; a second dial would
+    // make pairing_for(peer) ambiguous and the owner could approve the wrong socket.
     let incoming=until(async||pair.b.pairing_for(peer)).await;
+    let (other,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
+    // Prove B accepted the decoy before the owner pins A. An accept that completes after the
+    // promotion is an ordinary pinned transport from the same identity and may replace it.
+    let decoy: Value = other.request_typed(LinkMethod::LinkHello, &empty()).await.unwrap();
+    assert_eq!(decoy["echo"], "B");
     pair.a.approve_nearby(&outgoing).unwrap();
     pair.b.approve_nearby(&incoming).unwrap();
     pair.a.promote_nearby(&outgoing).unwrap();
@@ -182,8 +204,12 @@ async fn nearby_promotion_refuses_wrong_peer_expiry_decline_and_repeated_approva
     pair.a.approve_nearby(&rpc).unwrap_err();
     pair.a.pairing_window().close();
     pair.a.promote_nearby(&rpc).unwrap_err();
+    // A refused promotion leaves a pairing socket, never a live pinned transport.
+    assert_eq!(pair.a.connection_count(), 0);
+    assert!(pair.a.connection(&pair.b_id()).is_none());
     let (unapproved,_)=pair.a.dial_discovery(pair.b.address().unwrap()).await.unwrap();
     assert!(unapproved.request_typed::<_,Value>(LinkMethod::SessionList,&empty()).await.is_err());
+    assert_eq!(pair.a.connection_count(), 0);
     pair.stop().await;
 }
 
@@ -205,33 +231,35 @@ async fn simultaneous_dials_keep_the_lower_fingerprint_connection() {
         }
         (left, right) => panic!("duplicate dial was not resolved: left={} right={}", left.err().map(|error| error.to_string()).unwrap_or("ok".into()), right.err().map(|error| error.to_string()).unwrap_or("ok".into())),
     };
-    assert!(Arc::ptr_eq(&left, &pair.a_rpc()));
-    assert!(Arc::ptr_eq(&right, &pair.b_rpc()));
+    // Both dials can install before the peer's preferred socket arrives, and either answer
+    // may be a socket the other end superseded. A returned dial handle must therefore be the
+    // currently installed one or closed, never a different live transport.
     until(async || {
-        let expected_a = keep_direction(pair.a.fingerprint(), pair.b.fingerprint());
-        let expected_b = keep_direction(pair.b.fingerprint(), pair.a.fingerprint());
+        let current_a = pair.a.connection(&pair.b_id())?;
+        let current_b = pair.b.connection(&pair.a_id())?;
+        ((Arc::ptr_eq(&left, &current_a) || left.is_closed())
+            && (Arc::ptr_eq(&right, &current_b) || right.is_closed())).then_some(())
+    }).await;
+    let expected_a = keep_direction(pair.a.fingerprint(), pair.b.fingerprint());
+    let expected_b = keep_direction(pair.b.fingerprint(), pair.a.fingerprint());
+    until(async || {
         (pair.a.connection_count() == 1 && pair.b.connection_count() == 1
             && pair.a.direction(&pair.b_id()) == Some(expected_a) && pair.b.direction(&pair.a_id()) == Some(expected_b)
-            && !pair.a_rpc().is_closed() && !pair.b_rpc().is_closed()).then_some(())
+            && pair.a.connection(&pair.b_id()).is_some_and(|rpc| !rpc.is_closed())
+            && pair.b.connection(&pair.a_id()).is_some_and(|rpc| !rpc.is_closed())).then_some(())
     }).await;
-    let a_direction = pair.a.direction(&pair.b_id()).unwrap();
-    let b_direction = pair.b.direction(&pair.a_id()).unwrap();
-    assert_eq!(a_direction, keep_direction(pair.a.fingerprint(), pair.b.fingerprint()));
-    assert_eq!(b_direction, keep_direction(pair.b.fingerprint(), pair.a.fingerprint()));
-    let first_a = pair.a_rpc();
-    let first_b = pair.b_rpc();
-    // The losing answer may be Superseded: concurrent acceptance still leaves exactly one usable link.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(pair.a.connection_count(), 1);
-    assert_eq!(pair.b.connection_count(), 1);
-    assert!(Arc::ptr_eq(&first_a, &pair.a_rpc()));
-    assert!(Arc::ptr_eq(&first_b, &pair.b_rpc()));
-    assert!(!pair.a_rpc().is_closed());
-    assert!(!pair.b_rpc().is_closed());
-    assert_eq!(pair.a.direction(&pair.b_id()), Some(a_direction));
-    assert_eq!(pair.b.direction(&pair.a_id()), Some(b_direction));
-    let answer: Value = pair.a_rpc().request(LinkMethod::SessionList, &json!({})).await.unwrap();
+    // A completed request on an unchanged generation is the readiness proof; pointer identity
+    // of a handle sampled during the tie is not, because the preferred socket can still land.
+    let (_, answer) = settled_request(&pair.a, &pair.b_id(), LinkMethod::SessionList, &json!({})).await;
     assert_eq!(answer["echo"], "B");
+    let (_, answer) = settled_request(&pair.b, &pair.a_id(), LinkMethod::SessionList, &json!({})).await;
+    assert_eq!(answer["echo"], "A");
+    until(async || {
+        (pair.a.connection_count() == 1 && pair.b.connection_count() == 1
+            && pair.a.direction(&pair.b_id()) == Some(expected_a) && pair.b.direction(&pair.a_id()) == Some(expected_b)
+            && pair.a.connection(&pair.b_id()).is_some_and(|rpc| !rpc.is_closed())
+            && pair.b.connection(&pair.a_id()).is_some_and(|rpc| !rpc.is_closed())).then_some(())
+    }).await;
     pair.stop().await;
 }
 
@@ -282,22 +310,29 @@ async fn killed_socket_reconnects_with_backoff_and_still_carries_both_directions
     pair.b.start().await;
     let first_a = pair.a.connection(&pair.b_id()).unwrap();
     let first_b = pair.b.connection(&pair.a_id()).unwrap();
+    let first_generation_a = pair.a.generation(&pair.b_id()).unwrap();
     pair.b.connection(&pair.a_id()).unwrap().close(awui_link::rpc::CloseReason::Closed);
-    until(async || {
-        let changed_a = pair.a.connection(&pair.b_id()).is_some_and(|current| !Arc::ptr_eq(&current, &first_a));
-        let changed_b = pair.b.connection(&pair.a_id()).is_some_and(|current| !Arc::ptr_eq(&current, &first_b));
-        (changed_a && changed_b && pair.a.connection_count() == 1 && pair.b.connection_count() == 1 && !pair.a_rpc().is_closed() && !pair.b_rpc().is_closed()).then_some(())
+    // A replacement can pass through a moment with no installed socket on one end while the
+    // peer's preferred socket is still handshaking. Wait for a request that survives its
+    // generation instead of sampling an Arc at one instant.
+    let (generation_a, ping) = until(async || {
+        let current_a = pair.a.connection(&pair.b_id())?;
+        let current_b = pair.b.connection(&pair.a_id())?;
+        if Arc::ptr_eq(&current_a, &first_a) || Arc::ptr_eq(&current_b, &first_b)
+            || current_a.is_closed() || current_b.is_closed() { return None; }
+        let generation = pair.a.generation(&pair.b_id())?;
+        let answer = current_a.request(LinkMethod::Ping, &empty()).await.ok()?;
+        (pair.a.generation(&pair.b_id()) == Some(generation) && !current_a.is_closed()).then_some((generation, answer))
     }).await;
-    let answer = until(async || {
-        let rpc = pair.a_rpc();
-        // A preferred incoming replacement may win before the request reaches the losing socket.
-        // Re-bind to the installed socket; ordinary reconnect must recover without an application retry.
-        if rpc.is_closed() { return None; }
-        rpc.request(LinkMethod::Ping, &empty()).await.ok()
-    }).await;
-    assert_eq!(answer, json!({}));
-    let answer = pair.b_rpc().request(LinkMethod::SessionList, &json!({})).await.unwrap();
+    assert_eq!(ping, json!({}));
+    assert_ne!(generation_a, first_generation_a, "the killed socket must not come back");
+    let (_, answer) = settled_request(&pair.b, &pair.a_id(), LinkMethod::SessionList, &json!({})).await;
     assert_eq!(answer["echo"], "A");
+    until(async || {
+        (pair.a.connection_count() == 1 && pair.b.connection_count() == 1
+            && pair.a.connection(&pair.b_id()).is_some_and(|rpc| !rpc.is_closed())
+            && pair.b.connection(&pair.a_id()).is_some_and(|rpc| !rpc.is_closed())).then_some(())
+    }).await;
     pair.stop().await;
 }
 
@@ -333,7 +368,8 @@ async fn one_byte_over_the_frame_cap_closes_the_connection() {
     let mut socket = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
     let output = accepting.await.unwrap().0;
     let rpc = RpcConnection::start(output, Arc::new(support::TestHost { name: "raw", hanging: false, invocations: Arc::new(Mutex::new(vec![])) }), RpcConfig::default());
-    socket.write_all(&(MAX_FRAME_BYTES + 1).to_be_bytes()).await.unwrap();
+    // The frame prefix is one u32, not the usize the constant is expressed in.
+    socket.write_all(&u32::try_from(MAX_FRAME_BYTES + 1).unwrap().to_be_bytes()).await.unwrap();
     tokio::time::timeout(Duration::from_millis(1500), rpc.closed()).await.unwrap();
     assert!(matches!(rpc.close_reason(), Some(awui_link::rpc::CloseReason::Io(_))));
 }

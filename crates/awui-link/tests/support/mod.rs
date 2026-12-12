@@ -99,3 +99,16 @@ pub async fn until<T>(mut check: impl AsyncFnMut() -> Option<T>) -> T {
         }
     }).await.expect("condition within the bounded test deadline")
 }
+
+/// A round-trip whose socket is still the installed one when its reply arrives.
+/// A reconnect may replace the installed socket between any two reads, so a sampled Arc is
+/// not readiness; a request that survives its generation check is.
+pub async fn settled_request(manager: &Arc<LinkManager>, id: &str, method: LinkMethod, params: &Value) -> (u64, Value) {
+    until(async || {
+        let rpc = manager.connection(id)?;
+        let generation = manager.generation(id)?;
+        if rpc.is_closed() { return None; }
+        let answer = rpc.request(method, params).await.ok()?;
+        (manager.generation(id) == Some(generation) && !rpc.is_closed()).then_some((generation, answer))
+    }).await
+}

@@ -381,12 +381,16 @@ impl LinkManager {
         // Pairing sessions are deliberately not installed as pinned computers, even when a pin exists.
         if trust == Trust::Pairing {
             let rpc=RpcConnection::start_peer(stream, self.host.clone(), self.rpc_config(trust, redeem_key).with_peer(fingerprint.0));
-            self.watch_pairing(rpc.clone());return Some(rpc);
+            return self.watch_pairing(rpc.clone()).then_some(rpc);
         }
         // A preferred incoming dial supersedes a losing dial that this peer already published.
         // The dialer stops its own losing connection when the preferred one appears.
         let (generation, previous, rpc) = {
             let mut live = self.live.lock().expect("link live lock poisoned");
+            // stop() sets its flag before it drains this map. Re-checking under the lock means an
+            // install either refuses here or is already in the map for that drain to close; a
+            // handshake finishing during shutdown cannot leave an unowned transport live.
+            if *self.stopping.borrow() { return None; }
             if live.get(&fingerprint.to_hex()).is_some_and(|entry| !entry.rpc.is_closed())
                 && keep_direction(self.fingerprint, fingerprint.0) != direction { return None; }
             let generation = self.next_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -408,9 +412,13 @@ impl LinkManager {
         Some(rpc)
     }
 
-    fn watch_pairing(self:&Arc<Self>,rpc:Arc<RpcConnection>) {
+    /// Returns false when shutdown won the race, so the caller never reports an unowned socket.
+    fn watch_pairing(self:&Arc<Self>,rpc:Arc<RpcConnection>) -> bool {
         {
             let mut connections=self.pairing_connections.lock().expect("pairing connections lock poisoned");
+            // stop() sets its flag before it closes pairing sockets; checking here (under the
+            // same lock stop's cancellation uses) keeps a late pairing handshake from escaping it.
+            if *self.stopping.borrow() { drop(connections); rpc.close(CloseReason::Closed); return false; }
             let dead=connections.drain(..).filter(|socket|socket.is_closed()).collect::<Vec<_>>();
             for socket in dead {self.retire_nearby(&socket);}
             connections.push(rpc.clone());
@@ -422,6 +430,7 @@ impl LinkManager {
             if let Some(peer)=rpc.peer_fingerprint() {approved.lock().expect("nearby approval lock poisoned").remove(&(peer,Arc::as_ptr(&rpc) as usize));}
             connections.lock().expect("pairing connections lock poisoned").retain(|existing|!existing.is_closed());
         });
+        true
     }
 
     pub(crate) fn close_pairings_for(&self, fingerprint:[u8;32]) {
@@ -474,11 +483,16 @@ impl LinkManager {
 
     pub async fn stop(self: &Arc<Self>) {
         if *self.stopping.borrow() { return; }
-        self.stopping.send(true).ok();
+        // `send` fails without a receiver and leaves the value unchanged; every late handler
+        // checks this flag, so publish it unconditionally.
+        self.stopping.send_replace(true);
         self.listener_stopping.send_replace(true);
         let listener = self.listener.lock().await.take();
         drop(listener);
         *self.address.lock().expect("link address lock poisoned") = None;
+        // Pairing transports are not in `live`; cancel them explicitly so no unauthenticated
+        // socket and no half-approved nearby decision outlives the manager.
+        self.retire_nearby_requests();
         // The accept loop holds its listener mutex during select. It must observe this flag before
         // draining the JoinSet, or shutdown would wait on a mutex it needs to leave the loop.
         for (_, task) in std::mem::take(&mut *self.reconnect_tasks.lock().expect("link reconnect lock poisoned")) { task.abort(); }
