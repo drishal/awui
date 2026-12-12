@@ -535,6 +535,8 @@ describe("awui tern", () => {
     await until(() => labels().includes("Fake B"), "the harness menu");
     tern.type("fake b\r");
     await until(() => String(tern.find("picker", "layer")[0]?.p.title) === "Hand off to Fake B", "the handoff menu");
+    // The catalog and the writer's models answer after the menu opens: wait for both before reading the rows verbatim.
+    await until(() => labels().some((l) => l === "Send a summary · model writes it · Fake / Fake Echo") && labels().some((l) => l.startsWith("Model: Fake ")), "the catalog in the rows");
     // The same rows as atui: the two ways, a model-written summary (the chat's own harness and model write it), the
     // way to choose another writer, and the target's model.
     expect(labels()).toEqual(["Copy the turns", "Send a summary", "Send a summary · model writes it · Fake / Fake Echo", "Send a summary · model writes it · choose…", expect.stringMatching(/^Model: .* ▸$/)]);
@@ -1123,7 +1125,8 @@ const settled = (c: Client) => c.until(() => (c.app.chat()?.status === "idle" &&
     leader("d");
     await until(() => screens().includes("Review changes"), "the review screen");
     expect(tern.text("layer")).toContain("src/app.ts");
-    expect(tern.text("layer")).toContain("from this chat");
+    // The attribution answers after the screen opens: wait for the mark rather than reading it mid-flight.
+    await until(() => tern.text("layer").includes("from this chat"), "the attribution");
     // Enter opens the comment box on the cursor's line; typing and Enter saves the thread.
     tern.type("\r");
     await until(() => tern.nodes.has("layer.review.body.writing"), "the comment box");
