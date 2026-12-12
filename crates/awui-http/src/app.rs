@@ -2829,6 +2829,13 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
         Err(error) => return workspace_refusal(error),
     };
     let native = session_id.strip_prefix(&format!("{harness_id}:")).unwrap_or(session_id);
+    if let Err(guard) = crate::resume_safety::check_board(&state, adapter.as_ref(),native) {
+        return error_response(StatusCode::from_u16(guard.status).unwrap_or(StatusCode::CONFLICT),guard.code,&guard.message,None);
+    }
+    let side = match crate::resume_safety::side_record(&state,adapter.as_ref(),session_id) {
+        Ok(record) => record,
+        Err(guard) => return error_response(StatusCode::from_u16(guard.status).unwrap_or(StatusCode::CONFLICT),guard.code,&guard.message,None),
+    };
     // The live registry is authoritative: reopening an open session attaches to its writer,
     // instead of constructing a second child that could write the same native session.
     // A mesh task is closed by its peer or controlled by its owner routes, never resumed as
@@ -2872,6 +2879,9 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     if reclaiming {
         state.handovers().take(session_id);
     }
+    if let Err(guard) = crate::resume_safety::check_lease(&state, adapter.as_ref(), native) {
+        return error_response(StatusCode::from_u16(guard.status).unwrap_or(StatusCode::CONFLICT),guard.code,&guard.message,None);
+    }
     let history = adapter.history(std::path::Path::new(&workspace.path), native);
     // A harness that replays a loaded session over the wire needs no file read here: its record
     // arrives as events, so an empty history is not a missing session.
@@ -2883,11 +2893,15 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
             None,
         );
     }
-    let chat = state.chats().create_with(adapter.as_ref(), workspace, Some(native), history);
-    attach_metadata(&state,&chat).await;
-    if let Some(record) = state.side_chats().for_session(session_id) {
+    let chat = if let Some(record) = side {
+        state.side_chats().opened(&record.id);
+        let chat = state.chats().create_side_read_only(adapter.as_ref(), workspace, Some(native), history);
         chat.attach_side(awui_harness::chats::SideMeta { id: record.id, parent_session_id: record.parent_session_id, read_only: record.read_only, context_mode: record.context_mode, anchor_turn: record.anchor_turn, through_turn: record.through_turn, created_at: record.created_at });
-    }
+        chat
+    } else {
+        state.chats().create_with(adapter.as_ref(), workspace, Some(native), history)
+    };
+    attach_metadata(&state,&chat).await;
     resume_after_explicit_open(&state, &chat);
     (StatusCode::CREATED, Json(chat.snapshot_json())).into_response()
 }

@@ -417,6 +417,8 @@ pub trait Adapter: Send + Sync {
     fn replays_on_open(&self) -> bool {
         false
     }
+    /// Positive lease ownership is a hard refusal; unsupported probes admit no ownership.
+    fn held_elsewhere(&self, _native_id: &str) -> Result<bool, String> { Ok(false) }
     /// One session's transcript, as items, read from this harness's own store. Empty when the
     /// store holds no such session, which a resume route turns into a 404 rather than an empty chat.
     fn history(&self, _cwd: &std::path::Path, _native_id: &str) -> Vec<serde_json::Value> {
