@@ -72,6 +72,24 @@ impl MeshFileConfig {
         MeshSettings { enabled: self.enabled == Some(true), name: self.name.clone().unwrap_or_else(|| "awui".into()), max_hops: self.max_hops.unwrap_or(1), max_remote_tasks: self.max_remote_tasks.unwrap_or(4), chats: self.chats.clone().unwrap_or_else(|| "lead-only".into()), detached_ttl_hours: self.detached_ttl_hours.unwrap_or(24), listen: self.listen.clone(), policies: resolve_policies(&self.policies).expect("validated policy set"), peers: self.peers.clone(), keep_days: self.handoff.as_ref().and_then(|handoff| handoff.keep_days).unwrap_or(7), max_per_peer: self.handoff.as_ref().and_then(|handoff| handoff.max_per_peer).unwrap_or(10), sweep_minutes: self.handoff.as_ref().and_then(|handoff| handoff.sweep_minutes).unwrap_or(60) }
     }
 }
+/// This node's mesh name the way TypeScript spells it: config.yml's `mesh.name`, else the
+/// hostname sanitized to what a peer name may hold, else "awui". It is what a link presents in
+/// its hello and what the target's accept line names, so both CLIs must agree on it.
+pub fn local_mesh_name(configured: Option<&str>) -> String {
+    if let Some(name) = configured { return name.to_string(); }
+    let fallback: String = hostname().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).take(64).collect();
+    if fallback.is_empty() { "awui".into() } else { fallback }
+}
+#[cfg(unix)]
+fn hostname() -> String {
+    let mut buffer = [0_u8; 256];
+    // SAFETY: the buffer is valid for its whole length; gethostname writes at most that many bytes.
+    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 { return String::new(); }
+    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
+    String::from_utf8_lossy(&buffer[..end]).into_owned()
+}
+#[cfg(not(unix))]
+fn hostname() -> String { std::env::var("COMPUTERNAME").unwrap_or_default() }
 fn valid_name(name: &str) -> bool { !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-') }
 fn valid_ssh(value: &str) -> bool {
     if value.is_empty() || value.len() > 512 || value.starts_with('-') { return false }
@@ -95,5 +113,10 @@ fn valid_docker(value: &str) -> bool { !value.is_empty() && value.len() <= 256 &
         assert!(parse_mesh(&serde_norway::from_str("peers:\n  - name: lab\n    ssh: a@b\n    tls: 127.0.0.1:4784\n").unwrap()).is_err());
         assert!(parse_mesh(&serde_norway::from_str("peers:\n  - name: lab\n    docker: --privileged\n").unwrap()).is_err());
         assert!(parse_mesh(&serde_norway::from_str("max_hops: 2\n").unwrap()).is_err());
+    }
+    #[test] fn the_local_name_is_configured_else_the_sanitized_hostname() {
+        assert_eq!(local_mesh_name(Some("leader-box")), "leader-box");
+        let fallback = local_mesh_name(None);
+        assert!(!fallback.is_empty() && fallback.len() <= 64 && valid_name(&fallback), "{fallback:?}");
     }
 }

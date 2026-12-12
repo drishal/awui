@@ -11,13 +11,17 @@ awui-client = { workspace = true }
 awui-core = { workspace = true }
 awui-harness = { workspace = true }
 awui-link = { workspace = true }
+# `awui peer`, the legacy awui-mesh/1 CLI, drives the mesh crate directly.
+awui-mesh = { workspace = true }
+base64.workspace = true
 awui-proto = { workspace = true }
 rand = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 ureq = { version="3", default-features=false, features=["rustls"] }
-tokio.workspace = true
+# io-std: `peer serve-stdio` pipes the process's own stdin and stdout.
+tokio = { workspace = true, features = ["io-std"] }
 
 # Integration tests use the same two real in-process servers as the computers HTTP slice.
 [dev-dependencies]

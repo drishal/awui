@@ -3,11 +3,14 @@
 //! codes, grants, and wire shapes, so this crate does not alias either into the other.
 
 pub mod approvals;
+#[cfg(unix)]
+pub mod attach;
 pub mod config;
 pub mod handshake;
 pub mod audit;
 pub mod host;
 pub mod identity;
+pub mod manager;
 pub mod pairing;
 pub mod rpc;
 pub mod policy;
