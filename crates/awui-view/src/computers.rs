@@ -478,7 +478,9 @@ pub fn target_label(chosen: Option<&Computer>) -> String {
 
 /// Why a computer cannot be picked as a start target, or `None` when it can: it must be online and not paused.
 pub fn target_refusal(computer: &Computer) -> Option<&'static str> {
-    if !matches!(computer.grant.level, ComputerLevel::RunAgents | ComputerLevel::FullControl) { return Some("no chat permission"); }
+    // Starting a chat runs on the other computer, so its grant to us (outbound) decides;
+    // its inbound grant says what it may do here and is unrelated.
+    if !matches!(computer.outbound_grant.level, ComputerLevel::RunAgents | ComputerLevel::FullControl) { return Some("no chat permission"); }
     match dot_tone(computer) {
         DotTone::Online => None,
         DotTone::Paused => Some("paused"),
@@ -557,6 +559,14 @@ mod tests {
         assert_eq!((target_label(Some(&online)), target_note(&online)), ("Laptop".to_string(), "Online".to_string()));
         assert_eq!(target_refusal(&computer(ComputerState::Offline, false, None, &[])), Some("offline"));
         assert_eq!(target_refusal(&computer(ComputerState::Online, true, None, &[])), Some("paused"));
+        let mut inbound_only = computer(ComputerState::Online, false, None, &[]);
+        inbound_only.grant.level = ComputerLevel::FullControl;
+        inbound_only.outbound_grant.level = ComputerLevel::SeeSessions;
+        assert_eq!(target_refusal(&inbound_only), Some("no chat permission"));
+        let mut outbound_only = computer(ComputerState::Online, false, None, &[]);
+        outbound_only.grant.level = ComputerLevel::SeeSessions;
+        outbound_only.outbound_grant.level = ComputerLevel::RunAgents;
+        assert_eq!(target_refusal(&outbound_only), None);
         assert_eq!(panel_line("Desk", Some(false)), "Desk · Offline");
         assert_eq!(panel_line("arch", None), "arch");
     }
@@ -568,6 +578,7 @@ mod tests {
             nickname: None,
             state,
             grant: ComputerGrant { level: ComputerLevel::RunAgents, folders: vec!["~/code".into()], ..ComputerGrant::default() },
+            outbound_grant: ComputerGrant { level: ComputerLevel::RunAgents, folders: vec!["~/code".into()], ..ComputerGrant::default() },
             paused,
             created_at: 1_700_000_000,
             last_seen,

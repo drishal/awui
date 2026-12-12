@@ -42,8 +42,13 @@ pub(crate) fn service(state:&AppState,req:&Request)->Result<Arc<Computers>,Respo
     if let Err(error)=super::settings(state,req){return Err(error)}
     state.computers().cloned().ok_or_else(||error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None))
 }
+/// Linking a nearby computer pins it: owner only, like minting or redeeming a code.
+pub(crate) fn owner_service(state:&AppState,req:&Request)->Result<Arc<Computers>,Response>{
+    if let Err(error)=super::owner(state,req){return Err(error)}
+    state.computers().cloned().ok_or_else(||error_response(StatusCode::NOT_FOUND,"computers_off","Linked computers are not enabled",None))
+}
 async fn list(State(state):State<AppState>,req:Request)->Response{match service(&state,&req){Ok(computers)=>Json(computers.list_nearby().await).into_response(),Err(error)=>error}}
-async fn start(State(state):State<AppState>,Path(fp):Path<String>,req:Request)->Response{let computers=match service(&state,&req){Ok(computers)=>computers,Err(error)=>return error};match computers.request_nearby(&fp).await{Ok(result)=>Json(result).into_response(),Err(error)=>error.into_response()}}
+async fn start(State(state):State<AppState>,Path(fp):Path<String>,req:Request)->Response{let computers=match owner_service(&state,&req){Ok(computers)=>computers,Err(error)=>return error};match computers.request_nearby(&fp).await{Ok(result)=>Json(result).into_response(),Err(error)=>error.into_response()}}
 
 impl Computers {
     pub(crate) fn pending_approvals(&self)->Vec<awui_api::PendingApproval>{

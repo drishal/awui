@@ -338,6 +338,7 @@ export function ComputersPanel({ current }: { current: SectionIdOf }) {
                   </button>
                   <Collapse open={advanced.has(computer.id)} unfurl>
                     <div className="computers-advanced" id={`computers-advanced-${computer.id}`}>
+                      <p className="form-note">On {computer.name}, this computer has: {chipLabel(computer.outboundGrant.level)}.</p>
                       <p className="form-desc">
                         {computer.grant.level === "not_allowed"
                           ? `${computer.name} stays linked but cannot see or run anything here.`
