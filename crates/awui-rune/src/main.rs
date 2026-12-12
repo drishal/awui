@@ -314,6 +314,8 @@ struct State {
     work_rx: Option<std::sync::mpsc::Receiver<(String, awui_view::work::WorkView, WorkLinks)>>,
     /// Where an Active-work row that is not a plain chat goes: a side chat's live chat, read with the cards.
     work_links: WorkLinks,
+    /// The review comments view or the existing file-diff view; exactly one owns the slot.
+    view_comments: bool,
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
     find: find_ui::FindState,
@@ -338,6 +340,12 @@ struct State {
     /// Which tool call's complete retained output the full-output sheet names.
     output_full: Option<String>,
     turn_menu: Option<(bool, String)>,
+    pending_open_url: Option<String>,
+    /// Review reads are per chat and edit set: another chat never inherits their threads.
+    review_chat: Option<String>,
+    review_signature: String,
+    review_marks: awui_view::review::OriginMarks,
+    review_refresh_rx: Option<std::sync::mpsc::Receiver<(String, Result<(Vec<awui_api::ReviewThread>, awui_view::review::OriginMarks), String>)>>,
     pub(crate) timeline: timeline_ui::Timeline,
     handoff: handoff_ui::Handoff,
     handover: handoff_ui::Handover,
@@ -558,6 +566,7 @@ impl State {
             work_at: 0,
             work_rx: None,
             work_links: WorkLinks::default(),
+            view_comments: true,
             sidebar_pref: None,
             find: find_ui::FindState::default(),
             find_hit: None,
@@ -593,7 +602,7 @@ impl State {
             term_rx: None,
             usage_rx: None,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
-            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None,
+            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
             file_open: None,
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
@@ -676,6 +685,8 @@ impl State {
     }
 
     fn open_review(&mut self) {
+        self.view_comments = true;
+        review_threads_ui::refresh_present(self);
         let files = code_ui::review_files(&self.turns);
         self.review_pane.replace(&files);
         self.file_open = Some(FileOpen::Review);
@@ -684,9 +695,10 @@ impl State {
         self.ctx_open = false;
     }
 
-    fn set_review_split(&mut self, split: bool) {
+    fn set_review_mode(&mut self, mode: &str) {
         if matches!(self.file_open, Some(FileOpen::Review)) {
-            self.review_pane.set_split(split);
+            self.view_comments = mode == "comments";
+            if mode != "comments" { self.review_pane.set_split(mode == "split"); }
         }
     }
 
@@ -2274,6 +2286,24 @@ fn open_beside(s: &mut State) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.take_operations(tx);
+    if let Some(url) = s.pending_open_url.take() {
+        if let Err(error) = tx.open_url(&url) { s.render_ui.error = Some(format!("Could not open the captured page: {error}")); }
+    }
+    if let Some(rx) = &s.review_refresh_rx {
+        match rx.try_recv() {
+            Ok((chat, result)) if s.review_chat.as_deref() == Some(chat.as_str()) => {
+                s.review_refresh_rx = None;
+                match result {
+                    Ok((threads, marks)) => { s.review_ui.replace(threads); s.review_marks = marks; },
+                    Err(error) => { s.review_marks = Default::default(); s.review_ui.error = Some(error); },
+                }
+                return true;
+            },
+            Ok(_) => return true,
+            Err(_) => tx.wake_after(std::time::Duration::from_millis(16)),
+        }
+    }
+    if matches!(s.file_open, Some(FileOpen::Review)) { review_threads_ui::refresh_present(s); }
     // The composer menu's one-shot dismissal resets when the leading token changed, and any data
     // source it needs for its listing is fetched the first frame it opens.
     let seed: String = s.draft.text.split(char::is_whitespace).next().unwrap_or("").chars().take(64).collect();

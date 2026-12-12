@@ -478,6 +478,12 @@ fn file_head(p: &opencode_ui::palette::Pal, path: &str, _status: FileStatus, add
         .child(text(format!("−{dels}")).font(theme::mono_small_plain()).color(p.danger))
 }
 pub(crate) fn review_panel(s: &State, width: f32) -> El {
+    if s.view_comments {
+        // The threads pane reads the chat's changed files from its live record; the marks are
+        // the attribution read the window's worker filled.
+        let files = crate::review_threads_ui::current_files(s);
+        return crate::review_threads_ui::panel(s, width, &files, &s.review_marks);
+    }
     let t = &s.theme;
     let pal = palette(t);
     // The companion no longer re-exports its header customization on `DiffViewer`. Use the kit
@@ -506,7 +512,8 @@ pub(crate) fn review_panel(s: &State, width: f32) -> El {
     let controls = row().key("review-meta").w_full().h(36.0).px(12.0).gap(8.0).center_y()
         .child(text(counts).font(theme::label()).color(t.muted).grow(1.0))
         .child(mode_button(t, "unified", "Unified", !s.review_pane.split))
-        .child(mode_button(t, "split", "Split", s.review_pane.split));
+        .child(mode_button(t, "split", "Split", s.review_pane.split))
+        .child(mode_button(t, "comments", "Comments", false));
     frame(t, col().key("review-body").w(width).h_full().min_w(0.0)
         .child(head(t, "Review changes", false)).child(controls).child(hairline(t)).child(body))
 }
@@ -515,7 +522,7 @@ fn mode_button(t: &Theme, key: &'static str, label: &'static str, selected: bool
     row().key(key).h(26.0).px(9.0).radius(6.0).center_y()
         .role("button").label(label).focusable(true).expanded(selected)
         .hover(if selected { t.active() } else { t.hover() })
-        .on_press(move |s: &mut State| s.set_review_split(key == "split"))
+        .on_press(move |s: &mut State| s.set_review_mode(key))
         .fill(if selected { t.active() } else { Color::TRANSPARENT })
         .child(text(label).font(theme::label()).color(if selected { t.text } else { t.muted }))
 }
