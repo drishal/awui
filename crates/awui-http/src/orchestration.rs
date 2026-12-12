@@ -501,6 +501,13 @@ impl OrchestrationService {
         let mut decisions=self.inner.decisions.lock().await;
         let mut plans=self.inner.plans.lock().await;
         let mut services = ToolServices {decisions:Some(std::mem::replace(&mut *decisions,awui_orchestrate::decisions::DecisionStore::memory())),plans:std::mem::take(&mut *plans),statuses:self.inner.statuses.lock().unwrap_or_else(|error|error.into_inner()).clone(),..Default::default()};
+        // The resident store owns bot bindings; a resident's native ordinary chat is opened
+        // through the same resume path as an ordinary chat, never a second transcript writer.
+        services.residents = Some(self.resident_store());
+        // The callback signature is a bare fn pointer, so the registry handle reaches it
+        // through the process target below, refreshed here beside the store it serves.
+        self.refresh_resume_target();
+        services.resume_resident = Some(resume_resident);
         let mut engine = self.inner.engine.lock().await;
         for task in &mut engine.ledger.tasks {
             if let Some(computer)=&task.computer
@@ -770,6 +777,17 @@ impl OrchestrationService {
         }
         Err(OrchestrationError::new("no_resident",format!("No resident named “{name}” is bound to this bot")))
     }
+    /// The process-wide resident store, over the state folder's residents.json. Reopening a
+    /// resident goes through this same chat registry, so one writer per session holds.
+    fn resident_store(&self)->awui_orchestrate::residents::ResidentStore{
+        let path=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new("")).join("orchestration/residents.json");
+        awui_orchestrate::residents::ResidentStore::new(Some(path)).ready()
+    }
+    fn refresh_resume_target(&self){
+        if let Ok(mut target)=RESUME_TARGET.lock(){
+            *target=Some((self.inner.host.chats.clone(),self.inner.host.adapters.clone()));
+        }
+    }
     fn proposals(&self)->Result<&crate::proposal_tools::Proposals,OrchestrationError>{
         let operations=self.inner.host.operations.lock().unwrap_or_else(|error|error.into_inner()).clone().ok_or_else(||OrchestrationError::new("unsupported","Routines are not wired on this server"))?;
         let root=self.inner.catalogue.parent().and_then(Path::parent).unwrap_or_else(||Path::new(""));
@@ -898,6 +916,53 @@ impl ChatCredentials {
 }
 
 fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_millis() as i64) }
+/// The registry and adapters the resident callback reopens chats through. The callback is a
+/// bare fn pointer, so the owning service refreshes this beside each dispatch; the last
+/// opened service wins, exactly like `Chats::set_self`'s per-instance weak handle.
+static RESUME_TARGET: Mutex<Option<(std::sync::Arc<awui_harness::chats::Chats>,Vec<std::sync::Arc<dyn Adapter>>)>> = Mutex::new(None);
+/// Resident name -> live chat id, so a caller whose own session is not live in this server
+/// (a link-origin worker) resumes one hidden chat instead of opening a new one per call.
+static RESIDENT_CHATS: Mutex<std::collections::BTreeMap<String,String>> = Mutex::new(std::collections::BTreeMap::new());
+const MAX_RESIDENT_CHAT_IDS: usize = 64;
+
+/// Reopen a resident's native ordinary session, or create its once-only chat. The stored
+/// native id is the caller's own persistent ordinary target (`harness:native`), so a live
+/// chat holding it is resumed as-is — one writer, never a second transcript. The chat is
+/// hidden: a resident is the caller's ordinary chat, not a user's session row.
+fn resume_resident(record:&awui_orchestrate::residents::ResidentRecord,prompt:Option<&str>)->std::pin::Pin<Box<dyn Future<Output=Result<(),OrchestrationError>>+Send+'static>>{
+    // The record's borrowed fields are copied before the async block is pinned, so the
+    // future stays 'static and the callback signature keeps its plain references.
+    let adapter_id=record.harness_id.clone();
+    let name=record.name.clone();
+    let native=record.native_id.split_once(':').map(|(_,native)|native.to_string()).unwrap_or_else(||record.native_id.clone());
+    let workspace_id=record.workspace_id.clone();
+    let workspace_path=record.workspace_path.clone();
+    let prompt=prompt.map(str::to_string);
+    Box::pin(async move {
+        let (chats,adapters)=RESUME_TARGET.lock().ok().and_then(|target|target.clone()).ok_or_else(||OrchestrationError::new("internal","The chat registry is unavailable"))?;
+        let send=|chat:&std::sync::Arc<Chat>|{
+            if let Some(prompt)=prompt.as_deref().map(str::trim).filter(|prompt|!prompt.is_empty()){chat.send(prompt);}
+        };
+        if let Some(existing)=chats.live_for(&adapter_id,&native){ send(&existing); return Ok(()); }
+        let key=format!("{}\0{}\0{}",adapter_id,native,name);
+        if let Some(chat)=RESIDENT_CHATS.lock().ok().and_then(|held|held.get(&key).cloned()).and_then(|chat_id|chats.get(&chat_id))
+            && !matches!(chat.status(),awui_harness::chats::Status::Disposed){
+            send(&chat); return Ok(());
+        }
+        let Some(adapter)=adapters.iter().find(|adapter|adapter.id()==adapter_id).cloned() else{
+            return Err(OrchestrationError::new("harness_unavailable",format!("Resident {name}'s harness {adapter_id} is not installed")));
+        };
+        let workspace=awui_core::workspaces::WorkspaceInfo{id:workspace_id,path:workspace_path.clone(),name:std::path::Path::new(&workspace_path).file_name().map_or_else(||"project".into(),|name|name.to_string_lossy().into_owned()),direnv:None};
+        let chat=chats.create_bare(adapter.as_ref(),workspace,false);
+        chat.hide();
+        send(&chat);
+        if let Ok(mut held)=RESIDENT_CHATS.lock(){
+            held.insert(key,chat.chat_id.clone());
+            while held.len()>MAX_RESIDENT_CHAT_IDS { let Some(oldest)=held.keys().next().cloned() else{break}; held.remove(&oldest); }
+        }
+        Ok(())
+    })
+}
 fn answer_of(answer:awui_link::protocol::InteractionAnswer)->awui_orchestrate::decisions::InteractionAnswer {match answer {
     awui_link::protocol::InteractionAnswer::Select{value}=>awui_orchestrate::decisions::InteractionAnswer::Select{value},
     awui_link::protocol::InteractionAnswer::Confirm{confirmed}=>awui_orchestrate::decisions::InteractionAnswer::Confirm{confirmed},
