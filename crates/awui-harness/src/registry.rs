@@ -129,12 +129,15 @@ impl Adapter for Instance {
     fn display_name(&self) -> &str { &self.name }
     fn capabilities(&self) -> crate::types::Capabilities { self.adapter.capabilities() }
     fn status(&self) -> crate::types::HarnessStatus {
+        // Honest availability comes from the base adapter's own discovery (a version probe,
+        // a gateway verdict), not a blanket true: an unavailable claude stays unavailable as
+        // an instance. The folder refusal still decides whether a chat may open.
         let mut status = self.adapter.status();
         status.id = self.id.clone();
         status.display_name = self.name.clone();
         status.base_id = awui_core::user_config::instance_base_of(&self.id).map(str::to_string);
-        status.available = self.refusal.is_none();
-        status.reason = self.refusal.clone();
+        status.available = status.available && self.refusal.is_none();
+        status.reason = self.refusal.clone().or(status.reason);
         status
     }
     fn bind_state_dir(&self, dir: &std::path::Path) { self.adapter.bind_state_dir(dir); }

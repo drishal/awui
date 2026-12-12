@@ -58,6 +58,34 @@ async fn an_instance_follows_its_base_but_uses_its_own_identity_and_launch() {
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
 }
 
+/// The instance row's availability comes from its base adapter's own discovery, not a blanket
+/// true: an unavailable claude/codex stays unavailable as an instance, with the base's reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_over_an_unavailable_base_is_unavailable_with_the_base_reason() {
+    let temporary = Temporary::new();
+    let env = Env::from_pairs(&[
+        ("PORT", "0"), ("HOST", "127.0.0.1"),
+        ("HOME", temporary.0.join("home").to_str().unwrap()),
+        ("AWUI_CONFIG_DIR", temporary.0.join("config").to_str().unwrap()),
+        ("AWUI_STATE_DIR", temporary.0.join("state").to_str().unwrap()),
+        ("WORKSPACE_ROOTS", temporary.0.join("project").to_str().unwrap()),
+        ("AWUI_HARNESSES", "codex"), ("AWUI_HERDR", "0"),
+    ]);
+    std::fs::write(temporary.0.join("config/config.yml"), "harnesses:\n  codex:\n    command: /definitely/not/codex\n  instances:\n    - id: codex-work\n      of: codex\n      name: Codex at work\n      env:\n        CODEX_HOME: ~/.codex-work\n").unwrap();
+    let settings = read_user_config(env.get("AWUI_CONFIG_DIR").map(std::path::Path::new)).unwrap();
+    let config = load_config(&env, settings.as_ref().map(|read| &read.config)).unwrap();
+    let server = awui_serve::serve(config, settings, env).await.unwrap();
+    let client = awui_client::Client::new(format!("http://{}", server.local_addr())).unwrap();
+    let bootstrap = client.bootstrap().unwrap();
+    let base = &bootstrap.harnesses.iter().find(|row| row.id == "codex").unwrap();
+    let twin = &bootstrap.harnesses.iter().find(|row| row.id == "codex-work").unwrap();
+    assert_eq!(base.available, false, "{base:?}");
+    assert_eq!(twin.available, false, "an instance must not claim available when its base cannot start: {twin:?}");
+    assert_eq!(twin.reason, base.reason, "{twin:?}");
+    server.shutdown();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_instance_sharing_its_base_folder_is_listed_but_never_started() {
     let temporary = Temporary::new();
