@@ -1,11 +1,14 @@
-//! The web chat event-stream fold, ported from `src/web/chat-state.ts`. Reconcile by the first item
-//! id: snapshots replace their record, later items update in place, and deltas append only to the
-//! matching assistant or tool field. Unknown fields and events stay as wire JSON.
+//! The chat event-stream fold over the wire's own JSON, ported from `src/web/chat-state.ts`.
+//! Reconcile by the first item id: snapshots replace their record, later items update in place,
+//! and deltas append only to the matching assistant or tool field. Unknown fields and events stay
+//! as wire JSON. Sans IO: a transport supplies the frames, a view draws the record; this module
+//! is the one fold every native client shares, so the TUI, Rune and a future wasm build stay
+//! behaviourally identical.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-/// A whole chat snapshot and an optional disposal reason.
+/// A whole chat snapshot and an optional disposal reason, as the server's own JSON.
 pub type ChatState = Value;
 
 fn index_items(index: &mut HashMap<String, usize>, items: &[Value]) {
@@ -39,7 +42,7 @@ fn push_context_point(history: &[Value], context: &Value) -> Vec<Value> {
     next
 }
 
-fn apply(state: ChatState, event: &Value, index: &mut HashMap<String, usize>) -> ChatState {
+fn fold(state: ChatState, event: &Value, index: &mut HashMap<String, usize>) -> ChatState {
     let kind = event["type"].as_str().unwrap_or_default();
     if kind == "snapshot" {
         index_items(index, event["snapshot"]["items"].as_array().map(Vec::as_slice).unwrap_or_default());
@@ -122,13 +125,36 @@ fn apply(state: ChatState, event: &Value, index: &mut HashMap<String, usize>) ->
     next
 }
 
+/// Fold one wire event into the record in place; true when it changed something. Unknown events are not
+/// an error: a newer server may send kinds this fold has not learned, and they leave the record as it was.
+pub fn apply(state: &mut Value, event: &Value) -> bool {
+    let next = fold(state.clone(), event, &mut index_of(state));
+    if next == *state { return false; }
+    *state = next;
+    true
+}
+
 /// Apply a batch in order. Non-snapshot events before the first snapshot leave state null.
 pub fn apply_events(state: ChatState, events: &[Value]) -> ChatState {
+    let mut index = index_of(&state);
+    let mut next = state;
+    for event in events { next = fold(next, event, &mut index); }
+    next
+}
+
+/// Replace the whole record with an incoming snapshot, including the extension fields a remote
+/// proxy carries (`computer`, `link`); true when it differs. A refreshed snapshot is the
+/// authority that clears a prior offline banner.
+pub fn apply_snapshot(state: &mut Value, incoming: &Value) -> bool {
+    if *state == *incoming { return false; }
+    *state = incoming.clone();
+    true
+}
+
+fn index_of(state: &Value) -> HashMap<String, usize> {
     let mut index = HashMap::new();
     if let Some(items) = state["items"].as_array() { index_items(&mut index, items); }
-    let mut next = state;
-    for event in events { next = apply(next, event, &mut index); }
-    next
+    index
 }
 
 #[cfg(test)]
@@ -256,5 +282,18 @@ mod tests {
     fn unknown_events_do_not_change_the_record() {
         let state = seed(None);
         assert_eq!(apply_events(state.clone(), &[event("future", json!({"value":1}))]), state);
+    }
+
+    #[test]
+    fn one_event_apply_reports_only_real_changes() {
+        let mut state = seed(None);
+        assert!(apply(&mut state, &event("status", json!({"status":"running","runStartedAt":5}))));
+        assert_eq!(state["runStartedAt"], 5);
+        // The same status again is not a change.
+        assert!(!apply(&mut state, &event("status", json!({"status":"running","runStartedAt":5}))));
+        // A queue event is authoritative and idempotent for the same rows.
+        assert!(apply(&mut state, &event("queue", json!({"queue":{"steering":["s"],"followUp":[]}}))));
+        assert!(!apply(&mut state, &event("queue", json!({"queue":{"steering":["s"],"followUp":[]}}))));
+        assert!(!apply(&mut state, &event("future", json!({"kept":true}))));
     }
 }

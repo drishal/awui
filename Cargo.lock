@@ -362,6 +362,7 @@ dependencies = [
 name = "awui-view"
 version = "0.1.0"
 dependencies = [
+ "awui-api",
  "awui-client",
  "awui-proto",
  "serde",
