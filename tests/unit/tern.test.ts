@@ -6,15 +6,15 @@ import type { Key } from "@stencil-hq/tern";
 import type { ChatItem, InteractionRequest, ProjectSession, SessionsOverview, ToolItem } from "../../src/shared/protocol.js";
 import type { ChatState } from "../../src/web/chat-state.js";
 import type { Node } from "@stencil-hq/tern";
-import { applyEdit, draftState, editKey, lineStep, redo, setText, undo, wordStep, type DraftState } from "../../src/tern/draft.js";
-import { filterItems, groupPalette, matchRanges, moveSelection, sessionRows } from "../../src/tern/overlays.js";
-import { approvalKeys, askShape, decorations, dock, inputReady, placeholder, type DockCx } from "../../src/tern/dock.js";
-import { stylesheet, themeSheet } from "../../src/tern/look.js";
-import { findHits } from "../../src/tern/find.js";
-import { timingNode } from "../../src/tern/timing.js";
-import { contextNode } from "../../src/tern/context.js";
-import { conversation, firstFailedCall, foldHead, foldHeadSpans, foldTitle, PAGE_ID, planBody, singleCall, toolNode, type ConversationCx } from "../../src/tern/view.js";
-import { parseTernArgs } from "../../src/tern/args.js";
+import { applyEdit, draftState, editKey, lineStep, redo, setText, undo, wordStep, type DraftState } from "../../vendor/tern/src/tern/draft.js";
+import { filterItems, groupPalette, matchRanges, moveSelection, sessionRows } from "../../vendor/tern/src/tern/overlays.js";
+import { approvalKeys, askShape, decorations, dock, inputReady, placeholder, type DockCx } from "../../vendor/tern/src/tern/dock.js";
+import { stylesheet, themeSheet } from "../../vendor/tern/src/tern/look.js";
+import { findHits } from "../../vendor/tern/src/tern/find.js";
+import { timingNode } from "../../vendor/tern/src/tern/timing.js";
+import { contextNode } from "../../vendor/tern/src/tern/context.js";
+import { conversation, firstFailedCall, foldHead, foldHeadSpans, foldTitle, PAGE_ID, planBody, singleCall, toolNode, type ConversationCx } from "../../vendor/tern/src/tern/view.js";
+import { parseTernArgs } from "../../vendor/tern/src/tern/args.js";
 import { clientCommand, sourceRun } from "../../src/server/clients.js";
 import { DARK, LIGHT } from "../../src/atui/theme.js";
 import { buildTurns, type Turn, type WorkSegment } from "../../src/web/turns.js";
@@ -672,7 +672,7 @@ describe("awui tern's command line", () => {
 
   it("runs the clients from source under Bun with their settings", () => {
     const repo = mkdtempSync(path.join(tmpdir(), "awui-checkout-"));
-    mkdirSync(path.join(repo, "src", "tern"), { recursive: true });
+    mkdirSync(path.join(repo, "vendor", "tern"), { recursive: true });
     writeFileSync(path.join(repo, "package.json"), "{}");
     // atui rides OpenTUI's Solid transform; Tern rides Solid's reactive build (--conditions=browser).
     const atui = sourceRun("atui", repo);
@@ -680,9 +680,9 @@ describe("awui tern's command line", () => {
     expect(atui.bunArgs.join(" ")).toContain("preload");
     expect(atui.needs).toBe(path.join("@opentui", "solid"));
     const tern = sourceRun("tern", repo);
-    expect(tern.entry).toBe(path.join(repo, "src", "tern", "main.ts"));
+    expect(tern.entry).toBe(path.join(repo, "vendor", "tern", "main.ts"));
     expect(tern.bunArgs).toContain("--conditions=browser");
-    expect(tern.needs).toBe(path.join("@stencil-hq", "tern"));
+    expect(tern.needs).toBe(path.join("vendor", "tern"));
   });
 });
 

@@ -4,8 +4,8 @@
 import { describe, expect, it } from "bun:test";
 import type { ChatItem, ProjectSession } from "../../src/shared/protocol.js";
 import { buildTurns } from "../../src/web/turns.js";
-import { toolPlace } from "../../src/tern/rail.js";
-import { boardFilterLine, cursorCard, moveCard, moveColumn, nextPrFilter, nextProject, type BoardCursor } from "../../src/tern/board.js";
+import { toolPlace } from "../../vendor/tern/src/tern/rail.js";
+import { boardFilterLine, cursorCard, moveCard, moveColumn, nextPrFilter, nextProject, type BoardCursor } from "../../vendor/tern/src/tern/board.js";
 import { BOARD_COLUMNS, type BoardCard, type BoardColumn } from "../../src/web/dashboard.js";
 
 const tool = (id: string): ChatItem => ({ kind: "tool", id, name: "read", args: "", status: "done", output: "", truncated: false, category: "read", summary: "README.md", paths: [] });

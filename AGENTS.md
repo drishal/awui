@@ -16,7 +16,7 @@ Tern pane. All are thin clients of one Node server:
 browser (src/web, React)  ─┐
                             ├─ HTTP + SSE ─▶ server (src/server, Express 5) ─▶ HarnessAdapter ─▶ pi / omp / hermes / claude / opencode / grok / dsh
 atui    (src/atui, Solid) ─┤                 127.0.0.1:4783 by default             (one child process per live chat)
-tern    (src/tern, TSP)   ─┘
+tern    (vendor/tern, TSP) ─┘
 ```
 
 The harness is always the agent and the source of truth: its own models, auth,
@@ -56,7 +56,7 @@ Match the task to a guide before opening code:
 | `awui doctor [--json]` | Checks config.yml, Node/Bun, each harness, workspace roots, the state folder's mode, the port, remote sign-in, herdr; prints ✓/!/✗ lines, exit 1 on a ✗ (`src/server/doctor.ts`). |
 | `awui setup mcp [--json] [--apply [harness]] [--yes]` | How awui's own tools reach each harness's chats (`src/server/mcp-setup.ts`); read-only unless `--apply`, which runs the harness's own command (Hermes's `mcp add`) after asking. |
 | `awui desktop` / `awui install desktop` | Start the optional Electron app (detached; it attaches to a running server) and link a built one as `awui-desktop` (`src/server/desktop-app.ts`). |
-| `awui tern` | The Tern client in a Tern pane (from a checkout: `bun --conditions=browser src/tern/main.ts`; Solid's default Bun build is its server one, where effects never run; the binary runs it built in). |
+| `awui tern` | The Tern client in a Tern pane (from a checkout: `bun --conditions=browser vendor/tern/main.ts` or `node scripts/use-tern.mjs`; Solid's default Bun build is its server one, where effects never run; the binary runs it built in). |
 | `npm run smoke` | Opt-in tests against the real installed harnesses. No model is called unless `SMOKE_MODEL` (and `SMOKE_CLAUDE_MODEL`, `SMOKE_GROK_MODEL`, `SMOKE_DSH_MODEL`) name one. |
 | `node scripts/ui-shot.mjs <url> <selector> <out.png>` | Screenshot one element of a running UI and print every control's size, radius, padding, and font (`--phone`, `--narrow`, `--light`). See docs/ui.md. |
 | `npm run set-password` | Store an scrypt login for other devices. |
@@ -311,7 +311,7 @@ src/atui/                     The terminal client (Bun + OpenTUI + Solid). state
   fx.ts, minimap.ts, words.ts, markdown.ts, assist.ts, images.ts   Pure logic for the look: shimmer, paced
                               streaming, meters, eased scrolls, the turn gutter, word-level diffs, task boxes,
                               @mentions, ghost text, toasts, desktop notifications, image protocol and drops.
-src/tern/                     The Tern client (`awui tern`): atui's state (atui/state.ts) drawn as one inline Tern surface
+vendor/tern/ (src/tern/)      The Tern client (`awui tern`): atui's state (atui/state.ts) drawn as one inline Tern surface
                               through the Tern Surface Protocol (@stencil-hq/tern). app.ts: the controller (effect → view,
                               keys, menus); view.ts the conversation (web/turns.ts as Tern nodes); dock.ts the composer card,
                               requests, status strip; overlays.ts the picker sheets and caret menus; draft.ts the composer's

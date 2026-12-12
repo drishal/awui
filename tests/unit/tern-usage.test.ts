@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Node } from "@stencil-hq/tern";
 import type { LimitAccount, UsageReport, UsageTotals } from "../../src/shared/protocol.js";
-import { accountRows, dayPoints, figures, harnessRows, modelRows, notes, stepRange, usageNode, type UsageCx } from "../../src/tern/usage.js";
+import { accountRows, dayPoints, figures, harnessRows, modelRows, notes, stepRange, usageNode, type UsageCx } from "../../vendor/tern/src/tern/usage.js";
 import { resetsIn } from "../../src/web/limit-words.js";
 
 const totals = (over: Partial<UsageTotals> = {}): UsageTotals => ({ input: 0, cachedInput: 0, cacheWrite: 0, output: 0, cost: 0, calls: 0, unpriced: 0, ...over });

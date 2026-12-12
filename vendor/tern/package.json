@@ -1,0 +1,51 @@
+{
+  "name": "@awui/tern",
+  "version": "0.0.3",
+  "private": true,
+  "description": "awui drawn natively in a Tern pane through the Tern Surface Protocol (@stencil-hq/tern): a client of the same server as the browser and atui, vendored as a self-contained package with the pure atui/web/shared modules it reads.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "awui-tern": "main.ts"
+  },
+  "exports": {
+    ".": "./main.ts",
+    "./app": "./src/tern/app.ts",
+    "./view": "./src/tern/view.ts",
+    "./dock": "./src/tern/dock.ts",
+    "./draft": "./src/tern/draft.ts",
+    "./args": "./src/tern/args.ts",
+    "./usage": "./src/tern/usage.ts",
+    "./context": "./src/tern/context.ts",
+    "./timing": "./src/tern/timing.ts",
+    "./sidebar": "./src/tern/sidebar.ts",
+    "./overlays": "./src/tern/overlays.ts",
+    "./look": "./src/tern/look.ts",
+    "./board": "./src/tern/board.ts",
+    "./team": "./src/tern/team.ts",
+    "./rail": "./src/tern/rail.ts",
+    "./delegated": "./src/tern/delegated.ts",
+    "./review": "./src/tern/review.ts",
+    "./git": "./src/tern/git.ts",
+    "./github": "./src/tern/github.ts",
+    "./find": "./src/tern/find.ts",
+    "./protocol": "./types/shared/protocol.d.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.declarations.json",
+    "test": "cd ../.. && bun test tests/atui/tern.test.tsx tests/atui/tern-surfaces.test.ts && npx vitest run tests/unit/tern.test.ts tests/unit/tern-usage.test.ts tests/unit/tern-sidebar.test.ts tests/unit/tern-debug-log.test.ts"
+  },
+  "dependencies": {
+    "@stencil-hq/tern": "0.2.0",
+    "solid-js": "1.9.19",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "@types/node": "24.19.0",
+    "typescript": "7.0.2"
+  }
+}

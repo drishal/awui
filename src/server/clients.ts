@@ -42,8 +42,8 @@ export function sourceRun(client: Client, root: string): { entry: string; bunArg
     const entry = path.join(root, "src", "atui", "main.tsx");
     return { entry, bunArgs: ["--preload", path.join(root, "node_modules", "@opentui", "solid", "scripts", "preload.js"), entry], needs: path.join("@opentui", "solid") };
   }
-  const entry = path.join(root, "src", "tern", "main.ts");
-  return { entry, bunArgs: ["--conditions=browser", entry], needs: path.join("@stencil-hq", "tern") };
+  const entry = path.join(root, "vendor", "tern", "main.ts");
+  return { entry, bunArgs: ["--conditions=browser", entry], needs: path.join("vendor", "tern") };
 }
 
 /** The package version for Tern's status strip: the binary's, else the checkout's package.json. */

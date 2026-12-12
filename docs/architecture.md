@@ -73,7 +73,7 @@ src/web/                    React + Vite client: App shell and streaming convers
   components/GitHubPanel.tsx  Current/new PR forms and actual server-backed status
   components/HtmlRenderFrame.tsx  Inline page theme plus explicit bounded screenshot capture
 src/atui/                  The Bun/OpenTUI terminal client (not a PTY server)
-src/tern/                  The Tern pane surface, sharing atui state without owning the terminal process
+vendor/tern/               The Tern pane surface, sharing atui state without owning the terminal process (vendored as a self-contained package)
 ```
 
 **Project isolation.** `Workspaces.open` and every `Workspaces.get` re-resolve the realpath; a replaced project directory cannot quietly point elsewhere and remain an approved workspace. `ManagedWorktrees` creates separate real checkouts under `.awui/worktrees` inside that validated project, serializes create/prune/metadata updates per root, and uses checked atomic metadata writes (`state-file.ts:writeJsonChecked`, preserving unrelated existing stores' write behavior). The native session file stays in its harness's own store and is not cloned into a backing db.

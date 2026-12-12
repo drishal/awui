@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSession, SessionsOverview, WorkspaceInfo } from "../../src/shared/protocol.js";
 import { asHarnessId } from "../../src/shared/protocol.js";
-import { PROJECT_ROWS, rowEdge, sidebarModel, sidebarNode, type SidebarState } from "../../src/tern/sidebar.js";
+import { PROJECT_ROWS, rowEdge, sidebarModel, sidebarNode, type SidebarState } from "../../vendor/tern/src/tern/sidebar.js";
 
 const ws = (id: string): WorkspaceInfo => ({ id, path: `/home/u/${id}`, name: id });
 const s = (id: string, workspaceId: string, over: Partial<ProjectSession> = {}): ProjectSession => ({
