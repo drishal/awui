@@ -9,8 +9,10 @@
 //! streaming settle or a drifted estimate never jumps a scrolled-up reader.
 //!
 //! Every addressable identity is stable and unique:
-//! - the outer virtual row key is `virtual-{turn.id}-{variant}`, the key Rune windows by and
-//!   what `Tx::scroll_into_view_in("transcript", ..)` reaches while the row is offscreen;
+//! - the outer virtual row key is the part's own eager name (`turn-{id}`, `proc-{p.id}`,
+//!   `ans-{id}`, …), the key Rune windows by, renames each mounted row's root to, and what
+//!   `Tx::scroll_into_view_in("transcript", ..)` reaches while the row is offscreen — one name
+//!   for every jumper (find, the sticky pill, the rail ticks, composer retry), on and offscreen;
 //! - the inside of the row keeps the familiar eager names (`turn-{id}`, `proc-{p.id}`,
 //!   `ans-{id}`, `files-{id}`, `call-{c.id}`, `thought-{id}`, …), so find in chat, the sticky
 //!   rail, the dock's work rows and the JSON/output sheets address real mounted nodes exactly
@@ -79,12 +81,15 @@ impl<'a> TranscriptRows<'a> {
         Some((turn, part))
     }
 
-    /// Rune's outer row key for index `i`: `virtual-{turn.id}-{variant}`. Distinct from every
-    /// inside name, so a key lookup can never collide with a card's own key.
+    /// Rune's outer row key for index `i`: the part's own eager name. Rune renames each mounted
+    /// row's root to it (the source wins over any builder key), so a mounted card and an
+    /// offscreen jump share one name, and a turn id appearing once keeps every part's key unique.
     pub(crate) fn key_at(&self, index: usize) -> Cow<'a, str> {
         match self.row(index) {
-            Some((turn, part)) if part == Part::Tail => Cow::Borrowed("transcript-tail"),
-            Some((turn, part)) => Cow::Owned(format!("virtual-{}-{:?}-{}", self.turns[turn].id, part, turn)),
+            Some((turn_index, part)) => match part {
+                Part::Tail => Cow::Borrowed("transcript-tail"),
+                _ => Cow::Owned(part.inner_key(&self.turns[turn_index])),
+            },
             None => Cow::Borrowed("transcript-out-of-range"),
         }
     }
@@ -93,8 +98,9 @@ impl<'a> TranscriptRows<'a> {
     /// never a promise. Under-estimating just mounts a few extra rows; Rune sanitizes the rest.
     pub(crate) fn estimate_at(&self, index: usize) -> f32 {
         match self.row(index) {
-            Some((turn, part)) => estimate_of(&self.turns[turn], part),
-            None => 8.0,
+            // The tail row holds no turn: its row() turn index is one past the turns.
+            Some((turn, part)) if part != Part::Tail => estimate_of(&self.turns[turn], part),
+            _ => 8.0,
         }
     }
 
@@ -207,21 +213,39 @@ pub(crate) fn element(s: &State) -> rune::El {
         .on_visible_rows(|_s: &mut State, _range| false)
 }
 
+/// A 2 000-turn demo transcript the `long-history` scene and the runtime tests draw: every even
+/// turn carries a run with one read call, so mixed Process/Answer rows window like a live chat.
+/// The drawn turns are the fixture (labels, not harness facts) — no record stands behind them.
+pub(crate) fn long_history() -> Vec<Turn> {
+    (0..2000)
+        .map(|i| Turn {
+            id: format!("u{i}"),
+            prompt: format!("Question {i}"),
+            time: "now".into(),
+            process: (i % 2 == 0).then(|| crate::model::Process {
+                id: format!("p{i}"),
+                label: "Worked".into(),
+                live: false,
+                steps: vec![crate::model::Step::Tool(
+                    crate::model::ToolCall::new(&format!("t{i}"), crate::model::Kind::Read, "Read", "README.md")
+                        .output("The complete retained output"),
+                )],
+            }),
+            answer: format!("Full answer {i}"),
+            plan: None,
+            files: Vec::new(),
+            running: false,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::*;
+    use crate::model::Turn;
 
-    /// A turn like a live chat's: every even one carries a run with one read call.
+    /// A turn like a live chat's: the long-history fixture's shape at one index.
     pub(crate) fn turn(i: usize) -> Turn {
-        use crate::model::{Kind, Process, Step, ToolCall};
-        Turn {
-            id: format!("u{i}"), prompt: format!("Question {i}"), time: "now".into(),
-            process: (i % 2 == 0).then(|| Process {
-                id: format!("p{i}"), label: "Worked".into(), live: false,
-                steps: vec![Step::Tool(ToolCall::new(&format!("t{i}"), Kind::Read, "Read", "README.md").output("The complete retained output"))],
-            }),
-            answer: format!("Full answer {i}"), plan: None, files: Vec::new(), running: false,
-        }
+        super::long_history().swap_remove(i)
     }
 }
 
@@ -231,7 +255,7 @@ mod tests {
 
     #[test]
     fn two_thousand_turns_keep_complete_content_and_unique_row_addresses() {
-        let turns: Vec<_> = (0..2000).map(testing::turn).collect();
+        let turns = long_history();
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
@@ -259,17 +283,18 @@ mod tests {
         }
         assert_eq!(keys.len(), rows.row_count());
 
-        // The inside names stay the eager column's, and never equal an outer key.
+        // The outer key is the part's own eager name: a jumper reaches an offscreen row by the
+        // same name the mounted card's root carries, and the name stays one of the card shapes.
         for (turn_index, turn) in turns.iter().enumerate() {
             // `part_at` indexes the parts after the prompt, one fewer than `part_count`
             // (whose +1 is the prompt's own row), so the last order would be missing.
             for order in 0..part_count(turn) - 1 {
                 let part = part_at(turn, order).unwrap();
-                let outer = format!("virtual-{}-{:?}-{}", turn.id, part, turn_index);
+                let at = rows.starts[turn_index] as usize + 1 + order;
                 let inner = part.inner_key(turn);
                 assert!(inner.starts_with("turn-") || inner.starts_with("proc-") || inner.starts_with("plan-")
                     || inner.starts_with("ans-") || inner.starts_with("files-"), "inside name {inner}");
-                assert_ne!(outer, inner, "outer and inside keys must stay distinct");
+                assert_eq!(rows.key_at(at), inner.as_str(), "row {at} keys by its card");
             }
         }
 
@@ -300,5 +325,58 @@ mod tests {
         // The chat's identity epoch versions every row.
         let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 4 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
+    }
+
+    #[test]
+    fn a_two_thousand_turn_chat_mounts_a_window_and_jumps_by_its_turn_key() {
+        let turns = long_history();
+        let mut s = crate::State::new();
+        s.ledger.merge(&mut s.turns_drawn, &turns);
+        s.turns = turns;
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "long-history", serde_json::json!({
+            "chatId": "long-history", "harnessId": "fake", "status": "idle", "title": "long history",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..240 { rt.frame(1.0 / 120.0); }
+
+        // Distinct outer row keys mounted under the transcript column: only the window's rows
+        // exist as elements at all (a row outside has no layout, text or scene nodes).
+        // A row root's path ends at its key under the `turns` column; its children carry one
+        // more component, so only component-free remainders are row roots.
+        let row_keys = |rt: &rune::Runtime<_>| -> Vec<String> {
+            let mut keys: Vec<String> = rt.elements().into_iter()
+                .filter_map(|e| {
+                    let rest = e.path.split("/turns/").nth(1)?;
+                    (!rest.contains('/')).then(|| rest.to_owned())
+                })
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            keys
+        };
+        let mounted = row_keys(&rt);
+        assert!(!mounted.is_empty() && mounted.len() <= 48, "mounted {} rows", mounted.len());
+        assert!(mounted.iter().any(|k| k == "ans-u1999"), "the tail's answer mounts: {mounted:?}");
+        assert!(!mounted.iter().any(|k| k == "turn-u10"), "the top stays unbuilt: {mounted:?}");
+
+        // Jump by the inner name every jumper speaks (find, the sticky pill, the rail ticks):
+        // an offscreen row mounts from its estimates and lands from its measured layout.
+        rt.update(|s, tx| tx.scroll_into_view_in("transcript", "turn-u10".to_string()));
+        for _ in 0..10 { rt.frame(1.0 / 120.0); }
+        let mounted = row_keys(&rt);
+        assert!(mounted.iter().any(|k| k == "turn-u10"), "the jumped row mounts: {mounted:?}");
+        assert!(mounted.iter().any(|k| k == "proc-p10"), "the jumped turn's run mounts with it: {mounted:?}");
+        assert!(mounted.iter().any(|k| k == "ans-u10"), "the jumped turn's answer mounts: {mounted:?}");
+
+        // The mounted rows draw the record's own content, never an estimate's stand-in.
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|t| t.contains("Question 10")), "the prompt draws its text");
+        assert!(texts.iter().any(|t| t.contains("Full answer 10")), "the answer draws its text");
+        let steps = rt.state.turns[10].process.as_ref().map(|p| p.steps.len()).unwrap_or(0);
+        assert_eq!(steps, 1, "the whole run remains one virtual row");
     }
 }

@@ -3465,6 +3465,17 @@ fn main() {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.open.insert("recap".into());
             }),
+            ("long-history", |s| {
+                // A 2 000-turn demo transcript: the drawn turns are the fixture (labels, not
+                // harness facts), so the virtual transcript's windowing shows in a still with no
+                // server behind it. The ledger seeds the rows exactly as a snapshot merge would.
+                // No synthetic Session: its first remote-link observation counts as a record
+                // change, and `poll` would re-fold the empty recorded chat over these turns.
+                let turns = crate::transcript_rows::long_history();
+                s.ledger.merge(&mut s.turns_drawn, &turns);
+                s.turns = turns;
+                s.player.no_stream = true;
+            }),
             ("rec-quiz", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/quiz.json")))),
             ("rec-ask", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")))),
             ("rec-testrun", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")))),
