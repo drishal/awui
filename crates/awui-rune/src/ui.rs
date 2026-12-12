@@ -321,7 +321,7 @@ pub(crate) fn chat_width() -> f32 {
 /// A stroked vector icon in awui's 16px grid, scaled to `size`: the path is drawn, never a glyph that may be missing.
 /// The shape's element is given the icon's own box and a 16-unit view box, so a 12 or 14 px icon is the 16 px drawing
 /// shrunk about its centre, not the 16 px drawing hung from the box's top-left corner (which made every spinner droop).
-pub fn icon(key: impl Into<String>, glyph: Glyph, size: f32, color: Color) -> El {
+pub fn icon(key: impl rune::IntoMemoKey, glyph: Glyph, size: f32, color: Color) -> El {
     el().key(key).size(size, size).child(el().size(size, size).shape(glyph_shape_at(glyph, color, size)))
 }
 
@@ -349,8 +349,9 @@ pub fn hairline(t: &Theme) -> El {
 }
 
 /// awui's 28px icon button: muted, an 8px radius, a hover wash, a 16px stroked mark centred in it.
-pub fn icon_button(key: impl Into<String>, path: Glyph, label: &str, color: Color, t: &Theme) -> El {
-    let key: String = key.into();
+pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme) -> El {
+    use rune::IntoMemoKey as _;
+    let key: String = key.memo_key_str().to_string();
     let control = el()
         .key(key.clone())
         .role("button")
@@ -365,7 +366,7 @@ pub fn icon_button(key: impl Into<String>, path: Glyph, label: &str, color: Colo
 }
 
 /// A composer pill (`--pill-h` 32, `--r-control`, `--hover` face, 13 at the medium weight).
-pub(crate) fn pill(key: impl Into<String>, label: &str, value: &str, chevron: bool, open: bool, t: &Theme) -> El {
+pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevron: bool, open: bool, t: &Theme) -> El {
     let mut chip = row()
         .key(key)
         .role("button")
@@ -424,7 +425,7 @@ fn jump(s: &State, stage_w: f32, y: f32) -> El {
         .outline(4.0, 0.0, t.bg)
         .shadow(4.0, 14.0, Color::p3(0.0, 0.0, 0.0).alpha(0.35))
         .hover(t.raised())
-        .on_press_tx(|_s: &mut State, tx: &mut rune::Tx| tx.scroll_to_bottom("transcript"))
+        .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.scroll_to_bottom("transcript"))
         .child(icon("jump-arrow", icons::CHEVRON_DOWN, 14.0, t.text_2));
     // On a desk the button waits out of sight until the pointer is over the conversation, as the web's does (its
     // `rise-in-corner` entry and `sink-out` exit are the transition below; the reveal is the quick hover fade).

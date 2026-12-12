@@ -129,7 +129,7 @@ pub fn handover_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     }
     if let Some(error) = &s.handover.error { form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()); }
     if let Some(command) = s.handover.command.clone() {
-        form = form.child(Button::new("Copy resume command").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press_tx(move |_s: &mut State, tx: &mut rune::Tx| tx.copy(command.clone())).build(&s.kit).key("handover-copy"));
+        form = form.child(Button::new("Copy resume command").variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(move |_s: &mut State, tx: &mut rune::Tx| tx.copy(command.clone())).build(&s.kit).key("handover-copy"));
     }
     if s.handover.held {
         let mut actions = row().w_full().gap(8.0);

@@ -66,6 +66,16 @@ pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     let Some(item) = call_item(s, t, c) else {
         return crate::chat_ui::output_block_with_action(s, c, &c.output);
     };
+    // A published page is body content, not a synthesized success tale under raw tool JSON.
+    // The real owning chat ID, not the harness-native session id, scopes the server's page route.
+    if let Some(render) = item.html_render.as_ref() {
+        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            .child(crate::render_ui::card(s, s.session.as_ref().map_or(t.id.as_str(), |session| session.chat_id.as_str()), render));
+        out = out.child(generic_input(s, item));
+        if c.status == Status::Failed && !c.error.is_empty() { out = out.child(error_block(s, &c.error)); }
+        out = out.child(output_section(s, item, "Output"));
+        return out;
+    }
     if c.kind == Kind::Command || c.kind == Kind::Test {
         if let Some(command) = string_arg(&args(item), &["command", "cmd", "script", "code", "input"]) {
             return command_body(s, c, item, &command);

@@ -9,17 +9,17 @@ publish = false
 description = "awui's native client: the same chat, sidebar and composer as the web UI, drawn on Rune"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60", features = ["tooling"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60", features = ["markdown"] }
-rune-motion = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365", features = ["tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365", features = ["markdown"] }
+rune-motion = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
 # Decodes the harness marks (small embedded PNGs) into the alpha masks the session rows tint; already in Rune's own tree.
 png = "0.18"
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
-opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530" }
+opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "28da73474fa21336526d27ddfec69bf81525ef45" }
 # One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c" }
 # `opencode-ui` is not awui's design system: only its public `Pal` type crosses this seam.
-opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "2b0c9236ecef80cb158bbcb87ad844932854d530" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "28da73474fa21336526d27ddfec69bf81525ef45" }
 # One view reads a real server (--live): its JSON, and nothing else. The crate is a demo, so
 # The view model and live chat are shared with other native clients; the demo adds only JSON beside them.
 serde_json = "1"
@@ -31,18 +31,48 @@ awui-link = { path = "../awui-link" }
 # Single instance, the in-process server and notifications: the desktop shell's services, toolkit-free.
 awui-desktop = { path = "../awui-desktop" }
 
-# Cargo does not inherit [patch.crates-io] from a git dependency, so the
-# patched winit/wgpu/parley/accesskit crates are pinned here at the same rev.
+# Cargo does not inherit [patch.crates-io] from a git dependency, so Rune's patched
+# platform and GPU crates stay at the direct dependencies' revision.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "3a642a498114e136700108f12353105ea5d81f60" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+
+
+# OpenCode's Rune workspace resolves its transitive internal crates through the bare Git
+# URL. Patch that whole source to the exact requested 5062 commit with a distinct source,
+# as Cargo requires for Git patches. It retains the query for provenance and appends this
+# rev; this is one Cargo family, never two builds of Color / handlers / diff::DiffMode.
+# The companion's `rune-kit` workspace name is the actual rune-kit-core package.
+[patch."https://github.com/anomalyco/rune"]
+procwatch = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-core = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-edit = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-gpu = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-headless = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-highlights = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-i18n = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-image = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-justify = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-kit = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-kit-core = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-knobs = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-media = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-mermaid = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-motion = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-paint = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-present = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-preview = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-render = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-spell = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-staging = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-taffy = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-text = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
+rune-transfer = { git = "https://github.com/anomalyco/rune?rev=b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7", rev = "5062bbfb0c9188f0aeeda6adc63fd3f4ca99b365" }
 
 # Line tables keep backtraces useful without the 18-23 GB a full-debug Rune build took.
 [profile.dev]

@@ -297,7 +297,7 @@ pub fn mention_menu(s: &State, layer: &mut Vec<El>) -> Option<El> {
                 .radius(8.0)
                 .fill(if chosen { t.active() } else { t.card().alpha(0.0) })
                 .hover(t.hover())
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.mention.index = i;
                     complete(s, tx);
                 })

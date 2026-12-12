@@ -185,8 +185,8 @@ pub fn bar(s: &State) -> Option<El> {
         .child(icon("find-mark", icons::SEARCH, 14.0, t.muted))
         .child(field)
         .child(text(word).font(TextStyle::new(12.0, 500.0).lh(16.0)).color(if query && found.is_empty() { t.danger } else { t.muted }))
-        .child(icon_button("find-prev", icons::CHEVRON_UP, "Previous match", t.muted, t).on_press_tx(|s: &mut State, tx: &mut rune::Tx| step(s, -1, tx)))
-        .child(icon_button("find-next", icons::CHEVRON_DOWN, "Next match", t.muted, t).on_press_tx(|s: &mut State, tx: &mut rune::Tx| step(s, 1, tx)))
+        .child(icon_button("find-prev", icons::CHEVRON_UP, "Previous match", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| step(s, -1, tx)))
+        .child(icon_button("find-next", icons::CHEVRON_DOWN, "Next match", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| step(s, 1, tx)))
         .child(icon_button("find-close", icons::X, "Close find", t.muted, t).on_press(|s: &mut State| close(s)));
     // Top right of the stage, clear of the transcript's own scrollbar.
     Some(col().key("find-wrap").absolute(0.0, 10.0).w_full().items_end().pr(26.0).child(card))
