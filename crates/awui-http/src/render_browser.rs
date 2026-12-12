@@ -148,7 +148,20 @@ struct BrowserHandle {
 impl Drop for BrowserHandle {
     fn drop(&mut self) {
         // The child is kill_on_drop; the profile is ours (Chromium only ever saw this one).
-        let _ = std::fs::remove_dir_all(&self.profile);
+        // A killed browser's helper processes can hold a directory for a moment longer, so a
+        // failed first removal gets a short detached retry instead of leaving the profile.
+        let path = std::mem::take(&mut self.profile);
+        if std::fs::remove_dir_all(&path).is_ok() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(100));
+                if std::fs::remove_dir_all(&path).is_ok() {
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -384,7 +397,8 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
     let mut command = Command::new(&executable);
     command
         .args(chromium_args(&profile))
-        .current_dir(&profile)
+        // Not the profile: Chromium's cwd would pin the directory and defeat teardown.
+        .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -392,6 +406,19 @@ async fn launch_browser(launch_limit: Duration) -> Result<BrowserHandle, DriverE
         .kill_on_drop(true);
     for (name, value) in browser_env(&profile) {
         command.env(name, value);
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // Chromium is our child for the server's whole life. If the server dies without
+        // running teardown, the kernel kills the browser with it; no browser may outlive
+        // its owner. `pre_exec` runs after fork and before exec, so only async-signal-safe
+        // work (one prctl call) is here.
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -582,6 +609,7 @@ async fn close_key(key: &str) {
             let _ = tokio::time::timeout(ACTION_TIMEOUT, browser.dispose_browser_context(page.context.clone())).await;
         }
     }
+    arm_idle();
 }
 
 /// Open (or reuse) the one page for a key, serving only its stored HTML from the fixed

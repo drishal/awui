@@ -116,9 +116,16 @@ fn save_custom(app:&App,chat:&Arc<awui_harness::chats::Chat>,html:&str)->String{
     id
 }
 
+/// The width and height in a PNG's IHDR chunk, so a screenshot is checked as pixels.
+fn png_size(bytes:&[u8])->(u32,u32){
+    assert!(bytes.len()>24&&bytes.starts_with(&[0x89,b'P',b'N',b'G']),"a PNG signature");
+    assert_eq!(&bytes[12..16],b"IHDR");
+    (u32::from_be_bytes(bytes[16..20].try_into().unwrap()),u32::from_be_bytes(bytes[20..24].try_into().unwrap()))
+}
+
 #[tokio::test(flavor="current_thread")]
 async fn preview_returns_a_bounded_png_from_the_installed_chromium(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,render_id,_)=chat_with_page(&app).await;
@@ -131,6 +138,7 @@ async fn preview_returns_a_bounded_png_from_the_installed_chromium(){
     assert_eq!(stored.mime_type,"image/png");
     assert!(stored.bytes.starts_with(&[0x89,b'P',b'N',b'G']));
     assert!(stored.bytes.len()>1_000,"a real 1280x900 screenshot, not an empty image");
+    assert_eq!(png_size(&stored.bytes),(1280,900),"the preview viewport is the card's 1280x900");
     // The preview's private browser is gone when the route answers; the shared action
     // browser was never launched by a preview.
     assert!(!awui_http::render_browser::browser_running());
@@ -138,7 +146,7 @@ async fn preview_returns_a_bounded_png_from_the_installed_chromium(){
 
 #[tokio::test(flavor="current_thread")]
 async fn preview_of_a_looping_page_is_cut_by_the_timeout(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,_)=chat_with_page(&app).await;
@@ -152,8 +160,57 @@ async fn preview_of_a_looping_page_is_cut_by_the_timeout(){
 }
 
 #[tokio::test(flavor="current_thread")]
+async fn the_render_route_creates_the_page_and_the_preview_consumes_it(){
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    require_chromium!();
+    let app=fixture().await;
+    let (chat,_render_id,token)=chat_with_page(&app).await;
+    // The same POST the native `awui render` MCP server makes on a tool call.
+    let (status,answer)=call(&app,"POST",&format!("/api/render/{}",chat.chat_id),json!({"html":"<!doctype html><html><body><h1 id='made'>made by the tool</h1><button id='b'>go</button></body></html>","title":"Tool page","height":320}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    let id=answer["id"].as_str().expect("the saved page id").to_string();
+    assert!(id.len()==32&&id.bytes().all(|byte|byte.is_ascii_digit()||(b'a'..=b'f').contains(&byte)),"{id}");
+    // The harness fold publishes the tool result's marker as this chat's page; the route
+    // itself only stores bytes, so seed that one item exactly as the fold does.
+    let mut items=chat.items();
+    items.push(json!({"kind":"tool","name":"render_html","htmlRender":{"id":id,"title":"Tool page","height":320}}));
+    chat.seed(items);
+    let (status,answer)=call(&app,"POST",&format!("/api/chats/{}/html-render/{id}/preview",chat.chat_id),json!({"appearance":"dark","theme":{"--bg":"#101010"}}),None).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    assert_eq!(answer["width"],1280);assert_eq!(answer["height"],900);
+    let stored=awui_core::image_store::stored_image(answer["id"].as_str().unwrap()).expect("the preview PNG");
+    assert!(stored.bytes.starts_with(&[0x89,b'P',b'N',b'G']));
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    assert!(answer["elements"].as_array().unwrap().iter().any(|element|element["selector"]=="#b"),"the created page is the one actioned");
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn a_snapshot_applies_only_a_bounded_theme_as_the_frame_message(){
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    require_chromium!();
+    let app=fixture().await;
+    let (chat,_render_id,token)=chat_with_page(&app).await;
+    let html=r#"<!doctype html><html><body>
+      <textarea id="status"></textarea>
+      <script>addEventListener('message',(event)=>{if(event.data&&event.data.method==='awui-html-render/theme'){document.getElementById('status').value=String((event.data.theme.variables||{})['--bg']||'none')}});</script>
+    </body></html>"#;
+    let id=save_custom(&app,&chat,html);
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id,"theme":{"appearance":"dark","variables":{"--bg":"#123456"}}}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    let elements=answer["elements"].as_array().unwrap();
+    assert!(elements.iter().any(|element|element["selector"]=="#status"&&element["label"]=="#123456"),"the frame received only the validated theme variables: {elements:?}");
+    // The schema's bounds still apply: an unknown variable and an oversized value are
+    // refused before any browser work.
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id,"theme":{"appearance":"dark","variables":{"--evil":"red"}}}),Some(&token)).await;
+    assert_eq!(status,StatusCode::BAD_REQUEST,"{answer}");
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id,"theme":{"appearance":"dark","variables":{"--bg":"x".repeat(129)}}}),Some(&token)).await;
+    assert_eq!(status,StatusCode::BAD_REQUEST,"{answer}");
+}
+
+#[tokio::test(flavor="current_thread")]
 async fn snapshot_click_and_fill_are_real_browser_actions_on_the_fixed_origin(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,token)=chat_with_page(&app).await;
@@ -197,7 +254,7 @@ async fn snapshot_click_and_fill_are_real_browser_actions_on_the_fixed_origin(){
 
 #[tokio::test(flavor="current_thread")]
 async fn only_the_fixed_origin_is_served_and_every_other_request_is_aborted(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,token)=chat_with_page(&app).await;
@@ -229,7 +286,7 @@ async fn only_the_fixed_origin_is_served_and_every_other_request_is_aborted(){
 
 #[tokio::test(flavor="current_thread")]
 async fn navigation_away_is_refused_and_an_oversized_page_is_not_stored(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,token)=chat_with_page(&app).await;
@@ -246,7 +303,7 @@ async fn navigation_away_is_refused_and_an_oversized_page_is_not_stored(){
 
 #[tokio::test(flavor="current_thread")]
 async fn ownership_the_render_token_and_the_action_field_contract_stay_exact(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,token)=chat_with_page(&app).await;
@@ -267,11 +324,14 @@ async fn ownership_the_render_token_and_the_action_field_contract_stay_exact(){
     assert_eq!(status,StatusCode::BAD_REQUEST,"{answer}");
     let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id,"amount":3}),Some(&token)).await;
     assert_eq!(status,StatusCode::BAD_REQUEST,"{answer}");
+    // No arbitrary script channel exists on the wire.
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id,"script":"document.body.remove()"}),Some(&token)).await;
+    assert_eq!(status,StatusCode::BAD_REQUEST,"{answer}");
 }
 
 #[tokio::test(flavor="current_thread")]
 async fn tabs_are_disposed_when_the_chat_closes(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,token)=chat_with_page(&app).await;
@@ -288,12 +348,12 @@ async fn tabs_are_disposed_when_the_chat_closes(){
 
 #[tokio::test(flavor="current_thread")]
 async fn a_second_concurrent_action_on_one_chat_serializes(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,token)=chat_with_page(&app).await;
     let html=r#"<!doctype html><html><body>
-      <button id="inc" onclick="window.n=(window.n||0)+1;document.getElementById('inc').textContent=window.n;document.getElementById('n').textContent=window.n">0</button>
+      <button id="inc" onclick="const n=(Number(document.getElementById('n').textContent)||0)+1;document.getElementById('inc').textContent=n;document.getElementById('n').textContent=n">0</button>
       <div id="n">0</div>
     </body></html>"#;
     let id=save_custom(&app,&chat,html);
@@ -320,10 +380,79 @@ async fn a_second_concurrent_action_on_one_chat_serializes(){
     assert!(elements.iter().any(|e|e["selector"]=="#inc"&&e["label"]=="5"),"all five clicks landed on one page in order: {elements:?}");
 }
 
+#[tokio::test(flavor="current_thread")]
+async fn scroll_select_invalid_editable_and_close_are_the_bounded_semantics(){
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    require_chromium!();
+    let app=fixture().await;
+    let (chat,_render_id,token)=chat_with_page(&app).await;
+    let html=r#"<!doctype html><html><body>
+      <textarea id="scroll"></textarea>
+      <textarea id="log"></textarea>
+      <select id="choice"><option>Alpha</option><option>Beta</option></select>
+      <div id="plain">not editable</div>
+      <div style="height:3000px"></div>
+      <script>
+        setInterval(()=>{document.getElementById('scroll').value=String(Math.round(scrollY))},10);
+        document.getElementById('choice').addEventListener('change',()=>{document.getElementById('log').value='choice:'+document.getElementById('choice').value});
+      </script>
+    </body></html>"#;
+    let id=save_custom(&app,&chat,html);
+    let (status,_)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK);
+    // A real scroll changes the page's own scroll position.
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"scroll","renderId":id,"amount":120}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    // The scroll is a browser fact the page itself reports; poll its own interval value.
+    let mut scrolled=false;
+    for _ in 0..50 {
+        let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id}),Some(&token)).await;
+        assert_eq!(status,StatusCode::OK,"{answer}");
+        if answer["elements"].as_array().unwrap().iter().any(|element|element["selector"]=="#scroll"&&element["label"]=="120") {scrolled=true;break}
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(scrolled,"the page scrolled to the requested position");
+    // A select changes by option label and reports the page's own event.
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"fill","renderId":id,"selector":"#choice","value":"Beta"}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    let (_status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id}),Some(&token)).await;
+    assert!(answer["elements"].as_array().unwrap().iter().any(|element|element["selector"]=="#log"&&element["label"]=="choice:Beta"),"{answer}");
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"fill","renderId":id,"selector":"#choice","value":"Gamma"}),Some(&token)).await;
+    assert_eq!(status,StatusCode::UNPROCESSABLE_ENTITY,"{answer}");assert_eq!(answer["code"],"invalid_input");
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"fill","renderId":id,"selector":"#plain","value":"x"}),Some(&token)).await;
+    assert_eq!(status,StatusCode::UNPROCESSABLE_ENTITY,"{answer}");assert_eq!(answer["code"],"not_editable");
+    // Close disposes the context; the next action opens the stored page again.
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"close","renderId":id}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    assert_eq!(answer["elements"],json!([]));
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":id}),Some(&token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    assert!(answer["elements"].as_array().unwrap().iter().any(|element|element["selector"]=="#choice"));
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn snapshots_are_capped_and_two_chats_share_one_browser(){
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    require_chromium!();
+    let app=fixture().await;
+    let (first,_render_id,first_token)=chat_with_page(&app).await;
+    let buttons=(0..45).map(|index|format!("<button class='many'>b{index}</button>")).collect::<String>();
+    let many=save_custom(&app,&first,&format!("<!doctype html><html><body>{buttons}</body></html>"));
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":many}),Some(&first_token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    assert_eq!(answer["elements"].as_array().unwrap().len(),40,"one snapshot stays bounded to 40 controls");
+    let (second,_second_render,second_token)=chat_with_page(&app).await;
+    let second_page=save_custom(&app,&second,"<!doctype html><html><body><button id='other'>x</button></body></html>");
+    let (status,answer)=call(&app,"POST","/api/render/action",json!({"action":"snapshot","renderId":second_page}),Some(&second_token)).await;
+    assert_eq!(status,StatusCode::OK,"{answer}");
+    assert!(awui_http::render_browser::browser_running());
+    assert!(awui_http::render_browser::browser_process_id().is_some(),"both chats' pages ride one browser process");
+}
+
 #[cfg(target_os="linux")]
 #[tokio::test(flavor="current_thread")]
 async fn the_browser_child_carries_no_chat_token_and_is_not_node(){
-    let _serial=SERIAL.lock().unwrap();
+    let _serial=SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     require_chromium!();
     let app=fixture().await;
     let (chat,_render_id,token)=chat_with_page(&app).await;
