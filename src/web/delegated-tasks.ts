@@ -6,13 +6,13 @@ import { formatSpan } from "./turn-time.js";
 /** How much of "harness · model · role" a row carries: it is a line of small print, not the title. */
 const META_CHARS = 42;
 
-/** The mesh peer a remote task runs on, as a row shows it: "@lab-vm-3". */
+/** The linked computer a remote task runs on, as a row shows it: "@lab-vm-3". */
 export function hostBadge(task: DelegatedTaskView): string | null {
   return task.host ? `@${task.host}` : null;
 }
 
 /**
- * The agent behind a task: the harness's name, then where it runs (the mesh peer),
+ * The agent behind a task: the harness's name, then where it runs (the linked computer),
  * then its model, role, and profile when they say something.
  */
 export function metaText(task: DelegatedTaskView, harnessName: (id: string) => string): string {

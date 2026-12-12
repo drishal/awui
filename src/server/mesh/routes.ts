@@ -126,7 +126,7 @@ export function meshRoutes(deps: MeshRoutesDeps): Router {
     queue.events((event) => {
       if (event.type !== "raised") return;
       deps.notify?.({
-        kind: "mesh",
+        kind: "ask",
         chatId: "",
         sessionId: null,
         title: `Mesh approval from ${event.approval.peerName}`,

@@ -10,7 +10,7 @@
 {"fn":"cleanSchemeName","args":["½ Ⅻ 日"],"out":"½ Ⅻ 日"},
 {"fn":"luminance","args":["#000000"],"out":0},
 {"fn":"luminance","args":["#ffffff"],"out":1},
-{"fn":"luminance","args":["#808080"],"out":0.21586050011389923},
+{"fn":"luminance","args":["#808080"],"out":0.2158605001138992},
 {"fn":"luminance","args":["#001122"],"out":0.005163908470619582},
 {"fn":"luminance","args":["#bf616a"],"out":0.20666361815646228},
 {"fn":"contrast","args":["#000000","#ffffff"],"out":21},

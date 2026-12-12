@@ -27,7 +27,7 @@ const HERE = import.meta.dirname ?? path.dirname(new URL(import.meta.url).pathna
 const MODULES = ["../../contrib/nixos/awui.nix", "../../contrib/home-manager/awui-service.nix"];
 
 describe("the nix modules parse", () => {
-  it("nix-instantiate --parse accepts both mesh modules", async () => {
+  it("nix-instantiate --parse accepts both modules", async () => {
     if (!(await nixOnPath())) {
       // No nix here: nothing to check, and no failure to owe anyone.
       expect(true).toBe(true);
@@ -38,6 +38,29 @@ describe("the nix modules parse", () => {
       // --parse reads the file as an expression and never evaluates it, so the
       // check holds without a nixpkgs checkout beside it.
       await expect(execFileP("nix-instantiate", ["--parse", file], { timeout: 30_000 })).resolves.toMatchObject({ stdout: expect.any(String) });
+    }
+  });
+});
+
+// The modules render the link block as config.yml spells it: `link:` with
+// reachable_on (tailscale, network, or an explicit host:port socket), name, and
+// port, and no firewall opening unless it is asked for. A link block is
+// declared only through the link submodule's options, so the user-exposed
+// names here are the ones a config reads.
+const LINK_WIRING = [
+  'enable = mkEnableOption "linked computers',
+  "reachableOn = mkOption {",
+  "reachable_on = cfg.link.reachableOn;",
+  "openFirewall = mkOption {",
+];
+
+describe("the nix modules declare the link block", () => {
+  it("exposes link.reachable_on through the option a config reads, and opens no firewall by default", () => {
+    for (const module of MODULES) {
+      const text = readFileSync(path.join(HERE, module), "utf8");
+      for (const snippet of LINK_WIRING) expect(text).toContain(snippet);
+      // The firewall default is off in both: nothing listens until a computer is linked.
+      expect(text).toMatch(/openFirewall = mkOption \{\s*\n\s*type = types\.bool;\s*\n\s*default = false;/);
     }
   });
 });

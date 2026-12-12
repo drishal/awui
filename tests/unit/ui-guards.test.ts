@@ -104,7 +104,7 @@ describe("the web UI's stylesheets", () => {
     "file-viewer.css": 1,
     "model-picker.css": 10,
     "responsive.css": 1,
-    "settings.css": 1,
+    "settings.css": 0,
     "subagents.css": 1,
   };
   const RAW_DURATIONS: Record<string, number> = {

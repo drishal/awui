@@ -204,7 +204,7 @@ export function boardProjects(overview: SessionsOverview): Array<WorkspaceInfo &
 }
 
 /**
- * The mesh peer a delegated child runs on, as its parent's card shows it:
+ * The linked computer a delegated child runs on, as its parent's card shows it:
  * "@lab-vm-3". Null for a child that runs on this machine.
  */
 export function childHost(child: ProjectSession): string | null {
