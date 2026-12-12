@@ -35,6 +35,7 @@ pub mod pi_events;
 pub mod pi_rpc;
 pub mod pi_sessions;
 pub mod render_token;
+pub mod render_transport;
 pub mod session_branches;
 pub mod session_files;
 pub mod jsonl;

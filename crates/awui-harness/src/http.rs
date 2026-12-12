@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 /// A response larger than this is not one this API sends; refuse it rather than buffer it.
-const MAX_BODY: usize = 8 * 1024 * 1024;
+pub const MAX_BODY: usize = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A base URL as the pieces a request needs.

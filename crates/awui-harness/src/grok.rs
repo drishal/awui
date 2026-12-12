@@ -244,22 +244,11 @@ impl GrokAdapter {
         env.push(("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string()));
         env
     }
-    fn node(&self) -> Option<String> {
-        let env = self.child_env();
-        if let Some(node) = env.iter().find(|(key, _)| key == "NODE_BIN").map(|(_, value)| value.clone()).filter(|node| !node.is_empty()) { return Some(node) }
-        let path = env.iter().find(|(key, _)| key == "PATH").map(|(_, value)| value.clone()).unwrap_or_default();
-        std::env::split_paths(&path).filter_map(|dir| { let node = dir.join("node"); node.is_file().then_some(node) }).next().map(|path| path.to_string_lossy().into_owned())
-    }
-    /// awui's MCP servers for this chat only, as stdio entries run by a real Node. Nothing is
-    /// asked of Grok's own HTTP client, and an absent token pair stays inert.
+    /// awui's MCP servers for this chat only. The render server is this executable itself
+    /// (never a Node program); the orchestration bridge is the same binary, so neither
+    /// entry asks a Node of the PATH and an absent token pair stays inert.
     fn mcp_servers(&self, tool_env: &[(String, String)]) -> Vec<Value> {
-        let mut servers = crate::tool_launch::generic_acp_servers(tool_env, false);
-        if servers.is_empty() { return servers }
-        // The entries are Node programs and a compiled awui binary is Bun: never `node` from PATH
-        // when the launch names a real one.
-        let Some(node) = self.node() else { return Vec::new() };
-        for server in servers.iter_mut() { server["command"] = json!(node); }
-        servers
+        crate::tool_launch::generic_acp_servers(tool_env, false)
     }
     fn execute(&self, args: &[String], timeout: Duration) -> Result<(bool, String, String), String> {
         let mut child = std::process::Command::new(&self.command).args(args).current_dir(&self.home).env_clear().envs(self.child_env().iter().cloned())
@@ -628,8 +617,9 @@ impl Adapter for GrokAdapter {
     fn id(&self) -> &str { "grok" }
     fn display_name(&self) -> &str { "Grok" }
     fn capabilities(&self) -> Capabilities {
-        // Both halves must exist: the server file, and a real Node to run it.
-        let render = crate::acp::extension_file("render-html-mcp.mjs").is_file() && self.node().is_some();
+        // The page tools speak the native stdio render transport from this process, so the
+        // capability follows the chat's own token pair, never a Node on PATH.
+        let render = true;
         Capabilities {
             supports_steer:false, supports_follow_up:false, supports_thinking_level:true, supports_compact:false, supports_extensions:false,
             supports_interactive_requests:true, supports_rename:false, supports_model_selection:true, supports_fork:false, supports_branches:false,
