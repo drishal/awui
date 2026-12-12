@@ -1525,30 +1525,32 @@ import fs from 'node:fs';
 import http from 'node:http';
 const path = __SOCKET__;
 const server = http.createServer();
-const sockets = [];
 server.on('upgrade', (req, socket) => {
   const key = req.headers['sec-websocket-key'];
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: ' + accept + '\r\n\r\n');
-  sockets.push(socket);
   let buffer = Buffer.alloc(0);
   socket.on('data', (chunk) => {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 2) {
+      const opcode = buffer[0] & 0x0f;
       const len = buffer[1] & 0x7f;
       const masked = (buffer[1] & 0x80) !== 0;
       const extra = len === 126 ? 2 : len === 127 ? 8 : 0;
       const head = 2 + extra + (masked ? 4 : 0);
       if (buffer.length < head) return;
-      const total = head + (len === 126 ? buffer.readUInt16BE(2) : len === 127 ? Number(buffer.readBigUInt64BE(2)) : len);
+      const payloadLength = len === 126 ? buffer.readUInt16BE(2) : len === 127 ? Number(buffer.readBigUInt64BE(2)) : len;
+      const total = head + payloadLength;
       if (buffer.length < total) return;
       let payload = buffer.subarray(head, total);
       if (masked) { const mask = buffer.subarray(head - 4, head); payload = Buffer.from(payload.map((b, i) => b ^ mask[i % 4])); }
       buffer = buffer.subarray(total);
-      if ((buffer[0] & 0x0f) === 8) return;
+      if (opcode === 8) { socket.end(); return; }
+      if (opcode !== 1) continue;
       let frame;
       try { frame = JSON.parse(payload.toString()); } catch { return; }
-      const reply = (id, result) => send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      // A reply belongs to the connection that asked: two clients can both use id 1.
+      const reply = (id, result) => sendFrame(socket, JSON.stringify({ jsonrpc: '2.0', id, result }));
       const calls = process.env.MANAGED_CALLS;
       if (calls) fs.appendFileSync(calls, JSON.stringify(frame) + '\n');
       if (frame.method === 'initialize') reply(frame.id, { userAgent: 'codex-tui/0.177.1 managed fixture' });
@@ -1567,12 +1569,15 @@ server.on('upgrade', (req, socket) => {
   socket.on('error', () => {});
 });
 server.listen(path, () => console.log('listening'));
-function send(text) {
-  for (const socket of sockets) {
-    const raw = Buffer.from(text);
-    if (raw.length < 126) socket.write(Buffer.concat([Buffer.from([0x81, raw.length]), raw]));
-    else { const head = Buffer.alloc(4); head[0] = 0x81; head[1] = 126; head.writeUInt16BE(raw.length, 2); socket.write(Buffer.concat([head, raw])); }
-  }
+// One frame to the socket that asked. Bigger replies use the 126/127 payload-length forms,
+// the same RFC 6455 header the real daemon writes.
+function sendFrame(socket, text) {
+  const raw = Buffer.from(text);
+  let head;
+  if (raw.length < 126) head = Buffer.from([0x81, raw.length]);
+  else if (raw.length < 65536) { head = Buffer.alloc(4); head[0] = 0x81; head[1] = 126; head.writeUInt16BE(raw.length, 2); }
+  else { head = Buffer.alloc(10); head[0] = 0x81; head[1] = 127; head.writeBigUInt64BE(BigInt(raw.length), 2); }
+  socket.write(Buffer.concat([head, raw]));
 }
 setTimeout(() => process.exit(0), 30000);
 "#;

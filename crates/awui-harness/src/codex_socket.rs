@@ -107,6 +107,13 @@ impl SocketClient {
         self.send(serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
+            // Register the wake before reading the map. An answer (or the close edge) that
+            // lands between the read and the wait then still wakes this loop, instead of being
+            // discovered only at the timeout; `notify_waiters` can wake every waiter, so each
+            // call checks its own id and no other call's answer is consumed by mistake.
+            let wait = self.pending.ready.notified();
+            tokio::pin!(wait);
+            let _ = wait.as_mut().enable();
             let answer = lock(&self.pending.answered).remove(&key);
             if let Some(answer) = answer {
                 return answer;
@@ -123,7 +130,7 @@ impl SocketClient {
                 lock(&self.pending.answered).remove(&key);
                 return Err(format!("{method} was not answered in {}s", timeout.as_secs()));
             }
-            let _ = tokio::time::timeout(left, self.pending.ready.notified()).await;
+            let _ = tokio::time::timeout(left, wait.as_mut()).await;
         }
     }
 
@@ -170,7 +177,6 @@ impl SocketClient {
     pub fn kill(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.pending.ready.notify_waiters();
-        self.pending.ready.notify_one();
         let sender = lock(&self.outgoing).take();
         if let Some(sender) = sender {
             // The stop is queued so the actor can break before the frames behind it; dropping
@@ -212,10 +218,16 @@ fn fold_frame(frame: &Value, pending: &Pending) -> Option<In> {
     let key = id_key(id);
     let answer = match frame.get("error") {
         Some(error) => Err(error.get("message").and_then(Value::as_str).unwrap_or("the daemon refused").to_string()),
-        None => Ok(frame.get("result").cloned().unwrap_or(Value::Null)),
+        None => match frame.get("result") {
+            // A frame with an id but neither result nor error is not an answer. Treating it as
+            // a null result would let a malformed daemon frame settle a call before the real
+            // answer arrives (and would let a test believe a start succeeded).
+            Some(result) => Ok(result.clone()),
+            None => return None,
+        },
     };
     lock(&pending.answered).insert(key, answer);
-    pending.ready.notify_one();
+    pending.ready.notify_waiters();
     None
 }
 
@@ -330,12 +342,19 @@ async fn run_actor(
     drop(client);
 
     loop {
+        if stopping.load(Ordering::SeqCst) {
+            break;
+        }
         tokio::select! {
             command = outgoing_rx.recv() => {
                 match command {
                     Some(Out::Frame(frame)) => {
-                        // Frames queued before the close are answers already promised to the
-                        // daemon; the `Close` marker follows them in order and then ends us.
+                        // A stop requested while this frame was queued ends the transport: the
+                        // socket closes after the one frame already in flight, so a dead or
+                        // unresponsive daemon cannot hold this chat open for a long backlog.
+                        if stopping.load(Ordering::SeqCst) {
+                            break;
+                        }
                         let text = frame.to_string();
                         if text.len() > MAX_WS_FRAME_CHARS {
                             break;
@@ -382,7 +401,6 @@ async fn run_actor(
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
     pending.closed.store(true, Ordering::SeqCst);
     pending.ready.notify_waiters();
-    pending.ready.notify_one();
     for callback in take_callbacks(&callbacks) {
         callback();
     }
@@ -390,12 +408,13 @@ async fn run_actor(
 }
 
 /// The control socket a Codex home advertises, if it exists and is a socket:
-/// `<home>/app-server-control/app-server-control.sock`. A regular file there (or a dangling
-/// pointer) is not a daemon, so the stdio path stays.
+/// `<home>/app-server-control/app-server-control.sock`. The daemon commonly writes that name
+/// as a symlink into its private temp root, so the metadata is read through the link; a
+/// regular file there (or a dangling link) is not a daemon, and the stdio path stays.
 pub(crate) fn control_socket(home: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     let path = home.join("app-server-control").join("app-server-control.sock");
-    std::fs::symlink_metadata(&path).ok().filter(|meta| meta.file_type().is_socket()).map(|_| path)
+    std::fs::metadata(&path).ok().filter(|meta| meta.file_type().is_socket()).map(|_| path)
 }
 
 /// Connect to one explicit control socket and hand back its client and the daemon's frames.
@@ -449,6 +468,15 @@ mod tests {
         ws.send(Message::text(frame.to_string())).await.unwrap();
     }
 
+    /// Wait for the actor's real close edge, not merely the request that asked for it.
+    async fn wait_for_close(client: &SocketClient) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !client.closed() {
+            assert!(tokio::time::Instant::now() < deadline, "the socket never reported its close");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// The daemon answers one call and then holds the socket until the client closes it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attach_shakes_hands_and_bounded_calls_follow_the_daemon_shape() {
@@ -489,8 +517,8 @@ mod tests {
         assert_eq!(models["data"][0]["model"], "gpt-6.2-sol");
         assert!(incoming.try_recv().is_err(), "a response is not a notification");
         client.kill();
+        wait_for_close(&client).await;
         tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends").unwrap();
-        assert!(client.closed());
     }
 
     /// A daemon request reaches the adapter with the id the daemon issued, and both an answer
@@ -517,12 +545,6 @@ mod tests {
             assert_eq!(refused["id"], serde_json::json!("srv-2"));
             assert_eq!(refused["error"]["code"], serde_json::json!(-32601));
             assert!(refused["error"]["message"].as_str().unwrap_or_default().contains("not supported"));
-            while let Some(message) = ws.next().await {
-                match message {
-                    Ok(Message::Close(_)) | Err(_) => break,
-                    _ => {}
-                }
-            }
         });
 
         let (client, mut incoming) = attach_socket(&socket).expect("the fixture daemon shakes hands");
@@ -545,7 +567,6 @@ mod tests {
             }
             other => panic!("expected a request, got {other:?}"),
         }
-        client.kill();
         tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends").unwrap();
     }
 
@@ -576,6 +597,7 @@ mod tests {
         let answer = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("the close ends the call").expect("the task joins");
         assert!(answer.is_err(), "a closed transport does not answer");
         tokio::time::timeout(Duration::from_secs(5), closed.notified()).await.expect("the close is reported");
+        wait_for_close(&client).await;
         assert_eq!(reports.load(Ordering::SeqCst), 1);
         // A second close request is not a second report.
         client.kill();
@@ -618,7 +640,106 @@ mod tests {
         let answer = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("the kill ends the call").expect("the task joins");
         assert!(answer.is_err(), "a closed transport does not answer");
         assert!(client.call("initialize", serde_json::json!({})).await.is_err(), "a closed client refuses new calls");
+        wait_for_close(&client).await;
         tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server sees the close").unwrap();
+    }
+
+    /// Two calls in flight, answered newest first: every waiter must be woken by its own id,
+    /// and neither call may consume the other's answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn overlapping_calls_are_answered_by_id_in_reverse_order() {
+        let scratch = crate::testing::Scratch::new("codex-ws-overlap");
+        let (socket, listener) = bind(&scratch, false);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            let one = next_json(&mut ws).await;
+            let two = next_json(&mut ws).await;
+            assert_eq!(one["method"], "one");
+            assert_eq!(two["method"], "two");
+            send_json(&mut ws, serde_json::json!({ "jsonrpc": "2.0", "id": two["id"], "result": { "reply": "answertwo" } })).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            send_json(&mut ws, serde_json::json!({ "jsonrpc": "2.0", "id": one["id"], "result": { "reply": "answerone" } })).await;
+            while let Some(message) = ws.next().await {
+                match message {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => {}
+                }
+            }
+        });
+        let (client, _incoming) = attach_socket(&socket).expect("the fixture daemon shakes hands");
+        let first = client.call("one", serde_json::json!({}));
+        let second = client.call("two", serde_json::json!({}));
+        let (first, second) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(3), first),
+            tokio::time::timeout(Duration::from_secs(3), second),
+        );
+        assert_eq!(first.expect("the first call answers").expect("no call error")["reply"], "answerone");
+        assert_eq!(second.expect("the second call answers").expect("no call error")["reply"], "answertwo");
+        client.kill();
+        wait_for_close(&client).await;
+        tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends").unwrap();
+    }
+
+    /// A frame with an id but no result and no error is not an answer; the real answer that
+    /// follows must still settle the call, with its value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_frame_without_result_or_error_never_settles_a_call() {
+        let scratch = crate::testing::Scratch::new("codex-ws-malformed");
+        let (socket, listener) = bind(&scratch, false);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            let init = next_json(&mut ws).await;
+            send_json(&mut ws, serde_json::json!({ "jsonrpc": "2.0", "id": init["id"], "someField": [true] })).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            send_json(&mut ws, serde_json::json!({ "jsonrpc": "2.0", "id": init["id"], "result": { "ok": "real" } })).await;
+            while let Some(message) = ws.next().await {
+                match message {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => {}
+                }
+            }
+        });
+        let (client, _incoming) = attach_socket(&socket).expect("the fixture daemon shakes hands");
+        let answer = tokio::time::timeout(Duration::from_secs(3), client.call("initialize", serde_json::json!({})))
+            .await.expect("the real answer arrives").expect("no call error");
+        assert_eq!(answer["ok"], "real");
+        assert!(!client.closed(), "a malformed frame is not a close edge");
+        client.kill();
+        wait_for_close(&client).await;
+        tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends").unwrap();
+    }
+
+    /// A daemon that stops reading must not hold the chat forever: the write times out, the
+    /// kill closes promptly, and a pending call returns an error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kill_ends_a_transport_whose_daemon_stops_reading() {
+        let scratch = crate::testing::Scratch::new("codex-ws-stalled");
+        let (socket, listener) = bind(&scratch, false);
+        let (accepted, accepted_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = accept_async(stream).await.unwrap();
+            let _ = accepted.send(());
+            // Never read again; the receive buffer fills under the large frame.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(ws);
+        });
+        let (client, _incoming) = attach_socket(&socket).expect("the fixture daemon shakes hands");
+        tokio::time::timeout(Duration::from_secs(5), accepted_rx).await.expect("the server accepts").unwrap();
+        let payload = "x".repeat(3 * 1024 * 1024);
+        let pending = {
+            let client = Arc::clone(&client);
+            tokio::spawn(async move { client.call_with_timeout("large", serde_json::json!({ "data": payload }), Duration::from_secs(30)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        client.kill();
+        let answer = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("the kill ends the call").expect("the task joins");
+        assert!(answer.is_err(), "a stalled transport does not answer");
+        wait_for_close(&client).await;
+        server.abort();
+        let _ = server.await;
     }
 
     #[test]
@@ -632,7 +753,14 @@ mod tests {
         assert_eq!(control_socket(&home), None, "a regular file is not a daemon");
         std::fs::remove_file(&socket).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        assert_eq!(control_socket(&home), Some(socket));
+        assert_eq!(control_socket(&home), Some(socket.clone()));
+        drop(listener);
+        std::fs::remove_file(&socket).unwrap();
+        // The daemon writes the name as a symlink into its private temp root.
+        let real = scratch.path.join("real.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &socket).unwrap();
+        assert_eq!(control_socket(&home), Some(socket), "the link is read through to its socket");
         drop(listener);
     }
 
