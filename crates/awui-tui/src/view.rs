@@ -118,12 +118,37 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     find_popup(frame, app, areas);
     leader_popup(frame, app, areas);
     if app.work_pane.is_some() {
+        // The terminal is a fixed grid: fit the PTY and the emulator to the pane's inner cells
+        // before drawing, never wrapping its rows like prose.
+        match app.work_pane.take() {
+            Some(crate::app::WorkPane::Terminal(mut state)) => {
+                let inner = Rect { x: areas.chat.x + 1, y: areas.chat.y + 1, width: areas.chat.width.saturating_sub(2), height: areas.chat.height.saturating_sub(2) };
+                state.fit(inner.width, inner.height.saturating_sub(1));
+                app.work_pane = Some(crate::app::WorkPane::Terminal(state));
+            }
+            other => app.work_pane = other,
+        }
         let Some(view) = current_workview(app) else { return };
         let block = pane(&view.title, &app.theme, true);
         let inner = block.inner(areas.chat);
         crate::frame::overlay(frame, areas.chat, app.theme.background);
         frame.render_widget(block, areas.chat);
-        frame.render_widget(Paragraph::new(view.rows).wrap(Wrap { trim: true }), Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) });
+        let body = if matches!(app.work_pane, Some(crate::app::WorkPane::Terminal(_))) {
+            Paragraph::new(view.rows)
+        } else {
+            Paragraph::new(view.rows).wrap(Wrap { trim: true })
+        };
+        let body_area = Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) };
+        frame.render_widget(body, body_area);
+        // A terminal's cursor is the host terminal's block at the program's cell, so the rows stay
+        // exactly the screen's text and a shell prompt's cursor still shows after its last word.
+        if let Some(crate::app::WorkPane::Terminal(state)) = &app.work_pane {
+            if let Some((col, row)) = state.cursor_cell() {
+                if col < body_area.width && row < body_area.height {
+                    frame.set_cursor_position((body_area.x + col, body_area.y + row));
+                }
+            }
+        }
         frame.render_widget(Paragraph::new(clip(&view.footer, inner.width.saturating_sub(1) as usize)).style(style(&app.theme, Role::Muted, false)), Rect { x: inner.x, y: inner.bottom().saturating_sub(1), width: inner.width, height: 1 });
         help(frame, app, areas);
         return;

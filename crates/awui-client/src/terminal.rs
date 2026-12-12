@@ -26,6 +26,13 @@ pub struct TerminalStream {
     body: Body,
     /// A bounded view of one actual response cursor. No second reader or second socket is involved.
     chunk: io::Take<BufReader<TcpStream>>,
+    /// A framing line the server has not finished writing yet. A chunked SSE response pauses between
+    /// chunks (heartbeats are seconds apart); the reader's timeout during that pause is an idle poll,
+    /// and any bytes of the next chunk header already read stay here for the next poll.
+    pending: Vec<u8>,
+    /// The CRLF after the chunk currently in `chunk` still has to be read. A poll can land between
+    /// the chunk data and its terminator, so this state survives the idle return.
+    terminator_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,20 +55,41 @@ impl TerminalStream {
         let mut request = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n");
         if let Some((name, value)) = auth { request.push_str(&format!("{name}: {value}\r\n")); }
         request.push_str("\r\n");
-        let mut stream = Self { parser: FrameParser::with_limit(TERMINAL_FRAME_MAX), body: Body::Eof, chunk: Read::take(reader, u64::MAX) };
+        let mut stream = Self { parser: FrameParser::with_limit(TERMINAL_FRAME_MAX), body: Body::Eof, chunk: Read::take(reader, u64::MAX), pending: Vec::new(), terminator_pending: false };
         stream.chunk.get_mut().get_mut().write_all(request.as_bytes()).map_err(|error| ClientError::Transport(error.to_string()))?;
         stream.start()?;
         Ok((stream, stop))
     }
 
-    /// Headers share the actual response cursor, including any bytes BufReader already buffered.
+    /// Headers share the actual response cursor, including any bytes BufReader already buffered. A
+    /// header line must arrive within the read timeout: there is no framing pause before one.
     fn line(&mut self) -> Result<String, ClientError> {
-        let mut line = Vec::new();
-        let count = self.chunk.get_mut().take((64 * 1024 + 1) as u64).read_until(b'\n', &mut line).map_err(|error| ClientError::Transport(error.to_string()))?;
-        if line.len() > 64 * 1024 { return Err(ClientError::Decode("terminal response header exceeds 64 KiB".into())); }
-        if count == 0 { return Err(ClientError::Transport("terminal response ended in a header".into())); }
-        let text = String::from_utf8(line).map_err(|error| ClientError::Decode(error.to_string()))?;
-        Ok(text.trim_end_matches(['\r', '\n']).to_string())
+        self.poll_line()?.ok_or_else(|| ClientError::Transport("terminal response timed out in a header".into()))
+    }
+
+    /// One response line, or `None` while the socket has no complete line. Framing lines are read
+    /// past the chunk's byte limit (a chunk's CRLF and the next size line are not its content), and
+    /// a timeout keeps a partial line for the next poll instead of ending a healthy stream.
+    fn poll_line(&mut self) -> Result<Option<String>, ClientError> {
+        loop {
+            let available = match self.chunk.get_mut().fill_buf() {
+                Ok(buffer) => buffer,
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(ClientError::Transport(error.to_string())),
+            };
+            if available.is_empty() { return Err(ClientError::Transport("terminal response ended in a header".into())); }
+            // Take only this line, never the chunk data after it; a partial line stays buffered.
+            let take = available.iter().position(|byte| *byte == b'\n').map_or(available.len(), |position| position + 1);
+            self.pending.extend_from_slice(&available[..take]);
+            self.chunk.get_mut().consume(take);
+            if self.pending.len() > 64 * 1024 { return Err(ClientError::Decode("terminal response header exceeds 64 KiB".into())); }
+            if self.pending.last() == Some(&b'\n') {
+                let line = std::mem::take(&mut self.pending);
+                let text = String::from_utf8(line).map_err(|error| ClientError::Decode(error.to_string()))?;
+                return Ok(Some(text.trim_end_matches(['\r', '\n']).to_string()));
+            }
+        }
     }
 
     fn start(&mut self) -> Result<(), ClientError> {
@@ -81,24 +109,34 @@ impl TerminalStream {
             return Err(error);
         }
         if !content_type { return Err(ClientError::Decode("terminal stream is not text/event-stream".into())); }
-        if chunked { self.body = Body::Chunks; self.start_chunk()?; }
+        if chunked {
+            self.body = Body::Chunks;
+            if !self.start_chunk()? { return Err(ClientError::Transport("terminal stream has no chunk framing".into())); }
+        }
         Ok(())
     }
 
     /// Chunk framing is transport metadata, not terminal content. The Take keeps exactly the
     /// declared bytes readable while BufReader may already hold the next frame in its internal buffer.
-    fn start_chunk(&mut self) -> Result<(), ClientError> {
-        let line = self.line()?;
+    /// Read the next chunk's size. `Ok(false)` means the size line has not arrived yet: a chunked
+    /// response is allowed to pause between chunks, and the caller returns an idle poll.
+    fn start_chunk(&mut self) -> Result<bool, ClientError> {
+        let Some(line) = self.poll_line()? else { return Ok(false); };
         let size = line.split(';').next().and_then(|size| usize::from_str_radix(size.trim(), 16).ok())
             .ok_or_else(|| ClientError::Decode("invalid terminal chunk size".into()))?;
         if size > TERMINAL_FRAME_MAX { return Err(ClientError::Decode("terminal chunk exceeds 1 MiB".into())); }
         if size == 0 {
             loop {
-                if self.line()?.is_empty() { return Err(ClientError::Transport("terminal stream ended".into())); }
+                match self.poll_line()? {
+                    Some(line) if line.is_empty() => return Err(ClientError::Transport("terminal stream ended".into())),
+                    Some(_) => continue,
+                    None => return Ok(false),
+                }
             }
         }
         self.chunk.set_limit(size as u64);
-        Ok(())
+        self.terminator_pending = true;
+        Ok(true)
     }
 
     /// `Ok(None)` is a bounded idle poll, allowing its worker to process ordered input. A broken
@@ -110,8 +148,14 @@ impl TerminalStream {
             let count = if self.body == Body::Chunks {
                 match self.chunk.read(&mut chunk) {
                     Ok(0) => {
-                        if self.line()? != "" { return Err(ClientError::Decode("terminal chunk has no terminator".into())); }
-                        self.start_chunk()?;
+                        if self.terminator_pending {
+                            match self.poll_line()? {
+                                Some(line) if line.is_empty() => self.terminator_pending = false,
+                                Some(_) => return Err(ClientError::Decode("terminal chunk has no terminator".into())),
+                                None => return Ok(None),
+                            }
+                        }
+                        if !self.start_chunk()? { return Ok(None); }
                         continue;
                     }
                     Ok(count) => count,
@@ -211,6 +255,46 @@ mod tests {
         }
         reader.join().unwrap();
     }
+    #[test]
+    fn a_pause_between_chunks_is_an_idle_poll_not_a_stream_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+            let first = b"event: replay\ndata: {\"text\":\"before\"}\n\n";
+            socket.write_all(format!("{:x}\r\n", first.len()).as_bytes()).unwrap();
+            socket.write_all(first).unwrap();
+            socket.write_all(b"\r\n").unwrap();
+            socket.flush().unwrap();
+            // The server's next write (live output or a heartbeat) may be later than the reader's
+            // timeout. That gap is an idle poll, never a broken connection.
+            thread::sleep(Duration::from_millis(600));
+            let second = b"event: terminal\ndata: {\"text\":\"live\"}\n\n";
+            socket.write_all(format!("{:x}\r\n", second.len()).as_bytes()).unwrap();
+            socket.write_all(second).unwrap();
+            socket.write_all(b"\r\n").unwrap();
+        });
+        let client = Client::new(format!("http://{address}")).unwrap();
+        let (mut stream, _stop) = TerminalStream::open(&client, "w", "t").unwrap();
+        assert_eq!(stream.next_frame().unwrap().unwrap().data, r#"{"text":"before"}"#);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut idle = false;
+        let frame = loop {
+            match stream.next_frame() {
+                Ok(Some(frame)) => break frame,
+                Ok(None) => idle = true,
+                Err(error) => panic!("a pause between chunks ended the stream: {error}"),
+            }
+            assert!(std::time::Instant::now() < deadline, "the second frame never arrived");
+        };
+        assert!(idle, "the reader polled through the pause");
+        assert_eq!(frame.data, r#"{"text":"live"}"#);
+        worker.join().unwrap();
+    }
+
     #[test]
     fn chunked_sse_never_leaks_framing_into_terminal_text() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -1,0 +1,11 @@
+[package]
+name = "awui-vt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "One Ghostty VT screen and input encoder for awui's native clients"
+
+[dependencies]
+# The same pinned engine Rune's terminal pane uses. The Rust API is unreleased; the pin is exact.
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c", default-features = false }

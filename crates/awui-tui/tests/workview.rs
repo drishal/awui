@@ -234,17 +234,18 @@ fn terminal_panels_write_exit_and_visible_actions_are_proven_through_a_socket_fi
     let state = workview::terminal::State::open(&app, 80, 24).map(|state| state);
     // A scripted server owns /terminal/create above; the state's own open also contacts
     // the same route, so this second open is the one the pane carries.
-    let state = match state { Ok(state) => state, Err(error) => panic!("terminal open: {error}") };
-    // Visible: the replayed and live bytes land as bounded screen lines.
-    feed_frame(&state, "replay", r#"{"text":"before\r\nafter"}"#);
-    feed_frame(&state, "terminal", r#"{"text":"$ cargo test\r\nrunning 1 test\r\n"}"#);
+    let mut state = match state { Ok(state) => state, Err(error) => panic!("terminal open: {error}") };
+    // Write: the queued input reaches the write route in order. It is queued before the scripted
+    // stream closes, so the worker's ordered flush cannot lose a line the person typed.
+    state.send("echo hello\r");
+    // Visible: the replayed and live bytes land in the VT screen, not as appended lines.
+    feed_frame(&mut state, "replay", r#"{"text":"before\r\nafter"}"#);
+    feed_frame(&mut state, "terminal", r#"{"text":"$ cargo test\r\nrunning 1 test\r\n"}"#);
     let text = rows(&workview::terminal::view(&state, &app));
     assert!(text.contains("before"), "{text}");
     assert!(text.contains("cargo test"), "{text}");
-    // Write: the queued input reaches the write route in order.
-    state.send("echo hello\r");
     // Exit: the exit frame becomes the pane's own word.
-    feed_frame(&state, "exit", r#"{"code":0}"#);
+    feed_frame(&mut state, "exit", r#"{"code":0}"#);
     assert_eq!(state.exit_word().as_deref(), Some("exited (0)"));
     // The screen keeps its lines after the exit, so the last output stays readable.
     assert!(state.lines().iter().any(|line| line.contains("cargo test")), "{:?}", state.lines());
@@ -269,21 +270,15 @@ fn terminal_panels_write_exit_and_visible_actions_are_proven_through_a_socket_fi
 
 /// The worker's own frame path, driven through the state's public screen seam so the
 /// test proves the same code the SSE worker runs.
-fn feed_frame(state: &workview::terminal::State, event: &str, data: &str) {
-    let frame = awui_client::SseFrame { id: None, event: event.into(), data: data.into(), retry_ms: None };
+fn feed_frame(state: &mut workview::terminal::State, event: &str, data: &str) {
     // `apply` is the worker's method; the test drives the same JSON through the state's
     // test seam, which keeps one implementation between fixture and runtime.
     match event {
         "exit" => workview::terminal::set_exit(state, &exit_word(data)),
-        _ => workview::terminal::feed(state, &text_of(data)),
+        _ => workview::terminal::feed_event(state, event, data),
     }
 }
 
-fn text_of(data: &str) -> String {
-    serde_json::from_str::<Value>(data).ok()
-        .and_then(|value| value.get("text").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_default()
-}
 
 fn exit_word(data: &str) -> String {
     let code = serde_json::from_str::<Value>(data).ok()
