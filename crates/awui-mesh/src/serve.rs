@@ -47,19 +47,18 @@ impl MeshService {
     pub fn with_binding(mut self, binding: Vec<u8>) -> Self { self.binding = binding; self }
 
     fn load(&self) -> Result<Settings, MeshError> { (self.settings)().map_err(|_| MeshError::new("internal_error", "internal error")) }
-    /// Forced mode is the SSH command's ceiling, never a widening or a way to replace
-    /// another key's pin. A same-UID caller must also hold the already-trusted signing key.
+    /// Forced mode pins the signed raw key under the forced command's name and policy.
+    /// An existing name never migrates to another key; ordinary policy resolution stays separate.
     fn policy(&self, loaded: &Settings, key: &[u8; 32], forced: Option<&ForcedPeer>) -> Result<(bool, String, Policy), MeshError> {
         let identity = loaded.pins.snapshot().map_err(|_| MeshError::new("internal_error", "internal error"))?;
         if let Some(forced) = forced {
-            let peers = PeerStore::new(&loaded.peers_file).read().map_err(|_| MeshError::new("internal_error", "internal error"))?;
-            let configured = crate::store::merge_peers(&loaded.settings.peers, &peers).into_iter().any(|peer| peer.name == forced.peer);
-            let trusted = identity.inbound.get(&node_id_of(key)).is_some_and(|pin| pin.name == forced.peer);
-            // An unsigned local prologue is not a pin request: no new identity gets authorized here.
-            if !configured || !trusted {
+            let named = identity.inbound.values().find(|pin| pin.name == forced.peer);
+            let public_key = crate::store::public_key_of(key);
+            if named.is_some_and(|pin| pin.public_key != public_key) {
                 return Ok((false, "none".into(), loaded.settings.policies.get("none").expect("built-in none policy").clone()));
             }
             let Some(policy) = loaded.settings.policies.get(&forced.policy) else { return Err(MeshError::new("denied", format!("no mesh policy named \"{}\" is configured here", forced.policy))); };
+            if named.is_none() { loaded.pins.set_inbound(*key, &forced.peer, &forced.policy, "forced", (self.clock)()).map_err(|_| MeshError::new("internal_error", "the forced peer pin could not be kept"))?; }
             return Ok((true, forced.policy.clone(), policy.clone()));
         }
         let Some(pin) = identity.inbound.get(&node_id_of(key)) else { return Ok((false, "none".into(), loaded.settings.policies.get("none").expect("built-in none policy").clone())); };
@@ -491,9 +490,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_forced_prologue_is_only_a_ceiling_over_the_same_pinned_configured_peer() {
+    async fn a_forced_prologue_tofu_pins_and_matches_the_same_raw_key() {
         let mut f = Fixture::new(1);
-        let index = f.peer("forced-worker", "worker");
+        f.pins = PinBook::new(f.root.join("state/forced-pins.json"));
+        let index = 0;
         let peer_entry = crate::store::PeerEntry { name: "forced-worker".into(), ssh: Some("worker.invalid".into()), docker: None, tls: None, ssh_opts: None, awui_path: None, engine: None, inbound_policy: None };
         crate::store::PeerStore::new(f.root.join("state/peers.json")).write(std::slice::from_ref(&peer_entry)).unwrap();
         let forced = Some(ForcedPeer { policy: "worker".into(), peer: "forced-worker".into() });
@@ -501,7 +501,7 @@ mod tests {
         let ok = MeshService::new(Arc::new(f.identities[0].clone()), "target-box".into(), f.root.clone(), Arc::new({ let pins = f.pins.clone(); let settings = configured.clone(); let path = f.root.join("state/peers.json"); move || Ok(Settings { settings:settings.clone(),pins:pins.clone(),peers_file:path.clone() }) })).with_discovery(f.host.clone());
         assert!(ok.policy(&Settings { settings: configured.clone(), pins: f.pins.clone(), peers_file: f.root.join("state/peers.json") }, f.identities[index].public_key(), forced.as_ref()).unwrap().0);
         assert!(!ok.policy(&Settings { settings: configured.clone(), pins: f.pins.clone(), peers_file: f.root.join("state/peers.json") }, &rand::random::<[u8;32]>(), forced.as_ref()).unwrap().0);
-        assert!(!ok.policy(&Settings { settings: configured.clone(), pins: f.pins.clone(), peers_file: f.root.join("state/peers.json") }, f.identities[index].public_key(), Some(&ForcedPeer { policy: "worker".into(), peer: "any".into() })).unwrap().0);
+        assert_eq!(f.pins.snapshot().unwrap().inbound.get(&crate::identity::node_id_of(f.identities[index].public_key())).unwrap().public_key, crate::store::public_key_of(f.identities[index].public_key()));
         let initial = f.pins.snapshot().unwrap();
         assert_eq!(f.pins.snapshot().unwrap().inbound.len(), initial.inbound.len(), "the exclusion path never TOFU-pins");
         assert!(ok.discovery.available("fake").await);
