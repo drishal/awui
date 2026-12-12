@@ -18,8 +18,15 @@ rand.workspace = true
 ring = { version = "0.17", features = ["std"] }
 hkdf = "0.12"
 hmac.workspace = true
+thiserror.workspace = true
+# A dedicated X.509 envelope carries no mesh identity key. The signed handshake
+# remains the node check; rustls still verifies the TLS certificate signature.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 signal-hook = "0.3"
 
 [target.'cfg(unix)'.dev-dependencies]
