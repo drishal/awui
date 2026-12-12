@@ -847,7 +847,7 @@ fn real_transcript(s: &State, reserve: f32) -> El {
             crate::TRANSCRIPT_OFFSET_Y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
             crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
         })
-        .child(crate::chat_ui::turns(s));
+        .child(turns_face(s));
     // A column, so the scroller's `grow` is a share of a bounded height and it clips to it.
     let stage = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).items_center().child(scroll);
     if s.turns.len() < RAIL_MIN_PROMPTS {
@@ -855,6 +855,24 @@ fn real_transcript(s: &State, reserve: f32) -> El {
     }
     // The rail sits outside the scroller so it does not scroll away; centring the pair keeps the column put.
     row().w_full().grow(1.0).min_h(0.0).items_center().child(stage.h_full()).child(turn_rail(s))
+}
+
+/// The chosen session's arriving turns fade in on the curves every surface shares (the web's
+/// whole-surface swap is its view transition; this is the native one), wrapped and keyed per chat
+/// so a swap replays the entrance instead of reusing the old column. The scroller keeps its
+/// `transcript` key, so find hits, reveals and jump-to-latest keep their scope. The runtime's
+/// motion gate shortens the fade under Reduce Motion.
+fn turns_face(s: &State) -> El {
+    let key = match &s.session {
+        Some(session) => format!("turns-{}", session.chat_id),
+        None => "turns".to_string(),
+    };
+    col()
+        .key(key)
+        .w_full()
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, theme::LEAVE)
+        .child(crate::chat_ui::turns(s))
 }
 
 fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
