@@ -62,10 +62,20 @@ async fn closed_native_codex_sessions_feed_usage_without_being_rewritten() {
     }).to_string()).unwrap();
     // Run the real adapter against the stand-in's isolated account, never the developer's CLI.
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
-    let launch = awui_core::user_config::LaunchSetting { command: Some("node".to_string()), args: Vec::new(), env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), root.join("codex-recorder.json").to_string_lossy().to_string())]) };
-    let mut adapter = awui_harness::codex::CodexAdapter::with_launch(Some(&launch));
-    adapter.args = vec![fixture.to_string_lossy().to_string(), "app-server".to_string()];
+    // Discovery runs this synthetic CLI's `--version`. RPC invocations must instead
+    // run `node fake-codex.mjs app-server`: a direct `fake-codex.mjs app-server`
+    // also works, but `node` alone is not a Codex CLI so limits skip discovery.
+    let fake_cli = root.join("fake-codex");
+    std::fs::write(&fake_cli, format!("#!/bin/sh\nexec node '{}' \"$@\"\n", fixture.display())).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let launch = awui_core::user_config::LaunchSetting { command: Some(fake_cli.to_string_lossy().into_owned()), args: Vec::new(), env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), root.join("home/.codex").to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), root.join("codex-recorder.json").to_string_lossy().to_string())]) };
+    let adapter = awui_harness::codex::CodexAdapter::with_launch(Some(&launch));
     let status = adapter.status();
+
     let settings = read_user_config(Some(&root.join("config"))).unwrap();
     let config = load_config(&env, settings.as_ref().map(|read| &read.config)).unwrap();
     let chats = Arc::new(Chats::new()); chats.set_self();

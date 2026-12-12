@@ -74,6 +74,7 @@ impl Limits {
         let at = { self.current.lock().ok().and_then(|held| held.at) };
         let stale = at.is_none_or(|at| (self.clock)() - at > POLL_MS);
         if !refresh && !stale { return self.view(); }
+
         if let Ok(guard) = self.poll.clone().try_lock_owned() {
             if stale && at.is_some() && !refresh {
                 let service = Arc::downgrade(self);
@@ -99,10 +100,13 @@ impl Limits {
         self.view()
     }
     /// Native startup warming is never required outside a live Tokio runtime.
+    /// The initial shared read finishes before the app can answer a request. A
+    /// stale later ordinary read goes to the same background poll instead of blocking;
+    /// this call is one bounded synchronous adapter boundary, not an unjoined future.
     pub fn warm(self: &Arc<Self>, adapters: Arc<[Arc<dyn awui_harness::types::Adapter>]>) {
         if tokio::runtime::Handle::try_current().is_err() { return; }
         let service = self.clone();
-        drop(tokio::spawn(async move { let _ = service.get_refresh(adapters, false).await; }));
+        awui_harness::jsonrpc::block_on(async move { let _ = service.get_refresh(adapters, false).await; });
     }
     pub fn view(&self) -> LimitsView {
         let held = self.current.lock().ok();
