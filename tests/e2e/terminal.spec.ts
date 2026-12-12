@@ -387,3 +387,40 @@ test("the frame stays transparent over a dark app when the OS is light", async (
     await expect(page.getByRole("region", { name: /^Terminal for / })).toBeHidden();
   }
 });
+
+test("a linked computer's terminal sends the computers create contract", async ({ page }) => {
+  // The linked-computer list is the panel's source now, not the retired mesh. The
+  // create body must name the computer, its folder, and one stable request id; the
+  // old peer fields never cross the wire.
+  await page.route("**/api/computers", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ computers: [{
+      id: "desk1234", name: "Desk", nickname: null, state: "online", paused: false,
+      grant: { level: "see_sessions", folders: [], harnesses: [], ceiling: null, maxTasks: null, askFirst: false },
+      outboundGrant: { level: "full_control", folders: ["/work"], harnesses: [], ceiling: "auto_edit", maxTasks: 4, askFirst: false },
+      createdAt: 0, lastSeen: null,
+    }] }),
+  }));
+  let created: Record<string, unknown> | null = null;
+  await page.route("**/api/workspaces/*/terminal", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (typeof body.computer !== "string") return route.continue();
+    created = body;
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "term-desk-e2e", createdAt: Date.now() }) });
+  });
+  await openTerminal(page);
+  const panel = page.getByRole("region", { name: /^Terminal for / });
+  await panel.getByRole("button", { name: "New terminal on…", exact: true }).click();
+  await panel.getByRole("menuitem", { name: "New terminal on Desk", exact: true }).click();
+  await panel.getByLabel("folder on Desk").fill("/work");
+  await panel.getByRole("button", { name: "Open", exact: true }).click();
+  await expect.poll(() => created).not.toBeNull();
+  const body = created as unknown as Record<string, unknown>;
+  expect(body.computer).toBe("desk1234");
+  expect(body.computerCwd).toBe("/work");
+  expect(body.clientRequestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(body.peer).toBeUndefined();
+  expect(body.peerCwd).toBeUndefined();
+});

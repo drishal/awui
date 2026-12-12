@@ -287,6 +287,11 @@ pub async fn start(State(state):State<AppState>,Path((cid,_workspace)):Path<(Str
     let body=match remote_body(req,1024*1024).await{Ok((body,_))=>body,Err(response)=>return response};
     let request:SessionOpenRequest=match serde_json::from_value(body.clone()){Ok(request)=>request,Err(error)=>return error_response(StatusCode::BAD_REQUEST,"invalid_request",&error.to_string(),None)};
     let record=match service.record_remote(&cid){Ok(record)=>record,Err(error)=>return error.into_response()};
+    // Starting a chat runs there: the target's grant to us (outbound) is the level that
+    // decides, never the grant this computer gave it here. The target enforces it again.
+    if !record.outbound_grant.as_ref().is_some_and(|grant|grant.allows(Capability::SessionsWrite)) {
+        return error_response(StatusCode::FORBIDDEN,"sessions_not_granted","This linked computer does not allow starting chats from here",None);
+    }
     match service.call::<_,SessionOpenResponse>(&record.fingerprint,LinkMethod::SessionOpen,&request).await {
         Ok(response)=>{
             let Some(session)=response.session_id.clone()else{return error_response(StatusCode::BAD_GATEWAY,"no_session","The target could not identify its session",None)};

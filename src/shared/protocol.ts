@@ -1871,23 +1871,27 @@ export const worktreeCreateSchema = z.object({
 /** Trust one version of a project's `awui.yml`, named by the hash the picker was shown. */
 export const projectConfigTrustSchema = z.object({ hash: z.string().regex(/^[0-9a-f]{16}$/) });
 /**
- * Opening one terminal (P3): locally unless `peer` names a mesh peer, in which
- * case `peerCwd` is where it runs on that peer, resolved through the peer's own
- * policy roots. The two go together, and every spawn detail beyond them stays
- * the machine's own — no command, shell, or env field exists at all.
+ * Opening one terminal (P3): locally unless `computer` names a linked computer, in which
+ * case `computerCwd` is where it runs there, resolved through that computer's own folder
+ * grant. The two go together, and every spawn detail beyond them stays the machine's own —
+ * no command, shell, or env field exists at all. `clientRequestId` is one stable id for a
+ * retried open, so the target reuses the shell instead of starting a second one.
  */
 export const terminalCreateSchema = z
   .object({
     cols: z.number().int().min(10).max(400).default(100),
     rows: z.number().int().min(4).max(120).default(30),
-    /** The configured mesh peer to open the terminal on; absent means this machine. */
-    peer: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional(),
-    /** The cwd on that peer, an existing folder inside its policy's roots. */
-    peerCwd: z.string().trim().min(1).max(4096).refine((value) => !/[\u0000\n\r]/.test(value)).optional(),
+    /** A linked computer's id from GET /api/computers; absent means this machine. */
+    computer: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional(),
+    /** The cwd on that computer, an existing folder inside its granted folders. */
+    computerCwd: z.string().trim().min(1).max(4096).refine((value) => !/[\u0000\n\r]/.test(value)).optional(),
+    /** One retried open's stable id (8-128 letters, digits, `_ . : -`). */
+    clientRequestId: z.string().min(8).max(128).regex(/^[A-Za-z0-9._:-]+$/).optional(),
   })
   .strict()
-  .refine((value) => (value.peer === undefined) === (value.peerCwd === undefined), { message: "peer and peerCwd go together" });
-/** Resizing one terminal: no peer fields, the terminal's id already says which machine it is on. */
+  .refine((value) => (value.computer === undefined) === (value.computerCwd === undefined), { message: "computer and computerCwd go together" })
+  .refine((value) => value.clientRequestId === undefined || value.computer !== undefined, { message: "clientRequestId goes with computer" });
+/** Resizing one terminal: no computer fields, the terminal's id already says which machine it is on. */
 export const terminalResizeSchema = z.object({ cols: z.number().int().min(10).max(400), rows: z.number().int().min(4).max(120) }).strict();
 export { TERMINAL_WRITE_MAX } from "./terminal-limits.js";
 export const terminalWriteSchema = z.object({ data: z.string().max(TERMINAL_WRITE_MAX) });

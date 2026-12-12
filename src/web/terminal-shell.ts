@@ -14,19 +14,21 @@ interface TerminalStart {
   method: "start";
   workspace: { id: string; path: string; name: string };
   /**
-   * A peer terminal (P3): the panel relays the configured peer it chose, and
-   * the create POST carries it; the peer's own policy decides. Absent for this
+   * A linked-computer terminal (P3): the panel relays the computer it chose, and
+   * the create POST carries it; that computer's grant decides. Absent for this
    * machine's own terminal.
    */
-  peer?: string;
-  peerCwd?: string;
+  computer?: string;
+  computerCwd?: string;
+  clientRequestId?: string;
   theme: SurfaceTheme;
 }
 interface TerminalMessage {
   method: string;
   workspace?: TerminalStart["workspace"];
-  peer?: TerminalStart["peer"];
-  peerCwd?: TerminalStart["peerCwd"];
+  computer?: TerminalStart["computer"];
+  computerCwd?: TerminalStart["computerCwd"];
+  clientRequestId?: TerminalStart["clientRequestId"];
   theme?: TerminalStart["theme"];
   message?: unknown;
 }
@@ -143,12 +145,12 @@ window.addEventListener("message", async (event) => {
     workspaceId = value.workspace.id;
     parent.postMessage({ method: "connecting" }, window.location.origin);
     try {
-      // The create body names the peer only when the start message did: the
-      // local terminal and a peer terminal share the one route, and the fields
-      // are the only thing that tells them apart.
+      // The create body names the linked computer only when the start message did:
+      // the local terminal and a linked one share the one route, and the fields are
+      // the only thing that tells them apart.
       // Fit first, so the pty is created at the grid the frame will show instead of a default size.
       const grid = surface.fit();
-      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/terminal`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cols: grid.cols, rows: grid.rows, ...(value.peer ? { peer: value.peer, ...(value.peerCwd ? { peerCwd: value.peerCwd } : {}) } : {}) }) });
+      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/terminal`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cols: grid.cols, rows: grid.rows, ...(value.computer ? { computer: value.computer, computerCwd: value.computerCwd, clientRequestId: value.clientRequestId } : {}) }) });
       if (!response.ok) throw new Error((await response.json()) as string);
       const created = (await response.json()) as Created;
       identifier = created.id;

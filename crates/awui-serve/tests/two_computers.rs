@@ -1057,6 +1057,18 @@ async fn linked_terminal_echo_caps_and_typed_lifecycle(){
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_see_sessions_outbound_grant_refuses_a_terminal_before_the_target(){
+    let computers=l11_fixture("term-outbound",false).await;
+    let workspace=l11_workspace(&computers.a,&computers.root.join("b/allowed")).await;
+    let peer=computers.a_client.computers().unwrap().computers.first().unwrap().id.clone();
+    let target=awui_client::RemoteTerminalTarget{computer:peer.clone(),cwd:computers.root.join("b/allowed").to_string_lossy().into_owned(),client_request_id:Some("term-outbound-key".into())};
+    computers.a_client.async_patch_computer(&peer,&ComputerPatch{remote_grant:Some(awui_client::GrantPatch{level:Some(ComputerLevel::SeeSessions),..Default::default()}),..Default::default()}).await.unwrap();
+    let error=computers.a_client.terminal_create_remote(&workspace,&target,80,24).unwrap_err();
+    assert!(error.to_string().contains("grant"),"a see-sessions outbound grant opened a terminal: {error}");
+    assert_eq!(l11_spawn_count(&computers),0,"a refused linked terminal started a PTY");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn linked_terminal_ask_denial_and_grants_never_spawn(){
     let computers=l11_fixture("denial",true).await;
     let workspace=l11_workspace(&computers.a,&computers.root.join("b/allowed")).await;

@@ -2049,9 +2049,11 @@ export async function createApp(deps: AppDeps) {
     if (!deps.terminals) throw new ChatError(404, "terminal_off", "The interactive terminal is not wired on this server");
     const ws = await workspaces.get(req.params.id);
     const input = body(terminalCreateSchema, req);
-    // A create that names a peer opens the terminal on that peer (P3): the same
-    // route, the same owner auth, the terminal just lives on another machine.
-    const peerInput = input.peer !== undefined && input.peerCwd !== undefined ? { peer: input.peer, peerCwd: input.peerCwd } : undefined;
+    // A create that names a linked computer opens the terminal there (P3): the same
+    // route, the same owner auth, the terminal just lives on another machine. The
+    // retained mesh's own words are still peer/peerCwd until that server is removed;
+    // clientRequestId belongs to the native route and is accepted here unchanged.
+    const peerInput = input.computer !== undefined && input.computerCwd !== undefined ? { peer: input.computer, peerCwd: input.computerCwd } : undefined;
     const session = await deps.terminals.create(ws, input.cols, input.rows, peerInput);
     res.status(201).json(session);
   });

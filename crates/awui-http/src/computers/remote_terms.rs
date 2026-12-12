@@ -96,13 +96,25 @@ pub(crate) struct RemoteOpen {
 fn default_cols() -> u16 { 100 }
 fn default_rows() -> u16 { 30 }
 
-pub(crate) fn wants_remote(body: &Value) -> bool { body.get("computer").is_some() }
+/// Any linked-terminal field makes this a linked create: a stray `computerCwd` or
+/// `clientRequestId` without `computer` is refused by `RemoteOpen`, never silently
+/// opened as a local terminal.
+pub(crate) fn wants_remote(body: &Value) -> bool {
+    ["computer", "computerCwd", "clientRequestId"].iter().any(|key| body.get(*key).is_some())
+}
 
 pub(crate) async fn create(state: &AppState, body: Value) -> Result<(String, i64), Response> {
     let request: RemoteOpen = serde_json::from_value(body).map_err(|_| invalid("The linked terminal selection is invalid"))?;
     if !(10..=400).contains(&request.cols) || !(4..=120).contains(&request.rows) || request.computer.is_empty() || request.computer_cwd.len() > 4096 { return Err(invalid("A linked terminal needs a computer, target folder, and valid grid")); }
     let service = service(state)?;
     let computer = service.resolve_remote(&request.computer).map_err(ComputerError::into_response)?;
+    // The target enforces this again; refusing here gives a clean 403 and never dials
+    // a computer whose grant to us does not include terminals.
+    let record = service.local_record(&computer).ok_or_else(|| ComputerError::new(axum::http::StatusCode::NOT_FOUND, "computer_not_found", "No such linked computer").into_response())?;
+    if record.paused { return Err(ComputerError::new(axum::http::StatusCode::CONFLICT, "computer_paused", "This linked computer is paused").into_response()); }
+    if !record.outbound_grant.as_ref().is_some_and(|grant| grant.allows(Capability::TermOpen)) {
+        return Err(ComputerError::new(axum::http::StatusCode::FORBIDDEN, "not_granted", "This linked computer has not granted terminals from here").into_response());
+    }
     let opened = service.call::<_, TermOpenResponse>(&computer, LinkMethod::TermOpen, &TermOpenRequest { cwd: request.computer_cwd, cols: request.cols, rows: request.rows, client_request_id: request.client_request_id }).await.map_err(ComputerError::into_response)?;
     let terminal = RemoteTerminal::new(computer, opened.term_id, opened.created_at);
     state.remote_terminals().lock().unwrap_or_else(|error| error.into_inner()).insert(terminal)
