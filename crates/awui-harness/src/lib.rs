@@ -47,6 +47,7 @@ pub mod tool_launch;
 pub mod types;
 pub mod claude;
 pub mod codex;
+pub mod codex_socket;
 pub mod codex_transcript;
 pub mod claude_sessions;
 

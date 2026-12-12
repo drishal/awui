@@ -11,8 +11,61 @@ use std::io::Read;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::codex_socket::SocketClient;
 use crate::jsonrpc::{Client as RpcClient, In};
 use crate::types::{Adapter, Capabilities, DeltaField, HarnessEvent, InteractionRequest, LiveChat, NoticeLevel, OpenChat, SessionRow};
+
+/// One chat's connection to Codex: the stdio app-server child this process spawned, or the
+/// managed daemon's WebSocket when the home advertises a control socket. Both speak the same
+/// JSON-RPC shape, so the adapter's event fold and every call site are one seam; the daemon
+/// path never spawns a second `codex app-server` for a home that already has one.
+#[derive(Clone)]
+enum Transport {
+    Stdio(Arc<RpcClient>),
+    Managed(Arc<SocketClient>),
+}
+impl Transport {
+    fn stdio_detached() -> Arc<Transport> { Arc::new(Transport::Stdio(RpcClient::detached())) }
+    async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        match self {
+            Transport::Stdio(client) => client.call(method, params).await,
+            Transport::Managed(client) => client.call(method, params).await,
+        }
+    }
+    /// A bounded handshake or discovery call, distinct from a model turn that may run for hours.
+    async fn call_with_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        match self {
+            Transport::Stdio(client) => client.call_with_timeout(method, params, timeout).await,
+            Transport::Managed(client) => client.call_with_timeout(method, params, timeout).await,
+        }
+    }
+    fn respond(&self, id: &Value, result: Value) {
+        match self {
+            Transport::Stdio(client) => client.respond(id, result),
+            Transport::Managed(client) => client.respond(id, result),
+        }
+    }
+    fn refuse(&self, id: &Value, method: &str) {
+        match self {
+            Transport::Stdio(client) => client.refuse(id, method),
+            Transport::Managed(client) => client.refuse(id, method),
+        }
+    }
+    fn on_exit(&self, callback: Arc<dyn Fn() + Send + Sync>) {
+        match self {
+            Transport::Stdio(client) => client.on_exit(callback),
+            Transport::Managed(client) => client.on_exit(callback),
+        }
+    }
+    /// End this chat's connection. The stdio child dies with the process; the managed path
+    /// closes only this client's socket — the daemon is a foreign process and never a kill.
+    fn kill(&self) {
+        match self {
+            Transport::Stdio(client) => client.kill(),
+            Transport::Managed(client) => client.kill(),
+        }
+    }
+}
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const MODEL_CACHE: Duration = Duration::from_secs(300);
@@ -111,7 +164,7 @@ enum RequestKind {
     Question { remaining: Vec<(String, Value)>, answered: HashMap<String, String> },
 }
 pub struct CodexChat {
-    client: Arc<RpcClient>,
+    client: Arc<Transport>,
     state: Arc<Mutex<State>>,
     requests: Arc<Mutex<HashMap<String, (Value, RequestKind)>>>,
     events: UnboundedSender<HarnessEvent>,
@@ -120,10 +173,12 @@ pub struct CodexChat {
     file: Arc<Mutex<Option<PathBuf>>>,
     detached: bool,
     disposed: Arc<std::sync::atomic::AtomicBool>,
+    /// Set once the start/resume call has answered: the only proof this chat ever owned its thread.
+    ready: Arc<std::sync::atomic::AtomicBool>,
 }
 impl CodexChat {
     fn detached(events: UnboundedSender<HarnessEvent>) -> Self {
-        Self { client: RpcClient::detached(), state: Arc::new(Mutex::new(State::default())), requests: Default::default(), events, cwd: PathBuf::new(), home: PathBuf::new(), file: Default::default(), detached: true, disposed: Arc::new(std::sync::atomic::AtomicBool::new(true)) }
+        Self { client: Transport::stdio_detached(), state: Arc::new(Mutex::new(State::default())), requests: Default::default(), events, cwd: PathBuf::new(), home: PathBuf::new(), file: Default::default(), detached: true, disposed: Arc::new(std::sync::atomic::AtomicBool::new(true)), ready: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
     }
     fn thread(&self) -> String { self.state.lock().map(|state| state.thread.clone()).unwrap_or_default() }
     fn call(&self, method: &'static str, fields: Value, on_error: bool) {
@@ -149,7 +204,13 @@ impl CodexChat {
 }
 
 impl LiveChat for CodexChat {
-    fn native_id(&self) -> String { self.thread() }
+    fn native_id(&self) -> String {
+        // The resume preset names the thread before the handshake answers, and a failed start
+        // never owned it: only a completed start/resume publishes the id, so a repeated reopen
+        // cannot map a chat to a thread whose writer it never became.
+        if !self.ready.load(std::sync::atomic::Ordering::SeqCst) { return String::new(); }
+        self.thread()
+    }
     fn history(&self) -> Vec<Value> {
         let client = Arc::clone(&self.client); let fallback = self.thread(); let id = fallback.clone();
         if id.is_empty() { return Vec::new(); }
@@ -347,6 +408,18 @@ impl LiveChat for CodexChat {
     fn raw_tool_names(&self) -> bool { true }
     fn dispose(&self) {
         self.disposed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ready = self.ready.load(std::sync::atomic::Ordering::SeqCst);
+        // Codex 0.177 serializes per-thread writers through its own locks: a child killed while
+        // it still holds the writer makes the next open's `thread/resume` fail with "already has
+        // an active writer". Unsubscribing first hands the writer back, and the kill's own wait
+        // keeps a quick reopen from racing the old child's teardown.
+        if ready && !self.thread().is_empty() {
+            let client = Arc::clone(&self.client);
+            let id = self.thread();
+            let _ = crate::jsonrpc::block_on(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(5), client.call("thread/unsubscribe", json!({ "threadId": id }))).await;
+            });
+        }
         self.client.kill();
     }
 }
@@ -355,7 +428,7 @@ fn qid_from_request(id: &str) -> String {
     id.split_once(':').map(|(_, qid)| qid).unwrap_or(id).to_string()
 }
 
-async fn refresh_queue(client: &Arc<RpcClient>, state: &Arc<Mutex<State>>, events: &UnboundedSender<HarnessEvent>, id: &str) {
+async fn refresh_queue(client: &Arc<Transport>, state: &Arc<Mutex<State>>, events: &UnboundedSender<HarnessEvent>, id: &str) {
     let Ok(list) = client.call("thread/queue/list", json!({ "threadId": id })).await else { return; };
     let queue = list.get("data").and_then(Value::as_array).into_iter().flatten().map(|entry| entry.get("input").and_then(Value::as_array).into_iter().flatten().filter_map(|input| input.get("text").and_then(Value::as_str)).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")).collect::<Vec<_>>();
     if let Ok(mut state) = state.lock() { state.queue = queue.clone(); }
@@ -558,9 +631,10 @@ fn bump_usage(state: &mut State, key: &str) {
     usage[key] = json!(usage.get(key).and_then(Value::as_u64).unwrap_or(0) + 1);
 }
 
-/// Metadata calls use one child rather than spawning a fresh app-server per listing refresh.
-/// The guarded adapter lock is released before every blocking RPC.
-struct Probe { client: Arc<RpcClient>, used: i64 }
+/// Metadata calls use one connection rather than spawning a fresh app-server per listing
+/// refresh: the home's managed daemon WebSocket when it has one, else a stdio child this
+/// process owns. The guarded adapter lock is released before every blocking RPC.
+struct Probe { client: Arc<Transport>, used: i64 }
 fn codex_window_label(minutes: i64) -> String {
     if minutes <= 0 { return "limit".to_string() }
     if minutes < 60 { return format!("{minutes} minutes") }
@@ -623,13 +697,17 @@ pub struct CodexAdapter {
     files: Mutex<HashMap<String, PathBuf>>,
     probe_idle: Duration,
     limits_cache: Mutex<Option<(i64, Value)>>,
+    /// When the last catalog probe failed, so a failed listing is remembered without repeating it.
+    catalog_miss: Mutex<Option<i64>>,
+    /// Why the managed daemon's last handshake failed, so a status says what did not answer.
+    probe_error: Mutex<Option<String>>,
 }
 impl Default for CodexAdapter { fn default() -> Self { Self::new() } }
 impl CodexAdapter {
     pub fn new() -> Self {
         let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
         let program = std::env::var("CODEX_BIN").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "codex".to_string());
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default() }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program, args: vec!["app-server".to_string()], env: Default::default(), home, probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default() }
     }
     pub fn with_launch(launch: Option<&awui_core::user_config::LaunchSetting>) -> Self {
         let mut adapter = Self::new();
@@ -641,31 +719,42 @@ impl CodexAdapter {
     }
     fn own(&self, key: &str) -> Option<String> { self.env.0.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty()) }
     fn agent_home(&self) -> PathBuf { self.own("CODEX_HOME").or_else(|| std::env::var("CODEX_HOME").ok()).map(PathBuf::from).unwrap_or_else(|| self.home.join(".codex")) }
-    fn probe_connection(&self) -> Arc<RpcClient> {
+    fn probe_connection(&self) -> Arc<Transport> {
         // Never drop the adapter's cached process while its guard is held.
         let cached = self.probe.lock().ok().and_then(|probe| probe.as_ref().map(|probe| Arc::clone(&probe.client)));
-        if let Some(client) = cached { return client; }
-        let Ok((client, mut incoming)) = RpcClient::spawn_with_env(&self.program, &self.args, &self.home, &crate::launch::child_env(&self.env.0)) else {
-            return RpcClient::detached();
-        };
-        let respond = Arc::clone(&client);
-        tokio::spawn(async move {
-            while let Some(frame) = incoming.recv().await {
-                if let In::Request { id, method, .. } = frame {
-                    if method == "currentTime/read" { respond.respond(&id, json!({ "currentTimeAt": now_seconds() })); }
-                    else { respond.refuse(&id, &method); }
+        if let Some(client) = cached {
+            // A managed daemon's socket can close under it (the daemon restarts); a cached
+            // closed connection must not answer a later call with an instant error, so the
+            // cache drops it and the next probe reconnects. The stdio child has no such edge.
+            if let Transport::Managed(socket) = client.as_ref() {
+                if !socket.closed() {
+                    return client;
                 }
+                if let Ok(mut probe) = self.probe.lock() { *probe = None; }
+            } else {
+                return client;
             }
-        });
-        {
-            let initialized = client.call("initialize", json!({ "clientInfo": { "name": "awui", "title": "awui", "version": env!("CARGO_PKG_VERSION") }, "capabilities": { "experimentalApi": true } }));
-            crate::jsonrpc::block_on(initialized).ok();
         }
+        // The home's managed daemon is the first choice: one client of the daemon's own writer
+        // locks, no second `codex app-server` process for a home that already has one. A failed
+        // handshake is reported, never a fallback child racing the daemon's metadata store.
+        let transport = if let Some(managed) = self.managed_probe() {
+            managed
+        } else {
+            let Ok((client, incoming)) = RpcClient::spawn_with_env(&self.program, &self.args, &self.home, &crate::launch::child_env(&self.env.0)) else {
+                return Transport::stdio_detached();
+            };
+            let transport = Arc::new(Transport::Stdio(client));
+            spawn_probe_responder(Arc::clone(&transport), incoming);
+            initialize_transport(&transport);
+            if let Ok(mut held) = self.probe_error.lock() { *held = None; }
+            transport
+        };
         let mut holder = self.probe.lock().map_err(|_| "the probe state is poisoned");
         if let Ok(ref mut holder) = holder && holder.is_none() {
-            **holder = Some(Probe { client: Arc::clone(&client), used: now_ms() });
+            **holder = Some(Probe { client: Arc::clone(&transport), used: now_ms() });
             let shared = Arc::clone(&self.probe);
-            let watched = Arc::clone(&client);
+            let watched = Arc::clone(&transport);
             let idle = self.probe_idle;
             tokio::spawn(async move {
                 tokio::time::sleep(idle).await;
@@ -676,21 +765,47 @@ impl CodexAdapter {
             });
         }
         drop(holder);
-        client
+        transport
+    }
+    /// The home's managed daemon connection. `None` when the home has no control socket; a
+    /// failed handshake is returned as a detached transport, so no second writer child is
+    /// started and the status can say what did not answer.
+    fn managed_probe(&self) -> Option<Arc<Transport>> {
+        match crate::codex_socket::attach(&self.agent_home()) {
+            Ok(Some((client, incoming))) => {
+                let transport = Arc::new(Transport::Managed(client));
+                spawn_probe_responder(Arc::clone(&transport), incoming);
+                initialize_transport(&transport);
+                if let Ok(mut held) = self.probe_error.lock() { *held = None; }
+                Some(transport)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                if let Ok(mut held) = self.probe_error.lock() { *held = Some(error); }
+                Some(Arc::new(Transport::Stdio(RpcClient::detached())))
+            }
+        }
     }
     fn probe_call(&self, method: &str, params: Value) -> Result<Value, String> {
         let client = self.probe_connection();
         // Synchronous listings and chat opens also come in on ordinary Tokio workers. The scoped
         // wait keeps that worker available to the child reader and holds no adapter lock during I/O.
-        let result = crate::jsonrpc::block_on(tokio::time::timeout(Duration::from_secs(20), client.call(method, params)))
-            .map_err(|_| format!("codex did not answer {method}"))?.map_err(|error| error.to_string());
+        let result = crate::jsonrpc::block_on(client.call_with_timeout(method, params, Duration::from_secs(20)))
+            .map_err(|error| error.to_string());
         if let Ok(mut probe) = self.probe.lock() { if let Some(probe) = probe.as_mut() { probe.used = now_ms(); } }
 
         result
     }
     fn catalog(&self) -> Option<Catalog> {
         if let Some(catalog) = self.catalog.lock().ok()?.clone().filter(|catalog| now_ms() - catalog.at < MODEL_CACHE.as_millis() as i64) { return Some(catalog); }
-        let raw = self.probe_call("model/list", json!({ "includeHidden": false })).ok()?;
+        // A failed probe is cached briefly too: a status call per sidebar refresh would otherwise
+        // spawn one child per render, and a chat opened while the CLI answers would still seed
+        // an empty list. The negative cache keeps the honest warning without the repeated child.
+        if let Some(at) = self.catalog_miss.lock().ok()?.as_ref().copied().filter(|at| now_ms() - at < MODEL_CACHE.as_millis() as i64) { let _ = at; return None; }
+        let raw = match self.probe_call("model/list", json!({ "includeHidden": false })) {
+            Ok(raw) => raw,
+            Err(_) => { if let Ok(mut held) = self.catalog_miss.lock() { *held = Some(now_ms()); } return None; }
+        };
         let models = raw.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(model_info).collect::<Vec<_>>();
         let config = self.probe_call("config/read", json!({})).ok();
         let effective = config.as_ref().and_then(|config| config.get("config")).unwrap_or(&Value::Null);
@@ -699,6 +814,7 @@ impl CodexAdapter {
         let chosen = if !configured.is_empty() && models.iter().any(|model| model.get("key").and_then(Value::as_str) == Some(&configured)) { configured.clone() } else { default_model };
         let catalog = Catalog { models, configured, default_model: chosen, default_effort: effective.get("model_reasoning_effort").and_then(Value::as_str).map(str::to_string), at: now_ms() };
         if let Ok(mut held) = self.catalog.lock() { *held = Some(catalog.clone()); }
+        if let Ok(mut miss) = self.catalog_miss.lock() { *miss = None; }
         Some(catalog)
     }
     fn session_file(&self, native_id: &str) -> Option<PathBuf> {
@@ -711,6 +827,9 @@ impl CodexAdapter {
     fn launch_args(&self, options: &OpenChat) -> Vec<String> {
         let mut args = self.args.clone();
         let value = |key: &str| options.tool_env.as_ref().into_iter().flatten().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty());
+        // The render extension reaches the chat through this chat's own `-c mcp_servers…` args
+        // when the native thread config is not used, and through `thread/start`'s `config`
+        // otherwise: one per-chat token pair, never the parent process's variables.
         if let (Some(url), Some(token)) = (value("AWUI_RENDER_URL"), value("AWUI_RENDER_TOKEN")) {
             let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/render-html-mcp.mjs").to_string_lossy().to_string();
             let node = std::env::var("NODE").unwrap_or_else(|_| "node".to_string());
@@ -724,10 +843,33 @@ impl CodexAdapter {
         }
         args
     }
-    fn open_spawn(&self, resume: Option<&str>, cwd: &Path, options: &OpenChat, client: Arc<RpcClient>, events: UnboundedSender<HarnessEvent>, mut incoming: tokio::sync::mpsc::UnboundedReceiver<In>, catalog: Option<Catalog>) -> CodexChat {
+    /// The per-thread `config` a start/resume call carries: this chat's own MCP servers as
+    /// overrides, merged over the stored config by Codex. An absent pair stays inert, and the
+    /// unspecified servers the user's own config holds are never cleared — a resume without
+    /// tools passes no `config` at all, so the daemon keeps every stored server.
+    fn thread_config(&self, options: &OpenChat) -> Option<Value> {
+        let mut servers = serde_json::Map::new();
+        let value = |key: &str| options.tool_env.as_ref().into_iter().flatten().find(|(name, _)| name == key).map(|(_, value)| value.clone()).filter(|value| !value.is_empty());
+        if let (Some(url), Some(token)) = (value("AWUI_RENDER_URL"), value("AWUI_RENDER_TOKEN")) {
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/render-html-mcp.mjs").to_string_lossy().to_string();
+            servers.insert("awui".to_string(), json!({ "command": std::env::var("NODE").unwrap_or_else(|_| "node".to_string()), "args": [script.to_string()], "env": { "AWUI_RENDER_URL": url, "AWUI_RENDER_TOKEN": token } }));
+        }
+        if let Some(tools) = crate::tool_launch::Tools::from_env(options.tool_env.as_deref().unwrap_or_default()) {
+            servers.insert("awui-orchestrate".to_string(), json!({
+                "command": crate::tool_launch::awui_program(),
+                "args": ["mcp"],
+                "env": { "AWUI_ORCH_TOKEN": tools.token, "AWUI_ORCH_URL": tools.url },
+            }));
+        }
+        if servers.is_empty() { return None; }
+        Some(json!({ "mcp_servers": servers }))
+    }
+    fn open_spawn(&self, resume: Option<&str>, cwd: &Path, options: &OpenChat, client: Arc<Transport>, events: UnboundedSender<HarnessEvent>, mut incoming: tokio::sync::mpsc::UnboundedReceiver<In>, catalog: Option<Catalog>, managed: bool) -> CodexChat {
         let state = Arc::new(Mutex::new(State { thread: resume.unwrap_or("").to_string(), models: catalog.as_ref().map(|catalog| catalog.models.clone()).unwrap_or_default(), configured_default: catalog.as_ref().map(|catalog| catalog.default_model.clone()), mode: if options.read_only { "read-only".to_string() } else { "auto".to_string() }, usage: Some(State::usage()), ..State::default() }));
         let requests: Arc<Mutex<HashMap<String, (Value, RequestKind)>>> = Default::default();
         let event_state = Arc::clone(&state); let event_requests = Arc::clone(&requests); let event_client = Arc::clone(&client); let event_sink = events.clone();
+        // Both transports have a frame stream: the stdio child's reader and the managed
+        // socket's actor both forward daemon requests and notifications here.
         tokio::spawn(async move {
             while let Some(frame) = incoming.recv().await {
                 match frame {
@@ -754,25 +896,36 @@ impl CodexAdapter {
         let file = Arc::new(Mutex::new(cached_file));
         let file_task = Arc::clone(&file);
         let disposed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let on_close = events.clone();
         let intentional_close = Arc::clone(&disposed);
         client.on_exit(Arc::new(move || {
             if !intentional_close.load(std::sync::atomic::Ordering::SeqCst) { let _ = on_close.send(HarnessEvent::Fatal { message: "codex stopped unexpectedly".to_string() }); }
         }));
-        let chatter = CodexChat { client: Arc::clone(&client), state: Arc::clone(&state), requests, events: events.clone(), cwd: cwd.to_path_buf(), home: self.agent_home(), file, detached: false, disposed };
+        let chatter = CodexChat { client: Arc::clone(&client), state: Arc::clone(&state), requests, events: events.clone(), cwd: cwd.to_path_buf(), home: self.agent_home(), file, detached: false, disposed, ready: Arc::clone(&ready) };
         let resume_owned = resume.map(str::to_string);
         let cwd_owned = cwd.to_path_buf();
         let options_owned = options.clone();
+        let thread_config_owned = managed.then(|| self.thread_config(options)).flatten();
         let agent_home = self.agent_home();
         tokio::spawn(async move {
             let result = async {
                 client.call("initialize", json!({ "clientInfo": { "name": "awui", "title": "awui", "version": env!("CARGO_PKG_VERSION") }, "capabilities": { "experimentalApi": true } })).await?;
                 let developer = options_owned.tool_env.as_ref().is_some_and(|env| env.iter().any(|(name, _)| name == "AWUI_ORCH_TOKEN")).then(crate::pi::orchestration_instructions);
-                let (method, params) = if let Some(resume) = resume_owned.as_deref() { ("thread/resume", json!({ "threadId": resume, "cwd": cwd_owned, "developerInstructions": developer })) }
+                // The per-thread `config` carries this chat's own MCP servers as overrides
+                // merged over the stored config; a resume without tools passes none, so the
+                // daemon keeps every server the user's own config holds.
+                let (method, params) = if let Some(resume) = resume_owned.as_deref() {
+                    let mut fields = json!({ "threadId": resume, "cwd": cwd_owned, "developerInstructions": developer });
+                    if let Some(config) = thread_config_owned.as_ref() { fields["config"] = config.clone(); }
+                    ("thread/resume", fields)
+                }
                 else {
                     let (approval, sandbox, _) = policy(if options_owned.read_only { "read-only" } else { "auto" }).expect("built-in policy");
                     let model = catalog.as_ref().filter(|catalog| !catalog.configured.is_empty() && !catalog.models.iter().any(|model| model.get("key").and_then(Value::as_str) == Some(&catalog.configured))).map(|catalog| catalog.default_model.clone());
-                    ("thread/start", json!({ "cwd": cwd_owned, "approvalPolicy": approval, "sandbox": sandbox, "model": model, "developerInstructions": developer }))
+                    let mut fields = json!({ "cwd": cwd_owned, "approvalPolicy": approval, "sandbox": sandbox, "model": model, "developerInstructions": developer });
+                    if let Some(config) = thread_config_owned.as_ref() { fields["config"] = config.clone(); }
+                    ("thread/start", fields)
                 };
                 let result = tokio::time::timeout(READY_TIMEOUT, client.call(method, params)).await.map_err(|_| format!("codex did not answer {method}"))??;
                 let thread = result.get("thread").unwrap_or(&Value::Null);
@@ -792,6 +945,10 @@ impl CodexAdapter {
                 if let (Some(current), Some(original)) = (&model, result.get("model").and_then(Value::as_str)) {
                     if current != original { let _ = client.call("thread/settings/update", json!({ "threadId": id, "model": current })).await; }
                 }
+                // The start/resume has answered: from here this chat owns the thread, and its
+                // native id is real. Before this, the resume preset names a thread this chat
+                // may never have become the writer of.
+                ready.store(true, std::sync::atomic::Ordering::SeqCst);
                 if resume_owned.is_some() {
                     let native_file = crate::codex_transcript::find_rollout_file(&agent_home.join("sessions"), &id);
                     if let Some((_, _, usage)) = native_file.and_then(|file| crate::codex_transcript::read_rollout(&file, &cwd_owned)) {
@@ -810,12 +967,22 @@ impl CodexAdapter {
                 let _ = events.send(HarnessEvent::Config { config });
                 Ok::<(), String>(())
             }.await;
-            if let Err(error) = result { let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: format!("Codex did not start: {error}") }); }
+            if let Err(error) = result {
+                // 0.177 refuses `thread/resume` while another process still holds the thread's
+                // writer. A second writer must never be started instead, so the message says
+                // what to close rather than offering a new thread over the same session.
+                let text = if error.contains("already has an active writer") {
+                    "This session is open in another Codex window: close that one first, or wait a moment and reopen it here".to_string()
+                } else {
+                    format!("Codex did not start: {error}")
+                };
+                let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text });
+            }
         });
         chatter
     }
 }
-impl Drop for CodexAdapter { fn drop(&mut self) { if let Ok(probe) = self.probe.lock() { probe.as_ref().map(|probe| probe.client.kill()); } } }
+impl Drop for CodexAdapter { fn drop(&mut self) { if let Ok(probe) = self.probe.lock() { probe.as_ref().inspect(|probe| probe.client.kill()); } } }
 
 impl Adapter for CodexAdapter {
     fn id(&self) -> &str { &self.id }
@@ -867,6 +1034,20 @@ impl Adapter for CodexAdapter {
         }
         status.version_detail = Some(line.to_string());
         status.version = Some(version);
+        // A model catalog this CLI answers but the adapter could not read is not "no models":
+        // a silent empty list makes the start screen tell the person to log in while they are
+        // already logged in. The probe's own error is the message the menu can name. The probe
+        // spawns on the ambient runtime, so a caller with none (the doctor line) skips it.
+        if let Some(error) = self.probe_error.lock().ok().and_then(|error| error.clone()) {
+            status.warnings.push(format!("The managed Codex daemon did not answer: {error}"));
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            if let Some(catalog) = self.catalog() {
+                if catalog.models.is_empty() { status.warnings.push("Codex listed no models; reopen the chat to read its catalog again".to_string()); }
+            } else {
+                status.warnings.push("The model catalog is unavailable right now; the chat's models load when it answers".to_string());
+            }
+        }
         status
     }
     fn capabilities(&self) -> Capabilities {
@@ -902,6 +1083,19 @@ impl Adapter for CodexAdapter {
         crate::codex_transcript::read_rollout(&file, cwd)?;
         Some(vec!["codex".to_string(), "resume".to_string(), native_id.to_string()])
     }
+    fn held_elsewhere(&self, native_id: &str) -> Result<bool, String> {
+        if native_id.is_empty() || native_id.chars().count() > 128 || !native_id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')) { return Ok(false); }
+        // 0.177's writer lock is an flock held on `<home>/thread-writer-locks/<thread>.lock`
+        // for the whole conversation (rollout/src/writer_lock.rs), not a pid record: the only
+        // regular file there is `.coordination.lock`, and a stale holder's lock file is reaped
+        // by the next writer's coordination sweep, so its absence proves nothing. Reading the
+        // lock answers the question through Codex's own primitive. A held lock reads
+        // WouldBlock; anything else (NotFound, an unreadable path, a lock a foreign filesystem
+        // answers oddly) is no ownership proof. Read-only: never a takeover, never a removal.
+        let path = self.agent_home().join("thread-writer-locks").join(format!("{native_id}.lock"));
+        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path) else { return Ok(false); };
+        Ok(matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
+    }
     fn usage_limits(&self) -> Option<Value> {
         if let Some((_, account)) = self.limits_cache.lock().ok()?.clone().filter(|(at, _)| now_ms() - *at < USAGE_CACHE_MS) { return Some(account) }
         let snapshot = self.probe_call("account/rateLimits/read", json!({})).ok().and_then(|answer| answer.get("rateLimits").cloned())?;
@@ -925,11 +1119,30 @@ impl Adapter for CodexAdapter {
         // The catalog has a probe child of its own; two children writing the same metadata store
         // at once is a shape the real CLI never has, and a fixture's recorder must not either.
         let catalog = self.catalog();
+        // The home's managed daemon is the first choice for the conversation too: one client of
+        // its own writer locks, its own per-thread config, no second `codex app-server` process
+        // for a home that already runs one. A failed handshake is an error, never a fallback
+        // child racing the daemon's metadata store; a home with no control socket spawns the
+        // ordinary stdio child this process owns. Each chat attaches its own daemon connection,
+        // never the probe's cached one: the daemon gives a client its own thread streams.
+        match crate::codex_socket::attach(&self.agent_home()) {
+            Ok(Some((client, incoming))) => {
+                let transport = Arc::new(Transport::Managed(client));
+                let chat = self.open_spawn(resume, cwd, &options, transport, events, incoming, catalog, true);
+                return (Box::new(chat), rx);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: format!("Codex's managed daemon did not answer: {error}") });
+                return (Box::new(CodexChat::detached(events)), rx);
+            }
+        }
         let Ok((client, incoming)) = RpcClient::spawn_with_env(&self.program, &self.launch_args(&options), cwd, &child_env(&self.env, &options)) else {
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "codex could not start the app-server child".to_string() });
             return (Box::new(CodexChat::detached(events)), rx);
         };
-        let chat = self.open_spawn(resume, cwd, &options, client, events, incoming, catalog);
+        let transport = Arc::new(Transport::Stdio(client));
+        let chat = self.open_spawn(resume, cwd, &options, transport, events, incoming, catalog, false);
         (Box::new(chat), rx)
     }
 }
@@ -939,8 +1152,27 @@ impl CodexAdapter {
     fn fixture(home: &Path, state: &Path) -> Self {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-codex.mjs");
         let codex_home = home.join(".codex");
-        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default() }
+        Self { id: "codex".to_string(), display_name: "Codex".to_string(), program: "node".to_string(), args: vec![fixture.to_string_lossy().to_string(), "app-server".to_string()], env: awui_core::user_config::EnvMap(vec![("CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_HOME".to_string(), codex_home.to_string_lossy().to_string()), ("FAKE_CODEX_STATE".to_string(), state.to_string_lossy().to_string())]), home: home.to_path_buf(), probe: Default::default(), catalog: Default::default(), files: Default::default(), probe_idle: Duration::from_secs(120), limits_cache: Default::default(), catalog_miss: Default::default(), probe_error: Default::default() }
     }
+}
+
+fn spawn_probe_responder(transport: Arc<Transport>, mut incoming: tokio::sync::mpsc::UnboundedReceiver<In>) {
+    tokio::spawn(async move {
+        while let Some(frame) = incoming.recv().await {
+            if let In::Request { id, method, .. } = frame {
+                if method == "currentTime/read" {
+                    transport.respond(&id, json!({ "currentTimeAt": now_seconds() }));
+                } else {
+                    transport.refuse(&id, &method);
+                }
+            }
+        }
+    });
+}
+
+fn initialize_transport(transport: &Arc<Transport>) {
+    let initialized = transport.call("initialize", json!({ "clientInfo": { "name": "awui", "title": "awui", "version": env!("CARGO_PKG_VERSION") }, "capabilities": { "experimentalApi": true } }));
+    crate::jsonrpc::block_on(initialized).ok();
 }
 
 fn one_line(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect() }
@@ -1213,6 +1445,58 @@ mod tests {
         assert_eq!(codex_window_label(10_080), "7 days");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dispose_unsubscribes_and_a_reopen_rejoins_without_a_second_writer() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let (chat, _) = adapter.open(None, &fixture.project(), OpenChat::default());
+        fixture.ready(&chat).await;
+        chat.prompt("hello there".to_string(), None);
+        fixture.until(|| chat.usage().is_some_and(|usage| usage["turns"] == 1)).await;
+        let native = chat.native_id();
+        assert!(!native.is_empty(), "a settled start owns its thread");
+        assert!(fixture.record("calls").into_iter().any(|call| call["method"] == "thread/start" && call["params"]["cwd"] == json!(fixture.project())));
+        chat.dispose();
+        // The one inverse of the writer lock: the wire carries the unsubscribe before the child dies.
+        fixture.until(|| fixture.record("calls").into_iter().any(|call| call["method"] == "thread/unsubscribe" && call["params"]["threadId"] == json!(native))).await;
+        // The lock is released, so a reopen's resume cannot race the old child.
+        fixture.until(|| !adapter.held_elsewhere(&native).unwrap()).await;
+        let (resumed, _) = adapter.open(Some(&native), &fixture.project(), OpenChat::default());
+        fixture.ready(&resumed).await;
+        assert_eq!(resumed.native_id(), native);
+        fixture.until(|| fixture.record("calls").into_iter().any(|call| call["method"] == "thread/resume" && call["params"]["threadId"] == json!(native))).await;
+        resumed.dispose();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_foreign_holder_refuses_resume_with_the_0177_message() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let (chat, _) = adapter.open(None, &fixture.project(), OpenChat::default());
+        fixture.ready(&chat).await;
+        chat.prompt("hello there".to_string(), None);
+        fixture.until(|| chat.usage().is_some_and(|usage| usage["turns"] == 1)).await;
+        let native = chat.native_id();
+        assert!(adapter.held_elsewhere(&native).unwrap(), "a running child holds its thread's writer");
+        // The negative case is honest too: a thread no process wrote is not ownership.
+        assert_eq!(adapter.held_elsewhere("8f2f2f2f-2f2f-4f2f-8f2f-2f2f2f2f2f2f").unwrap(), false);
+        chat.dispose();
+        fixture.until(|| !adapter.held_elsewhere(&native).unwrap()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_probe_leaves_a_catalog_warning_not_a_silent_empty_list() {
+        let fixture = Fixture::new();
+        let mut adapter = fixture.adapter();
+        // A program that exits before the handshake: the probe fails fast, and the status says
+        // so instead of the start screen telling a signed-in person to log in again.
+        let silent = fixture.scratch.path.join("silent-codex");
+        std::fs::write(&silent, "#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        adapter.program = silent.to_string_lossy().to_string();
+        let status = adapter.status();
+        assert!(status.warnings.iter().any(|warning| warning.contains("model catalog")), "warnings={:?}", status.warnings);
+    }
+
     #[test]
     fn native_item_fold_keeps_tool_and_draft_identity() {
         let state = Arc::new(Mutex::new(State { model: Some("fake-1".to_string()), ..State::default() }));
@@ -1229,5 +1513,150 @@ mod tests {
         assert!(kinds.iter().any(|event| matches!(event, HarnessEvent::ToolStart { name, .. } if name == "apply_patch")));
         assert!(kinds.iter().any(|event| matches!(event, HarnessEvent::ToolEnd { details: Some(details), .. } if details["changes"][0]["path"] == "/w/a.txt")));
         assert_eq!(state.lock().unwrap().turn.as_deref(), Some("turn-1"));
+    }
+
+    /// One JSON-RPC WebSocket daemon over a UDS at `<home>/app-server-control/app-server-control.sock`:
+    /// the managed control socket the adapter prefers, speaking the same shapes the real 0.177.1
+    /// daemon answers (verified live: initialize echoes the client info, model/list two models,
+    /// a per-thread `config.mcp_servers` accepted on start/resume).
+    const MANAGED_DAEMON: &str = r#"
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+const path = __SOCKET__;
+const server = http.createServer();
+const sockets = [];
+server.on('upgrade', (req, socket) => {
+  const key = req.headers['sec-websocket-key'];
+  const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: ' + accept + '\r\n\r\n');
+  sockets.push(socket);
+  let buffer = Buffer.alloc(0);
+  socket.on('data', (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const len = buffer[1] & 0x7f;
+      const masked = (buffer[1] & 0x80) !== 0;
+      const extra = len === 126 ? 2 : len === 127 ? 8 : 0;
+      const head = 2 + extra + (masked ? 4 : 0);
+      if (buffer.length < head) return;
+      const total = head + (len === 126 ? buffer.readUInt16BE(2) : len === 127 ? Number(buffer.readBigUInt64BE(2)) : len);
+      if (buffer.length < total) return;
+      let payload = buffer.subarray(head, total);
+      if (masked) { const mask = buffer.subarray(head - 4, head); payload = Buffer.from(payload.map((b, i) => b ^ mask[i % 4])); }
+      buffer = buffer.subarray(total);
+      if ((buffer[0] & 0x0f) === 8) return;
+      let frame;
+      try { frame = JSON.parse(payload.toString()); } catch { return; }
+      const reply = (id, result) => send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      const calls = process.env.MANAGED_CALLS;
+      if (calls) fs.appendFileSync(calls, JSON.stringify(frame) + '\n');
+      if (frame.method === 'initialize') reply(frame.id, { userAgent: 'codex-tui/0.177.1 managed fixture' });
+      else if (frame.method === 'model/list') reply(frame.id, { data: [
+        { model: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] },
+        { model: 'gpt-6.2-mini', displayName: 'GPT-6.2-Mini', isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] },
+      ] });
+      else if (frame.method === 'config/read') reply(frame.id, { config: { model: 'gpt-6.2-sol', model_reasoning_effort: 'low' } });
+      else if (frame.method === 'thread/start') reply(frame.id, { thread: { id: 'managed-thread-1', path: null, name: 'managed' } });
+      else if (frame.method === 'thread/resume') reply(frame.id, { thread: { id: frame.params.threadId, path: null, name: 'managed resume' } });
+      else if (frame.method === 'thread/unsubscribe') reply(frame.id, null);
+      else if (frame.method === 'currentTime/read') reply(frame.id, { currentTimeAt: Math.floor(Date.now() / 1000) });
+      else if (frame.id !== undefined) reply(frame.id, null);
+    }
+  });
+  socket.on('error', () => {});
+});
+server.listen(path, () => console.log('listening'));
+function send(text) {
+  for (const socket of sockets) {
+    const raw = Buffer.from(text);
+    if (raw.length < 126) socket.write(Buffer.concat([Buffer.from([0x81, raw.length]), raw]));
+    else { const head = Buffer.alloc(4); head[0] = 0x81; head[1] = 126; head.writeUInt16BE(raw.length, 2); socket.write(Buffer.concat([head, raw])); }
+  }
+}
+setTimeout(() => process.exit(0), 30000);
+"#;
+
+    /// A UDS WebSocket fixture for the managed daemon, with the adapter's CODEX_HOME pointed at
+    /// the scratch so `control_socket` finds `<scratch>/.codex/app-server-control/…sock`.
+    fn managed_fixture(scratch: &Path) -> std::process::Child {
+        let control = scratch.join(".codex").join("app-server-control");
+        std::fs::create_dir_all(&control).unwrap();
+        let socket = control.join("app-server-control.sock");
+        let _ = std::fs::remove_file(&socket);
+        let script = MANAGED_DAEMON.replacen("__SOCKET__", &serde_json::to_string(&socket.to_string_lossy().to_string()).unwrap(), 1);
+        let path = scratch.join("managed-daemon.mjs");
+        std::fs::write(&path, script).unwrap();
+        std::process::Command::new("node").arg(&path)
+            .env("MANAGED_CALLS", scratch.join("managed-calls.jsonl"))
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+            .spawn().expect("node runs the managed fixture")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_managed_daemon_serves_models_and_opens_without_a_second_process() {
+        let scratch = crate::testing::Scratch::new("codex-managed");
+        let mut daemon = managed_fixture(&scratch.path);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let socket = scratch.path.join(".codex").join("app-server-control").join("app-server-control.sock");
+        while !socket.exists() { assert!(std::time::Instant::now() < deadline, "the fixture daemon did not listen"); tokio::time::sleep(Duration::from_millis(20)).await; }
+        std::thread::sleep(Duration::from_millis(100));
+        let adapter = CodexAdapter::fixture(&scratch.path, &scratch.path.join("state.json"));
+        // The control socket is preferred: the adapter's catalog probe speaks to the daemon
+        // over WebSocket and never spawns a second app-server child for this home.
+        let catalog = adapter.project_catalog(&scratch.path).expect("the daemon answers the catalog");
+        let models = catalog.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+        assert_eq!(models.len(), 2, "models={models:?}");
+        assert_eq!(models[0]["key"], "gpt-6.2-sol");
+        let default = catalog.get("default").cloned().unwrap_or(Value::Null);
+        assert_eq!(default["model"], "gpt-6.2-sol");
+        // A chat opens over the same daemon connection: no second child for this home.
+        let (chat, mut events) = adapter.open(None, &scratch.path, OpenChat::default());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(Some(HarnessEvent::Session { native_id })) = tokio::time::timeout(Duration::from_millis(200), events.recv()).await {
+                assert_eq!(native_id, "managed-thread-1");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the chat never started");
+        }
+        assert_eq!(chat.native_id(), "managed-thread-1");
+        // A plain chat carries no config: the daemon keeps every server the user's own config
+        // holds. The record is the daemon's own log, not shared state.
+        let calls = std::fs::read_to_string(scratch.path.join("managed-calls.jsonl")).unwrap_or_default();
+        let started = calls.lines().find_map(|line| serde_json::from_str::<Value>(line).ok().filter(|frame| frame["method"] == "thread/start")).expect("thread/start was sent");
+        assert!(started["params"]["config"].is_null(), "a plain start preserves the stored config: {started}");
+        chat.dispose();
+        // A chat with this build's own tools carries them as per-thread `mcp_servers`
+        // overrides merged over the stored config; the tokens are the chat's own, never the
+        // parent process's variables.
+        let (tooled, mut tooled_events) = adapter.open(None, &scratch.path, OpenChat {
+            tool_env: Some(vec![
+                ("AWUI_RENDER_URL".to_string(), "http://127.0.0.1:4783/api/render/abc".to_string()),
+                ("AWUI_RENDER_TOKEN".to_string(), "r0ken".to_string()),
+            ]),
+            ..Default::default()
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(Some(HarnessEvent::Session { .. })) = tokio::time::timeout(Duration::from_millis(200), tooled_events.recv()).await { break; }
+            assert!(std::time::Instant::now() < deadline, "the tooled chat never started");
+        }
+        let _ = tooled.native_id();
+        tooled.dispose();
+        let calls = std::fs::read_to_string(scratch.path.join("managed-calls.jsonl")).unwrap_or_default();
+        let tooled_start = calls.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|frame| frame["method"] == "thread/start").last().expect("the tooled chat started");
+        let servers = &tooled_start["params"]["config"]["mcp_servers"];
+        assert!(servers.is_object(), "start carries this chat's mcp_servers config: {tooled_start}");
+        assert_eq!(servers["awui"]["env"]["AWUI_RENDER_TOKEN"], "r0ken");
+        // The one inverse: the wire carries the unsubscribe before the client's socket closes.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let calls = std::fs::read_to_string(scratch.path.join("managed-calls.jsonl")).unwrap_or_default();
+            if calls.lines().any(|line| serde_json::from_str::<Value>(line).ok().is_some_and(|frame| frame["method"] == "thread/unsubscribe")) { break; }
+            assert!(std::time::Instant::now() < deadline, "dispose never unsubscribed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        daemon.kill().unwrap();
     }
 }

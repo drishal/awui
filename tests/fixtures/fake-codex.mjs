@@ -10,9 +10,11 @@
 // Every method call, approval decision, and steer is recorded in
 // $FAKE_CODEX_STATE so a test can see what went out on the wire.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
 // As the CLI answers it, so discovery finds a version.
@@ -28,8 +30,42 @@ if (argv[0] !== "app-server") {
 const home = process.env.FAKE_CODEX_HOME ?? process.env.CODEX_HOME ?? path.join(process.env.HOME ?? "", ".codex");
 const threadsDir = path.join(home, "threads");
 const sessionsDir = path.join(home, "sessions");
+const locksDir = path.join(home, "thread-writer-locks");
 mkdirSync(threadsDir, { recursive: true });
 mkdirSync(sessionsDir, { recursive: true });
+mkdirSync(locksDir, { recursive: true });
+
+// As 0.177 does (rollout/src/writer_lock.rs): the writer lock is an exclusive flock held on
+// `<home>/thread-writer-locks/<thread>.lock` for the whole conversation, not a pid record —
+// the only regular file there is `.coordination.lock`. The CLI reaps a dead holder's lock on
+// its next coordination sweep, never by another process. The fake holds its own real flocks
+// through a helper child (`helper-codex-lock`), so a dead fake's lock truly releases and
+// `held_elsewhere` reads the same primitive the adapter probes.
+const lockPath = (id) => path.join(locksDir, `${id}.lock`);
+const flockHelper = () => path.join(path.dirname(fileURLToPath(import.meta.url)), "helper-codex-lock.mjs");
+function flockCall(args) {
+  try { execFileSync(process.execPath, [flockHelper(), ...args], { timeout: 5000 }); return true; } catch { return false; }
+}
+// Each thread's holder child stays alive for the conversation and holds one continuous
+// flock; `held` answers through the same advisory lock the adapter's probe takes. Spawning
+// it (rather than waiting for it) keeps the fake's JSON-RPC loop responsive while the lock
+// is being taken. Killing the holder closes its pipe, which releases the flock at once.
+const holders = new Map();
+function acquireLock(id) {
+  if (holders.has(id)) return;
+  const holder = spawn(process.execPath, [flockHelper(), "hold", lockPath(id)], { stdio: "ignore" });
+  holders.set(id, holder);
+  holder.on("exit", () => { if (holders.get(id) === holder) holders.delete(id); });
+}
+function releaseLock(id) {
+  const holder = holders.get(id);
+  if (!holder) return;
+  holders.delete(id);
+  try { holder.kill("SIGTERM"); } catch {}
+}
+function holderLive(id) { return flockCall(["held", lockPath(id)]); }
+function reapDeadLocks() { for (const id of [...holders.keys()]) releaseLock(id); }
+process.on("exit", reapDeadLocks);
 
 const statePath = process.env.FAKE_CODEX_STATE;
 const record = (key, value) => {
@@ -198,7 +234,7 @@ function threadView(thread, { includeTurns = false } = {}) {
   };
 }
 
-const state = { thread: null, producing: false, cancelled: false, pending: new Map(), requestId: 1000, queue: [] };
+const state = { thread: null, producing: false, cancelled: false, pending: new Map(), requestId: 1000, queue: [], heldThreads: new Set() };
 
 function serverRequest(method, params) {
   const id = state.requestId++;
@@ -426,6 +462,8 @@ const HANDLERS = {
   }),
   "thread/start": (params) => {
     const thread = newThread({ cwd: params.cwd ?? process.cwd(), model: params.model, approvalPolicy: params.approvalPolicy, sandbox: params.sandbox });
+    acquireLock(thread.id);
+    (state.heldThreads ??= new Set()).add(thread.id);
     state.thread = thread;
     notify("thread/started", { thread: threadView(thread) });
     notify("mcpServer/startupStatus/updated", { threadId: thread.id, name: "fake", status: "ready", error: null, failureReason: null });
@@ -448,11 +486,25 @@ const HANDLERS = {
   "thread/resume": (params) => {
     const thread = loadThread(params.threadId);
     if (!thread) throw { code: -32602, message: `no such thread ${params.threadId}` };
+    // As 0.177 does: a live foreign holder refuses the resume, and the message is the one a
+    // real client sees. A dead holder's lock is reaped by the boot, so it never refuses.
+    if (holderLive(thread.id) && !state.heldThreads?.has?.(thread.id)) {
+      throw { code: -32000, message: `thread ${thread.id} already has an active writer` };
+    }
+    acquireLock(thread.id);
+    (state.heldThreads ??= new Set()).add(thread.id);
     state.thread = thread;
     state.queue = thread.queue ?? [];
     notify("thread/status/changed", { threadId: thread.id, status: { type: "idle" } });
     usage(thread);
     return { thread: threadView(thread), model: thread.model, modelProvider: "openai", cwd: thread.cwd, approvalPolicy: thread.approvalPolicy, sandbox: thread.sandbox, reasoningEffort: thread.reasoningEffort, runtimeWorkspaceRoots: [thread.cwd], serviceTier: null, disabledPluginIds: [], instructionSources: [], activePermissionProfile: null, multiAgentMode: "explicitRequestOnly" };
+  },
+  "thread/unsubscribe": (params) => {
+    // The one inverse of the writer lock: unsubscribing hands the thread back so another
+    // app-server's resume does not race this process's teardown.
+    releaseLock(params.threadId);
+    state.heldThreads?.delete?.(params.threadId);
+    return { status: loadThread(params.threadId) ? "unsubscribed" : "notLoaded" };
   },
   "thread/list": (params) => {
     const wanted = params.cwd ? (Array.isArray(params.cwd) ? params.cwd : [params.cwd]) : null;
@@ -583,6 +635,10 @@ const HANDLERS = {
   "currentTime/read": () => ({ currentTimeAt: now() }),
 };
 
+process.stdin.on("end", () => {
+  // The holder children exit with this process (their slices end once their parent dies), so
+  // each thread's writer lock goes with it, as the CLI's own teardown does.
+});
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
   if (!line.trim()) return;
