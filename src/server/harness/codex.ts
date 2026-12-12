@@ -1062,7 +1062,13 @@ class CodexLiveChat implements LiveChat {
     const listed = await this.live.request<Obj>("model/list", { includeHidden: false }).catch(() => null);
     const data = listed && Array.isArray(listed.data) ? listed.data.filter(isObj) : [];
     const models = data.map(toModelInfo).filter((m): m is ModelInfo => m !== null);
-    if (models.length > 0) this.models = models;
+    if (models.length > 0) {
+      this.models = models;
+      // The earlier list was cached from before the account's own models were known, and no
+      // config event followed: a fresh chat kept showing the models it started with. The CLI's
+      // answer is authoritative now, so draw the menu from it.
+      this.emit({ type: "config", config: await this.getConfig() });
+    }
   }
 
   async rename(name: string): Promise<void> {
@@ -1107,7 +1113,16 @@ class CodexLiveChat implements LiveChat {
     this.compactWaiter?.();
     const rpc = this.rpc;
     this.rpc = null;
-    await rpc?.kill().catch(() => undefined);
+    if (rpc) {
+      try {
+        // Let the app-server release the thread it resumed before this child goes: the CLI then
+        // does not keep the session claimed by a process awui has closed. Older CLIs have no
+        // such method, and a refusal (or a thread that never loaded) is not a failure here.
+        if (this.threadId) await rpc.request<Obj>("thread/unsubscribe", { threadId: this.threadId }, 1_000).catch(() => null);
+      } finally {
+        await rpc.kill().catch(() => undefined);
+      }
+    }
   }
 }
 
