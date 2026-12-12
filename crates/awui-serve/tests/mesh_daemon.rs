@@ -219,16 +219,20 @@ async fn signed_tasks_replay_owner_answers_and_shutdown_cleans_everything() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unpaired_forced_fallback_never_authorizes_a_new_identity() {
+async fn a_signed_forced_local_handshake_owns_its_first_tofu_pin() {
     let fixture = Fixture::start("unknown-client").await;
     let server_key = *Identity::load(&fixture.root.join("state")).unwrap().public_key();
     let attachment = awui_http::mesh_runtime::serve_stdio_timeout(&fixture.socket, Some(ForcedPeer { policy: "worker".into(), peer: fixture.peer_name.to_string() }), &fixture.client, "not-the-pinned-name", &server_key, |_, _|{}).await.unwrap();
-    assert!(!attachment.outcome.paired, "forced worker/any must not self-authorize an unconfigured identity");
-    let before = std::fs::metadata(fixture.root.join("state/mesh/pins.json")).unwrap().modified().unwrap();
-    let attempted = attachment.peer.request("task.open", fixture.open("no-child", fixture.root.join("project").to_string_lossy())).await.unwrap_err();
-    assert_eq!(attempted.code(), "not_paired", "{attempted}");
-    assert!(fixture.server().app_state().chats().list().is_empty(), "an unsigned forced fallback launched no child");
-    assert_eq!(std::fs::metadata(fixture.root.join("state/mesh/pins.json")).unwrap().modified().unwrap(), before, "refused forced fallback never writes pins");
+    assert!(attachment.outcome.paired, "the signed forced-local command supplies its named policy");
+    assert_eq!(attachment.outcome.policy, "worker");
+    assert_eq!(attachment.peer.request("task.list", serde_json::json!({})).await.unwrap(), serde_json::json!([]));
+    let wrong = Identity::generate();
+    let result = awui_http::mesh_runtime::serve_stdio_timeout(&fixture.socket, Some(ForcedPeer { policy: "worker".into(), peer: fixture.peer_name.to_string() }), &wrong, "not-the-pinned-name", &server_key, |_, _|{}).await.unwrap();
+    assert!(!result.outcome.paired, "forced TOFU never lets another key take the stored peer name");
+    assert!(fixture.server().app_state().chats().list().is_empty(), "listing an empty task owner starts no child");
+    let kept = awui_mesh::store::PinBook::new(fixture.root.join("state/mesh/pins.json")).snapshot().unwrap();
+    assert_eq!(kept.inbound.len(), 1, "a rejected second key may create pending evidence, not another accepted pin");
+    assert_eq!(kept.inbound.values().next().unwrap().public_key, awui_mesh::store::public_key_of(fixture.client.public_key()));
     let endpoint = fixture.root.join("state/server.json");
     let socket = fixture.socket.clone();
     let host = fixture.host();
