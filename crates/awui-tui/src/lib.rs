@@ -42,6 +42,7 @@ pub mod turn_surfaces;
 pub mod undo;
 pub mod view;
 pub mod vim;
+pub mod workview;
 
 use app::{App, PaneKey};
 use crossterm::event::{KeyCode, KeyModifiers};

@@ -20,6 +20,32 @@ impl Areas {
 }
 
 #[allow(dead_code)]
+fn current_workview(app: &App) -> Option<crate::app::WorkView> {
+    match &app.work_pane {
+        Some(crate::app::WorkPane::Review(_)) => Some(crate::review::view(app)),
+        Some(crate::app::WorkPane::Git(_)) => Some(crate::git_pane::view(app)),
+        Some(crate::app::WorkPane::Github(_)) => Some(crate::github_pane::view(app)),
+        Some(crate::app::WorkPane::Info(state)) => Some(crate::workview::info::view(state, app)),
+        Some(crate::app::WorkPane::Active(state)) => Some(crate::workview::active::view(state, app)),
+        Some(crate::app::WorkPane::Terminal(state)) => Some(crate::workview::terminal::view(state, app)),
+        Some(crate::app::WorkPane::Files(state)) => Some(crate::workview::files::view(state, app)),
+        Some(crate::app::WorkPane::Request(state)) => Some(crate::app::WorkView {
+            title: state.title.clone(), footer: state.footer.clone(),
+            rows: state.rows.iter().map(|row| {
+                let role = match row.tone {
+                    crate::request_pane::Tone::Normal => Role::Text,
+                    crate::request_pane::Tone::Muted => Role::Muted,
+                    crate::request_pane::Tone::Heading => Role::Accent,
+                    crate::request_pane::Tone::Good => Role::Ok,
+                    crate::request_pane::Tone::Bad => Role::Danger,
+                };
+                crate::view::line(&app.theme, &[span(&row.text, role)])
+            }).collect(),
+        }),
+        None => None,
+    }
+}
+
 pub fn areas(width: u16, height: u16) -> Areas { areas_for(width, height, true, false, 0) }
 
 pub fn areas_for(width: u16, height: u16, show_sidebar: bool, _show_tabs: bool, dock_height: u16) -> Areas {
@@ -86,12 +112,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     find_popup(frame, app, areas);
     leader_popup(frame, app, areas);
     if app.work_pane.is_some() {
-        let view = match &app.work_pane {
-            Some(crate::app::WorkPane::Review(_)) => crate::review::view(app),
-            Some(crate::app::WorkPane::Git(_)) => crate::git_pane::view(app),
-            Some(crate::app::WorkPane::Github(_)) => crate::github_pane::view(app),
-            None => return,
-        };
+        let Some(view) = current_workview(app) else { return };
         let block = pane(&view.title, &app.theme, true);
         let inner = block.inner(areas.chat);
         crate::frame::overlay(frame, areas.chat, app.theme.background);

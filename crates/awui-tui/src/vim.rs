@@ -35,9 +35,57 @@ impl Vim {
     }
 }
 
-/// Parse the thin CLI's style option, falling back to atui's own environment names.
+pub fn vim_style(name: &str) -> Option<KeybindStyle> {
+    match name { "vim" => Some(KeybindStyle::Vim), "emacs" => Some(KeybindStyle::Emacs), _ => None }
+}
+
 pub fn flag(name: &str) -> Option<KeybindStyle> {
-    (name == "--vim" || name == "--no-vim" || name == "--keybinds" || name.starts_with("--keybinds=")).then_some(if name == "--no-vim" || name == "--keybinds=emacs" { KeybindStyle::Emacs } else { KeybindStyle::Vim })
+    match name {
+        "--vim" | "--keybinds=vim" => Some(KeybindStyle::Vim),
+        "--no-vim" | "--keybinds=emacs" => Some(KeybindStyle::Emacs),
+        _ => None,
+    }
+}
+
+/// Both `--keybinds emacs` and `--keybinds=emacs` select their styles, never a guessed
+/// Vim default on the bare flag. Repeated explicit selections use the last one.
+pub fn parse_keybinds(raw: &[String]) -> Result<Option<KeybindStyle>, String> {
+    let mut style = None;
+    let mut index = 0;
+    while let Some(argument) = raw.get(index) {
+        if argument == "--keybinds" {
+            let Some(value) = raw.get(index + 1) else { return Err("--keybinds expects vim or emacs".into()) };
+            let selected = vim_style(value).ok_or_else(|| format!("unsupported --keybinds value: {value}"))?;
+            style = Some(selected);
+            index += 2;
+        } else {
+            if argument.starts_with("--keybinds=") && flag(argument).is_none() { return Err(format!("unsupported style: {argument}")); }
+            if let Some(selected) = flag(argument) { style = Some(selected); }
+            index += 1;
+        }
+    }
+    Ok(style)
+}
+
+pub fn process_options(raw: &[String]) -> Vec<String> {
+    let mut skip_value = false;
+    raw.iter().filter(|argument| {
+        if skip_value { skip_value = false; return false; }
+        if *argument == "--keybinds" { skip_value = true; return false; }
+        flag(argument).is_none()
+    }).cloned().collect()
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    #[test]
+    fn both_style_forms_select_explicitly_and_preserve_server_arguments() {
+        let raw = vec!["--keybinds".into(),"emacs".into(),"--url".into(),"http://127.0.0.1:4790".into()];
+        assert_eq!(parse_keybinds(&raw),Ok(Some(KeybindStyle::Emacs)));
+        assert_eq!(process_options(&raw),vec!["--url".to_string(),"http://127.0.0.1:4790".to_string()]);
+        assert!((*raw).len() == 4);
+    }
 }
 
 pub fn environment(value: Option<&str>, old: Option<&str>) -> KeybindStyle {
@@ -166,7 +214,8 @@ pub fn normal_key(app: &mut App, key: &VimKey, viewport: usize) -> bool {
         VimAction::Tab { .. } => app.step_tab(1),
         VimAction::CloseTab => app.close_tab(),
         VimAction::Quit => app.quit = true,
-        VimAction::Leader | VimAction::Palette => { app.action(Action::Help, viewport); app.notice = VIM_HELP.into(); }
+        VimAction::Leader => { app.action(Action::Help, viewport); app.notice = VIM_HELP.into(); }
+        VimAction::Palette => app.action(Action::OpenPalette, viewport),
         VimAction::History => { app.vim.to_normal(); app.focus = Focus::Sessions; app.notice = "Choose a sent prompt in the composer with ↑/↓, or open a session here.".into(); }
         VimAction::Jump { dir } => {
             let at = app.vim.jump_at + i64::from(dir);
@@ -227,6 +276,15 @@ mod tests {
 
 
     #[test]
+    fn colon_opens_the_shared_palette_and_paired_style_options_win() {
+        let mut app = app();
+        normal_key(&mut app, &key(":"), 12);
+        assert!(app.palette.is_some());
+        assert!(!app.show_help);
+        assert_eq!(parse_keybinds(&["--keybinds=vim".into(),"--keybinds".into(),"emacs".into()]),Ok(Some(KeybindStyle::Emacs)));
+        assert!(parse_keybinds(&["--keybinds".into()]).is_err());
+    }
+
     fn normal_keys_never_type_into_the_draft_and_insert_is_explicit() {
         let mut app = app();
         app.action(Action::Home, 12);
