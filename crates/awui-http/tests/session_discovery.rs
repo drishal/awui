@@ -12,6 +12,7 @@ use awui_core::saved_prompts::SavedPrompts;
 use awui_core::workspaces::{WorkspaceInfo, Workspaces};
 use awui_harness::chats::Chats;
 use awui_harness::types::{Adapter, Capabilities, HarnessEvent, LiveChat, OpenChat, SessionRow};
+use awui_http::boards::{MemberRecord, NativeSessionRef};
 use awui_http::app::{build_app, AppOptions, AppState, Trusted};
 use awui_http::assets::WebAssets;
 use awui_http::boards::Board;
@@ -107,6 +108,7 @@ struct Fixture {
     _root: Temporary,
     _outside: Temporary,
     state: AppState,
+    router: axum::Router,
     probe: Arc<ProbeAdapter>,
     ws1: WorkspaceInfo,
 }
@@ -220,19 +222,21 @@ async fn fixture() -> Fixture {
         normalizer_transport: Arc::new(awui_http::normalizer::UreqTransport),
         log: Arc::new(|_| {}),
     };
-    let (_router, state) = build_app(options, InviteStore::open(None), Board::open(None), SavedPrompts::open(None));
-    Fixture { _root: root, _outside: outside, state, probe, ws1 }
+    let (router, state) = build_app(options, InviteStore::open(None), Board::open(None), SavedPrompts::open(None));
+    Fixture { _root: root, _outside: outside, state, router, probe, ws1 }
 }
 
 fn request(uri: &str) -> Request<Body> {
-    let mut request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let mut request = Request::builder().header(axum::http::header::HOST, "127.0.0.1:4783").uri(uri).body(Body::empty()).unwrap();
     request.extensions_mut().insert(Trusted {
         trust: Trust { kind: HostKind::Loopback, authority: "127.0.0.1:4783".into(), local: true },
         headers: axum::http::HeaderMap::new(),
     });
+    request.extensions_mut().insert(axum::extract::ConnectInfo("127.0.0.1:4783".parse::<std::net::SocketAddr>().unwrap()));
     request
 }
 
+use tower::ServiceExt;
 async fn body(response: Response) -> (StatusCode, Value) {
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
@@ -490,6 +494,40 @@ async fn a_native_preview_reads_the_harness_file_with_the_reference_bounds() {
     assert!(side["error"].as_str().unwrap().contains("side chat"), "{side}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owned_and_discarded_sessions_never_open_a_second_writer() {
+    let app = fixture().await;
+    app.state.boards().create_room("Review", None, &app.ws1.id, &app.ws1.name, &app.ws1.path, &[MemberRecord {
+        id: "member".into(), bot_id: "bot".into(), handle: "atlas".into(), rank: 0, can_lead: true,
+        consultable: true, consultants: vec![], enabled: true,
+        native_session: Some(NativeSessionRef { harness_id: "probe".into(), native_id: "probe-s1".into() }),
+        delivered_seq: 0, session_revision: 0,
+    }]).unwrap();
+    let resume = |workspace: String, session: &str| {
+        let mut request = request("/api/chats/resume");
+        *request.method_mut() = axum::http::Method::POST;
+        request.headers_mut().insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
+        let body = serde_json::to_vec(&json!({"harnessId":"probe","workspaceId":workspace,"sessionId":session})).unwrap();
+        request.headers_mut().insert(axum::http::header::CONTENT_LENGTH, body.len().into());
+        let (head, _) = request.into_parts();
+        Request::from_parts(head, Body::from(body))
+    };
+    let outcome = body(app.router.clone().oneshot(resume(app.ws1.id.clone(), "probe:probe-s1")).await.unwrap()).await;
+    assert_eq!(outcome.1["error"].as_str().unwrap(), "That session belongs to a Board room", "{outcome:?}");
+    assert_eq!(outcome.0, StatusCode::NOT_FOUND);
+
+    app.state.side_chats().add(SideChatRecord {
+        id: "discarded".into(), parent_session_id: "probe:probe-s2".into(), parent_workspace_id: app.ws1.id.clone(),
+        session_id: "probe:probe-s2".into(), harness_id: "probe".into(), workspace_id: app.ws1.id.clone(),
+        title: "Discarded".into(), anchor_turn: Some(1), through_turn: 1, context_mode: "brief".into(),
+        read_only: true, tool_activity: false, last_status: "done".into(), interrupted: false,
+        created_at: 1, updated_at: 1, last_opened_at: 1,
+    });
+    assert!(app.state.side_chats().discard("discarded"));
+    let outcome = body(app.router.clone().oneshot(resume(app.ws1.id.clone(), "probe:probe-s2")).await.unwrap()).await;
+    assert_eq!(outcome.0, StatusCode::CONFLICT);
+    assert_eq!(outcome.1["code"], "side_discarded");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_routes_keep_their_refusals_and_ignore_an_unknown_browse_workspace() {
     let app = fixture().await;

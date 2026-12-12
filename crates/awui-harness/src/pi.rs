@@ -536,6 +536,16 @@ impl Adapter for PiAdapter {
     fn native_usage(&self, cwd: &Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
         self.file_for(cwd,native_id).and_then(|file| crate::pi_sessions::native_usage_file(&file,cwd)).unwrap_or_default()
     }
+    fn held_elsewhere(&self, native_id: &str) -> Result<bool,String> {
+        if !self.is_omp() || native_id.is_empty() || native_id.chars().count() > 128 || !native_id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch,'_'|'-'|'.')) { return Ok(false); }
+        // Read-only probe: no takeover and no session-file mutation; an unavailable probe never blocks resume.
+        let env = crate::launch::child_env(&self.env.0);
+        let args = ["session".to_string(), "lease".to_string(), "--json".to_string(), "--".to_string(), native_id.to_string()];
+        let output = awui_core::process::bounded_with_environment(std::path::Path::new(&self.program), &args, std::time::Duration::from_secs(2), env).map_err(|_|"omp lease probe unavailable".to_string())?;
+        Ok(serde_json::from_slice::<Value>(&output.stdout).ok().and_then(|value| value.get("held").and_then(Value::as_array).map(|list| list.iter().any(|item| match item {
+            Value::String(id) => id==native_id, Value::Object(row) => [row.get("id"),row.get("sessionId"),row.get("nativeId")].into_iter().flatten().any(|id| id.as_str()==Some(native_id)), _ => false,
+        }))).unwrap_or(false))
+    }
     fn history(&self, cwd: &Path, native_id: &str) -> Vec<Value> {
         let Some(file) = self.file_for(cwd,native_id) else { return Vec::new() };
         if let Ok(mut paths) = self.resume_paths.lock() { paths.insert((cwd.to_path_buf(),native_id.to_string()),file.clone()); }
@@ -735,6 +745,24 @@ mod tests {
                 ("FAKE_OMP_STATE".to_string(),scratch.path.join("state.json").to_string_lossy().to_string()),
             ]),
         }))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_omp_lease_probe_is_read_only_and_foreign_sessions_are_a_lock() {
+        let scratch=crate::testing::Scratch::new("omp-lease");
+        let program=scratch.path.join("lease-probe.sh");
+        let calls=scratch.path.join("calls");
+        std::fs::write(&program,format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nprintf '%s\\n' '{{\"held\":[\"other\",\"actual-lease\"]}}'\n",calls.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter=PiAdapter::with_parts("omp","omp",program.to_string_lossy().into_owned(),vec![],Default::default(),None);
+        assert_eq!(adapter.held_elsewhere("actual-lease").unwrap(),true);
+        let argv=std::fs::read_to_string(&calls).unwrap();
+        assert!(argv.contains("session lease --json -- actual-lease"),"read-only arguments: {argv}");
+        assert_eq!(adapter.held_elsewhere("not-held").unwrap(),false);
+        let missing=PiAdapter::with_parts("omp","omp",scratch.path.join("missing-omp").to_string_lossy().into_owned(),vec![],Default::default(),None);
+        assert!(missing.held_elsewhere("actual-lease").is_err(),"an unavailable probe is not ownership proof");
     }
 
     #[test]

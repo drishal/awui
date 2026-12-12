@@ -39,6 +39,7 @@ pub mod route_table;
 pub mod render_browser;
 pub mod render_routes;
 pub mod resume_intents;
+pub mod resume_safety;
 pub mod normalizer;
 pub mod page_routes;
 pub(crate) mod operations;
