@@ -41,6 +41,9 @@ pub struct TaskOpenRequest {
     pub cwd: String,
     pub ceiling: String,
     pub max_tasks: usize,
+    /// Only these two composer options cross the mesh; permissions stay local.
+    pub model: Option<String>,
+    pub thinking_level: Option<String>,
 }
 
 /// The same task id and live session returned on a retry through another link.
@@ -361,7 +364,9 @@ impl MeshTaskHost {
         let guard = ChatGuard { chat: Arc::clone(&chat), chats: Arc::clone(&self.chats), committed: false };
         let mut guards = OpenGuards { task: pending, _reservation: reservation, chat: guard };
         chat.attach_bot(&peer_bot_id(node_id), "Peer", adapter.id());
+        // The harness validates both the offered options and the active permission ceiling.
         let config = enforce_ceiling(&chat, &capabilities, launch_read_only, &request.ceiling)?;
+        let config = configure_open(&chat, request, &config)?;
         let opened = commit_open(&guards, node_id, request, &chat, config, native_id(&chat, adapter.id()), remote_task_id)?;
         guards.chat.committed = true;
         guards.task.committed = true;
@@ -371,12 +376,13 @@ impl MeshTaskHost {
         Ok(opened)
     }
 
-    pub async fn prompt(&self, node_id: &str, remote_task_id: &str, text: &str) -> Result<(), MeshError> {
+    pub async fn prompt(&self, node_id: &str, remote_task_id: &str, text: &str, mode: &str) -> Result<(), MeshError> {
         if text.is_empty() || text.len() > MAX_PROMPT_BYTES {
             return Err(MeshError::new("invalid_params", "a task prompt holds 1..1048576 bytes"));
         }
+        let send_mode = match mode { "prompt" => "normal", "steer" => "steer", "followUp" => "followUp", _ => return Err(MeshError::new("invalid_params", "mode must be prompt, steer, or followUp")) };
         let chat = self.chat(node_id, remote_task_id)?;
-        chat.send_mode(text, "normal").await.map_err(|(_, code)| MeshError::new(if code == "chat_closed" { "not_found" } else { "invalid_params" }, "the task refused the prompt"))
+        chat.send_mode(text, send_mode).await.map_err(|(_, code)| MeshError::new(if code == "chat_closed" { "not_found" } else { "invalid_params" }, "the task refused the prompt"))
     }
 
     /// Replay is a bounded snapshot at `after_seq`, not a moving live cursor.
@@ -582,6 +588,25 @@ fn enforce_ceiling(chat: &Chat, capabilities: &Capabilities, launch_read_only: b
     }
 }
 
+fn configure_open(chat: &Chat, request: &TaskOpenRequest, permission_config: &Value) -> Result<Value, MeshError> {
+    if request.model.is_none() && request.thinking_level.is_none() { return Ok(permission_config.clone()); }
+    let config = chat.config_json();
+    let model = request.model.as_ref().map(|requested| {
+        let Some(models) = config.get("models").and_then(Value::as_array) else { return Err(MeshError::new("invalid_params", "the requested model is not offered by this harness")); };
+        models.iter().find(|entry| entry.get("key").and_then(Value::as_str) == Some(requested) || entry.get("id").and_then(Value::as_str) == Some(requested))
+            .map(|entry| entry.get("key").and_then(Value::as_str).unwrap_or(requested).to_string())
+            .ok_or_else(|| MeshError::new("invalid_params", "the requested model is not offered by this harness"))
+    }).transpose()?;
+    if let Some(level) = &request.thinking_level {
+        let offered = config.get("thinkingLevels").and_then(Value::as_array).is_some_and(|levels| levels.iter().any(|entry| entry.as_str() == Some(level) || entry.get("id").and_then(Value::as_str) == Some(level)));
+        if !offered { return Err(MeshError::new("invalid_params", "the requested thinking level is not offered by this harness")); }
+    }
+    let mut patch = serde_json::Map::new();
+    if let Some(model) = model { patch.insert("model".into(), json!(model)); }
+    if let Some(level) = &request.thinking_level { patch.insert("thinkingLevel".into(), json!(level)); }
+    chat.set_config(&Value::Object(patch)).map_err(|(_, code)| MeshError::new(if code == "unsupported" { "denied" } else { "invalid_params" }, format!("the harness refused the requested model or thinking level: {code}")))
+}
+
 fn peer_bot_id(node_id: &str) -> String { format!("mesh-peer:{node_id}") }
 fn remote_task_id() -> String { format!("rt_{:024x}", rand::random::<u128>()) }
 fn now_ms() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_millis() as i64) }
@@ -653,7 +678,9 @@ fn wire(kind: &str, fields: Value) -> Value {
 }
 
 fn validate_open(request: &TaskOpenRequest) -> Result<(), MeshError> {
-    if request.client_request_id.is_empty() || request.client_request_id.len() > 256 || request.harness.is_empty() || request.harness.len() > 64 || request.cwd.is_empty() || request.cwd.len() > 4096 {
+    if request.client_request_id.is_empty() || request.client_request_id.len() > 256 || request.harness.is_empty() || request.harness.len() > 64 || request.cwd.is_empty() || request.cwd.len() > 4096
+        || request.model.as_ref().is_some_and(|model| model.is_empty() || model.len() > 256)
+        || request.thinking_level.as_ref().is_some_and(|level| level.is_empty() || level.len() > 256) {
         return Err(MeshError::new("invalid_params", "task.open params were not the promised shape"));
     }
     if !CEILINGS.contains(&request.ceiling.as_str()) {
@@ -790,7 +817,7 @@ mod tests {
             Self { root, policy, chats, probe }
         }
         fn host(&self, adapter: Arc<ScriptedAdapter>) -> MeshTaskHost { MeshTaskHost::new(Arc::clone(&self.chats), vec![adapter as Arc<dyn Adapter>], Arc::new(FakeDiscovery), self.root.clone()) }
-        fn request(&self, id: &str, ceiling: &str, cap: usize) -> TaskOpenRequest { TaskOpenRequest { client_request_id: id.into(), harness: "fake".into(), cwd: self.root.to_string_lossy().into_owned(), ceiling: ceiling.into(), max_tasks: cap } }
+        fn request(&self, id: &str, ceiling: &str, cap: usize) -> TaskOpenRequest { TaskOpenRequest { client_request_id: id.into(), harness: "fake".into(), cwd: self.root.to_string_lossy().into_owned(), ceiling: ceiling.into(), max_tasks: cap, model: None, thinking_level: None } }
         async fn wait_for(&self, mut condition: impl FnMut() -> bool) {
             tokio::time::timeout(Duration::from_secs(5), async {
                 while !condition() { tokio::time::sleep(Duration::from_millis(5)).await; }
@@ -842,7 +869,7 @@ mod tests {
         let opened = host.open("node-a", "A", &f.policy, &f.request("real", "auto-edit", 1)).await.unwrap();
         assert!(opened.native_id.is_some());
         assert!(opened.config["permissionMode"] == "acceptEdits");
-        host.prompt("node-a", &opened.remote_task_id, "use the tool now").await.unwrap();
+        host.prompt("node-a", &opened.remote_task_id, "use the tool now", "prompt").await.unwrap();
         let owner = host.owner("node-a", &opened.remote_task_id).unwrap();
         f.wait_for(|| owner.chat.status() == Status::Idle && owner.chat.items().iter().any(|item| item["kind"] == "assistant")).await;
         let items = owner.chat.items();
@@ -966,14 +993,14 @@ mod tests {
         let host = f.host(Arc::new(ScriptedAdapter::new(&f.probe)));
         let a = host.open("node-a", "A", &f.policy, &f.request("a", "auto-edit", 1)).await.unwrap();
         let b = host.open("node-b", "B", &f.policy, &f.request("b", "auto-edit", 1)).await.unwrap();
-        host.prompt("node-b", &b.remote_task_id, "name prefix from B").await.unwrap();
-        host.prompt("node-a", &a.remote_task_id, "name prefix from A").await.unwrap();
+        host.prompt("node-b", &b.remote_task_id, "name prefix from B", "prompt").await.unwrap();
+        host.prompt("node-a", &a.remote_task_id, "name prefix from A", "prompt").await.unwrap();
         for (correct, other, task) in [("node-a", "node-b", &a), ("node-b", "node-a", &b)] {
             assert_eq!(host.owner(correct, &task.remote_task_id).unwrap().node_id, correct);
             assert_eq!(host.owner(other, &task.remote_task_id).err().unwrap().code(), "not_found");
             assert_eq!(host.subscribe(other, &task.remote_task_id, 0).err().unwrap().code(), "not_found");
             assert_eq!(host.recording(other, &task.remote_task_id).err().unwrap().code(), "not_found");
-            assert!(host.prompt(other, &task.remote_task_id, "wrong peer").await.is_err());
+            assert!(host.prompt(other, &task.remote_task_id, "wrong peer", "prompt").await.is_err());
         }
         assert_eq!(*f.probe.prompts.lock().unwrap(), ["name prefix from B", "name prefix from A"]);
         assert_eq!(host.list("node-a").len(), 1);

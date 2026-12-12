@@ -171,12 +171,28 @@ impl StreamPeer {
     pub fn close(&self, reason: &str) { close_link(&self.close, &self.stopped, &self.writes, reason); }
     /// A second owner may close the link; dropping it aborts only the duplicate tasks handle.
     pub fn control(&self) -> StreamControl {
-        StreamControl { close: self.close.clone(), stopped: self.stopped.clone(), writes: self.writes.clone() }
+        StreamControl { close: self.close.clone(), stopped: self.stopped.clone(), writes: self.writes.clone(), queued: self.queued.clone() }
     }
 }
 #[derive(Clone)]
-pub struct StreamControl { close: std::sync::Arc<std::sync::OnceLock<String>>, stopped: tokio::sync::watch::Sender<Option<String>>, writes: tokio::sync::mpsc::Sender<Wire> }
-impl StreamControl { pub fn close(&self, reason: &str) { close_link(&self.close, &self.stopped, &self.writes, reason); } }
+pub struct StreamControl { close: std::sync::Arc<std::sync::OnceLock<String>>, stopped: tokio::sync::watch::Sender<Option<String>>, writes: tokio::sync::mpsc::Sender<Wire>, queued: std::sync::Arc<std::sync::atomic::AtomicUsize> }
+impl StreamControl {
+    pub fn close(&self, reason: &str) { close_link(&self.close, &self.stopped, &self.writes, reason); }
+    /// A server push uses the same bounded writer as replies, without waiting on a service lock.
+    /// A full queue refuses this event; it never grows another unbounded notification stage.
+    pub fn notify(&self, method: &str, params: Value) -> Result<(), MeshError> {
+        let line = encode(&json!({ "jsonrpc": "2.0", "method": method, "params": params })).map_err(|_| MeshError::new("limit", "outgoing line is over 1 MiB"))?;
+        let bytes = line.len();
+        reserve(&self.queued, bytes)?;
+        match self.writes.try_send(Wire::Line(line)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.queued.fetch_sub(bytes, std::sync::atomic::Ordering::AcqRel);
+                Err(MeshError::new(if matches!(error, tokio::sync::mpsc::error::TrySendError::Closed(_)) { "link_closed" } else { "limit" }, "the notification queue is full or the link is closed"))
+            }
+        }
+    }
+}
 impl Drop for StreamPeer {
     fn drop(&mut self) { for task in self.tasks.lock().unwrap_or_else(|error| error.into_inner()).drain(..) { task.abort(); } }
 }
