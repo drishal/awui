@@ -1,7 +1,10 @@
 //! The terminal clients behind the awui command, ported from src/server/clients.ts.
 //! `awui tui` (or the binary run through an `atui` link) starts the native
-//! `awui-tui` executable, never a leftover Bun wrapper or JS entry; the binary is
-//! looked for beside this one first, then on PATH. The Tern client has no native
+//! `awui-tui` executable, never a leftover Bun wrapper or JS entry. Lookup order:
+//! `AWUI_TUI_BIN`, an `awui-tui` beside this one, then the first on PATH. A
+//! packaged binary carries the compiled client inside itself (build.rs embeds it
+//! when AWUI_TUI_BINARY names one), materializing it into the state folder once so
+//! an install without an external client still runs. The Tern client has no native
 //! transport yet, so `tern`/`--tern` answer with an explicit refusal instead of
 //! launching Bun. The spawner is injected so tests never need awui-tui built.
 //! The child inherits this terminal, and this process reports its exit status.
@@ -46,10 +49,16 @@ pub fn client_command(args: &[String], argv0: &str) -> Option<ClientRequest> {
     None
 }
 
-/// The native terminal client: `awui-tui` beside this executable, else the first
-/// one on PATH. Its own install is the same file the service install puts down.
+/// The native terminal client: `AWUI_TUI_BIN`, else `awui-tui` beside this
+/// executable, else the first one on PATH. Its own install is the same file the
+/// service install puts down.
 pub fn tui_program(current_exe: &Path, env: &Env) -> Option<PathBuf> {
     let name = format!("awui-tui{}", std::env::consts::EXE_SUFFIX);
+    if let Some(explicit) = env.non_empty("AWUI_TUI_BIN").map(PathBuf::from) {
+        if explicit.is_file() {
+            return Some(explicit);
+        }
+    }
     if let Some(dir) = current_exe.parent() {
         let beside = dir.join(&name);
         if beside.is_file() {
@@ -106,7 +115,7 @@ pub fn run(request: &ClientRequest, current_exe: &Path, env: &Env, spawner: &mut
         return 1;
     }
     let program = if request.client == Client::Atui { linked_native_program() } else { None };
-    let program = program.or_else(|| tui_program(current_exe, env));
+    let program = program.or_else(|| tui_program(current_exe, env)).or_else(|| standalone_program(env));
     let Some(program) = program else {
         let _ = writeln!(err, "atui: cannot find awui-tui; build it with `cargo build -p awui-tui` or install it with `awui install tui`");
         return 1;
@@ -118,6 +127,54 @@ pub fn run(request: &ClientRequest, current_exe: &Path, env: &Env, spawner: &mut
             1
         }
     }
+}
+
+/// A packaged binary carries the compiled client bytes (the embedding build.rs
+/// embeds the file `AWUI_TUI_BINARY` names at build time); this materializes it
+/// into the state folder once, so an install with no external client still runs.
+/// No Bun, no JS entry: without embedded bytes this returns None and the refusal
+/// above stands.
+pub fn standalone_program(env: &Env) -> Option<PathBuf> {
+    if !embedded_tui::EMBEDDED {
+        return None;
+    }
+    let home = env.get("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let base = env.non_empty("AWUI_STATE_DIR").map(PathBuf::from).unwrap_or_else(|| awui_core::platform::default_state_dir(&|k| env.get(k).map(str::to_string), &home));
+    let dir = base.join("bin");
+    let program = dir.join(format!("awui-tui{}", std::env::consts::EXE_SUFFIX));
+    if program.is_file() {
+        return Some(program);
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let bytes = embedded_tui::TUI;
+    // create_new keeps an existing copy intact; a second writer's failure to win the
+    // race is fine when its file is the one that exists.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&program) {
+            file.write_all(bytes).ok()?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&program) {
+            file.write_all(bytes).ok()?;
+        }
+    }
+    program.is_file().then_some(program)
+}
+
+/// The compiled `awui-tui` binary's bytes, written by this crate's build.rs when
+/// the embedding build (awui-serve's packaging run) passes `AWUI_TUI_EMBED`.
+/// Without it the generated file holds an empty array: the launcher falls back to
+/// lookup, never to a JS wrapper, and a plain build embeds nothing.
+mod embedded_tui {
+    include!(concat!(env!("OUT_DIR"), "/awui_tui_embed.rs"));
+
+    /// Whether an embedding build actually named a client, so a plain build's
+    /// empty array is never mistaken for a real (zero-byte) binary.
+    pub const EMBEDDED: bool = !TUI.is_empty();
 }
 
 #[cfg(test)]
@@ -164,6 +221,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn an_explicit_awui_tui_bin_wins_over_the_sibling() {
+        let dir = std::env::temp_dir().join(format!("awui-clients-bin-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("a/awui-tui"), "a").unwrap();
+        std::fs::write(dir.join("b/awui-tui"), "b").unwrap();
+        let exe = dir.join("a/awui");
+        let env = Env::from_pairs(&[("AWUI_TUI_BIN", dir.join("b/awui-tui").to_str().unwrap())]);
+        assert_eq!(tui_program(&exe, &env), Some(dir.join("b/awui-tui")));
+        // A missing explicit path falls through to the sibling lookup.
+        let missing = Env::from_pairs(&[("AWUI_TUI_BIN", dir.join("none/awui-tui").to_str().unwrap())]);
+        assert_eq!(tui_program(&exe, &missing), Some(dir.join("a/awui-tui")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     struct Recorder {
         calls: std::cell::RefCell<Vec<(PathBuf, Vec<String>)>>,
         status: i32,
@@ -182,7 +255,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("awui-tui"), "").unwrap();
         let exe = dir.join("awui");
-        let env = Env::from_pairs(&[]);
+        // A test state dir without a materialized copy keeps the sibling the answer,
+        // and keeps the test away from the person's real state folder.
+        let env = Env::from_pairs(&[("AWUI_STATE_DIR", dir.join("state").to_str().unwrap())]);
+        std::fs::create_dir_all(dir.join("state")).unwrap();
         let mut recorder = Recorder { calls: Vec::new().into(), status: 7 };
         let mut err = Vec::new();
         let request = ClientRequest { client: Client::Atui, args: strings(&["--chat", "a"]) };

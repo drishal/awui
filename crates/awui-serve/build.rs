@@ -45,6 +45,13 @@ fn main() {
     let target = Path::new(&out_dir).join("web_embed.rs");
     std::fs::write(&target, code)
         .unwrap_or_else(|error| panic!("cannot write {}: {error}", target.display()));
+    // The compiled terminal client, embedded only when AWUI_TUI_BINARY names one:
+    // the packaging script builds `awui-tui` into the same target, then rebuilds
+    // the whole workspace with AWUI_TUI_EMBED set, so this crate's dependency
+    // awui-cli embeds the bytes (its own build.rs) and the packaged one-binary
+    // carries its own client. A plain `cargo build` sets nothing and embeds
+    // nothing — no unconditional heavy awui-tui compile on a server build.
+    println!("cargo:rerun-if-env-changed=AWUI_TUI_BINARY");
     // Deployed embedded binaries still load the TypeScript extension files through `-e`.
     // A debug checkout resolves those directly; a compiled runtime can materialize this map.
     let extensions = ["rewind-to.ts","render-html.ts","orchestrate.ts","eval-python.ts","render-html-mcp.mjs","orchestrate-mcp.mjs"];
