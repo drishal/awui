@@ -15,7 +15,12 @@ pub use crate::sidebar::mouse_row;
 #[derive(Clone, Copy)]
 pub struct Areas { pub sidebar: Rect, pub chat: Rect, pub dock: Rect, pub composer: Rect }
 impl Areas {
-    pub fn content(self, chat_width: awui_view::chat_width::ChatWidth) -> Rect { crate::frame::content_wide(Rect::new(self.chat.x, self.chat.y + 3, self.chat.width, self.chat.height.saturating_sub(3)), chat_width) }
+    pub fn content(self, chat_width: awui_view::chat_width::ChatWidth) -> Rect {
+        // The header takes the chat's first three rows. A shorter chat has no content rows left;
+        // keep the empty rectangle inside the chat instead of starting it below the screen.
+        let top = self.chat.y.saturating_add(3).min(self.chat.bottom());
+        crate::frame::content_wide(Rect::new(self.chat.x, top, self.chat.width, self.chat.bottom().saturating_sub(top)), chat_width)
+    }
     pub fn sidebar_overlay(self, width: u16) -> bool { width < 110 }
 }
 

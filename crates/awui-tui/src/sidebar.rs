@@ -186,7 +186,10 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, now: i64) {
         }
     }
     let footer = Rect::new(inner.x + 1, area.bottom().saturating_sub(2), inner.width.saturating_sub(2), 1);
-    frame.render_widget(Paragraph::new("─".repeat(footer.width as usize)).style(Style::default().fg(app.theme.hairline.unwrap_or(ratatui::style::Color::Reset))), Rect::new(footer.x, footer.y - 1, footer.width, 1));
+    // A pty with no rows yet has no line above the footer; subtracting one would wrap (or panic in debug).
+    if footer.y > 0 && footer.width > 0 {
+        frame.render_widget(Paragraph::new("─".repeat(footer.width as usize)).style(Style::default().fg(app.theme.hairline.unwrap_or(ratatui::style::Color::Reset))), Rect::new(footer.x, footer.y - 1, footer.width, 1));
+    }
     let icons = format!("{} Usage", crate::icons::USAGE.of(app.icons));
     let controls = format!("{}  {}", crate::icons::THEME.of(app.icons), crate::icons::SETTINGS.of(app.icons));
     frame.render_widget(crate::view::line(&app.theme, &[span(&icons, Role::Muted), span(&" ".repeat(footer.width.saturating_sub(width(&icons) as u16 + width(&controls) as u16 + 2) as usize), Role::Muted), span(&controls, Role::Muted)]), footer);
