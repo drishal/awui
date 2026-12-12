@@ -65,48 +65,43 @@ pub async fn static_response(state: &AppState, req: Request<Body>, trusted: &Tru
     } else {
         None
     };
-    let mut response = if let Some(encoding) = encoding {
-        match state
+    // The sent length is the sent body's length. A compressed response is shorter than
+    // the file, and a HEAD answers with no body but still states what its GET would send:
+    // announcing the raw length here makes a browser wait for bytes that never arrive.
+    let mut content_encoding = None;
+    let body = match encoding {
+        Some(encoding) => match state
             .compression()
             .get(&served, encoding, Arc::new(body_bytes.to_vec()), true)
             .await
         {
             Some(compressed) => {
-                let mut response = (
-                    StatusCode::OK,
-                    body_or_empty(head_only, compressed.as_ref().clone()),
-                )
-                    .into_response();
-                response.headers_mut().insert(
-                    header::CONTENT_ENCODING,
-                    HeaderValue::from_static(encoding.as_str()),
-                );
-                response
-                    .headers_mut()
-                    .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-                response
+                content_encoding = Some(encoding);
+                compressed.as_ref().clone()
             }
-            None => (StatusCode::OK, body_or_empty(head_only, body_bytes.clone())).into_response(),
-        }
-    } else {
-        (StatusCode::OK, body_or_empty(head_only, body_bytes.clone())).into_response()
+            None => body_bytes.clone(),
+        },
+        None => body_bytes.clone(),
     };
+    let content_length = body.len();
+    let mut response = (StatusCode::OK, body_or_empty(head_only, body)).into_response();
+    if let Some(encoding) = content_encoding {
+        response.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(encoding.as_str()),
+        );
+    }
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(file.content_type),
     );
-    if !headers.contains_key(header::CONTENT_LENGTH) {
-        headers.insert(
-            header::CONTENT_LENGTH,
-            HeaderValue::from_str(&body_bytes.len().to_string())
-                .unwrap_or(HeaderValue::from_static("0")),
-        );
-    }
-    response
-        .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&content_length.to_string()).unwrap_or(HeaderValue::from_static("0")),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     response
 }
 
