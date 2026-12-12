@@ -241,6 +241,46 @@ pub fn send(client: &Client, chat_id: &str, stale: &[String]) -> Result<(String,
 
 // ---- the window's presses: guard on busy, spawn one worker, park the receiver ----
 
+/// Re-anchors pins before attribution; the caller guards the reply by chat id.
+pub fn signature(files: &[FileChanges]) -> String {
+    files.iter().map(|file| format!("{}#{}#{}", file.path, file.edits.len(), file.edits.last().map(|edit| edit.tool.id.as_str()).unwrap_or(""))).collect::<Vec<_>>().join("|")
+}
+
+pub fn refresh_present(s: &mut State) {
+    if s.review_refresh_rx.is_some() { return; }
+    let files = current_files(s);
+    let signature = signature(&files);
+    let Some(session) = s.session.as_ref() else { return };
+    let chat = session.chat_id.clone();
+    if s.review_chat.as_deref() == Some(chat.as_str()) && s.review_signature == signature { return; }
+    let client = session.action_client().0;
+    s.review_chat = Some(chat.clone());
+    s.review_signature = signature;
+    s.review_ui.busy = Some("read");
+    s.review_marks = Default::default();
+    let moves = s.review_ui.moves(&files);
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.review_refresh_rx = Some(rx);
+    std::thread::spawn(move || {
+        let result = reanchor(&client,&chat,&moves)
+            .and_then(|updated| if let Some(threads) = updated { Ok(threads) } else { fetch(&client,&chat) })
+            .and_then(|threads| attribution(&client,&chat,&files).map(|marks| (threads,marks)));
+        let _ = tx.send((chat,result));
+    });
+}
+
+pub fn attribution(client: &Client,chat_id: &str,files: &[FileChanges]) -> Result<awui_view::review::OriginMarks,String> {
+    let response = client.chat_attribution(chat_id).map_err(|error| error.to_string())?;
+    let mut present = std::collections::BTreeMap::new();
+    for path in response.get("paths").and_then(serde_json::Value::as_array).into_iter().flatten().filter(|path| !path.get("truncated").and_then(serde_json::Value::as_bool).unwrap_or(false)) {
+        if let (Some(name),Some(hashes)) = (path.get("path").and_then(serde_json::Value::as_str),path.get("hashes").and_then(serde_json::Value::as_array)) {
+            present.insert(name.to_string(),hashes.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect());
+        }
+    }
+    let origins = awui_view::review::attribute_lines(files,Some(&present));
+    Ok(awui_view::review::group_marks(files,&origins))
+}
+
 /// Open the pane's first read, the way the window's open does.
 pub fn refresh_threads(s: &mut State) {
     if s.review_ui.busy.is_some() { return; }
@@ -422,7 +462,10 @@ pub enum PaneAction {
 impl PaneAction {
     fn run(self, s: &mut State, files: &[FileChanges]) {
         match self {
-            PaneAction::Refresh => refresh_threads(s),
+            PaneAction::Refresh => {
+                s.review_signature.clear();
+                refresh_present(s);
+            },
             PaneAction::OpenDraft { key } => open_draft(s, files, &key),
             PaneAction::Save { key } => save_draft(s, files, &key),
             PaneAction::CancelDraft => s.review_ui.draft = None,
@@ -523,7 +566,7 @@ fn rows_list(s: &State, file_index: usize, placed: &PlacedThreads, marks: &Origi
 }
 
 /// The changed files the pane draws, from the window's live record (empty on a fixture).
-fn current_files(s: &State) -> Vec<FileChanges> {
+pub fn current_files(s: &State) -> Vec<FileChanges> {
     let Some(session) = s.session.as_ref() else { return Vec::new() };
     let path = session.value.pointer("/workspace/path").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
     awui_view::review::collect_changes(&s.chat_items, &path)
