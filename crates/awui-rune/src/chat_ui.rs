@@ -17,6 +17,7 @@ use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process,
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icons};
 use crate::State;
+use crate::transcript_rows;
 use crate::ui::CHAT_COL;
 use awui_view::computers::RunLink;
 
@@ -47,13 +48,28 @@ fn arrive() -> Transition {
     Transition::offset(0.0, 6.0).combined(Transition::opacity())
 }
 
-/// All the turns, one column, each arriving on its own.
+/// All the turns, one column, each arriving on its own. The live chat's list takes
+/// [`transcript_rows::element`] instead (Rune's index-built lazy rows); this eager column
+/// remains the demo transcript's own (`ui.rs::transcript`), whose turns have no record.
 pub fn turns(s: &State) -> El {
     let mut col_ = col().key("turns").w_full().max_w(CHAT_COL).gap(26.0).growth(GrowthSpec::default());
     for turn_ in &s.turns {
         col_ = col_.child(turn(s, turn_));
     }
     col_.child(el().key("transcript-tail").w_full().h(8.0))
+}
+
+/// One whole part of a turn, drawn exactly as the eager column draws it. The virtual row's
+/// builder calls this; the cards are never summarised by an approximate height.
+pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
+    match which {
+        transcript_rows::Part::Prompt => prompt(s, t),
+        transcript_rows::Part::Process => t.process.as_ref().map_or_else(el, |p| process_card(s, t, p)),
+        transcript_rows::Part::Plan => t.plan.as_ref().map_or_else(el, |plan| plan_card(s, t, plan)),
+        transcript_rows::Part::Answer => answer(s, t),
+        transcript_rows::Part::Files => edit_summary(s, t),
+        transcript_rows::Part::Tail => el().key("transcript-tail").w_full().h(8.0),
+    }
 }
 
 fn turn(s: &State, t: &Turn) -> El {

@@ -75,6 +75,8 @@ mod code_ui_actions;
 mod transcript_nav;
 mod find_exact;
 mod restore_notice;
+mod transcript_rows;
+mod scroll_memory;
 
 use awui_view::settings::SettingsDraft;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -211,6 +213,17 @@ struct State {
     messages: Vec<Message>,
     /// The chat as the real transcript draws it (`chat_ui`): turns, and what waits on a person.
     turns: Vec<Turn>,
+    /// The turns currently drawn, kept for the ledger's content compare (an append bumps one
+    /// turn's revision; a replaced or reordered record re-keys every row).
+    turns_drawn: Vec<Turn>,
+    /// Pure row bookkeeping for the virtual transcript: per-turn start indices and content
+    /// revisions (`scroll_memory::TurnLedger`), never a second transcript.
+    ledger: scroll_memory::TurnLedger,
+    /// Per-chat virtual-transcript scroll intent, so a previous chat's jump target never
+    /// fights the next one's streaming (`scroll_memory::ScrollMemory`).
+    scroll: scroll_memory::ScrollMemory,
+    /// Bumped when a non-server fixture is replaced, so even same-turn ids are separate scopes.
+    fixture_serial: u64,
     /// The answer row the pointer holds, for its quiet turn-time label.
     answer_hover: Option<String>,
     /// The same record grouped by the web's turn rules (`fold::Folded::source`), for the ported readers: find in chat and
@@ -520,6 +533,10 @@ impl State {
             ],
             messages: feed::seed_transcript(),
             turns: Vec::new(),
+            turns_drawn: Vec::new(),
+            ledger: scroll_memory::TurnLedger::default(),
+            scroll: scroll_memory::ScrollMemory::default(),
+            fixture_serial: 0,
             answer_hover: None,
             source: Vec::new(),
             jobs: None,
@@ -1313,6 +1330,28 @@ impl State {
         self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some()
     }
 
+    /// The open transcript's scope: the live chat's id, or a fixture's own serial. A replaced
+    /// fixture is a distinct scope each time, so even same-turn ids never share a jump target.
+    fn transcript_scope(&self) -> String {
+        match self.session.as_ref().map(|session| session.chat_id.clone()) {
+            Some(chat) => format!("chat:{chat}"),
+            None => format!("fixture:{}:{}", self.fixture_serial, self.tabs.first().map(String::as_str).unwrap_or("")),
+        }
+    }
+
+    /// Select the transcript's scope before the rows or their memory are read. Fixture loads
+    /// bump the serial themselves, so each load is its own scope.
+    fn sync_transcript_scope(&mut self) {
+        self.scroll.select(&self.transcript_scope());
+    }
+
+    /// Take a navigation intent Rune has not yet been sent: the target row key, then forget it,
+    /// so streaming never re-sends a stale jump.
+    fn take_jump(&mut self) -> Option<(String, f32)> {
+        self.sync_transcript_scope();
+        self.scroll.current_mut().take_jump().map(|key| (key, 0.0))
+    }
+
     /// Whether the fold with this key is open.
     fn is_open(&self, key: &str) -> bool {
         self.open.contains(key)
@@ -1851,6 +1890,13 @@ impl State {
         if self.queue_edit.as_ref().is_some_and(|edit| !self.message_waits_for_edit(edit)) { self.move_lost_queue_draft_to_composer(); }
         let Some(session) = &self.session else { return };
         let folded = fold::fold(&session.value);
+        // The ledger compares the snapshot over the turns currently drawn: an appended turn
+        // only gets new keys, a changed turn bumps its own revision, and a replaced or
+        // reordered record re-keys every row (a jump target from the old list is forgotten).
+        let ledger = &mut self.ledger;
+        let turns_drawn = &mut self.turns_drawn;
+        ledger.merge(turns_drawn, &folded.turns);
+        self.scroll.forget_others();
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
@@ -2117,6 +2163,8 @@ impl State {
 
     /// Seed the chat from a named fixture (`--fixture showcase`).
     fn load_fixture(&mut self, name: &str) -> bool {
+        self.fixture_serial = self.fixture_serial.wrapping_add(1);
+        self.sync_transcript_scope();
         self.remote = crate::remote_ui::RemoteLink::default();
         match fixture::named(name) {
             Some((turns, requests)) => {
@@ -2132,8 +2180,11 @@ impl State {
     /// Show a chat the server recorded: the snapshot folded into turns, requests and the checklist, exactly the
     /// path a live chat takes. Stills use this to check the fold against the web's own screen of the same chat.
     fn load_record(&mut self, json: &str) {
+        self.fixture_serial = self.fixture_serial.wrapping_add(1);
+        self.sync_transcript_scope();
         self.remote = crate::remote_ui::RemoteLink::default();
         let folded = fold::fold(&serde_json::from_str(json).expect("a recorded chat is JSON"));
+        self.ledger.merge(&mut self.turns_drawn, &folded.turns);
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
@@ -2148,6 +2199,19 @@ impl State {
     fn streaming(&self) -> bool {
         // A paused run draws nothing new, so it does not hold the blur off.
         self.player.typing()
+    }
+
+    /// The lazy virtual-row source the transcript draws from: the real turns, the ledger's
+    /// per-turn content revisions and start indices, and the chat's open folds. The closures
+    /// Rune hands state to read this instead of looping over turns.
+    fn transcript_rows(&self) -> transcript_rows::TranscriptRows<'_> {
+        transcript_rows::TranscriptRows {
+            turns: &self.turns,
+            revisions: self.ledger.as_slice(),
+            starts: &self.ledger.starts,
+            folds: &self.open,
+            keys_version: self.ledger.keys_version(),
+        }
     }
 
     /// Seconds since the transcript last scrolled (wall clock: the scroll handler has no state).

@@ -862,6 +862,10 @@ fn real_transcript(s: &State, reserve: f32) -> El {
 /// so a swap replays the entrance instead of reusing the old column. The scroller keeps its
 /// `transcript` key, so find hits, reveals and jump-to-latest keep their scope. The runtime's
 /// motion gate shortens the fade under Reduce Motion.
+///
+/// The live chat's list is Rune's index-built lazy rows (`transcript_rows::element`): layout
+/// builds only the rows in the mounted window, so a 2 000-turn chat never constructs its whole
+/// tree per frame. The demo transcript keeps the eager column (`ui.rs::transcript`).
 fn turns_face(s: &State) -> El {
     let key = match &s.session {
         Some(session) => format!("turns-{}", session.chat_id),
@@ -872,7 +876,7 @@ fn turns_face(s: &State) -> El {
         .w_full()
         .transition(Transition::opacity())
         .transition_motion(theme::ENTER, theme::LEAVE)
-        .child(crate::chat_ui::turns(s))
+        .child(crate::transcript_rows::element(s))
 }
 
 fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {

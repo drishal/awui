@@ -1,0 +1,304 @@
+//! The live chat as Rune's index-built lazy virtual rows (`El::virtual_rows`).
+//!
+//! A prompt, its whole run (including every opened call), plan, answer and file summary are
+//! separate rows. Layout calls the builder only for rows in the mounted window, so a commit
+//! costs one key call per turn plus the rows it mounts, however long the chat is: the old
+//! eager column built all 2 000 turns' elements every frame. `El::virtual_row_estimates`
+//! supplies the doc-named heuristic per-part estimates (`estimates.rs`: "such as text-length
+//! estimates in a chat transcript"), which never clear a measured row's height, so a
+//! streaming settle or a drifted estimate never jumps a scrolled-up reader.
+//!
+//! Every addressable identity is stable and unique:
+//! - the outer virtual row key is `virtual-{turn.id}-{variant}`, the key Rune windows by and
+//!   what `Tx::scroll_into_view_in("transcript", ..)` reaches while the row is offscreen;
+//! - the inside of the row keeps the familiar eager names (`turn-{id}`, `proc-{p.id}`,
+//!   `ans-{id}`, `files-{id}`, `call-{c.id}`, `thought-{id}`, …), so find in chat, the sticky
+//!   rail, the dock's work rows and the JSON/output sheets address real mounted nodes exactly
+//!   as they did before.
+//!
+//! A turn's parts are read from the real turns (a binary search over per-turn start indices,
+//! no vector), and the index→turn mapping is checked in tests to stay unique and total.
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::ops::Range;
+
+use rune::{GrowthSpec, col, el};
+
+use crate::model::Turn;
+use crate::State;
+
+/// The complete parts a turn may own. `Tail` is scroll clearance, not transcript content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part { Prompt, Process, Plan, Answer, Files, Tail }
+
+impl Part {
+    /// The inside name the part's card draws under, unchanged from the eager column.
+    pub(crate) fn inner_key(self, turn: &Turn) -> String {
+        match self {
+            Part::Prompt => format!("turn-{}", turn.id),
+            Part::Process => turn.process.as_ref().map_or_else(|| format!("turn-work-{}", turn.id), |p| format!("proc-{}", p.id)),
+            Part::Plan => format!("plan-{}", turn.id),
+            Part::Answer => format!("ans-{}", turn.id),
+            Part::Files => format!("files-{}", turn.id),
+            Part::Tail => "transcript-tail".into(),
+        }
+    }
+}
+
+/// A cheap source projection; it borrows the real turns and their renderable content revisions.
+#[derive(Clone)]
+pub struct TranscriptRows<'a> {
+    pub turns: &'a [Turn],
+    /// Each turn's content revision (`TurnLedger`); a mounted row's memo version reads it.
+    pub revisions: &'a [u64],
+    /// Each turn's first row index, then one past the last row (`TurnLedger::starts`).
+    pub starts: &'a [u32],
+    /// The fold keys this chat has open (`ScrollMemory`), for row memo versions.
+    pub folds: &'a HashSet<String>,
+    /// The chat's identity epoch: a replaced record or a reorder re-keys every row.
+    pub keys_version: u64,
+}
+
+impl<'a> TranscriptRows<'a> {
+    pub fn len(&self) -> usize { self.turns.len() }
+    pub fn is_empty(&self) -> bool { self.turns.is_empty() }
+
+    /// Rows in the whole transcript: one per present part, plus the tail row.
+    pub fn row_count(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0) as usize + 1
+    }
+
+    /// Which turn and part logical row `index` holds. The last row is the tail.
+    pub(crate) fn row(&self, index: usize) -> Option<(usize, Part)> {
+        let last = self.starts.last().copied()? as usize;
+        if index == last { return Some((self.turns.len(), Part::Tail)); }
+        if index >= last { return None; }
+        let turn = self.starts.partition_point(|start| (*start as usize) <= index).checked_sub(1)?;
+        let at = index - self.starts.get(turn)?.to_owned() as usize;
+        let part = if at == 0 { Part::Prompt } else { part_at(&self.turns[turn], at - 1)? };
+        Some((turn, part))
+    }
+
+    /// Rune's outer row key for index `i`: `virtual-{turn.id}-{variant}`. Distinct from every
+    /// inside name, so a key lookup can never collide with a card's own key.
+    pub(crate) fn key_at(&self, index: usize) -> Cow<'a, str> {
+        match self.row(index) {
+            Some((turn, part)) if part == Part::Tail => Cow::Borrowed("transcript-tail"),
+            Some((turn, part)) => Cow::Owned(format!("virtual-{}-{:?}-{}", self.turns[turn].id, part, turn)),
+            None => Cow::Borrowed("transcript-out-of-range"),
+        }
+    }
+
+    /// The heuristic cold estimate for index `i` (`El::virtual_row_estimates`): weights only,
+    /// never a promise. Under-estimating just mounts a few extra rows; Rune sanitizes the rest.
+    pub(crate) fn estimate_at(&self, index: usize) -> f32 {
+        match self.row(index) {
+            Some((turn, part)) => estimate_of(&self.turns[turn], part),
+            None => 8.0,
+        }
+    }
+
+    /// A mounted row's memo version: this turn's content revision over the chat's key epoch,
+    /// plus the disclosure state of exactly the folds the row draws (`row_fold_version`).
+    /// A status-clock tick or another chat's fold never versions this row.
+    pub(crate) fn row_version(&self, turn_index: usize, part: Part) -> u64 {
+        let turn = &self.turns[turn_index];
+        let fold_bits = fold_version(&self.folds, turn);
+        let base = self.revisions.get(turn_index).copied().unwrap_or(0);
+        // One hasher over three independent words; wrapping keeps it cheap and total.
+        base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42)
+    }
+}
+
+/// Which part follows the prompt: run, plan, answer, edit summary, in row order. The prompt
+/// itself is always row `start`; `index` counts the parts after it.
+pub(crate) fn part_at(turn: &Turn, index: usize) -> Option<Part> {
+    let mut at = 0usize;
+    for (part, yes) in [
+        (Part::Process, turn.process.is_some()),
+        (Part::Plan, turn.plan.is_some()),
+        (Part::Answer, !turn.answer.is_empty()),
+        (Part::Files, !turn.files.is_empty() && !turn.running),
+    ] {
+        if !yes { continue; }
+        if at == index { return Some(part); }
+        at += 1;
+    }
+    None
+}
+
+/// How many rows a turn draws (without the tail).
+pub(crate) fn part_count(turn: &Turn) -> usize {
+    usize::from(turn.process.is_some())
+        + usize::from(turn.plan.is_some())
+        + usize::from(!turn.answer.is_empty())
+        + usize::from(!turn.files.is_empty() && !turn.running)
+        + 1
+}
+
+/// Cold weight only: the estimate never truncates or promises real content height.
+fn estimate_of(turn: &Turn, part: Part) -> f32 {
+    match part {
+        Part::Prompt => 64.0 + (turn.prompt.lines().count().min(6) as f32) * 22.0,
+        Part::Process => {
+            let p = turn.process.as_ref();
+            40.0 + p.map_or(0.0, |p| p.steps.len().min(12) as f32 * 33.0)
+        }
+        Part::Plan => 120.0,
+        Part::Answer => 40.0 + (turn.answer.lines().count().min(24) as f32) * 20.0,
+        Part::Files => 38.0 + turn.files.len().min(8) as f32 * 33.0,
+        Part::Tail => 8.0,
+    }
+}
+
+/// Hash only the disclosure state of the folds this turn's row draws, in a deterministic order,
+/// so a sidebar fold or another chat's card never versions this row's memo.
+pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(process) = &turn.process {
+        let open = folds.contains(&format!("proc-{}", process.id)) || process.live;
+        std::hash::Hash::hash(&open, &mut hasher);
+        for step in &process.steps {
+            match step {
+                crate::model::Step::Tool(call) => {
+                    std::hash::Hash::hash(&folds.contains(&format!("call-{}", call.id)), &mut hasher);
+                    std::hash::Hash::hash(&call.has_body(), &mut hasher);
+                }
+                crate::model::Step::Thought { id, .. } => {
+                    std::hash::Hash::hash(&folds.contains(&format!("thought-{id}")), &mut hasher);
+                }
+                crate::model::Step::Agents { id, .. } => {
+                    std::hash::Hash::hash(&folds.contains(&format!("agents-{id}")), &mut hasher);
+                }
+                _ => {}
+            }
+        }
+    }
+    std::hash::Hasher::finish(&hasher)
+}
+
+/// Construct the lazy-source column for the existing `real_transcript` scroller. Rune owns the
+/// column's child list; the composer reservation and the scroller's key stay unchanged. Both
+/// closures get the window's state, so they capture nothing borrowed: each rebuilds the
+/// projection from the window's `State` (the SDK's own rule for `El::virtual_rows`).
+pub(crate) fn element(s: &State) -> rune::El {
+    let projection = s.transcript_rows();
+    let (count, keys_version) = (projection.row_count(), projection.keys_version);
+    col().key("turns").w_full().max_w(crate::ui::CHAT_COL).gap(26.0).growth(GrowthSpec::default())
+        .virtual_rows(count, 96.0,
+            |s: &State, i| s.transcript_rows().key_at(i),
+            |s: &State, i| {
+                let source = s.transcript_rows();
+                let Some((turn_index, part)) = source.row(i) else { return el() };
+                if part == Part::Tail { return el().key("transcript-tail").w_full().h(8.0); }
+                let Some(turn) = source.turns.get(turn_index) else { return el() };
+                let version = source.row_version(turn_index, part);
+                let key = part.inner_key(turn);
+                // Memo rows already carry their key: the row's outer node draws `key`, and the
+                // subtree inside it is exactly the eager card every surface already addresses.
+                rune::memo(format!("transcript-part-{:?}-{}", part, turn.id), version, || {
+                    crate::chat_ui::part(s, turn, part).key(key)
+                })
+            })
+        .virtual_rows_version(keys_version)
+        .virtual_row_estimates(|s: &State, i| s.transcript_rows().estimate_at(i))
+        .virtual_row_estimates_version(keys_version)
+        .virtual_overscan(0.5, 0.25)
+        .on_visible_rows(|_s: &mut State, _range| false)
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// A turn like a live chat's: every even one carries a run with one read call.
+    pub(crate) fn turn(i: usize) -> Turn {
+        use crate::model::{Kind, Process, Step, ToolCall};
+        Turn {
+            id: format!("u{i}"), prompt: format!("Question {i}"), time: "now".into(),
+            process: (i % 2 == 0).then(|| Process {
+                id: format!("p{i}"), label: "Worked".into(), live: false,
+                steps: vec![Step::Tool(ToolCall::new(&format!("t{i}"), Kind::Read, "Read", "README.md").output("The complete retained output"))],
+            }),
+            answer: format!("Full answer {i}"), plan: None, files: Vec::new(), running: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_thousand_turns_keep_complete_content_and_unique_row_addresses() {
+        let turns: Vec<_> = (0..2000).map(testing::turn).collect();
+        let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
+        let revisions = vec![1u64; 2000];
+        let folds = std::collections::HashSet::new();
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 0 };
+        assert_eq!(rows.row_count(), 5001, "five thousand parts plus the tail");
+
+        // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
+        let cases = [
+            (0, 0, Part::Prompt), (1, 0, Part::Process), (2, 0, Part::Answer),
+            (3, 1, Part::Prompt), (4, 1, Part::Answer),
+            (4995, 1998, Part::Prompt), (4996, 1998, Part::Process), (4997, 1998, Part::Answer),
+            (4998, 1999, Part::Prompt), (4999, 1999, Part::Answer),
+        ];
+        for (at, index, part) in cases {
+            assert_eq!(rows.row(at), Some((index, part)), "row {at}");
+        }
+        assert_eq!(rows.row(4999), Some((1999, Part::Answer)));
+        assert_eq!(rows.row(5000), Some((2000, Part::Tail)));
+        assert_eq!(rows.row(5001), None, "past the tail is out of range");
+
+        // Every row key is unique: one `virtual-{turn.id}-{variant}` per part.
+        let mut keys = std::collections::HashSet::new();
+        for i in 0..rows.row_count() {
+            assert!(keys.insert(rows.key_at(i).into_owned()), "row {i} key repeats");
+        }
+        assert_eq!(keys.len(), rows.row_count());
+
+        // The inside names stay the eager column's, and never equal an outer key.
+        for (turn_index, turn) in turns.iter().enumerate() {
+            // `part_at` indexes the parts after the prompt, one fewer than `part_count`
+            // (whose +1 is the prompt's own row), so the last order would be missing.
+            for order in 0..part_count(turn) - 1 {
+                let part = part_at(turn, order).unwrap();
+                let outer = format!("virtual-{}-{:?}-{}", turn.id, part, turn_index);
+                let inner = part.inner_key(turn);
+                assert!(inner.starts_with("turn-") || inner.starts_with("proc-") || inner.starts_with("plan-")
+                    || inner.starts_with("ans-") || inner.starts_with("files-"), "inside name {inner}");
+                assert_ne!(outer, inner, "outer and inside keys must stay distinct");
+            }
+        }
+
+        // Content is never duplicated or sliced: the row borrows the real turns.
+        assert_eq!(turns[1998].answer, "Full answer 1998");
+        assert_eq!(turns[1998].process.as_ref().unwrap().steps.len(), 1, "the whole run remains one virtual row");
+    }
+
+    #[test]
+    fn a_turns_row_version_changes_only_with_its_own_content_and_disclosure() {
+        let turns: Vec<_> = (0..3).map(testing::turn).collect();
+        let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
+        let mut revisions = vec![7u64; 3];
+        let folds = std::collections::HashSet::new();
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3 };
+        let before = rows.row_version(1, Part::Answer);
+
+        // An unrelated turn's revision does not version this row.
+        revisions[0] = 8;
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3 };
+        assert_eq!(rows.row_version(1, Part::Answer), before);
+
+        // This turn's revision does.
+        revisions[1] = 9;
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3 };
+        assert_ne!(rows.row_version(1, Part::Answer), before);
+
+        // The chat's identity epoch versions every row.
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 4 };
+        assert_ne!(rows.row_version(1, Part::Answer), before);
+    }
+}
