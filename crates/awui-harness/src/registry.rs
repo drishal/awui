@@ -34,6 +34,25 @@ pub fn statuses(config: &ServerConfig, env: &Env, fake_awui: bool) -> Vec<crate:
     rows
 }
 
+/// The adapters a server (or an in-process mesh worker) runs, one per configured id, and the ids
+/// themselves. The `fake*` ids are the deterministic stand-ins named as a person reads them, and
+/// `fake-awui` is the real Awui harness here; only awui-serve's own unit tests replace that one.
+pub fn adapters(config: &ServerConfig, env: &Env) -> (Vec<Arc<dyn Adapter>>, Vec<String>) {
+    let adapters = config.harnesses.iter().filter_map(|id| adapter_for(id, config, env)).collect();
+    (adapters, config.harnesses.clone())
+}
+
+/// One configured id's adapter, as `adapters` builds it.
+pub fn adapter_for(id: &str, config: &ServerConfig, env: &Env) -> Option<Arc<dyn Adapter>> {
+    if id == "fake-awui" { return build("awui", config, env); }
+    if id.starts_with("fake") {
+        // The id is stable; the reference's two stand-ins are "Fake" and "Fake B" wherever a person reads them.
+        let name = match id { "fake" => "Fake", "fake-b" => "Fake B", other => other };
+        return Some(Arc::new(crate::fake::FakeAdapter::new(Some(id), Some(name))));
+    }
+    build(id, config, env)
+}
+
 pub fn build(id: &str, config: &awui_core::config::ServerConfig, env: &Env) -> Option<Arc<dyn Adapter>> {
     let instance = config.instances.iter().find(|instance| instance.id == id);
     let base = instance.map(|entry| entry.of.as_str()).unwrap_or(id);
@@ -159,4 +178,22 @@ impl LiveChat for RefusedChat {
     fn native_id(&self) -> String { String::new() }
     fn prompt(&self, _text: String, _source: Option<&'static str>) {}
     fn stop(&self) {}
+}
+
+// The list awui-serve and `awui peer serve-stdio` share: the stand-ins keep their reference names.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fake_ids_are_named_stand_ins_and_the_ids_come_back_in_order() {
+        let root = std::env::temp_dir().join(format!("awui-registry-{}", std::process::id()));
+        let env = Env::from_pairs(&[("HOME", &root.to_string_lossy()), ("AWUI_CONFIG_DIR", ""), ("AWUI_STATE_DIR", &root.join("state").to_string_lossy()), ("AWUI_HARNESSES", "fake,fake-b,fake-x")]);
+        let config = awui_core::config::load_config(&env, None).unwrap();
+        let (adapters, ids) = adapters(&config, &env);
+        assert_eq!(ids, ["fake", "fake-b", "fake-x"]);
+        let named: Vec<(String, String)> = adapters.iter().map(|adapter| (adapter.id().to_string(), adapter.status().display_name)).collect();
+        assert_eq!(named, [("fake".to_string(), "Fake".to_string()), ("fake-b".into(), "Fake B".into()), ("fake-x".into(), "fake-x".into())]);
+        assert!(adapter_for("no-such-harness", &config, &env).is_none());
+    }
 }

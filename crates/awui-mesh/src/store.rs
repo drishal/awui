@@ -26,6 +26,8 @@ fn public_bytes(where_: &str, value: &str) -> Result<[u8; 32], String> {
     if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return Err(format!("{where_} has no base64url publicKey")) }
     value.as_bytes().try_into().map_err(|_| format!("{where_} has a public key that is not 32 bytes")).and_then(|bytes: [u8; 43]| URL_SAFE_NO_PAD.decode(bytes).map_err(|error| error.to_string()))?.try_into().map_err(|_: Vec<u8>| format!("{where_} has a public key that is not 32 bytes"))
 }
+/// A stored base64url public key as its 32 raw bytes, or why the record is not one.
+pub fn public_key_bytes(value: &str) -> Result<[u8; 32], String> { public_bytes("a pin", value) }
 /// The persisted wire form of a signed raw public key (not its hyphenated node id).
 pub fn public_key_of(key: &[u8; 32]) -> String { URL_SAFE_NO_PAD.encode(key) }
 fn validate_name(name: &str) -> bool { !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-') }

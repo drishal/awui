@@ -113,19 +113,19 @@ async fn owner_cli_mints_redeems_changes_and_reports_a_link() {
     assert_eq!(code, 1);
     assert!(error.contains("log needs a computer name"));
 
-    // Every usage refusal has exit 2; the retired peer dispatch never reaches a server.
+    // Every usage refusal has exit 2; a bare `peer` is usage too, and never reaches a server.
     let (code, _, error) = computers.command("a", &["code", "--ttl", "10minutes"]);
     assert_eq!(code, 2);
     assert!(error.contains("--ttl"));
-    let args = ["peer".into(), "status".into()];
+    let args = ["peer".into()];
     let options = CliOptions::default();
     let current_exe = PathBuf::from("/tmp/awui-serve");
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = run_with_io(&args, &Env::default(), CliContext { options: &options, current_exe: &current_exe, working_dir: &computers.root }, &mut out, &mut err);
     assert_eq!(code, 2);
-    assert_eq!(String::from_utf8(out).unwrap(), "awui peer is retired: use awui computer\n");
-    assert!(err.is_empty());
+    assert!(out.is_empty());
+    assert!(String::from_utf8(err).unwrap().starts_with("awui peer — the mesh's peer commands"));
     });
     stop(a, b, root).await;
 }

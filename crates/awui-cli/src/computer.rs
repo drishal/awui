@@ -30,7 +30,6 @@ log reads the local bounded audit events, optionally narrowed to one computer; i
 
 A computer may be named by its name, nickname, short id, or unambiguous fingerprint prefix.
 The server is found at $AWUI_URL or its state folder's endpoint file; no server is started.
-`awui peer` is retired: linked computers replace the mesh.
 
 Levels: none, see, run, full (default run). Durations use s, m, h, or d, e.g. 10m or 1h.
 Exit codes: 0 success, 1 server or request failure, 2 usage error.";
@@ -270,11 +269,6 @@ pub(crate) fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn
         Ok(code) => Ok(code),
         Err(message) => { crate::write_error(err, message); Ok(EXIT_FAILED) }
     }
-}
-
-pub(crate) fn retired_peer(out: &mut dyn Write) -> Result<u8, String> {
-    writeln!(out, "awui peer is retired: use awui computer").map_err(|error| error.to_string())?;
-    Ok(EXIT_USAGE)
 }
 
 #[cfg(test)]

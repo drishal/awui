@@ -197,6 +197,10 @@ impl TlsConnection {
     /// Needed by the integration test to prove this is a connected real TCP socket.
     pub fn tcp_stream(&self) -> &TcpStream { self.stream.get_ref().0 }
 
+    /// The bare link and its binding, for a caller that runs the handshake itself (the CLI's
+    /// first contact needs TOFU, which `into_peer` deliberately never offers).
+    pub fn into_stream_peer(self) -> (StreamPeer, [u8; BINDING_BYTES]) { (StreamPeer::new(self.stream, false, None, None), self.binding) }
+
     /// The pin names the server's 32-byte Ed25519 mesh key, never a CA or certificate.
     pub async fn into_peer(self, identity: &Identity, name: &str, expected_server_key: &[u8; 32], deadline: Duration) -> Result<ConnectedTlsPeer, TlsError> {
         let (stream, binding) = (self.stream, self.binding);

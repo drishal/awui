@@ -205,6 +205,19 @@ fn direct_launch(argv: &[String]) -> Result<Child, String> {
     Command::new(program).args(&argv[1..]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn().map_err(|error| format!("cannot spawn peer transport with {program}: {error}"))
 }
 
+/// The only part of the caller's environment record a spawned link is handed explicitly: the
+/// program search path, so `docker`/`ssh` resolve the way the person's own shell would. The
+/// rest of the child's environment is this process's, exactly as TypeScript's spawn leaves it.
+pub const LINK_ENV: [&str; 1] = ["PATH"];
+
+fn launch_on_path(argv: &[String], path: Option<&std::ffi::OsStr>) -> Result<Child, String> {
+    let Some(program) = argv.first() else { return Err("a spawned peer needs a program".into()); };
+    let mut command = Command::new(program);
+    // With PATH set on the command, std resolves the program through that PATH, not ours.
+    if let Some(path) = path { command.env(LINK_ENV[0], path); }
+    command.args(&argv[1..]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn().map_err(|error| format!("cannot spawn peer transport with {program}: {error}"))
+}
+
 fn spawn_link_with(link: &PeerLink, local_name: &str, launch: impl FnOnce(&[String]) -> Result<Child, String>) -> Result<SpawnedLink, String> {
     let argv = argv_for(link, local_name)?;
     let mut child = launch(&argv)?;
@@ -219,6 +232,9 @@ fn spawn_link_with(link: &PeerLink, local_name: &str, launch: impl FnOnce(&[Stri
 
 /// Start a stdio worker directly. Validation always finishes before a process is launched.
 pub fn spawn_link(link: &PeerLink, local_name: &str) -> Result<SpawnedLink, String> { spawn_link_with(link, local_name, direct_launch) }
+/// The same start, with the program search path taken from the caller's environment record
+/// (the CLI's `Env`) rather than this process's; `None` leaves the process's PATH in force.
+pub fn spawn_link_on_path(link: &PeerLink, local_name: &str, path: Option<&std::ffi::OsStr>) -> Result<SpawnedLink, String> { spawn_link_with(link, local_name, |argv| launch_on_path(argv, path)) }
 
 async fn drain_stderr(mut stderr: ChildStderr, diagnostics: Arc<std::sync::Mutex<DiagnosticTail>>, flushed: tokio::sync::watch::Sender<bool>) {
     use tokio::io::AsyncReadExt as _;
@@ -474,5 +490,21 @@ mod tests {
         // SAFETY: signal zero neither affects the fixture nor any successor process.
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1, "child {pid} still exists after reaping");
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_resolves_its_program_through_the_given_path_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("awui-spawn-path-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("docker");
+        std::fs::write(&script, "#!/bin/sh\necho \"fake docker: $*\" >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spawned = spawn_link_on_path(&docker("box"), "studio", Some(dir.as_os_str())).unwrap();
+        assert_eq!(spawned.wait(Duration::from_secs(10)).await, ChildExit::Exited { code: 3 });
+        assert_eq!(spawned.stderr_tail().await, "fake docker: exec -i box awui peer serve-stdio --peer studio\n");
+        assert_eq!(LINK_ENV, ["PATH"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

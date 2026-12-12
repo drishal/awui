@@ -25,6 +25,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 
+# The attach socket's runtime-dir test needs this uid, and the CLI's mesh name needs the hostname.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 signal-hook = "0.3"
