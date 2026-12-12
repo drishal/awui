@@ -1,0 +1,183 @@
+/* ---- computers -------------------------------------------------------------
+   The Settings dialog's Computers section (linked computers): this computer's
+   own card, then one row per linked computer, its linking code and paste-a-code
+   form, the nearby list, and the requests and approvals waiting here. The row
+   copies the peers list's shape (settings.css `.mesh-peer`): a small status
+   dot, the name in the row's weight, a muted second line, and the row's
+   controls on the same row at the right. Everything draws from tokens; the
+   card, rows and inputs are Settings' own (`form-card`, `form-row`, `input`),
+   so no new surface is invented. */
+.computers-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+/* One head row: dot, name, state line, level chip, controls. A phone wraps the
+   controls under the text (the peers row's own rule), still right-aligned. */
+.computers-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.computers-row + .computers-row {
+  border-top: 1px solid var(--hairline);
+}
+
+/* The status dot: the peers list's own small round mark, in the row's ink.
+   State is a colour the state line also says in words, never the only sign. */
+.computers-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--muted-text);
+  opacity: 0.4;
+}
+
+.computers-dot.is-on {
+  background: var(--ok);
+  opacity: 1;
+}
+
+.computers-dot.is-paused {
+  background: var(--warn);
+  opacity: 1;
+}
+
+.computers-dot.is-danger {
+  background: var(--danger);
+  opacity: 1;
+}
+
+.computers-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.computers-state {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+/* The level as the row's own chip, before the level menu: the agent list's
+   Default chip, in the accent wash the chips here already wear. */
+.computers-level {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* The advanced fold under one computer's row: the row's own inset carried past
+   the full-bleed row wash, so the fold's words never sit on the card's edge. */
+.computers-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 100%;
+  padding-left: 18px;
+}
+
+.computers-folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.computers-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.computers-folder-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.computers-folder-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-text);
+  cursor: pointer;
+}
+
+.computers-folder-remove:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* The add, rename and join forms: one row of inputs that wraps on a narrow pane. */
+.computers-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.computers-add > .input {
+  min-width: 12ch;
+  flex: 1;
+}
+
+/* A minted code: the input and its actions on one line, the code itself mono. */
+.computers-pairing {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.computers-pairing > .dialog-actions > .input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* This computer's key, grouped so a person can compare it on two screens. */
+.computers-hex {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-text);
+  overflow-wrap: anywhere;
+}
+
+/* The comparison words a nearby link returns: the one line both screens read. */
+.computers-words {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted-text);
+  font-size: 12px;
+}

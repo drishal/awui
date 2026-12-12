@@ -34,6 +34,7 @@ import { useUnifiedNavigation } from "../unified-navigation.js";
 import { IconPlus, IconRefresh, IconX } from "../icons.js";
 import { arrangeHarnesses, setHarnessOn } from "../agent-order.js";
 import { AgentList } from "./AgentList.js";
+import { ComputersPanel } from "./ComputersPanel.js";
 import { InvitationsPanel } from "./InvitationsPanel.js";
 import { PeersPanel } from "./PeersPanel.js";
 import { ConnectorsPanel } from "./ConnectorsPanel.js";
@@ -83,6 +84,7 @@ const SECTIONS = [
   { id: "connectors", label: "Connectors" },
   { id: "desktop", label: "Desktop app" },
   { id: "network", label: "Network and sign-in" },
+  { id: "computers", label: "Computers" },
   { id: "access", label: "Folders and access" },
   { id: "invites", label: "Invitations" },
   { id: "awui", label: "Awui harness" },
@@ -765,7 +767,7 @@ export function SettingsDialog({
 
   // A section exists once it has something to show: the server's form once it loaded, the awui
   // harness's own when the harness is registered. Invitations, Peers, and Connectors need only their own reads.
-  const sections = SECTIONS.filter((s) => (s.id === "device" || s.id === "invites" || s.id === "peers" || s.id === "connectors" ? true : s.id === "awui" ? awui !== null : draft !== null));
+  const sections = SECTIONS.filter((s) => (s.id === "device" || s.id === "invites" || s.id === "peers" || s.id === "computers" || s.id === "connectors" ? true : s.id === "awui" ? awui !== null : draft !== null));
   const current = sections.find((s) => s.id === active)?.id ?? "device";
   const currentLabel = SECTIONS.find((s) => s.id === current)?.label ?? "";
   const matches = useMemo(() => matchSettings(index, query), [index, query]);
@@ -981,8 +983,8 @@ export function SettingsDialog({
         </section>
 
         {!draft ? (
-          current === "device" || current === "awui" || current === "invites" || current === "peers" ? (
-            current === "invites" ? <InvitationsPanel current={current} /> : current === "peers" ? <PeersPanel current={current} /> : null
+            current === "device" || current === "awui" || current === "invites" || current === "peers" || current === "computers" ? (
+            current === "invites" ? <InvitationsPanel current={current} /> : current === "peers" ? <PeersPanel current={current} /> : current === "computers" ? <ComputersPanel current={current} /> : null
           ) : (
             <section className="form-section" id={`settings-panel-${current}`} role="tabpanel" aria-labelledby="settings-loading">
               <h3 id="settings-loading">{currentLabel}</h3>
@@ -1600,6 +1602,7 @@ export function SettingsDialog({
 
             <InvitationsPanel current={current} />
             <PeersPanel current={current} />
+            <ComputersPanel current={current} />
           </form>
         )}
 
@@ -1677,7 +1680,7 @@ export function SettingsDialog({
         ) : null}
         <div className="settings-bar-row">
           <span className="settings-version">awui v{version}</span>
-          {current === "invites" || current === "peers" || current === "connectors" ? null : current === "awui" && awui ? (
+          {current === "invites" || current === "peers" || current === "computers" || current === "connectors" ? null : current === "awui" && awui ? (
             <>
               <span className="settings-foot-state" role="status">
                 {awui.busy ? "Saving…" : awuiFace === "failed" ? "Couldn't save." : awui.saved ? "Saved." : ""}

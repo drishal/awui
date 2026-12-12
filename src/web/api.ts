@@ -122,3 +122,58 @@ export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
 }
+/* ---- linked computers (crates/awui-http/src/computers) ---------------------
+   The owner routes' shapes, as the server's camelCase wire spells them. The
+   level and ceiling are the grant table's own snake_case/kebab-case enums. */
+
+export type ComputerLevel = "not_allowed" | "see_sessions" | "run_agents" | "full_control";
+export type ComputerState = "online" | "offline" | "paused" | "identity_changed";
+
+export interface ComputerGrant {
+  level: ComputerLevel;
+  folders: string[];
+  harnesses: string[];
+  ceiling: "read_only" | "auto_edit" | "full_access" | null;
+  maxTasks: number | null;
+  askFirst: boolean;
+}
+
+export interface Computer {
+  id: string;
+  name: string;
+  nickname: string | null;
+  state: ComputerState;
+  grant: ComputerGrant;
+  paused: boolean;
+  createdAt: number;
+  lastSeen: number | null;
+  addresses?: string[];
+}
+
+export interface SelfComputer {
+  name: string;
+  enabled: boolean;
+  reachableOn: string | null;
+  port: number;
+  fingerprint: string;
+  address: string | null;
+}
+
+export interface NearbyComputer {
+  name: string;
+  fingerprint: string;
+  address: string;
+}
+
+export interface PairingResponse {
+  code: string;
+  expiresAt: number;
+}
+
+export interface ComputersResponse {
+  self: SelfComputer;
+  computers: Computer[];
+  pairing: { expiresAt: number } | null;
+  pending: Array<{ id: number; name: string; fingerprint: string; expiresAt: number; words?: string[] }>;
+  approvals: Array<{ id: string; computer?: string; capability?: string; method?: string; summary?: string; expiresAt?: number }>;
+}
