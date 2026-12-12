@@ -2,7 +2,7 @@
    The Settings dialog's Computers section (linked computers): this computer's
    own card, then one row per linked computer, its linking code and paste-a-code
    form, the nearby list, and the requests and approvals waiting here. The row
-   copies the peers list's shape (settings.css `.mesh-peer`): a small status
+   copies a settings row's shape: a small status
    dot, the name in the row's weight, a muted second line, and the row's
    controls on the same row at the right. Everything draws from tokens; the
    card, rows and inputs are Settings' own (`form-card`, `form-row`, `input`),

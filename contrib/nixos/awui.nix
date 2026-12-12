@@ -2,15 +2,17 @@
 
 with lib;
 
-# awui as a NixOS system service, with the mesh (peers on your own machines) as
-# a submodule. The mesh block is rendered into config.yml with
+# awui as a NixOS system service, with linked computers (docs/computers.md) as
+# a submodule. The link block is rendered into config.yml with
 # pkgs.formats.yaml, so the file awui reads stays declarative: a rebuild
-# changes policy and peers, and nothing on the running machine edits it (the
+# changes reachability, and nothing on the running machine edits it (the
 # Settings dialog cannot save here — put user settings in extraConfig and
-# rebuild). The rendered file is world-readable in the Nix store, so no secret
-# goes in it: environmentFiles names a runtime file the unit reads at start (an
-# agenix or sops-nix secret), and a key left in extraConfig is named in a
-# warning.
+# rebuild). Links, grants and names are state, not config: they live in the
+# state directory's link/ folder and are edited only through Settings →
+# Computers or `awui computer`. The rendered file is world-readable in the Nix
+# store, so no secret goes in it: environmentFiles names a runtime file the
+# unit reads at start (an agenix or sops-nix secret), and a key left in
+# extraConfig is named in a warning.
 #
 #   services.awui = {
 #     enable = true;
@@ -18,128 +20,67 @@ with lib;
 #     #                              # (bin/awui on its PATH output), or the compiled binary
 #     readWritePaths = [ "/srv/code" ];   # every folder agents work in
 #     # environmentFiles = [ config.age.secrets.awui-env.path ];  # keys, read at start
-#     mesh = {
+#     link = {
 #       enable = true;
-#       listen = { host = "192.168.1.10"; };   # inbound direct-TLS links; omit for a leader-only node
-#       policies.worker.roots = [ "/srv/code" ];
-#       peers = [{ name = "nixos-desktop"; tls = "192.168.1.20:4784"; }];
+#       reachableOn = "network";            # tailscale | network | "host:port"
+#       # port = 4784;                      # the link port; 4784 by default
 #     };
 #   };
 #
 # Status: systemctl status awui — Logs: journalctl -u awui -n 20
-# The mesh parts are documented in docs/mesh.md, including a two-machine
-# example and `awui peer bootstrap` for a machine this module does not manage.
+# The link parts are documented in docs/computers.md, including pairing and
+# `awui computer` for machines this module does not manage.
 
 let
   cfg = config.services.awui;
   settingsFormat = pkgs.formats.yaml { };
 
-  # One mesh.peers entry, exactly the keys awui's schema knows; a peer names
-  # exactly one of ssh / docker / tls. The nulls never reach the YAML
-  # (pkgs.formats.yaml has no null), so peerYaml keeps only what is set.
-  peerType = types.submodule {
+  # The link submodule (docs/computers.md): enable and reachability. Links,
+  # grants and names are state, not config; nothing here holds them.
+  linkOpts = {
     options = {
-      name = mkOption { type = types.str; description = "The peer's name as config.yml spells it (letters, digits, '.', '_', '-')."; };
-      ssh = mkOption { type = types.nullOr types.str; default = null; description = "[user@]host for an SSH stdio link."; };
-      docker = mkOption { type = types.nullOr types.str; default = null; description = "Container name or id for a docker/podman exec link."; };
-      tls = mkOption { type = types.nullOr types.str; default = null; description = "\"host:port\" for a direct TLS link (P2); the key is pinned, the certificate is not trusted."; };
-      ssh_opts = mkOption { type = types.listOf types.str; default = [ ]; description = "Extra ssh argv words (never a shell string)."; };
-      awui_path = mkOption { type = types.nullOr types.str; default = null; description = "The remote awui binary when it is not on the remote PATH."; };
-      engine = mkOption { type = types.nullOr (types.enum [ "docker" "podman" ]); default = null; description = "The container runtime (default docker)."; };
-      inbound_policy = mkOption { type = types.nullOr types.str; default = null; description = "The policy a caller arriving under this peer's name is held to."; };
-    };
-  };
-  peerYaml = p:
-    { name = p.name; }
-    // optionalAttrs (p.ssh != null) { inherit (p) ssh; }
-    // optionalAttrs (p.docker != null) { inherit (p) docker; }
-    // optionalAttrs (p.tls != null) { inherit (p) tls; }
-    // optionalAttrs (p.ssh_opts != [ ]) { inherit (p) ssh_opts; }
-    // optionalAttrs (p.awui_path != null) { inherit (p) awui_path; }
-    // optionalAttrs (p.engine != null) { inherit (p) engine; }
-    // optionalAttrs (p.inbound_policy != null) { inherit (p) inbound_policy; };
-
-  # The mesh submodule: enable, name, the direct-TLS listener, and the
-  # declarative half of pairing (policies and peers). The key pins, the audit
-  # log and the attach socket live in the state directory, not here.
-  meshOpts = {
-    options = {
-      enable = mkEnableOption "the awui mesh (delegated tasks on your own machines; off until this is set)";
+      enable = mkEnableOption "linked computers (docs/computers.md; off until this is set)";
       name = mkOption {
-        type = types.str;
-        default = config.networking.hostName;
-        description = "This node's mesh name, as pairing and forced commands spell it.";
+        type = types.nullOr types.str;
+        default = null;
+        description = "This computer's name (default: the hostname, first letter capitalised).";
       };
-      listen = {
-        host = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          description = "The address the direct-TLS listener binds (an IP or hostname; 0.0.0.0/:: work but the doctor warns). With no listen block the mesh stays outbound-only: nothing accepts inbound links.";
-        };
-        port = mkOption {
-          type = types.port;
-          default = 4784;
-          description = "The direct-TLS listener's port.";
-        };
+      reachableOn = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "This computer's reachability: tailscale, network, or an explicit numeric host:port socket (config.yml's link.reachable_on).";
+      };
+      port = mkOption {
+        type = types.nullOr types.port;
+        default = null;
+        description = "The link port (default 4784, must match an explicit reachable_on socket's port, and may be 0 only there).";
       };
       openFirewall = mkOption {
         type = types.bool;
         default = false;
-        description = "Open mesh.listen.port in networking.firewall. Off by default: the listener speaks only awui-mesh/1, but an open port is still a decision to make on purpose.";
-      };
-      policies = mkOption {
-        type = types.attrsOf settingsFormat.type;
-        default = { };
-        description = ''
-          mesh.policies entries as config.yml spells them (caps, ask, roots, harnesses,
-          permission_ceiling, max_tasks, max_file_bytes, approvals_at). The built-ins
-          (none, worker, peer) still exist under these names; an entry merges over its
-          built-in, and "none" can never be overridden. Roots must be absolute for a
-          system service (no ~).
-        '';
-        example = literalExpression ''
-          {
-            worker.roots = [ "/srv/code" ];
-          }
-        '';
-      };
-      peers = mkOption {
-        type = types.listOf peerType;
-        default = [ ];
-        description = "The peers this machine may reach (and, for inbound_policy, what arriving callers are held to).";
+        description = "Open the link port in networking.firewall. Off by default: nothing listens until a computer is linked or a pairing window is open, but an open port is still a decision to make on purpose.";
       };
     };
   };
 
-  # config.yml as awui reads it: the service's own settings, the mesh block when
+  # config.yml as awui reads it: the service's own settings, the link block when
   # it is on, and extraConfig last (recursiveUpdate, so it wins).
-  meshYaml = optionalAttrs cfg.mesh.enable (
+  linkYaml = optionalAttrs cfg.link.enable (
     {
       enabled = true;
-      name = cfg.mesh.name;
     }
-    // optionalAttrs (cfg.mesh.listen.host != null) {
-      listen = { inherit (cfg.mesh.listen) host port; };
-    }
-    // optionalAttrs (cfg.mesh.policies != { }) {
-      policies = cfg.mesh.policies;
-    }
-    // optionalAttrs (cfg.mesh.peers != [ ]) {
-      peers = map peerYaml cfg.mesh.peers;
-    }
+    // optionalAttrs (cfg.link.name != null) { name = cfg.link.name; }
+    // optionalAttrs (cfg.link.reachableOn != null) { reachable_on = cfg.link.reachableOn; }
+    // optionalAttrs (cfg.link.port != null) { port = cfg.link.port; }
   );
   configYaml = settingsFormat.generate "awui-config.yml" (
     {
       port = cfg.port;
       host = cfg.host;
     }
-    // optionalAttrs (meshYaml != { }) { mesh = meshYaml; }
+    // optionalAttrs (linkYaml != { }) { link = linkYaml; }
     // cfg.extraConfig
   );
-
-  # Every folder the service may write: state, workspace roots, and the roots
-  # the mesh policies name (absolute only; ~ makes no sense for a system user).
-  policyRoots = flatten (mapAttrsToList (_: policy: policy.roots or [ ]) cfg.mesh.policies);
 
   # A key name that looks like a credential, wherever it nests in extraConfig (attributes and lists).
   # The rendered config.yml sits in the store, readable by every local user, so
@@ -255,7 +196,7 @@ in
       description = "config.yml keys merged over the ones above (recursively; extraConfig wins). The Settings dialog cannot write a rendered config, so user settings belong here. A key or token does not: it would be world-readable in /nix/store, so give it to environmentFiles instead.";
     };
 
-    mesh = meshOpts;
+    link = linkOpts;
   };
 
   config = mkIf cfg.enable (mkMerge [
@@ -266,8 +207,8 @@ in
           message = "services.awui.user is set to \"${cfg.user}\", which no user block creates; add users.users.\"${cfg.user}\".";
         }
         {
-          assertion = (cfg.mesh.listen.host != null) -> !(hasInfix "localhost" cfg.mesh.listen.host);
-          message = "services.awui.mesh.listen.host binds the direct-TLS listener; a hostname that resolves to loopback would answer on the loopback interface only. Use the machine's LAN address (or 0.0.0.0, which the doctor warns about).";
+          assertion = (cfg.link.reachableOn != null && !(cfg.link.reachableOn == "tailscale" || cfg.link.reachableOn == "network")) -> (hasInfix "." cfg.link.reachableOn);
+          message = "services.awui.link.reachable_on must be tailscale, network, or a numeric host:port socket address.";
         }
         {
           assertion = all (file: !(hasPrefix "/nix/store/" file)) cfg.environmentFiles;
@@ -299,7 +240,7 @@ in
         group = cfg.group;
       };
 
-      networking.firewall.allowedTCPPorts = mkIf (cfg.mesh.enable && cfg.mesh.openFirewall) [ cfg.mesh.listen.port ];
+      networking.firewall.allowedTCPPorts = mkIf (cfg.link.enable && cfg.link.openFirewall && cfg.link.port != null) [ cfg.link.port ];
 
       systemd.services.awui = {
         description = "awui: the web UI for Pi, omp, Hermes, and Claude Code";
@@ -310,7 +251,7 @@ in
           Type = "exec";
           User = cfg.user;
           Group = cfg.group;
-          # Port, host, and the mesh come from the rendered config.yml.
+          # Port, host, and the link come from the rendered config.yml.
           ExecStart =
             if cfg.command == null
             then "${getExe cfg.package}"
@@ -323,7 +264,6 @@ in
           # Keys the server reads from its environment come from a file read at
           # start, so no secret is ever rendered into the store.
           EnvironmentFile = cfg.environmentFiles;
-          # The attach socket: /run/awui/awui-mesh.sock, 0600 in this 0700 directory.
           RuntimeDirectory = "awui";
           RuntimeDirectoryMode = "0700";
           StateDirectory = mkIf (cfg.stateDir == "/var/lib/awui") "awui";
@@ -338,7 +278,7 @@ in
           # under /home are writable only when readWritePaths names them.
           NoNewPrivileges = true;
           ProtectSystem = "strict";
-          ReadWritePaths = [ cfg.stateDir "/etc/awui" ] ++ cfg.readWritePaths ++ policyRoots;
+          ReadWritePaths = [ cfg.stateDir "/etc/awui" ] ++ cfg.readWritePaths;
           PrivateTmp = true;
           RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
           Restart = "on-failure";

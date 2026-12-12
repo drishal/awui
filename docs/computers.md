@@ -1,0 +1,127 @@
+# Linked computers
+
+One awui linking another machine's over mutual TLS: after a one-code pairing,
+the other computer's sessions show up in your own sidebar (with a computer
+badge), open in the same chat view, and can run agents there. One connection
+carries calls both ways, so a laptop behind NAT that only dials out is still
+fully linked.
+
+The web feature lives in **Settings → Computers**; the Rust server (`awui-serve`)
+is the current native path for `/api/computers` and its link listener — the
+TypeScript server in `src/server` is retained as the web fallback and has no
+`/api/computers`, so its Settings panel says so honestly.
+
+## What it is
+
+Identity is a pinned Ed25519 key pair per machine
+(`$XDG_STATE_HOME/awui/link/identity.json`, mode 0600, created on first use).
+Links, grants, nicknames and revocations are **state**, never config:
+`$XDG_STATE_HOME/awui/link/computers.json` (mode 0600), edited only through
+Settings → Computers, `awui computer`, or `/api/computers` — never from a chat.
+`config.yml`'s `link:` block is only this computer's reachability
+(`enabled`, `name`, `reachable_on`, `port`; see
+[configuration.md](configuration.md)).
+
+Pairing works one way at a time:
+
+- **Linking out (outbound)** — this computer mints a code and the other one
+  redeems it, or the other computer's code is pasted here.
+- **Being linked (inbound)** — another computer's owner mints a code, and this
+  one's owner pastes it in Settings → Computers or `awui computer link <code>`.
+
+The code is a 128-bit one-time secret the target's owner minted in an
+authenticated session; holding it within its window (ten minutes by default,
+30 s to 24 h by `--ttl`) is the approval, and five bad attempts or expiry burn
+it. It carries the level and folders the target's owner chose — an **inbound**
+decision about what the joiner may do here. Separately, each side chooses its
+**outbound** grant: what it may do on the other computer once linked
+(presence, see sessions, run agents in chosen folders, or full control with
+files and terminals). Discovery (Tailscale, mDNS) names computers and shows
+nearby candidates while the pairing sheet is open; it never grants trust. A key
+change shows *Identity changed* until the pair is unlinked and linked again.
+
+## Linking
+
+Either machine starts:
+
+1. **On the target** (the computer that will be linked to), mint a code:
+
+   ```bash
+   awui computer code --level run --folder ~/code --ttl 10m
+   ```
+
+   Levels are `none` (presence only), `see` (sessions), `run` (default:
+   sessions and agents in the granted folders), and `full` (files, terminals,
+   "ask me first" by default). `full` never maps to a harness's bypass mode.
+   Each level is a fixed capability set the target enforces on every call.
+
+2. **On the joiner**, redeem it — Settings → Computers → *Link a computer*, or:
+
+   ```bash
+   awui computer link awui-link:1:…
+   ```
+
+   Or pick a nearby computer shown while the pairing sheet is open (Tailscale
+   or mDNS discovery; the words both screens compare are derived from the
+   identities, never sent in the clear).
+
+Afterwards each side picks its outbound grant from the same panel
+(`awui computer pause <name>` / `resume <name>` changes this side's links
+without losing pins; `awui computer unlink <name>` forgets the link — the
+other side learns when reachable).
+
+## What runs on a linked computer
+
+- **Sessions**: the target's own list, read-only merged into the sidebar; the
+  target remains the source of every row. A chat opened there streams through
+  the link; when the link is down the chat reads as read-only with an outage
+  notice, and reconnects on its own.
+- **Agents and delegation**: starting a chat there, continuing this chat's work
+  on that computer (`POST /api/chats/:id/computers/:computer/continue` — a
+  snapshot of the working tree is uploaded as a git bundle, the work lands in an
+  isolated worktree of the target's copy), and bringing the result back
+  (`POST /api/chats/:id/bring-back`). Delegated rows on the target carry the
+  computer's name.
+- **SSH**: the link itself is TLS, not SSH; nothing is tunneled over a shell.
+  A computer reached only over SSH is not a linked computer — pair it instead
+  if it runs awui.
+- **Background jobs and runs**: a run started on the target keeps running
+  there when the link drops (runs outlive clients); its rows catch up when the
+  link returns. Files and terminals on the target need the `full` level, and a
+  terminal there follows the same bounded-PTY rules as a local one.
+
+## Security
+
+Mutual TLS 1.3 whose certificate key is each side's pinned Ed25519 identity;
+never `/api/*` and never loopback trust — a link caller is authenticated by its
+pinned key, not by arriving from `127.0.0.1`. Nothing listens until a computer
+is linked or a pairing window is open; the link port (default 4784) never
+serves the web routes, and `AWUI_LINK=0` forces the feature off. Owner routes
+need a full session: this machine, or a password sign-in — a limited invite
+session can never link, unlink, or change a grant. An agent may not create
+trust: grants change only from Settings → Computers, `awui computer`, or
+`/api/computers`.
+
+## Diagnosing
+
+```bash
+awui doctor                       # the setup, including the link listener's state
+awui computer status              # this computer, its fingerprint, its linked list
+awui computer list                # the linked rows: name, state, level, id
+awui computer log <name> --tail 20  # the local audit: pairing, pin, revoke
+curl -s http://127.0.0.1:4783/api/computers   # the owner route, from a signed-in session
+```
+
+The local audit is `$XDG_STATE_HOME/awui/link/audit.jsonl` (mode 0600), one
+bounded JSON line per decision — pairing attempts, pins, revocations, calls
+with byte counts — never prompts or credentials.
+
+## Coming from the mesh
+
+The retired `awui-mesh` feature (a `mesh:` block, peers over SSH/Docker/TLS,
+the Peers panel, `awui peer`) is **not** this feature, and nothing imports it
+automatically. An old `mesh:` block in `config.yml` is still parsed and kept
+inert by the retained TypeScript server (it warns that the mesh is retired),
+and old state under `$XDG_STATE_HOME/awui/mesh/` is left untouched; the Rust
+server warns and ignores it. To move to linked computers, link the machines
+again as above — pins, peers and invites from the mesh do not carry over.

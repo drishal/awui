@@ -1,6 +1,6 @@
 # Rust migration status
 
-Last updated 2026-12-12, on the `rust` branch. This picks up from the handoff plan (P1 to P4). Keep the TypeScript server under `src/server` as the reference until P4 says otherwise. Pi extensions, the legacy web UI and the Tern surface stay in TypeScript.
+Last updated 2026-12-12, on the `rust` branch. This picks up from the handoff plan (P1 to P4). Keep the TypeScript server under `src/server` as the reference until P4 says otherwise. Pi extensions, the legacy web UI and the Tern surface stay in TypeScript. The Rust server is the current native path for linked computers (`/api/computers`, `crates/awui-http/src/computers/`); the retained TypeScript web fallback has no `/api/computers` and keeps its retired mesh surface inert. The web Peers panel, its wording module, and their golden fixture were removed with the retired mesh; linked computers are documented in [computers.md](computers.md).
 
 ## Where things stand
 

@@ -28,8 +28,9 @@ tools nor accepted as a delegation target. Board-owned chats get no token either
 
 The one tool-group table in `orchestration/tools.ts` decides both what a harness lists and what the call gate
 accepts. A chat in Claude Code's `plan` or Codex's `read-only` mode (the exact mode ids `plan`, `read-only`, or
-`read_only`) loses the outward writes: `pr_create`, `ci_rerun`, `peer_handoff`, and `mesh_peer_*`. It keeps PR
-reads and follows, peer reads (`peer_files` without `op: write`), local status, and the approval-card proposals.
+`read_only`) loses the outward writes: `pr_create`, `ci_rerun`, `peer_handoff`, and `mesh_peer_*` (the retained
+TypeScript server's mesh tools, retired with the mesh). It keeps PR reads and follows, peer reads (`peer_files`
+without `op: write`), local status, and the approval-card proposals.
 Delegation and named residents remain only when the target actually holds a plan/read-only mode. A cross-harness
 request must name that mode or a saved profile carrying it, since the target's own mode list, not its harness name,
 proves the restriction. Peer delegation is refused because no local mode name can prove the remote worker's policy.

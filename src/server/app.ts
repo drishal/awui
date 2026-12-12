@@ -698,7 +698,7 @@ export async function createApp(deps: AppDeps) {
       if (task === undefined || task.approvalsAt === "origin") return;
       const answers = approvalAnswers(request);
       notifier.notify({
-        kind: "mesh",
+        kind: "ask",
         chatId: chat.chatId,
         sessionId: chat.sessionId,
         title: `Mesh task from ${chat.owner.peerName}`,
