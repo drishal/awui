@@ -29,6 +29,10 @@ use crate::types::{
 /// How long the initialize handshake may take (hooks and MCP servers start first).
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const MODEL_CACHE: Duration = Duration::from_secs(5 * 60);
+/// How long a fetched plan usage stands: each ask starts a claude child, and the plan's windows move slowly.
+const USAGE_CACHE_MS: i64 = 3 * 60_000;
+/// The usage probe writes no session, starts no MCP servers, and reads only project settings.
+const USAGE_PROBE_ARGS: [&str; 4] = ["--no-session-persistence", "--strict-mcp-config", "--setting-sources", "project"];
 /// Where this machine's Claude Code keeps its sessions: `$CLAUDE_CONFIG_DIR/projects`, else
 /// `~/.claude/projects`.
 pub fn projects_root() -> Option<PathBuf> {
@@ -391,6 +395,7 @@ struct Rpc {
     /// Retained until all callers read the exit. A receiver disconnect must not hide this failure.
     exit_message: Mutex<Option<String>>,
 }
+
 impl Rpc {
     fn write(&self, frame: &Value) -> Result<(), String> {
         if self.exited.load(Ordering::SeqCst) {
@@ -454,6 +459,7 @@ impl Rpc {
         if let Ok(mut io) = self.io.lock() {
             if let Some(child) = io.as_mut().and_then(|io| io.child.as_mut()) {
                 let _ = child.kill();
+                let _ = child.wait();
             }
         }
     }
@@ -969,6 +975,7 @@ pub struct ClaudeAdapter {
     env: awui_core::user_config::EnvMap,
     meta_cache: Mutex<crate::jsonl::FoldStore<crate::claude_sessions::ClaudeMetaFold>>,
     models: Mutex<Option<Probe>>,
+    limits: Mutex<Option<(i64, Value)>>,
 }
 
 impl Default for ClaudeAdapter {
@@ -987,6 +994,7 @@ impl ClaudeAdapter {
             env: Default::default(),
             meta_cache: Mutex::new(crate::jsonl::FoldStore::from_environment("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
             models: Mutex::new(None),
+            limits: Mutex::new(None),
         }
     }
     /// Keep the fixture's prefix at the front; configured arguments precede the protocol's.
@@ -1153,6 +1161,11 @@ impl Adapter for ClaudeAdapter {
     fn default_model(&self, cwd: &Path) -> Option<Value> {
         Some(self.probe(cwd)?.default_model)
     }
+    /// One sessionless child reports the plan's limits, at most once per cache interval.
+    fn usage_limits(&self) -> Option<Value> {
+        self.probe_usage_limits(Duration::from_secs(30))
+    }
+
     fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
         let session = resume.map(str::to_string).unwrap_or_else(crate::chats::uuid_v4);
@@ -1274,7 +1287,7 @@ fn spawn_reader(rpc: Arc<Rpc>, stdout: std::process::ChildStdout, fold: Arc<Fold
                 continue;
             }
             if frame.get("type").and_then(Value::as_str) == Some("control_response") {
-                let response = frame.get("response").cloned().unwrap_or(Value::Null);
+                let Some(response) = frame.get("response").filter(|response| response.is_object()).cloned() else { continue };
                 let id = str_of(response.get("request_id"));
                 let waiter = rpc.pending.lock().ok().and_then(|mut pending| pending.remove(&id));
                 if let Some(tx) = waiter {
@@ -1416,6 +1429,116 @@ fn claude_limits(info: &Value) -> Value {
     })
 }
 
+/// The get_usage reply as the limits panel reads it: named windows, then at most 100 model windows.
+fn claude_usage_limits(usage: &Value, at: i64) -> Option<Value> {
+    if !usage.is_object() || usage.get("rate_limits_available").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let limits = usage.get("rate_limits")?.as_object()?;
+    let mut windows = Vec::new();
+    let mut limited = false;
+    let mut add = |label: String, window: &Value| {
+        let Some(window) = window.as_object() else { return };
+        let used = window.get("utilization").and_then(Value::as_f64).filter(|value| value.is_finite());
+        if used.is_some_and(|value| value >= 100.0) {
+            limited = true;
+        }
+        let used = used.map(|value| json!(value.clamp(0.0, 100.0) / 100.0)).unwrap_or(Value::Null);
+        let resets_at = window.get("resets_at").and_then(Value::as_str).and_then(iso_timestamp_ms).map(|value| json!(value)).unwrap_or(Value::Null);
+        windows.push(json!({"label": label, "used": used, "resetsAt": resets_at}));
+    };
+    for (key, label) in [
+        ("five_hour", "5 hours"),
+        ("seven_day", "7 days"),
+        ("seven_day_opus", "7 days · Opus"),
+        ("seven_day_sonnet", "7 days · Sonnet"),
+        ("seven_day_oauth_apps", "7 days · apps"),
+    ] {
+        if let Some(window) = limits.get(key) {
+            add(label.to_string(), window);
+        }
+    }
+    for model in limits.get("model_scoped").and_then(Value::as_array).into_iter().flatten().take(100) {
+        if let Some(name) = model.get("display_name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+            add(format!("7 days · {name}"), model);
+        }
+    }
+    if windows.is_empty() {
+        return None;
+    }
+    let mut account = json!({
+        "id": "claude",
+        "source": "Claude Code",
+        "provider": "Anthropic",
+        "windows": windows,
+        "limited": limited,
+        "at": at,
+    });
+    if let Some(plan) = usage.get("subscription_type").and_then(Value::as_str).filter(|plan| !plan.is_empty()) {
+        account["plan"] = json!(plan);
+    }
+    Some(account)
+}
+
+/// An ISO-8601 timestamp with an explicit UTC offset, without adding a date dependency.
+fn iso_timestamp_ms(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let number = |start: usize, end: usize| text.get(start..end)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if day < 1 || day > i64::from(month_days[(month - 1) as usize]) {
+        return None;
+    }
+    let mut rest = 19;
+    let mut millis = 0;
+    if bytes.get(rest) == Some(&b'.') {
+        rest += 1;
+        let mut digits = 0;
+        while bytes.get(rest).is_some_and(u8::is_ascii_digit) {
+            if digits < 3 {
+                millis = millis * 10 + i64::from(bytes[rest] - b'0');
+            }
+            digits += 1;
+            rest += 1;
+        }
+        if digits == 0 {
+            return None;
+        }
+        for _ in digits..3 {
+            millis *= 10;
+        }
+    }
+    let offset_minutes = match &text[rest..] {
+        "Z" | "z" => 0,
+        zone if zone.len() == 6 && matches!(zone.as_bytes()[0], b'+' | b'-') && zone.as_bytes()[3] == b':' => {
+            let hours = zone[1..3].parse::<i64>().ok()?;
+            let minutes = zone[4..6].parse::<i64>().ok()?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let total = hours.checked_mul(60)?.checked_add(minutes)?;
+            if zone.starts_with('-') { -total } else { total }
+        }
+        _ => return None,
+    };
+    let (y, m) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    days.checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis)?
+        .checked_sub(offset_minutes * 60_000)
+}
 /// The state a resumed file supplies before the handshake: title, usage, cache and last todos.
 struct Resumed {
     title: Option<String>,
@@ -1512,6 +1635,43 @@ impl ClaudeAdapter {
         };
         Some(Probe { at: std::time::Instant::now(), models, default_model: json!({"model": model, "thinkingLevel": effort}) })
     }
+
+    fn probe_usage_limits(&self, timeout: Duration) -> Option<Value> {
+        if let Some((_, account)) = self.limits.lock().ok()?.clone().filter(|(at, _)| now_ms() - *at < USAGE_CACHE_MS) {
+            return (!account.is_null()).then_some(account);
+        }
+        let env = self.child_env(None);
+        let home = env.iter().find(|(name, _)| name == "HOME").map(|(_, home)| PathBuf::from(home)).unwrap_or_else(|| PathBuf::from("."));
+        let mut args = self.prefix.clone();
+        args.extend(STREAM_ARGS.map(str::to_string));
+        args.extend(USAGE_PROBE_ARGS.map(str::to_string));
+        let (child, stdin, stdout) = spawn_child(&self.program, &args, &home, &env).ok()?;
+        let rpc = Arc::new(Rpc {
+            io: Mutex::new(Some(Io { child: Some(child), stdin: Some(stdin) })),
+            pending: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(0),
+            exited: AtomicBool::new(false),
+            stderr: Mutex::new(String::new()),
+            exit_listeners: Mutex::new(Vec::new()),
+            exit_message: Mutex::new(None),
+        });
+        // This probe emits no events. Its frames still pass through the ordinary reader and response unwrapping.
+        let fold = Arc::new(Fold { state: Mutex::new(State::default()), events: { let (events, _rx) = tokio::sync::mpsc::unbounded_channel(); events }, compact: Mutex::new(None) });
+        spawn_reader(Arc::clone(&rpc), stdout, fold);
+        spawn_exit_watcher(Arc::clone(&rpc));
+        let answer = (|| {
+            rpc.request(json!({"subtype": "initialize"}), READY_TIMEOUT)?;
+            rpc.request(json!({"subtype": "get_usage", "skip_behaviors": true}), timeout)
+        })();
+        rpc.kill();
+        drop(rpc);
+        let account = answer.ok().and_then(|usage| claude_usage_limits(&usage, now_ms())).unwrap_or(Value::Null);
+        if let Ok(mut held) = self.limits.lock() {
+            *held = Some((now_ms(), account.clone()));
+        }
+        (!account.is_null()).then_some(account)
+    }
+
 }
 
 /// One control answer's payload from a probe channel, until the deadline.
@@ -2001,6 +2161,7 @@ mod tests {
                 env: self.env(extra),
                 meta_cache: Mutex::new(crate::jsonl::FoldStore::new("claude-meta", crate::claude_sessions::META_FOLD_SHAPE)),
                 models: Mutex::new(None),
+                limits: Mutex::new(None),
             }
         }
         fn record(&self, key: &str) -> Vec<Value> {
@@ -2030,7 +2191,119 @@ mod tests {
             && item.get("text").and_then(Value::as_str).is_some_and(|said| said.contains(text)))
     }
 
+    #[test]
+    fn usage_limits_accepts_only_a_plan_with_windows_and_parses_its_offsets() {
+        assert_eq!(claude_usage_limits(&json!({"subscription_type": "pro", "rate_limits_available": false, "rate_limits": null}), 1), None);
+        assert_eq!(claude_usage_limits(&json!({"rate_limits_available": true, "rate_limits": {"iguana_necktie": {"utilization": 0}}}), 1), None);
+        let account = claude_usage_limits(&json!({
+            "subscription_type": "pro",
+            "rate_limits_available": true,
+            "rate_limits": {
+                "seven_day": {"utilization": 150, "resets_at": "2026-10-12T18:29:59.775244-04:30"},
+                "seven_day_sonnet": {"utilization": -1, "resets_at": null},
+            },
+        }), 1).unwrap();
+        assert_eq!(account["limited"], true);
+        assert_eq!(account["plan"], "pro");
+        assert_eq!(account["windows"][0], json!({"label": "7 days", "used": 1.0, "resetsAt": 1791845999775_i64}));
+        assert_eq!(account["windows"][1], json!({"label": "7 days · Sonnet", "used": 0.0, "resetsAt": Value::Null}));
+        assert_eq!(iso_timestamp_ms("2026-02-29T00:00:00Z"), None);
+        assert_eq!(iso_timestamp_ms("2026-10-19T17:59:59+00:00"), Some(1792432799000));
+    }
 
+    #[test]
+    fn usage_limits_reads_the_real_fake_claude_child_once_and_reaps_it() {
+        let fixture = Fixture::new("claude-usage");
+        let adapter = fixture.adapter_with(&[("HOME", fixture.scratch.path.to_str().unwrap())]);
+        let account = adapter.usage_limits().expect("the fixture's get_usage reply");
+        assert_eq!(account["id"], "claude");
+        assert_eq!(account["source"], "Claude Code");
+        assert_eq!(account["provider"], "Anthropic");
+        assert_eq!(account["plan"], "pro");
+        assert_eq!(account["limited"], false);
+        assert_eq!(account["at"].as_i64().is_some_and(|at| at > 0), true);
+        assert_eq!(account["windows"], json!([
+            {"label": "5 hours", "used": 0.7, "resetsAt": 1791845999775_i64},
+            {"label": "7 days", "used": 0.1, "resetsAt": 1792432799000_i64},
+            {"label": "7 days · Fable", "used": 0.05, "resetsAt": Value::Null},
+        ]));
+        assert_eq!(account.to_string().contains("someone@example.com"), false);
+        assert!(adapter.usage_limits().is_some());
+        assert_eq!(fixture.record("args").len(), 1, "a warm cache starts no second child");
+        assert_eq!(fixture.record("inits"), vec![json!(fixture.scratch.path.to_string_lossy())]);
+        let usage = &fixture.record("usage")[0];
+        assert_eq!(usage["skip_behaviors"], true);
+        let argv = usage["args"].as_array().unwrap();
+        let expected: Vec<Value> = STREAM_ARGS.iter().chain(USAGE_PROBE_ARGS.iter()).map(|arg| arg.to_string()).map(|arg| json!(arg)).collect();
+        assert_eq!(argv, &expected);
+        assert_eq!(fixture.record("models"), Vec::<Value>::new());
+    }
+
+    #[tokio::test]
+    async fn usage_limits_works_from_a_current_thread_runtime() {
+        let fixture = Fixture::new("claude-usage-runtime");
+        let adapter = fixture.adapter();
+        let account = tokio::task::spawn_blocking(move || adapter.usage_limits()).await.unwrap().expect("the child answered");
+        assert_eq!(account["plan"], "pro");
+        assert_eq!(fixture.record("usage").len(), 1);
+    }
+
+    #[test]
+    fn usage_limits_a_silent_request_is_killed_after_its_bound() {
+        let fixture = Fixture::new("claude-usage-timeout");
+        let script = fixture.scratch.path.join("silent-usage.mjs");
+        std::fs::write(&script, r#"
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_request" || frame.request.subtype !== "initialize") return;
+  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: {} } }) + "\n");
+});
+setTimeout(() => {}, 10_000);
+"#).unwrap();
+        let adapter = ClaudeAdapter { program: "node".to_string(), prefix: vec![script.to_string_lossy().to_string()], ..fixture.adapter() };
+        let start = std::time::Instant::now();
+        assert_eq!(adapter.probe_usage_limits(Duration::from_secs(1)), None);
+        assert!(start.elapsed() < Duration::from_secs(5), "the request was not killed at its deadline");
+    }
+
+    #[test]
+    fn usage_limits_a_refused_answer_returns_none() {
+        let fixture = Fixture::new("claude-usage-fail");
+        let script = fixture.scratch.path.join("no-usage.mjs");
+        std::fs::write(&script, r#"
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_request") return;
+  const response = frame.request.subtype === "initialize"
+    ? {}
+    : { subscription_type: "pro", rate_limits_available: false, rate_limits: null };
+  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } }) + "\n");
+});
+"#).unwrap();
+        let adapter = ClaudeAdapter { program: "node".to_string(), prefix: vec![script.to_string_lossy().to_string()], ..fixture.adapter() };
+        assert_eq!(adapter.usage_limits(), None);
+        assert_eq!(adapter.usage_limits(), None, "an empty answer is cached too");
+    }
+
+    #[test]
+    fn usage_limits_a_non_json_invalid_answer_returns_none() {
+        let fixture = Fixture::new("claude-usage-invalid");
+        let script = fixture.scratch.path.join("invalid-usage.mjs");
+        std::fs::write(&script, r#"
+console.log("not-json");
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_request") return;
+  const response = frame.request.subtype === "initialize" ? {} : { rate_limits_available: false, rate_limits: null };
+  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } }) + "\n");
+});
+"#).unwrap();
+        let adapter = ClaudeAdapter { program: "node".to_string(), prefix: vec![script.to_string_lossy().to_string()], ..fixture.adapter() };
+        assert_eq!(adapter.usage_limits(), None);
+    }
     /// Open through the registry: a real child whose events the chat folds into awui's own items.
     async fn open(adapter: &ClaudeAdapter, cwd: &Path, options: crate::types::OpenChat) -> Arc<Chat> {
         let chats = Chats::new();
