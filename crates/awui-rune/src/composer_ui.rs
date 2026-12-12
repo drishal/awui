@@ -4,7 +4,8 @@
 //! The composer is one 24 px-radius glass card: the message field on top, and under it a single row of
 //! controls: three ghost icons, the agent/model/effort group, the permission pill, then the context
 //! figure and the send. While a run is going the send turns into Stop, with Steer and Follow-up beside
-//! it, as the web's does. A queued prompt is a row of the status stack, not a chip inside the composer:
+//! it, as the web's does. At the phone tier the group keeps its marks alone and permission and Send
+//! drop to a second row, so no control leaves the card. A queued prompt is a row of the status stack, not a chip inside the composer:
 //! it can be edited, sent now or dropped, and when its turn starts its bubble flies from that row into
 //! the transcript (matched geometry), so the person sees which prompt was taken.
 
@@ -566,11 +567,13 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .build(&s.kit)
         .key("composer-input");
 
-    let mut bar = row().key("composer-bar").w_full().h(40.0).gap(2.0).center_y();
     // The row never overflows: as the chat column narrows, what gives way is chosen by how much it says, not by where it sits.
     // Tier 0 shows everything; 1 drops the two extra attach buttons; 2 keeps the branch as a mark with no words, shows the
-    // permission as its shield alone and drops the context figure; 3 drops the branch, 4 drops the attach button and shortens the model name. The chips and Send never go
+    // permission as its shield alone and drops the context figure; 3 drops the branch; 4 drops the attach button, drops the
+    // agent chip's words and moves permission and Send onto their own row. The chips and Send never go.
     let tier = tier_for(ui::chat_width());
+    let narrow = tier >= 4;
+    let mut bar = row().key("composer-bar").w_full().h(40.0).gap(2.0).center_y();
     if tier <= 3 {
         bar = bar.child(ui::icon_button("attach", icons::IMAGE, "Attach images", t.muted, t).on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
     }
@@ -579,35 +582,51 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if tier == 0 {
         bar = bar.child(ui::icon_button("stash", icons::DOWNLOAD, "Stash this draft", t.muted, t));
     }
-    bar = bar.child(el().w(8.0)).child(chip_group(s, tier)).child(el().w(6.0)).child(permission_pill(s, tier >= 2));
-    if tier <= 2 {
-        if let Some(chip) = branch_chip(s, tier >= 2) {
-            bar = bar.child(el().w(6.0)).child(chip);
-        }
-    }
-    bar = bar.child(el().grow(1.0).min_w(0.0));
-    if tier <= 1 {
-        if let Some(context) = context_figure(s) { bar = bar.child(context); }
-    }
+    if !narrow { bar = bar.child(el().w(8.0)); }
+    bar = bar.child(chip_group(s, tier));
+    // The Steer / Follow-up segments with their leading pads, so the wide bar and the phone's
+    // second row place them the same way.
+    let mut working: Vec<El> = Vec::new();
     if s.working {
         let steer = s.supports_steer();
         let follow = s.supports_follow_up();
         if steer {
-            bar = bar
-                .child(el().w(10.0))
-                .child(segment(t, "steer", "Steer", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Steer, tx)));
+            working.push(el().w(10.0));
+            working.push(segment(t, "steer", "Steer", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Steer, tx)));
         }
         if follow {
-            let pad = if steer { 0.0 } else { 10.0 };
-            bar = bar
-                .child(el().w(pad))
-                .child(segment(t, "followup", "Follow-up", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::FollowUp, tx)));
+            working.push(el().w(if steer { 0.0 } else { 10.0 }));
+            working.push(segment(t, "followup", "Follow-up", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::FollowUp, tx)));
         }
-        bar = bar.child(el().w(8.0));
-    } else {
-        bar = bar.child(el().w(10.0));
+        working.push(el().w(8.0));
     }
-    bar = bar.child(send_button(s));
+    let controls = if narrow {
+        // The phone's second row: permission, the run's ways to speak, then Send last, so the
+        // fixed 40 px send never gives way to the model group above it.
+        bar = bar.child(el().grow(1.0).min_w(0.0));
+        let mut actions = row().key("composer-actions-narrow").w_full().h(40.0).gap(6.0).center_y();
+        actions = actions.child(permission_pill(s, false));
+        for part in working { actions = actions.child(part); }
+        actions = actions.child(el().grow(1.0).min_w(0.0)).child(send_button(s));
+        col().key("composer-controls").w_full().gap(4.0).child(bar).child(actions)
+    } else {
+        bar = bar.child(el().w(6.0)).child(permission_pill(s, tier >= 2));
+        if tier <= 2 {
+            if let Some(chip) = branch_chip(s, tier >= 2) {
+                bar = bar.child(el().w(6.0)).child(chip);
+            }
+        }
+        bar = bar.child(el().grow(1.0).min_w(0.0));
+        if tier <= 1 {
+            if let Some(context) = context_figure(s) { bar = bar.child(context); }
+        }
+        if s.working {
+            for part in working { bar = bar.child(part); }
+        } else {
+            bar = bar.child(el().w(10.0));
+        }
+        bar.child(send_button(s))
+    };
 
     let mut actions = row().key("composer-actions").gap(6.0).center_y();
     layer.push(actions);
@@ -634,7 +653,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             // The web keeps a large draft's estimate when no harness can supply a percentage.
             s.context_data.as_ref().and_then(|data| data.draft.as_ref()).map_or_else(|| el(), |draft| text(draft.label.clone()).font(theme::label()).color(if draft.near { t.warn } else { t.muted }))
         } else { el() })
-        .child(bar)
+        .child(controls)
         .child(menu_anchor)
         .matched("start-card")
         .matched_motion(theme::SPRING_ANIM);
@@ -652,7 +671,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
 
 /// How much of the composer's bar fits at a chat-column width, from the measured sizes of its parts (the chip group is about
 /// 330 px, the permission pill 110, the branch chip up to 160, the context figure 66, Send 50): 0 everything; 1 without the two extra
-/// attach buttons; 2 the permission as its shield, the branch as a mark, no context figure; 3 without the branch; 4 also without the attach button and a shorter model name.
+/// attach buttons; 2 the permission as its shield, the branch as a mark, no context figure; 3 without the branch; 4 also without
+/// the attach button and the group's words, with permission and Send on their own row.
 pub fn tier_for(width: f32) -> u8 {
     match width {
         w if w >= 1000.0 => 0,
@@ -697,9 +717,12 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
 }
 
 /// The agent, model and effort as one group (`.chip-group`): a shared face, the model in the quiet ink
-/// and the effort in the firm one, each with its own chevron.
+/// and the effort in the firm one, each with its own chevron. At the phone tier the marks stay and the
+/// words go (the pickers still open, and the accessibility label keeps naming the choice), so the
+/// group's fixed width never pushes the card's send out.
 fn chip_group(s: &State, tier: u8) -> El {
     let t = &s.theme;
+    let marks = tier >= 4;
     let seg = |key: &str, label: &str, value: &str, ink: Color, open: bool, lead: Option<Glyph>| {
         let mut r = row()
             .key(key.to_string())
@@ -715,8 +738,12 @@ fn chip_group(s: &State, tier: u8) -> El {
         if let Some(path) = lead {
             r = r.child(icon("lead", path, 14.0, t.accent));
         }
-        r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).truncate().min_w(0.0).max_w(if tier >= 4 { 80.0 } else { 170.0 }))
-            .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
+        // The words give way first: at the phone tier the value keeps its accessibility text
+        // (the element's label names the choice) but draws invisibly at zero width.
+        let (ink_opacity, value_max) = if marks { (0.0, 0.0) } else { (1.0, 170.0) };
+        r = r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).truncate().min_w(0.0).max_w(value_max).opacity(ink_opacity))
+            .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted));
+        r
     };
     row()
         .key("chip-group")
@@ -839,5 +866,41 @@ mod tests {
         let tiers: Vec<u8> = [1200.0, 1000.0, 950.0, 900.0, 800.0, 740.0, 700.0, 540.0, 500.0, 360.0].iter().map(|w| tier_for(*w)).collect();
         assert_eq!(tiers, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
         assert!(tiers.windows(2).all(|p| p[0] <= p[1]));
+    }
+
+    /// The phone tier's two rows hold every control inside a 390 px chat column: the chip group's
+    /// marks alone fit the first row and permission plus the 40 px Send fit the second, measured
+    /// through the real layout solver (the composer mounts at the phone width, and every fixed
+    /// control stays inside the card's padding box).
+    #[test]
+    fn the_phone_tier_holds_every_control_inside_the_card() {
+        let mut s = crate::State::new();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "phone", serde_json::json!({
+            "chatId": "phone", "harnessId": "fake", "status": "idle", "title": "phone",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..30 { rt.frame(1.0 / 120.0); }
+        let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).unwrap_or_else(|| panic!("{key} has no layout"));
+        // The measured group is about 330 px wide; the marks-only group must fit the card's
+        // padding box at the phone width (390 - 2 * 20 dock inset - 2 * 16 card padding).
+        let inner = 390.0 - 2.0 * 20.0 - 2.0 * 16.0;
+        let group = rect("chip-group");
+        assert!(group[2] <= inner, "chip group {} overflows the card's {} inner width", group[2], inner);
+        let (send, card) = (rect("composer-send"), rect("composer-card"));
+        assert!(send[0] >= card[0] + 16.0 && send[0] + send[2] <= card[0] + card[2] - 16.0, "send {:?} leaves the card {:?}", send, card);
+        // The second row exists and carries permission and Send; the first row carries the group.
+        let (bar, actions) = (rect("composer-bar"), rect("composer-actions-narrow"));
+        assert!(actions[1] > bar[1], "the second row sits below the first: {:?} then {:?}", bar, actions);
+        let (perm, window) = (rect("permission-chip"), 390.0);
+        assert!(perm[0] >= 0.0 && perm[0] + perm[2] <= window && send[0] + send[2] <= window, "controls leave the 390 px window");
+        // Nothing relies on a hidden or clipped fallback: every fixed control is visible.
+        for key in ["agent-chip", "model-chip", "effort-chip", "composer-send"] {
+            let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is missing"));
+            assert!(e.opacity > 0.0 && !e.inert && !e.exiting, "{key} is not visible: opacity {}, inert {}, exiting {}", e.opacity, e.inert, e.exiting);
+        }
     }
 }
