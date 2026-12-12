@@ -34,13 +34,12 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("computers", "Computers", icons::MONITOR),
 ];
 
-/// What the dialog keeps: whether it is open, the section, the window's own switches by their index in `FLAGS`, and the
-/// server's settings as a draft being edited.
+/// What the dialog keeps: whether it is open, the section, and the server's settings as a draft being edited. The
+/// window's own switches (This device) live in the device's prefs beside its per-tab state, never here.
 #[derive(Clone, Debug)]
 pub struct SettingsState {
     pub open: bool,
     pub section: usize,
-    pub flags: [bool; 3],
     pub light: bool,
     /// The server's settings and the edits over them; `None` until read (or with no server, where the sample stands in).
     pub draft: Option<SettingsDraft>,
@@ -183,7 +182,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, flags: [true, true, false], light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
+        SettingsState { open: false, section: 0, light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
     }
 }
 
@@ -261,17 +260,22 @@ pub(crate) fn edit(s: &mut State, change: impl FnOnce(&mut SettingsDraft)) {
     }
 }
 
-/// One setting: its flag slot, label and hint.
-struct Flag(usize, &'static str, &'static str);
+/// One device setting: its prefs key, label and hint. These are this device's own choices, kept in
+/// the client's prefs file beside its per-tab state — never the server's settings draft — so a
+/// flip remembers at once, as the web's device toggles do in browser storage.
+struct DeviceFlag(&'static str, &'static str, &'static str);
 
-const DEVICE: &[Flag] = &[
-    Flag(0, "Completion chime", "Play a short sound when a run finishes or needs you."),
-    Flag(1, "Desktop notifications", "Tell the system when a chat needs an answer."),
-    Flag(2, "Keep the window awake", "Stop the display sleeping while a run is going."),
+const DEVICE: &[DeviceFlag] = &[
+    DeviceFlag("chime", "Completion chime", "Play a short sound when a run finishes or needs you."),
+    DeviceFlag("notify", "Desktop notifications", "Tell the system when a chat needs an answer."),
+    DeviceFlag("keepAwake", "Keep the window awake", "Stop the display sleeping while a run is going."),
 ];
 
-fn flip(s: &mut State, slot: usize) {
-    s.settings.flags[slot] = !s.settings.flags[slot];
+/// Flip a device pref and remember it whole; returns the new state (tests use a store of their own).
+pub(crate) fn flip_device_pref(prefs: &mut crate::prefs::Prefs, key: &str) -> bool {
+    let next = !prefs.flag(key);
+    prefs.set_flag(key, next);
+    next
 }
 
 /// A row: name and hint at the start, the control at the end, a hairline under all but the last. The hairline is the
@@ -374,8 +378,11 @@ fn egress(backend: &awui_client::NormalizerBackend) -> &'static str {
     }
 }
 
-fn switch(s: &State, slot: usize, label: &str) -> El {
-    crate::controls::switch(s, format!("flag-{slot}"), s.settings.flags[slot], label, move |s: &mut State| flip(s, slot))
+fn switch(s: &State, key: &str, label: &str) -> El {
+    let key = key.to_string();
+    crate::controls::switch(s, format!("flag-{key}"), s.prefs.flag(&key), label, move |s: &mut State| {
+        flip_device_pref(&mut s.prefs, &key);
+    })
 }
 
 /// A choice as joined pills: the chosen one on the raised face. One pill persists under the labels and its offset springs
@@ -1034,5 +1041,17 @@ mod tests {
         assert!(st.dirty());
         st.reseed();
         assert!(st.secrets().is_empty(), "a read or save forgets what was typed");
+    }
+
+    #[test]
+    fn a_device_flag_flips_in_the_devices_own_store_and_survives_a_reload() {
+        let dir = std::env::temp_dir().join(format!("awui-rune-device-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut prefs = crate::prefs::Prefs::at(dir.join("prefs.json"));
+        assert!(!prefs.flag("chime"));
+        assert!(flip_device_pref(&mut prefs, "chime"));
+        assert!(crate::prefs::Prefs::at(dir.join("prefs.json")).flag("chime"));
+        assert!(!flip_device_pref(&mut prefs, "chime"), "a second flip turns it back off");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

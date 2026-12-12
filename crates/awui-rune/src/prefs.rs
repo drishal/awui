@@ -3,11 +3,23 @@
 //! client's own state folder (`$XDG_STATE_HOME/awui-rune/prefs.json`, never the server's), written whole through a temp
 //! file and a rename so a crash mid-write leaves the old file, at mode 0600. A missing or unreadable file is an empty
 //! one: a preference is a convenience, never a reason to refuse to start.
+//!
+//! Per-tab state rides the same object: a tab's half-written prompt under `draft.<id>` (the web's
+//! own key), its open cards under `folds.<id>`, and how far it had read under `scroll.<id>`, keyed
+//! by the stable session id so a tab switch or a restart brings each tab's own words back. Reads
+//! are lenient and bounded like the web's storage caps; the old default folder and an older
+//! prefs.json keep working, since unknown keys ride along and every read falls back to empty.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde_json::Value;
+
+/// The longest composer draft one tab keeps (characters), the most open folds, and the most tabs
+/// whose places are remembered — bounded the way the web's own storage is.
+const MAX_DRAFT: usize = 100_000;
+const MAX_FOLDS: usize = 64;
+const MAX_TABS: usize = 8;
 
 pub struct Prefs {
     path: Option<PathBuf>,
@@ -20,14 +32,18 @@ impl Prefs {
         let dir = std::env::var_os("AWUI_RUNE_STATE").map(PathBuf::from).or_else(|| {
             std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))).map(|state| state.join("awui-rune"))
         });
-        let path = dir.map(|dir| dir.join("prefs.json"));
-        let values = path.as_ref().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Prefs { path, values }
+        dir.map_or_else(Prefs::memory, |dir| Prefs::at(dir.join("prefs.json")))
     }
 
     /// An in-memory store that never touches disk, for stills and tests.
     pub fn memory() -> Prefs {
         Prefs { path: None, values: BTreeMap::new() }
+    }
+
+    /// A store at an explicit file, read once (tests, a second profile); never the device's own.
+    pub fn at(path: PathBuf) -> Prefs {
+        let values = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        Prefs { path: Some(path), values }
     }
 
     pub fn flag(&self, key: &str) -> bool {
@@ -53,6 +69,106 @@ impl Prefs {
         };
         let _ = self.save();
     }
+
+    // Per-tab capture (main.rs owns State and the wiring): before a chat's session is replaced —
+    // at the top of `open_row`, in `open_work_chat`'s own path and in `show_start` — the outgoing
+    // tab captures its composer draft (`set_tab_draft`), its open cards and calls
+    // (`set_tab_folds`) and, when it stands away from the tail (`scrolled_up`), its reading
+    // offset (`set_tab_scroll`); an at-the-tail tab saves nothing, so `stick_bottom` keeps
+    // following the run. After `apply_session` brings the chosen chat in, the tab restores all
+    // three: the draft verbatim, the folds as its own open set, and the offset through
+    // `Tx::scroll_to_y` once the transcript has laid out, which clamps to the content's ends — a
+    // session that shrank lands at its new end, never past it. All three key on the stable chat
+    // id, so a listing that reorders never moves a tab's place; request cards' typed answers and
+    // the composer's secrets never ride prefs (they stay in the in-memory fields).
+
+    /// A tab's half-written prompt (`draft.<id>`, the web's own key), or `None` while it has none.
+    pub fn tab_draft(&self, id: &str) -> Option<String> {
+        if id.is_empty() { return None; }
+        self.values.get(&format!("draft.{id}")).and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_string)
+    }
+
+    /// Remember a tab's draft whole, or forget it with `None` (a cleared composer must not
+    /// resurrect old words). Over-long text is cut on save, never refused.
+    pub fn set_tab_draft(&mut self, id: &str, text: Option<&str>) {
+        if id.is_empty() { return; }
+        let key = format!("draft.{id}");
+        match text.filter(|text| !text.trim().is_empty()) {
+            Some(text) => {
+                let cut = text.char_indices().nth(MAX_DRAFT).map(|(at, _)| at).unwrap_or(text.len());
+                self.values.insert(key, Value::String(text[..cut].to_string()));
+            }
+            None => { self.values.remove(&key); }
+        }
+        let _ = self.save();
+    }
+
+    /// A tab's open cards, calls and thoughts (`folds.<id>`), keyed by its stable session id.
+    pub fn tab_folds(&self, id: &str) -> Vec<String> {
+        if id.is_empty() { return Vec::new(); }
+        self.values.get(&format!("folds.{id}")).and_then(Value::as_array).map(|rows| rows.iter().filter_map(|row| row.as_str().filter(|key| !key.is_empty() && key.chars().count() <= 64).map(str::to_string)).take(MAX_FOLDS).collect()).unwrap_or_default()
+    }
+
+    /// Remember a tab's open set whole (the caller owns which folds are up).
+    pub fn set_tab_folds(&mut self, id: &str, folds: &[String]) {
+        if id.is_empty() { return; }
+        let rows: Vec<String> = folds.iter().filter(|key| !key.is_empty() && key.chars().count() <= 64).take(MAX_FOLDS).cloned().collect();
+        self.values.insert(format!("folds.{id}"), Value::Array(rows.into_iter().map(Value::String).collect()));
+        let _ = self.save();
+    }
+
+    /// How far a tab had scrolled from its top (`scroll.<id>`), or `None` while it followed the tail.
+    pub fn tab_scroll(&self, id: &str) -> Option<f64> {
+        if id.is_empty() { return None; }
+        self.values.get(&format!("scroll.{id}")).and_then(Value::as_f64).filter(|y| y.is_finite() && *y >= 0.0)
+    }
+
+    /// Remember a tab's reading offset, or forget it with `None`.
+    pub fn set_tab_scroll(&mut self, id: &str, y: Option<f64>) {
+        if id.is_empty() { return; }
+        match y.filter(|y| y.is_finite() && *y >= 0.0).and_then(serde_json::Number::from_f64) {
+            Some(n) => self.values.insert(format!("scroll.{id}"), Value::Number(n)),
+            None => self.values.remove(&format!("scroll.{id}")),
+        };
+        let _ = self.save();
+    }
+
+    /// The tabs that were open when the window last closed, by stable row id, place kept.
+    pub fn open_tabs(&self) -> Vec<String> {
+        self.strings("tabs")
+    }
+
+    /// Remember the open tabs whole (the strip's order, capped like the recents).
+    pub fn set_open_tabs(&mut self, tabs: &[String]) {
+        let rows: Vec<String> = tabs.iter().filter(|id| !id.is_empty()).take(MAX_TABS).cloned().collect();
+        self.set_strings("tabs", rows);
+    }
+
+    /// The tab the window last showed, by its stable row id.
+    pub fn saved_tab(&self) -> Option<String> {
+        self.value("activeTab").as_str().filter(|id| !id.is_empty()).map(str::to_string)
+    }
+
+    /// Remember which tab was on screen, or forget it with `None`.
+    pub fn set_saved_tab(&mut self, id: Option<&str>) {
+        match id.filter(|id| !id.is_empty()) {
+            Some(id) => self.set_value("activeTab", Value::String(id.to_string())),
+            None => self.remove("activeTab"),
+        }
+    }
+
+    /// The prompt stash as the window left it (`stash`), read leniently like the web's loader.
+    pub fn stashed(&self) -> Vec<awui_view::stash::StashEntry> {
+        awui_view::stash::load_stash(self.value("stash"))
+    }
+
+    /// Remember the stash whole; `awui_view::stash` owns the twenty-entry cap and image budget.
+    pub fn set_stashed(&mut self, entries: &[awui_view::stash::StashEntry]) {
+        let Ok(value) = serde_json::to_value(entries) else { return };
+        self.values.insert("stash".to_string(), value);
+        let _ = self.save();
+    }
+
     /// A device-local string list (recent model keys per harness), bounded like the web's eight recents.
     pub fn strings(&self, key: &str) -> Vec<String> {
         self.values.get(key).and_then(Value::as_array).map(|rows| rows.iter().filter_map(|row| row.as_str().map(str::to_string)).take(8).collect()).unwrap_or_default()
@@ -112,6 +228,55 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_draft_comes_back_after_a_reload_and_a_cleared_one_does_not() {
+        let dir = std::env::temp_dir().join(format!("awui-rune-prefs-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut prefs = Prefs::at(dir.join("prefs.json"));
+        prefs.set_tab_draft("chat-1", Some("  Rewrite the rail  "));
+        prefs.set_tab_folds("chat-1", &["proc-p1".to_string(), "call-a".to_string()]);
+        prefs.set_tab_scroll("chat-1", Some(240.0));
+        let again = Prefs::at(dir.join("prefs.json"));
+        assert_eq!(again.tab_draft("chat-1").as_deref(), Some("  Rewrite the rail  "));
+        assert_eq!(again.tab_folds("chat-1"), vec!["proc-p1".to_string(), "call-a".to_string()]);
+        assert_eq!(again.tab_scroll("chat-1"), Some(240.0));
+        prefs.set_tab_draft("chat-1", None);
+        prefs.set_tab_scroll("chat-1", Some(f64::NAN));
+        let cleared = Prefs::at(dir.join("prefs.json"));
+        assert_eq!(cleared.tab_draft("chat-1"), None);
+        assert_eq!(cleared.tab_scroll("chat-1"), None, "a non-finite offset is dropped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounds_hold_and_an_older_prefs_file_keeps_its_choices() {
+        let dir = std::env::temp_dir().join(format!("awui-rune-prefs-old-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("prefs.json");
+        std::fs::write(&path, br#"{"coldResumeOff":true,"recentWorkspaces":["~/awui"]}"#).unwrap();
+        let mut prefs = Prefs::at(path.clone());
+        assert!(prefs.flag("coldResumeOff"), "an older file's own choices survive");
+        assert_eq!(prefs.tab_draft("chat-1"), None, "an older file reads as empty per-tab state");
+        let long = "x".repeat(MAX_DRAFT + 5_000);
+        prefs.set_tab_draft("chat-1", Some(&long));
+        assert_eq!(Prefs::at(path.clone()).tab_draft("chat-1").map(|t| t.chars().count()), Some(MAX_DRAFT), "an over-long draft is cut on save");
+        let folds: Vec<String> = (0..MAX_FOLDS + 10).map(|i| format!("k{i}")).collect();
+        prefs.set_tab_folds("chat-1", &folds);
+        assert_eq!(Prefs::at(path).tab_folds("chat-1").len(), MAX_FOLDS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stash_round_trips_through_the_devices_own_file() {
+        let dir = std::env::temp_dir().join(format!("awui-rune-prefs-stash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut prefs = Prefs::at(dir.join("prefs.json"));
+        let entry = awui_view::stash::StashEntry { id: "s1".to_string(), text: "half-written".to_string(), images: Vec::new(), dropped: 0, from: "live".to_string(), at: 1_700_000_000_000 };
+        prefs.set_stashed(&[entry.clone()]);
+        assert_eq!(Prefs::at(dir.join("prefs.json")).stashed(), vec![entry]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_flag_survives_a_reload_and_a_missing_file_is_empty() {
