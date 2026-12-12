@@ -12,7 +12,15 @@
 // Usage: node scripts/package-serve.mjs [--target <triple>] [--out <dir>]
 //        [--appimage] [--deb] [--skip-verify] [--appimage-extract-and-run]
 //   AWUI_SERVE_BIN  the binary to package (default target/release/awui-serve)
+//   AWUI_TUI_BIN    a prebuilt awui-tui to stage beside it (default: built here
+//                   into the same target when cargo is available; a package
+//                   without one still runs, the launcher falls back to lookup).
 //   Without --appimage/--deb, all three are built when their tools exist.
+//
+// The compiled one-binary also embeds the client inside itself: rebuilding
+// awui-serve with AWUI_TUI_BINARY pointed at the same staged awui-tui bakes the
+// bytes in (crates/awui-serve/build.rs), so a bare binary run materializes its
+// own client into the state folder on first `awui tui`.
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -32,8 +40,31 @@ const wantAppImage = has("--appimage");
 const wantDeb = has("--deb");
 const skipVerify = has("--skip-verify");
 const extractAndRun = has("--appimage-extract-and-run");
+// The TUI sidecar: an explicit path wins, else the one this script builds into the
+// same cargo target (never a second CARGO_TARGET_DIR — one target, one pair of
+// binaries, so the staged client is the one compiled from this tree's sources).
+const explicitTui = flag("--tui-bin", process.env.AWUI_TUI_BIN ?? null);
+const tuiName = `awui-tui${process.platform === "win32" ? ".exe" : ""}`;
+const tuiDefault = path.join(path.dirname(binary), tuiName);
+const tuiBinary = explicitTui ?? (existsSync(tuiDefault) ? tuiDefault : null);
 
-if (!existsSync(binary)) {
+/** Build one package artifact with cargo, when cargo is on PATH here. */
+function hasCargo() {
+  try {
+    execFileSync("cargo", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The embed flow: build the client into the same target, then rebuild the server
+// with AWUI_TUI_BINARY naming it, so the compiled one-binary carries its own
+// client and a bare install materializes it on first `awui tui`. A packaging run
+// is an explicit request, so this is on here by default; `--no-embed-tui` skips
+// it, and a plain server build (no env) never compiles the client.
+const embedTui = !has("--no-embed-tui") && !process.env.AWUI_SERVE_BIN;
+if (!existsSync(binary) && !embedTui) {
   console.error(`no binary at ${binary}\nBuild one first: devenv shell -- cargo build --release -p awui-serve`);
   process.exit(1);
 }
@@ -85,11 +116,61 @@ const debArch = (() => {
 })();
 
 console.log(`packaging ${binary} for ${triple}`);
+
+/** Build awui-tui into the same target as the server, unless a path was given. */
+function buildTui() {
+  if (!hasCargo()) return null;
+  const profile = binary.includes("/debug/") || process.env.AWUI_SERVE_BIN?.includes("/debug/") ? "debug" : "release";
+  console.log(`  cargo build -p awui-tui --${profile} (same target dir)`);
+  try {
+    execFileSync("cargo", ["build", "-p", "awui-tui", "--profile", profile], { cwd: root, stdio: "inherit" });
+  } catch (error) {
+    console.warn(`  awui-tui did not build (${error.message?.split("\n")[0] ?? error}); the package ships without a sidecar`);
+    return null;
+  }
+  const built = path.join(root, "target", profile, tuiName);
+  return existsSync(built) ? built : null;
+}
+
+/**
+ * Rebuild awui-serve with the sidecar's bytes baked in: AWUI_TUI_EMBED reaches
+ * awui-cli's build.rs (the launcher's bytes) and AWUI_TUI_BINARY this crate's.
+ */
+function embedTuiBuild(tuiPath) {
+  if (!embedTui || !tuiPath || !hasCargo()) return null;
+  const profile = binary.includes("/debug/") || process.env.AWUI_SERVE_BIN?.includes("/debug/") ? "debug" : "release";
+  console.log(`  rebuilding awui-serve with AWUI_TUI_EMBED=${tuiPath}`);
+  try {
+    execFileSync("cargo", ["build", "-p", "awui-serve", "--profile", profile], {
+      cwd: root,
+      stdio: "inherit",
+      env: { ...process.env, AWUI_TUI_EMBED: tuiPath, AWUI_TUI_BINARY: tuiPath },
+    });
+  } catch (error) {
+    console.warn(`  the embedded rebuild failed (${error.message?.split("\n")[0] ?? error}); the package stages the sidecar without embedding it`);
+    return null;
+  }
+  return existsSync(binary) ? binary : null;
+}
+
+// One prebuilt sidecar beside the server, or a fresh build from this tree: the
+// staged client is never an outdated leftover — a build here is from current
+// sources, an explicit path is the caller's own pick.
+const builtTui = embedTui ? null : (explicitTui ?? buildTui());
+const tuiSource = embedTui ? null : (builtTui ?? (existsSync(tuiDefault) ? tuiDefault : null));
+const embeddedBinary = embedTui ? (() => {
+  const tui = explicitTui ?? buildTui();
+  return tui ? embedTuiBuild(tui) : null;
+})() : null;
+const stagedBinary = embeddedBinary ?? binary;
+
 const staging = path.join(tmpdir(), `awui-serve-package-${process.pid}`);
 rmSync(staging, { recursive: true, force: true });
 mkdirSync(path.join(staging, "awui-serve"), { recursive: true });
 const staged = path.join(staging, "awui-serve", "awui-serve");
-copyFileSync(binary, staged);
+copyFileSync(stagedBinary, staged);
+const stagedTui = tuiSource ? path.join(staging, "awui-serve", tuiName) : null;
+if (stagedTui) copyFileSync(tuiSource, stagedTui);
 
 // Strip before measuring: the size gate is about what a person downloads.
 try {
@@ -100,6 +181,9 @@ try {
 
 const bytes = readFileSync(staged).length;
 const mebibytes = (bytes / (1024 * 1024)).toFixed(2);
+if (stagedTui) {
+  console.log(`  sidecar  ${tuiName} staged (${(readFileSync(stagedTui).length / (1024 * 1024)).toFixed(2)} MiB${embeddedBinary ? ", embedded" : ""})`);
+}
 
 writeFileSync(
   path.join(staging, "awui-serve", "README.md"),
@@ -108,12 +192,13 @@ writeFileSync(
 One binary, one port: the awui server and the web UI it serves.
 
     ./awui-serve --port 4783
+    ./awui-serve tui            # the native terminal client
 
 The web bundle is inside the binary; there is no folder to keep beside it. State lives in
 \`\$XDG_STATE_HOME/awui\`, settings in \`~/.config/awui/config.yml\`. Run \`awui doctor\` to
 check this machine, or open the URL it prints — the first run serves loopback without a
 sign-in and refuses remote peers until a password is set.
-
+${stagedTui ? `\nThe terminal client \`${tuiName}\` sits beside this binary (and is also inside it); \`./awui-serve tui\` or \`./awui-serve install tui\` puts \`atui\` on your PATH.\n` : ""}
 Built for ${triple}; stripped size ${mebibytes} MiB.
 `,
 );
@@ -279,6 +364,7 @@ if (appImageTool) {
   for (const size of ICON_SIZES) mkdirSync(path.join(appDir, "usr", "share", "icons", "hicolor", `${size}x${size}`, "apps"), { recursive: true });
   mkdirSync(path.join(appDir, "usr", "bin"), { recursive: true });
   copyFileSync(staged, path.join(appDir, "usr", "bin", "awui-serve"));
+  if (stagedTui) copyFileSync(stagedTui, path.join(appDir, "usr", "bin", tuiName));
   const icons = iconPngs();
   if (icons.written.length === 0) console.warn("no ImageMagick: the AppDir carries no icons");
   for (const [size, png] of icons.written) copyFileSync(png, path.join(appDir, "usr", "share", "icons", "hicolor", `${size}x${size}`, "apps", "awui-serve.png"));
@@ -316,6 +402,7 @@ if (debTool) {
     mkdirSync(path.join(debRoot, dir), { recursive: true });
   }
   copyFileSync(staged, path.join(debRoot, "usr", "bin", "awui-serve"));
+  if (stagedTui) copyFileSync(stagedTui, path.join(debRoot, "usr", "bin", tuiName));
   writeFileSync(path.join(debRoot, "usr", "share", "applications", "awui-serve.desktop"), desktopFile("/usr/bin/awui-serve --port 4783"));
   writeFileSync(
     path.join(debRoot, "usr", "lib", "systemd", "user", "awui.service"),
@@ -398,6 +485,7 @@ try {
     const digest = execFileSync("sha256sum", [archive], { encoding: "utf8" }).split(" ")[0];
     console.log(`packaged ${archive}`);
     console.log(`  binary   ${mebibytes} MiB stripped (plan v2 §10.9 target: ≤ 25 MiB)`);
+    if (stagedTui) console.log(`  sidecar  ${tuiName} (${embeddedBinary ? "embedded and " : ""}staged beside awui-serve)`);
     console.log(`  sha256   ${digest}`);
     writeFileSync(`${archive}.sha256`, `${digest}  ${path.basename(archive)}\n`);
     for (const artifact of [appImagePath, debPath]) {

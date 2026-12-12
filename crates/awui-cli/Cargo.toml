@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# The compiled TUI's bytes, embedded at build time only when a packaging run sets
+# AWUI_TUI_EMBED for this crate's build.rs (scripts/package-serve.mjs sets it for
+# the whole build). Off by default: a plain build embeds nothing and compiles no client.
+build = "build.rs"
 
 [dependencies]
 awui-client = { workspace = true }
