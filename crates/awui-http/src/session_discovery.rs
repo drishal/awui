@@ -29,7 +29,7 @@ use awui_harness::chats::Chat;
 use awui_harness::types::Adapter;
 
 use crate::app::{
-    error_response, is_mesh_peer, query_param, require_grant, trusted_of, workspace_refusal,
+    error_response, query_param, require_grant, trusted_of, workspace_refusal,
     AppState,
 };
 use crate::boards::RoomRecord;
@@ -109,8 +109,7 @@ impl HiddenRules {
         // A live chat the server made for itself is internal; a delegated child is hidden to
         // ordinary routes but carries its lineage, and is an ordinary listed session.
         if let Some(chat) = state.chats().live_for(harness_id, native_id)
-            && (is_mesh_peer(&chat)
-                || chat.side_meta().is_some()
+            && (chat.side_meta().is_some()
                 || (chat.is_hidden() && chat.lineage().is_none()))
         {
             return Some(HiddenKind::Internal);
@@ -299,8 +298,7 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
             }
             let live = state
                 .chats()
-                .live_for(&harness_id, &session.native_id)
-                .filter(|chat| !is_mesh_peer(chat));
+                .live_for(&harness_id, &session.native_id);
             let mut value = json!({
                 "id": id,
                 "harnessId": harness_id,
@@ -333,7 +331,7 @@ async fn roster(state: &AppState) -> (Vec<WorkspaceInfo>, Vec<SessionRowView>) {
     // every other live chat: a delegated child keeps its lineage, everything the server made
     // for itself stays out.
     for chat in state.chats().list() {
-        if is_mesh_peer(&chat) || chat.side_meta().is_some() {
+        if chat.side_meta().is_some() {
             continue;
         }
         if chat.is_hidden() && chat.lineage().is_none() {
@@ -586,8 +584,7 @@ pub async fn harness_sessions(
         seen.insert(session.native_id.clone());
         let live = state
             .chats()
-            .live_for(adapter.id(), &session.native_id)
-            .filter(|chat| !is_mesh_peer(chat));
+            .live_for(adapter.id(), &session.native_id);
         let mut row = json!({
             "id": format!("{}:{}", adapter.id(), session.native_id),
             "harnessId": adapter.id(),
@@ -604,8 +601,7 @@ pub async fn harness_sessions(
     // reference's `unshift` does.
     let mut unsaved: Vec<Value> = Vec::new();
     for chat in state.chats().list() {
-        if is_mesh_peer(&chat)
-            || chat.side_meta().is_some()
+        if chat.side_meta().is_some()
             || (chat.is_hidden() && chat.lineage().is_none())
             || chat.harness_id != adapter.id()
             || chat.workspace.id != workspace.id
@@ -819,8 +815,7 @@ pub async fn sessions_preview(State(state): State<AppState>, req: Request) -> Re
     };
     let live = state
         .chats()
-        .live_for(adapter.id(), native_id)
-        .filter(|chat| !is_mesh_peer(chat));
+        .live_for(adapter.id(), native_id);
     let items = if let Some(chat) = &live {
         Some(chat.items())
     } else if adapter.is_acp() {

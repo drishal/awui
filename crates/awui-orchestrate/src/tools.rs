@@ -82,7 +82,7 @@ pub const ORCH_TOOL_GROUPS: &[OrchToolGroupInfo] = &[
     OrchToolGroupInfo { id: OrchToolGroup::Threads, tools: &["resident_agent", "task_review", "task_status", "task_cancel", "thread_send", "thread_read", "thread_wait"], dispatcher: &["task_status", "task_review", "task_cancel", "thread_send", "thread_read", "thread_wait"], outward_writes: &[] },
     OrchToolGroupInfo { id: OrchToolGroup::Status, tools: &["list_profiles", "set_status", "schedule_heartbeat"], dispatcher: &["list_profiles", "set_status"], outward_writes: &[] },
     OrchToolGroupInfo { id: OrchToolGroup::PrRead, tools: &["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], dispatcher: &["pr_read", "ci_logs", "pr_watch", "pr_unwatch"], outward_writes: &[] },
-    OrchToolGroupInfo { id: OrchToolGroup::OutwardWrite, tools: &["peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "pr_create", "ci_rerun"], dispatcher: &[], outward_writes: &["peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "pr_create", "ci_rerun"] },
+    OrchToolGroupInfo { id: OrchToolGroup::OutwardWrite, tools: &["pr_create", "ci_rerun"], dispatcher: &[], outward_writes: &["pr_create", "ci_rerun"] },
     OrchToolGroupInfo { id: OrchToolGroup::Proposals, tools: &["request_decision", "memory_propose", "routine_propose"], dispatcher: &["request_decision", "memory_propose", "routine_propose"], outward_writes: &[] },
 ];
 pub fn orch_tool_group_of(name: &str) -> Option<&'static OrchToolGroupInfo> { ORCH_TOOL_GROUPS.iter().find(|group| group.tools.contains(&name)) }
@@ -652,7 +652,7 @@ mod tests {
         let golden_registrations = expected["tools"].as_array().unwrap().iter().map(|tool| serde_json::json!({"name": tool["name"], "description": tool["description"], "parameters": tool["parameters"], "exposure": "direct"})).collect::<Vec<_>>();
         assert_eq!(serde_json::to_value(golden_registrations).unwrap(), serde_json::to_value(orch_tools().iter().map(OrchTool::registration).collect::<Vec<_>>()).unwrap());
         let tools = orch_tools();
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 21);
         assert!(tools.iter().all(|tool| tool.exposure == EXPOSURE_DIRECT));
         for tool in tools.iter().skip(3) { assert_eq!(tool.exposure, "direct"); assert!(tool.description.starts_with("awui: ")); }
         assert!(tools[0].description.starts_with(&format!("awui: {}", AWUI_FIRST_RULE)));
@@ -683,7 +683,7 @@ mod tests {
     fn one_group_table_decides_every_caller_catalogue() {
         for tool in orch_tools() { assert_eq!(ORCH_TOOL_GROUPS.iter().filter(|group| group.tools.contains(&tool.name.as_str())).count(), 1, "{}", tool.name); }
         assert!(tool_allowed_for_caller("delegate_task", OrchCallerKind::ReadOnlyPermission));
-        for tool in ["pr_create", "ci_rerun", "peer_handoff", "mesh_peer_add"] { assert!(!tool_allowed_for_caller(tool, OrchCallerKind::ReadOnlyPermission)); }
+        for tool in ["pr_create", "ci_rerun"] { assert!(!tool_allowed_for_caller(tool, OrchCallerKind::ReadOnlyPermission)); }
         assert!(tools_for_caller(OrchCallerKind::Normal).len() > tools_for_caller(OrchCallerKind::ReadOnlyHarness).len());
         assert!(is_read_only_permission_mode(Some("plan")));
         assert!(is_read_only_permission_mode(Some("read-only")));
@@ -722,7 +722,7 @@ mod tests {
             let body = answer.body.unwrap();
             assert_eq!(answer.status, 200);
             let listed = body["result"]["tools"].as_array().unwrap();
-            assert_eq!(listed.len(), 26);
+            assert_eq!(listed.len(), 21);
             assert!(listed[0].get("inputSchema").is_some());
             assert!(listed[0].get("parameters").is_none());
             assert_eq!(answer_mcp(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &deps).await.status, 202);

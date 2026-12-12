@@ -15,7 +15,7 @@ pub struct RunOptions {
 
 /// The server's no-argument startup remains untouched and no unknown word falls through to it.
 pub fn is_subcommand(command: &str) -> bool {
-    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "render" | "inspect" | "logs" | "attach" | "computer" | "peer" | "doctor" | "install" | "uninstall" | "setup" | "desktop" | "tui" | "tern" | "--tern")
+    matches!(command, "run" | "send" | "wait" | "chats" | "mcp" | "render" | "inspect" | "logs" | "attach" | "computer" | "doctor" | "install" | "uninstall" | "setup" | "desktop" | "tui" | "tern" | "--tern")
 }
 
 /// Run a recognized command. Its exit code stays small and portable for std::process::ExitCode.

@@ -2,7 +2,6 @@
 //! its order — trust, then the public routes, then the sign-in gate — with the
 //! headers helmet sets and the compression every large JSON answer gets.
 use std::net::SocketAddr;
-use std::{future::Future, pin::Pin};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -147,35 +146,12 @@ struct Inner {
     opinions: crate::second_opinions::SecondOpinions,
     /// Linked computers are armed once by awui-serve after building the router.
     computers: std::sync::OnceLock<std::sync::Arc<crate::computers::Computers>>,
-    /// The one real mesh task host, created on first use from this app's own Chats and adapters.
-    /// Late construction lets its Discovery hold only a weak app reference, never a cycle.
-    mesh_task_host: std::sync::OnceLock<Arc<awui_mesh::task_lifecycle::MeshTaskHost>>,
-    mesh_approvals: awui_mesh::approvals::ApprovalQueue,
 }
 
 /// The router's shared state.
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
-}
-
-/// Discovery checks the app's current adapters and its startup availability records.
-/// The host's factory snapshot fixes its possible writers; this is not a second registry.
-struct MeshDiscovery {
-    app: std::sync::Weak<Inner>,
-}
-
-impl awui_mesh::host::Discovery for MeshDiscovery {
-    fn available<'a>(&'a self, harness: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        Box::pin(async move {
-            self.app.upgrade().is_some_and(|inner| AppState { inner }.harnesses().into_iter().any(|status| status.id == harness && status.available))
-        })
-    }
-}
-
-/// Peer-owned mesh work is visible only through the local owner's mesh surface.
-pub(crate) fn is_mesh_peer(chat: &Chat) -> bool {
-    chat.bot_identity().is_some_and(|(id, _, _)| id.starts_with("mesh-peer:"))
 }
 
 /// The trust decision for the request being handled, and its headers.
@@ -268,7 +244,7 @@ impl AppState {
             let cache_file = options.config.state_dir.join("normalizer-cache.json");
             Arc::new(awui_harness::normalizer::service::NormalizerService::new(
                 Arc::new(move || {
-                    let read = crate::mesh_config::read_user_config(config_dir.as_deref()).ok().flatten().or_else(|| initial_config.clone());
+                    let read = awui_core::user_config::read_user_config(config_dir.as_deref()).ok().flatten().or_else(|| initial_config.clone());
                     let file = read.map(|read| read.config.normalizer).flatten();
                     Some(awui_harness::normalizer::config::normalizer_config_of(file.as_ref(), &env))
                 }),
@@ -341,9 +317,7 @@ impl AppState {
                 routines,
                 heartbeats,
                 opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
-                mesh_approvals: awui_mesh::approvals::ApprovalQueue::new(),
                 computers: std::sync::OnceLock::new(),
-                mesh_task_host: std::sync::OnceLock::new(),
             }),
         };
         state.ensure_pr_watch_polling();
@@ -451,15 +425,6 @@ impl AppState {
 
     pub fn computers(&self) -> Option<&std::sync::Arc<crate::computers::Computers>> { self.inner.computers.get() }
 
-    /// The shared mesh host for owner routes and the future external connector.
-    /// Creating it opens no listener and no harness; opens still require an admitted policy.
-    pub fn mesh_task_host(&self) -> Arc<awui_mesh::task_lifecycle::MeshTaskHost> {
-        Arc::clone(self.inner.mesh_task_host.get_or_init(|| Arc::new(awui_mesh::task_lifecycle::MeshTaskHost::new(
-            self.chats().clone(), self.adapters(), Arc::new(MeshDiscovery { app: Arc::downgrade(&self.inner) }), self.config().home.clone(),
-        ))))
-    }
-
-    pub fn mesh_approvals(&self) -> &awui_mesh::approvals::ApprovalQueue { &self.inner.mesh_approvals }
     pub fn set_computers(&self, computers: std::sync::Arc<crate::computers::Computers>) -> Result<(), String> { self.inner.computers.set(computers).map_err(|_| "linked computers were already armed".into()) }
 
     pub fn github(&self) -> &awui_core::github::Runner {
@@ -555,7 +520,7 @@ impl AppState {
     /// config.yml as it is now; a file broken since startup keeps the last good answer.
     pub fn user_config(&self) -> Option<ReadUserConfig> {
         let dir = self.inner.options.config.config_dir.as_deref();
-        match crate::mesh_config::read_user_config(dir) {
+        match awui_core::user_config::read_user_config(dir) {
             Ok(Some(read)) => Some(read),
             Ok(None) => None,
             Err(error) => {
@@ -686,11 +651,6 @@ impl AppState {
     pub(crate) fn launch_environment(&self) -> (Option<String>, Option<String>) {
         let env = &self.inner.options.env;
         (env.non_empty("SHELL").map(str::to_string), env.non_empty("HOME").map(str::to_string))
-    }
-    /// Mesh paths use the embedding caller's Env, not global mutations in a test or a desktop shell.
-    pub(crate) fn mesh_socket_environment(&self) -> (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
-        let env = &self.inner.options.env;
-        (env.non_empty("AWUI_MESH_SOCKET").map(std::ffi::OsString::from), env.non_empty("XDG_RUNTIME_DIR").map(std::ffi::OsString::from))
     }
     pub(crate) fn remote_terminals(&self) -> &std::sync::Arc<std::sync::Mutex<crate::computers::remote_terms::RemoteTerminals>> { &self.inner.remote_terminals }
     pub fn terminals(&self) -> &Arc<Terminals> {
@@ -2450,9 +2410,6 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     };
     let mut sessions: Vec<serde_json::Value> = Vec::new();
     for chat in state.chats().list() {
-        if is_mesh_peer(&chat) {
-            continue;
-        }
         // Delegated children are ordinary listed sessions with their parent-task provenance;
         // internal writers and side chats remain hidden rather than leaking into this list.
         if chat.is_hidden() && !chat.lineage().is_some() {
@@ -2511,8 +2468,6 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             .filter_map(|row| row["id"].as_str().map(str::to_string))
             .collect();
         let hidden = crate::routines::RoutineRuns::read(state.config().state_dir.as_path());
-        // A peer task's retained session is still its Chat's own data, never a new owner's row.
-        let mesh_live: std::collections::HashSet<String> = state.chats().list().into_iter().filter(|chat| is_mesh_peer(chat)).filter_map(|chat| chat.session_id()).collect();
         // A cold session listing parses independent large logs. Keep blocking IO and parsing
         // off async workers, and do not make one harness's history wait for another's.
         let mut listings = tokio::task::JoinSet::new();
@@ -2524,7 +2479,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             let Ok((adapter, history)) = result else { continue };
             for session in history {
                 let id = format!("{}:{}", adapter.id(), session.native_id);
-                if live.contains(&id) || mesh_live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&session.native_id) {
+                if live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&session.native_id) {
                     continue;
                 }
                 // The project is the session's own folder, which is the workspace a person
@@ -2871,11 +2826,7 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     };
     // The live registry is authoritative: reopening an open session attaches to its writer,
     // instead of constructing a second child that could write the same native session.
-    // A mesh task is closed by its peer or controlled by its owner routes, never resumed as
-    // an ordinary private session. This check precedes both live attachment and history reads.
-    if adapter.hidden_session_ids().contains(native)
-        || state.chats().list().into_iter().filter(|chat| is_mesh_peer(chat)).any(|chat| chat.session_id().as_deref() == Some(session_id))
-    {
+    if adapter.hidden_session_ids().contains(native) {
         return error_response(StatusCode::NOT_FOUND, "session_not_found", "Session not found in this harness's own store", None);
     }
     if let Some(chat) = state.chats().live_for(harness_id, native) {
@@ -3036,10 +2987,9 @@ async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): ax
 /// A delegated child already has a session; its lineage is recovered from the native id.
 async fn attach_metadata(state:&AppState,chat:&Arc<Chat>){if let Some(service)=state.orchestration(){service.attach_chat(chat).await;}}
 
-/// An ordinary chat route or SSE stream never exposes a mesh peer's private transcript.
-/// Linked computer and owner-policy surfaces use their own grant and ownership checks.
+/// An ordinary chat route or SSE stream serves only a listed chat's transcript.
 pub(crate) fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
-    state.chats().get(id).filter(|chat| !is_mesh_peer(chat)).ok_or_else(|| {
+    state.chats().get(id).ok_or_else(|| {
         error_response(
             StatusCode::NOT_FOUND,
             "session_not_found",
