@@ -1,11 +1,11 @@
-// The desktop shell's half of the contract with the server: which port to look
-// at, what `/api/health` means, and the page a window opens. The shell
-// (apps/desktop) is a client like the browser — it never holds a second copy of
-// the UI — so everything it decides before a window exists lives here, pure and
-// unit-tested, and the Electron main process stays glue.
+// A native client's half of the contract with the server: which port to look
+// at, what `/api/health` means, and the page a window opens. The native desktop
+// client (`awui-rune`) is a client like the browser — it never holds a second
+// copy of the UI — so everything it decides before a window exists lives here,
+// pure and unit-tested, and its shell stays glue.
 //
-// No imports from node or electron: this file rides in the server build, the web
-// bundle and the tests alike.
+// No imports from node or a desktop toolkit: this file rides in the server build,
+// the web bundle and the tests alike.
 
 /** awui's default port: the same one the server's `--port` falls back to. */
 export const DEFAULT_PORT = 4783;
