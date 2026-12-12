@@ -7,9 +7,9 @@ login, settings, and session files; awui only starts it, translates its events,
 and draws them.
 
 Everything harness-specific lives in `src/server/harness/<id>.ts`. The web UI,
-atui, and the Tern client need no code for a new harness: they draw what the
+the native clients, and Tern need no code for a new harness: they draw what the
 adapter declares (name, colour, capabilities, setup command) in
-`/api/bootstrap`. The exceptions are atui's optional mark and spinner tables
+`/api/bootstrap`. The exceptions are the native clients' optional marks and spinner tables
 (section 4) and the built-in Awui harness, which has no project folder. If a
 change seems to need `harnessId === "<id>"` in a client, it belongs on the
 adapter instead.
@@ -208,7 +208,7 @@ and never for a read-only harness or a Board-owned chat — except a dispatcher 
 Awui harness, which gets the orchestration token (its write and exec tools stay denied). So the gate is the token, not the
 harness: a new adapter needs no code to have the tools withheld, and its own `-e`/MCP wiring
 is what arms them. `harness/render-token.ts` holds the MCP names (from the catalogue) so an
-allow list cannot drift from what is served, and `scripts/build-binary.ts`'s `EXTENSIONS`
+allow list cannot drift from what is served, and `crates/awui-serve/build.rs`'s extension
 list is what the compiled binary carries. OpenCode's names have a scheme of their own
 (`src/shared/awui-mcp.ts`): OpenCode exposes a registered server's tool as
 `<sanitized server>_<sanitized tool>`, so a chat's servers are `awui-r-<id>` and `awui-o-<id>`,
@@ -283,14 +283,14 @@ leaves a button that fails. Gate any server route on the flag too.
 | `supportsCompact` | Compact, and the full-context chip | `Composer.tsx`, `App.tsx`, `chat.ts` |
 | `supportsRename` | Renaming the chat | `App.tsx`, `chat.ts`, `app.ts` |
 | `supportsFork` | Fork from a finished turn | `App.tsx`, `app.ts` |
-| `supportsBranches` (optional) | The session file keeps the paths an edit or retry left behind: `GET /api/chats/:id/branches` lists them (`listBranches`), `POST /api/chats/:id/branch` continues one in a new session (`forkBranch`); atui's *Branches…* sheet (Pi, omp; `session-branches.ts`) | `app.ts`, `atui/ui/app.tsx` |
+| `supportsBranches` (optional) | The session file keeps the paths an edit or retry left behind: `GET /api/chats/:id/branches` lists them (`listBranches`), `POST /api/chats/:id/branch` continues one in a new session (`forkBranch`); awui-tui's *Branches…* sheet (Pi, omp; `session-branches.ts`) | `app.ts`, `crates/awui-tui` |
 | `supportsHandoff` | Being the target of a cross-harness handoff | `App.tsx`, `ComposerControls.tsx`, `app.ts` |
 | `supportsRewind` | Edit/Retry a past prompt in place | `App.tsx`, `SidePane.tsx`, `chat.ts` |
 | `supportsResumeCommand` | Copy resume command | `Sidebar.tsx`, `App.tsx`, `app.ts`, `resume-command.ts`, `HandoverDialog.tsx`, `handover.ts` |
 | `supportsHtmlRender` | awui's render tool is wired into the child | `chats/manager.ts` |
 | `supportsExtensions`, `supportsInteractiveRequests` | Declared for honesty; no client reads them today | — |
 | `supportsProjectFolders` | The project folder flow (start-screen pick, folder chip, project chip, grouped sidebar). False: runs on home, flat dated history | `App.tsx`, `StartScreen.tsx`, `Sidebar.tsx`, `SidePane.tsx`, `start-screen.ts` |
-| `webOnly` | The harness's chats only make sense on the web UI; atui omits it from its harness list | `atui/state.ts` |
+| `webOnly` | The harness's chats only make sense on the web UI; awui-tui and Tern omit it from their harness lists | `vendor/tern/src/atui/state.ts` |
 
 ## The context ring: the harness's own figure, or nothing
 
@@ -317,7 +317,7 @@ Two figures arrive *after* the event that settles a run — Hermes's turn usage
 rides `message.complete`, which the gateway sends before its `session.info` — so
 an adapter remembers the gauge from any payload that names it rather than
 reading one event kind. The clients only pick a colour from the percentage: 75 %
-turns the ring amber and 90 % red (`src/web/context-tone.ts`, with the atui and
+turns the ring amber and 90 % red (`src/web/context-tone.ts`, with the native client and
 Tern meters ramping in their own ramps). Colours are the theme's tokens, never
 values in the component.
 
@@ -350,7 +350,7 @@ As needed, when the agent's tools or results look different from the others:
 | `harness/subagents.ts` | It delegates to subagents. |
 | `harness/plans.ts` | It hands plans over for review. |
 | `herdr.ts` | herdr reports its panes' sessions in a shape `paneSessionId` does not know (the pane's `agent` must be awui's harness id). |
-| `src/atui/neat.ts`, `src/atui/fx.ts` | atui's one-character mark and spinner frames for it; without them it gets its initial and the default spinner. |
+| `vendor/tern/src/atui/neat.ts`, `crates/awui-tui/src/icons.rs` | The client's one-character mark and spinner frames; without them it gets its initial and the default spinner. |
 | `src/web/components/HarnessMark.tsx`, `src/web/public/harness-marks/<id>.png` | Its recognizable mark in the web's harness selectors (monochrome, themed by accent, not its running/status dot). Unknown ids get the neutral ACP glyph; custom `harnesses.acp` entries can upload one locally instead. |
 | `src/server/harness-marks.ts` | Only for custom ACP icons (no brand SVG served as active content): a validated, stored 64 × 64 bounded PNG, served authenticated from the app's state-folder store. |
 

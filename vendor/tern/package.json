@@ -36,7 +36,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.declarations.json",
-    "test": "cd ../.. && bun test tests/atui/tern.test.tsx tests/atui/tern-surfaces.test.ts && npx vitest run tests/unit/tern.test.ts tests/unit/tern-usage.test.ts tests/unit/tern-sidebar.test.ts tests/unit/tern-debug-log.test.ts"
+    "test": "cd ../.. && bun --conditions=browser test tests/atui/tern.test.tsx tests/atui/tern-surfaces.test.ts && node_modules/.bin/vitest run tests/unit/tern.test.ts tests/unit/tern-usage.test.ts tests/unit/tern-sidebar.test.ts tests/unit/tern-debug-log.test.ts"
   },
   "dependencies": {
     "@stencil-hq/tern": "0.2.0",

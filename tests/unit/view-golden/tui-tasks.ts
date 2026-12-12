@@ -1,5 +1,5 @@
-import { taskRows, moveRow, rowWindow, workerCount, clockNote } from "../../../src/atui/delegated.js";
-import { botFacts, moveTeam, openThreadReason, taggedSessions, teamBotKey, teamCounts, teamFold, teamRows, threadFacts, threadName, toggleTeamFold } from "../../../src/atui/team.js";
+import { taskRows, moveRow, rowWindow, workerCount, clockNote } from "../../../vendor/tern/src/atui/delegated.js";
+import { botFacts, moveTeam, openThreadReason, taggedSessions, teamBotKey, teamCounts, teamFold, teamRows, threadFacts, threadName, toggleTeamFold } from "../../../vendor/tern/src/atui/team.js";
 import { buildTeam } from "../../../src/web/team.js";
 import type { HarnessStatus, DelegatedTaskView, ProjectSession } from "../../../src/shared/protocol.js";
 import type { GoldenModule, Fn } from "./types.js";

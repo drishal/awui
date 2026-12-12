@@ -1,4 +1,4 @@
-import { pushJump, turnOffset, vimKey, type VimKey } from "../../../src/atui/vim.js";
+import { pushJump, turnOffset, vimKey, type VimKey } from "../../../vendor/tern/src/atui/vim.js";
 import type { Fn, GoldenModule } from "./types.js";
 
 const key = (name: string, extra: Partial<VimKey> = {}): VimKey => ({ name, sequence: name, ctrl: false, shift: false, meta: false, ...extra });

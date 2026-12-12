@@ -23,12 +23,9 @@ import { InviteStore, invitesFileOf } from "./grants.js";
 import { bindFoldStores, flushFoldStores } from "./harness/jsonl.js";
 import { embeddedVersion, extractEmbeddedExtensions, isEmbedded } from "./embedded.js";
 import "./assets.gen.js";
-import { installTui } from "./install-tui.js";
-import { installService } from "./install-service.js";
-import { desktopHelp, installDesktop, installDesktopIcon, runDesktop } from "./desktop-app.js";
 import { ENDPOINT_FILE } from "../shared/desktop.js";
 import { writeJson } from "./state-file.js";
-import { clientCommand, runClient } from "./clients.js";
+import { clientCommand } from "../shared/client-command.js";
 import { runDoctor } from "./doctor.js";
 import { runMcpBridge } from "./mcp-bridge.js";
 import { applyOneTimeSetup, gatherMcpSetup, renderSetup, setupJson, type ApplyResult } from "./mcp-setup.js";
@@ -676,9 +673,7 @@ async function runSetup(args: string[]): Promise<number> {
 const HELP = `awui ${embeddedVersion ?? ""} — local web UI for coding agents
 
 Usage:
-  awui [flags]           Run the web UI + API (default)
-  awui tui [options]     atui, awui in the terminal (also \`atui\`; awui tui --help)
-  awui tern [options]    awui drawn natively in a Tern pane (also awui --tern; awui tern --help)
+  awui [flags]           Run the web UI + API from source (the native awui-serve is the packaged product)
   awui doctor [--json]   Check the setup (config, harnesses, state folder, port) and print a report; exit 1 on a problem
   awui run "<prompt>"    Start a chat on a running server and print its id (--wait prints the answer; run --help)
   awui send <chatId> "<prompt>"  Send another prompt to a chat that is open there
@@ -688,13 +683,6 @@ Usage:
   awui logs <chatId>     Print a chat's transcript, one item per line [--tail <n>] [--json]
   awui attach <sessionId> --harness <id> --project <path>
                          Resume a session from the sidebar's list as a live chat here
-  awui desktop [args]    The optional desktop app (Electron): attaches to a running server, or starts one
-                         [--install-icon: add it to the application menu (~/.local/share/applications)]
-  awui install tui       Put the \`atui\` command on the PATH (~/.local/bin/atui, a link to this awui)
-  awui install desktop   Put the \`awui-desktop\` command on the PATH (~/.local/bin, a link to the built app)
-  awui install service   Install the binary for autostart: ~/.local/bin (with atui) + systemd on Linux/macOS,
-                         a logon Scheduled Task on Windows
-                         [--link symlinks it instead of copying (POSIX only), for a dev checkout]
   awui peer              Retired with the mesh; use linked computers instead (docs/computers.md)
   awui setup mcp         What each harness needs before awui's own tools reach its chats; --apply runs a one-time step
   awui mcp               awui's orchestration MCP server on stdio, for a harness config that names a program (Hermes)
@@ -705,11 +693,16 @@ Flags:
   --state-dir <path>     State folder (default $XDG_STATE_HOME/awui; env AWUI_STATE_DIR)
   --version              Print version and exit
   --help                 This help
+
+Retired in this Node compatibility server (use the native package):
+  awui tui, awui tern    native awui-tui, or \`npm run tern\` from a checkout
+  awui desktop           the packaged native awui's \`awui desktop\` (Rune; no Electron)
+  awui install <what>    \`awui-serve install tui|service\`; the Rune client ships separately
 `;
 
 /** Parse the small flag set into env overrides; unknown flags fail loudly instead of silently serving. */
-function parseFlags(argv: string[]): { port?: string; host?: string; stateDir?: string; link?: boolean; help?: boolean; version?: boolean } | string {
-  const out: { port?: string; host?: string; stateDir?: string; link?: boolean; help?: boolean; version?: boolean } = {};
+function parseFlags(argv: string[]): { port?: string; host?: string; stateDir?: string; help?: boolean; version?: boolean } | string {
+  const out: { port?: string; host?: string; stateDir?: string; help?: boolean; version?: boolean } = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     const take = (k: "port" | "host" | "stateDir") => {
@@ -721,7 +714,6 @@ function parseFlags(argv: string[]): { port?: string; host?: string; stateDir?: 
       if (a === "--port" || a === "-p") take("port");
       else if (a === "--host") take("host");
       else if (a === "--state-dir") take("stateDir");
-      else if (a === "--link") out.link = true;
       else if (a === "--help" || a === "-h") out.help = true;
       else if (a === "--version" || a === "-v") out.version = true;
       else if (a.startsWith("-")) throw new Error(`unknown flag: ${a}`);
@@ -734,16 +726,20 @@ function parseFlags(argv: string[]): { port?: string; host?: string; stateDir?: 
   return out;
 }
 
-/** A client (`awui tui`, `awui tern`, the binary as `atui`), `awui doctor`, `awui install tui|service`, or flags that run the web server; anything else is a usage error. */
+/** A client request, a subcommand, or flags that run the web server; anything else is a usage error. */
 const args = process.argv.slice(2);
 // First: the binary linked as `atui` hands atui every argument, `doctor` and `install` included.
 const client = clientCommand(args, process.argv0);
 if (client) {
   // The clients take their own options (--url, --harness, --resume, --chat), not the server's.
-  runClient(client.client, client.args, { binary: isEmbedded, version: embeddedVersion }).catch((error: unknown) => {
-    console.error(`awui: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(1);
-  });
+  // This server carries no Bun client: recognise the request, then point at the native client
+  // (or the checkout's Tern launcher) instead of pretending to start one.
+  if (client.client === "tern") {
+    console.error("awui tern: the Node client retired; run it from a checkout with `npm run tern` (`vendor/tern`), or use the packaged native awui.");
+    process.exit(2);
+  }
+  console.error("atui: the Bun/OpenTUI client retired; use the native `awui-tui` (the packaged awui's `awui tui` runs it, or `awui-serve install tui` puts it on PATH).");
+  process.exit(2);
 } else if (args[0] === "doctor") {
   runDoctor(args.slice(1)).then(
     (code) => process.exit(code),
@@ -784,57 +780,21 @@ if (client) {
     process.exit(1);
   });
 } else if (args[0] === "desktop") {
-  // The optional Electron app: the one this binary carries, else one installed or
-  // built here. Started detached, so this command returns and the app outlives it.
-  // `--install-icon` is this command's own flag; everything else goes to the app.
-  let stateDir = "";
-  try {
-    stateDir = loadConfig().stateDir;
-  } catch (error) {
-    console.error(`awui desktop: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(EXIT_CONFIG);
-  }
-  const rest = args.slice(1);
-  if (rest.includes("--help") || rest.includes("help")) {
-    await desktopHelp({ stateDir });
-    process.exit(0);
-  }
-  const wantsIcon = rest.includes("--install-icon");
-  const work = wantsIcon ? installDesktopIcon({ stateDir }) : runDesktop({ args: rest.filter((a) => a !== "--install-icon"), stateDir });
-  work.catch((error: unknown) => {
-    console.error(`awui desktop: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(1);
-  });
-} else if (args[0] === "install" && args[1] !== "tui" && args[1] !== "service" && args[1] !== "desktop") {
-  console.error(`awui install: expected \`tui\`, \`service\` or \`desktop\`${args[1] ? `, not \`${args[1]}\`` : ""}\n\n${HELP}`);
-  process.exit(64);
+  // The Electron desktop app retired with this entry: the packaged native awui launches the
+  // Rune client, and this compatibility server has no UI or server to start for it.
+  console.error("awui desktop: the Electron app retired. The packaged native awui's `awui desktop` launches the Rune client; this compatibility server starts nothing.");
+  process.exit(2);
 } else if (args[0] === "install") {
-  const what = args[1] as string;
-  const rest = args.slice(2);
-  const flags = parseFlags(rest);
-  if (typeof flags === "string") {
-    console.error(`awui install ${what}: ${flags}`);
+  const what = args[1];
+  if (what !== "tui" && what !== "service" && what !== "desktop") {
+    console.error(`awui install: expected \`tui\`, \`service\` or \`desktop\`${what ? `, not \`${what}\`` : ""}\n\nThis Node compatibility server installs nothing. Use the native \`awui-serve install tui|service\`; the Rune desktop client ships as its own package.`);
     process.exit(64);
   }
-  const link = flags.link === true;
-  // process.env first, so a state folder set there is the one installed into; --state-dir wins.
-  const config = loadConfig({ ...process.env, ...(flags.stateDir ? { AWUI_STATE_DIR: flags.stateDir } : {}) });
-  if (what === "service") {
-    installService({ link }).catch((error: unknown) => {
-      console.error(`awui: ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
-    });
-  } else if (what === "desktop") {
-    installDesktop({ stateDir: config.stateDir }).catch((error: unknown) => {
-      console.error(`awui install desktop: ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
-    });
-  } else {
-    installTui(config.stateDir).catch((error: unknown) => {
-      console.error(`awui: ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
-    });
-  }
+  const native = what === "desktop"
+    ? "the Rune client's own package installs the desktop app (there is no Electron installer)"
+    : `use the native \`awui-serve install ${what}\``;
+  console.error(`awui install ${what}: retired with the Node clients; ${native}.`);
+  process.exit(2);
 } else {
   const flags = parseFlags(args);
   if (typeof flags === "string") {

@@ -18,12 +18,11 @@
     "node": ">=22.19.0"
   },
   "bin": {
-    "awui": "bin/awui",
-    "atui": "bin/atui"
+    "awui": "bin/awui"
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json && tsc -p tsconfig.atui.json",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "test:contract": "vitest run --config vitest.contract.config.ts",
     "test:orchestration-evals": "vitest run --reporter=verbose tests/evals/orchestration-replay.test.ts",
@@ -31,22 +30,18 @@
     "eval:normalizer": "node scripts/normalizer-eval.mjs",
     "test:e2e": "npm run build && playwright test",
     "build": "vite build && tsc -p tsconfig.server.json",
-    "build:binary": "bun run scripts/build-binary.ts",
-    "build:desktop": "bun run scripts/build-binary.ts --with-desktop",
+    "build:binary": "node scripts/package-serve.mjs",
     "start": "node dist/server/server/index.js",
     "set-password": "node scripts/set-password.mjs",
     "service": "node scripts/service.mjs",
     "smoke": "SMOKE=1 vitest run tests/smoke",
-    "atui": "bin/atui",
-    "test:atui": "npm run build && bun test tests/atui",
+    "tern": "node scripts/use-tern.mjs",
+    "test:tern": "bun --conditions=browser test tests/atui",
     "test:e2e:fast": "npm run build && node scripts/e2e-parallel.mjs",
-    "e2e:shards": "node scripts/e2e-shards.mjs",
-    "desktop": "npm --prefix apps/desktop run start"
+    "e2e:shards": "node scripts/e2e-shards.mjs"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.18",
-    "@opentui/core": "0.9.5",
-    "@opentui/solid": "0.9.5",
     "@stencil-hq/tern": "0.2.0",
     "express": "5.2.1",
     "helmet": "8.3.0",

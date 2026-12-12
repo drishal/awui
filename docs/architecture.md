@@ -61,9 +61,6 @@ src/server/
   theme.ts                  base16/base24 parsing, contrast-checked CSS variables
   app.ts, index.ts          Express 5 routes, SSE, startup/shutdown
   model-catalog.ts          one harness's models per project for the start screen: served at any age, saved, a stale one refreshed behind it
-  clients.ts                the terminal clients behind the command line: `awui tui` (or the binary as `atui`) and `awui tern`
-  clients-module.d.ts       the `awui:clients` module the binary's build bundles (the two clients' entry points)
-  install-tui.ts            `awui install tui`: the `atui` symlink (the binary carries the client itself)
   cli-run.ts                `awui run|send|wait|chats`: a thin client of a running server, found by server.json; no harness is started
 src/web/                    React + Vite client: App shell and streaming conversation; auxiliary dialogs lazy-load
   overview-stream.ts        One shared EventSource per browser tab, with fallback refresh of normal lists
@@ -72,8 +69,9 @@ src/web/                    React + Vite client: App shell and streaming convers
   components/TerminalPanel.tsx  Header and lifecycle only; messages come only from untrusted-authenticated terminal transport
   components/GitHubPanel.tsx  Current/new PR forms and actual server-backed status
   components/HtmlRenderFrame.tsx  Inline page theme plus explicit bounded screenshot capture
-src/atui/                  The Bun/OpenTUI terminal client (not a PTY server)
-vendor/tern/               The Tern pane surface, sharing atui state without owning the terminal process (vendored as a self-contained package)
+crates/awui-tui/           The native Rust terminal client (ratatui/crossterm), a thin client of the server
+crates/awui-rune/          The native Rust desktop client, a separate cargo workspace
+vendor/tern/               The Tern pane surface, sharing the client state without owning the terminal process (vendored as a self-contained package)
 ```
 
 **Project isolation.** `Workspaces.open` and every `Workspaces.get` re-resolve the realpath; a replaced project directory cannot quietly point elsewhere and remain an approved workspace. `ManagedWorktrees` creates separate real checkouts under `.awui/worktrees` inside that validated project, serializes create/prune/metadata updates per root, and uses checked atomic metadata writes (`state-file.ts:writeJsonChecked`, preserving unrelated existing stores' write behavior). The native session file stays in its harness's own store and is not cloned into a backing db.
@@ -101,7 +99,7 @@ vendor/tern/               The Tern pane surface, sharing atui state without own
 
 ## The adapter registry: adding a harness
 
-A harness is one adapter file plus a registry entry; the web UI, atui, and the Tern client need no code for it, since they draw what its adapter declares (name, colour, capabilities, setup command). The only per-harness tables are atui's optional mark and spinner. [docs/harnesses.md](harnesses.md) is the full guide: which existing adapter to copy for the agent's transport, the `HarnessAdapter` / `LiveChat` contract, what each capability turns on, every file a new harness touches (registry, config, docs, a scripted fake CLI and its tests), and how to check it against the real CLI. In short:
+A harness is one adapter file plus a registry entry; the web UI, the native clients, and Tern need no code for it, since they draw what its adapter declares (name, colour, capabilities, setup command). The only per-harness tables are the clients' optional marks and spinners. [docs/harnesses.md](harnesses.md) is the full guide: which existing adapter to copy for the agent's transport, the `HarnessAdapter` / `LiveChat` contract, what each capability turns on, every file a new harness touches (registry, config, docs, a scripted fake CLI and its tests), and how to check it against the real CLI. In short:
 
 1. Implement `HarnessAdapter` and `LiveChat` from `src/server/harness/types.ts` in `src/server/harness/<name>.ts`. Normalize everything into `HarnessEvent`. Never pass SDK or wire types further out.
 2. Declare `capabilities` honestly. The UI hides or disables whatever is not declared.

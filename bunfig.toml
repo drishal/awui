@@ -1,3 +1,5 @@
-# Bun runs atui (src/atui) and its render tests (tests/atui) with OpenTUI's Solid transform.
-[test]
-preload = ["@opentui/solid/preload"]
+# Bun runs the Tern client's tests (tests/atui) against a stand-in Tern. The
+# client's Solid build is the reactive one: run `bun --conditions=browser test
+# tests/atui` (the default Bun picks is Solid's server build, whose effects
+# never run; bunfig's test.conditions does not reach module resolution). No
+# preload: OpenTUI's Solid transform is gone with the retired atui client.

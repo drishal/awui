@@ -1,5 +1,6 @@
-// Embedded-asset registration, generated at build time by scripts/build-binary.ts.
-// The checked-in stub is an empty registration so dev/test runs linking this file
-// still parse; the binary build overwrites it with the real bundle contents.
+// Embedded-asset registration for the legacy Node server. The native awui-serve
+// bakes the web bundle, harness extensions, and orchestration skills into its
+// own build (crates/awui-serve/build.rs); this checked-in empty map keeps the
+// source server's import side effect valid and is never generated any more.
 import { registerEmbeddedAssets } from "./embedded.js";
 registerEmbeddedAssets(new Map(), new Map(), new Map());

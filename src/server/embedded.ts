@@ -1,8 +1,8 @@
-// The compiled binary's embedded assets: the web bundle, the harness extension
-// sources, the orchestration skills, and the package version, all baked in by
-// scripts/build-binary.ts as a generated file map plus `define` constants. From
-// source (dev, `npm start`) none of this exists: the constants are undefined and
-// every helper falls back to the on-disk paths dist/ and the repo already provide.
+// Embedded assets for the legacy Node server. The native awui-serve bakes its
+// web bundle, harness extensions, orchestration skills, and version into its own
+// build (crates/awui-serve/build.rs, crates/awui-orchestrate/src/skills.rs); this
+// module is the source runtime's fallback, where nothing is embedded and every
+// helper reads the on-disk paths dist/ and the repo already provide.
 //
 // The web bundle is served from this map by Express (app.ts). Extension sources
 // still have to be real files for pi/omp's `-e`, so they are written into the
