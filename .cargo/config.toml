@@ -1,0 +1,8 @@
+[net]
+# Fetch git dependencies with the CLI so mirrors and proxies work like git does.
+git-fetch-with-cli = true
+
+[env]
+# A C engine in an unoptimized dev build is unusably slow (a 1 MiB feed takes about 20 s);
+# the emulator itself is always built optimized, while Rust code keeps the dev profile.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"

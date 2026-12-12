@@ -254,7 +254,7 @@ impl App {
             Some(WorkPane::Github(state)) => { self.work_pane = Some(WorkPane::Github(state)); crate::github_pane::tick(self); }
             Some(WorkPane::Info(state)) => { self.work_pane = Some(WorkPane::Info(state)); },
             Some(WorkPane::Active(state)) => { self.work_pane = Some(WorkPane::Active(state)); },
-            Some(WorkPane::Terminal(state)) => { state.tick(self); self.work_pane = Some(WorkPane::Terminal(state)); },
+            Some(WorkPane::Terminal(mut state)) => { state.tick(self); self.work_pane = Some(WorkPane::Terminal(state)); },
             Some(WorkPane::Files(state)) => { self.work_pane = Some(WorkPane::Files(state)); },
             Some(WorkPane::Request(state)) => { self.work_pane = Some(WorkPane::Request(state)); },
             Some(WorkPane::Answer(state)) => { self.work_pane = Some(WorkPane::Answer(state)); },

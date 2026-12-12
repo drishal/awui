@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 awui-client.workspace = true
+awui-vt.workspace = true
 awui-core.workspace = true
 awui-view.workspace = true
 serde_json.workspace = true

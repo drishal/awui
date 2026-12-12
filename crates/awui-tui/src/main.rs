@@ -82,39 +82,14 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
                     app.recompute(false);
                     continue;
                 }
-                Event::Key(event) if matches!(app.work_pane, Some(WorkPane::Terminal(_))) && event.kind != KeyEventKind::Release => {
-                    let Some(WorkPane::Terminal(state)) = &app.work_pane else { continue };
-                    let keys = &state.keys;
-                    let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
-                    let bytes: &[u8] = match event.code {
-                        KeyCode::Enter => keys.enter.as_bytes(),
-                        KeyCode::Tab => keys.tab.as_bytes(),
-                        KeyCode::Backspace => keys.backspace.as_bytes(),
-                        KeyCode::Up => keys.up.as_bytes(),
-                        KeyCode::Down => keys.down.as_bytes(),
-                        KeyCode::Left => keys.left.as_bytes(),
-                        KeyCode::Right => keys.right.as_bytes(),
-                        KeyCode::Home => keys.home.as_bytes(),
-                        KeyCode::End => keys.end.as_bytes(),
-                        KeyCode::PageUp => keys.page_up.as_bytes(),
-                        KeyCode::PageDown => keys.page_down.as_bytes(),
-                        KeyCode::Delete => keys.delete.as_bytes(),
-                        KeyCode::Esc => b"\x1b",
-                        KeyCode::Char('c') if ctrl => keys.ctrl_c.as_bytes(),
-                        KeyCode::Char('d') if ctrl => keys.ctrl_d.as_bytes(),
-                        KeyCode::Char('l') if ctrl => keys.ctrl_l.as_bytes(),
-                        KeyCode::Char(ch) if !ctrl => {
-                            let mut encoded = [0u8; 4];
-                            state.send(ch.encode_utf8(&mut encoded));
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    state.send(std::str::from_utf8(bytes).expect("keys data is valid UTF-8"));
-                }
                 // An overlay owns navigation. Paste stays on its query input; mouse clicks never edit the chat behind it.
                 Event::Mouse(_) if app.overlay() => {}
                 Event::Mouse(_) if app.pane.is_some() => {}
+                Event::Mouse(mouse) if matches!(app.work_pane, Some(WorkPane::Terminal(_))) => match mouse.kind {
+                    MouseEventKind::ScrollUp => awui_tui::workview::terminal::wheel(app, true),
+                    MouseEventKind::ScrollDown => awui_tui::workview::terminal::wheel(app, false),
+                    _ => {}
+                },
                 Event::Key(event) => {
                     let previous = app.vim.style;
                     if event.kind == KeyEventKind::Release { continue; }
@@ -151,6 +126,9 @@ fn loop_over(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut Ap
                     if let Some(rooms) = &mut app.rooms { rooms.draft.push_str(if rooms.draft.is_empty() { text.trim_start() } else { &text }); rooms.submit_ready = false; }
                 }
                 Event::Paste(text) => {
+                    // The terminal wants one paste, in the program's bracketed mode, never a
+                    // character-by-character replay that would type over a full-screen app.
+                    if let Some(WorkPane::Terminal(state)) = &mut app.work_pane { state.paste(&text); continue; }
                     if app.work_pane.is_some() { pending_paste.extend(text.chars()); continue; }
                     if app.folded.as_ref().is_some_and(|folded| !folded.requests.is_empty()) { continue; }
                     let action = if app.palette.is_some() { Action::PalettePaste(text) } else if app.find.as_ref().is_some_and(|find| find.editing) { Action::FindPaste(text) } else { Action::Paste(text) };

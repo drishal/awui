@@ -51,6 +51,11 @@ use crossterm::event::{KeyCode, KeyModifiers};
 /// Composer keys are mode-sensitive. They return `false` when the legacy global table still owns the press.
 pub fn handle_key(app: &mut App, event: &crossterm::event::KeyEvent, viewport: usize) -> bool {
     if app.work_pane.is_some() {
+        // A focused terminal owns every key except its own Ctrl+B: Esc, q, Ctrl+C and vim's modes
+        // are the running program's. Other work panes keep the navigation table below.
+        if matches!(app.work_pane, Some(app::WorkPane::Terminal(_))) {
+            return crate::workview::terminal::handle_key(app, event);
+        }
         // Work panes own their keys. A form's text is never the hidden chat composer.
         let key = vim::event_key(event);
         let mapped = match event.code {
