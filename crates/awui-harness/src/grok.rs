@@ -503,20 +503,29 @@ impl LiveChat for GrokChat {
                 if !data.is_empty() { blocks.push(json!({"type":"image","mimeType":mime,"data":data})); }
             }
             blocks.push(json!({"type":"text","text":text}));
-            *state.turn_id.lock().unwrap() += 1;
+            // This turn's generation. A `session/prompt` answer can land after the chat has
+            // already accepted the next prompt; settling then would close that turn instead and
+            // drop the rest of its answer.
+            let generation = {
+                let mut turn = state.turn_id.lock().unwrap();
+                *turn += 1;
+                *turn
+            };
             state.turn_open.store(true, Ordering::SeqCst);
             state.assistant_open.store(false, Ordering::SeqCst);
             *state.step.lock().unwrap() = None;
             let result = state.client.call_with_timeout("session/prompt", json!({"sessionId":state.native_id.lock().unwrap().clone(),"prompt":blocks}), TURN_BOUND).await;
             match result {
                 Ok(value) => {
+                    // Only the turn that asked settles here: a later prompt owns the chat now.
+                    if state.turn_id.lock().map(|turn| *turn).unwrap_or(0) != generation { return }
                     if value.get("stopReason").and_then(Value::as_str).is_some_and(|reason| reason != "end_turn" && reason != "cancelled") {
                         state.send(HarnessEvent::Notice { level:NoticeLevel::Warning, text:format!("the agent stopped: {}", value["stopReason"]) });
                     }
                     state.complete_turn();
                 }
                 Err(error) => {
-                    if state.disposed.load(Ordering::SeqCst) || !state.turn_open.load(Ordering::SeqCst) { return }
+                    if state.disposed.load(Ordering::SeqCst) || state.turn_id.lock().map(|turn| *turn).unwrap_or(0) != generation || !state.turn_open.load(Ordering::SeqCst) { return }
                     state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error });
                     state.complete_turn();
                 }
@@ -1119,6 +1128,24 @@ mod live {
         let chat = scene.open();
         chat.send("unanswered");
         scene.wait(|| chat.status() == crate::chats::Status::Idle && Scene::assistants(&chat).iter().any(|item| item["text"] == "done but unanswered"), 1).await;
+        chat.dispose("done");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_late_prompt_answer_never_settles_the_turn_that_followed_it() {
+        let scene = Scene::new();
+        let chat = scene.open();
+        // This turn ends on the wire at once; its own prompt answer is held back three seconds.
+        chat.send("unanswered");
+        scene.wait(|| chat.status() == crate::chats::Status::Idle && Scene::assistants(&chat).iter().any(|item| item["text"] == "done but unanswered"), 8).await;
+        // The next turn is open on an approval when that stale answer lands; it must not settle it.
+        chat.send("ask to make a file");
+        scene.wait(|| chat.pending_requests().len() == 1, 5).await;
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        assert_eq!(chat.status(), crate::chats::Status::Running, "the first turn's late answer settled the second turn");
+        let pending = chat.pending_requests()[0].clone();
+        chat.answer(pending["id"].as_str().unwrap(), json!({"kind":"select","value":"Allow once"}), None).unwrap();
+        scene.wait(|| chat.status() == crate::chats::Status::Idle && Scene::assistants(&chat).iter().any(|item| item["text"].as_str().is_some_and(|text| text.contains("grok says ask to make a file"))), 8).await;
         chat.dispose("done");
     }
 

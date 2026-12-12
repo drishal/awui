@@ -724,8 +724,7 @@ impl CodexAdapter {
         }
         args
     }
-    fn open_spawn(&self, resume: Option<&str>, cwd: &Path, options: &OpenChat, client: Arc<RpcClient>, events: UnboundedSender<HarnessEvent>, mut incoming: tokio::sync::mpsc::UnboundedReceiver<In>) -> CodexChat {
-        let catalog = self.catalog();
+    fn open_spawn(&self, resume: Option<&str>, cwd: &Path, options: &OpenChat, client: Arc<RpcClient>, events: UnboundedSender<HarnessEvent>, mut incoming: tokio::sync::mpsc::UnboundedReceiver<In>, catalog: Option<Catalog>) -> CodexChat {
         let state = Arc::new(Mutex::new(State { thread: resume.unwrap_or("").to_string(), models: catalog.as_ref().map(|catalog| catalog.models.clone()).unwrap_or_default(), configured_default: catalog.as_ref().map(|catalog| catalog.default_model.clone()), mode: if options.read_only { "read-only".to_string() } else { "auto".to_string() }, usage: Some(State::usage()), ..State::default() }));
         let requests: Arc<Mutex<HashMap<String, (Value, RequestKind)>>> = Default::default();
         let event_state = Arc::clone(&state); let event_requests = Arc::clone(&requests); let event_client = Arc::clone(&client); let event_sink = events.clone();
@@ -922,11 +921,15 @@ impl Adapter for CodexAdapter {
     }
     fn open(&self, resume: Option<&str>, cwd: &Path, options: OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        // The reference reads the catalog before it starts the conversation's app-server child.
+        // The catalog has a probe child of its own; two children writing the same metadata store
+        // at once is a shape the real CLI never has, and a fixture's recorder must not either.
+        let catalog = self.catalog();
         let Ok((client, incoming)) = RpcClient::spawn_with_env(&self.program, &self.launch_args(&options), cwd, &child_env(&self.env, &options)) else {
             let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "codex could not start the app-server child".to_string() });
             return (Box::new(CodexChat::detached(events)), rx);
         };
-        let chat = self.open_spawn(resume, cwd, &options, client, events, incoming);
+        let chat = self.open_spawn(resume, cwd, &options, client, events, incoming, catalog);
         (Box::new(chat), rx)
     }
 }
@@ -1056,6 +1059,13 @@ mod tests {
         assert!(chat.rename("a better name"));
         fixture.until(|| fixture.record("calls").into_iter().any(|call| call["method"] == "thread/name/set" && call["params"]["name"] == "a better name")).await;
         assert!(chat.set_permission_mode("read-only"));
+        // Both settings updates are sent by their own task; the wire is their record, not the
+        // call's return.
+        fixture.until(|| {
+            let calls = fixture.record("calls");
+            calls.iter().any(|call| call["method"] == "thread/settings/update" && call["params"]["model"] == "fake-max")
+                && calls.iter().any(|call| call["method"] == "thread/settings/update" && call["params"]["approvalPolicy"] == "never" && call["params"]["sandboxPolicy"]["type"] == "dangerFullAccess")
+        }).await;
         let settings = fixture.record("calls").into_iter().filter(|call| call["method"] == "thread/settings/update").collect::<Vec<_>>();
         assert!(settings.iter().any(|call| call["params"]["model"] == "fake-max"));
         assert!(settings.iter().any(|call| call["params"]["approvalPolicy"] == "never" && call["params"]["sandboxPolicy"]["type"] == "dangerFullAccess"));
@@ -1161,6 +1171,8 @@ mod tests {
         assert_eq!(input["params"]["input"][0], json!({"type":"image","url":"data:image/png;base64,aGk="}), "input was {input}");
         assert_eq!(input["params"]["input"][1]["text"], "look at this");
         assert_eq!(fixture.record("calls").into_iter().filter(|call| call["method"] == "thread/settings/update" && call["params"]["approvalPolicy"] == "never").count(), 1);
+        // A rename's own task writes the call; the send returning is not yet the wire record.
+        fixture.until(|| fixture.record("calls").into_iter().any(|call| call["method"] == "thread/name/set" && call["params"]["name"] == "a native title")).await;
         assert!(fixture.record("calls").into_iter().any(|call| call["method"] == "thread/name/set" && call["params"]["name"] == "a native title"));
         chat.dispose("fixture complete");
     }

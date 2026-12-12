@@ -37,6 +37,9 @@ const STARTING_WAIT: Duration = Duration::from_secs(4);
 const STORED_TRANSCRIPT_ROWS: usize = 4000;
 /// Hermes's effort ladder (`agent/reasoning_effort.py`); the route clamps to what it accepts.
 const REASONING_LEVELS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+/// How long the stdout reader waits for the stderr reader's own EOF before composing an exit's
+/// reason: the two pipes close together, but their reader threads do not finish in that order.
+const STDERR_GRACE: Duration = Duration::from_secs(2);
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_millis() as i64).unwrap_or(0)
@@ -1412,6 +1415,9 @@ struct StdioLink {
     exits: Mutex<Vec<Arc<dyn Fn(String) + Send + Sync>>>,
     /// Stderr's tail: the entry point exits 1 with its reason there and nothing on stdout.
     stderr: Mutex<String>,
+    /// Whether that tail has been read to EOF. The stdout reader can reach EOF first; composing
+    /// the reason there would drop a refusal the child had already written.
+    stderr_done: Arc<(Mutex<bool>, Condvar)>,
 }
 
 #[derive(Default)]
@@ -1430,6 +1436,7 @@ impl StdioLink {
         let mut child = command.spawn().map_err(|error| format!("could not start hermes ({error})"))?;
         let stdout = child.stdout.take().ok_or_else(|| "hermes child has no stdout".to_string())?;
         let stderr = child.stderr.take();
+        let stderr_done = Arc::new((Mutex::new(stderr.is_none()), Condvar::new()));
         let link = Arc::new(StdioLink {
             ready: Arc::new((Mutex::new(false), Condvar::new())),
             stdin: Mutex::new(child.stdin.take()),
@@ -1439,9 +1446,11 @@ impl StdioLink {
             next_id: AtomicU64::new(1),
             exits: Mutex::new(Vec::new()),
             stderr: Mutex::new(String::new()),
+            stderr_done: Arc::clone(&stderr_done),
         });
         if let Some(stderr) = stderr {
             let held = Arc::clone(&link);
+            let done = Arc::clone(&stderr_done);
             std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     if let Ok(mut tail) = held.stderr.lock() {
@@ -1450,6 +1459,9 @@ impl StdioLink {
                         if tail.len() > 8_000 { tail.drain(..4_000); }
                     }
                 }
+                let (finished, wake) = &*done;
+                if let Ok(mut finished) = finished.lock() { *finished = true; }
+                wake.notify_all();
             });
         }
         let reading = Arc::clone(&link);
@@ -1495,6 +1507,15 @@ impl StdioLink {
 
     fn failed(&self, detail: &str) {
         if self.exited.swap(true, Ordering::SeqCst) { return }
+        // The child's reason is in the stderr pipe already when its stdout closes, but a separate
+        // reader drains it. Let that reader finish so a refusal is not reported as a bare exit;
+        // a descendant holding the pipe open must not hold the chat's failure notice forever.
+        let (done, wake) = &*self.stderr_done;
+        if let Ok(finished) = done.lock()
+            && !*finished
+        {
+            let _ = wake.wait_timeout(finished, STDERR_GRACE);
+        }
         let reason = self.stderr.lock().map(|tail| tail.trim().to_string()).unwrap_or_default();
         let message = if reason.is_empty() { detail.to_string() } else { format!("{detail}: {reason}") };
         if let Ok(mut answered) = self.calls.answered.lock() {
@@ -2536,6 +2557,22 @@ mod tests {
         assert!(args.is_empty(), "a saved launcher never gets Python's or config's arguments: {args:?}");
         chat.dispose("test");
         let _ = adapter;
+    }
+
+    /// A child that closes stdout before printing its refusal on stderr must still name that
+    /// refusal: the exit is noticed by the stdout reader, the reason is read by the other one.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_stderr_reason_reaches_the_failure_notice() {
+        let scratch = crate::testing::Scratch::new("hermes-stderr");
+        let script = scratch.path.join("late-stderr.sh");
+        std::fs::write(&script, "#!/bin/sh\nexec 1>&-\nsleep 0.2\nprintf '[gateway-exit] refused: the home is owned by a running gateway\\n' >&2\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let adapter = HermesAdapter::with_command("/bin/sh", vec![script.to_string_lossy().to_string()]);
+        let chat = open_chat(&adapter, &scratch, None);
+        assert!(wait_for(&chat, || chat.items().iter().any(|item| item.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("owned by a running gateway"))), 5_000), "items={:?}", chat.items());
+        chat.dispose("test");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
