@@ -2,6 +2,7 @@
 //! its order — trust, then the public routes, then the sign-in gate — with the
 //! headers helmet sets and the compression every large JSON answer gets.
 use std::net::SocketAddr;
+use std::{future::Future, pin::Pin};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -144,7 +145,9 @@ struct Inner {
     opinions: crate::second_opinions::SecondOpinions,
     /// Linked computers are armed once by awui-serve after building the router.
     computers: std::sync::OnceLock<std::sync::Arc<crate::computers::Computers>>,
-    /// The mesh's ask-approval queue: one per process, so a decision reaches its waiter.
+    /// The one real mesh task host, created on first use from this app's own Chats and adapters.
+    /// Late construction lets its Discovery hold only a weak app reference, never a cycle.
+    mesh_task_host: std::sync::OnceLock<Arc<awui_mesh::task_lifecycle::MeshTaskHost>>,
     mesh_approvals: awui_mesh::approvals::ApprovalQueue,
 }
 
@@ -152,6 +155,25 @@ struct Inner {
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
+}
+
+/// Discovery checks the app's current adapters and its startup availability records.
+/// The host's factory snapshot fixes its possible writers; this is not a second registry.
+struct MeshDiscovery {
+    app: std::sync::Weak<Inner>,
+}
+
+impl awui_mesh::host::Discovery for MeshDiscovery {
+    fn available<'a>(&'a self, harness: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            self.app.upgrade().is_some_and(|inner| AppState { inner }.harnesses().into_iter().any(|status| status.id == harness && status.available))
+        })
+    }
+}
+
+/// Peer-owned mesh work is visible only through the local owner's mesh surface.
+pub(crate) fn is_mesh_peer(chat: &Chat) -> bool {
+    chat.bot_identity().is_some_and(|(id, _, _)| id.starts_with("mesh-peer:"))
 }
 
 /// The trust decision for the request being handled, and its headers.
@@ -318,6 +340,7 @@ impl AppState {
                 opinions: crate::second_opinions::SecondOpinions::open(&state_dir),
                 mesh_approvals: awui_mesh::approvals::ApprovalQueue::new(),
                 computers: std::sync::OnceLock::new(),
+                mesh_task_host: std::sync::OnceLock::new(),
             }),
         };
         state.ensure_pr_watch_polling();
@@ -334,9 +357,10 @@ impl AppState {
         state
     }
 
+
     fn install_chat_hooks(&self) {
         let credentials = self.inner.orchestration.clone();
-        for adapter in self.inner.options.adapters.iter().cloned() { self.chats().install_adapter(adapter); }
+        for adapter in self.adapters() { self.chats().install_adapter(adapter); }
         let opposite = self.inner.clone();
         self.chats().set_structural_hook(std::sync::Arc::new({ let inner = std::sync::Arc::downgrade(&opposite); move |weak| {
             let (Some(chat), Some(inner)) = (weak.upgrade(), inner.upgrade()) else { return };
@@ -387,7 +411,14 @@ impl AppState {
 
     pub fn computers(&self) -> Option<&std::sync::Arc<crate::computers::Computers>> { self.inner.computers.get() }
 
-    /// The mesh's one ask-approval queue: a decision names a card this process still holds.
+    /// The shared mesh host for owner routes and the future external connector.
+    /// Creating it opens no listener and no harness; opens still require an admitted policy.
+    pub fn mesh_task_host(&self) -> Arc<awui_mesh::task_lifecycle::MeshTaskHost> {
+        Arc::clone(self.inner.mesh_task_host.get_or_init(|| Arc::new(awui_mesh::task_lifecycle::MeshTaskHost::new(
+            self.chats().clone(), self.adapters(), Arc::new(MeshDiscovery { app: Arc::downgrade(&self.inner) }), self.config().home.clone(),
+        ))))
+    }
+
     pub fn mesh_approvals(&self) -> &awui_mesh::approvals::ApprovalQueue { &self.inner.mesh_approvals }
     pub fn set_computers(&self, computers: std::sync::Arc<crate::computers::Computers>) -> Result<(), String> { self.inner.computers.set(computers).map_err(|_| "linked computers were already armed".into()) }
 
@@ -2340,6 +2371,9 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     };
     let mut sessions: Vec<serde_json::Value> = Vec::new();
     for chat in state.chats().list() {
+        if is_mesh_peer(&chat) {
+            continue;
+        }
         // Delegated children are ordinary listed sessions with their parent-task provenance;
         // internal writers and side chats remain hidden rather than leaking into this list.
         if chat.is_hidden() && !chat.lineage().is_some() {
@@ -2398,6 +2432,8 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             .filter_map(|row| row["id"].as_str().map(str::to_string))
             .collect();
         let hidden = crate::routines::RoutineRuns::read(state.config().state_dir.as_path());
+        // A peer task's retained session is still its Chat's own data, never a new owner's row.
+        let mesh_live: std::collections::HashSet<String> = state.chats().list().into_iter().filter(|chat| is_mesh_peer(chat)).filter_map(|chat| chat.session_id()).collect();
         // A cold session listing parses independent large logs. Keep blocking IO and parsing
         // off async workers, and do not make one harness's history wait for another's.
         let mut listings = tokio::task::JoinSet::new();
@@ -2409,7 +2445,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
             let Ok((adapter, history)) = result else { continue };
             for session in history {
                 let id = format!("{}:{}", adapter.id(), session.native_id);
-                if live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&session.native_id) {
+                if live.contains(&id) || mesh_live.contains(&id) || state.side_chats().owns_session(&id) || hidden.is_hidden(&id) || adapter.hidden_session_ids().contains(&session.native_id) {
                     continue;
                 }
                 // The project is the session's own folder, which is the workspace a person
@@ -2749,6 +2785,13 @@ async fn resume_chat(State(state): State<AppState>, req: Request) -> Response {
     let native = session_id.strip_prefix(&format!("{harness_id}:")).unwrap_or(session_id);
     // The live registry is authoritative: reopening an open session attaches to its writer,
     // instead of constructing a second child that could write the same native session.
+    // A mesh task is closed by its peer or controlled by its owner routes, never resumed as
+    // an ordinary private session. This check precedes both live attachment and history reads.
+    if adapter.hidden_session_ids().contains(native)
+        || state.chats().list().into_iter().filter(|chat| is_mesh_peer(chat)).any(|chat| chat.session_id().as_deref() == Some(session_id))
+    {
+        return error_response(StatusCode::NOT_FOUND, "session_not_found", "Session not found in this harness's own store", None);
+    }
     if let Some(chat) = state.chats().live_for(harness_id, native) {
         resume_after_explicit_open(&state, &chat);
         return Json(chat.snapshot_json()).into_response();
@@ -2900,13 +2943,14 @@ async fn restart_chat(State(state): State<AppState>, axum::extract::Path(id): ax
 /// A delegated child already has a session; its lineage is recovered from the native id.
 async fn attach_metadata(state:&AppState,chat:&Arc<Chat>){if let Some(service)=state.orchestration(){service.attach_chat(chat).await;}}
 
-/// The chat a route names, or the 404 its client draws.
+/// An ordinary chat route or SSE stream never exposes a mesh peer's private transcript.
+/// Linked computer and owner-policy surfaces use their own grant and ownership checks.
 pub(crate) fn chat_or_404(state: &AppState, id: &str) -> Result<Arc<Chat>, Response> {
-    state.chats().get(id).ok_or_else(|| {
+    state.chats().get(id).filter(|chat| !is_mesh_peer(chat)).ok_or_else(|| {
         error_response(
             StatusCode::NOT_FOUND,
-            "chat_not_found",
-            "No such chat",
+            "session_not_found",
+            "Session not found",
             None,
         )
     })

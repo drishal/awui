@@ -109,6 +109,126 @@ async fn get(app: &Router, route: &str) -> (StatusCode, Value) {
     (status, serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "transport": String::from_utf8_lossy(&bytes) })))
 }
 
+async fn wait_for(label: &str, condition: impl Fn() -> bool + Send) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !condition() { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    }).await.unwrap_or_else(|_| panic!("timed out waiting for {label}"));
+}
+
+fn worker(root: &std::path::Path) -> awui_mesh::policy::Policy {
+    awui_mesh::policy::resolve_policies(&std::collections::BTreeMap::from([("worker".into(), awui_mesh::policy::RawPolicy {
+        roots: Some(vec![root.to_string_lossy().into_owned()]), harnesses: Some(vec!["fake".into()]), ..Default::default()
+    })])).unwrap().remove("worker").unwrap()
+}
+
+async fn open_fake(state: &awui_http::app::AppState, t: &Temporary, id: &str) -> (awui_mesh::task_lifecycle::OpenedTask, std::sync::Arc<awui_mesh::task_lifecycle::MeshTaskHost>) {
+    let host = state.mesh_task_host();
+    assert!(Arc::ptr_eq(&host, &state.mesh_task_host()), "the app holds one host, not one per caller");
+    let request = awui_mesh::task_lifecycle::TaskOpenRequest {
+        client_request_id: id.into(), harness: "fake".into(), cwd: t.path("project").to_string_lossy().into_owned(),
+        ceiling: "auto-edit".into(), max_tasks: 4, model: None, thinking_level: None,
+    };
+    let opened = host.open("node-owner-test", "owner-test", &worker(&t.path("project")), &request).await.unwrap();
+    (opened, host)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_task_is_listed_hidden_from_sessions_and_answered_exactly_once() {
+    let (t, app, state) = fixture(MESH_ON).await;
+    let (opened, host) = open_fake(&state, &t, "owner-approval").await;
+    let id = opened.remote_task_id.clone();
+    host.prompt("node-owner-test", &id, "ask the owner for permission", "prompt").await.unwrap();
+    wait_for("the real fake approval", || host.peek(&id).is_some_and(|task| !task.chat.pending_requests().is_empty())).await;
+
+    let (status, listed) = get(&app, "/api/mesh/tasks").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let task = listed["tasks"].as_array().unwrap().iter().find(|task| task["remoteTaskId"] == id).expect("the genuine host task: {listed}").clone();
+    assert_eq!(task["chatId"], host.peek(&id).unwrap().chat.chat_id);
+    assert_eq!(task["peerName"], "owner-test");
+    assert_eq!(task["nodeId"], "node-owner-test");
+    assert_eq!(task["harness"], "fake");
+    assert_eq!(task["state"], "running");
+    assert_eq!(task["pendingRequests"], json!([{
+        "id": "fake-ask-1", "kind": "confirm", "summary": "Allow tool: read",
+        "approval": { "approve": { "kind": "confirm", "confirmed": true }, "deny": { "kind": "confirm", "confirmed": false } },
+    }]));
+    assert!(task.get("message").is_none());
+    let (_, sessions) = get(&app, "/api/sessions").await;
+    assert!(!sessions["sessions"].as_array().unwrap().iter().any(|row| row["liveChatId"] == task["chatId"]), "no peer task row or phantom project: {sessions}");
+    assert!(!sessions["workspaces"].as_array().unwrap().iter().any(|project| project["path"] == *t.path("project").to_string_lossy()), "an empty task project does not appear: {sessions}");
+
+    let route = format!("/api/mesh/tasks/{id}/answer");
+    let (status, bad) = call(&app, "POST", &route, json!({ "answer": { "kind": "confirm", "confirmed": true } })).await;
+    assert_eq!((status, bad["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_request")), "{bad}");
+    let (status, bad) = call(&app, "POST", &route, json!({ "requestId": "fake-ask-1", "answer": { "kind": "confirm" }, "extra": true })).await;
+    assert_eq!((status, bad["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_request")), "{bad}");
+    assert_eq!(host.peek(&id).unwrap().chat.pending_requests().len(), 1, "invalid answers do not settle the harness request");
+    let (status, answered) = call(&app, "POST", &route, json!({ "requestId": "fake-ask-1", "answer": { "kind": "confirm", "confirmed": true } })).await;
+    assert_eq!((status, answered["outcome"].clone()), (StatusCode::OK, json!("Approved")), "{answered}");
+    let (status, duplicate) = call(&app, "POST", &route, json!({ "requestId": "fake-ask-1", "answer": { "kind": "confirm", "confirmed": true } })).await;
+    assert_eq!((status, duplicate["code"].clone()), (StatusCode::CONFLICT, json!("request_resolved")), "{duplicate}");
+    let (status, unknown) = call(&app, "POST", "/api/mesh/tasks/rt_missing/answer", json!({ "requestId": "fake-ask-1", "answer": { "kind": "cancel" } })).await;
+    assert_eq!((status, unknown["code"].clone()), (StatusCode::NOT_FOUND, json!("unknown_task")), "{unknown}");
+    wait_for("the approved read to finish and settle", || host.peek(&id).is_some_and(|task| task.chat.status() == awui_harness::chats::Status::Idle && task.chat.items().iter().any(|item| item["kind"] == "tool" && item["id"] == "fake-ask-read" && item["status"] == "done"))).await;
+    let chat_id = task["chatId"].as_str().unwrap();
+    let (status, hidden) = get(&app, &format!("/api/chats/{chat_id}")).await;
+    assert_eq!((status, hidden["code"].clone()), (StatusCode::NOT_FOUND, json!("session_not_found")), "the owner task is the only local read surface: {hidden}");
+    state.workspaces().open(t.path("project").to_str().unwrap()).await.unwrap();
+    let (status, hidden) = call(&app, "POST", "/api/chats/resume", json!({
+        "harnessId": "fake", "workspaceId": host.peek(&id).unwrap().chat.workspace.id, "sessionId": host.peek(&id).unwrap().chat.session_id().unwrap(),
+    })).await;
+    assert_eq!((status, hidden["code"].clone()), (StatusCode::NOT_FOUND, json!("session_not_found")), "{hidden}");
+
+    std::fs::write(t.path("config/config.yml"), MESH_OFF).unwrap();
+    let (_, hidden) = get(&app, "/api/mesh/tasks").await;
+    assert_eq!(hidden, json!({ "tasks": [] }), "the read switch hides live tasks without claiming disposal");
+    assert!(host.peek(&id).is_some(), "this slice does not pretend to dispose or reap host tasks");
+    let (status, refused) = call(&app, "POST", &format!("/api/mesh/tasks/{id}/abort"), json!({})).await;
+    assert_eq!((status, refused["code"].clone()), (StatusCode::CONFLICT, json!("mesh_off")), "{refused}");
+    for chat in state.chats().list() { chat.dispose("test finished"); }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn abort_stops_the_real_halfdone_task_not_a_fixture_record() {
+    let (t, app, state) = fixture(MESH_ON).await;
+    let (opened, host) = open_fake(&state, &t, "owner-abort").await;
+    let id = opened.remote_task_id.clone();
+    host.prompt("node-owner-test", &id, "halfdone", "prompt").await.unwrap();
+    wait_for("the fake halfdone command to run", || host.peek(&id).is_some_and(|task| task.chat.status() == awui_harness::chats::Status::Running && task.chat.items().iter().any(|item| item["kind"] == "tool" && item["id"] == "fake-half-1"))).await;
+    let (status, stopped) = call(&app, "POST", &format!("/api/mesh/tasks/{id}/abort"), json!({})).await;
+    assert_eq!((status, stopped.clone()), (StatusCode::OK, json!({ "aborted": true })), "{stopped}");
+    wait_for("the real Chat to become idle after its stop", || host.peek(&id).is_some_and(|task| task.chat.status() == awui_harness::chats::Status::Idle)).await;
+    let (_, tasks) = get(&app, "/api/mesh/tasks").await;
+    assert_eq!(tasks["tasks"][0]["state"], "idle", "the actual state, not a fabricated success receipt");
+    for chat in state.chats().list() { chat.dispose("test finished"); }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mesh_task_ids_stay_owner_private_and_a_peer_task_is_absent_from_linked_sessions() {
+    let (t, _app, state) = fixture(MESH_ON).await;
+    let (opened, host) = open_fake(&state, &t, "owner-visibility").await;
+    let owner = host.owner("node-owner-test", &opened.remote_task_id).unwrap();
+    assert!(host.owner("another-node", &opened.remote_task_id).is_err(), "peer ownership is unchanged by owner-only access");
+    let ordinary = state.chats().create(state.adapter_for("fake").unwrap().as_ref(), state.workspaces().open(t.path("project").to_str().unwrap()).await.unwrap());
+    ordinary.attach_bot("ordinary-bot", "Ordinary", "fake");
+    let mut grant = awui_link::grants::Grant::new(awui_link::protocol::Level::SeeSessions);
+    grant.folders = vec![t.path("project")];
+    let linked = awui_http::computers::local_host::LocalComputerHost::named(state.clone(), grant, "test");
+    let rows = awui_link::protocol::LocalHost::session_list(&linked, awui_link::protocol::SessionListRequest { limit: None }).await.unwrap();
+    assert!(rows.sessions.iter().any(|row| row.live_chat_id.as_deref() == Some(ordinary.chat_id.as_str())), "ordinary bot rows are not hidden by a mesh filter");
+    assert!(!rows.sessions.iter().any(|row| row.live_chat_id.as_deref() == Some(owner.chat.chat_id.as_str())), "only explicit mesh peers are hidden");
+    for chat in state.chats().list() { chat.dispose("test finished"); }
+}
+
+#[test]
+fn pending_approval_mapping_preserves_the_actual_select_spellings() {
+    let select = serde_json::from_str(r#"{"id":"s-1","kind":"select","title":"Allow this?","options":["APPROVE","dEnY"],"createdAt":1}"#).unwrap();
+    let row = awui_http::mesh_routes::pending_for_test(select);
+    assert_eq!(row["approval"], json!({ "approve": { "kind": "select", "value": "APPROVE" }, "deny": { "kind": "select", "value": "dEnY" } }));
+    let other = serde_json::from_str(r#"{"id":"s-2","kind":"select","title":"Pick one","options":["Allow","Deny"],"createdAt":1}"#).unwrap();
+    assert!(awui_http::mesh_routes::pending_for_test(other).get("approval").is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_peers_view_answers_without_a_mesh_block_and_refuses_mutations_with_mesh_off() {
     let (_t, app, _state) = fixture(NO_MESH).await;
