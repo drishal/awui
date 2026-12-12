@@ -511,7 +511,9 @@ dependencies = [
  "awui-core",
  "awui-harness",
  "awui-link",
+ "awui-mesh",
  "awui-proto",
+ "base64 0.22.1",
  "rand",
  "serde",
  "serde_json",
@@ -584,6 +586,7 @@ dependencies = [
  "awui-core",
  "awui-harness",
  "awui-link",
+ "awui-mesh",
  "awui-orchestrate",
  "axum",
  "base64 0.22.1",
@@ -601,6 +604,7 @@ dependencies = [
  "scrypt",
  "serde",
  "serde_json",
+ "serde_norway",
  "sha2",
  "subtle",
  "tokio",
@@ -625,6 +629,29 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "awui-mesh"
+version = "0.1.0"
+dependencies = [
+ "awui-core",
+ "awui-harness",
+ "base64 0.22.1",
+ "hkdf",
+ "hmac",
+ "libc",
+ "rand",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -1898,6 +1925,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
 
 [[package]]
 name = "hmac"

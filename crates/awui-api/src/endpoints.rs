@@ -312,6 +312,11 @@ pub fn race_member_diff(id: &str, chat_id: &str, path: &str) -> Req {
 /// A chat's second opinions, each with a bounded report when the other agent replied.
 pub fn second_opinions(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/second-opinion", path_segment(chat_id))) }
 
+/// One owning chat's stored page, captured as the server's own PNG (`html-render/:renderId/preview`).
+pub fn render_preview(chat_id: &str, render_id: &str, theme: &Value) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/chats/{}/html-render/{}/preview", path_segment(chat_id), path_segment(render_id)), &json!({"theme":theme,"appearance":theme.get("appearance").and_then(Value::as_str).unwrap_or("dark")}))
+}
+
 /// A chat's pinned review comments.
 pub fn review_threads(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/review-threads", path_segment(chat_id))) }
 /// Pin a comment at a changed line detected by the shared review rules.

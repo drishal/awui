@@ -45,6 +45,8 @@ mod settings_ui;
 mod shortcuts_ui;
 mod usage_ui;
 mod github_ui;
+mod review_threads_ui;
+mod render_ui;
 mod terminal_ui;
 mod sidebar_ui;
 mod code_ui;
@@ -359,6 +361,10 @@ struct State {
     remote_rx: Option<std::sync::mpsc::Receiver<remote_ui::RemoteReply>>,
     usage: usage_ui::UsageState,
     github: github_ui::GithubState,
+    review_ui: review_threads_ui::ReviewState,
+    review_rx: Option<std::sync::mpsc::Receiver<review_threads_ui::ReviewReply>>,
+    render_ui: render_ui::RenderState,
+    render_rx: Option<std::sync::mpsc::Receiver<render_ui::RenderReply>>,
     term: terminal_ui::TermState,
     term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
@@ -579,6 +585,10 @@ impl State {
             github_rx: None,
             github_pr_rx: None,
             github_tour_rx: None,
+            review_ui: review_threads_ui::ReviewState::default(),
+            review_rx: None,
+            render_ui: render_ui::RenderState::default(),
+            render_rx: None,
             term: terminal_ui::TermState::default(),
             term_rx: None,
             usage_rx: None,
@@ -2498,6 +2508,29 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         if s.term.handle.is_some() {
             tx.wake_after(Duration::from_millis(16));
+        }
+    }
+    // The review-comments pane's one worker: a fresh read of the chat's threads, or a write's
+    // confirmation. A pane that was closed since is dropped with its receiver.
+    if let Some(rx) = &s.review_rx {
+        match rx.try_recv() {
+            Ok(reply) => {
+                s.review_rx = None;
+                s.review_ui.apply(reply);
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
+        }
+    }
+    // The preview's worker: the capture's reference, then the image bytes, decoded on the worker.
+    if let Some(rx) = &s.render_rx {
+        match rx.try_recv() {
+            Ok(reply) => {
+                s.render_rx = None;
+                s.render_ui.apply(reply);
+                changed = true;
+            }
+            Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
     if let Some(rx) = &s.github_rx {
