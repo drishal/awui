@@ -249,7 +249,7 @@ import { readTour } from "./pr-tour.js";
 import { previewHtmlRender, PreviewError } from "./render-preview.js";
 import { performRenderAction } from "./render-browser.js";
 import { GuestStore } from "./guests.js";
-import { Orchestrator, type OrchestratorDeps } from "./orchestration/orchestrator.js";
+import { Orchestrator } from "./orchestration/orchestrator.js";
 import { IntegrationReview, type IntegrationRecord, type ReviewProject } from "./orchestration/review.js";
 import { ORCH_INSTRUCTIONS, callerKind, toolsForCaller } from "./orchestration/tools.js";
 import { DEFAULT_ORCHESTRATION_LIMITS, type OrchestrationLimits } from "./orchestration/limits.js";
@@ -257,7 +257,6 @@ import { orchestrationSkills } from "./orchestration/skills.js";
 import { answerMcp, isToolCall } from "./orchestration/mcp.js";
 import { denial, type OrchDenialCode } from "./orchestration/types.js";
 
-import { meshRoutes, type MeshRoutesDeps } from "./mesh/routes.js";
 
 /** How many of each harness's newest sessions the sidebar sees across projects. */
 export const RECENT_SESSIONS_PER_HARNESS = 200;
@@ -352,17 +351,6 @@ export interface AppDeps {
   handoffWaitMs?: number;
   /** How long a parent's finished delegated tasks gather before one report wakes it (default 2.5 s; tests shorten it). */
   orchestrationWakeCoalesceMs?: number;
-  /**
-   * The mesh peers a delegation may name (manager.ts), read at each use. Absent leaves every
-   * peer task refused with mesh_off; production wires it from config.yml's `mesh:` block.
-   */
-  orchestrationPeers?: OrchestratorDeps["peers"];
-  /**
-   * The mesh's owner-facing REST surface (mesh/routes.ts): the Settings dialog's
-   * Peers section, ask approvals, invites, and answering a peer-owned task's
-   * requests. Absent leaves /api/mesh answering 404, exactly as before P2.
-   */
-  mesh?: MeshRoutesDeps;
   /**
    * Hibernation for idle finished chats, as config.yml's `hibernate_after_minutes` states it
    * (epoch ms; none or 0: off). The manager parks a chat that has stayed hidden — unviewed and
@@ -686,27 +674,6 @@ export async function createApp(deps: AppDeps) {
   manager.onNews = (chat, kind, text, request) => {
     // A board-owned chat's runs are the room's business: the room sends its own notes. A side
     // thread's too: it is a question asked beside its parent, not a run that needs a phone.
-    // A peer-owned chat (a mesh task running here for another machine) never
-    // shows in a list, so its asks had no surface on this node — the review
-    // finding P2's routes fix. The ask surfaces as one mesh note with fixed
-    // wording: a request's title can quote a prompt or a file, and a lock
-    // screen is not the place for it. The note's buttons answer through the
-    // chat's own request route, which a peer-owned chat answers like any chat;
-    // "origin" approvals are the leader's to answer, so those stay quiet.
-    if (chat.owner?.kind === "peer" && kind === "ask" && request) {
-      const task = deps.mesh?.host.peekByChat(chat.chatId);
-      if (task === undefined || task.approvalsAt === "origin") return;
-      const answers = approvalAnswers(request);
-      notifier.notify({
-        kind: "ask",
-        chatId: chat.chatId,
-        sessionId: chat.sessionId,
-        title: `Mesh task from ${chat.owner.peerName}`,
-        body: request.kind === "confirm" ? "asks for an approval" : "asks for an answer",
-        ...(answers ? { approval: { requestId: request.id, ...answers } } : {}),
-      });
-      return;
-    }
     // A side chat's finished or failed run is nobody's phone news, and its own transcript says so.
     // An approval is the exception: the pane may be closed, and only the person can answer it. The
     // title names its side relationship, never the side question itself.
@@ -885,7 +852,6 @@ export async function createApp(deps: AppDeps) {
     limits: orchestrationLimits,
     modelPolicy,
     budgetNotes: claimBudgetLine,
-    ...(deps.orchestrationPeers ? { peers: deps.orchestrationPeers } : {}),
     // The PR watches resolve asynchronously (just below); the tool reads them lazily, so a
     // watch call before the open completes says so rather than racing the store.
     ...(injectedWatches ? { prWatches: () => injectedWatches } : { prWatches: () => prWatchesReady }),
@@ -1640,14 +1606,13 @@ export async function createApp(deps: AppDeps) {
     res.json({ icon: null });
   });
 
-  // The mesh's owner-facing surface (P2 §4): the Settings dialog's Peers section
-  // and the target's answer/abort routes for peer-owned tasks. Owner-only like
-  // every settings route — the same auth, CSRF and origin guards, plus the
-  // settings.manage grant — and unreachable from the mesh's own ports, which
-  // speak only awui-mesh/1, never /api/*. Absent (most tests) the routes 404.
-  if (deps.mesh) {
-    app.use("/api/mesh", requireGrant("settings.manage"), meshRoutes(deps.mesh));
-  }
+  // The mesh's REST surface is retired in favour of linked computers: every old path
+  // answers the owner with 410 after the same auth and settings.manage gate, so an
+  // unauthenticated remote still gets 401 and a limited session still needs the grant.
+  // The brace pattern matches both `/api/mesh` and every `/api/mesh/...` below it.
+  app.all("/api/mesh{/*splat}", requireGrant("settings.manage"), (_req, res) => {
+    res.status(410).json({ error: "Retired mesh API; use /api/computers", code: "mesh_retired" });
+  });
   // The stored bytes: an authenticated read (chat.read, the same grant the session lists
   // take), served as image/png with nosniff. The id is slug-checked, so a path in the URL
   // cannot climb out of the store's folder; a 1-hour private cache bounds it.
@@ -2049,12 +2014,12 @@ export async function createApp(deps: AppDeps) {
     if (!deps.terminals) throw new ChatError(404, "terminal_off", "The interactive terminal is not wired on this server");
     const ws = await workspaces.get(req.params.id);
     const input = body(terminalCreateSchema, req);
-    // A create that names a linked computer opens the terminal there (P3): the same
-    // route, the same owner auth, the terminal just lives on another machine. The
-    // retained mesh's own words are still peer/peerCwd until that server is removed;
-    // clientRequestId belongs to the native route and is accepted here unchanged.
-    const peerInput = input.computer !== undefined && input.computerCwd !== undefined ? { peer: input.computer, peerCwd: input.computerCwd } : undefined;
-    const session = await deps.terminals.create(ws, input.cols, input.rows, peerInput);
+    // Linked-computer terminals belong to the linked-computers server. This retained
+    // TypeScript server hosts local PTYs only, and refuses rather than opening the wrong machine.
+    if (input.computer !== undefined) {
+      throw new ChatError(501, "computers_unported", "Linked-computer terminals are served by the primary server; this server hosts local terminals only");
+    }
+    const session = await deps.terminals.create(ws, input.cols, input.rows);
     res.status(201).json(session);
   });
   for (const action of ["write", "resize"] as const) {

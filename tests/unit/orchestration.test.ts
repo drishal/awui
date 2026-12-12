@@ -23,7 +23,7 @@ afterEach(async () => {
   t = null;
 });
 
-const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "list_profiles", "pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "schedule_heartbeat", "memory_propose", "routine_propose"];
+const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "list_profiles", "pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "schedule_heartbeat", "memory_propose", "routine_propose"];
 
 /**
  * The wake window these tests run with: the server's 2.5 s, cut so a test that waits past it does not idle. Still

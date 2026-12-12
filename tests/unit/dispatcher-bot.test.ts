@@ -188,12 +188,12 @@ describe("dispatcher bot threads on the Awui harness", () => {
     const names = (served.body.tools as Array<{ name: string }>).map((tool) => tool.name);
     expect(names).toContain("delegate_task");
     expect(names).toContain("list_profiles");
-    for (const refused of ["mesh_peer_add", "mesh_peer_sync_config", "peer_handoff", "peer_files", "schedule_heartbeat", "resident_agent"]) {
+    for (const refused of ["schedule_heartbeat", "resident_agent"]) {
       expect(names).not.toContain(refused);
     }
 
-    // The gate refuses them by name even when a call is made directly, whatever the mesh setting.
-    for (const tool of ["mesh_peer_add", "peer_files", "schedule_heartbeat", "resident_agent"]) {
+    // The gate refuses them by name even when a call is made directly.
+    for (const tool of ["schedule_heartbeat", "resident_agent"]) {
       const call = await a.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool, args: {} });
       expect(call.status).toBe(403);
       expect(call.body.code).toBe("caller_read_only");

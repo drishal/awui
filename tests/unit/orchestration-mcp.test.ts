@@ -16,7 +16,7 @@ afterEach(async () => {
   t = null;
 });
 
-const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "peer_files", "peer_handoff", "mesh_peer_add", "mesh_peer_pair", "mesh_peer_sync_config", "list_profiles", "pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "schedule_heartbeat", "memory_propose", "routine_propose"];
+const TOOL_NAMES = ["delegate_task", "resident_agent", "task_review", "task_status", "plan_workers", "task_cancel", "thread_send", "thread_read", "thread_wait", "set_status", "request_decision", "list_profiles", "pr_read", "ci_logs", "pr_watch", "pr_unwatch", "pr_create", "ci_rerun", "schedule_heartbeat", "memory_propose", "routine_propose"];
 
 async function setup(options: Parameters<typeof makeTestApp>[0] = {}) {
   const app = await makeTestApp(options);
@@ -53,13 +53,13 @@ describe("orchestration over HTTP MCP", () => {
     expect(mcp.body.result.tools.map((tool: { name: string }) => tool.name)).toEqual(expected);
     const rest = await agent.get("/api/orchestration/tools").set("x-awui-orch-token", token);
     expect(rest.body.tools.map((tool: { name: string }) => tool.name)).toEqual(expected);
-    for (const tool of ["pr_create", "ci_rerun", "peer_handoff", "mesh_peer_add"]) {
+    for (const tool of ["pr_create", "ci_rerun"]) {
       const refused = await post(agent, token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: tool, arguments: {} } });
       // A hidden tool is unknown at MCP's own catalogue boundary. The direct route below answers the
       // operational refusal too, even if a stale bridge remembered the tool from before a mode change.
       expect(refused.body.error.message).toBe(`Unknown tool: ${tool}`);
     }
-    for (const tool of ["pr_create", "ci_rerun", "peer_handoff", "mesh_peer_add"]) {
+    for (const tool of ["pr_create", "ci_rerun"]) {
       const refused = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool, args: {} });
       expect(refused.status).toBe(403);
       expect(refused.body.code).toBe("caller_read_only");
@@ -75,9 +75,6 @@ describe("orchestration over HTTP MCP", () => {
     expect(blocked.body.code).toBe("caller_read_only");
     const escalation = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "write outside", harness: "plan", permissionMode: "bypass" } });
     expect(escalation.status).toBe(403);
-    const remote = await agent.post("/api/orchestration/call").set("x-awui-orch-token", token).send({ tool: "delegate_task", args: { brief: "remote write", peer: "remote", peerCwd: "/tmp" } });
-    expect(remote.status).toBe(403);
-    expect(remote.body.code).toBe("caller_read_only");
   });
   it("handshakes, lists the catalogue with the schema field clients require, and answers a notification 202", async () => {
     const { agent, token } = await setup();
