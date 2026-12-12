@@ -1,0 +1,645 @@
+//! The managed Codex app-server daemon's one JSON-RPC WebSocket (`src/server/harness/codex.ts`
+//! speaking the same protocol over a Unix socket): framing, request ids, the pending map, the
+//! close edge, and one actor loop.
+//!
+//! Codex 0.177 ships `app-server daemon` listening on
+//! `<home>/app-server-control/app-server-control.sock`: a WebSocket upgrade on a plain
+//! `GET /` over a Unix stream, then line-shaped JSON-RPC frames as single text messages.
+//! Attaching to that daemon is one client of the daemon's own writer locks — it never spawns
+//! a second `codex app-server` process, so a probe and a chat share the metadata store the
+//! way the CLI's own windows do. The stdio client (`jsonrpc::Client`) stays the path when no
+//! control socket exists.
+//!
+//! The framing rules mirror `jsonrpc.rs`: a frame longer than `MAX_FRAME_CHARS` is a failure
+//! rather than a report, daemon requests are handed to the adapter with the id the daemon
+//! issued, and a response id keeps its type (string ids echo verbatim; numeric ids normalize
+//! by decimal text). This transport closes only its own socket — never the daemon, and never
+//! a `/daemon/shutdown` method.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, Notify};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::jsonrpc::{In, MAX_FRAME_CHARS};
+
+/// One frame's longest allowed text. The daemon advertises 16 MiB unfragmented; nothing awui
+/// sends comes near this bound, and a peer that writes more is failing rather than reporting.
+const MAX_WS_FRAME_CHARS: usize = MAX_FRAME_CHARS;
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// One write that cannot make progress in this long is a dead socket, not a slow one.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+/// The close frame is best effort: a daemon that does not answer it must not hold the actor.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const OUTBOX_CAPACITY: usize = 256;
+
+type Answer = Result<Value, String>;
+type PendingMap = HashMap<String, Answer>;
+type ExitCallback = Arc<dyn Fn() + Send + Sync>;
+
+/// What the actor writes. `Close` is the close request — never a JSON `null`, which a request
+/// or notification may legitimately carry.
+enum Out {
+    Frame(Value),
+    Close,
+}
+
+#[derive(Default)]
+struct Pending {
+    answered: Mutex<PendingMap>,
+    /// Set by the actor when the socket is actually gone; a later `on_exit` fires at once.
+    closed: AtomicBool,
+    ready: Notify,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One managed daemon connection: requests out, notifications and requests in.
+pub struct SocketClient {
+    /// `None` after this client closes its own end. The bounded queue takes a stop or close
+    /// request in order, and a full queue refuses work rather than growing without bound.
+    outgoing: Mutex<Option<mpsc::Sender<Out>>>,
+    pending: Arc<Pending>,
+    next_id: AtomicU64,
+    /// This chat asked for the connection to end. Pending calls return now; the actor still
+    /// finishes its own close frame and only then marks `pending.closed` and fires callbacks.
+    stopping: Arc<AtomicBool>,
+    callbacks: Arc<Mutex<Vec<ExitCallback>>>,
+}
+
+impl SocketClient {
+    /// Register the close watcher before any call it is meant to see. The callback runs once,
+    /// on the actor's own close edge (or immediately when the socket is already gone).
+    pub fn on_exit(&self, callback: ExitCallback) {
+        let mut callbacks = lock(&self.callbacks);
+        if self.pending.closed.load(Ordering::SeqCst) {
+            drop(callbacks);
+            callback();
+            return;
+        }
+        callbacks.push(callback);
+    }
+
+    /// One request, answered or refused.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_with_timeout(method, params, CALL_TIMEOUT).await
+    }
+
+    /// A bounded handshake or discovery call, distinct from a model turn that may run for hours.
+    pub async fn call_with_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        if self.stopping.load(Ordering::SeqCst) || self.pending.closed.load(Ordering::SeqCst) {
+            return Err(format!("{method} cannot be sent: the daemon connection is closed"));
+        }
+        // Client ids keep their own namespace, seeded high so a numeric daemon request id
+        // never collides with one of ours (the same split the stdio client draws).
+        let key = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+        let id = Value::String(key.clone());
+        self.send(serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let answer = lock(&self.pending.answered).remove(&key);
+            if let Some(answer) = answer {
+                return answer;
+            }
+            if self.pending.closed.load(Ordering::SeqCst) {
+                return Err(format!("{method} closed before the daemon answered"));
+            }
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err(format!("{method} was closed by this chat"));
+            }
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                // A late answer must not stay in the map for the life of the socket.
+                lock(&self.pending.answered).remove(&key);
+                return Err(format!("{method} was not answered in {}s", timeout.as_secs()));
+            }
+            let _ = tokio::time::timeout(left, self.pending.ready.notified()).await;
+        }
+    }
+
+    /// A response to one of the daemon's requests, keeping the id it issued.
+    pub fn respond(&self, id: &Value, result: Value) {
+        if let Err(error) = self.send(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result })) {
+            eprintln!("awui: codex socket could not answer a daemon request: {error}");
+        }
+    }
+
+    /// Refuse a request this build does not implement, in the protocol's own words.
+    pub fn refuse(&self, id: &Value, method: &str) {
+        if let Err(error) = self.send(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("{method} is not supported by awui") },
+        })) {
+            eprintln!("awui: codex socket could not refuse {method}: {error}");
+        }
+    }
+
+    fn send(&self, frame: Value) -> Result<(), String> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("the daemon connection is closing".to_string());
+        }
+        let outgoing = lock(&self.outgoing);
+        let Some(sender) = outgoing.as_ref() else {
+            return Err("the daemon connection is closed".to_string());
+        };
+        sender.try_send(Out::Frame(frame)).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => "codex socket writer queue full".to_string(),
+            mpsc::error::TrySendError::Closed(_) => "the daemon connection is closed".to_string(),
+        })
+    }
+
+    /// True once the actor has seen the socket go away (not merely requested it).
+    pub(crate) fn closed(&self) -> bool {
+        self.pending.closed.load(Ordering::SeqCst)
+    }
+
+    /// Close this chat's own connection. The daemon is a foreign process: this never kills it
+    /// and never sends a shutdown method. Pending calls return at once; the actor sends one
+    /// bounded WebSocket close frame, marks the close edge, and fires the exit callbacks once.
+    pub fn kill(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.pending.ready.notify_waiters();
+        self.pending.ready.notify_one();
+        let sender = lock(&self.outgoing).take();
+        if let Some(sender) = sender {
+            // The stop is queued so the actor can break before the frames behind it; dropping
+            // the sender after this wakes `recv` with `None` if the queue was full.
+            let _ = sender.try_send(Out::Close);
+        }
+    }
+}
+
+impl Drop for SocketClient {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The daemon's response id keeps the type it issued: string ids echo verbatim, numeric ids
+/// normalize by decimal text so `1` answers a pending `1` and never a pending `"1"`.
+fn id_key(id: &Value) -> String {
+    match id {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Fold one parsed frame: a method is a daemon notification or request; a bare id is the answer
+/// to a pending call. Anything else is ignored, never mistaken for an answer.
+fn fold_frame(frame: &Value, pending: &Pending) -> Option<In> {
+    if let Some(method) = frame.get("method").and_then(Value::as_str) {
+        let params = frame.get("params").cloned().unwrap_or(Value::Null);
+        return Some(match frame.get("id") {
+            Some(id) if !id.is_null() => In::Request { id: id.clone(), method: method.to_string(), params },
+            _ => In::Notify { method: method.to_string(), params },
+        });
+    }
+    let Some(id) = frame.get("id") else { return None };
+    if id.is_null() {
+        return None;
+    }
+    let key = id_key(id);
+    let answer = match frame.get("error") {
+        Some(error) => Err(error.get("message").and_then(Value::as_str).unwrap_or("the daemon refused").to_string()),
+        None => Ok(frame.get("result").cloned().unwrap_or(Value::Null)),
+    };
+    lock(&pending.answered).insert(key, answer);
+    pending.ready.notify_one();
+    None
+}
+
+fn fold_text(text: &str, pending: &Pending) -> Option<In> {
+    if text.len() > MAX_WS_FRAME_CHARS {
+        return None;
+    }
+    let Ok(frame) = serde_json::from_str::<Value>(text.trim()) else { return None };
+    fold_frame(&frame, pending)
+}
+
+fn fold_bytes(bytes: &[u8], pending: &Pending) -> Option<In> {
+    if bytes.len() > MAX_WS_FRAME_CHARS {
+        return None;
+    }
+    let Ok(frame) = serde_json::from_slice::<Value>(bytes) else { return None };
+    fold_frame(&frame, pending)
+}
+
+/// Hand a daemon frame to the adapter. When the owner stopped reading, a request is refused on
+/// the id the daemon issued so it does not sit unanswered; the actor then closes its own socket.
+fn forward_frame(sender: &mpsc::UnboundedSender<In>, incoming: In, client: &Weak<SocketClient>) -> bool {
+    let refusal = match &incoming {
+        In::Request { id, method, .. } => Some((id.clone(), method.clone())),
+        In::Notify { .. } => None,
+    };
+    if sender.send(incoming).is_ok() {
+        return true;
+    }
+    if let Some((id, method)) = refusal
+        && let Some(client) = client.upgrade()
+    {
+        client.refuse(&id, &method);
+    }
+    false
+}
+
+fn take_callbacks(callbacks: &Mutex<Vec<ExitCallback>>) -> Vec<ExitCallback> {
+    std::mem::take(&mut *lock(callbacks))
+}
+
+/// Connect, shake hands, and run the actor on one OS thread with its own current-thread
+/// runtime. The handshake verdict travels back synchronously, so a failed connect fails fast
+/// instead of at the first call's timeout. A home with a socket must never fall back to a
+/// second `codex app-server` child: the daemon already owns the store and its writer locks.
+fn connect(socket: &Path) -> Result<(Arc<SocketClient>, mpsc::UnboundedReceiver<In>), String> {
+    let path = socket.to_path_buf();
+    let (built, built_rx) = std::sync::mpsc::channel::<Result<(Arc<SocketClient>, mpsc::UnboundedReceiver<In>), String>>();
+    std::thread::Builder::new()
+        .name("codex-ws".to_string())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let Ok(runtime) = runtime else {
+                let _ = built.send(Err("the daemon actor runtime did not build".to_string()));
+                return;
+            };
+            let _ = runtime.block_on(run_actor(path, built));
+        })
+        .map_err(|error| format!("the daemon actor thread failed to start: {error}"))?;
+    built_rx.recv_timeout(CONNECT_TIMEOUT).map_err(|_| "the daemon connection did not open in time".to_string())?
+}
+
+async fn run_actor(
+    path: PathBuf,
+    built: std::sync::mpsc::Sender<Result<(Arc<SocketClient>, mpsc::UnboundedReceiver<In>), String>>,
+) -> Result<(), String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let handshake = tokio::time::timeout(CONNECT_TIMEOUT, async {
+        let socket = UnixStream::connect(&path)
+            .await
+            .map_err(|error| format!("the daemon socket did not connect: {error}"))?;
+        // The daemon upgrades a plain GET on its Unix socket: no host, no TLS, no origin.
+        let request = "ws://localhost/".to_string().into_client_request()
+            .map_err(|error| format!("the daemon handshake request is malformed: {error}"))?;
+        let (ws, _response) = tokio_tungstenite::client_async(request, socket)
+            .await
+            .map_err(|error| format!("the daemon did not complete the WebSocket handshake: {error}"))?;
+        Ok::<_, String>(ws)
+    }).await;
+    let ws = match handshake {
+        Ok(Ok(ws)) => ws,
+        Ok(Err(error)) => {
+            let _ = built.send(Err(error));
+            return Ok(());
+        }
+        Err(_) => {
+            let _ = built.send(Err(format!("the daemon did not complete the WebSocket handshake in {}s", CONNECT_TIMEOUT.as_secs())));
+            return Ok(());
+        }
+    };
+    let (mut sink, mut stream) = ws.split();
+
+    let (outgoing, mut outgoing_rx) = mpsc::channel::<Out>(OUTBOX_CAPACITY);
+    let (incoming_tx, incoming_rx) = mpsc::unbounded_channel::<In>();
+    let pending = Arc::new(Pending::default());
+    let stopping = Arc::new(AtomicBool::new(false));
+    let callbacks: Arc<Mutex<Vec<ExitCallback>>> = Arc::new(Mutex::new(Vec::new()));
+    let client = Arc::new(SocketClient {
+        outgoing: Mutex::new(Some(outgoing)),
+        pending: Arc::clone(&pending),
+        next_id: AtomicU64::new(1),
+        stopping: Arc::clone(&stopping),
+        callbacks: Arc::clone(&callbacks),
+    });
+    if built.send(Ok((Arc::clone(&client), incoming_rx))).is_err() {
+        return Ok(());
+    }
+    // The actor watches for the owner leaving, but the owner (not the actor) keeps the client
+    // alive; a weak reference is enough to refuse a late request on that id.
+    let client_weak = Arc::downgrade(&client);
+    drop(client);
+
+    loop {
+        tokio::select! {
+            command = outgoing_rx.recv() => {
+                match command {
+                    Some(Out::Frame(frame)) => {
+                        // Frames queued before the close are answers already promised to the
+                        // daemon; the `Close` marker follows them in order and then ends us.
+                        let text = frame.to_string();
+                        if text.len() > MAX_WS_FRAME_CHARS {
+                            break;
+                        }
+                        match tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::text(text))).await {
+                            Ok(Ok(())) => {}
+                            _ => break,
+                        }
+                    }
+                    Some(Out::Close) | None => break,
+                }
+            }
+            message = stream.next() => {
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(incoming) = fold_text(&text, &pending)
+                            && !forward_frame(&incoming_tx, incoming, &client_weak)
+                        {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if let Some(incoming) = fold_bytes(&bytes, &pending)
+                            && !forward_frame(&incoming_tx, incoming, &client_weak)
+                        {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Pong(payload))).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    // One bounded close handshake for our own half; then dropping the split stream closes the
+    // Unix socket. The daemon keeps serving its other clients.
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
+    pending.closed.store(true, Ordering::SeqCst);
+    pending.ready.notify_waiters();
+    pending.ready.notify_one();
+    for callback in take_callbacks(&callbacks) {
+        callback();
+    }
+    Ok(())
+}
+
+/// The control socket a Codex home advertises, if it exists and is a socket:
+/// `<home>/app-server-control/app-server-control.sock`. A regular file there (or a dangling
+/// pointer) is not a daemon, so the stdio path stays.
+pub(crate) fn control_socket(home: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    let path = home.join("app-server-control").join("app-server-control.sock");
+    std::fs::symlink_metadata(&path).ok().filter(|meta| meta.file_type().is_socket()).map(|_| path)
+}
+
+/// Connect to one explicit control socket and hand back its client and the daemon's frames.
+/// The caller sends `initialize`; nothing is assumed about the daemon's thread state here.
+pub fn attach_socket(socket: &Path) -> Result<(Arc<SocketClient>, mpsc::UnboundedReceiver<In>), String> {
+    connect(socket)
+}
+
+/// Connect to the home's managed daemon, or `None` when the home has no control socket. A
+/// failed handshake is an error the caller reports, never a second writer process.
+pub fn attach(home: &Path) -> Result<Option<(Arc<SocketClient>, mpsc::UnboundedReceiver<In>)>, String> {
+    let Some(socket) = control_socket(home) else { return Ok(None) };
+    attach_socket(&socket).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::{accept_async, WebSocketStream};
+
+    fn bind(scratch: &crate::testing::Scratch, home: bool) -> (PathBuf, UnixListener) {
+        let socket = if home {
+            let dir = scratch.path.join("codex").join("app-server-control");
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.join("app-server-control.sock")
+        } else {
+            scratch.path.join("daemon.sock")
+        };
+        let listener = UnixListener::bind(&socket).unwrap();
+        (socket, listener)
+    }
+
+    async fn next_json(ws: &mut WebSocketStream<UnixStream>) -> Value {
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("a frame arrives")
+                .expect("the socket stays open")
+                .expect("the frame is valid");
+            match message {
+                Message::Text(text) => return serde_json::from_str(text.as_str()).expect("a JSON frame"),
+                Message::Close(_) => panic!("closed before the expected JSON frame"),
+                _ => {}
+            }
+        }
+    }
+
+    async fn send_json(ws: &mut WebSocketStream<UnixStream>, frame: Value) {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+    }
+
+    /// The daemon answers one call and then holds the socket until the client closes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attach_shakes_hands_and_bounded_calls_follow_the_daemon_shape() {
+        let scratch = crate::testing::Scratch::new("codex-ws");
+        let (_socket, listener) = bind(&scratch, true);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            let init = next_json(&mut ws).await;
+            assert_eq!(init["method"], "initialize");
+            send_json(&mut ws, serde_json::json!({
+                "jsonrpc": "2.0", "id": init["id"], "result": { "userAgent": "codex-tui/0.177.1 fixture" }
+            })).await;
+            let models = next_json(&mut ws).await;
+            assert_eq!(models["method"], "model/list");
+            send_json(&mut ws, serde_json::json!({
+                "jsonrpc": "2.0", "id": models["id"], "result": { "data": [
+                    { "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
+                      "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }] },
+                    { "model": "gpt-6.2-mini", "displayName": "GPT-6.2-Mini", "isDefault": false,
+                      "supportedReasoningEfforts": [{ "reasoningEffort": "medium" }] }
+                ] }
+            })).await;
+            while let Some(message) = ws.next().await {
+                match message {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => {}
+                }
+            }
+        });
+
+        let home = scratch.path.join("codex");
+        let (client, mut incoming) = attach(&home).expect("the home's socket attaches").expect("a managed daemon");
+        let answer = client.call("initialize", serde_json::json!({ "clientInfo": { "name": "awui" } })).await.expect("initialize answers");
+        assert!(answer["userAgent"].as_str().unwrap_or_default().contains("0.177.1"));
+        let models = client.call("model/list", serde_json::json!({ "includeHidden": false })).await.expect("model/list answers");
+        assert_eq!(models["data"].as_array().map(Vec::len), Some(2));
+        assert_eq!(models["data"][0]["model"], "gpt-6.2-sol");
+        assert!(incoming.try_recv().is_err(), "a response is not a notification");
+        client.kill();
+        tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends").unwrap();
+        assert!(client.closed());
+    }
+
+    /// A daemon request reaches the adapter with the id the daemon issued, and both an answer
+    /// and this build's refusal travel back on that id.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn server_requests_are_forwarded_and_answered_on_the_id_they_issued() {
+        let scratch = crate::testing::Scratch::new("codex-ws-srq");
+        let (socket, listener) = bind(&scratch, false);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            let init = next_json(&mut ws).await;
+            send_json(&mut ws, serde_json::json!({ "jsonrpc": "2.0", "id": init["id"], "result": {} })).await;
+            send_json(&mut ws, serde_json::json!({
+                "jsonrpc": "2.0", "id": 500, "method": "item/tool/requestUserInput", "params": { "questions": [] }
+            })).await;
+            let answer = next_json(&mut ws).await;
+            assert_eq!(answer["id"], serde_json::json!(500));
+            assert_eq!(answer["result"], serde_json::json!({ "answers": {} }));
+            send_json(&mut ws, serde_json::json!({
+                "jsonrpc": "2.0", "id": "srv-2", "method": "unknown/method", "params": {}
+            })).await;
+            let refused = next_json(&mut ws).await;
+            assert_eq!(refused["id"], serde_json::json!("srv-2"));
+            assert_eq!(refused["error"]["code"], serde_json::json!(-32601));
+            assert!(refused["error"]["message"].as_str().unwrap_or_default().contains("not supported"));
+            while let Some(message) = ws.next().await {
+                match message {
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => {}
+                }
+            }
+        });
+
+        let (client, mut incoming) = attach_socket(&socket).expect("the fixture daemon shakes hands");
+        client.call("initialize", serde_json::json!({})).await.expect("initialize answers");
+        let first = tokio::time::timeout(Duration::from_secs(5), incoming.recv()).await.expect("a daemon request").expect("the channel is open");
+        match first {
+            In::Request { id, method, .. } => {
+                assert_eq!(id, serde_json::json!(500));
+                assert_eq!(method, "item/tool/requestUserInput");
+                client.respond(&id, serde_json::json!({ "answers": {} }));
+            }
+            other => panic!("expected a request, got {other:?}"),
+        }
+        let second = tokio::time::timeout(Duration::from_secs(5), incoming.recv()).await.expect("a second daemon request").expect("the channel is open");
+        match second {
+            In::Request { id, method, .. } => {
+                assert_eq!(id, serde_json::json!("srv-2"));
+                assert_eq!(method, "unknown/method");
+                client.refuse(&id, &method);
+            }
+            other => panic!("expected a request, got {other:?}"),
+        }
+        client.kill();
+        tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends").unwrap();
+    }
+
+    /// The daemon going away wakes a pending call and reports the close exactly once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remote_close_ends_pending_calls_and_reports_the_owner_once() {
+        let scratch = crate::testing::Scratch::new("codex-ws-close");
+        let (socket, listener) = bind(&scratch, false);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            let _ = next_json(&mut ws).await;
+            drop(ws);
+        });
+        let (client, _incoming) = attach_socket(&socket).expect("the fixture daemon shakes hands");
+        let reports = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reports);
+        let closed = Arc::new(Notify::new());
+        let wake = Arc::clone(&closed);
+        client.on_exit(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            wake.notify_one();
+        }));
+        let pending = {
+            let client = Arc::clone(&client);
+            tokio::spawn(async move { client.call_with_timeout("never/answer", serde_json::json!({}), Duration::from_secs(30)).await })
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("the close ends the call").expect("the task joins");
+        assert!(answer.is_err(), "a closed transport does not answer");
+        tokio::time::timeout(Duration::from_secs(5), closed.notified()).await.expect("the close is reported");
+        assert_eq!(reports.load(Ordering::SeqCst), 1);
+        // A second close request is not a second report.
+        client.kill();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reports.load(Ordering::SeqCst), 1);
+        let _ = server.await;
+    }
+
+    /// This chat's own kill closes its socket, wakes pending calls, and never asks the daemon
+    /// to shut down.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kill_closes_only_this_connection_and_wakes_a_pending_call() {
+        let scratch = crate::testing::Scratch::new("codex-ws-kill");
+        let (socket, listener) = bind(&scratch, false);
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            let frame = next_json(&mut ws).await;
+            assert_eq!(frame["method"], "never/answer");
+            let _ = seen_tx.send(());
+            loop {
+                match ws.next().await {
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(Message::Text(text))) => {
+                        let frame: Value = serde_json::from_str(&text).unwrap();
+                        assert_ne!(frame["method"], "daemon/shutdown", "awui never shuts a foreign daemon down");
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let (client, _incoming) = attach_socket(&socket).expect("the fixture daemon shakes hands");
+        let pending = {
+            let client = Arc::clone(&client);
+            tokio::spawn(async move { client.call_with_timeout("never/answer", serde_json::json!({}), Duration::from_secs(30)).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), seen_rx).await.expect("the request reaches the daemon").expect("the server signals");
+        client.kill();
+        let answer = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("the kill ends the call").expect("the task joins");
+        assert!(answer.is_err(), "a closed transport does not answer");
+        assert!(client.call("initialize", serde_json::json!({})).await.is_err(), "a closed client refuses new calls");
+        tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server sees the close").unwrap();
+    }
+
+    #[test]
+    fn control_socket_reads_the_home_and_refuses_a_regular_file() {
+        let scratch = crate::testing::Scratch::new("codex-ws-path");
+        let home = scratch.path.join("codex");
+        let dir = home.join("app-server-control");
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("app-server-control.sock");
+        std::fs::write(&socket, "").unwrap();
+        assert_eq!(control_socket(&home), None, "a regular file is not a daemon");
+        std::fs::remove_file(&socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(control_socket(&home), Some(socket));
+        drop(listener);
+    }
+
+    #[test]
+    fn a_frame_past_the_bound_is_not_parsed() {
+        let pending = Pending::default();
+        let big = format!("{{\"id\":1,\"result\":{}}}", " ".repeat(MAX_WS_FRAME_CHARS + 1));
+        assert!(fold_text(&big, &pending).is_none());
+    }
+}
