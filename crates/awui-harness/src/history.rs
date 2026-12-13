@@ -17,10 +17,10 @@ const HANDOFF_MARK: &str = "[Handed off from another harness] ";
 
 #[derive(Debug)]
 enum Item {
-    User { text: String, at: Option<i64>, image_count: usize, images: Vec<Value> },
-    Assistant { text: String, thinking: String, at: Option<i64>, model: Option<String>, error: Option<String> },
+    User { id: String, text: String, at: Option<i64>, image_count: usize, images: Vec<Value> },
+    Assistant { id: String, text: String, thinking: String, at: Option<i64>, model: Option<String>, error: Option<String> },
     Tool(Tool),
-    Notice { title: Option<String>, text: String, detail: Option<String>, format: Option<String>, at: Option<i64> },
+    Notice { id: String, title: Option<String>, text: String, detail: Option<String>, format: Option<String>, at: Option<i64> },
 }
 
 #[derive(Debug)]
@@ -128,7 +128,7 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
             let Some(message) = entry.get("message") else { return Projection::Empty };
             let at = message.get("timestamp").and_then(timestamp).or_else(|| entry.get("timestamp").and_then(timestamp)).filter(|at| *at != 0);
             match message.get("role").and_then(Value::as_str).unwrap_or("") {
-                "user" => Projection::Items(vec![Item::User { text: text_of(message.get("content"), false), at, image_count: image_count(message.get("content")), images: image_refs(message.get("content"), 8) }]),
+                "user" => Projection::Items(vec![Item::User { id: String::new(), text: text_of(message.get("content"), false), at, image_count: image_count(message.get("content")), images: image_refs(message.get("content"), 8) }]),
                 "assistant" => {
                     let (text, thinking) = assistant_parts(message);
                     let mut items = Vec::new();
@@ -136,7 +136,7 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                         if let Some(item) = handoff_record(&text, at) { items.push(item); } else if !text.is_empty() {
                             // An ordinary assistant message from the previous harness is still conversation.
                             // Only the tool marker becomes a foreign tool row, never the whole seed.
-                            items.push(Item::Assistant { text, thinking, at, model: message.get("model").and_then(Value::as_str).map(str::to_string), error:None });
+                            items.push(Item::Assistant { id: String::new(), text, thinking, at, model: message.get("model").and_then(Value::as_str).map(str::to_string), error:None });
                         }
                     } else {
                         let error = match message.get("stopReason").and_then(Value::as_str) {
@@ -145,7 +145,7 @@ fn project_line(entry: &serde_json::Map<String, Value>, kind: &str) -> Projectio
                             _ => None,
                         };
                         if !text.is_empty() || !thinking.is_empty() || error.is_some() {
-                            items.push(Item::Assistant { text, thinking, at, model: message.get("model").and_then(Value::as_str).map(str::to_string), error });
+                            items.push(Item::Assistant { id: String::new(), text, thinking, at, model: message.get("model").and_then(Value::as_str).map(str::to_string), error });
                         }
                     }
                     for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
@@ -184,15 +184,25 @@ struct History {
 }
 
 impl History {
-    fn push(&mut self, item: Item) {
+    fn push(&mut self, mut item: Item) {
         if let Item::Tool(tool) = &item { self.tools.insert(tool.id.clone(), self.items.len()); }
-        self.next += 1;
+        // Ids mint at push, in creation order, exactly as the TS fold's nextId does; minting
+        // them later from the final counter gave every row the same suffix.
+        match &mut item {
+            Item::User { id, .. } => *id = self.mint("u"),
+            Item::Assistant { id, .. } => *id = self.mint("a"),
+            Item::Notice { id, .. } => *id = self.mint("n"),
+            // A handoff record's tool consumed a counter slot in the TS mint (`ht{n}`); keep
+            // the sequence aligned even though this port names the record by its tool.
+            Item::Tool(tool) if tool.id.starts_with("handoff:") => { self.next += 1; }
+            Item::Tool(_) => {}
+        }
         self.items.push(Some(item));
     }
 
     fn append(&mut self, items: Vec<Item>) { for item in items { self.push(item); } }
 
-    fn id(&self, prefix: &str) -> String { format!("h{prefix}{}", self.next) }
+    fn mint(&mut self, prefix: &str) -> String { let id = format!("h{prefix}{}", self.next); self.next += 1; id }
 
     fn result(&mut self, result: ToolResult) {
         let Some(index) = self.tools.get(&result.call_id).copied() else { return };
@@ -282,29 +292,29 @@ impl History {
         if text.is_empty() { return; }
         let Some((title, summary, detail, markdown)) = extension_message_text(kind,text) else { return };
         let format = markdown.map(|format| format.to_string());
-        self.push(Item::Notice { title:Some(title),text:summary,detail:Some(detail),format,at });
+        self.push(Item::Notice { id: String::new(), title:Some(title),text:summary,detail:Some(detail),format,at });
     }
 
     fn finish(mut self) -> Vec<Value> {
         let mut out = Vec::new();
         for item in std::mem::take(&mut self.items).into_iter().flatten() {
             out.push(match item {
-                Item::User { text, at, image_count, images } => {
-                    let mut row = json!({"kind":"user","id":self.id("u"),"text":text});
+                Item::User { id, text, at, image_count, images } => {
+                    let mut row = json!({"kind":"user","id":id,"text":text});
                     stamp(&mut row, at);
                     if image_count > 0 { row["imageCount"] = json!(image_count); }
                     if !images.is_empty() { row["images"] = json!(images); }
                     row
                 }
-                Item::Assistant { text, thinking, at, model, error } => {
-                    let mut row = json!({"kind":"assistant","id":self.id("a"),"text":text,"thinking":thinking,"streaming":false});
+                Item::Assistant { id, text, thinking, at, model, error } => {
+                    let mut row = json!({"kind":"assistant","id":id,"text":text,"thinking":thinking,"streaming":false});
                     stamp(&mut row, at);
                     if let Some(model) = model { row["model"] = json!(model); }
                     if let Some(error) = error { row["error"] = json!(error); }
                     row
                 }
-                Item::Notice { title, text, detail, format, at } => {
-                    let mut row = json!({"kind":"notice","id":self.id("n"),"level":"info","text":text});
+                Item::Notice { id, title, text, detail, format, at } => {
+                    let mut row = json!({"kind":"notice","id":id,"level":"info","text":text});
                     stamp(&mut row, at);
                     if let Some(title) = title { row["title"] = json!(title); }
                     if let Some(detail) = detail { row["detail"] = json!(detail); }
@@ -384,7 +394,7 @@ fn finish_pi(mut entries: Entries) -> Vec<Value> {
     let mut history = History::default();
     if let Some(at) = compaction {
         let Projection::Compaction { at: timestamp, kept } = &entries.records[branch[at]] else { unreachable!() };
-        history.push(Item::Notice { title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at: *timestamp });
+        history.push(Item::Notice { id: String::new(), title: None, text: "Earlier conversation was compacted".to_string(), detail: None, format: None, at: *timestamp });
         let kept = kept.as_ref().and_then(|id| entries.latest.get(id)).and_then(|index| branch.iter().position(|at| at == index));
         if let Some(kept) = kept.filter(|kept| *kept < at) { compacted.extend_from_slice(&branch[kept..at]); }
         compacted.extend_from_slice(&branch[at + 1..]);
@@ -395,7 +405,7 @@ fn finish_pi(mut entries: Entries) -> Vec<Value> {
             Projection::Items(items) => history.append(items),
             Projection::Result(result) => history.result(result),
             Projection::Compaction { .. } => {},
-            Projection::BranchSummary => history.push(Item::Notice { title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
+            Projection::BranchSummary => history.push(Item::Notice { id: String::new(), title: None, text: "Returned from another branch (summarized)".to_string(), detail: None, format: None, at: None }),
             Projection::Custom { kind, text, details, display, at } => history.custom(kind.as_deref(), &text, details.as_ref(), display, at),
             Projection::Empty => {}
         }
@@ -701,4 +711,25 @@ fn recall_markdown(text: &str) -> String {
     let mut text = out.join("\n");
     while text.contains("\n\n\n") { text = text.replace("\n\n\n", "\n\n"); }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_row_mints_its_own_id_in_creation_order() {
+        // The TS fold mints hu0, ha1, ha2... as rows are created; minting at serialization
+        // from the final counter gave every assistant row the same id, so clients keyed
+        // thought open-state by it and one toggle opened them all.
+        let messages = vec![
+            json!({"role":"user","content":"turn off emojify?","timestamp":1}),
+            json!({"role":"assistant","content":[{"type":"thinking","thinking":"let me look"},{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"x"}}],"timestamp":2}),
+            json!({"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"ok"}],"timestamp":3}),
+            json!({"role":"assistant","content":[{"type":"thinking","thinking":"now answer"},{"type":"text","text":"Delete the line."}],"timestamp":4}),
+        ];
+        let items = messages_items(&messages);
+        let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().expect("every row has an id")).collect();
+        assert_eq!(ids, ["hu0", "ha1", "t:c1", "ha2"], "ids in creation order: {ids:?}");
+    }
 }
