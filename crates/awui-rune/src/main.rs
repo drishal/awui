@@ -334,6 +334,8 @@ struct State {
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
     /// Expanded sidebar width, saved per browser after an intentional resize (`None` uses the 292 px default).
+    /// Done-page size in the unified inbox, starting with the web's first twenty completed sessions.
+    pub done_limit: usize,
     pub sidebar_width: Option<f32>,
     /// The server settings this window has applied from its draft (loaded at boot and on save):
     /// the font choice it last handed the text system, the chat column's width, and whether the
@@ -607,6 +609,7 @@ impl State {
             view_comments: true,
             sidebar_pref: None,
             sidebar_width: None,
+            done_limit: 20,
             sidebar_anim: None,
             startup_error: None,
             font_system: false,
@@ -1350,6 +1353,7 @@ impl State {
 
     fn close_pops(&mut self) {
         self.nav.harness_menu = false;
+        self.nav.unified_options = false;
         self.menu_open = false;
         self.effort_open = false;
         self.perm_open = false;
@@ -1366,6 +1370,7 @@ impl State {
     fn any_pop(&self) -> bool {
         self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some()
             || self.nav.harness_menu
+            || self.nav.unified_options
     }
 
     /// The open transcript's scope: the live chat's id, or a fixture's own serial. A replaced
@@ -2190,7 +2195,7 @@ impl State {
     }
 
     /// Force the next authoritative server snapshot after a confirmed session write.
-    fn refresh_listing(&mut self) {        let Some(base) = self.base.clone() else { return };
+    pub(crate) fn refresh_listing(&mut self) {        let Some(base) = self.base.clone() else { return };
         if let Ok(overview) = inbox::fetch(&base) { self.apply_listing(&overview); }
     }
 
@@ -3429,6 +3434,28 @@ fn main() {
         families: ui::FONT_STACKS_BUNDLED,
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
+            ("sidebar-unified", |s| {
+                scene_session_nav(s, "sidebar-filters");
+                s.nav.filters_open = false;
+                s.prefs.set_flag("unifiedSessions", true);
+                s.nav.quick = None;
+                s.nav.harness = "fake-b".into();
+                for session in s.sessions.sessions.iter_mut().filter(|session| session.harness_id.starts_with("fake")) { session.harness_id = "fake-b".into(); }
+                s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "fake-b", "Fake B")];
+            }),
+            ("sidebar-unified-options", |s| {
+                scene_session_nav(s, "sidebar-filters");
+                s.nav.filters_open = false;
+                s.prefs.set_flag("unifiedSessions", true);
+                s.nav.unified_options = true;
+                s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(true));
+            }),
+            ("sidebar-unified-empty", |s| {
+                scene_session_nav(s, "sidebar-filters");
+                s.prefs.set_flag("unifiedSessions", true);
+                s.rows.clear();
+                s.sessions.sessions.clear();
+            }),
             ("browse-search", |s| scene_session_nav(s, "browse-search")),
             ("project-focus", |s| scene_session_nav(s, "project-focus")),
             ("filter-focus", |s| scene_session_nav(s, "filter-focus")),
@@ -4327,6 +4354,7 @@ fn start_state() -> State {
     s.nav.hide = awui_view::sidebar_filter::as_hide_groups(s.prefs.value(session_nav::HIDE_KEY));
     s.nav.view = awui_view::sidebar_view::read_sidebar_view(s.prefs.value(session_nav::VIEW_KEY).as_str().or_else(|| s.prefs.value("sidebarScope").as_str()).filter(|raw| raw.starts_with('"')));
     s.nav.project_focus = session_nav::saved_project(&s.prefs);
+    if let Some(ids) = s.prefs.value("inboxFolded").as_array() { s.nav.project_folds = ids.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect(); }
     s.nav.search_at = f64::INFINITY;
     code_ui::restore_pane_width(&s.prefs);
     s.sidebar_width = s.prefs.number("sidebarWidth").map(|width| width as f32);

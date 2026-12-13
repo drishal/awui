@@ -108,6 +108,39 @@ fn sidebar_resize_matches_web_bounds_and_reset() {
     assert_eq!(rt.elements().iter().find(|e| e.key.as_deref() == Some("sidebar-resizer")).map(|e| e.rect[0]), Some(340.0));
 }
 
+
+#[test]
+fn unified_options_group_paginate_focus_and_return_to_classic() {
+    let mut s = State::new();
+    let temp = std::env::temp_dir().join(format!("awui-rune-unified-options-{}", std::process::id()));
+    s.prefs = crate::prefs::Prefs::at(temp.join("prefs.json"));
+    s.prefs.set_flag("unifiedSessions", true);
+    s.sessions.sessions = (0..42).map(|i| awui_view::session_groups::ProjectSession { id: format!("fresh-{i}"), harness_id: "fake".into(), workspace_id: if i % 2 == 0 { "alpha".into() } else { "beta".into() }, title: format!("done-{i}"), inbox: Some(true), settled: Some(true), updated_at: Some("2026-12-13T12:00:00Z".into()), ..Default::default() }).collect();
+    s.apply_listing(&s.sessions.clone());
+    s.opening = None;
+    s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(true));
+    assert!(sidebar_ui::unified_items(&s).iter().any(|item| matches!(item, sidebar_ui::UnifiedItem::Project(_, _))));
+    s.nav.project_folds.insert("alpha".into());
+    assert!(sidebar_ui::unified_items(&s).iter().all(|item| !matches!(item, sidebar_ui::UnifiedItem::Session(row) if row % 2 == 0)));
+    s.nav.unified_options = true;
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click("inbox-select");
+    assert!(rt.state.nav.selecting);
+    assert!(!rt.state.nav.unified_options);
+    rt.state.prefs.set_flag("inboxDoneOpen", true);
+    rt.update(|s, _| s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(false)));
+    assert!(sidebar_ui::unified_items(&rt.state).iter().any(|item| matches!(item, sidebar_ui::UnifiedItem::DoneMore(20))));
+    rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", "unified-done-more".to_string()));
+    rt.frame(0.1);
+    rt.state.prefs.set_flag("inboxDoneOpen", true);
+    rt.click("unified-done-more");
+    assert_eq!(rt.state.done_limit, 40);
+    rt.update(|s, _| s.nav.unified_options = true);
+    rt.click("inbox-classic");
+    assert!(!rt.state.prefs.flag("unifiedSessions"));
+}
+
 #[test]
 fn classic_navigation_scopes_its_list_and_new_chat_to_the_chosen_harness() {
     let mut s = State::new();
@@ -152,6 +185,7 @@ fn classic_navigation_scopes_its_list_and_new_chat_to_the_chosen_harness() {
 #[test]
 fn a_lone_idle_list_doesnt_claim_a_pointless_section_head() {
     let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
     s.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id: "idle@1".into(), harness_id: "fake".into(), workspace_id: "w".into(), title: "idle".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), inbox: Some(true), ..Default::default() }];
     s.rows = vec![session_nav::SessionNav::test_row(&s, &s.sessions.sessions[0])];
     assert!(sidebar_ui::unified_items(&s).iter().all(|item| matches!(item, sidebar_ui::UnifiedItem::Session(_))));
