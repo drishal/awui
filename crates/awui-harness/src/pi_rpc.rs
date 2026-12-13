@@ -97,6 +97,22 @@ impl PiRpc {
     }
 
     pub fn is_closed(&self) -> bool { self.answers.0.lock().map(|answers| answers.closed).unwrap_or(true) }
+    /// How the child ended, for a chat's fatal line: the shell-like status once it is
+    /// reaped, or "its output closed" when the pipe ended while the process still runs.
+    pub fn exit_description(&self) -> String {
+        if let Ok(mut child) = self.child.lock()
+            && let Some(child) = child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            if let Some(code) = status.code() { return format!("exit status {code}") }
+            #[cfg(unix)] {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(signal) = status.signal() { return format!("signal {signal}") }
+            }
+            return "exited".to_string();
+        }
+        "its output closed".to_string()
+    }
     pub fn kill(&self) {
         if let Ok(mut child) = self.child.lock()
             && let Some(child) = child.as_mut()
