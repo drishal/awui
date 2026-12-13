@@ -533,7 +533,7 @@ impl Adapter for PiAdapter {
     fn status(&self) -> HarnessStatus { let mut status = HarnessStatus { id:self.id.clone(),display_name:self.display_name.clone(),base_id:awui_core::user_config::instance_base_of(&self.id).map(str::to_string),available:true,version:None,version_detail:None,reason:None,warnings:Vec::new(),capabilities:self.capabilities(),overrides:serde_json::Map::new(),accent:"link".to_string() }; status.accent = if self.is_omp() || self.is_awui() { "thinking".to_string() } else { "link".to_string() }; status }
     fn hidden_session_ids(&self) -> std::collections::BTreeSet<String> { self.hidden.lock().map(|hidden| hidden.clone()).unwrap_or_default() }
     fn hide_session(&self, native_id: &str) { if let Ok(mut hidden) = self.hidden.lock() { hidden.insert(native_id.to_string()); } }
-    fn bind_state_dir(&self, dir: &Path) { if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); } }
+    fn bind_state_dir(&self, dir: &Path) { remember_extension_dir(dir.join("extensions")); if let Ok(mut cache) = self.meta_cache.lock() { cache.bind(dir); } }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let Some(root) = self.session_root() else { return Vec::new() };
         let Ok(mut cache) = self.meta_cache.lock() else { return Vec::new() };
@@ -687,16 +687,38 @@ fn image_fields(message: String, images: &[Value]) -> Result<Value,String> {
 
 
 fn push_extension(args: &mut Vec<String>, file: &str) { if let Some(path) = extension_file(file) { args.extend(["-e".to_string(),path.to_string_lossy().to_string()]); } }
+static EXTENSION_STATE_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+pub(crate) fn remember_extension_dir(dir: PathBuf) {
+    if let Ok(mut current) = EXTENSION_STATE_DIR.write() { *current = Some(dir); }
+}
+
+/// The bound shared server's unpacked extension folder, if startup has established one.
+fn platform_extensions_dir() -> Option<PathBuf> {
+    let home = awui_core::platform::home_dir();
+    let state = EXTENSION_STATE_DIR.read().ok().and_then(|current| current.clone())
+        .or_else(|| std::env::var_os("AWUI_STATE_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| awui_core::platform::default_state_dir(&|key| std::env::var(key).ok(), &home));
+    Some(state)
+}
+
+
+
 pub fn extension_file(name: &str) -> Option<PathBuf> {
-    static FOUND: std::sync::OnceLock<Mutex<std::collections::HashMap<String,Option<PathBuf>>>> = std::sync::OnceLock::new();
-    let found = FOUND.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    if let Ok(mut found) = found.lock() {
-        if let Some(file) = found.get(name) { return file.clone() }
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(Option<PathBuf>,std::collections::HashMap<String,PathBuf>)>> = std::sync::OnceLock::new();
+    let active = platform_extensions_dir();
+    let found = CACHE.get_or_init(|| std::sync::Mutex::new((None, std::collections::HashMap::new())));
+    if let Ok(mut cache) = found.lock() {
+        let (root, found) = &mut *cache;
+        if *root != active {
+            *root = active;
+            found.clear();
+        }
+        if let Some(file) = found.get(name) { return Some(file.clone()); }
         let path = find_extension_file(name);
-        found.insert(name.to_string(),path.clone());
-        return path;
-    }
-    None
+        if let Some(file) = path.clone() { found.insert(name.to_string(),file); }
+        path
+    } else { None }
 }
 
 fn find_extension_file(name: &str) -> Option<PathBuf> {
@@ -705,7 +727,7 @@ fn find_extension_file(name: &str) -> Option<PathBuf> {
         if file.is_file() { return Some(file) }
     }
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).map(Path::to_path_buf)?;
-    for base in [Some(workspace.join("extensions")),option_env!("AWUI_BUNDLED_EXTENSION_DIR").map(PathBuf::from)] {
+    for base in [platform_extensions_dir(),Some(workspace.join("extensions")),option_env!("AWUI_BUNDLED_EXTENSION_DIR").map(PathBuf::from)] {
         if let Some(file) = base.map(|dir| dir.join(name)).filter(|file| file.is_file()) { return Some(file) }
     }
     None
@@ -775,6 +797,18 @@ mod tests {
     }
 
     #[test]
+    fn bound_state_extensions_resolve_only_after_the_assets_arrive() {
+        let scratch = crate::testing::Scratch::new("pi-extension-state");
+        let file = scratch.path.join("extensions").join("awui-packaged-probe.ts");
+        assert_eq!(extension_file("awui-packaged-probe.ts"), None, "a missing source is not a stale successful lookup");
+        let adapter = PiAdapter::with_parts("pi", "Pi", "pi".into(), Vec::new(), Default::default(), None);
+        adapter.bind_state_dir(&scratch.path);
+        assert!(extension_file("awui-packaged-probe.ts").is_none(), "the state directory must not pretend to have the missing file");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "// packaged test extension\n").unwrap();
+        assert_eq!(extension_file("awui-packaged-probe.ts"), Some(file));
+    }
+
     fn read_only_and_awui_launch_arguments_cannot_be_loosened_by_configuration() {
         let scratch = crate::testing::Scratch::new("arguments");
         let config = awui_core::user_config::LaunchSetting { command:Some("node".to_string()),args:vec!["--tools".to_string(),"bash".to_string()],env:Default::default() };
