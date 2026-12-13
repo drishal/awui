@@ -4291,9 +4291,13 @@ fn local_utc_offset() -> i64 {
 fn start_state() -> State {
     fold::UTC_OFFSET_SECS.store(local_utc_offset(), Ordering::Relaxed);
     let mut s = State::new();
+    for (key, _) in sidebar_ui::UNIFIED_FOLD_KEYS {
+        let open = s.prefs.value(key).as_bool().unwrap_or_else(|| !matches!(key, "inboxDoneOpen" | "inboxSnoozedOpen"));
+        s.prefs.set_value(key, serde_json::Value::Bool(open));
+    }
     s.nav.quick = awui_view::sidebar_filter::as_quick_filter(s.prefs.value(session_nav::FILTER_KEY));
     s.nav.hide = awui_view::sidebar_filter::as_hide_groups(s.prefs.value(session_nav::HIDE_KEY));
-    s.nav.view = awui_view::sidebar_view::read_sidebar_view(s.prefs.value(session_nav::VIEW_KEY).as_str().filter(|raw| raw.starts_with('"')));
+    s.nav.view = awui_view::sidebar_view::read_sidebar_view(s.prefs.value(session_nav::VIEW_KEY).as_str().or_else(|| s.prefs.value("sidebarScope").as_str()).filter(|raw| raw.starts_with('"')));
     s.nav.project_focus = session_nav::saved_project(&s.prefs);
     s.nav.search_at = f64::INFINITY;
     code_ui::restore_pane_width(&s.prefs);
