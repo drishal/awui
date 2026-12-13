@@ -12,18 +12,22 @@ use crate::{State, theme};
 pub fn sticky(s: &State) -> Option<(usize, String, String)> {
     let prompts: Vec<&Turn> = s.turns.iter().filter(|turn| !turn.prompt.is_empty()).collect();
     if prompts.is_empty() { return None; }
-    sticky_with_layout(s, &|key| rune::memo::window_layout_in("transcript", key))
+    sticky_with_layout(s, transcript_offset(), &|key| rune::memo::window_layout_in("transcript", key))
 }
 
-/// A layout read injection for a scene/tree proof instead of a timer.
+fn transcript_offset() -> f64 {
+    f32::from_bits(crate::TRANSCRIPT_OFFSET_Y.load(std::sync::atomic::Ordering::Relaxed)) as f64
+}
+
+/// A layout read injection for a scene/tree proof instead of a timer. The offset is passed in,
+/// so a test never has to write the process's shared scroll position.
 #[cfg(test)]
-pub fn sticky_for_test(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<(usize, String, String)> {
-    sticky_with_layout(s, layout)
+pub fn sticky_for_test(s: &State, top: f64, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<(usize, String, String)> {
+    sticky_with_layout(s, top, layout)
 }
 
-fn sticky_with_layout(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<(usize, String, String)> {
+fn sticky_with_layout(s: &State, top: f64, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<(usize, String, String)> {
     let prompts: Vec<&Turn> = s.turns.iter().filter(|turn| !turn.prompt.is_empty()).collect();
-    let top = f32::from_bits(crate::TRANSCRIPT_OFFSET_Y.load(std::sync::atomic::Ordering::Relaxed)) as f64;
     let found = awui_view::sticky_prompt::sticky_turn_with(prompts.len(), |index| {
         let turn = prompts.get(index)?;
         let bubble = layout(&format!("prompt-bubble-row-{}", turn.id)).or_else(|| layout(&format!("turn-{}", turn.id)));
@@ -41,18 +45,17 @@ fn sticky_with_layout(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?
 
 /// The current chapter is read from where columns actually sit; three prompts is still the web's threshold.
 #[cfg(test)]
-pub fn active_id_for_test(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<String> { active_id_at(s, layout) }
+pub fn active_id_for_test(s: &State, top: f64, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<String> { active_id_at(s, top, layout) }
 
 pub fn active_id(s: &State) -> Option<String> {
     if s.turns.len() < awui_view::turn_spy::MIN_PROMPTS { return None; }
-    active_id_at(s, &|key| rune::memo::window_layout_in("transcript", key))
+    active_id_at(s, transcript_offset(), &|key| rune::memo::window_layout_in("transcript", key))
         .or_else(|| s.turns.last().map(|turn| turn.id.clone()))
 }
 
-/// The same decision with the layout read injected, so a scroll position can be proved headlessly.
-pub fn active_id_at(s: &State, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<String> {
+/// The same decision with the layout read and the scroll offset injected, so a position is proved headlessly.
+pub fn active_id_at(s: &State, scroll_y: f64, layout: &(impl Fn(&str) -> Option<[f32; 4]> + ?Sized)) -> Option<String> {
     let scroller_top = layout("transcript").map_or(0.0, |rect| rect[1]) as f64;
-    let scroll_y = f32::from_bits(crate::TRANSCRIPT_OFFSET_Y.load(std::sync::atomic::Ordering::Relaxed)) as f64;
     let rows: Vec<(String, f64)> = s.turns.iter().filter_map(|turn| {
         let rect = layout(&format!("turn-{}", turn.id))?;
         Some((turn.id.clone(), rect[1] as f64 - scroll_y))

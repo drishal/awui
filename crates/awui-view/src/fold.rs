@@ -212,7 +212,9 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
             live: running,
         })
     };
-    let answer = answer_at.and_then(|at| rest.get(at)).map(|item| {
+    let answer_item = answer_at.and_then(|at| rest.get(at));
+    let answer_streaming = answer_item.and_then(|item| item.get("streaming")).and_then(Value::as_bool).unwrap_or(false);
+    let answer = answer_item.map(|item| {
         let text = string_at(item, "text");
         if text.ends_with('\n') { bounded(text, MAX_THOUGHT) } else { format!("{}\n", bounded(text, MAX_THOUGHT)) }
     }).unwrap_or_default();
@@ -231,6 +233,7 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         }).collect(),
         plan,
         running,
+        answer_streaming,
     }
 }
 

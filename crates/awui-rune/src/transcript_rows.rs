@@ -234,7 +234,7 @@ pub(crate) fn long_history() -> Vec<Turn> {
             answer: format!("Full answer {i}"),
             plan: None,
             files: Vec::new(),
-            running: false,
+            running: false, answer_streaming: false,
         })
         .collect()
 }
@@ -328,6 +328,109 @@ mod tests {
     }
 
     #[test]
+    fn a_large_open_run_mounts_only_its_tail_until_asked() {
+        let steps: Vec<_> = (0..200).map(|i| crate::model::Step::Tool(
+            crate::model::ToolCall::new(&format!("t{i}"), crate::model::Kind::Read, "Read", "README.md"),
+        )).collect();
+        let turn = crate::model::Turn {
+            id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
+            process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            files: Vec::new(), plan: None, running: false, answer_streaming: false,
+        };
+        let turns = vec![turn];
+        let mut s = crate::State::new();
+        s.ledger.merge(&mut s.turns_drawn, &turns);
+        s.turns = turns;
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "long-run", serde_json::json!({
+            "chatId": "long-run", "harnessId": "fake", "status": "idle", "title": "long run",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.open.insert("proc-p1".into());
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let mounted = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| key.strip_prefix("call-t").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())))).count();
+        assert!(mounted <= 40, "an open 200-call run mounted {mounted} rows");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("proc-p1-more")), "the rest are one control away");
+    }
+
+    #[test]
+    fn an_opened_run_unfurls_instead_of_cutting() {
+        let steps: Vec<_> = (0..60).map(|i| crate::model::Step::Tool(
+            crate::model::ToolCall::new(&format!("t{i}"), crate::model::Kind::Read, "Read", "README.md"),
+        )).collect();
+        let turn = crate::model::Turn {
+            id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
+            process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            files: Vec::new(), plan: None, running: false, answer_streaming: false,
+        };
+        let turns = vec![turn];
+        let mut s = crate::State::new();
+        s.ledger.merge(&mut s.turns_drawn, &turns);
+        s.turns = turns;
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "unfurl", serde_json::json!({
+            "chatId": "unfurl", "harnessId": "fake", "status": "idle", "title": "unfurl",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let height = |rt: &rune::Runtime<_>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("proc-p1")).map(|e| e.rect[3]).unwrap();
+        let closed = height(&rt);
+        rt.update(|s, tx| { s.open.insert("proc-p1".into()); tx.keep_on_screen("proc-p1-head".to_string()); });
+        rt.frame(1.0 / 120.0);
+        for _ in 0..6 { rt.frame(1.0 / 120.0); }
+        let mid = height(&rt);
+        for _ in 0..120 { rt.frame(1.0 / 120.0); }
+        let open = height(&rt);
+        assert!(open > closed + 200.0, "the run opens: {closed} -> {open}");
+        assert!(mid > closed && mid < open, "the card glides rather than cuts: {closed} -> {mid} -> {open}");
+        rt.update(|s, _tx| { s.toggle("proc-p1"); });
+        for _ in 0..6 { rt.frame(1.0 / 120.0); }
+        let mid_close = height(&rt);
+        for _ in 0..140 { rt.frame(1.0 / 120.0); }
+        let shut = height(&rt);
+        assert!(shut < mid_close && mid_close < open, "the card glides shut, not snaps: {open} -> {mid_close} -> {shut}");
+    }
+
+    #[test]
+    fn a_tool_call_unfurls_with_the_same_style_as_its_card() {
+        let mut call = crate::model::ToolCall::new("t0", crate::model::Kind::Read, "Read", "README.md");
+        call.output = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight".into();
+        let turn = crate::model::Turn {
+            id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
+            process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps: vec![crate::model::Step::Tool(call)], live: false }),
+            files: Vec::new(), plan: None, running: false, answer_streaming: false,
+        };
+        let turns = vec![turn];
+        let mut s = crate::State::new();
+        s.ledger.merge(&mut s.turns_drawn, &turns);
+        s.turns = turns;
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "call-unfurl", serde_json::json!({
+            "chatId": "call-unfurl", "harnessId": "fake", "status": "idle", "title": "call-unfurl",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        s.open.insert("proc-p1".into());
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..140 { rt.frame(1.0 / 120.0); }
+        let height = |rt: &rune::Runtime<_>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[3]).unwrap();
+        let closed = height(&rt, "call-t0");
+        rt.update(|s, tx| { s.open.insert("call-t0".into()); tx.keep_on_screen("call-t0-head".to_string()); });
+        rt.frame(1.0 / 120.0);
+        for _ in 0..6 { rt.frame(1.0 / 120.0); }
+        let mid = height(&rt, "call-t0");
+        for _ in 0..120 { rt.frame(1.0 / 120.0); }
+        let open = height(&rt, "call-t0");
+        assert!(open > closed + 20.0, "the call opens: {closed} -> {open}");
+        assert!(mid > closed && mid < open, "the call glides rather than cuts: {closed} -> {mid} -> {open}");
+    }
+
+    #[test]
     fn a_two_thousand_turn_chat_mounts_a_window_and_jumps_by_its_turn_key() {
         let turns = long_history();
         let mut s = crate::State::new();
@@ -380,3 +483,4 @@ mod tests {
         assert_eq!(steps, 1, "the whole run remains one virtual row");
     }
 }
+

@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn bubbles_wrap_long_prompts_without_losing_words() {
-        let source = Turn { id: "u".into(), prompt: "short prompt\nnext line".into(), time: "4:10 am".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: false };
+        let source = Turn { id: "u".into(), prompt: "short prompt\nnext line".into(), time: "4:10 am".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: false, answer_streaming: false };
         let rows = prompt(&source, 80, crate::icons::Set::Unicode);
         assert_eq!(cell_width(&rows[0].iter().map(|cell| cell.text.as_str()).collect::<String>()), 80);
         assert!(rows[1].iter().map(|cell| cell.text.as_str()).collect::<String>().contains("short prompt"));

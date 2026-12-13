@@ -297,15 +297,9 @@ fn transcript_data_allows_a_tool_family_dispatch() {
 
 #[test]
 fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
-    let former = crate::TRANSCRIPT_OFFSET_Y.swap(350.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    struct OffsetGuard(u32);
-    impl Drop for OffsetGuard {
-        fn drop(&mut self) { crate::TRANSCRIPT_OFFSET_Y.store(self.0, std::sync::atomic::Ordering::Relaxed); }
-    }
-    let _guard = OffsetGuard(former);
     let mut s = State::new();
     s.turns = (0..4).map(|i| crate::model::Turn {
-        id: format!("u{i}"), prompt: format!("Question {i}"), time: "9:40".into(), answer: "Reply".into(), process: None, files: Vec::new(), plan: None, running: false,
+        id: format!("u{i}"), prompt: format!("Question {i}"), time: "9:40".into(), answer: "Reply".into(), process: None, files: Vec::new(), plan: None, running: false, answer_streaming: false,
     }).collect();
     let layout = |key: &str| match key {
         "transcript" => Some([0.0, 90.0, 900.0, 720.0]),
@@ -316,13 +310,13 @@ fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
         _ => None,
     };
     // The first two turns have crossed the reading offset now, so the later one is current.
-    assert_eq!(crate::transcript_nav::active_id_for_test(&s, &layout).as_deref(), Some("u1"));
+    assert_eq!(crate::transcript_nav::active_id_for_test(&s, 350.0, &layout).as_deref(), Some("u1"));
     let sticky = |key: &str| {
         let turn = key.strip_prefix("turn-u").or_else(|| key.strip_prefix("prompt-bubble-row-u"))?.parse::<usize>().ok()?;
         Some([0.0, turn as f32 * 240.0 + 200.0, 700.0, if key.starts_with("prompt-bubble-") { 84.0 } else { 200.0 }])
     };
     // u0's bubble is above the view, its end is beyond the 32 px bar, and u1's bubble is still below it.
-    assert_eq!(crate::transcript_nav::sticky_for_test(&s, &sticky), Some((0, "u0".into(), "Question 0".into())));
+    assert_eq!(crate::transcript_nav::sticky_for_test(&s, 350.0, &sticky), Some((0, "u0".into(), "Question 0".into())));
 }
 
 #[test]
@@ -331,7 +325,7 @@ fn an_exact_tool_hit_has_its_own_fold_and_scroll_target() {
     let turn = crate::model::Turn {
         id: "u1".into(), prompt: "look up the ticket".into(), time: "9:40".into(), answer: "Found it".into(),
         process: Some(Process { id: "p1".into(), label: "Worked".into(), steps: vec![Step::Tool(ToolCall::new("show-8", Kind::Mcp, "Asked tracker:", "triage ticket"))], live: false }),
-        files: Vec::new(), plan: None, running: false,
+        files: Vec::new(), plan: None, running: false, answer_streaming: false,
     };
     let hits = crate::find_exact::from_turn(&turn, "TRIAGE TICKET");
     assert_eq!(hits.len(), 1);

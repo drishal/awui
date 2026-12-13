@@ -308,6 +308,9 @@ pub struct Turn {
     pub plan: Option<Plan>,
     /// The turn's run is still going.
     pub running: bool,
+    /// The answer text is still streaming: its actions wait for the last token (the web's
+    /// `!item.streaming`), not for the whole run to settle.
+    pub answer_streaming: bool,
 }
 
 /// What a request asks of the person.
