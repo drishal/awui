@@ -138,10 +138,15 @@ fn start(state_dir: &Path, mut env: Env) -> Result<ServerHandle, String> {
 fn existing(state_dir: &Path) -> Option<(String, awui_client::Health)> {
     let body = std::fs::read_to_string(state_dir.join(awui_proto::desktop::ENDPOINT_FILE)).ok()?;
     let endpoint = awui_proto::desktop::parse_endpoint(&body)?;
-    if endpoint.host != "127.0.0.1" {
-        return None;
-    }
-    let base = format!("http://127.0.0.1:{}", endpoint.port);
+    // server.json records the address the server bound. A wildcard bind answers on
+    // loopback too, so attach there rather than start a second server that would fail
+    // on the state folder's lock.
+    let host = match endpoint.host.as_str() {
+        "127.0.0.1" | "0.0.0.0" => "127.0.0.1".to_string(),
+        "::1" | "::" => "[::1]".to_string(),
+        _ => return None,
+    };
+    let base = format!("http://{host}:{}", endpoint.port);
     let client = awui_client::Client::builder(&base).with_timeout(Duration::from_secs(1)).build().ok()?;
     let health = client.health().ok()?;
     health.ok.then_some((base, health))
@@ -161,6 +166,19 @@ mod tests {
     }
     impl Drop for Temporary {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn adopts_a_server_bound_to_a_wildcard_address_on_loopback() {
+        let temporary = Temporary::new();
+        let state = temporary.0.join("state");
+        let first = ensure_with(&state, || environment(&state)).unwrap();
+        let endpoint = state.join(awui_proto::desktop::ENDPOINT_FILE);
+        let body = std::fs::read_to_string(&endpoint).unwrap();
+        std::fs::write(&endpoint, body.replace("\"127.0.0.1\"", "\"0.0.0.0\"")).unwrap();
+        let (base, health) = existing(&state).expect("a wildcard-bound server is reachable on loopback");
+        assert_eq!(base, first.base_url());
+        assert!(health.ok);
     }
 
     #[test]
