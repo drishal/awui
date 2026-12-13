@@ -191,8 +191,34 @@ pub fn project_head(s: &State, id: &str, count: usize, current: bool) -> El {
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
 }
 
-pub fn show_more(s: &State) -> El {
-    row().key("recent-more").w_full().h(38.0).px(10.0).center_y().role("button").label("Show more recent sessions").focusable(true).hover(s.theme.hover()).radius(8.0)
+pub fn show_more(s: &State, count: usize) -> El {
+    let label = format!("Show {count} more");
+    row().key("recent-more").w_full().h(38.0).px(10.0).center_y().role("button").label(&label).focusable(true).hover(s.theme.hover()).radius(8.0)
         .on_press(|s: &mut State| s.nav.recent_page += awui_view::recent_view::SHOW_MORE)
-        .child(text("Show more").font(theme::small()).color(s.theme.accent))
+        .child(text(label).font(theme::small()).color(s.theme.accent))
+}
+
+pub fn date_head(s: &State, label: String, count: usize, shown: usize) -> El {
+    row().key(format!("date-{label}")).w_full().h(HEAD_H).px(10.0).center_y().role("heading").label(format!("{label}, {shown} of {count} sessions"))
+        .child(text(label).font(theme::label()).color(s.theme.muted))
+        .child(el().grow(1.0))
+        .child(text(if shown < count { format!("{shown} of {count}") } else { count.to_string() }).font(theme::label()).color(s.theme.faint()))
+}
+
+/// Recent's three quiet tails are individually reversible; they do not belong to the sidebar's hide filters.
+pub fn tail(s: &State) -> El {
+    let t = &s.theme;
+    let counts = crate::session_nav::tail_counts(s);
+    let mut list = col().key("recent-tail").w_full().px(10.0);
+    for (kind, count, glyph) in [("snoozed", counts.snoozed, icons::CLOCK), ("settled", counts.settled, icons::CHECK), ("archived", counts.archived, icons::ARCHIVE)] {
+        if count == 0 { continue; }
+        let visible = s.prefs.flag(match kind { "snoozed" => "classicSnoozed", "settled" => "classicSettled", _ => "classicArchived" });
+        let label = if visible { format!("Hide {kind}") } else { format!("{count} {kind}") };
+        let key = format!("recent-tail-{kind}");
+        list = list.child(row().key(key).w_full().h(28.0).px(8.0).gap(8.0).center_y().radius(8.0).role("button").label(&label).checked(visible).focusable(true).hover(t.hover()).motion(theme::SPRING)
+            .on_press(move |s: &mut State| match kind { "snoozed" => s.prefs.set_flag("classicSnoozed", !s.prefs.flag("classicSnoozed")), "settled" => s.prefs.set_flag("classicSettled", !s.prefs.flag("classicSettled")), _ => s.prefs.set_flag("classicArchived", !s.prefs.flag("classicArchived")) })
+            .child(icon(format!("{kind}-glyph"), glyph, 13.0, t.muted))
+            .child(text(label).font(theme::small()).color(t.muted)));
+    }
+    list
 }

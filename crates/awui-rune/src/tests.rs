@@ -142,6 +142,59 @@ fn unified_options_group_paginate_focus_and_return_to_classic() {
 }
 
 #[test]
+fn classic_recent_tails_and_pages_match_the_visible_sessions() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::at(std::env::temp_dir().join(format!("awui-rune-tail-test-{}/prefs.json", std::process::id())));
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake")];
+    s.nav.harness = "fake".into();
+    s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/tmp/ws".into(), name: "WS".into(), direnv: None }];
+    s.sessions.sessions = (0..14).map(|i| awui_view::session_groups::ProjectSession {
+        id: format!("fake:recent-{i}"), harness_id: "fake".into(), workspace_id: "ws".into(), title: format!("Recent {i}"), inbox: Some(true), updated_at: Some(format!("2026-12-13T12:{i:02}:00Z")), ..Default::default()
+    }).collect();
+    for (id, settled, archived) in [("settled", true, false), ("archived", false, true), ("snoozed", false, false)] {
+        s.sessions.sessions.push(awui_view::session_groups::ProjectSession {
+            id: format!("fake:{id}"), harness_id: "fake".into(), workspace_id: "ws".into(), title: id.into(), inbox: Some(true), settled: Some(settled), archived: Some(archived), snoozed_until: (id == "snoozed").then_some(9_999_999_999_999), ..Default::default()
+        });
+    }
+    s.apply_listing(&s.sessions.clone());
+    s.opening = None;
+    let shown = |s: &State| session_nav::items(s).into_iter().filter_map(|row| match row { session_nav::ListItem::Session(index) => Some(s.rows[index].title.clone()), _ => None }).collect::<Vec<_>>();
+    assert_eq!(shown(&s).len(), 12);
+    assert_eq!(shown(&s).iter().filter(|title| matches!(title.as_str(), "settled" | "archived" | "snoozed")).count(), 0);
+    let items = session_nav::items(&s);
+    assert!(items.contains(&session_nav::ListItem::ShowMore(2)));
+    assert!(items.contains(&session_nav::ListItem::RecentDivider("Today".into(), 14, 12)));
+    s.prefs.set_flag("classicSettled", true);
+    s.prefs.set_flag("classicArchived", true);
+    s.prefs.set_flag("classicSnoozed", true);
+    assert!(session_nav::items(&s).contains(&session_nav::ListItem::ShowMore(5)));
+    s.nav.recent_page += awui_view::recent_view::SHOW_MORE;
+    assert_eq!(session_nav::recent_hidden(&s), 0);
+    session_nav::choose_view(&mut s, awui_view::sidebar_view::SidebarView::Projects);
+    assert_eq!(s.nav.recent_page, awui_view::recent_view::RECENT_PAGE);
+    session_nav::choose_view(&mut s, awui_view::sidebar_view::SidebarView::Recent);
+    s.nav.recent_page += awui_view::recent_view::SHOW_MORE;
+    assert_eq!(shown(&s).len(), 17);
+    s.prefs.set_flag("classicSettled", false);
+    assert!(!shown(&s).contains(&"settled".into()));
+
+    s.nav.recent_page = awui_view::recent_view::RECENT_PAGE;
+    s.prefs.set_flag("classicSnoozed", false);
+    s.prefs.set_flag("classicArchived", false);
+    let mut rt = rune::Runtime::new(s, crate::view, (1440.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", "recent-tail"));
+    rt.frame(0.1);
+    assert!(rt.elements().iter().any(|e| e.role == "button" && e.label.as_deref() == Some("1 snoozed")));
+    assert!(rt.elements().iter().any(|e| e.role == "button" && e.label.as_deref() == Some("1 settled")));
+    assert!(rt.elements().iter().any(|e| e.role == "button" && e.label.as_deref() == Some("1 archived")));
+    rt.click("recent-tail-snoozed");
+    assert!(rt.state.prefs.flag("classicSnoozed"));
+    rt.click("recent-tail-snoozed");
+    assert!(!rt.state.prefs.flag("classicSnoozed"));
+}
+
+#[test]
 fn classic_navigation_scopes_its_list_and_new_chat_to_the_chosen_harness() {
     let mut s = State::new();
     let temp = std::env::temp_dir().join(format!("awui-rune-harness-test-{}", std::process::id()));
