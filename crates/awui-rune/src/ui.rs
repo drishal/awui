@@ -496,7 +496,7 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
 // ------------------------------------------------------------- centre column
 
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
-    let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty();
+    let starting = s.session.is_none() && s.opening.is_none() && !s.autocollapse && (s.messages.is_empty() || s.turns.is_empty());
     let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center();
     // A new tab opens the start screen over the chats already open: their strip stays so
     // the person can go back to one, as the web keeps its tabs.
@@ -553,8 +553,7 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
     let dock_h = rune::memo::layout_with("dock", |r| r[3]).unwrap_or(DOCK_H_GUESS);
     let stage_h = rune::memo::layout_with("stage", |r| r[3]);
     let dock = crate::composer_ui::dock(s, layer);
-    // Until the stage has a height the dock waits off to the side of it rather than flashing at the top.
-    let top = stage_h.map_or(-10_000.0, |h| (h - dock_h).max(0.0));
+    let dock_top = stage_h.map_or(-10_000.0, |h| (h - dock_h).max(0.0));
     let mut stage = col()
         .key("stage")
         .w_full()
@@ -564,9 +563,15 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
         .child(crate::remote_ui::banner(s))
         .child(transcript(s, dock_h))
         .children(crate::transcript_nav::bar(s).map(|sticky| sticky.absolute(0.0, 0.0).w_full()))
-        .child(dock.absolute(0.0, top));
+        // While a first send is in flight the start card follows the dock's normal bottom slot,
+        // into place behind the real prompt. Keep one matched card instead of unmounting it in between.
+        .child(if s.start.busy && s.start.pending.is_some() && s.session.is_none() {
+            crate::start_ui::composer(s, layer).absolute(0.0, dock_top)
+        } else {
+            dock.absolute(0.0, dock_top)
+        });
 
-    if s.opening.is_some() {
+    if s.opening.is_some() && s.turns.is_empty() {
         stage = stage.child(crate::start_ui::opening_chat(s));
     }
     if let Some(find) = crate::find_ui::bar(s) {
@@ -574,10 +579,11 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
     }
     if s.scrolled_up {
         let stage_w = rune::memo::layout_with("stage", |r| r[2]).unwrap_or(1000.0);
-        stage = stage.child(jump(s, stage_w, top + crate::composer_ui::SCRIM_H - 32.0 - 8.0));
+        stage = stage.child(jump(s, stage_w, dock_top + crate::composer_ui::SCRIM_H - 32.0 - 8.0));
     }
     stage
 }
+
 
 /// A room names its own tab, with the rooms' mark instead of an unrelated session's tab.
 fn room_tabs(s: &State) -> El {
@@ -909,7 +915,8 @@ fn transcript(s: &State, reserve: f32) -> El {
     // An empty tail row as tall as the dock that floats over the transcript, so `stick_bottom` lands the last line clear of it.
     turns = turns.child(el().key("transcript-tail").w_full().h(reserve + 8.0));
 
-    if s.messages.is_empty() {
+    if s.messages.is_empty() && s.turns.is_empty() {
+        // An accepted turn can arrive without the older demo-message projection. Its real rows must not share the stage with a start placeholder.
         return col().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
     }
     let old_prompts: Vec<String> = s.messages.iter().filter(|m| m.user).map(user_text).collect();
