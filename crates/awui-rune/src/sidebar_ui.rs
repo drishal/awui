@@ -40,7 +40,10 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
         .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse the sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()));
 
-    let search = col().w_full().gap(4.0)
+    // Unified sessions (Settings → This device) replaces the grouped navigation with the one
+    // inbox list: no view menu, since there is one view.
+    let unified = s.prefs.flag("unifiedSessions");
+    let mut search = col().w_full().gap(4.0)
         .child(row()
             .key("search-sessions")
             .w_full()
@@ -58,8 +61,9 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
             .motion(theme::SPRING)
             .on_press(crate::browse_ui::open)
             .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
-            .child(text("Search sessions").font(theme::small()).color(t.muted)))
-        .child(row().key("sidebar-tools").w_full().gap(4.0).center_y()
+            .child(text("Search sessions").font(theme::small()).color(t.muted)));
+    if !unified {
+        search = search.child(row().key("sidebar-tools").w_full().gap(4.0).center_y()
             .child(row()
                 .key("view-menu")
                 .h(28.0)
@@ -77,12 +81,13 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
             .child(el().grow(1.0))
             .child(icon_button("filter", icons::FILTER, "Filters", t.muted, t).on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open))
             .child(icon_button("select-sessions", icons::CHECK_SQUARE, if s.nav.selecting { "Finish selecting sessions" } else { "Select sessions for bulk actions" }, t.muted, t).on_press(|s: &mut State| { s.nav.selecting = !s.nav.selecting; if !s.nav.selecting { s.nav.selection.clear(); } })));
+    }
 
     // One virtual list holds the heads and the rows together, so a folded section keeps its head. It is one
     // roving focus group (`focus_group`): Tab lands on the list once and the arrows walk it, which is what keeps
     // 300 rows from being 300 Tab stops.
     let count = crate::session_nav::items(s).len();
-    let list = if s.team.sidebar { crate::team_ui::sidebar(s) } else {
+    let list = if unified { unified_list(s) } else if s.team.sidebar { crate::team_ui::sidebar(s) } else {
         col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
             col()
                 .key("sessions-rows")
@@ -179,6 +184,96 @@ fn agent_chip(t: &Theme) -> El {
 /// A section's head: its mark and name (Needs you's in the warning colour and full text, the others quiet), and the count at
 /// the end.
 /// Pressing it folds the section, by pointer or by Enter/Space while the roving group has the keyboard.
+/// One unified-list entry: a section head (foldable ones carry their open state) or a session row index.
+#[derive(Clone)]
+pub(crate) enum UnifiedItem { Head(String, usize, bool), Session(usize) }
+
+/// The unified inbox flattened: Pinned, Needs you, Working and Idle open; Settled and Snoozed
+/// fold shut until opened (`unified_navigation::inbox_sections`, the web's rule).
+pub(crate) fn unified_items(s: &State) -> Vec<UnifiedItem> {
+    let sections = awui_view::unified_navigation::inbox_sections(&s.sessions.sessions, crate::wall_ms());
+    let by_id: std::collections::HashMap<&str, usize> = s.rows.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
+    let mut out = Vec::new();
+    for (name, sessions, foldable) in [
+        ("Pinned", &sections.pinned, false),
+        ("Needs you", &sections.needs, false),
+        ("Working", &sections.working, false),
+        ("Idle", &sections.idle, false),
+        ("Settled", &sections.done, true),
+        ("Snoozed", &sections.snoozed, true),
+    ] {
+        let rows: Vec<usize> = sessions.iter().filter_map(|sess| by_id.get(sess.id.as_str()).copied()).collect();
+        if rows.is_empty() { continue; }
+        out.push(UnifiedItem::Head(name.to_string(), rows.len(), foldable));
+        if !foldable || s.unified_folds.contains(name) {
+            out.extend(rows.into_iter().map(UnifiedItem::Session));
+        }
+    }
+    out
+}
+
+fn unified_head(s: &State, name: &str, count: usize, foldable: bool) -> El {
+    let t = &s.theme;
+    let open = !foldable || s.unified_folds.contains(name);
+    let mut r = row()
+        .key(format!("uhead-{name}"))
+        .w_full()
+        .h(HEAD_H)
+        .px(10.0)
+        .gap(7.0)
+        .center_y()
+        .child(text(name.to_string()).font(theme::heading()).color(t.text_2))
+        .child(el().grow(1.0))
+        .child(text(format!("{count}")).font(theme::label()).color(t.muted));
+    if foldable {
+        let name = name.to_string();
+        r = r.role("button")
+            .label(format!("{name}, {count} sessions"))
+            .expanded(open)
+            .focusable(true)
+            .hover(t.active())
+            .child(
+                el()
+                    .size(12.0, 12.0)
+                    .rotate(if open { 90f32.to_radians() } else { 0.0 })
+                    .motion(theme::SPRING)
+                    .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())),
+            )
+            .on_press(move |s: &mut State| {
+                if s.unified_folds.contains(&name) { s.unified_folds.remove(&name); } else { s.unified_folds.insert(name.clone()); }
+            });
+    }
+    r
+}
+
+/// The unified list in the classic list's own frame: one roving-focus virtual list of heads and rows.
+fn unified_list(s: &State) -> El {
+    let count = unified_items(s).len();
+    col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
+        col()
+            .key("unified-rows")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .role("list")
+            .label("Sessions")
+            .focus_group()
+            .virtual_rows(
+                count,
+                ROW_H,
+                |s: &State, i| match unified_items(s).get(i) {
+                    Some(UnifiedItem::Head(name, ..)) => format!("uhead-{name}").into(),
+                    Some(UnifiedItem::Session(row)) => format!("session-{row}").into(),
+                    None => format!("none-{i}").into(),
+                },
+                |s: &State, i| match unified_items(s).get(i).cloned() {
+                    Some(UnifiedItem::Head(name, count, foldable)) => unified_head(s, &name, count, foldable),
+                    Some(UnifiedItem::Session(row)) => session_row(s, i, row),
+                    None => el(),
+                },
+            ),
+    )
+}
+
 fn section_head(s: &State, i: usize, group: usize, count: usize) -> El {
     let t = &s.theme;
     let section = SECTIONS.get(group).copied().unwrap_or(Section::Idle);

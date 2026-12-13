@@ -23,15 +23,18 @@ const ITEM_H: f32 = 36.0;
 const ITEM_GAP: f32 = 2.0;
 const ROW_H: f32 = 64.0;
 
-/// Sections in the rail's order: key, label, glyph.
+/// Sections in the rail's order, as the web's (`SettingsDialog.tsx`'s SECTIONS): the sections
+/// Rune has no surface for yet (ACP agents, Connectors, Desktop app, Invitations, Awui harness)
+/// are absent rather than drawn empty.
 const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("device", "This device", icons::SCREEN),
     ("look", "Appearance", icons::PALETTE),
-    ("agents", "Agents", icons::AGENTS),
+    ("layout", "Layout", icons::SIDEBAR),
     ("tools", "Tool cards", icons::TOOL),
+    ("agents", "Agents", icons::AGENTS),
     ("network", "Network and sign-in", icons::GLOBE),
-    ("access", "Folders and access", icons::FOLDER),
     ("computers", "Computers", icons::MONITOR),
+    ("access", "Folders and access", icons::FOLDER),
 ];
 
 /// What the dialog keeps: whether it is open, the section, and the server's settings as a draft being edited. The
@@ -80,6 +83,8 @@ pub struct Fields {
     pub roots: TextEdit,
     pub hosts: TextEdit,
     pub tailscale: TextEdit,
+    pub allowed_models: TextEdit,
+    pub denied_models: TextEdit,
     pub endpoint: TextEdit,
     pub jev_url: TextEdit,
     pub jev_model: TextEdit,
@@ -103,6 +108,8 @@ impl Fields {
             roots: TextEdit::new(v.workspace_roots.join("\n")),
             hosts: TextEdit::new(v.allowed_hosts.join("\n")),
             tailscale: TextEdit::new(v.allowed_tailscale_users.join("\n")),
+            allowed_models: TextEdit::new(v.orchestration_allowed_models.join("\n")),
+            denied_models: TextEdit::new(v.orchestration_denied_models.join("\n")),
             endpoint: TextEdit::new(v.normalizer_endpoint.clone()),
             jev_url: TextEdit::new(v.normalizer_jev_base_url.clone()),
             jev_model: TextEdit::new(v.normalizer_jev_model.clone()),
@@ -129,6 +136,8 @@ impl Fields {
         v.workspace_roots = lines(&self.roots);
         v.allowed_hosts = lines(&self.hosts);
         v.allowed_tailscale_users = lines(&self.tailscale);
+        v.orchestration_allowed_models = lines(&self.allowed_models);
+        v.orchestration_denied_models = lines(&self.denied_models);
         v.normalizer_endpoint = self.endpoint.text.clone();
         v.normalizer_jev_base_url = self.jev_url.text.clone();
         v.normalizer_jev_model = self.jev_model.text.clone();
@@ -266,8 +275,9 @@ pub(crate) fn edit(s: &mut State, change: impl FnOnce(&mut SettingsDraft)) {
 struct DeviceFlag(&'static str, &'static str, &'static str);
 
 const DEVICE: &[DeviceFlag] = &[
-    DeviceFlag("chime", "Completion chime", "Play a short sound when a run finishes or needs you."),
-    DeviceFlag("notify", "Desktop notifications", "Tell the system when a chat needs an answer."),
+    DeviceFlag("notify", "Notifications", "When a run finishes, fails, or asks for an answer."),
+    DeviceFlag("unifiedSessions", "Unified sessions", "An experimental, per-device list of sessions across every harness. Restore the classic navigation at any time."),
+    DeviceFlag("chime", "Sound", "A chime when a chat finishes out of sight or asks for an answer."),
     DeviceFlag("keepAwake", "Keep the window awake", "Stop the display sleeping while a run is going."),
 ];
 
@@ -446,7 +456,18 @@ fn section(s: &State) -> El {
     let (view, _live) = view_of(s);
     let values = view.values();
     let rows: Vec<El> = match key {
-        "device" => DEVICE.iter().enumerate().map(|(i, f)| setting_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 1 == DEVICE.len())).collect(),
+        "device" => {
+            let mut rows = vec![setting_row(
+                t,
+                "pair".into(),
+                "Other devices",
+                "Open awui on a phone by scanning a code.",
+                Button::new("Pair phone").variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| crate::pairing_ui::open(s)).build(&s.kit).key("pair-button"),
+                false,
+            )];
+            rows.extend(DEVICE.iter().enumerate().map(|(i, f)| setting_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 1 == DEVICE.len())));
+            rows
+        }
         "look" => {
             let compact = values.density.as_ref().is_some_and(|d| d.as_str() == "compact");
             vec![
@@ -459,6 +480,30 @@ fn section(s: &State) -> El {
                         s.settings.light = i == 0;
                         s.set_scheme(i == 0);
                     }),
+                    false,
+                ),
+                setting_row(
+                    t,
+                    "width".into(),
+                    "Chat width",
+                    match values.chat_width {
+                        Some(awui_client::ChatWidth::Wide) => "A 1400px column, for wide code and tables.",
+                        Some(awui_client::ChatWidth::Full) => "The whole pane, edge to edge.",
+                        _ => "A 960px column, easy to read.",
+                    },
+                    segmented(
+                        t,
+                        "width-pick",
+                        &["Comfortable", "Wide", "Full"],
+                        match values.chat_width {
+                            Some(awui_client::ChatWidth::Wide) => 1,
+                            Some(awui_client::ChatWidth::Full) => 2,
+                            _ => 0,
+                        },
+                        |s, i| {
+                            edit(s, |d| d.values.chat_width = Some([awui_client::ChatWidth::Comfortable, awui_client::ChatWidth::Wide, awui_client::ChatWidth::Full][i].clone()));
+                        },
+                    ),
                     false,
                 ),
                 setting_row(
@@ -502,10 +547,48 @@ fn section(s: &State) -> El {
                     segmented(t, "density-pick", &["Comfortable", "Compact"], usize::from(compact), |s, i| {
                         edit(s, |d| d.values.density = Some(if i == 1 { awui_client::Density::Compact } else { awui_client::Density::Comfortable }));
                     }),
+                    false,
+                ),
+                setting_row(
+                    t,
+                    "font".into(),
+                    "Font",
+                    if values.font == Some(awui_client::UiFont::System) {
+                        "This device's own system font, as other apps here use."
+                    } else {
+                        "Inter and JetBrains Mono, shipped with awui, so every device reads the same."
+                    },
+                    segmented(
+                        t,
+                        "font-pick",
+                        &["Bundled", "System"],
+                        usize::from(values.font == Some(awui_client::UiFont::System)),
+                        |s, i| {
+                            edit(s, |d| d.values.font = Some(if i == 1 { awui_client::UiFont::System } else { awui_client::UiFont::Bundled }));
+                        },
+                    ),
                     true,
                 ),
             ]
         }
+        "layout" => vec![
+            setting_row(
+                t,
+                "autocollapse".into(),
+                "Fold the sidebar away in narrow windows",
+                "It comes back as a drawer from the edge.",
+                draft_switch(s, values.autocollapse_sidebar, "Fold the sidebar away in narrow windows", |d, on| d.values.autocollapse_sidebar = on),
+                false,
+            ),
+            setting_row(
+                t,
+                "herdr".into(),
+                "Work with herdr",
+                "Mark the sessions open in its panes, and let atui in a pane report its chats.",
+                draft_switch(s, values.herdr, "Work with herdr", |d, on| d.values.herdr = on),
+                true,
+            ),
+        ],
         "agents" => {
             let editable = view.server.launch_editable.unwrap_or(view.editable);
             view.harnesses
@@ -548,6 +631,30 @@ fn section(s: &State) -> El {
                     "Delegation roles",
                     "Named kinds of work an agent can hand to a child, with the harness, model and access the child gets. A delegating agent chooses one by name.",
                     crate::roles_ui::editor(s, editable),
+                    false,
+                )))
+                .chain(std::iter::once(setting_row(
+                    t,
+                    "delegate".into(),
+                    "Agents delegate to other agents",
+                    "A chat's agent can hand a task to another agent chat, watch it, stop it, and read the result back. Off: no chat is given the tools.",
+                    draft_switch(s, values.orchestration_enabled, "Agents delegate to other agents", |d, on| d.values.orchestration_enabled = on),
+                    false,
+                )))
+                .chain(std::iter::once(stack_row(
+                    t,
+                    "allowed-models".into(),
+                    "Allowed delegation models",
+                    "Optional, one full harness/model glob per line. Empty allows every harness and model. More specific modes cannot widen this ceiling.",
+                    list(s, "field-allowed-models", &s.settings.fields.allowed_models, "Allowed delegation models", "one glob per line", |s| &mut s.settings.fields.allowed_models),
+                    false,
+                )))
+                .chain(std::iter::once(stack_row(
+                    t,
+                    "denied-models".into(),
+                    "Denied delegation models",
+                    "Optional, one harness/model glob per line. Denial always wins, including over an allowed pattern.",
+                    list(s, "field-denied-models", &s.settings.fields.denied_models, "Denied delegation models", "one glob per line", |s| &mut s.settings.fields.denied_models),
                     true,
                 )))
                 .collect()
@@ -1041,6 +1148,29 @@ mod tests {
         assert!(st.dirty());
         st.reseed();
         assert!(st.secrets().is_empty(), "a read or save forgets what was typed");
+    }
+
+    #[test]
+    fn look_layout_and_delegation_edits_reach_the_patch() {
+        let mut draft = sample_draft();
+        assert!(!draft.dirty());
+        draft.values.font = Some(awui_client::UiFont::System);
+        draft.values.chat_width = Some(awui_client::ChatWidth::Wide);
+        draft.values.autocollapse_sidebar = false;
+        draft.values.herdr = false;
+        draft.values.orchestration_enabled = false;
+        let mut fields = Fields::of(&draft);
+        fields.allowed_models = TextEdit::new("pi/*\nclaude/sonnet*");
+        fields.denied_models = TextEdit::new("grok/*");
+        fields.apply(&mut draft);
+        let patch = draft.patch();
+        assert_eq!(patch["font"], serde_json::json!("system"));
+        assert_eq!(patch["chatWidth"], serde_json::json!("wide"));
+        assert_eq!(patch["autocollapseSidebar"], serde_json::json!(false));
+        assert_eq!(patch["herdr"], serde_json::json!(false));
+        assert_eq!(patch["orchestrationEnabled"], serde_json::json!(false));
+        assert_eq!(patch["orchestrationAllowedModels"], serde_json::json!(["pi/*", "claude/sonnet*"]));
+        assert_eq!(patch["orchestrationDeniedModels"], serde_json::json!(["grok/*"]));
     }
 
     #[test]

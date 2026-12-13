@@ -333,6 +333,20 @@ struct State {
     view_comments: bool,
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
+    /// The server settings this window has applied from its draft (loaded at boot and on save):
+    /// the font choice it last handed the text system, the chat column's width, and whether the
+    /// sidebar folds itself away in narrow windows. Defaults match a fresh server.
+    font_system: bool,
+    chat_width_px: f32,
+    autocollapse: bool,
+    /// The boot settings read has been kicked off (it lands through the same reply as the dialog's).
+    settings_kicked: bool,
+    /// The unified sidebar's open folds (Settled, Snoozed), by section name.
+    unified_folds: std::collections::HashSet<String>,
+    /// A sidebar width tween in flight (from, to, started ms): the web animates its grid column
+    /// over 0.18 s with the content mounted throughout, so text renders every frame instead of
+    /// the column popping in after a remeasure.
+    sidebar_anim: Option<(f32, f32, u64)>,
     find: find_ui::FindState,
     /// The query's exact tool hit, separate from the turn list the count shows.
     find_hit: Option<find_exact::Target>,
@@ -412,6 +426,9 @@ struct State {
     inbox: inbox::Inbox,
     folded: [bool; 6],
     items: Vec<inbox::SidebarItem>,
+    /// Why this window could not reach a server, when it could not: the view then shows only
+    /// the startup error (the demo is an explicit `--demo`, never a silent fallback).
+    startup_error: Option<String>,
     /// Which of the demo's open tabs is shown.
     active_tab: usize,
     /// The liquid bar's fill target (springs to it), and when it steps.
@@ -587,6 +604,13 @@ impl State {
             work_links: WorkLinks::default(),
             view_comments: true,
             sidebar_pref: None,
+            sidebar_anim: None,
+            startup_error: None,
+            font_system: false,
+            chat_width_px: ui::CHAT_COL,
+            autocollapse: true,
+            settings_kicked: false,
+            unified_folds: std::collections::HashSet::new(),
             find: find_ui::FindState::default(),
             find_hit: None,
             scrolled_up: false,
@@ -2271,7 +2295,18 @@ impl State {
     /// Show or hide the sidebar: inline in a wide window, a sheet over the chat in a narrow one.
     fn toggle_sidebar(&mut self) {
         let shown = ui::sidebar_shown(self);
-        self.sidebar_pref = Some(!shown);
+        self.set_sidebar_shown(!shown);
+    }
+
+    /// Set the sidebar's shown choice, tweening its width on the web's 180 ms clock when the
+    /// presented width actually changes (a settled toggle, a scene seed, or the narrow sheet
+    /// resting at its target never starts one).
+    fn set_sidebar_shown(&mut self, shown: bool) {
+        let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
+        let from = ui::sidebar_width_now(self, window_w);
+        self.sidebar_pref = Some(shown);
+        let to = ui::sidebar_target(shown, window_w);
+        self.sidebar_anim = if (from - to).abs() > 0.5 { Some((from, to, millis_now())) } else { None };
     }
 
     /// Fold or unfold one of the sidebar's groups.
@@ -2395,6 +2430,38 @@ fn open_beside(s: &mut State) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.take_operations(tx);
+    if let Some((_, _, at)) = s.sidebar_anim {
+        if millis_now() - at >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
+    }
+    // The server's look settings apply to this window from its draft, loaded once at boot (the
+    // dialog's own read reuses the same reply): the font families switch on the text system, the
+    // chat column takes its width, and narrow windows fold the sidebar away per the setting.
+    if !s.settings_kicked {
+        if let Some((client, _)) = s.session.as_ref().and_then(|session| session.file_client()) {
+            s.settings_kicked = true;
+            let (tx2, rx) = std::sync::mpsc::channel();
+            s.settings_rx = Some(rx);
+            std::thread::spawn(move || {
+                let draft = client.bootstrap().and_then(|b| client.settings().map(|server| SettingsDraft::from_responses(server, &b.harnesses))).map_err(|e| e.to_string());
+                let _ = tx2.send(settings_ui::SettingsMsg::Loaded(draft));
+            });
+        }
+    }
+    if let Some(draft) = &s.settings.draft {
+        let values = &draft.values;
+        let system = matches!(values.font, Some(awui_client::UiFont::System));
+        if s.font_system != system {
+            s.font_system = system;
+            if system { tx.set_font_families(ui::FONT_STACKS_SYSTEM.0, ui::FONT_STACKS_SYSTEM.1); }
+            else { let (sans, mono) = ui::FONT_STACKS_BUNDLED; tx.set_font_families(sans, mono); }
+        }
+        s.chat_width_px = match values.chat_width {
+            Some(awui_client::ChatWidth::Wide) => 1400.0,
+            Some(awui_client::ChatWidth::Full) => f32::INFINITY,
+            _ => ui::CHAT_COL,
+        };
+        s.autocollapse = values.autocollapse_sidebar;
+    }
     if let Some(url) = s.pending_open_url.take() {
         if let Err(error) = tx.open_url(&url) { s.render_ui.error = Some(format!("Could not open the captured page: {error}")); }
     }
@@ -3302,6 +3369,7 @@ fn main() {
             }
             Err(error) => {
                 eprintln!("awui: desktop: {error}");
+                let _ = STARTUP_REASON.set(error);
                 None
             }
         }
@@ -3309,6 +3377,7 @@ fn main() {
         live_base
     };
     let _ = LIVE.set(live_base);
+    DEMO.store(args.iter().any(|a| a == "--demo") || std::env::var_os("AWUI_RUNE_DEMO").is_some_and(|v| !v.is_empty() && v != "0"), Ordering::Relaxed);
     let reduced = args.iter().any(|a| a == "--reduced-motion");
     SPIKE_OPEN.store(args.iter().any(|a| a == "--spike-panel"), Ordering::Relaxed);
     NO_STREAM.store(no_stream, Ordering::Relaxed);
@@ -3345,10 +3414,7 @@ fn main() {
     // session-title marks) render instead of tofu. `include_bytes!` keeps it self-contained.
     let mut app = rune::App::new(AppSpec::<State> {
         fonts: FONTS,
-        families: (
-            "\"Inter\", system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", sans-serif, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
-            "\"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, Consolas, monospace, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
-        ),
+        families: ui::FONT_STACKS_BUNDLED,
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
             ("browse-search", |s| scene_session_nav(s, "browse-search")),
@@ -3847,7 +3913,7 @@ fn main() {
             ("ripple", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 2;
+                s.settings.section = 4;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
@@ -3959,7 +4025,7 @@ fn main() {
             ("settings-agents", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 2;
+                s.settings.section = 4;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
@@ -3969,7 +4035,7 @@ fn main() {
             ("settings-launch", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 2;
+                s.settings.section = 4;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.launch_open = Some("claude".into());
@@ -3980,7 +4046,7 @@ fn main() {
             ("settings-roles", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 2;
+                s.settings.section = 4;
                 s.settings.draft = Some(settings_ui::sample_draft_with(2));
                 s.settings.reseed();
                 s.settings.role_open = Some(0);
@@ -3988,7 +4054,7 @@ fn main() {
             ("settings-roles-b", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 2;
+                s.settings.section = 4;
                 s.settings.draft = Some(settings_ui::sample_draft_with(0));
                 s.settings.reseed();
                 s.settings.role_open = Some(1);
@@ -4072,7 +4138,7 @@ fn main() {
             ("settings-instances", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 2;
+                s.settings.section = 4;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.add.base = Some("codex".into());
@@ -4082,14 +4148,14 @@ fn main() {
             ("settings-network", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 4;
+                s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
             ("settings-access", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = 7;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.workspace_roots = vec!["~/projects".into(), "~/work/clients".into()];
@@ -4199,6 +4265,11 @@ static DESKTOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// The server a `--live <url>` run reads, if one was named.
 static LIVE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+/// Whether the invented demo inbox may stand in: only an explicit `--demo` (or AWUI_RUNE_DEMO), so an
+/// ordinary launch that cannot reach its server says so instead of silently opening someone else's fake chats.
+static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Why the desktop launch could not find or start its server, for the startup error dialog.
+static STARTUP_REASON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The explicit server URL, never a harness's guessed address.
 pub(crate) fn live_base() -> Option<String> { LIVE.get().cloned().flatten() }
 
@@ -4263,13 +4334,23 @@ fn start_state() -> State {
                 // start screen configures a new chat instead of opening an unrelated live stream.
                 s.player.no_stream = true;
             }
-            Err(error) => eprintln!("awui: --live {base}: {error}"),
+            Err(error) => {
+                eprintln!("awui: --live {base}: {error}");
+                if !DEMO.load(Ordering::Relaxed) {
+                    s.startup_error = Some(format!("Couldn't reach the awui server at {base}.\n\n{error}\n\nStart awui (awui) and reopen this window, or launch with --demo for the offline demo."));
+                }
+            }
         }
         // A new real chat begins with its own start configuration; it does not auto-open the newest session.
         s.show_start();
         s.boot_start();
-    } else {
+    } else if DEMO.load(Ordering::Relaxed) || std::env::args().any(|a| matches!(a.as_str(), "--scene" | "--snap" | "--shot" | "--tree" | "--script" | "--bench")) {
+        // Headless runs (--scene and friends) seed the demo like any `--demo` launch: they
+        // never attach to a server, and a snapshot must not open on the startup error.
         start_ui::scene(&mut s);
+    } else {
+        let reason = STARTUP_REASON.get().map(|r| format!("\n\n{r}")).unwrap_or_default();
+        s.startup_error = Some(format!("No awui server found.{reason}\n\nStart awui (awui) and reopen this window, or launch with --demo for the offline demo."));
     }
     s
 }

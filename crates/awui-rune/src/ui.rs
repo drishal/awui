@@ -42,10 +42,106 @@ pub(crate) static NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 
 /// Whether the sidebar is on screen now: the person's choice, else shown only in a wide window.
 pub(crate) fn sidebar_shown(s: &State) -> bool {
-    s.sidebar_pref.unwrap_or(!NARROW.load(std::sync::atomic::Ordering::Relaxed))
+    if let Some(pref) = s.sidebar_pref { return pref; }
+    // No choice yet: shown in a wide window; in a narrow one only when the sidebar does not fold itself away.
+    if NARROW.load(std::sync::atomic::Ordering::Relaxed) { !s.autocollapse } else { true }
+}
+
+/// The chat column's width now: the server's Chat width setting once its draft has loaded
+/// (960 comfortable, 1400 wide, unbounded full), else the comfortable default.
+pub(crate) fn chat_col(s: &State) -> f32 { s.chat_width_px }
+
+/// The web's font stacks (`tokens.css`): bundled Inter/JetBrains Mono first, system fonts in the
+/// second, the Symbols fonts last in both for private-use glyphs. One source for the app's
+/// opening families and the Font setting's runtime switch.
+pub(crate) const FONT_STACKS_BUNDLED: (&str, &str) = (
+    "\"Inter\", system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", sans-serif, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
+    "\"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, Consolas, monospace, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
+);
+pub(crate) const FONT_STACKS_SYSTEM: (&str, &str) = (
+    "system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", sans-serif, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
+    "ui-monospace, \"SF Mono\", \"JetBrains Mono\", Menlo, Consolas, monospace, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
+);
+
+/// The sidebar column's width at rest: full, the 44 px rail, or gone (the web's grid column).
+pub(crate) fn sidebar_target(shown: bool, window_w: f32) -> f32 {
+    if shown { SIDEBAR_W } else if window_w >= RAIL_MIN_W { RAIL_W } else { 0.0 }
+}
+
+/// The sidebar column's presented width: the tween's eased value while one runs (the web's
+/// 180 ms ease), else its rest width. Pure over the stored tween, so the view stays a function
+/// of state and the clock.
+pub(crate) fn sidebar_width_now(s: &State, window_w: f32) -> f32 {
+    if let Some((from, to, at)) = s.sidebar_anim {
+        let p = ((millis_now() - at) as f32 / 180.0).clamp(0.0, 1.0);
+        let e = 1.0 - (1.0 - p).powi(3);
+        return from + (to - from) * e;
+    }
+    sidebar_target(sidebar_shown(s), window_w)
+}
+
+/// The window when no server could be reached and the demo was not asked for: the reason and
+/// the way out, never a silent invented inbox.
+fn startup_error_dialog(s: &State, error: &str) -> El {
+    let t = &s.theme;
+    let quit = row()
+        .key("startup-error-quit")
+        .role("button")
+        .label("Quit")
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(8.0)
+        .center_y()
+        .fill(t.hover())
+        .hover(t.active())
+        .motion(theme::SPRING)
+        .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.quit())
+        .child(text("Quit").font(theme::small()).color(t.text));
+    let demo = row()
+        .key("startup-error-demo")
+        .role("button")
+        .label("Open demo")
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(8.0)
+        .center_y()
+        .fill(t.accent)
+        .hover(t.accent_hover)
+        .motion(theme::SPRING)
+        .on_press(|s: &mut State, _tx: &mut rune::Tx| {
+            s.startup_error = None;
+            crate::start_ui::scene(s);
+        })
+        .child(text("Open demo").font(theme::small()).color(t.accent_fg));
+    el()
+        .key("startup-error")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .center()
+        .child(
+            col()
+                .key("startup-error-card")
+                .w(440.0)
+                .radius(12.0)
+                .px(20.0)
+                .py(18.0)
+                .gap(14.0)
+                .fill(t.surface)
+                .border(1.0, t.hairline_strong())
+                .child(text("awui couldn't reach its server").font(theme::title()).color(t.text))
+                .child(text(error.to_string()).font(theme::body()).color(t.text_2).wrap())
+                .child(row().gap(8.0).center_y().child(quit).child(demo)),
+        )
 }
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    if let Some(error) = &s.startup_error {
+        return startup_error_dialog(s, error);
+    }
     let t = &s.theme;
     let mut layer = Vec::new();
     let window_w = cx.window_size().0;
@@ -53,10 +149,18 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     NARROW.store(narrow, std::sync::atomic::Ordering::Relaxed);
     let shown = sidebar_shown(s);
     let mut body = row().key("body").w_full().h_full().fill(t.bg);
-    if !narrow && shown {
-        body = body.child(crate::sidebar_ui::sidebar(s));
-    } else if !narrow && window_w >= RAIL_MIN_W {
-        body = body.child(rail(s, &mut layer));
+    if !narrow {
+        // The column's width tweens on toggle (the web's grid transition): the sidebar stays
+        // mounted at the presented width, so its text renders every frame instead of the whole
+        // column popping in after a remeasure. The rail takes the column once the tween settles
+        // at 44 px. (No wrapper around it: a clipped layer here somehow paced rows in the
+        // transcript — the sidebar sizes itself to the slot width, so nothing overflows.)
+        let w = sidebar_width_now(s, window_w);
+        if w > RAIL_W {
+            body = body.child(crate::sidebar_ui::sidebar_at(s, w));
+        } else if window_w >= RAIL_MIN_W {
+            body = body.child(rail(s, &mut layer));
+        }
     }
     body = body.child(centre(s, &mut layer));
     // A phone's context pane is a modal, not a second squeezed column (the web's ContextPanel sheet).
@@ -412,7 +516,7 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
 /// while the transcript is scrolled away from its end.
 fn jump(s: &State, stage_w: f32, y: f32) -> El {
     let t = &s.theme;
-    let right = ((stage_w - CHAT_COL) / 2.0 - 42.0).max(8.0);
+    let right = ((stage_w - chat_col(s)) / 2.0 - 42.0).max(8.0);
     let button = el()
         .key("jump")
         .role("button")
@@ -440,7 +544,7 @@ fn jump(s: &State, stage_w: f32, y: f32) -> El {
 }
 
 /// What the dock is assumed to measure until the first layout has told us (the composer with nothing above it).
-const DOCK_H_GUESS: f32 = 166.0;
+pub(crate) const DOCK_H_GUESS: f32 = 166.0;
 
 /// The transcript and the composer over it: the composer's dock floats at the stage's bottom edge and the text scrolls under its
 /// scrim, so the reading height is the whole stage. The transcript ends in a spacer as tall as the dock so the last line can
@@ -585,7 +689,7 @@ fn breadcrumb_project(s: &State, t: &Theme) -> El {
 fn chat_header(s: &State) -> El {
     let t = &s.theme;
     if s.session.is_none() && s.opening.is_none() && s.turns.is_empty() {
-        return row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y().child(icon_button("sidebar-toggle", icons::SIDEBAR, "Sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar())).child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
+        return row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y().child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
     }
     // The header names the chat on screen: the active tab, which is the newest session when a
     // server is read. Its state is that session's, so the dot and the word agree with its row.
@@ -658,7 +762,11 @@ fn chat_header(s: &State) -> El {
         .px(12.0)
         .gap(8.0)
         .center_y()
-        .child(icon_button("sidebar-toggle", icons::SIDEBAR, "Sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()))
+        // No second sidebar toggle here (the sidebar's own header keeps the only one), but the
+        // zero-size two-node stand-in stays: without it the growth runtime paces every fold
+        // below at its streaming cap (measured in folds_settle_on_the_webs_clock) — a node
+        // identity parity quirk upstream, worked around here until it is fixed there.
+        .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)))
         .child(crumb)
         .child(el().grow(1.0))
         .child(review)
@@ -738,7 +846,7 @@ fn start_screen(s: &State) -> El {
     let mut col = col()
         .key("start-screen")
         .w_full()
-        .max_w(CHAT_COL)
+        .max_w(chat_col(s))
         .grow(1.0)
         .px(20.0)
         .gap(14.0)
@@ -786,7 +894,7 @@ fn transcript(s: &State, reserve: f32) -> El {
     if !s.turns.is_empty() {
         return real_transcript(s, reserve);
     }
-    let mut turns = col().key("turns").w_full().max_w(CHAT_COL).gap(26.0).growth(GrowthSpec::default());
+    let mut turns = col().key("turns").w_full().max_w(chat_col(s)).gap(26.0).growth(GrowthSpec::default());
     for (i, m) in s.messages.iter().enumerate() {
         let streaming = s.player.target() == Some(m.id) && !m.user;
         turns = turns.child(message(s, i, m, streaming));
@@ -806,7 +914,7 @@ fn transcript(s: &State, reserve: f32) -> El {
     let scroll = col()
         .key("transcript")
         .w_full()
-        .max_w(CHAT_COL)
+        .max_w(chat_col(s))
         .grow(1.0)
         .min_h(0.0)
         .px(20.0)
@@ -836,17 +944,18 @@ fn transcript(s: &State, reserve: f32) -> El {
 }
 
 /// The chat drawn from the view model (`chat_ui`), in the same scroller and with the same rail.
-fn real_transcript(s: &State, reserve: f32) -> El {
+fn real_transcript(s: &State, _reserve: f32) -> El {
     let scroll = col()
         .key("transcript")
         .w_full()
-        .max_w(CHAT_COL)
+        .max_w(chat_col(s))
         .grow(1.0)
         .min_h(0.0)
         .px(20.0)
         .pt(24.0)
-        // Room for the dock that floats over this scroller, so the last line can be scrolled clear of it.
-        .pb(reserve + 8.0)
+        // The dock clearance lives in the virtual list's tail row (transcript_rows::element):
+        // padding here would not extend the list's scrollable height, and the last line
+        // would still stay under the composer.
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(|pos| {
@@ -1619,7 +1728,7 @@ pub(crate) fn approvals_card(s: &State) -> El {
     let mut card = col()
         .key("approvals")
         .w_full()
-        .max_w(CHAT_COL)
+        .max_w(chat_col(s))
         .radius(10.0)
         .padding(12.0)
         .gap(8.0)
