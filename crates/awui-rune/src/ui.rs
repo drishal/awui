@@ -670,14 +670,18 @@ fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
     body
 }
 
-/// The harness the screen's chat runs, as people read it: the open row's when a server is read, the demo's Pi otherwise.
+/// Prefer the server's own name for a named instance too; built-ins are a
+/// fallback for a fixture, not a reason to relabel the running harness.
 fn harness_label(s: &State) -> &str {
-    match (s.base.is_some(), s.open_row.and_then(|i| s.rows.get(i))) {
-        (true, Some(row)) => crate::inbox::harness_name(&row.harness),
-        (_, Some(session)) => crate::inbox::harness_name(&session.harness),
-        _ => "Pi",
-    }
+    let id = match (s.base.is_some(), s.session.as_ref().and_then(|session| session.value.get("harnessId").and_then(serde_json::Value::as_str)), s.open_row.and_then(|i| s.rows.get(i))) {
+        (true, Some(id), _) => id,
+        (true, _, Some(row)) => &row.harness,
+        (_, Some(id), _) => id,
+        _ => return "Pi",
+    };
+    s.harnesses.iter().find(|h| h.id == *id).map_or_else(|| crate::inbox::harness_name(id), |h| h.display_name.as_str())
 }
+
 
 /// A just-created chat uses its returned project's name before the next session listing finds its row.
 fn breadcrumb_project(s: &State, t: &Theme) -> El {

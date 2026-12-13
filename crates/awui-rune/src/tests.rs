@@ -92,6 +92,28 @@ fn a_lone_idle_list_doesnt_claim_a_pointless_section_head() {
     assert!(sidebar_ui::unified_items(&s).iter().all(|item| matches!(item, sidebar_ui::UnifiedItem::Session(_))));
 }
 #[test]
+fn an_open_named_harness_and_edit_rows_use_server_identity_and_relative_paths() {
+    let mut s = State::new();
+    s.base = Some("http://127.0.0.1:1".into());
+    s.harnesses = vec![harness_fixture(false, "fake-b", "Fake B")];
+    s.rows = vec![session_nav::SessionNav::test_row(&s, &awui_view::session_groups::ProjectSession { id: "fake-b:sid".into(), harness_id: "fake-b".into(), workspace_id: "ws".into(), title: "A second view".into(), ..Default::default() })];
+    s.open_row = Some(0);
+    s.workspace_path = "/workspace/demo".into();
+    s.turns = vec![crate::model::Turn {
+        id: "absolute".into(), prompt: "edit".into(), time: "".into(), answer: String::new(), plan: None, process: None, running: false, answer_streaming: false,
+        files: vec![crate::model::FileChange { dir: "/workspace/demo/src/".into(), name: "server.ts".into(), added: 1, removed: 0 }],
+    }];
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "native", serde_json::json!({"chatId":"native","harnessId":"fake-b","status":"idle","items":[],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/workspace/demo","name":"demo"}})));
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let rows = rt.elements();
+    assert!(rows.iter().any(|e| e.text.as_deref() == Some("Fake B")));
+    assert!(rows.iter().any(|e| e.text.as_deref() == Some("src/")), "directory must be relative to the workspace, not the raw absolute path");
+    assert!(rows.iter().any(|e| e.text.as_deref() == Some("server.ts")));
+    assert!(rows.iter().all(|e| e.text.as_deref() != Some("/workspace/demo/src/")));
+}
+#[test]
 fn sidebar_width_tweens_on_the_web_clock() {
     let mut s = State::new();
     s.sidebar_pref = Some(true);

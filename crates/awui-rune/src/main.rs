@@ -4311,16 +4311,12 @@ fn start_state() -> State {
                 eprintln!("awui: --live {base}: {} sessions", overview.sessions.len());
                 s.tabs = Vec::new();
                 s.base = Some(base.clone());
-                s.apply_listing(&overview);
-                if let Some(place) = awui_client::Client::new(base.as_str())
-                    .and_then(|c| c.bootstrap())
-                    .ok()
-                    .and_then(|b| b.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned())
-                    .and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok())
-                    .flatten()
-                {
-                    s.status_place = place;
+                let boot = awui_client::Client::new(base.as_str()).and_then(|client| client.bootstrap()).ok();
+                if let Some(boot) = boot.as_ref() {
+                    s.harnesses = boot.harnesses.clone();
+                    s.status_place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place);
                 }
+                s.apply_listing(&overview);
                 let (tx, rx) = std::sync::mpsc::channel();
                 let url = base.clone();
                 std::thread::spawn(move || {

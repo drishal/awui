@@ -268,7 +268,7 @@ fn folder_chip(s: &State) -> El {
 }
 
 /// The first prompt box and its configuration. A 20 px radius echoes the browser's composer face.
-fn composer(s: &State, layer: &mut Vec<El>) -> El {
+pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     let input = rune_kit::TextInput::new(&s.draft)
         .label("Message")
@@ -914,7 +914,12 @@ mod tests {
         scene(&mut s);
         s.start.menu = Some("effort".into());
         s.sync_start_effort();
-        let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 900.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(s, |s, _cx| {
+            let mut layer = Vec::new();
+            let mut root = col().w_full().h_full().child(view(s, &mut layer));
+            for menu in layer { root = root.child(menu); }
+            root
+        }, (1200.0, 900.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
         assert!(keys.iter().any(|key| key == "start-effort-menu"), "the start effort popover exists");
