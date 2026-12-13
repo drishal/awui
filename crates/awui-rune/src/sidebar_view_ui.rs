@@ -136,7 +136,9 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         .label(format!("{} — {}, {}", r.title, r.subtitle, status))
         .description("Enter open, Shift F10 session actions")
         .focusable(true)
-        .hover(t.hover())
+        // The wash follows the hover state, not the pointer lane: over the ⋯ button the lane
+        // belongs to the button, and the row would read unhovered while its preview is up.
+        .fill(if s.nav.hover == Some(index) { t.hover() } else { rune::Color::TRANSPARENT })
         .focus_fill(t.active())
         .no_focus_ring()
         .motion(theme::SPRING)

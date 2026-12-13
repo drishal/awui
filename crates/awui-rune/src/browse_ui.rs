@@ -122,7 +122,7 @@ pub fn preview(s: &State) -> Option<El> {
     let index = s.nav.hover?;
     let data = session_nav::hover_card(s)?;
     let t = &s.theme;
-    let mut card = col().key("session-preview").w(300.0).radius(12.0).px(12.0).py(10.0).gap(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).role("tooltip").label(format!("Preview of {}", data.title)).transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+    let mut card = col().key("session-preview-card").w(300.0).self_start().radius(12.0).px(12.0).py(10.0).gap(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).role("tooltip").label(format!("Preview of {}", data.title)).hover_passes_below().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
         .child(text(data.title).font(theme::row_title()).color(t.text).truncate())
         .child(text(data.subtitle).font(theme::label()).color(t.accent));
     if let Some(turns) = data.turns { card = card.child(text(turns).font(theme::label()).color(t.muted)); }
@@ -130,7 +130,20 @@ pub fn preview(s: &State) -> Option<El> {
     if let Some(provenance) = data.provenance { card = card.child(text(provenance).font(theme::small()).color(t.muted).wrap()); }
     card = card.child(text(data.line.unwrap_or_else(|| "Loading…".into())).font(theme::small()).color(t.text_2).wrap());
     for file in data.files.into_iter().take(4) { card = card.child(text(file).font(theme::mono()).color(t.muted).truncate()); }
-    Some(rune_kit::popover::anchored(&s.kit, card, &format!("session-menu-anchor-{index}"), rune_kit::Placement::RightStart, 8.0))
+    // Placed by hand at the anchor row's measured rect, not anchored_fit: an anchored surface repositions
+    // outside layout, so it cuts between rows. The glide rides an invisible shim's frame only, and the shim
+    // never changes size (tall enough for the tallest card, since children clip to it): the card's own height
+    // snaps when the preview lands instead of scaling through a frame change (the zoom). Neither shim nor
+    // card takes the pointer (the web card is `pointer-events: none`), so resting on the card's edge cannot
+    // steal the row's hover.
+    let anchor = rune::memo::layout_with(&format!("session-menu-anchor-{index}"), |r| r)?;
+    let root = rune::memo::layout_with("root", |r| r).unwrap_or([0.0, 0.0, 1280.0, 800.0]);
+    let last = rune::memo::layout_with("session-preview-card", |r| r).unwrap_or([0.0, 0.0, 300.0, 120.0]);
+    let w = 300.0;
+    let mut x = anchor[0] + anchor[2] + 8.0;
+    if x + w > root[0] + root[2] - 8.0 { x = (anchor[0] - 8.0 - w).max(root[0] + 8.0); }
+    let y = anchor[1].min((root[1] + root[3] - 8.0 - last[3]).max(root[1] + 8.0));
+    Some(el().key("session-preview").absolute(x, y).w(w).h(360.0).hover_passes_below().frame_motion(rune::Curve::tween(0.22, theme::EASE_OUT)).child(card))
 }
 
 pub fn bulk_bar(s: &State) -> Option<El> {
