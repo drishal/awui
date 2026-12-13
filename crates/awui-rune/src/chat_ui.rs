@@ -874,6 +874,7 @@ fn plan_card(s: &State, t: &Turn, p: &Plan) -> El {
 
 /// "Edited 2 files +7 −2" with a Review button and one row per file: the directory dim, the name firm.
 fn edit_summary(s: &State, t: &Turn) -> El {
+    let workspace = s.workspace_path.as_str();
     let th = &s.theme;
     let added: u32 = t.files.iter().map(|f| f.added).sum();
     let removed: u32 = t.files.iter().map(|f| f.removed).sum();
@@ -911,7 +912,7 @@ fn edit_summary(s: &State, t: &Turn) -> El {
         .border(1.0, th.hairline())
         .child(head);
     for (i, f) in t.files.iter().enumerate() {
-        card = card.child(file_row(th, i, f));
+        card = card.child(file_row(th, i, f, workspace));
     }
     card
 }
@@ -927,7 +928,10 @@ fn counts(added: u32, removed: u32, t: &Theme) -> El {
     r
 }
 
-fn file_row(t: &Theme, i: usize, f: &FileChange) -> El {
+fn file_row(t: &Theme, i: usize, f: &FileChange, workspace: &str) -> El {
+    let absolute = format!("{}{}", f.dir, f.name);
+    let relative = awui_view::words::relative_path(&absolute, workspace);
+    let (dir, name) = relative.rsplit_once('/').map_or(("", relative.as_ref()), |(dir, name)| (&relative[..dir.len() + 1], name));
     row()
         .key(format!("file-{i}"))
         .w_full()
@@ -942,8 +946,8 @@ fn file_row(t: &Theme, i: usize, f: &FileChange) -> El {
         .focusable(true)
         .on_press(|s: &mut State| s.open_review())
         .child(icon("lead", icons::FILE, 14.0, t.muted))
-        .child(text(f.dir.as_str()).font(theme::mono_small_plain()).color(t.muted))
-        .child(text(f.name.as_str()).font(theme::mono_target()).color(t.text).truncate())
+        .child(text(dir).font(theme::mono_small_plain()).color(t.muted))
+        .child(text(name).font(theme::mono_target()).color(t.text).truncate())
         .child(el().grow(1.0))
         .child(counts(f.added, f.removed, t))
 }
