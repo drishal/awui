@@ -913,12 +913,12 @@ fn rail(s: &State) -> El {
     let query = s.settings.search.text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let matched = SECTIONS.iter().enumerate().filter(|(_, (_, label, _))| query.split_whitespace().all(|word| label.to_lowercase().contains(word))).map(|(index, _)| index).collect::<Vec<_>>();
     let at = if matched.contains(&s.settings.section) { s.settings.section.min(SECTIONS.len() - 1) } else { 0 };
-    let mut list = col().key("settings-rail-list").w_full().gap(ITEM_GAP);
+    let mut list = col().key("settings-rail-list").role("tablist").label("Settings sections").orientation(rune::Orientation::Vertical).focus_group().w_full().gap(ITEM_GAP);
     // The indicator belongs to the displayed section, not to the section's former position in a filtered list.
     if matched.contains(&s.settings.section) { list = list.child(el().key("settings-face").absolute(0.0, 0.0).w_full().h(ITEM_H).radius(8.0).fill(t.raised()).border(1.0, t.hairline()).offset(0.0, matched.iter().position(|index| *index == at).unwrap_or(0) as f32 * (ITEM_H + ITEM_GAP)).motion(theme::SPRING)); }
     for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| query.is_empty() || matched.contains(index)) {
         let on = i == at;
-        list = list.child(row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
+        list = list.child(row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
             .on_press(move |s: &mut State| { s.settings.section = i; section_opened(s); })
             .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }))
             .child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 })));
