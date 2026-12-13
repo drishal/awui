@@ -9,7 +9,9 @@ import { IMAGE_MIME_TYPES, MAX_IMAGES, type HarnessStatus, type ModelInfo } from
 import type { AgentInfo, PermissionModeInfo } from "../../shared/protocol.js";
 import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
-import { handoff, type Box } from "../morph.js";
+import { useMorph } from "../hooks.js";
+import { handoff, handheld, land, pending, type Box } from "../morph.js";
+import { fluidEffectsOn } from "../capillary.js";
 import { boxOf } from "../measure.js";
 import { usePopupMorph } from "../model-morph.js";
 import { IconArrowUp, IconChevronDown, IconFolder, IconImage, IconLink, IconPlus, IconX, Spinner } from "../icons.js";
@@ -23,6 +25,7 @@ import { AgentPicker } from "./AgentPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { harnessColor } from "../harness-colors.js";
 
+const MORPH_PARTS = [".composer-bar", ".composer-input", ".composer-attach", ".composer-actions"] as const;
 export function StartScreen({
   harnesses,
   harnessId,
@@ -151,6 +154,15 @@ export function StartScreen({
     el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
   }, [text]);
 
+  const glideResize = useMorph(card, "", MORPH_PARTS);
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (!el || !fluidEffectsOn()) return;
+    const observer = new ResizeObserver(() => glideResize());
+    observer.observe(el.parentElement!);
+    return () => observer.disconnect();
+  }, [glideResize]);
+
   // While held, remember where the box and the words are, and hand those places to the chat when the screen goes.
   // Measured on each render, not in the cleanup: by then the swap has already moved things.
   const left = useRef<{ card: Box | null; words: Box | null; text: string } | null>(null);
@@ -175,6 +187,11 @@ export function StartScreen({
     [],
   );
 
+  useLayoutEffect(() => {
+    if (landing || handheld() || !pending("start-card") || !fluidEffectsOn()) return;
+    // A new tab is the same card at another place, not a blank composer: it takes the previous dock's spring in reverse.
+    land("start-card", card.current, { height: true, anchor: "bottom", spring: true, while: "is-landing" });
+  }, []);
   // Focus once on desktop (a phone would open the keyboard at it).
   useEffect(() => {
     if (autoFocus) area.current?.focus();
@@ -531,7 +548,7 @@ function FolderChip({ workspace, recent, onPick, onOpen }: { workspace: { name: 
         <>
           <div className="menu-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />
           <ul ref={menu} className={`menu-list folder-menu${leaving ? " is-leaving" : ""}`} role="menu" aria-label="Folder" onKeyDown={onKey}>
-            {items.map((path, i) => (
+            {items.map((path, _index) => (
               <li key={path} role="none">
                 <button type="button" role="menuitem" title={path} onClick={() => pick(() => onOpen(path))}>
                   <IconFolder size={13} />

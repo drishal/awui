@@ -25,7 +25,8 @@ import { HarnessMark } from "./components/HarnessMark.js";
 import { RoomHeadActions, RoomHeadSub } from "./components/RoomHeader.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { landTitle, viewTransition } from "./morph.js";
+import { handoff, landTitle, viewTransition } from "./morph.js";
+import { boxOf } from "./measure.js";
 import { useLeave, usePane } from "./hooks.js";
 import { useMenuKeys } from "./menu-focus.js";
 import type {
@@ -1039,6 +1040,9 @@ export function App() {
    * tab's place, since a draft matches no chat).
    */
   const newTab = () => {
+    // New tabs share the dock's box with the new start form: outgoing and incoming halves stay the same spring.
+    const oldCard = document.querySelector<HTMLElement>(".chat-body > .composer > .composer-card");
+    handoff("start-card", oldCard ? boxOf(oldCard) : null);
     leaveRoom();
     rememberShown();
     setStartSeed(null);
