@@ -114,6 +114,66 @@ fn an_open_named_harness_and_edit_rows_use_server_identity_and_relative_paths() 
     assert!(rows.iter().all(|e| e.text.as_deref() != Some("/workspace/demo/src/")));
 }
 #[test]
+fn first_send_matches_the_start_card_into_the_dock_then_lets_the_prompt_land() {
+    let mut s = State::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    start_ui::scene(&mut s);
+    s.session = None;
+    s.start.pending = Some("Inspect the native start handoff".into());
+    s.start.busy = true;
+    let mut rt = rune::Runtime::new(s, crate::view, (1360.0, 860.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let start_card_y = rt.elements().iter().find(|e| e.key.as_deref() == Some("composer-card")).map(|e| e.rect[1]).unwrap_or(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-card")), "the first acceptance wait keeps the matched start card");
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("opening-prompt")), "there is not a chat yet: no premature opening bubble");
+    let snapshot = serde_json::json!({
+        "chatId":"start-1", "harnessId":"fake-b", "status":"running", "title":"Inspect the native start handoff", "config":{},
+        "items":[{"kind":"user","at":1,"id":"u1","text":"Inspect the native start handoff"}],
+        "pending":[], "capabilities":{},
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},
+    });
+    let response = snapshot.to_string();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let text = request(&mut socket);
+        assert!(text.starts_with("GET /api/chats/start-1 "), "{text}");
+        snapshot_request(&mut socket, &response);
+    });
+    assert!(rt.update_if(|s, _| s.receive_start(start_ui::StartReply::Created { base, result: Ok(("start-1".into(), Some(snapshot))) })));
+    rt.frame(0.1);
+    let after = rt.elements().iter().map(|e| (e.key.clone(), e.rect)).collect::<Vec<_>>();
+    assert_eq!(rt.state.turns.iter().map(|turn| turn.prompt.as_str()).collect::<Vec<_>>(), ["Inspect the native start handoff"], "exactly one real user record");
+    assert!(after.iter().any(|(key, rect)| key.as_deref() == Some("turn-u1") && rect[1] > 0.0), "the accepted user item is mounted in its transcript turn");
+    assert!(after.iter().all(|(key, _)| key.as_deref() != Some("opening-prompt")), "the real prompt replaces the outgoing start-preview mount");
+    let card_y = after.iter().find(|(key, _)| key.as_deref() == Some("composer-card")).map(|(_, rect)| rect[1]).unwrap_or(0.0);
+    assert!(card_y > start_card_y, "the matched card moves down from the start page into the dock");
+    rt.state.session.as_mut().unwrap().value["items"] = serde_json::json!([{"kind":"user","at":1,"id":"u1","text":"Inspect the native start handoff"}]);
+    rt.state.apply_session();
+    rt.state.opening = None;
+    rt.frame(1.0 / 30.0);
+    assert_eq!(rt.state.turns.iter().map(|turn| turn.prompt.as_str()).collect::<Vec<_>>(), ["Inspect the native start handoff"], "one prompt only: the real snapshot, not another optimistic one");
+    assert!(rt.state.opening.is_none());
+    server.join().unwrap();
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| { s.show_start(); s.start.pending = Some("A reduced-motion first send".into()); s.start.busy = true; });
+    rt.frame(0.2);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let snapshot = serde_json::json!({"chatId":"reduced-1","harnessId":"fake-b","status":"idle","title":"A reduced-motion first send","items":[{"kind":"user","at":2,"id":"r1","text":"A reduced-motion first send"}],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"config":{}});
+    let response = snapshot.to_string();
+    let server = std::thread::spawn(move || { let (mut socket, _) = listener.accept().unwrap(); let _ = request(&mut socket); snapshot_request(&mut socket, &response); });
+    rt.update(|s, _| { assert!(s.receive_start(start_ui::StartReply::Created { base, result: Ok(("reduced-1".into(), Some(snapshot))) })); });
+    rt.frame(0.3);
+    assert_eq!(rt.state.session.as_ref().map(|session| session.chat_id.as_str()), Some("reduced-1"));
+    let dock = rt.elements().iter().find(|e| e.key.as_deref() == Some("dock")).map(|e| e.rect).expect("settled dock");
+    let card = rt.elements().iter().find(|e| e.key.as_deref() == Some("composer-card")).map(|e| e.rect).expect("settled composer");
+    assert!(card[1] >= dock[1], "reduced motion lands the composer in the real dock on the same update");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("turn-r1")));
+    server.join().unwrap();
+}
+
+#[test]
 fn sidebar_width_tweens_on_the_web_clock() {
     let mut s = State::new();
     s.sidebar_pref = Some(true);
