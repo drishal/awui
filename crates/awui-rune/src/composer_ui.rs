@@ -553,7 +553,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .width(None)
         .placeholder(if crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { "This linked chat is read only." } else if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
         .on_edit(|s: &mut State| &mut s.draft)
-        .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
+        .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(if s.working && s.supports_steer() { crate::composer_send::SendMode::Steer } else { crate::composer_send::SendMode::Normal }, tx))
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
             // The @/#// popover claims arrows, Tab, Enter and Escape while it is up.
             if crate::mention_ui::menu_key(s, ev, tx) { return true; }

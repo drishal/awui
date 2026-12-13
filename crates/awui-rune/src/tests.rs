@@ -326,6 +326,29 @@ fn an_open_named_harness_and_edit_rows_use_server_identity_and_relative_paths() 
     assert!(rows.iter().all(|e| e.text.as_deref() != Some("/workspace/demo/src/")));
 }
 #[test]
+fn the_follow_up_segment_still_explicitly_queues_a_prompt() {
+    let mut s = State::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    s.session = Some(crate::session::Session::recorded(&base, "working", serde_json::json!({
+        "chatId":"working", "harnessId":"fake", "status":"running", "title":"alive",
+        "items": [], "pending": [], "capabilities": {"supportsSteer":true,"supportsFollowUp":true},
+        "config": {}, "workspace": {"id":"ws","path":"/workspace/demo","name":"demo"}
+    })));
+    s.apply_session();
+    s.draft = rune::TextEdit::new("Handle this after the current run");
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let body = request(&mut socket);
+        assert!(body.contains(r#""mode":"followUp""#), "the explicit Follow-up button still queues the prompt: {body}");
+        reply(&mut socket);
+    });
+    s.send_mode(crate::composer_send::SendMode::FollowUp, &mut rune::Tx::default());
+    server.join().unwrap();
+    assert!(s.draft.text.is_empty());
+}
+
+#[test]
 fn first_send_matches_the_start_card_into_the_dock_then_lets_the_prompt_land() {
     let mut s = State::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
