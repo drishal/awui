@@ -157,7 +157,16 @@ fn settings_search_filters_the_rail_and_opens_the_matching_section() {
     assert!(rt.state.settings.search.text.is_empty());
     assert!(rt.state.settings.open);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("section-look")));
+    rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.focused && e.role == "tab"), "Tab reaches the section's roving group");
+    rt.key(rune::KeyEvent { key: rune::Key::Down, mods: rune::Mods::default() });
+    rt.frame(0.0);
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.section, 2, "arrow then Enter opens the next Settings section");
 }
+
 
 
 #[test]
