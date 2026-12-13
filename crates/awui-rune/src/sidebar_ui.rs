@@ -19,8 +19,60 @@ use views::{project_head, show_more};
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
 use crate::State;
 
+/// The same size constraints as SidebarResizer.tsx: reverting to 292 px is always available.
+pub(crate) fn sidebar_max(window_w: f32) -> f32 { (window_w * 0.5).floor().max(236.0).min(560.0) }
+pub(crate) fn clamp_sidebar_width(width: f32, window_w: f32) -> f32 { width.clamp(236.0, sidebar_max(window_w)) }
+pub(crate) fn sidebar_width(s: &State, window_w: f32) -> f32 { s.sidebar_width.map_or(SIDEBAR_W, |width| clamp_sidebar_width(width, window_w)) }
+
 const ROW_H: f32 = 56.0;
 const HEAD_H: f32 = 32.0;
+
+/// The full sidebar's resizer: pure browser-equivalent bounds, not a fixed 292 pane.
+fn sidebar_resizer(s: &State, root_w: f32) -> El {
+    let t = &s.theme;
+    let width = sidebar_width(s, root_w);
+    el().key("sidebar-resizer")
+        .absolute(width - 4.0, 0.0)
+        .w(8.0)
+        .h_full()
+        .role("separator")
+        .label("Resize sidebar")
+        .focusable(true)
+        .cursor(rune::Cursor::ResizeColumn)
+        .range_value(width as f64, 236.0, sidebar_max(root_w) as f64)
+        .hover(t.accent.alpha(0.10))
+        .focus_fill(t.accent.alpha(0.16))
+        .no_focus_ring()
+        .child(el().absolute(2.0, 0.0).w(1.0).h_full().fill(t.hairline()))
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
+            match d.phase {
+                rune::Phase::Down => {
+                    if d.clicks >= 2 { s.set_sidebar_width(None, true); }
+                    d.data = sidebar_width(s, root_w);
+                }
+                _ => {
+                    if d.dx == 0.0 { return; }
+                    let next = clamp_sidebar_width(d.data + d.dx, root_w);
+                    s.set_sidebar_width(Some(next), matches!(d.phase, rune::Phase::Up));
+                }
+            }
+        })
+
+        .on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            let step = if key.mods.shift { 64.0 } else { 16.0 };
+            let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
+            let next = match key.key {
+                rune::Key::Left => Some(sidebar_width(s, root_w) - step),
+                rune::Key::Right => Some(sidebar_width(s, root_w) + step),
+                rune::Key::Home => Some(236.0),
+                rune::Key::End => Some(sidebar_max(root_w)),
+                rune::Key::Enter => { s.set_sidebar_width(None, true); return true; }
+                _ => return false,
+            };
+            s.set_sidebar_width(next, true);
+            true
+        })
+}
 
 pub fn sidebar(s: &State) -> El {
     sidebar_at(s, SIDEBAR_W)
@@ -160,6 +212,12 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .child(list)
         .child(hairline(t))
         .child(footer)
+}
+
+/// The outer frame places the separator beyond the padded column instead of consuming its inner inset.
+pub(crate) fn sidebar_with_resizer(s: &State, width: f32) -> El {
+    let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
+    row().key(format!("sidebar-frame-{}", width.round())).w(width).h_full().child(sidebar_at(s, width)).child(sidebar_resizer(s, window_w))
 }
 
 /// The agent this window talks to, with the switcher's chevron: a mark and a name.

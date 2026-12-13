@@ -85,6 +85,30 @@ fn unified_categories_match_web_order_and_each_fold_is_persistent() {
 }
 
 #[test]
+fn sidebar_resize_matches_web_bounds_and_reset() {
+    let mut s = State::new();
+    s.sidebar_pref = Some(true);
+    assert_eq!(ui::sidebar_target(&s, true, 1280.0), 292.0);
+    assert_eq!(sidebar_ui::clamp_sidebar_width(1.0, 1280.0), 236.0);
+    assert_eq!(sidebar_ui::clamp_sidebar_width(900.0, 1280.0), 560.0);
+    s.set_sidebar_width(Some(340.0), true);
+    assert_eq!(s.prefs.number("sidebarWidth"), Some(340.0));
+    assert_eq!(ui::sidebar_target(&s, true, 1280.0), 340.0);
+    s.set_sidebar_width(Some(1_000.0), true);
+    assert_eq!(ui::sidebar_target(&s, true, 1280.0), 560.0);
+    s.set_sidebar_width(Some(240.0), true);
+    assert_eq!(ui::sidebar_target(&s, true, 1280.0), 240.0);
+    s.set_sidebar_width(None, true);
+    assert_eq!(ui::sidebar_target(&s, true, 1280.0), 292.0);
+    assert_eq!(s.prefs.number("sidebarWidth"), None);
+    let mut rt = rune::Runtime::new(State::new(), crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|s, _| s.set_sidebar_width(Some(344.0), true));
+    rt.frame(0.0);
+    assert_eq!(rt.elements().iter().find(|e| e.key.as_deref() == Some("sidebar-resizer")).map(|e| e.rect[0]), Some(340.0));
+}
+
+#[test]
 fn classic_navigation_scopes_its_list_and_new_chat_to_the_chosen_harness() {
     let mut s = State::new();
     let temp = std::env::temp_dir().join(format!("awui-rune-harness-test-{}", std::process::id()));
