@@ -275,6 +275,8 @@ struct State {
     tab_rows: Vec<usize>,
     /// The session id behind each tab, so a refreshed list finds its rows again.
     tab_ids: Vec<String>,
+    /// A start-screen tab's number, so pressing `+` twice never reuses an id.
+    draft_seq: u64,
     /// The sidebar's refresh: a thread reads the listing every few seconds and sends it here.
     rows_rx: Option<std::sync::mpsc::Receiver<awui_view::session_groups::SessionsOverview>>,
     /// Second launches of the desktop app (`desktop.rs`), and whether the window is in front (notifications wait for it not to be).
@@ -633,6 +635,7 @@ impl State {
             active_tab: 0,
             tab_rows: Vec::new(),
             tab_ids: Vec::new(),
+            draft_seq: 0,
             rows_rx: None,
             activations: desktop::ACTIVATIONS.lock().ok().and_then(|mut slot| slot.take()),
             tray_acts: None,
@@ -1281,7 +1284,7 @@ impl State {
     /// A demo alone uses the old local animation; no server transcript is fabricated in a live chat.
     fn promote_demo_queue(&mut self, next: &awui_api::QueueState) {
         let Some(removed) = self.queued.iter().find(|q| !next.steering.contains(&q.text) && !next.follow_up.contains(&q.text)).cloned() else { return };
-        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: true });
+        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false });
     }
 
     /// The inbox row whose chat is on screen: the first live row, or the demo's own first.
@@ -1307,6 +1310,12 @@ impl State {
         self.effort_open = which == 1 && !was[1];
         self.perm_open = which == 2 && !was[2];
         self.more_open = which == 3 && !was[3];
+        // The slider's bead follows the chat's own stop again after the start screen used it.
+        if self.effort_open {
+            self.effort.from = self.effort_last_stop.min(4);
+            self.effort.target = EFFORT_STOPS[self.effort_last_stop.min(4)];
+            self.effort.armed = true;
+        }
         // Another chip's popover replaces an open picker; the draft takes typing back.
         if self.picker.is_some() { self.draft.focused = true; }
         self.picker = None;
@@ -1364,6 +1373,10 @@ impl State {
         }
     }
 
+    /// Whether this fold's body is still mounted while its row glides shut (the web's Collapse:
+    /// the content stays until the body has shrunk, so closing moves as opening does).
+    /// Open or fold one disclosure: a fold that shuts keeps its body mounted until its growth
+    /// settles (`on_growth_settled` clears the key), so the content is clipped by the moving edge.
     /// Settle a request: the card leaves on its exit curve. A request from a server is answered there
     /// first (`awui-client`), and the stream's next snapshot is what removes it for good.
     /// Answer a request: on a live chat it goes to the server and the card stays until the stream says it is
@@ -1955,12 +1968,12 @@ impl State {
     }
 
     /// The level the effort slider's stop names, mapped across the harness's own levels.
-    fn effort_label(&self) -> String {        if self.levels.is_empty() {
-            return EFFORT_LABELS[self.effort_last_stop.min(4)].to_string();
-        }
-        let n = self.levels.len();
-        let at = ((self.effort_last_stop.min(4) * (n - 1)) as f32 / 4.0).round() as usize;
-        self.levels[at.min(n - 1)].clone()
+    fn effort_label(&self) -> String { crate::ui::level_at(self.effort_last_stop, &self.levels) }
+
+    /// The shared slider settled on a chat stop: remember it and tell the harness.
+    fn set_effort_stop(&mut self, stop: usize) {
+        self.effort_last_stop = stop.min(4);
+        self.send_effort();
     }
 
     /// The slider settled on a stop: tell the harness the level it names (only a chat that has levels).
@@ -2012,47 +2025,73 @@ impl State {
         // A chat that just started has no tab yet: its row arrives with the listing, and it takes one then.
         if let Some(at) = self.open_row {
             let id = self.rows[at].id.clone();
+            // The tab that started this chat still carries the chat id; it becomes the row id in place.
+            if let Some(chat) = open_chat.as_deref()
+                && let Some(slot) = self.tab_ids.iter().position(|tab| tab == chat)
+            {
+                self.tab_ids[slot] = id.clone();
+            }
             if !self.tab_ids.contains(&id) && !id.is_empty() {
                 self.tab_ids.push(id);
             }
         }
         let mut rows_for_tabs = Vec::new();
         let mut ids = Vec::new();
+        let mut titles = Vec::new();
         for id in &self.tab_ids {
-            if let Some(at) = find(&self.rows, id) {
+            // A start-screen tab has no row yet: keep it in the strip until it starts a chat.
+            if id.starts_with("draft:") {
+                rows_for_tabs.push(usize::MAX);
+                ids.push(id.clone());
+                titles.push("New chat".to_string());
+            } else if let Some(at) = find(&self.rows, id) {
                 rows_for_tabs.push(at);
                 ids.push(id.clone());
+                titles.push(self.rows[at].title.clone());
             }
         }
         self.tab_rows = rows_for_tabs;
         self.tab_ids = ids;
-        self.tabs = self.tab_rows.iter().filter_map(|r| self.rows.get(*r).map(|row| row.title.clone())).collect();
-        self.active_tab = self.open_row.and_then(|o| self.tab_rows.iter().position(|r| *r == o)).unwrap_or(0);
+        self.tabs = titles;
+        // The start screen keeps its own tab selected: there is no open row to find it by.
+        self.active_tab = if self.session.is_none() {
+            self.active_tab.min(self.tabs.len().saturating_sub(1))
+        } else {
+            self.open_row.and_then(|o| self.tab_rows.iter().position(|r| *r == o)).unwrap_or(0)
+        };
     }
 
     /// Close a tab: the neighbour on its left takes the screen (or the right one at the edge); the last tab leaves
     /// the start screen's empty chat.
     fn close_tab(&mut self, i: usize) {
-        if i >= self.tab_rows.len() {
+        if i >= self.tabs.len() {
             return;
         }
         let was_active = self.active_tab == i;
-        self.tab_rows.remove(i);
-        self.tab_ids.remove(i);
         self.tabs.remove(i);
-        if self.tab_rows.is_empty() {
+        self.tab_ids.remove(i);
+        self.tab_rows.remove(i);
+        if self.tabs.is_empty() {
+            // The last tab leaves a start-screen tab in its place.
             self.show_start();
             return;
-        } else if was_active {
-            let next = i.saturating_sub(1).min(self.tab_rows.len() - 1);
-            let row = self.tab_rows[next];
-            self.tab_rows.remove(next);
-            self.tab_ids.remove(next);
-            self.tabs.remove(next);
-            self.open_row(row);
+        }
+        if was_active {
+            let next = i.saturating_sub(1).min(self.tabs.len() - 1);
+            self.active_tab = next;
+            if self.is_draft_tab(next) {
+                self.show_start_surface();
+            } else if let Some(row) = self.tab_rows.get(next).copied().filter(|row| *row < self.rows.len()) {
+                self.open_row(row);
+            }
         } else if self.active_tab > i {
             self.active_tab -= 1;
         }
+    }
+
+    /// Whether a tab is the start screen waiting for its first prompt.
+    fn is_draft_tab(&self, i: usize) -> bool {
+        self.tab_ids.get(i).is_some_and(|id| id.starts_with("draft:"))
     }
 
 
@@ -2086,12 +2125,18 @@ impl State {
                 self.session = Some(opened);
                 self.ops.bump(crate::r2::Destination::Main);
                 self.open_row = Some(index);
-                if !self.tab_rows.contains(&index) {
+                if let Some(at) = self.tab_rows.iter().position(|row| *row == index) {
+                    self.active_tab = at;
+                } else if self.is_draft_tab(self.active_tab) {
+                    // The start-screen tab becomes the chat the person picked.
+                    let at = self.active_tab;
+                    self.tab_rows[at] = index;
+                    if let Some(row) = self.rows.get(index) { self.tab_ids[at] = row.id.clone(); self.tabs[at] = row.title.clone(); }
+                } else {
                     self.tab_rows.push(index);
+                    if let Some(row) = self.rows.get(index) { self.tab_ids.push(row.id.clone()); self.tabs.push(row.title.clone()); }
+                    self.active_tab = self.tabs.len().saturating_sub(1);
                 }
-                self.tab_ids = self.tab_rows.iter().map(|r| self.rows.get(*r).map(|row| row.id.clone()).unwrap_or_default()).collect();
-                self.active_tab = self.tab_rows.iter().position(|r| *r == index).unwrap_or(0);
-                self.tabs = self.tab_rows.iter().filter_map(|r| self.rows.get(*r).map(|row| row.title.clone())).collect();
                 self.apply_session();
                 self.reopen_file();
             }
@@ -3417,7 +3462,7 @@ fn main() {
             }),
             ("code-block-run", |s| {
                 s.turns = vec![crate::model::Turn {
-                    id: "code".into(), prompt: "Try this command".into(), time: "9:40 am".into(), answer: "```bash\nprintf 'code block proof'\n```\n".into(), plan: None, process: None, running: false, files: Vec::new()
+                    id: "code".into(), prompt: "Try this command".into(), time: "9:40 am".into(), answer: "```bash\nprintf 'code block proof'\n```\n".into(), plan: None, process: None, running: false, answer_streaming: false, files: Vec::new()
                 }];
                 s.prefs = prefs::Prefs::memory();
                 s.prefs.set_flag("codeWrap", true);

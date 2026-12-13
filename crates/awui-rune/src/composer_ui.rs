@@ -600,17 +600,18 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         }
         working.push(el().w(8.0));
     }
+    let permission = permission_supported(s);
     let controls = if narrow {
         // The phone's second row: permission, the run's ways to speak, then Send last, so the
         // fixed 40 px send never gives way to the model group above it.
         bar = bar.child(el().grow(1.0).min_w(0.0));
         let mut actions = row().key("composer-actions-narrow").w_full().h(40.0).gap(6.0).center_y();
-        actions = actions.child(permission_pill(s, false));
+        if permission { actions = actions.child(permission_pill(s, false)); }
         for part in working { actions = actions.child(part); }
         actions = actions.child(el().grow(1.0).min_w(0.0)).child(send_button(s));
         col().key("composer-controls").w_full().gap(4.0).child(bar).child(actions)
     } else {
-        bar = bar.child(el().w(6.0)).child(permission_pill(s, tier >= 2));
+        if permission { bar = bar.child(el().w(6.0)).child(permission_pill(s, tier >= 2)); }
         if tier <= 2 {
             if let Some(chip) = branch_chip(s, tier >= 2) {
                 bar = bar.child(el().w(6.0)).child(chip);
@@ -745,15 +746,26 @@ fn chip_group(s: &State, tier: u8) -> El {
             .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted));
         r
     };
-    row()
+    // The primary-agent chip is a harness setting, not a composer control: a harness that
+    // declares no roles (Pi, omp, Awui) would only ever say "Harness default" here. The
+    // web hides it on the same capability and shows it on the start screen only when the
+    // harness lists roles.
+    let roles = match s.session.as_ref() {
+        Some(session) => session.value["capabilities"]["supportsAgentSelection"].as_bool().unwrap_or(false),
+        None => s.harnesses.iter().find(|harness| harness.id == s.start.harness).is_some_and(|harness| harness.capabilities.supports_agent_selection) && !s.start.catalog.agents.is_empty(),
+    };
+    let mut group = row()
         .key("chip-group")
         .h(36.0)
         .radius(10.0)
         .clip_rounded(10.0)
-        .fill(t.hover())
-        .child(seg("agent-chip", &crate::picker_ui::agent_chip_label(s), crate::picker_ui::agent_chip_text(s).as_str(), t.text, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent), Some(icons::SPARK)).on_press(|s: &mut State| {
+        .fill(t.hover());
+    if roles {
+        group = group.child(seg("agent-chip", &crate::picker_ui::agent_chip_label(s), crate::picker_ui::agent_chip_text(s).as_str(), t.text, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent), Some(icons::SPARK)).on_press(|s: &mut State| {
             if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
-        }))
+        }));
+    }
+    group
         .child(seg("model-chip", "Model", s.model.as_str(), t.muted, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model), None)
             .on_press(|s: &mut State| {
                 if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
@@ -767,6 +779,21 @@ fn chip_group(s: &State, tier: u8) -> El {
                 }
             }))
         .child(seg("effort-chip", "Effort", s.effort_label().as_str(), t.text, s.effort_open, None).on_press(|s: &mut State| s.pop(1)))
+}
+
+/// Whether the shown surface has a permission mode at all: the chat's declared capability
+/// (and the modes the harness lists), or the start screen's harness. Pi offers none, so
+/// its composer must not draw a control the server refuses with 400.
+fn permission_supported(s: &State) -> bool {
+    match s.session.as_ref() {
+        Some(session) => session.value["capabilities"]["supportsPermissionMode"].as_bool().unwrap_or(false)
+            && session.value["config"]["permissionModes"].as_array().is_some_and(|modes| !modes.is_empty()),
+        None => {
+            let harnesses = if s.start.harnesses.is_empty() { &s.harnesses } else { &s.start.harnesses };
+            harnesses.iter().find(|harness| harness.id == s.start.harness).is_some_and(|harness| harness.capabilities.supports_permission_mode)
+                && !s.start.catalog.permission_modes.is_empty()
+        }
+    }
 }
 
 fn permission_pill(s: &State, compact: bool) -> El {
@@ -877,7 +904,8 @@ mod tests {
         let mut s = crate::State::new();
         s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "phone", serde_json::json!({
             "chatId": "phone", "harnessId": "fake", "status": "idle", "title": "phone",
-            "items": [], "pending": [], "capabilities": {},
+            "items": [], "pending": [], "capabilities": {"supportsAgentSelection": true, "supportsPermissionMode": true},
+            "config": {"permissionMode": "default", "permissionModes": [{"id": "default", "label": "Ask first"}]},
             "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
         })));
         s.player.no_stream = true;
@@ -902,5 +930,39 @@ mod tests {
             let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is missing"));
             assert!(e.opacity > 0.0 && !e.inert && !e.exiting, "{key} is not visible: opacity {}, inert {}, exiting {}", e.opacity, e.inert, e.exiting);
         }
+    }
+
+    /// A harness without a permission mode (Pi) must not draw the pill: the server
+    /// refuses the change with 400, and the web hides it on the same capability.
+    #[test]
+    fn the_permission_chip_is_not_drawn_without_a_permission_mode() {
+        let mut s = crate::State::new();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "plain", serde_json::json!({
+            "chatId": "plain", "harnessId": "pi", "status": "idle", "title": "plain",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 844.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("permission-chip")), "no permission pill on Pi");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("model-chip")), "the rest of the bar stays");
+    }
+
+    /// A harness without primary roles has no agent to name: Pi, omp and Awui would
+    /// only draw "Harness default", so the chip is absent (the web hides it the same way).
+    #[test]
+    fn the_agent_chip_is_not_drawn_without_primary_roles() {
+        let mut s = crate::State::new();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "plain", serde_json::json!({
+            "chatId": "plain", "harnessId": "pi", "status": "idle", "title": "plain",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 844.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("agent-chip")), "a role-less harness draws no agent chip");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("model-chip")), "the rest of the group stays");
     }
 }

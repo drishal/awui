@@ -392,16 +392,17 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
 // ------------------------------------------------------------- centre column
 
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
-    if s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty() {
-        return col().key("centre").grow(1.0).h_full().min_w(0.0).items_center().child(chat_header(s)).child(crate::start_ui::view(s, layer));
+    let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty();
+    let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center();
+    // A new tab opens the start screen over the chats already open: their strip stays so
+    // the person can go back to one, as the web keeps its tabs.
+    if !starting || !s.tabs.is_empty() {
+        column = column.child(tab_strip(s));
     }
-    col()
-        .key("centre")
-        .grow(1.0)
-        .h_full()
-        .min_w(0.0)
-        .items_center()
-        .child(tab_strip(s))
+    if starting {
+        return column.child(chat_header(s)).child(crate::start_ui::view(s, layer));
+    }
+    column
         .child(if s.room_ui.view { crate::room_ui::header(s) } else { chat_header(s) })
         .child(if s.room_ui.view { crate::room_ui::body(s) } else { stage(s, layer) })
 }
@@ -494,7 +495,7 @@ fn tab_strip(s: &State) -> El {
     if s.room_ui.view { return room_tabs(s); }
     // The tabs are the open chats: a live screen names the server's sessions, the demo names
     // its own three. The first is the one on screen.
-    if s.session.is_none() && s.opening.is_none() { return el().key("no-tabs"); }
+    if s.tabs.is_empty() && s.session.is_none() && s.opening.is_none() { return el().key("no-tabs"); }
     let mut strip = row().key("tab-list").h(TAB_H).fill(t.surface);
     for (i, title) in s.tabs.iter().enumerate() {
         if i > 0 {
@@ -524,7 +525,7 @@ fn tab_strip(s: &State) -> El {
 
 fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
     let t = &s.theme;
-    let active = s.active_tab == i;
+    let active = s.active_tab == i && (s.session.is_some() || s.opening.is_some() || s.tab_ids.get(i).is_some_and(|id| id.starts_with("draft:")));
     let mut body = row()
         .key(format!("tab-{i}"))
         .w(220.0)
@@ -540,9 +541,15 @@ fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
         .fill(if active { t.bg } else { Color::TRANSPARENT })
         .hover(if active { t.bg } else { t.hover() })
 
-        .on_press(move |s: &mut State| match s.tab_rows.get(i).copied() {
-            Some(row) => s.open_row(row),
-            None => s.active_tab = i,
+        .on_press(move |s: &mut State| {
+            if s.is_draft_tab(i) {
+                s.active_tab = i;
+                s.show_start_surface();
+            } else if let Some(row) = s.tab_rows.get(i).copied().filter(|row| *row < s.rows.len()) {
+                s.open_row(row);
+            } else {
+                s.active_tab = i;
+            }
         })
         .child(el().size(7.0, 7.0).radius(3.5).fill(if active { t.accent } else { t.muted.alpha(0.6) }))
         .child(text(title).font(theme::small()).color(if active { t.text } else { t.muted }).truncate())
@@ -1443,12 +1450,12 @@ fn ring_view(s: &State, size: f32, share: f32) -> El {
 /// The effort slider: the ported liquid engine, five stops, drag or click to move.
 pub(crate) const TRACK_W: f32 = 264.0;
 
-pub(crate) fn effort_track(s: &State) -> El {
+pub(crate) fn effort_track(s: &State, stop: usize, label: &str, apply: fn(&mut State, usize)) -> El {
     let t = &s.theme;
     let width = TRACK_W;
     let cy = 15.0;
+    let stop = stop.min(4);
     let g = effort::geometry(&s.effort, &EFFORT_STOPS, width, cy);
-    let label = s.effort_label();
 
     let mut stops = row().key("effort-stops").w_full().h(30.0).items_center();
     for (i, stop) in EFFORT_STOPS.iter().enumerate() {
@@ -1508,23 +1515,22 @@ pub(crate) fn effort_track(s: &State) -> El {
         .role("slider")
         .label("Effort")
         .focusable(true)
-        .range_value(s.effort_last_stop as f64, 0.0, 4.0)
+        .range_value(stop as f64, 0.0, 4.0)
         .range_step(1.0f64)
-        .on_drag(|s: &mut State, d: &mut Drag, _: &mut rune::Tx| {
+        .on_drag(move |s: &mut State, d: &mut Drag, _: &mut rune::Tx| {
             let x = d.x.clamp(0.0, TRACK_W);
-            let stop = nearest_stop(x);
+            let target_stop = nearest_stop(x);
             match d.phase {
                 Phase::Down => {
                     s.effort_dragging = true;
-                    s.effort.from = s.effort_last_stop;
+                    s.effort.from = stop;
                 }
                 Phase::Up => {
                     s.effort_dragging = false;
-                    s.effort.from = s.effort_last_stop;
-                    s.effort.target = EFFORT_STOPS[stop];
+                    s.effort.from = target_stop;
+                    s.effort.target = EFFORT_STOPS[target_stop];
                     s.effort.armed = true;
-                    s.effort_last_stop = stop;
-                    s.send_effort();
+                    apply(s, target_stop);
                     return;
                 }
                 Phase::Move => {}
@@ -1533,26 +1539,24 @@ pub(crate) fn effort_track(s: &State) -> El {
             // While the pointer holds the bead, the bead follows the pointer directly.
             s.effort.thumb.x = x;
             s.effort.thumb.v = 0.0;
-            s.effort_last_stop = stop;
         })
-        .on_key(|s: &mut State, key: &rune::KeyEvent, _: &mut rune::Tx| {
+        .on_key(move |s: &mut State, key: &rune::KeyEvent, _: &mut rune::Tx| {
             let step = match key.key {
                 rune::Key::Left => -1i32,
                 rune::Key::Right => 1,
                 _ => return false,
             };
-            let next = (s.effort_last_stop as i32 + step).clamp(0, 4) as usize;
-            if next != s.effort_last_stop {
-                s.effort.from = s.effort_last_stop;
-                s.effort_last_stop = next;
+            let next = (stop as i32 + step).clamp(0, 4) as usize;
+            if next != stop {
+                s.effort.from = stop;
                 s.effort.target = EFFORT_STOPS[next];
                 s.effort.armed = true;
-                s.send_effort();
+                apply(s, next);
             }
             true
         })
         .child(liquid)
-        .child(opacity_label(t, &label, width));
+        .child(opacity_label(t, label, width));
 
     el().w_full().h(34.0).child(hit)
 }
@@ -1568,7 +1572,7 @@ fn effort_card(s: &State) -> El {
         .fill(t.card())
         .border(1.0, t.hairline())
         .child(card_head(t, "Effort", s.effort_label().as_str()))
-        .child(effort_track(s))
+        .child(effort_track(s, s.effort_last_stop, &s.effort_label(), State::set_effort_stop))
 }
 
 fn opacity_label(t: &Theme, label: &str, width: f32) -> El {
@@ -1580,6 +1584,22 @@ fn opacity_label(t: &Theme, label: &str, width: f32) -> El {
         .child(text("none").font(theme::label()).color(t.faint()))
         .child(text(label).font(theme::label()).color(t.accent))
         .child(text("max").font(theme::label()).color(t.faint()))
+}
+
+/// The level a slider stop names across a harness's own level list.
+pub(crate) fn level_at(stop: usize, levels: &[String]) -> String {
+    if levels.is_empty() { return EFFORT_LABELS[stop.min(4)].to_string(); }
+    let n = levels.len();
+    let at = ((stop.min(4) * (n - 1)) as f32 / 4.0).round() as usize;
+    levels[at.min(n - 1)].clone()
+}
+
+/// The stop a level sits on, for opening a slider on an existing choice.
+pub(crate) fn stop_for_level(level: Option<&str>, levels: &[String]) -> usize {
+    level.and_then(|level| levels.iter().position(|own| own == level)).map(|at| {
+        let n = levels.len().max(2);
+        ((at * 4) as f32 / (n - 1) as f32).round() as usize
+    }).unwrap_or(2).min(4)
 }
 
 fn nearest_stop(x: f32) -> usize {
