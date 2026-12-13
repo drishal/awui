@@ -796,7 +796,7 @@ impl State {
         self.term.reset();
         self.file_open = Some(FileOpen::Terminal);
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width(), root.1);
+        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), root.1);
         self.term.size = (cols, rows);
         let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
             let (screen, grid) = terminal_ui::sample(cols, rows);
@@ -2637,12 +2637,18 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if matches!(s.file_open, Some(FileOpen::Terminal)) {
         // The pane follows the window: a resize re-fits the shell, then output is drawn as it arrives.
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width(), root.1);
+        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), root.1);
         if s.term.screen.is_some() && s.term.size != (cols, rows) {
             s.term.fit(cols, rows);
             changed = true;
         }
         if s.term.pump() {
+            changed = true;
+        }
+        if s.term.exited.is_some() {
+            // A natural shell exit (`exit`, Ctrl+D) closes the pane, as on the web. Pump has
+            // already detached the handle, so no DELETE goes to a shell that ended itself.
+            s.close_file();
             changed = true;
         }
         if s.term.handle.is_some() {
@@ -3334,11 +3340,15 @@ fn main() {
             _ => rune_args.push(a.clone()),
         }
     }
-    // One UI font and one mono font, the same files in both spikes, so the comparison is of
-    // renderers and not of typefaces. `include_bytes!` keeps the binary self-contained.
+    // The web's font setup (`styles/tokens.css`): Inter and JetBrains Mono bundled, with the
+    // Symbols Nerd Font last in every stack so private-use glyphs (a shell listing's icons,
+    // session-title marks) render instead of tofu. `include_bytes!` keeps it self-contained.
     let mut app = rune::App::new(AppSpec::<State> {
         fonts: FONTS,
-        families: ("Inter", "JetBrains Mono"),
+        families: (
+            "\"Inter\", system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", sans-serif, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
+            "\"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, Consolas, monospace, \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\"",
+        ),
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
             ("browse-search", |s| scene_session_nav(s, "browse-search")),
@@ -4171,10 +4181,12 @@ fn main() {
     drop(shell);
 }
 
-/// The bundled faces (`assets/fonts`, SIL OFL 1.1; see the licence files beside them).
+/// The bundled faces (`assets/fonts`; see the licence files beside them): the web's Inter and
+/// JetBrains Mono, plus Symbols Nerd Font Mono for private-use glyphs.
 static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Inter.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono.ttf"),
+    include_bytes!("../assets/fonts/SymbolsNerdFontMono.ttf"),
 ];
 
 /// Flags `main` parsed, since `AppSpec::init` takes a plain fn and cannot capture them.

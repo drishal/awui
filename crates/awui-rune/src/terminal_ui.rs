@@ -81,6 +81,13 @@ impl TermState {
             self.grid = Some(screen.snapshot());
             self.selection = None;
         }
+        if self.exited.is_some() {
+            // The shell ended itself: the pane closes over this flag (poll), and the handle
+            // detaches without the DELETE a manual close sends.
+            if let Some(handle) = self.handle.take() {
+                handle.detach();
+            }
+        }
         changed
     }
 
@@ -239,7 +246,7 @@ fn bytes_with_screen(key: &KeyEvent, screen: Option<&Screen>) -> Option<Vec<u8>>
 pub fn sample(cols: u16, rows: u16) -> (Screen, Grid) {
     let mut screen = Screen::new(cols.max(60), rows.clamp(12, 30)).expect("a sample screen");
     screen.feed(
-        "\x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ ls crates\r\n\x1b[1;34mawui-api\x1b[0m  \x1b[1;34mawui-view\x1b[0m  \x1b[1;34mawui-client\x1b[0m  \x1b[1;34mawui-rune\x1b[0m  \x1b[1;34mawui-serve\x1b[0m\r\n\
+        "\x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ ls crates\r\n\x1b[1;34m\u{f07b} awui-api\x1b[0m   \x1b[1;34mawui-view\x1b[0m  \x1b[1;34mawui-client\x1b[0m  \x1b[1;34mawui-rune\x1b[0m  \x1b[1;34mawui-serve\x1b[0m\r\n\
          \x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ cargo test -p awui-api\r\n   \x1b[1;32mCompiling\x1b[0m awui-api v0.1.0\r\n    \x1b[1;32mFinished\x1b[0m `test` profile in 2.31s\r\n     \x1b[1;32mRunning\x1b[0m unittests src/lib.rs\r\n\r\n\
          running 14 tests\r\ntest sse::tests::arbitrary_chunk_splits_preserve_all_frames ... \x1b[32mok\x1b[0m\r\ntest http::tests::recorded_errors_and_bounds_decode ... \x1b[32mok\x1b[0m\r\ntest stream::tests::cursor_advances_only_for_valid_json ... \x1b[31mFAILED\x1b[0m\r\n\r\n\
          \x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ ",
@@ -460,7 +467,7 @@ pub fn panel(s: &State, width: f32) -> El {
         .focusable(true)
         .on_key(pane_key)
         .child(body);
-    crate::code_ui::frame(t, col().key("terminal-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(keyed))
+    crate::code_ui::frame_kind(t, "terminal", col().key("terminal-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(keyed))
 }
 
 #[cfg(test)]
@@ -491,6 +498,27 @@ mod tests {
         assert!(f32::from(cols) * CELL_W <= 640.0 - 18.0 - 2.0 * PAD);
         assert!(f32::from(rows) * CELL_H <= 900.0 - 16.0 - HEAD_H - 2.0 * PAD);
         assert_eq!(cells_for(50.0, 50.0), (10, 4));
+    }
+
+    #[test]
+    fn a_natural_exit_detaches_the_handle_and_keeps_the_final_screen() {
+        let server = crate::term::transport::tests::StandIn::start();
+        let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
+        let handle = TermHandle::open(client.clone(), "project", 100, 30).unwrap();
+        let mut term = TermState { handle: Some(handle), screen: Some(Screen::new(100, 30).unwrap()), ..Default::default() };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while term.exited.is_none() {
+            assert!(std::time::Instant::now() < deadline, "the shell exit never reached the pane");
+            term.pump();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(term.exited, Some(7));
+        assert!(term.handle.is_none(), "the exited shell's handle is detached, so poll can close the pane without a DELETE");
+        let text: String = term.grid.as_ref().expect("final grid").cells.iter().map(|c| c.ch.as_str()).collect();
+        assert!(text.contains("after"), "the final screen stays drawn until the pane closes: {text:?}");
+        client.terminal_close("project", "term").unwrap();
+        let requests = server.finish();
+        assert_eq!(requests.iter().filter(|request| request.method == "DELETE").count(), 1, "only the manual cleanup deletes: {requests:?}");
     }
 
     #[test]

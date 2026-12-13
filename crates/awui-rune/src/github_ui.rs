@@ -688,7 +688,7 @@ pub fn panel(s: &State, width: f32) -> El {
         .child(icon_button("github-refresh", icons::REFRESH, "Refresh GitHub status", t.muted, t).on_press(|s: &mut State| s.github_refresh()))
         .child(icon_button("close-github", icons::X, "Close GitHub panel", t.muted, t).on_press(|s: &mut State| s.close_file()));
     let scroll = col().key("github-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body(s));
-    crate::code_ui::frame(t, col().key("github-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(scroll))
+    crate::code_ui::frame_kind(t, "github", col().key("github-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(scroll))
 }
 
 #[allow(dead_code)]
