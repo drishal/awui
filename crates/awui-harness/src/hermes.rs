@@ -553,6 +553,54 @@ impl HermesChat {
     fn require(&self) -> Result<String, String> {
         self.runtime().ok_or_else(|| "This chat has no hermes session yet".to_string())
     }
+/// Hermes accepts bytes as base64, but an event needs only the existing stored reference.
+fn attachment_upload(image: &Value) -> Result<(String,String),String> {
+    let (mime,data) = if let Some(data) = image.get("data").and_then(Value::as_str) {
+        (image.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string(), data.to_string())
+    } else {
+        let Some(stored) = image.get("id").and_then(Value::as_str).and_then(awui_core::image_store::stored_image) else { return Err("the attachment is no longer stored".into()) };
+        let bytes = base64::Engine::encode(&base64::engine::general_purpose::STANDARD,stored.bytes);
+        (stored.mime_type.clone(),bytes)
+    };
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") { return Err("that attachment type is not supported".into()) }
+    let ext = match mime.as_str() { "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", _ => "png" };
+    Ok((data,format!("pasted.{ext}")))
+}
+
+    /// Upload each attachment in the caller's order, then submit an ordinary prompt. Incomplete
+    /// references are refused here rather than silently reduced to a text-only prompt.
+    fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<Value>) {
+        self.wait_ready();
+        let Ok(id) = self.require() else {
+            self.notice(NoticeLevel::Error, "This chat has no hermes session yet");
+            return;
+        };
+        let uploads = images.iter().map(Self::attachment_upload).collect::<Result<Vec<_>,_>>();
+        let Ok(uploads) = uploads else {
+            self.emit(HarnessEvent::Rejected { message: "an attached image is missing".into() });
+            self.notice(NoticeLevel::Error, "an attached image is missing");
+            return;
+        };
+        let mut refs = Vec::new();
+        for ((data, filename), image) in uploads.into_iter().zip(&images) {
+            let mime = image.get("mimeType").and_then(Value::as_str).map(str::to_string);
+            if let Err(error) = self.request("image.attach_bytes", json!({ "session_id": id, "content_base64": data, "filename": filename })) {
+                self.notice(NoticeLevel::Error, error.message);
+                return;
+            }
+            if let (Some(id), Some(mime)) = (image.get("id").and_then(Value::as_str), mime) {
+                refs.push(json!({"type":"image","id":id,"mimeType":mime}));
+            }
+        }
+        match self.request("prompt.submit", json!({ "session_id": id, "text": text })) {
+            Ok(_) => self.emit(HarnessEvent::UserMessage { text, image_count: Some(refs.len() as u32), images: refs, source, interjected: false }),
+            Err(error) => {
+                self.notice(NoticeLevel::Error, error.message);
+                self.emit(HarnessEvent::Settled);
+            }
+        }
+    }
+
 
     /// The finish of opening: handshake, session create or resume, and the snapshot.
     fn connect(self: &Arc<Self>, cwd: String, resume: Option<String>) {
@@ -2052,6 +2100,7 @@ impl LiveChat for ChatHolder {
             }
         }
     }
+    fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<Value>) { self.0.prompt_with_images(text, source, images) }
     fn stop(&self) { self.0.stop() }
     fn steer(&self, text: String) -> bool { self.0.steer(text) }
     fn follow_up(&self, text: String) -> bool { self.0.follow_up(text) }
@@ -2410,6 +2459,27 @@ mod tests {
         assert!(session.starts_with("hermes:20261002_120000_fake1"), "the stored session is the gateway's: {session}");
         chat.dispose("test");
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_image_is_attached_before_prompt_and_refs_reject_before_submit() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-image");
+        let state = scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        let inline = json!({"type":"image","data":"aGVsbG8gZnJvbSBpbWc=","mimeType":"image/jpeg","id":"fixture-inline"});
+        chat.send_with_images("show the image", vec![inline]);
+        assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000), "the image prompt settled");
+        let recorded: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        let calls = recorded["submits"].as_array().unwrap();
+        assert_eq!(calls.iter().map(|call| call["type"].as_str()).collect::<Vec<_>>(),[Some("image"),Some("prompt")]);
+        assert_eq!(calls[0]["filename"],json!("pasted.jpg"));
+        assert_eq!(base64::Engine::decode(&base64::engine::general_purpose::STANDARD,recorded["attachments"][0]["data"].as_str().unwrap()).unwrap(), b"hello from img");
+        chat.send_with_images("missing image never sends text", vec![json!({"type":"image","id":"missing-image-id","mimeType":"image/png"})]);
+        let rejected: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        assert_eq!(calls.len(), 2, "no extra prompt follows the valid one");
+        assert_eq!(rejected["submits"].as_array().unwrap().len(), 2, "a missing image never becomes a text-only prompt");
+        chat.dispose("test");
+    }
+
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_approval_becomes_a_card_and_is_answered() {
