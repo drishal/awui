@@ -14,7 +14,7 @@ use rune::{Color, El, GrowthSpec, TextStyle, Transition, col, el, row, text};
 use rune_kit::TextInput;
 
 use crate::theme::{self, Theme};
-use crate::ui::{self, CHAT_COL, icon, icons};
+use crate::ui::{self, icon, icons};
 use crate::State;
 
 /// The band above the dock's first card, in points, as the web's `.conversation-wrap::after`: the transcript runs on under
@@ -100,7 +100,7 @@ fn cold_card(s: &State) -> Option<El> {
         .build(&s.kit)
         .key("cold-dismiss");
     Some(
-        stack_card(t, "cold-resume")
+        stack_card(s, t, "cold-resume")
             .role("status")
             .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
@@ -169,7 +169,7 @@ fn limit_card(s: &State) -> Option<El> {
             .key("limit-recovery")
             .role("status")
             .w_full()
-            .max_w(CHAT_COL)
+            .max_w(ui::chat_col(s))
             .radius(12.0)
             .clip_rounded(12.0)
             .fill(theme::srgb_mix(t.card(), t.warn, 0.09))
@@ -275,11 +275,11 @@ fn status_chip(s: &State, count: usize) -> El {
 }
 
 /// A face a stack card wears: the composer's own, a step quieter, with the hairline and the 12 px radius.
-fn stack_card(t: &Theme, key: &str) -> El {
+fn stack_card(s: &State, t: &Theme, key: &str) -> El {
     col()
         .key(key.to_string())
         .w_full()
-        .max_w(CHAT_COL)
+        .max_w(ui::chat_col(s))
         .radius(12.0)
         .clip_rounded(12.0)
         .fill(t.card())
@@ -294,12 +294,12 @@ fn status_stack(s: &State) -> Option<El> {
     if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() {
         return None;
     }
-    let mut stack = col().key("status-stack").w_full().max_w(CHAT_COL).gap(6.0).growth(GrowthSpec::default());
+    let mut stack = col().key("status-stack").w_full().max_w(ui::chat_col(s)).gap(6.0).growth(GrowthSpec::default());
     if let Some(jobs) = &s.jobs {
-        stack = stack.child(stack_card(t, "jobs-card").child(jobs_row(s, jobs)));
+        stack = stack.child(stack_card(s, t, "jobs-card").child(jobs_row(s, jobs)));
     }
     if !s.queued.is_empty() {
-        let mut card = stack_card(t, "queue-card");
+        let mut card = stack_card(s, t, "queue-card");
         card = card.child(
             row()
                 .w_full()
@@ -381,7 +381,7 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
         .child(text("Work recap").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
         .child(el().grow(1.0))
         .child(text(awui_view::work_recap::recap_counts(&recap.recap)).font(theme::label()).color(t.muted));
-    let mut card = stack_card(t, "recap-card").child(head);
+    let mut card = stack_card(s, t, "recap-card").child(head);
     if open {
         let mut body = col()
             .key("recap-body")
@@ -471,7 +471,7 @@ fn todos_card(s: &State) -> El {
         .child(text("Todos").font(theme::small()).color(t.text_2))
         .child(el().grow(1.0))
         .child(text(format!("{done}/{}", s.todos.len())).font(theme::label()).color(t.muted));
-    let mut card = stack_card(t, "todos-card").child(head);
+    let mut card = stack_card(s, t, "todos-card").child(head);
     if open {
         let mut body = col()
             .key("todos-body")
@@ -636,7 +636,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let mut card = col()
         .key("composer-card")
         .w_full()
-        .max_w(CHAT_COL)
+        .max_w(ui::chat_col(s))
         .gap(8.0)
         .px(16.0)
         .pt(14.0)

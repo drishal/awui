@@ -110,7 +110,7 @@ pub fn banner(s: &State) -> El {
         .child(el().size(14.0, 14.0).center().child(glyph))
         .child(text(b.text.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
     if b.retry { bar = bar.child(retry_pill(t)); }
-    wrap.child(col().key("remote-banner-col").w_full().max_w(crate::ui::CHAT_COL).px(20.0).pt(12.0).child(bar))
+    wrap.child(col().key("remote-banner-col").w_full().max_w(crate::ui::chat_col(s)).px(20.0).pt(12.0).child(bar))
 }
 
 fn retry_pill(t: &Theme) -> El {
