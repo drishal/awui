@@ -3089,7 +3089,7 @@ pub(crate) async fn send_message(
     // sendMessageSchema: at most eight raster attachments, each encoded base64 within the 5 MiB
     // bound. Reject rather than silently strip: otherwise the composer says it sent something the
     // agent never saw, and a harness's user item would have neither its count nor its references.
-    let images = match body.get("images") {
+    let mut images = match body.get("images") {
         None => Vec::new(),
         Some(serde_json::Value::Array(files)) => {
             if files.len() > 8 {

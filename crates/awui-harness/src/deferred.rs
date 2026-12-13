@@ -31,15 +31,19 @@ impl LiveChat for DeferredChat {
     fn native_id(&self) -> String { self.chat.native_id() }
     fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
     fn prompt(&self, text: String, source: Option<&'static str>) {
+        self.prompt_with_images(text, source, Vec::new());
+    }
+    fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<serde_json::Value>) {
         self.wait();
         let restarting = self.chat.state_is_running();
-        if restarting && self.chat.follow_up(text.clone()) { return }
-        self.chat.prompt(text,source);
+        if restarting && self.chat.follow_up_with_images(text.clone(), images.clone()) { return }
+        self.chat.prompt_with_images(text, source, images);
     }
     fn stop(&self) { self.chat.stop(); }
-    fn compact(&self, instructions: Option<&str>) -> bool { self.wait(); self.chat.compact(instructions) }
     fn steer(&self, text: String) -> bool { self.wait(); self.chat.steer(text) }
-    fn follow_up(&self, text: String) -> bool { self.wait(); self.chat.follow_up(text) }
+    fn compact(&self, instructions: Option<&str>) -> bool { self.wait(); self.chat.compact(instructions) }
+    fn steer_with_images(&self, text: String, images: Vec<serde_json::Value>) -> bool { self.wait(); self.chat.steer_with_images(text, images) }
+    fn follow_up_with_images(&self, text: String, images: Vec<serde_json::Value>) -> bool { self.wait(); self.chat.follow_up_with_images(text, images) }
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool { self.wait(); self.chat.replace_queue(steering,follow_up) }
     fn config(&self) -> Option<Value> { self.chat.config() }
     fn models(&self) -> Option<Value> { self.chat.models() }

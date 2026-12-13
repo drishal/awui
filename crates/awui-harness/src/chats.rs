@@ -510,7 +510,7 @@ impl Chat {
                 if !self.live.steer_with_images(text.to_string(), images.clone()) {
                     return Err((400, "unsupported"));
                 }
-                self.attach_images_to_user(text, images);
+                self.attach_images_to_user(text, images, true);
                 Ok(())
             }
             "followUp" => {
@@ -524,7 +524,7 @@ impl Chat {
                 if !self.live.follow_up_with_images(text.to_string(), images.clone()) {
                     return Err((400, "unsupported"));
                 }
-                self.attach_images_to_user(text, images);
+                self.attach_images_to_user(text, images, false);
                 Ok(())
             }
             "stopAndSend" => {
@@ -747,19 +747,18 @@ impl Chat {
 
     /// Images belong to a real prompt. A queued mode takes a second user turn without sending it
     /// to the harness early; the target's fake queue drains it like any other prompt.
-    fn attach_images_to_user(&self, text: &str, images: Vec<Value>) {
+    fn attach_images_to_user(&self, text: &str, images: Vec<Value>, interjected: bool) {
         if images.is_empty() { return; }
+        // Queued follow-ups open their own ordinary turn. Only a steer has a current interjected
+        // echo; never retrofit an older ordinary user bubble that happens to carry the same text.
         let item = self.state.lock().ok().and_then(|mut state| {
-            let at = state.items.iter().rposition(|item| item.get("kind").and_then(Value::as_str) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text));
-            let Some(at) = at else { return None };
-            let item_ref = state.items.get_mut(at)?;
-            if matches!(item_ref.get("interjected").and_then(Value::as_bool), Some(true)) {
-                item_ref["images"] = Value::Array(images.clone());
-                item_ref["imageCount"] = Value::from(images.len());
-                Some(item_ref.clone())
-            } else {
-                None
-            }
+            let at = state.items.iter().rposition(|item| item.get("kind").and_then(Value::as_str) == Some("user")
+                && item.get("text").and_then(Value::as_str) == Some(text)
+                && item.get("interjected").and_then(Value::as_bool) == Some(interjected))?;
+            let row = state.items.get_mut(at)?;
+            row["images"] = Value::Array(images.clone());
+            row["imageCount"] = Value::from(images.len());
+            Some(row.clone())
         });
         if let Some(item) = item {
             // A copied item leaves the locked state before publication can read it through
@@ -767,10 +766,13 @@ impl Chat {
             self.publish(json!({ "type": "item", "item": item }));
             return;
         }
+        // Queued image refs arrive with Hermes's subsequent ordinary prompt, not a synthetic
+        // interjection made just to show the attachment.
+        if !interjected { return; }
         if let Ok(mut state) = self.state.lock() {
             state.next_item += 1;
             let id = format!("{}-i{}-attachments", self.chat_id, state.next_item);
-            let item=json!({"kind":"user","id":id,"text":text,"at":now_ms(),"imageCount":images.len(),"images":images});
+            let item = json!({"kind":"user","id":id,"text":text,"at":now_ms(),"imageCount":images.len(),"images":images,"interjected":interjected});
             state.items.push(item.clone());
             drop(state);
             self.publish(json!({"type":"item","item":item}));
@@ -1611,18 +1613,26 @@ impl Chat {
                     let Ok(mut state) = self.state.lock() else { return };
                     // A steer/queue's original local item keeps attachment references; this is
                     // its one interjected echo, not a second user message carrying only text.
-                    if interjected && !images.is_empty() {
-                        if let Some(at) = state.items.iter().position(|item| item.get("kind").and_then(Value::as_str) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text.as_str())) {
-                            let at = at;
+                    if interjected {
+                        // Interjections own a new or current interjected row; older plain prompts
+                        // sharing the text are never reassigned to this newer steer.
+                        if let Some(at) = state.items.iter().rposition(|item| item.get("kind").and_then(Value::as_str) == Some("user")
+                            && item.get("text").and_then(Value::as_str) == Some(text.as_str())
+                            && item.get("interjected").and_then(Value::as_bool) == Some(true)
+                        ) {
                             let item = {
                                 let existing = state.items.get_mut(at).unwrap();
                                 existing["interjected"] = json!(true);
-                                existing["images"] = serde_json::Value::Array(images.clone());
-                                existing["imageCount"] = json!(images.len() as u32);
+                                if let Some(count) = image_count {
+                                    existing["imageCount"] = json!(count);
+                                }
+                                if !images.is_empty() {
+                                    existing["images"] = serde_json::Value::Array(images.clone());
+                                }
                                 existing.clone()
                             };
-                            let expected = state.expected_echo.take();
-                            let _ = expected;
+                            // The ordinary send() echo is a different pending message. A steer
+                            // must not consume it by having the same prompt text.
                             drop(state);
                             self.publish(json!({ "type": "item", "item": item }));
                             return;
