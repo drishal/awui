@@ -333,6 +333,8 @@ struct State {
     view_comments: bool,
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
+    /// Expanded sidebar width, saved per browser after an intentional resize (`None` uses the 292 px default).
+    pub sidebar_width: Option<f32>,
     /// The server settings this window has applied from its draft (loaded at boot and on save):
     /// the font choice it last handed the text system, the chat column's width, and whether the
     /// sidebar folds itself away in narrow windows. Defaults match a fresh server.
@@ -604,6 +606,7 @@ impl State {
             work_links: WorkLinks::default(),
             view_comments: true,
             sidebar_pref: None,
+            sidebar_width: None,
             sidebar_anim: None,
             startup_error: None,
             font_system: false,
@@ -2303,11 +2306,18 @@ impl State {
     /// Set the sidebar's shown choice, tweening its width on the web's 180 ms clock when the
     /// presented width actually changes (a settled toggle, a scene seed, or the narrow sheet
     /// resting at its target never starts one).
+    /// A deliberate width change persists when a drag or keyboard action settles.
+    fn set_sidebar_width(&mut self, width: Option<f32>, settle: bool) {
+        self.sidebar_width = width;
+        self.sidebar_anim = None;
+        if settle { self.prefs.set_number("sidebarWidth", width.map(f64::from)); }
+    }
+
     fn set_sidebar_shown(&mut self, shown: bool) {
         let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
         let from = ui::sidebar_width_now(self, window_w);
         self.sidebar_pref = Some(shown);
-        let to = ui::sidebar_target(shown, window_w);
+        let to = ui::sidebar_target(self, shown, window_w);
         self.sidebar_anim = if (from - to).abs() > 0.5 { Some((from, to, millis_now())) } else { None };
     }
 
@@ -4319,6 +4329,7 @@ fn start_state() -> State {
     s.nav.project_focus = session_nav::saved_project(&s.prefs);
     s.nav.search_at = f64::INFINITY;
     code_ui::restore_pane_width(&s.prefs);
+    s.sidebar_width = s.prefs.number("sidebarWidth").map(|width| width as f32);
     s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
     s.reduced = REDUCED.load(Ordering::Relaxed);
     // The first view backed by a real server: the sidebar's rows come from `--live`, and a

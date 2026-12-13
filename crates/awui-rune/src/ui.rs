@@ -64,8 +64,8 @@ pub(crate) const FONT_STACKS_SYSTEM: (&str, &str) = (
 );
 
 /// The sidebar column's width at rest: full, the 44 px rail, or gone (the web's grid column).
-pub(crate) fn sidebar_target(shown: bool, window_w: f32) -> f32 {
-    if shown { SIDEBAR_W } else if window_w >= RAIL_MIN_W { RAIL_W } else { 0.0 }
+pub(crate) fn sidebar_target(s: &State, shown: bool, window_w: f32) -> f32 {
+    if shown { crate::sidebar_ui::sidebar_width(s, window_w) } else if window_w >= RAIL_MIN_W { RAIL_W } else { 0.0 }
 }
 
 /// The sidebar column's presented width: the tween's eased value while one runs (the web's
@@ -77,7 +77,7 @@ pub(crate) fn sidebar_width_now(s: &State, window_w: f32) -> f32 {
         let e = 1.0 - (1.0 - p).powi(3);
         return from + (to - from) * e;
     }
-    sidebar_target(sidebar_shown(s), window_w)
+    sidebar_target(s, sidebar_shown(s), window_w)
 }
 
 /// The window when no server could be reached and the demo was not asked for: the reason and
@@ -157,7 +157,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         // transcript — the sidebar sizes itself to the slot width, so nothing overflows.)
         let w = sidebar_width_now(s, window_w);
         if w > RAIL_W {
-            body = body.child(crate::sidebar_ui::sidebar_at(s, w));
+            body = body.child(crate::sidebar_ui::sidebar_with_resizer(s, w));
         } else if window_w >= RAIL_MIN_W {
             body = body.child(rail(s, &mut layer));
         }
