@@ -30,7 +30,7 @@
     "eval:normalizer": "node scripts/normalizer-eval.mjs",
     "test:e2e": "npm run build && playwright test",
     "build": "vite build && tsc -p tsconfig.server.json",
-    "build:binary": "node scripts/package-serve.mjs",
+    "build:binary": "vite build && node scripts/package-serve.mjs",
     "start": "node dist/server/server/index.js",
     "set-password": "node scripts/set-password.mjs",
     "service": "node scripts/service.mjs",
