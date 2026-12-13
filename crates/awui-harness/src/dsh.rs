@@ -483,17 +483,27 @@ impl LiveChat for DshChat {
     fn prompt_images(&self, images: &[InlineImage]) -> Result<(), String> {
         if images.is_empty() || self.state.images.load(Ordering::SeqCst) { Ok(()) } else { Err("This DeepSeek Harness build cannot take images".into()) }
     }
-    fn prompt(&self, text: String, _: Option<&'static str>) {
-        let state = self.state.clone();
+    fn prompt(&self, text: String, source: Option<&'static str>) { self.prompt_with_images(text, source, Vec::new()) }
+    fn prompt_with_images(&self, text: String, _: Option<&'static str>, images: Vec<Value>) {
+        let state=self.state.clone();
         tokio::spawn(async move {
             if !state.wait_ready().await {
                 state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: state.failed.lock().unwrap().clone().unwrap_or_else(|| "DeepSeek Harness is not ready".into()) });
                 state.send(HarnessEvent::Settled);
                 return;
             }
+            let blocks = match crate::acp::prompt_blocks(&text, &images) {
+                Ok(blocks) => blocks,
+                Err(message) => {
+                    state.send(HarnessEvent::Rejected { message: message.clone() });
+                    state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: message });
+                    state.send(HarnessEvent::Settled);
+                    return;
+                }
+            };
             *state.turn_error.lock().unwrap() = None;
             state.turn_open.store(true, Ordering::SeqCst);
-            let result = state.client().call("session/prompt", json!({"sessionId":state.native_id.lock().unwrap().clone(),"prompt":[{"type":"text","text":text}]})).await;
+            let result = state.client().call("session/prompt", json!({"sessionId":state.native_id.lock().unwrap().clone(),"prompt":blocks})).await;
             if let Err(error) = result {
                 let last = state.turn_error.lock().unwrap().take();
                 if last.as_deref() != Some(error.as_str()) { state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); }
@@ -905,6 +915,22 @@ mod live {
         let missing = DshAdapter::new(scene._scratch.path.clone(),scene._scratch.path.join("missing").to_string_lossy().into_owned(),vec![],scene.adapter.env.clone(),scene.adapter.state_dir.clone());
         assert!(!missing.status().available);
         assert!(missing.status().reason.unwrap().contains("not installed"));
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn a_prompt_carries_acp_image_blocks_and_missing_images_refuse() {
+        let scene = Scene::new(&[("FAKE_DSH_IMAGES","1"),("AWUI_DSH_FLOW","0")]);
+        let chat = scene.open();
+        scene.wait(||chat.session_id().is_some(),8).await;
+        chat.send_with_images("show",vec![json!({"type":"image","data":"aRVSVDI=","mimeType":"image/jpeg","id":"inline"})]);
+        scene.wait(||scene.record("promptBlocks").len() == 1,8).await;
+        let blocks = scene.record("promptBlocks");
+        assert_eq!(blocks[0][0],json!({"type":"image","mimeType":"image/jpeg","data":"aRVSVDI="}));
+        assert_eq!(blocks[0][1],json!({"type":"text","text":"show"}));
+        chat.send_with_images("invalid",vec![json!({"type":"image","id":"missing-ref","mimeType":"image/png"})]);
+        scene.wait(||chat.items().iter().any(|item|item["text"]=="an attached image is missing"),8).await;
+        assert_eq!(scene.record("promptBlocks").len(),1,"an unresolved stored image must not reach the prompt");
+        chat.dispose("done");
     }
 
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
