@@ -232,7 +232,7 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         .hover(th.hover());
     if !p.live {
         let toggle_key = key.clone();
-        head = head.on_press(move |st: &mut State| st.toggle(&toggle_key));
+        head = head.on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); });
     }
     if !open {
         head = head.child(kind_stack(s, t, p));
@@ -257,21 +257,45 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         .border(1.0, th.hairline())
         .growth(GrowthSpec::default())
         .child(head);
-    if open {
-        let mut body = col()
-            .key(format!("{key}-body"))
-            .w_full()
-            .transition(Transition::opacity())
-            .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
-        for (i, step) in p.steps.iter().enumerate() {
+    card = card.child(fold_body(s, &key, open, None, || {
+        // A run can hold hundreds of calls; mount its tail until the person asks for all of
+        // them, so one open card never lays out a whole run on every frame.
+        let total = p.steps.len();
+        let all_key = format!("{key}-all");
+        let all = s.is_open(&all_key);
+        let start = if total > VISIBLE_STEPS && !all { total - VISIBLE_STEPS } else { 0 };
+        let mut body = col().key(format!("{key}-steps")).w_full().growth(GrowthSpec::default());
+        if start > 0 {
+            let toggle = all_key.clone();
+            let label = format!("Show {start} earlier {}", if start == 1 { "call" } else { "calls" });
+            body = body.child(hairline(th)).child(
+                row().key(format!("{key}-more")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label(label.clone()).focusable(true).hover(th.hover())
+                    .on_press(move |st: &mut State| st.toggle(&toggle))
+                    .child(icon("more", icons::CHEVRON_DOWN, 13.0, th.muted))
+                    .child(text(label).font(theme::label()).color(th.muted)),
+            );
+        }
+        for (i, step) in p.steps.iter().enumerate().skip(start) {
             body = body.child(hairline(th)).child(step_row(s, t, p, i, step));
         }
-        card = card.child(body);
-    }
+        if all && total > VISIBLE_STEPS {
+            let toggle = all_key.clone();
+            body = body.child(hairline(th)).child(
+                row().key(format!("{key}-fewer")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label("Show fewer calls").focusable(true).hover(th.hover())
+                    .on_press(move |st: &mut State| st.toggle(&toggle))
+                    .child(icon("fewer", icons::CHEVRON_DOWN, 13.0, th.muted))
+                    .child(text("Show fewer calls").font(theme::label()).color(th.muted)),
+            );
+        }
+        body
+    }));
     card
 }
 
-/// A chevron that turns on awui's spring (`fold-chevron`): a vector path rotated, never a scaled glyph.
+/// An open run mounts at most this many step rows until asked for the rest.
+const VISIBLE_STEPS: usize = 40;
+
+/// A chevron that turns on the quick fold spring (`fold-chevron`): a vector path rotated, never a scaled glyph.
 /// `down_when_closed` is the card's own (down closed, up open); a row's chevron is the same turn.
 fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
     let ink = if quiet { t.muted.alpha(0.7) } else { t.text_2 };
@@ -279,8 +303,33 @@ fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
         .key(key)
         .size(14.0, 14.0)
         .rotate(if open { std::f32::consts::PI } else { 0.0 })
-        .motion(theme::SPRING)
+        .motion(if open { theme::FOLD_SPRING } else { theme::FOLD_CLOSE })
         .child(icon("g", icons::CHEVRON_DOWN, 14.0, ink))
+}
+
+/// A fold's body: the wrapper stays mounted while shut at zero height, so opening glides up
+/// from it and closing glides back down on its own spring, even inside a virtual row (whose
+/// measured height then follows the glide instead of snapping). The contents mount only while
+/// open and enter on the web's unfurl (a 10 px rise and a fade); closing unmounts them on the
+/// shut curve while the wrapper glides back. The parent must clip.
+fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
+    let t = &s.theme;
+    let mut body = col()
+        .key(format!("{key}-body"))
+        .w_full()
+        .clip_rounded(12.0)
+        .h(if open { f32::NAN } else { 0.0 })
+        .fold_glide(if open { theme::FOLD_SPRING } else { theme::FOLD_CLOSE });
+    if open {
+        let mut inner = col().w_full().gap(5.0).transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE);
+        if inset.is_none() {
+            inner = inner.padding(10.0).pb(12.0);
+        }
+        body = body.child(inner.child(contents()));
+    } else if let Some((x, y, w)) = inset {
+        body = body.child(el().w(w).h(y).pl(x));
+    }
+    body
 }
 
 /// The head's icon stack (`tool-kinds.ts`'s `iconStack` over the turn's own items): one bare glyph per kind the run used,
@@ -417,7 +466,7 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
     // Every row opens, as the web's do: a call with no output yet shows its own sentence in full.
     let toggle_key = key.clone();
     head = head
-        .on_press(move |st: &mut State| st.toggle(&toggle_key))
+        .on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); })
         .child(chevron(format!("{key}-chev"), open, th, true));
 
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default());
@@ -433,9 +482,7 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
         // The harness rule: 2 px down the row's left edge, the one place a live call is marked twice.
         r = r.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(33.0).fill(th.accent));
     }
-    if open {
-        r = r.child(crate::tool_body::body(s, t, c));
-    }
+    r = r.child(fold_body(s, &key, open, None, || crate::tool_body::body(s, t, c)));
     r
 }
 
@@ -475,8 +522,8 @@ fn call_body(s: &State, c: &ToolCall) -> El {
         .pr(12.0)
         .pb(10.0)
         .gap(8.0)
-        .transition(Transition::opacity())
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+        .transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE);
     if !c.error.is_empty() && c.error.lines().count() > 1 {
         b = b.child(text(c.error.as_str()).font(theme::mono_small_plain()).color(th.muted).wrap());
     }
@@ -589,7 +636,7 @@ fn thought_row(s: &State, id: &str, body: &str, secs: f32) -> El {
         .expanded(open)
         .focusable(true)
         .hover(th.hover())
-        .on_press(move |st: &mut State| st.toggle(&toggle_key))
+        .on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); })
         .child(el().w(14.0).h(14.0).child(icon("lead", icons::SPARK, 14.0, th.thinking)))
         .child(text("Thought").font(theme::small()).color(th.text))
         .child(text("·").font(theme::small()).color(th.muted));
@@ -601,20 +648,10 @@ fn thought_row(s: &State, id: &str, body: &str, secs: f32) -> El {
     head = head
         .child(text(format!("{secs:.1}s")).font(theme::small()).color(th.muted))
         .child(chevron(format!("{key}-chev"), open, th, true));
-    let mut r = col().key(key).w_full().growth(GrowthSpec::default()).child(head);
-    if open {
-        r = r.child(
-            col()
-                .key("body")
-                .w_full()
-                .pl(34.0)
-                .pr(12.0)
-                .pb(10.0)
-                .transition(Transition::opacity())
-                .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-                .child(text(body).font(theme::small()).color(th.text_2).wrap()),
-        );
-    }
+    let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
+    r = r.child(fold_body(s, &key, open, Some((34.0, 12.0, 10.0)), || {
+        text(body).font(theme::small()).color(th.text_2).wrap()
+    }));
     r
 }
 
@@ -640,19 +677,17 @@ fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) -> El {
         .expanded(open)
         .focusable(true)
         .hover(th.hover())
-        .on_press(move |st: &mut State| st.toggle(&toggle_key))
+        .on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); })
         .child(el().w(14.0).h(14.0).child(icon("lead", icons::AGENTS, 14.0, th.thinking)))
         .child(text(title).font(theme::small()).color(th.text).truncate())
         .child(el().grow(1.0))
         .child(text(format!("{done} done")).font(theme::small()).color(th.muted))
         .child(chevron(format!("{key}-chev"), open, th, true));
-    let mut r = col().key(key).w_full().growth(GrowthSpec::default()).child(head);
-    if open {
+    let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
+    r = r.child(fold_body(s, &key, open, None, || {
         let mut group = col()
-            .key("group")
+            .key("group-content")
             .w_full()
-            .transition(Transition::opacity())
-            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
             .child(
                 row()
                     .w_full()
@@ -705,8 +740,8 @@ fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) -> El {
             }
             group = group.child(hairline(th)).child(run_row);
         }
-        r = r.child(group);
-    }
+        group
+    }));
     r
 }
 
@@ -749,7 +784,7 @@ fn answer(s: &State, t: &Turn) -> El {
     let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running);
     let hover = t.id.clone();
     let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).child(body);
-    if !t.running {
+    if !t.answer_streaming && !t.answer.trim().is_empty() {
         let timing = s.source.iter().find(|web| web.id == t.id).and_then(crate::timeline_ui::turn_hover);
         if s.answer_hover.as_deref() == Some(t.id.as_str()) {
             if let Some(timing) = timing {

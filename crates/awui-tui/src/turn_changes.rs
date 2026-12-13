@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn changed_files_have_coloured_tallies_and_open_word_diffs() {
         let source = Turn {
-            id:"u".into(), prompt:"edit".into(), time:String::new(), answer:String::new(), plan:None, running:false,
+            id:"u".into(), prompt:"edit".into(), time:String::new(), answer:String::new(), plan:None, running:false, answer_streaming:false,
             files:vec![FileChange {dir:"src/".into(),name:"a.rs".into(),added:3,removed:1},FileChange {dir:"b/".into(),name:"b.rs".into(),added:2,removed:0}],
             process:Some(awui_view::model::Process {id:"p".into(),label:"Worked for 1s".into(),live:false,steps:vec![Step::Tool(ToolCall::new("e",Kind::Edit,"Edited","src/a.rs").diff(vec![DiffRow {kind:DiffKind::Remove,old:1,new:0,text:"old".into()},DiffRow {kind:DiffKind::Add,old:0,new:1,text:"new".into()}]))]}),
         };

@@ -34,6 +34,11 @@ pub static SPRING_STOPS: [[f32; 2]; 16] = [
 /// The same curve the browser runs: `--spring` over `--dur-spring` (0.38 s).
 pub const SPRING_CURVE: Curve = Curve::tween(0.38, Easing::Piecewise(&SPRING_STOPS));
 
+/// A fold's spring is the web's open spring: 0.38 s, bounce 0.3 (`--spring`, a slight
+/// over-turn and a few pixels of give), quicker than the panel edge's full curve.
+pub const FOLD_SPRING: Spring = Spring::new(0.30, 0.30);
+/// A fold shuts on the web's close: `SHUT_MS`'s 260 ms, the same give, then still.
+pub const FOLD_CLOSE: Spring = Spring::new(0.20, 0.30);
 /// The same oscillator as a physics spring, for layout edges that must retarget with velocity.
 ///
 /// awui's token is damping 0.72 sampled with an initial-velocity kick, so a plain
