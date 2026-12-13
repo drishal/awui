@@ -3137,7 +3137,7 @@ pub(crate) async fn send_message(
     // Steering and a follow-up are prompts inside or after a run, not new turns: a chat takes
     // them through its own queue, and a harness without one says so.
     if mode != "normal" {
-        match chat.send_mode(&text, &mode).await {
+        match chat.send_mode_with_images(&text, &mode, std::mem::take(&mut images)).await {
             Ok(()) => {
                 state.chats().announce(&chat);
                 return (StatusCode::ACCEPTED, Json(json!({ "accepted": true, "mode": mode }))).into_response();

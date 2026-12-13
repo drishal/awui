@@ -492,6 +492,13 @@ impl LiveChat for DshChat {
                 state.send(HarnessEvent::Settled);
                 return;
             }
+            if !images.is_empty() && !state.images.load(Ordering::SeqCst) {
+                let message = "This DeepSeek Harness build cannot take images".to_string();
+                state.send(HarnessEvent::Rejected { message: message.clone() });
+                state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: message });
+                state.send(HarnessEvent::Settled);
+                return;
+            }
             let blocks = match crate::acp::prompt_blocks(&text, &images) {
                 Ok(blocks) => blocks,
                 Err(message) => {
@@ -930,6 +937,18 @@ mod live {
         chat.send_with_images("invalid",vec![json!({"type":"image","id":"missing-ref","mimeType":"image/png"})]);
         scene.wait(||chat.items().iter().any(|item|item["text"]=="an attached image is missing"),8).await;
         assert_eq!(scene.record("promptBlocks").len(),1,"an unresolved stored image must not reach the prompt");
+        chat.dispose("done");
+    }
+
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn a_reference_only_attachment_obeys_the_initial_image_capability() {
+        let scene = Scene::new(&[("AWUI_DSH_FLOW","0")]);
+        let chat = scene.open();
+        scene.wait(||chat.session_id().is_some(),8).await;
+        let reference = awui_core::image_store::remember_image("image/jpeg", "aRVSVDI=").expect("stored fixture image");
+        chat.send_with_images("the ref must be refused",vec![reference]);
+        scene.wait(||chat.items().iter().any(|item|item["text"]=="This DeepSeek Harness build cannot take images"),8).await;
+        assert!(scene.record("promptBlocks").is_empty(), "the build's no-images declaration means no reference may reach ACP");
         chat.dispose("done");
     }
 

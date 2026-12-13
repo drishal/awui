@@ -261,6 +261,14 @@ impl LiveChat for AcpChat{
             if shared.native_id.lock().unwrap().is_empty() { shared.ready.notified().await; }
             let session = shared.native_id.lock().unwrap().clone();
             if session.is_empty() { shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "ACP has no session".into() }); shared.send(HarnessEvent::Settled); return }
+            // The browser route always sends stored refs, not the inline data the probe reads.
+            if !images.is_empty() && !shared.probe.lock().unwrap().image {
+                let message = format!("{} cannot take images in this build", shared.display);
+                shared.send(HarnessEvent::Rejected { message: message.clone() });
+                shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: message });
+                shared.send(HarnessEvent::Settled);
+                return;
+            }
             let blocks = match prompt_blocks(&text, &images) {
                 Ok(blocks) => blocks,
                 Err(message) => {
@@ -301,6 +309,27 @@ mod tests {
     #[test]fn modes_are_bounded_in_the_config(){let modes=modes_from(&json!({"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask"},{"id":"yolo","name":"Auto"}]})).unwrap();assert_eq!(modes["current"],"default");assert_eq!(modes["available"].as_array().unwrap().len(),2);}
     #[test]fn grouped_flat_options_become_one_model_list(){let map=options_from(&json!([{"id":"model","category":"model","currentValue":"a","options":[{"group":"x","options":[{"value":"a","name":"A"}]},{"options":[{"value":"b"}]}]},{"id":"verbose","type":"boolean","currentValue":true}]));assert_eq!(models_from(&map,"x").iter().map(|m|m["key"].as_str().unwrap()).collect::<Vec<_>>(),["a","b"]);}
     #[tokio::test]async fn the_scripted_agent_completes_a_full_session_and_resume(){let fixture=extension_file("../tests/fixtures/fake-acp.mjs");assert!(fixture.exists());let scratch=crate::testing::Scratch::new("acp-full");let state=scratch.path.join("state.json");let adapter=AcpAdapter::configured("acp","Fake ACP","node",vec![fixture.to_string_lossy().to_string()],vec![("FAKE_ACP_STATE".into(),state.to_string_lossy().to_string())],None,scratch.path.clone(),scratch.path.join("state"));let(chats,workspace)=(crate::chats::Chats::new(),awui_core::workspaces::WorkspaceInfo{id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(),direnv:None});let chat=chats.create(&adapter,workspace.clone());chat.send("tool diff");let end=std::time::Instant::now()+std::time::Duration::from_secs(10);while chat.status()!=crate::chats::Status::Idle&&std::time::Instant::now()<end{tokio::time::sleep(std::time::Duration::from_millis(20)).await;}assert_eq!(chat.status(),crate::chats::Status::Idle);let tools=chat.items().into_iter().filter(|i|i["kind"]=="tool").collect::<Vec<_>>();assert_eq!(tools.len(),2);assert_eq!(tools[0]["category"],"read");assert_eq!(tools[1]["category"],"edit");assert_eq!(tools[1]["diffStat"]["added"],1);let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();let(live,mut events)=adapter.open(Some(&native),&scratch.path,crate::types::OpenChat::default());assert_eq!(live.native_id(),native);let end=std::time::Instant::now()+std::time::Duration::from_secs(5);while std::time::Instant::now()<end{match events.try_recv(){Ok(HarnessEvent::Session{native_id})=>{assert_eq!(native_id,native);break},Ok(_)=>{},Err(tokio::sync::mpsc::error::TryRecvError::Empty)=>tokio::time::sleep(std::time::Duration::from_millis(20)).await,Err(_)=>panic!("closed")}}let history=live.history();assert!(history.iter().any(|i|i["text"]=="first answer"));}
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reference_only_attachment_obeys_the_initial_image_capability() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-ref-image");
+        let state = scratch.path.join("state.json");
+        // This agent advertises no image capability. Browser routes store refs, not inline bytes.
+        let adapter = AcpAdapter::configured("acp","Fake ACP","node",vec![fixture.to_string_lossy().to_string()],vec![("FAKE_ACP_STATE".into(),state.to_string_lossy().to_string()),("FAKE_ACP_NO_LOAD".into(),"1".into())],None,scratch.path.clone(),scratch.path.join("state"));
+        let (chats,workspace) = (crate::chats::Chats::new(),awui_core::workspaces::WorkspaceInfo{id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(),direnv:None});
+        let chat = chats.create(&adapter,workspace.clone());
+        let end = std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while chat.session_id().is_none() && std::time::Instant::now()<end { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        assert!(chat.session_id().is_some());
+        let reference = awui_core::image_store::remember_image("image/jpeg", "aRVSVDI=").expect("stored fixture image");
+        chat.send_with_images("the ref must be refused",vec![reference]);
+        while !chat.items().iter().any(|item|item["text"]=="Fake ACP cannot take images in this build") && std::time::Instant::now()<end { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        assert!(chat.items().iter().any(|item|item["text"]=="Fake ACP cannot take images in this build"), "the build's lack of image capability is respected even for stored refs");
+        let received = std::fs::read(&state).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value|value.get("promptBlocks").and_then(Value::as_array).cloned()).unwrap_or_default();
+        assert!(received.is_empty(), "no attachment appears through the missing capability bypass: {received:?}");
+        chat.dispose("done");
+    }
+
     #[tokio::test]
     async fn prompt_images_are_inline_acp_blocks_and_missing_images_reject() {
         let fixture = extension_file("../tests/fixtures/fake-acp.mjs");

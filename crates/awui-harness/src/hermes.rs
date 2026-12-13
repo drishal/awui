@@ -1176,6 +1176,40 @@ impl LiveChat for HermesChat {
         let _ = self.request("session.interrupt", json!({ "session_id": id }));
     }
 
+    fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool {
+        if images.is_empty() { return self.steer(text); }
+        self.wait_ready();
+        let Some(id) = self.runtime() else { return false };
+        let uploads = images.iter().map(Self::attachment_upload).collect::<Result<Vec<_>,_>>();
+        let Ok(uploads) = uploads else {
+            self.emit(HarnessEvent::Rejected { message: "an attached image is missing".into() });
+            self.notice(NoticeLevel::Error, "an attached image is missing");
+            return false;
+        };
+        // A steer is not an ordinary new prompt. Attach the images to this live session first,
+        // then do the same text steer as the web. Never turn a failure into a text-only steer.
+        for ((data, filename), _image) in uploads.into_iter().zip(&images) {
+            if let Err(error) = self.request("image.attach_bytes", json!({ "session_id": id, "content_base64": data, "filename": filename })) {
+                self.notice(NoticeLevel::Error, error.message);
+                return false;
+            }
+        }
+        let declined = match self.request("session.steer", json!({ "session_id": id, "text": text })) {
+            Ok(result) => str_of(result.get("status")) != "queued",
+            Err(error) => {
+                self.notice(NoticeLevel::Error, error.message);
+                return false;
+            }
+        };
+        if declined {
+            self.notice(NoticeLevel::Warning, "Could not steer with the attachments. The turn moved on; the images were not lost in a text-only prompt.");
+            return false;
+        }
+        let refs: Vec<Value> = images;
+        self.emit(HarnessEvent::UserMessage { text, image_count: Some(refs.len() as u32), images: refs, source: None, interjected: true });
+        true
+    }
+
     fn steer(&self, text: String) -> bool {
         // The first prompt marks the run before the adapter's create handshake answers. Steer
         // belongs to that live turn, so it must not mistake the absent runtime id for no session.
@@ -2102,6 +2136,7 @@ impl LiveChat for ChatHolder {
     }
     fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<Value>) { self.0.prompt_with_images(text, source, images) }
     fn stop(&self) { self.0.stop() }
+    fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool { self.0.steer_with_images(text, images) }
     fn steer(&self, text: String) -> bool { self.0.steer(text) }
     fn follow_up(&self, text: String) -> bool { self.0.follow_up(text) }
     fn rewind(&self, turn: u64, text: String) -> bool { self.0.rewind(turn, text) }
@@ -2549,6 +2584,30 @@ mod tests {
         assert_eq!(str_of(tool.get("name")), "terminal");
         assert_eq!(str_of(tool.get("toolKind")), "test");
         assert!(str_of(tool.get("output")).contains("Tests  8 passed (8)"), "the envelope's output was read");
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_steer_uploads_then_uses_hermes_steer_with_its_refs_intact() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-image-steer");
+        let state = scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        chat.send("hold please");
+        assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Running, 15_000), "fixture could not hold {:?}", chat.items());
+        let reference = awui_core::image_store::remember_image("image/jpeg", "aRVSVDI=").expect("stored fixture image");
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(4), chat.send_mode_with_images("use this image in the current run", "steer", vec![reference.clone()])).await.expect("steer timeout").is_ok());
+        let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(recorded["submits"].as_array().unwrap().iter().filter(|submit|submit["type"] == "image").count(), 1, "one image upload precedes the steer");
+        assert_eq!(recorded["steers"][0]["text"], "use this image in the current run", "the steer text also arrives: {recorded}");
+        assert_eq!(recorded["steers"][0]["status"], "queued", "the steer was accepted: {recorded}");
+        let users: Vec<Value> = chat.items().into_iter().filter(|item| item["kind"] == "user").collect();
+        assert_eq!(users.len(), 2, "only one interjection belongs to the steer: {users:?}");
+        assert_eq!(users[0]["text"], "hold please");
+        assert_eq!(users[1]["text"], "use this image in the current run");
+        assert_eq!(users[1]["interjected"], true);
+        assert_eq!(users[1]["images"], serde_json::Value::Array(vec![reference.clone()]), "the stored ref stays intact on the interjected row: {users:?}");
+        assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000), "the held turn settles after the accepted steer: {:?}", chat.items());
         chat.dispose("test");
     }
 
