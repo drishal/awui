@@ -124,6 +124,41 @@ fn the_collapsed_rail_has_a_working_theme_toggle() {
     assert_ne!(rt.state.theme.bg, background);
 }
 
+#[test]
+fn settings_search_filters_the_rail_and_opens_the_matching_section() {
+    let mut s = State::new();
+    s.settings.open = true;
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click("settings-search");
+    rt.key(rune::KeyEvent { key: rune::Key::Text("computers".into()), mods: rune::Mods::default() });
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.search.text, "computers");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("section-computers")));
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("section-look")));
+    rt.click_by_role("tab", "Computers");
+    let selected = rt.state.settings.section;
+    rt.update(|s, _| s.settings.search.text = "appearance".into());
+    rt.frame(0.0);
+    rt.frame(0.5);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("section-look")));
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("section-computers")));
+    rt.click_by_role("tab", "Appearance");
+    assert_ne!(rt.state.settings.section, selected);
+    rt.update(|s, _| s.settings.search.text.clear());
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("section-computers")));
+    rt.update(|s, _| s.settings.search.text = "no-such-section".into());
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("Nothing matches"))));
+    assert!(rt.state.settings.open);
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(0.0);
+    assert!(rt.state.settings.search.text.is_empty());
+    assert!(rt.state.settings.open);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("section-look")));
+}
+
 
 #[test]
 fn unified_options_group_paginate_focus_and_return_to_classic() {

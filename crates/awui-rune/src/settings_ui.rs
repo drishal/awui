@@ -43,6 +43,7 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
 pub struct SettingsState {
     pub open: bool,
     pub section: usize,
+    pub search: TextEdit,
     pub light: bool,
     /// The server's settings and the edits over them; `None` until read (or with no server, where the sample stands in).
     pub draft: Option<SettingsDraft>,
@@ -191,7 +192,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
+        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
     }
 }
 
@@ -909,64 +910,26 @@ pub(crate) fn section_opened(s: &mut State) {
 
 fn rail(s: &State) -> El {
     let t = &s.theme;
-    let at = s.settings.section.min(SECTIONS.len() - 1);
+    let query = s.settings.search.text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let matched = SECTIONS.iter().enumerate().filter(|(_, (_, label, _))| query.split_whitespace().all(|word| label.to_lowercase().contains(word))).map(|(index, _)| index).collect::<Vec<_>>();
+    let at = if matched.contains(&s.settings.section) { s.settings.section.min(SECTIONS.len() - 1) } else { 0 };
     let mut list = col().key("settings-rail-list").w_full().gap(ITEM_GAP);
-    // The open section's face is one element that glides to its row (the web's SlidingIndicator): raised under a hairline.
-    list = list.child(
-        el()
-            .key("settings-face")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h(ITEM_H)
-            .radius(8.0)
-            .fill(t.raised())
-            .border(1.0, t.hairline())
-            .offset(0.0, at as f32 * (ITEM_H + ITEM_GAP))
-            .motion(theme::SPRING),
-    );
-    for (i, (key, label, glyph)) in SECTIONS.iter().enumerate() {
+    // The indicator belongs to the displayed section, not to the section's former position in a filtered list.
+    if matched.contains(&s.settings.section) { list = list.child(el().key("settings-face").absolute(0.0, 0.0).w_full().h(ITEM_H).radius(8.0).fill(t.raised()).border(1.0, t.hairline()).offset(0.0, matched.iter().position(|index| *index == at).unwrap_or(0) as f32 * (ITEM_H + ITEM_GAP)).motion(theme::SPRING)); }
+    for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| query.is_empty() || matched.contains(index)) {
         let on = i == at;
-        list = list.child(
-            row()
-                .key(format!("section-{key}"))
-                .role("tab")
-                .label(label.to_string())
-                .focusable(true)
-                .w_full()
-                .h(ITEM_H)
-                .px(12.0)
-                .gap(8.0)
-                .radius(8.0)
-                .center_y()
-                .hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
-                .on_press(move |s: &mut State| {
-                    s.settings.section = i;
-                    section_opened(s);
-                })
-                .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }))
-                .child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 })),
-        );
+        list = list.child(row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
+            .on_press(move |s: &mut State| { s.settings.section = i; section_opened(s); })
+            .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }))
+            .child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 })));
     }
-    col()
-        .key("settings-rail")
-        .w(RAIL_W)
-        .h_full()
-        .px(12.0)
-        .py(16.0)
-        .gap(12.0)
-        .child(
-            row()
-                .key("settings-search")
-                .w_full()
-                .h(34.0)
-                .px(10.0)
-                .gap(8.0)
-                .radius(10.0)
-                .center_y()
-                .fill(t.hover())
-                .child(icon("g", icons::SEARCH, 14.0, t.muted))
-                .child(text("Search settings").font(theme::small()).color(t.muted)),
-        )
+    if !query.is_empty() && matched.is_empty() {
+        list = list.child(text(format!("Nothing matches “{}”", s.settings.search.text.trim())).font(theme::small()).color(t.muted).px(12.0).py(8.0));
+    }
+    col().key("settings-rail").w(RAIL_W).h_full().px(12.0).py(16.0).gap(12.0)
+        .child(row().w_full().h(34.0).px(10.0).gap(8.0).radius(10.0).center_y().fill(t.hover()).child(icon("g", icons::SEARCH, 14.0, t.muted)).child(
+            TextInput::new(&s.settings.search).label("Search settings").plain().width(None).placeholder("Search settings").text_style(theme::small()).on_edit(|s: &mut State| &mut s.settings.search).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| { if key.key == rune::Key::Escape && !s.settings.search.text.is_empty() { s.settings.search.text.clear(); true } else { false } }).build(&s.kit).key("settings-search")
+        ))
         .child(list)
 }
 
