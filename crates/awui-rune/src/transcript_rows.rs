@@ -183,6 +183,12 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
     std::hash::Hasher::finish(&hasher)
 }
 
+/// The tail row's height: the dock's measured height plus the list's own 8 px, so the last
+/// line can always be scrolled clear of the floating composer (the legacy path's reserve).
+fn tail_h() -> f32 {
+    rune::memo::layout_with("dock", |r| r[3]).unwrap_or(crate::ui::DOCK_H_GUESS) + 8.0
+}
+
 /// Construct the lazy-source column for the existing `real_transcript` scroller. Rune owns the
 /// column's child list; the composer reservation and the scroller's key stay unchanged. Both
 /// closures get the window's state, so they capture nothing borrowed: each rebuilds the
@@ -194,13 +200,13 @@ pub(crate) fn element(s: &State) -> rune::El {
     // default spec capped height changes at 690pt/s, so text below a folding card crawled
     // long after the fold edge landed. Rows arrive whole (below) and this spring is near-
     // instant, so a row's presented height tracks its measured height frame for frame.
-    col().key("turns").w_full().max_w(crate::ui::CHAT_COL).gap(26.0).growth(GrowthSpec { spring: rune::Spring::new(0.08, 0.0), edge: rune::edge::FEATHER })
+    col().key("turns").w_full().max_w(crate::ui::chat_col(s)).gap(26.0).growth(GrowthSpec { spring: rune::Spring::new(0.08, 0.0), edge: rune::edge::FEATHER })
         .virtual_rows(count, 96.0,
             |s: &State, i| s.transcript_rows().key_at(i),
             |s: &State, i| {
                 let source = s.transcript_rows();
                 let Some((turn_index, part)) = source.row(i) else { return el() };
-                if part == Part::Tail { return el().key("transcript-tail").w_full().h(8.0); }
+                if part == Part::Tail { return el().key("transcript-tail").w_full().h(tail_h()); }
                 let Some(turn) = source.turns.get(turn_index) else { return el() };
                 let version = source.row_version(turn_index, part);
                 let key = part.inner_key(turn);
@@ -211,7 +217,9 @@ pub(crate) fn element(s: &State) -> rune::El {
                 }).arrives_whole()
             })
         .virtual_rows_version(keys_version)
-        .virtual_row_estimates(|s: &State, i| s.transcript_rows().estimate_at(i))
+        .virtual_row_estimates(|s: &State, i| {
+            if s.transcript_rows().row(i).map(|(_, part)| part) == Some(Part::Tail) { tail_h() } else { s.transcript_rows().estimate_at(i) }
+        })
         .virtual_row_estimates_version(keys_version)
         .virtual_overscan(0.5, 0.25)
         .on_visible_rows(|_s: &mut State, _range| false)
@@ -361,7 +369,9 @@ mod tests {
 
     #[test]
     fn an_opened_run_unfurls_instead_of_cutting() {
-        let steps: Vec<_> = (0..60).map(|i| crate::model::Step::Tool(
+        // Twelve steps keep the open card inside the 800px window: taller, its bottom is
+        // below the fold, where a shutting glide lands at once by design (fold_limit).
+        let steps: Vec<_> = (0..12).map(|i| crate::model::Step::Tool(
             crate::model::ToolCall::new(&format!("t{i}"), crate::model::Kind::Read, "Read", "README.md"),
         )).collect();
         let turn = crate::model::Turn {
@@ -383,7 +393,7 @@ mod tests {
         rt.frame(0.0);
         let height = |rt: &rune::Runtime<_>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("proc-p1")).map(|e| e.rect[3]).unwrap();
         let closed = height(&rt);
-        rt.update(|s, tx| { s.open.insert("proc-p1".into()); tx.keep_on_screen("proc-p1-head".to_string()); });
+        rt.update(|s, _tx| { s.open.insert("proc-p1".into()); });
         rt.frame(1.0 / 120.0);
         for _ in 0..6 { rt.frame(1.0 / 120.0); }
         let mid = height(&rt);
@@ -424,7 +434,7 @@ mod tests {
         for _ in 0..140 { rt.frame(1.0 / 120.0); }
         let height = |rt: &rune::Runtime<_>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[3]).unwrap();
         let closed = height(&rt, "call-t0");
-        rt.update(|s, tx| { s.open.insert("call-t0".into()); tx.keep_on_screen("call-t0-head".to_string()); });
+        rt.update(|s, _tx| { s.open.insert("call-t0".into()); });
         rt.frame(1.0 / 120.0);
         for _ in 0..6 { rt.frame(1.0 / 120.0); }
         let mid = height(&rt, "call-t0");
@@ -469,7 +479,7 @@ mod tests {
         for _ in 0..30 { rt.frame(1.0 / 120.0); }
         let h = |rt: &rune::Runtime<_>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[3]).unwrap_or(-1.0);
         let y = |rt: &rune::Runtime<_>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]).unwrap_or(-1.0);
-        rt.update(|s, tx| { s.open.insert("proc-p1".into()); tx.keep_on_screen("proc-p1-head".to_string()); });
+        rt.update(|s, _tx| { s.open.insert("proc-p1".into()); });
         rt.frame(1.0 / 120.0);
         let mut open = Vec::new();
         let mut ans_y = Vec::new();
@@ -482,13 +492,62 @@ mod tests {
         assert!(settle(&shut) <= 32, "the card shuts inside the web's 260 ms: settled at frame {}", settle(&shut));
         rt.update(|s, _tx| { s.open.insert("proc-p1".into()); });
         for _ in 0..48 { rt.frame(1.0 / 120.0); }
-        rt.update(|s, tx| { s.open.insert("call-t0".into()); tx.keep_on_screen("call-t0-head".to_string()); });
+        rt.update(|s, _tx| { s.open.insert("call-t0".into()); });
         rt.frame(1.0 / 120.0);
         let mut call = Vec::new();
         let mut below_y = Vec::new();
         for _ in 0..48 { rt.frame(1.0 / 120.0); call.push(h(&rt, "call-t0")); below_y.push(y(&rt, "call-t1")); }
         assert!(settle(&call) <= 19, "a call row opens on the web's clock, not the steps stack's streaming cap: settled at frame {}", settle(&call));
         assert!(settle(&below_y) <= 19, "the row below a call lands with the fold edge: settled at frame {}", settle(&below_y));
+    }
+
+    #[test]
+    fn a_long_thought_unfolds_on_the_spring_not_the_streaming_cap() {
+        // A ~2.3k px thought unfolded at the steps stack's velocity cap (960pt/s) for over
+        // two seconds when only the row carried the glide: the wrapper inside it, a plain
+        // child of the row, was paced by the row's own stack. Both glides now spring in
+        // parallel, so even a tall fold lands inside the web's 0.38 s.
+        let long = "The nix eval failed due to something odd with the fsmonitor socket, so count from the lock file instead. ".repeat(160);
+        let steps = vec![
+            crate::model::Step::Thought { id: "t-long-thought".into(), text: long, secs: 0.0 },
+            crate::model::Step::Tool(crate::model::ToolCall::new("t1", crate::model::Kind::Read, "Read", "README.md")),
+        ];
+        let turn = crate::model::Turn {
+            id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
+            process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            files: Vec::new(), plan: None, running: false, answer_streaming: false,
+        };
+        let turns = vec![turn];
+        let mut s = crate::State::new();
+        s.ledger.merge(&mut s.turns_drawn, &turns);
+        s.turns = turns;
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "measure", serde_json::json!({
+            "chatId": "measure", "harnessId": "fake", "status": "idle", "title": "measure",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..30 { rt.frame(1.0 / 120.0); }
+        rt.update(|s, _tx| { s.open.insert("proc-p1".into()); });
+        for _ in 0..48 { rt.frame(1.0 / 120.0); }
+        let h = |rt: &rune::Runtime<_>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[3]).unwrap_or(-1.0);
+        rt.update(|s, _tx| { s.open.insert("thought-t-long-thought".into()); });
+        let mut heights = Vec::new();
+        for _ in 0..48 {
+            rt.frame(1.0 / 120.0);
+            heights.push(h(&rt, "thought-t-long-thought"));
+        }
+        let settle = heights.iter().rposition(|v| (*v - heights[47]).abs() > 0.5).map(|i| i + 1).unwrap_or(heights.len());
+        assert!(heights[47] > 300.0 && heights[47] < 500.0, "the body caps at the web's 360px inside its own scroll: final {}", heights[47]);
+        assert!(settle <= 24, "a long thought opens on the spring, not the cap crawl: settled at frame {settle}");
+        rt.update(|s, _tx| { s.toggle("thought-t-long-thought"); });
+        let mut shut = Vec::new();
+        for _ in 0..48 { rt.frame(1.0 / 120.0); shut.push(h(&rt, "thought-t-long-thought")); }
+        let shut_settle = shut.iter().rposition(|v| (*v - shut[47]).abs() > 0.5).map(|i| i + 1).unwrap_or(shut.len());
+        assert!(shut[47] < 60.0, "folded shut again: final {}", shut[47]);
+        assert!(shut_settle <= 32, "folding down lands inside the web's 260ms shut: settled at frame {shut_settle}");
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub const DOWNLOAD: Glyph = Glyph { stroke: "M8 2.75v7.5M4.75 7L8 10.25 11.25 7M
 pub const STOP: Glyph = Glyph { stroke: "", fill: "M5.75 4.25h4.5a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1 -1.5 1.5h-4.5a1.5 1.5 0 0 1 -1.5 -1.5v-4.5a1.5 1.5 0 0 1 1.5 -1.5z" };
 /// `IconCopy`.
 pub const COPY: Glyph = Glyph { stroke: "M7 5.25h5a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1 -1.75 1.75h-5a1.75 1.75 0 0 1 -1.75 -1.75v-5a1.75 1.75 0 0 1 1.75 -1.75zM10.75 5.25V3.75a1.5 1.5 0 00-1.5-1.5h-5a1.5 1.5 0 00-1.5 1.5v5a1.5 1.5 0 001.5 1.5h1.5", fill: "" };
+/// Expand to full: corner brackets with diagonal arrows leaving the centre.
+pub const EXPAND: Glyph = Glyph { stroke: "M6.5 3H3v3.5M3 3l3.5 3.5M9.5 3H13v3.5M13 3L9.5 6.5M6.5 13H3v-3.5M3 13l3.5-3.5M9.5 13H13v-3.5M13 13l-3.5-3.5", fill: "" };
 /// `IconFork`.
 pub const FORK: Glyph = Glyph { stroke: "M4.25 4.5v7M2.5 12.5a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0M10 4.5a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0M11.75 6.25a6.25 6.25 0 0 1-6.25 6.25", fill: "" };
 /// `IconPin`.

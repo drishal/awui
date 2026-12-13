@@ -18,7 +18,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icons};
 use crate::State;
 use crate::transcript_rows;
-use crate::ui::CHAT_COL;
+use crate::ui::chat_col;
 use awui_view::computers::RunLink;
 
 /// The glyph and the hue a kind's row wears (`tool-card.css`, "Tool rows by category").
@@ -52,7 +52,7 @@ fn arrive() -> Transition {
 /// [`transcript_rows::element`] instead (Rune's index-built lazy rows); this eager column
 /// remains the demo transcript's own (`ui.rs::transcript`), whose turns have no record.
 pub fn turns(s: &State) -> El {
-    let mut col_ = col().key("turns").w_full().max_w(CHAT_COL).gap(26.0).growth(GrowthSpec::default());
+    let mut col_ = col().key("turns").w_full().max_w(chat_col(s)).gap(26.0).growth(GrowthSpec::default());
     for turn_ in &s.turns {
         col_ = col_.child(turn(s, turn_));
     }
@@ -232,7 +232,7 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         .hover(th.hover());
     if !p.live {
         let toggle_key = key.clone();
-        head = head.on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); });
+        head = head.on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); });
     }
     if !open {
         head = head.child(kind_stack(s, t, p));
@@ -257,7 +257,7 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         .border(1.0, th.hairline())
         .growth(GrowthSpec::default())
         .child(head);
-    card = card.child(fold_body(s, &key, open, true, None, || {
+    card = card.child(fold_body(s, &key, open, None, || {
         // A run can hold hundreds of calls; mount its tail until the person asks for all of
         // them, so one open card never lays out a whole run on every frame.
         let total = p.steps.len();
@@ -312,19 +312,17 @@ fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
 /// measured height then follows the glide instead of snapping). The contents mount only while
 /// open and enter on the web's unfurl (a 10 px rise on `--spring`, a fade on the quick enter
 /// clock); closing unmounts them on the shut curve while the wrapper glides back. The parent
-/// must clip. `glide` is false for rows inside the steps stack: there the row itself carries
-/// the fold glide, or the stack's streaming caps would pace the wrapper's glide at their
-/// velocity limit and the fold would crawl.
-fn fold_body(s: &State, key: &str, open: bool, glide: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
+/// must clip. The wrapper always glides: inside a step row the row carries its own fold glide
+/// too (both on the same spring, in parallel), or the row's stack would pace this wrapper —
+/// a plain child of the row — at its streaming velocity cap and tall folds would crawl.
+fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
     let t = &s.theme;
     let mut body = col()
         .key(format!("{key}-body"))
         .w_full()
         .clip_rounded(12.0)
-        .h(if open { f32::NAN } else { 0.0 });
-    if glide {
-        body = body.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
-    }
+        .h(if open { f32::NAN } else { 0.0 })
+        .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     if open {
         let mut inner = col().w_full().gap(5.0).transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE).transition_opacity_motion(theme::ENTER, theme::LEAVE);
         if inset.is_none() {
@@ -400,7 +398,7 @@ fn working_rays(t: &Theme, spinning: bool) -> El {
 fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
     match step {
         Step::Tool(call) => tool_row(s, t, p, call),
-        Step::Thought { id, text: body, secs } => thought_row(s, id, body, *secs),
+        Step::Thought { id, text: body, secs } => thought_row(s, id, body, *secs, p.live && i + 1 == p.steps.len()),
         Step::Agents { id, title, runs, .. } => agents_block(s, id, title, runs),
         Step::Waiting { id, text: body } => waiting_row(s, id, body),
         Step::Settled { id, text: body, approved } => settled_row(s, id, body, *approved, i),
@@ -471,7 +469,7 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
     // Every row opens, as the web's do: a call with no output yet shows its own sentence in full.
     let toggle_key = key.clone();
     head = head
-        .on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); })
+        .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); })
         .child(chevron(format!("{key}-chev"), open, th, true));
 
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default());
@@ -488,7 +486,7 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
         r = r.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(33.0).fill(th.accent));
     }
     r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
-    r = r.child(fold_body(s, &key, open, false, None, || crate::tool_body::body(s, t, c)));
+    r = r.child(fold_body(s, &key, open, None, || crate::tool_body::body(s, t, c)));
     r
 }
 
@@ -571,15 +569,18 @@ pub(crate) fn output_block_with_action(s: &State, c: &ToolCall, out: &str) -> El
             wrap = wrap.child(output_line(t, &format!("out-tail-{i}"), line));
         }
     }
-    let id = c.id.clone();
-    wrap = wrap.child(row().gap(8.0).center_y()
-        .child(copy_text_button(s, format!("output-copy-{}", c.id), "Copy output", "Copied", out.to_string()))
-        .child(row().key(format!("output-open-{}", c.id)).role("button").label("Show full output").focusable(true).h(28.0).px(12.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
-            .on_press(move |s: &mut State| s.output_full = Some(id.clone()))
-            .child(text("Show full output").font(theme::small()).color(t.muted))));
-    let boxed = col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(1.0).child(wrap);
-    if out.is_empty() { return boxed.child(text("No output yet").font(theme::small()).color(t.muted)); }
-    boxed
+    if out.is_empty() {
+        return col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).child(text("No output yet").font(theme::small()).color(t.muted));
+    }
+    // Copy and the full-output sheet sit at the box's top right as icon buttons, so the
+    // output itself keeps the whole width and the box reads compact.
+    let mut head = row().key("output-actions").w_full().gap(4.0).center_y().child(el().grow(1.0));
+    head = head.child(copy_icon(s, format!("output-copy-{}", c.id), icons::COPY, "Copy output", "Copied", out.to_string()));
+    if tail > 0 {
+        let oid = c.id.clone();
+        head = head.child(crate::ui::icon_button(format!("output-open-{oid}"), icons::EXPAND, "Show full output", t.muted, t).on_press(move |s: &mut State| s.output_full = Some(oid.clone())));
+    }
+    col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(6.0).child(head).child(wrap)
 }
 
 fn output_line(t: &Theme, key: &str, line: &str) -> El {
@@ -622,7 +623,7 @@ pub(crate) fn diff(t: &Theme, rows: &[DiffRow]) -> El {
     block
 }
 
-fn thought_row(s: &State, id: &str, body: &str, secs: f32) -> El {
+fn thought_row(s: &State, id: &str, body: &str, secs: f32, streaming: bool) -> El {
     let th = &s.theme;
     let key = format!("thought-{id}");
     let open = s.is_open(&key);
@@ -642,7 +643,7 @@ fn thought_row(s: &State, id: &str, body: &str, secs: f32) -> El {
         .expanded(open)
         .focusable(true)
         .hover(th.hover())
-        .on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); })
+        .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); })
         .child(el().w(14.0).h(14.0).child(icon("lead", icons::SPARK, 14.0, th.thinking)))
         .child(text("Thought").font(theme::small()).color(th.text))
         .child(text("·").font(theme::small()).color(th.muted));
@@ -656,8 +657,16 @@ fn thought_row(s: &State, id: &str, body: &str, secs: f32) -> El {
         .child(chevron(format!("{key}-chev"), open, th, true));
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
     r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
-    r = r.child(fold_body(s, &key, open, false, Some((34.0, 12.0, 10.0)), || {
-        text(body).font(theme::small()).color(th.text_2).wrap()
+    r = r.child(fold_body(s, &key, open, Some((34.0, 12.0, 10.0)), || {
+        // Capped like the web's .thought-body (360px, scrolling inside): fold travel stays
+        // short in both directions however long the thought runs, and a streaming thought
+        // follows its newest words at the bottom (the web's follow rule).
+        col()
+            .key(format!("{key}-body-scroll"))
+            .w_full()
+            .max_h(360.0)
+            .scroll(rune::ScrollSpec { stick_bottom: streaming })
+            .child(text(body).font(theme::small()).color(th.text_2).wrap())
     }));
     r
 }
@@ -684,7 +693,7 @@ fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) -> El {
         .expanded(open)
         .focusable(true)
         .hover(th.hover())
-        .on_press(move |st: &mut State, tx: &mut rune::Tx| { st.toggle(&toggle_key); tx.keep_on_screen(format!("{toggle_key}-head")); })
+        .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); })
         .child(el().w(14.0).h(14.0).child(icon("lead", icons::AGENTS, 14.0, th.thinking)))
         .child(text(title).font(theme::small()).color(th.text).truncate())
         .child(el().grow(1.0))
@@ -692,7 +701,7 @@ fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) -> El {
         .child(chevron(format!("{key}-chev"), open, th, true));
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
     r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
-    r = r.child(fold_body(s, &key, open, false, None, || {
+    r = r.child(fold_body(s, &key, open, None, || {
         let mut group = col()
             .key("group-content")
             .w_full()
@@ -1097,7 +1106,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
     el()
         .key(format!("req-{}", r.id))
         .w_full()
-        .max_w(CHAT_COL)
+        .max_w(chat_col(s))
         .radius(16.0)
         .padding(1.0)
         .fill(th.warn.alpha(0.40))
