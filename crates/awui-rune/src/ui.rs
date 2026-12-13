@@ -362,7 +362,7 @@ fn rail(s: &State, layer: &mut Vec<El>) -> El {
                 .child(counts)
                 .child(el().grow(1.0))
                 .child(button("rail-usage", icons::GAUGE, "Usage", t.muted).on_press(|s: &mut State| s.open_usage()))
-                .child(button("rail-theme", icons::PALETTE, "Theme", t.muted))
+                .child(button("rail-theme", icons::PALETTE, "Theme: switch light or dark", t.muted).on_press(|s: &mut State| { let light = !s.settings.light; s.settings.light = light; s.set_scheme(light); s.prefs.set_flag("lightTheme", light); }))
                 .child(button("rail-settings", icons::SETTINGS, "Settings", t.muted).on_press(|s: &mut State| s.open_settings())),
         )
         .child(el().w(1.0).h_full().fill(t.hairline()))

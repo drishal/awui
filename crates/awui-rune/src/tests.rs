@@ -108,6 +108,22 @@ fn sidebar_resize_matches_web_bounds_and_reset() {
     assert_eq!(rt.elements().iter().find(|e| e.key.as_deref() == Some("sidebar-resizer")).map(|e| e.rect[0]), Some(340.0));
 }
 
+#[test]
+fn the_collapsed_rail_has_a_working_theme_toggle() {
+    let mut s = State::new();
+    s.sidebar_pref = Some(false);
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("rail-theme") && e.label.as_deref() == Some("Theme: switch light or dark")));
+    let light = rt.state.settings.light;
+    let background = rt.state.theme.bg;
+    rt.click("rail-theme");
+    assert_eq!(rt.state.settings.light, !light);
+    assert_eq!(rt.state.prefs.flag("lightTheme"), !light);
+    rt.frame(0.0);
+    assert_ne!(rt.state.theme.bg, background);
+}
+
 
 #[test]
 fn unified_options_group_paginate_focus_and_return_to_classic() {
