@@ -35,7 +35,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .h(40.0)
         .gap(2.0)
         .center_y()
-        .child(agent_chip(t))
+        .child(agent_chip(s))
         .child(el().grow(1.0))
         .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
         .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse the sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()));
@@ -163,11 +163,17 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
 }
 
 /// The agent this window talks to, with the switcher's chevron: a mark and a name.
-fn agent_chip(t: &Theme) -> El {
+fn agent_chip(s: &State) -> El {
+    let t = &s.theme;
+    if s.prefs.flag("unifiedSessions") {
+        return row().key("agent-app").h(32.0).px(8.0).center_y().child(icon("agent-mark", icons::SPARK, 16.0, t.accent)).child(el().w(8.0)).child(text("awui").font(theme::title()).color(t.text));
+    }
+    let name = s.harnesses.iter().find(|h| h.id == s.nav.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| crate::inbox::harness_name(&s.nav.harness).to_string());
     row()
         .key("agent-switch")
         .role("button")
-        .label("Choose agent: opens Settings, Agents")
+        .label(format!("Choose harness: {name}"))
+        .expanded(s.nav.harness_menu)
         .focusable(true)
         .h(32.0)
         .px(8.0)
@@ -175,10 +181,30 @@ fn agent_chip(t: &Theme) -> El {
         .radius(8.0)
         .center_y()
         .hover(t.hover())
-        .on_press(|s: &mut State| { s.open_settings(); s.settings.section = 4; })
+        .on_press(|s: &mut State| s.nav.harness_menu = !s.nav.harness_menu)
         .child(icon("agent-mark", icons::SPARK, 16.0, t.accent))
-        .child(text("awui").font(theme::title()).color(t.text))
+        .child(text(name).font(theme::title()).color(t.text).truncate())
         .child(icon("agent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
+}
+
+/// Scope the classic list and new chat to one harness, as the web's HarnessMenu does.
+pub(crate) fn harness_menu(s: &State) -> El {
+    let t = &s.theme;
+    let mut menu = crate::menus_ui::popup(t, "sidebar-harness-menu", "agent-switch", 252.0).child(row().key("harness-menu-title").w_full().px(10.0).py(6.0).child(text("Choose an agent").font(theme::heading()).color(t.text)));
+    for harness in harnesses(s).into_iter().filter(|h| h.enabled != Some(false)) {
+        let id = harness.id.clone();
+        let reason = if !harness.available { harness.reason.clone().unwrap_or_else(|| "Not available".into()) } else { String::new() };
+        let version = if reason.is_empty() { harness.version.clone().unwrap_or_default() } else { reason.clone() };
+        menu = menu.child(crate::menus_ui::item(t, format!("harness-option-{id}"), &harness.display_name, &version, id == s.nav.harness, move |s: &mut State| {
+            if harness.available { crate::session_nav::choose_harness(s, &id); }
+        }));
+    }
+    rune_kit::popover::anchored(&s.kit, menu, "agent-switch", rune_kit::Placement::BottomStart, 8.0)
+}
+
+fn harnesses(s: &State) -> Vec<awui_client::HarnessStatus> {
+    if s.harnesses.is_empty() { return vec![crate::start_ui::fixture_harness().clone()]; }
+    s.harnesses.clone()
 }
 
 /// A section's head: its mark and name (Needs you's in the warning colour and full text, the others quiet), and the count at

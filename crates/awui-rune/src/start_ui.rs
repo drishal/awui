@@ -521,7 +521,7 @@ impl State {
         match reply {
             StartReply::Bootstrap(result) => match result {
                 Ok((harnesses, workspace, model_prefs)) => {
-                    if let Some(first) = harnesses.first() { self.start.harness = first.id.clone(); }
+                    if let Some(first) = harnesses.iter().find(|h| h.id == self.nav.harness).or_else(|| harnesses.first()) { self.start.harness = first.id.clone(); self.nav.harness = first.id.clone(); }
                     self.model_prefs = model_prefs.clone();
                     self.start.model_prefs = model_prefs;
                     self.start.harnesses = harnesses;

@@ -85,6 +85,47 @@ fn unified_categories_match_web_order_and_each_fold_is_persistent() {
 }
 
 #[test]
+fn classic_navigation_scopes_its_list_and_new_chat_to_the_chosen_harness() {
+    let mut s = State::new();
+    let temp = std::env::temp_dir().join(format!("awui-rune-harness-test-{}", std::process::id()));
+    s.prefs = crate::prefs::Prefs::at(temp.join("prefs.json"));
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "fake-b", "Fake B")];
+    s.sessions.sessions = vec![
+        awui_view::session_groups::ProjectSession { id: "fake:a".into(), harness_id: "fake".into(), workspace_id: "ws".into(), title: "First family".into(), inbox: Some(true), updated_at: Some("2026-12-13T10:00:00Z".into()), ..Default::default() },
+        awui_view::session_groups::ProjectSession { id: "fake-b:b".into(), harness_id: "fake-b".into(), workspace_id: "ws".into(), title: "Second family".into(), inbox: Some(true), updated_at: Some("2026-12-13T10:01:00Z".into()), ..Default::default() },
+    ];
+    s.rows = s.sessions.sessions.iter().map(|session| session_nav::SessionNav::test_row(&s, session)).collect();
+    s.nav.harness = "fake".into();
+    s.opening = None;
+    // The authoritative two-harness overview drives both the classic and unified projections.
+    s.apply_listing(&s.sessions.clone());
+    s.session = None;
+    let shown = |s: &State| session_nav::items(s).into_iter().filter_map(|item| match item { session_nav::ListItem::Session(row) => s.rows.get(row).map(|row| row.id.clone()), _ => None }).collect::<Vec<_>>();
+    assert_eq!(shown(&s), ["fake:a", "fake-b:b"][..1], "classic Recent only draws the selected harness");
+    assert_eq!(awui_view::unified_navigation::inbox_sections(&s.sessions.sessions, wall_ms()).idle.len(), 2, "unified membership is not narrowed by the classic harness choice");
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "a", serde_json::json!({"chatId":"a","harnessId":"fake","items":[],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/workspace/demo","name":"demo"}})));
+    let previous_start = s.start.harness.clone();
+    session_nav::choose_harness(&mut s, "fake-b");
+    assert_eq!(s.start.harness, previous_start, "browsing the harness list must not change an open chat");
+    assert_eq!(shown(&s), ["fake-b:b"], "the selected row is the second harness");
+    assert_eq!(s.prefs.value(session_nav::HARNESS_KEY).as_str(), Some("fake-b"), "the web-compatible harness preference survives a restart");
+    assert!(!s.nav.harness_menu);
+    s.session = None;
+    s.opening = None;
+    session_nav::choose_harness(&mut s, "fake");
+    assert_eq!(s.start.harness, "fake");
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Fake")), "the header names the real harness, not a static awui label");
+    rt.click_by_role("button", "Choose harness: Fake");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("harness-option-fake-b")), "named instances appear in the harness menu");
+    rt.click("harness-option-fake-b");
+    assert!(!rt.state.nav.harness_menu);
+    assert_eq!(rt.state.nav.harness, "fake-b");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Second family")), "the selected harness's session is drawn, not merely selected in the model");
+}
+
+#[test]
 fn a_lone_idle_list_doesnt_claim_a_pointless_section_head() {
     let mut s = State::new();
     s.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id: "idle@1".into(), harness_id: "fake".into(), workspace_id: "w".into(), title: "idle".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), inbox: Some(true), ..Default::default() }];

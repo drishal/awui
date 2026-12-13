@@ -1346,6 +1346,7 @@ impl State {
     }
 
     fn close_pops(&mut self) {
+        self.nav.harness_menu = false;
         self.menu_open = false;
         self.effort_open = false;
         self.perm_open = false;
@@ -1361,6 +1362,7 @@ impl State {
     /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
     fn any_pop(&self) -> bool {
         self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some()
+            || self.nav.harness_menu
     }
 
     /// The open transcript's scope: the live chat's id, or a fixture's own serial. A replaced
@@ -3421,6 +3423,22 @@ fn main() {
             ("project-focus", |s| scene_session_nav(s, "project-focus")),
             ("filter-focus", |s| scene_session_nav(s, "filter-focus")),
             ("sidebar-filters", |s| scene_session_nav(s, "sidebar-filters")),
+            ("sidebar-harness", |s| {
+                scene_session_nav(s, "sidebar-filters");
+                s.nav.filters_open = false;
+                s.nav.quick = None;
+                s.nav.harness_menu = true;
+                s.harnesses = vec![
+                    harness_fixture(true, "fake", "Fake"),
+                    harness_fixture(true, "fake-b", "Fake B"),
+                ];
+                s.nav.harness = "fake-b".into();
+                for (i, session) in s.sessions.sessions.iter_mut().take(2).enumerate() { session.harness_id = if i == 0 { "fake".into() } else { "fake-b".into() }; }
+                s.sessions.sessions.reverse();
+                let listed = inbox::inbox(&s.sessions, wall_ms());
+                s.rows = listed.rows.clone();
+                s.inbox = listed;
+            }),
             ("sidebar-projects", |s| scene_session_nav(s, "sidebar-projects")),
             ("row-actions", |s| scene_session_nav(s, "row-actions")),
             ("row-snoozed", |s| scene_session_nav(s, "row-snoozed")),
@@ -4315,6 +4333,8 @@ fn start_state() -> State {
                 if let Some(boot) = boot.as_ref() {
                     s.harnesses = boot.harnesses.clone();
                     s.status_place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place);
+                    let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");
+                    if let Some(harness) = boot.harnesses.iter().find(|h| h.id == saved && h.enabled != Some(false)).or_else(|| boot.harnesses.first()) { s.nav.harness = harness.id.clone(); }
                 }
                 s.apply_listing(&overview);
                 let (tx, rx) = std::sync::mpsc::channel();
