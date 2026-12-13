@@ -133,7 +133,13 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
     // The web chooses the answer (a reply-shaped message, never a streaming fragment while calls run on); its choice
     // wins, and without one, or while it has none, the last visible prose is this turn's answer as before.
     let answer_at = match web {
-        Some(turn) => turn.answer.as_ref().and_then(|answer| rest.iter().position(|item| kind_of(item) == "assistant" && text_at(item, "id") == answer.id)),
+        // Assistant items in one turn can share an id (every block of a Pi turn carries the same
+        // one), so the id alone would take the first — often a thinking-only row — for the answer.
+        // The web's chosen text says which one it is; the id-only match remains the fallback.
+        Some(turn) => turn.answer.as_ref().and_then(|answer| {
+            rest.iter().position(|item| kind_of(item) == "assistant" && text_at(item, "id") == answer.id && string_at(item, "text") == answer.text)
+                .or_else(|| rest.iter().position(|item| kind_of(item) == "assistant" && text_at(item, "id") == answer.id))
+        }),
         None => last_answer(rest),
     };
     let mut steps = Vec::new();
@@ -1161,6 +1167,22 @@ mod tests {
         assert!(idle.turns[0].process.as_ref().is_some_and(|process| !process.live && process.tools().all(|call| call.status != Status::Running)));
 
     }
+    #[test]
+    fn the_answer_is_the_assistant_item_with_the_answers_text_when_ids_repeat() {
+        // One turn's assistant items can all carry the same id (Pi blocks do); the thinking-only
+        // first must not be taken for the answer the web chose last.
+        let folded = fold(&json!({"items":[
+            {"id":"u","kind":"user","text":"turn off emojify?"},
+            {"id":"ha","kind":"assistant","text":"","thinking":"let me look"},
+            {"id":"t","kind":"tool","name":"read","category":"read","status":"done","args":"{}"},
+            {"id":"ha","kind":"assistant","text":"Delete the :hook line.","thinking":"now answer"},
+        ],"status":"idle","title":""}));
+        let turn = &folded.turns[0];
+        assert!(turn.answer.contains("Delete the :hook line."), "answer was {:?}", turn.answer);
+        let demoted = turn.process.as_ref().is_some_and(|process| process.steps.iter().any(|step| matches!(step, Step::Thought { text, .. } if text.contains("Delete the :hook line."))));
+        assert!(!demoted, "the answer must not be demoted into the process card");
+    }
+
     #[test]
     fn tool_jobs_keep_their_wire_fields_and_the_newest_report_wins_across_turns() {
         let many = (0..MAX_JOBS + 5).map(|n| json!({"id":format!("extra-{n}"),"kind":"task","status":"running","label":"check"})).collect::<Vec<_>>();
