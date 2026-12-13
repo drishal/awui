@@ -46,14 +46,16 @@ const flockHelper = () => path.join(path.dirname(fileURLToPath(import.meta.url))
 function flockCall(args) {
   try { execFileSync(process.execPath, [flockHelper(), ...args], { timeout: 5000 }); return true; } catch { return false; }
 }
-// Each thread's holder child stays alive for the conversation and holds one continuous
-// flock; `held` answers through the same advisory lock the adapter's probe takes. Spawning
-// it (rather than waiting for it) keeps the fake's JSON-RPC loop responsive while the lock
-// is being taken. Killing the holder closes its pipe, which releases the flock at once.
+// The holder returns once its own `flock` is acquired. Probes observe its successful
+// acquisition before the fake can announce the thread, so a second writer never wins this race.
 const holders = new Map();
 function acquireLock(id) {
   if (holders.has(id)) return;
+  // Child disconnection releases this holder's lock; the ack confirms `flock` is held before
+  // `thread/start` announces a thread. The parent quiesces only its synchronous open handling.
   const holder = spawn(process.execPath, [flockHelper(), "hold", lockPath(id)], { stdio: "ignore" });
+  const deadline = Date.now() + 2_000;
+  while (!holderLive(id) && Date.now() < deadline && holder.exitCode === null) execFileSync("sh", ["-c", "sleep 0.001"]);
   holders.set(id, holder);
   holder.on("exit", () => { if (holders.get(id) === holder) holders.delete(id); });
 }
@@ -462,6 +464,7 @@ const HANDLERS = {
   }),
   "thread/start": (params) => {
     const thread = newThread({ cwd: params.cwd ?? process.cwd(), model: params.model, approvalPolicy: params.approvalPolicy, sandbox: params.sandbox });
+    // Ownership is not announced until the real lock has been retained, including failures.
     acquireLock(thread.id);
     (state.heldThreads ??= new Set()).add(thread.id);
     state.thread = thread;

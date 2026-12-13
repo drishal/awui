@@ -13,14 +13,8 @@ import { spawn, spawnSync } from "node:child_process";
 const [command, lockPath] = process.argv.slice(2);
 if (!command || !lockPath) process.exit(2);
 if (command === "hold") {
-  // `read` blocks until the pipe closes. The pipe is this process's stdin to the flock child,
-  // so the lock is held continuously (no gaps between one-second slices) and released as
-  // soon as this helper exits, including when the fake codex is killed.
-  const holder = spawn("flock", ["-x", lockPath, "sh", "-c", "read line"], { stdio: ["pipe", "ignore", "ignore"] });
-  const stop = () => {
-    try { holder.kill("SIGTERM"); } catch {}
-    process.exit(0);
-  };
+  const holder = spawn("flock", ["-x", lockPath, "sh", "-c", "printf locked; read line"], { stdio: ["pipe", "ignore", "ignore"] });
+  const stop = () => { try { holder.kill("SIGTERM"); } catch {} process.exit(0); };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   holder.on("exit", () => process.exit(0));
