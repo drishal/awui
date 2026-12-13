@@ -43,6 +43,47 @@ fn _old(socket: &mut std::net::TcpStream, remaining: &[&str]) {
 }
 
 #[test]
+fn a_natural_terminal_exit_closes_the_pane() {
+    let mut s = State::new();
+    s.file_open = Some(FileOpen::Terminal);
+    s.term.exited = Some(0);
+    poll(&mut s, 0.0, &mut Tx::default());
+    assert!(s.file_open.is_none(), "a natural shell exit closes the pane, as on the web");
+    assert!(s.term.exited.is_none(), "closing the pane resets the terminal state");
+}
+
+#[test]
+fn a_preview_reply_caches_even_when_the_pointer_moved_on() {
+    let mut s = State::new();
+    let key = "some-session@123";
+    s.nav.hover = Some(3);
+    s.nav.preview_pending.push(key.to_string());
+    session_nav::apply(&mut s, session_nav::Reply::Preview {
+        key: key.to_string(),
+        result: Ok(Some(awui_view::session_preview::SessionPreview { prompt: Some("p".into()), answer: None, turns: 2.0, model: None, files: vec![] })),
+    });
+    assert!(s.nav.previews.iter().any(|(known, value)| known == key && value.is_some()), "the reply is cached for the next hover");
+    assert!(s.nav.preview_pending.is_empty(), "the in-flight marker clears");
+}
+
+#[test]
+fn resting_on_a_row_queues_one_preview_fetch() {
+    let mut s = State::new();
+    scene_session_nav(&mut s, "row-hover");
+    s.base = Some("http://127.0.0.1:1".into());
+    session_nav::queue_preview(&mut s, 1);
+    session_nav::queue_preview(&mut s, 1);
+    assert_eq!(s.nav.preview_pending.len(), 1, "the second enter finds the fetch already in flight");
+}
+
+#[test]
+fn the_bundled_symbols_font_registers_under_the_name_the_stacks_use() {
+    let mut tx = Tx::default();
+    let families = tx.add_static_font(FONTS[2]);
+    assert!(families.iter().any(|family| family == "Symbols Nerd Font Mono"), "registered as {families:?}");
+}
+
+#[test]
 fn native_pi_codemode_jobs_and_persisted_clear_survive_rune_projection() {
     let mut s = fixture("chat", Default::default());
     s.session.as_mut().unwrap().value = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi-native-codemode.json"))).unwrap();

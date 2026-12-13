@@ -190,7 +190,11 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
 pub(crate) fn element(s: &State) -> rune::El {
     let projection = s.transcript_rows();
     let (count, keys_version) = (projection.row_count(), projection.keys_version);
-    col().key("turns").w_full().max_w(crate::ui::CHAT_COL).gap(26.0).growth(GrowthSpec::default())
+    // The stack must present row heights on the folds' clock, not its streaming pace: the
+    // default spec capped height changes at 690pt/s, so text below a folding card crawled
+    // long after the fold edge landed. Rows arrive whole (below) and this spring is near-
+    // instant, so a row's presented height tracks its measured height frame for frame.
+    col().key("turns").w_full().max_w(crate::ui::CHAT_COL).gap(26.0).growth(GrowthSpec { spring: rune::Spring::new(0.08, 0.0), edge: rune::edge::FEATHER })
         .virtual_rows(count, 96.0,
             |s: &State, i| s.transcript_rows().key_at(i),
             |s: &State, i| {
@@ -204,7 +208,7 @@ pub(crate) fn element(s: &State) -> rune::El {
                 // subtree inside it is exactly the eager card every surface already addresses.
                 rune::memo(format!("transcript-part-{:?}-{}", part, turn.id), version, || {
                     crate::chat_ui::part(s, turn, part).key(key)
-                })
+                }).arrives_whole()
             })
         .virtual_rows_version(keys_version)
         .virtual_row_estimates(|s: &State, i| s.transcript_rows().estimate_at(i))
@@ -428,6 +432,63 @@ mod tests {
         let open = height(&rt, "call-t0");
         assert!(open > closed + 20.0, "the call opens: {closed} -> {open}");
         assert!(mid > closed && mid < open, "the call glides rather than cuts: {closed} -> {mid} -> {open}");
+    }
+
+    #[test]
+    fn folds_settle_on_the_webs_clock() {
+        // The web unfurls a body on its spring (main travel done by ~0.12 s of the 0.38 s curve)
+        // and shuts it in 260 ms. A fold here must land on the same clock: no streaming-cap crawl
+        // (the steps stack paced call rows at its velocity limit before the row carried the glide).
+        fn settle(heights: &[f32]) -> usize {
+            let target = *heights.last().unwrap();
+            (0..heights.len()).find(|&at| heights[at..].iter().all(|h| (h - target).abs() <= 0.5)).unwrap_or(heights.len())
+        }
+        let mut call = crate::model::ToolCall::new("t0", crate::model::Kind::Read, "Read", "README.md");
+        call.output = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight".into();
+        let mut steps: Vec<_> = (0..6).map(|i| crate::model::Step::Tool(
+            crate::model::ToolCall::new(&format!("t{i}"), crate::model::Kind::Read, "Read", "README.md"),
+        )).collect();
+        steps[0] = crate::model::Step::Tool(call);
+        let turn = crate::model::Turn {
+            id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
+            process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            files: Vec::new(), plan: None, running: false, answer_streaming: false,
+        };
+        let turns = vec![turn];
+        let mut s = crate::State::new();
+        s.ledger.merge(&mut s.turns_drawn, &turns);
+        s.turns = turns;
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "measure", serde_json::json!({
+            "chatId": "measure", "harnessId": "fake", "status": "idle", "title": "measure",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        for _ in 0..30 { rt.frame(1.0 / 120.0); }
+        let h = |rt: &rune::Runtime<_>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[3]).unwrap_or(-1.0);
+        let y = |rt: &rune::Runtime<_>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]).unwrap_or(-1.0);
+        rt.update(|s, tx| { s.open.insert("proc-p1".into()); tx.keep_on_screen("proc-p1-head".to_string()); });
+        rt.frame(1.0 / 120.0);
+        let mut open = Vec::new();
+        let mut ans_y = Vec::new();
+        for _ in 0..48 { rt.frame(1.0 / 120.0); open.push(h(&rt, "proc-p1")); ans_y.push(y(&rt, "ans-u1")); }
+        assert!(settle(&open) <= 19, "the card opens on the web's clock: settled at frame {}", settle(&open));
+        assert!(settle(&ans_y) <= 19, "the answer below the card lands with the fold edge, not at the row stack's streaming cap: settled at frame {}", settle(&ans_y));
+        rt.update(|s, _tx| { s.toggle("proc-p1"); });
+        rt.frame(1.0 / 120.0);
+        let shut: Vec<f32> = (0..48).map(|_| { rt.frame(1.0 / 120.0); h(&rt, "proc-p1") }).collect();
+        assert!(settle(&shut) <= 32, "the card shuts inside the web's 260 ms: settled at frame {}", settle(&shut));
+        rt.update(|s, _tx| { s.open.insert("proc-p1".into()); });
+        for _ in 0..48 { rt.frame(1.0 / 120.0); }
+        rt.update(|s, tx| { s.open.insert("call-t0".into()); tx.keep_on_screen("call-t0-head".to_string()); });
+        rt.frame(1.0 / 120.0);
+        let mut call = Vec::new();
+        let mut below_y = Vec::new();
+        for _ in 0..48 { rt.frame(1.0 / 120.0); call.push(h(&rt, "call-t0")); below_y.push(y(&rt, "call-t1")); }
+        assert!(settle(&call) <= 19, "a call row opens on the web's clock, not the steps stack's streaming cap: settled at frame {}", settle(&call));
+        assert!(settle(&below_y) <= 19, "the row below a call lands with the fold edge: settled at frame {}", settle(&below_y));
     }
 
     #[test]

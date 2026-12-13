@@ -257,7 +257,7 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         .border(1.0, th.hairline())
         .growth(GrowthSpec::default())
         .child(head);
-    card = card.child(fold_body(s, &key, open, None, || {
+    card = card.child(fold_body(s, &key, open, true, None, || {
         // A run can hold hundreds of calls; mount its tail until the person asks for all of
         // them, so one open card never lays out a whole run on every frame.
         let total = p.steps.len();
@@ -303,25 +303,30 @@ fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
         .key(key)
         .size(14.0, 14.0)
         .rotate(if open { std::f32::consts::PI } else { 0.0 })
-        .motion(if open { theme::FOLD_SPRING } else { theme::FOLD_CLOSE })
+        .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
         .child(icon("g", icons::CHEVRON_DOWN, 14.0, ink))
 }
 
 /// A fold's body: the wrapper stays mounted while shut at zero height, so opening glides up
 /// from it and closing glides back down on its own spring, even inside a virtual row (whose
 /// measured height then follows the glide instead of snapping). The contents mount only while
-/// open and enter on the web's unfurl (a 10 px rise and a fade); closing unmounts them on the
-/// shut curve while the wrapper glides back. The parent must clip.
-fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
+/// open and enter on the web's unfurl (a 10 px rise on `--spring`, a fade on the quick enter
+/// clock); closing unmounts them on the shut curve while the wrapper glides back. The parent
+/// must clip. `glide` is false for rows inside the steps stack: there the row itself carries
+/// the fold glide, or the stack's streaming caps would pace the wrapper's glide at their
+/// velocity limit and the fold would crawl.
+fn fold_body(s: &State, key: &str, open: bool, glide: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
     let t = &s.theme;
     let mut body = col()
         .key(format!("{key}-body"))
         .w_full()
         .clip_rounded(12.0)
-        .h(if open { f32::NAN } else { 0.0 })
-        .fold_glide(if open { theme::FOLD_SPRING } else { theme::FOLD_CLOSE });
+        .h(if open { f32::NAN } else { 0.0 });
+    if glide {
+        body = body.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    }
     if open {
-        let mut inner = col().w_full().gap(5.0).transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE);
+        let mut inner = col().w_full().gap(5.0).transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE).transition_opacity_motion(theme::ENTER, theme::LEAVE);
         if inset.is_none() {
             inner = inner.padding(10.0).pb(12.0);
         }
@@ -482,7 +487,8 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
         // The harness rule: 2 px down the row's left edge, the one place a live call is marked twice.
         r = r.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(33.0).fill(th.accent));
     }
-    r = r.child(fold_body(s, &key, open, None, || crate::tool_body::body(s, t, c)));
+    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    r = r.child(fold_body(s, &key, open, false, None, || crate::tool_body::body(s, t, c)));
     r
 }
 
@@ -649,7 +655,8 @@ fn thought_row(s: &State, id: &str, body: &str, secs: f32) -> El {
         .child(text(format!("{secs:.1}s")).font(theme::small()).color(th.muted))
         .child(chevron(format!("{key}-chev"), open, th, true));
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
-    r = r.child(fold_body(s, &key, open, Some((34.0, 12.0, 10.0)), || {
+    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    r = r.child(fold_body(s, &key, open, false, Some((34.0, 12.0, 10.0)), || {
         text(body).font(theme::small()).color(th.text_2).wrap()
     }));
     r
@@ -684,7 +691,8 @@ fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) -> El {
         .child(text(format!("{done} done")).font(theme::small()).color(th.muted))
         .child(chevron(format!("{key}-chev"), open, th, true));
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
-    r = r.child(fold_body(s, &key, open, None, || {
+    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    r = r.child(fold_body(s, &key, open, false, None, || {
         let mut group = col()
             .key("group-content")
             .w_full()
