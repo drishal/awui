@@ -143,6 +143,9 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         None => last_answer(rest),
     };
     let mut steps = Vec::new();
+    // Thought/reply step ids derive from the item id, which a turn's assistant blocks can
+    // share; occurrence suffixes keep each row's open state its own (see unique_thought_id).
+    let mut thought_counts: HashMap<String, usize> = HashMap::new();
     let mut files: Vec<FileChange> = Vec::new();
     let mut shared = BTreeSet::new();
     let mut totals = HashMap::new();
@@ -163,11 +166,11 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
                 change_files(item, &mut files, &mut totals, &mut shared);
                 for job in jobs_of(item) { jobs.push(job); }
             }
-            "thinking" => push_thought(&mut steps, item, string_at(item, "text")),
+            "thinking" => push_thought(&mut steps, item, string_at(item, "text"), &mut thought_counts),
             "assistant" => {
-                push_thought(&mut steps, item, string_at(item, "thinking"));
+                push_thought(&mut steps, item, string_at(item, "thinking"), &mut thought_counts);
                 if Some(at) != answer_at && visible(string_at(item, "text")) {
-                    steps.push(Step::Thought { id: format!("{}-reply", text_at(item, "id")), text: bounded(string_at(item, "text"), MAX_THOUGHT), secs: 0.0 });
+                    steps.push(Step::Thought { id: unique_thought_id(&mut thought_counts, format!("{}-reply", text_at(item, "id"))), text: bounded(string_at(item, "text"), MAX_THOUGHT), secs: 0.0 });
                 }
             }
             "request" => {
@@ -255,7 +258,16 @@ fn visible(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric)
 }
 
-fn push_thought(steps: &mut Vec<Step>, item: &Value, text: &str) {
+/// A step id made unique within its turn: the first use keeps the plain id, repeats (the same
+/// item id shared by a turn's blocks) gain an occurrence suffix, so opening one thought can
+/// never open its same-id siblings.
+fn unique_thought_id(counts: &mut HashMap<String, usize>, base: String) -> String {
+    let n = counts.entry(base.clone()).or_insert(0);
+    *n += 1;
+    if *n == 1 { base } else { format!("{base}#{}", *n) }
+}
+
+fn push_thought(steps: &mut Vec<Step>, item: &Value, text: &str, counts: &mut HashMap<String, usize>) {
     if !visible(text) {
         return;
     }
@@ -263,7 +275,7 @@ fn push_thought(steps: &mut Vec<Step>, item: &Value, text: &str) {
         (Some(start), Some(end)) => end.saturating_sub(start) as f32 / 1000.0,
         _ => 0.0,
     };
-    steps.push(Step::Thought { id: format!("{}-thought", text_at(item, "id")), text: bounded(text, MAX_THOUGHT), secs });
+    steps.push(Step::Thought { id: unique_thought_id(counts, format!("{}-thought", text_at(item, "id"))), text: bounded(text, MAX_THOUGHT), secs });
 }
 
 fn tool_call(item: &Value, workspace: &str) -> ToolCall {
@@ -1181,6 +1193,22 @@ mod tests {
         assert!(turn.answer.contains("Delete the :hook line."), "answer was {:?}", turn.answer);
         let demoted = turn.process.as_ref().is_some_and(|process| process.steps.iter().any(|step| matches!(step, Step::Thought { text, .. } if text.contains("Delete the :hook line."))));
         assert!(!demoted, "the answer must not be demoted into the process card");
+    }
+
+    #[test]
+    fn same_id_thoughts_get_distinct_ids_so_one_toggle_opens_one_thought() {
+        let folded = fold(&json!({"items":[
+            {"id":"u","kind":"user","text":"turn off emojify?"},
+            {"id":"ha","kind":"assistant","text":"","thinking":"let me look"},
+            {"id":"t","kind":"tool","name":"read","category":"read","status":"done","args":"{}"},
+            {"id":"ha","kind":"assistant","text":"Delete the :hook line.","thinking":"now answer"},
+        ],"status":"idle","title":""}));
+        let process = folded.turns[0].process.as_ref().expect("process");
+        let thoughts: Vec<&str> = process.steps.iter().filter_map(|step| match step {
+            Step::Thought { id, .. } => Some(id.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(thoughts, ["ha-thought", "ha-thought#2"], "each thought keys its own open state: {thoughts:?}");
     }
 
     #[test]
