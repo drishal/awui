@@ -15,7 +15,7 @@ use crate::ui::{icon, icons};
 use crate::State;
 
 /// The popover face: raised, hairlined, shadowed, anchored above `chip` and aligned to its start.
-fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
+pub(crate) fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
     col()
         .key(key.to_string())
         .anchored(chip.to_string(), Side::Top, Align::Start, 8.0)
@@ -87,7 +87,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
                     .child(el().grow(1.0))
                     .child(text(label.clone()).font(theme::label()).color(t.muted)),
             )
-            .child(crate::ui::effort_track(s));
+            .child(crate::ui::effort_track(s, s.effort_last_stop, &label, State::set_effort_stop));
         layer.push(m);
     }
     if s.perm_open {

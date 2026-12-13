@@ -71,10 +71,12 @@ pub(crate) struct Opening {
 pub fn opening(s: &mut State, prompt: &str) {
     s.close_pops();
     s.folders.open = false;
-    s.opening = Some(Opening { chat_id: "local-start".into(), prompt: prompt.to_string(), at: s.now, fixture: true });
-    s.tabs = vec![crate::ui::rail_label(prompt)];
-    s.tab_ids = vec!["local-start".into()];
-    s.active_tab = 0;
+        s.opening = Some(Opening { chat_id: "local-start".into(), prompt: prompt.to_string(), at: s.now, fixture: true });
+        let title = crate::ui::rail_label(prompt);
+        if let Some(tab) = s.tabs.get_mut(s.active_tab) { *tab = title; } else { s.tabs.push(title); s.active_tab = s.tabs.len() - 1; }
+        let at = s.active_tab;
+        if let Some(id) = s.tab_ids.get_mut(at) { *id = "local-start".into(); } else { s.tab_ids.push("local-start".into()); }
+        if let Some(row) = s.tab_rows.get_mut(at) { *row = usize::MAX; } else { s.tab_rows.push(usize::MAX); }
 }
 
 fn chevron_mark(t: &Theme) -> El {
@@ -158,6 +160,7 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
             if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
             return;
         }
+        if menu_owned == "effort" && s.start.menu.as_deref() != Some("effort") { s.sync_start_effort(); }
         s.start.menu = if s.start.menu.as_deref() == Some(menu_owned.as_str()) { None } else { Some(menu_owned.clone()) };
         s.close_pops();
     }).on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
@@ -174,11 +177,11 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
 fn config_menu(s: &State, menu: &str, anchor: &str, entries: Vec<(String, String, String)>, current: &str, pick: fn(&mut State, String, String)) -> Option<El> {
     if s.start.menu.as_deref() != Some(menu) { return None; }
     let t = &s.theme;
-    let mut popup = col().key(format!("start-{menu}-menu")).role("menu").label(format!("Start {menu}")).anchored(anchor.to_string(), rune::Side::Top, rune::Align::Start, 8.0).w(330.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55)).on_escape(|s: &mut State, _tx| { s.start.menu = None; s.draft.focused = true; }).transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    let mut popup = crate::menus_ui::popup(t, &format!("start-{menu}-menu"), anchor, 330.0).padding(6.0).on_escape(|s: &mut State, _tx: &mut rune::Tx| { s.start.menu = None; s.draft.focused = true; });
     let mut list = col().key(format!("start-{menu}-list")).w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false });
     for (index, (key, label, note)) in entries.into_iter().enumerate() {
         let current_choice = key == current;
-        list = list.child(row().key(format!("start-{menu}-{index}")).role("menuitem").label(format!("{label}{note}")).focusable(true).w_full().min_h(36.0).px(10.0).py(5.0).gap(8.0).radius(8.0).center_y().fill(if current_choice { t.accent.alpha(0.14) } else { Color::TRANSPARENT }).hover(t.hover()).on_press({ let key = key.clone(); let label = label.clone(); move |s: &mut State| pick(s, key.clone(), label.clone()) }).child(text(label).font(theme::body_medium_13()).color(if current_choice { t.accent } else { t.text }).truncate()).child(el().grow(1.0)).child(text(note).font(theme::label()).color(t.muted)).child(if current_choice { icon("chosen", icons::CHECK, 14.0, t.accent) } else { el() }));
+        list = list.child(crate::menus_ui::item(t, format!("start-{menu}-{index}"), &label, &note, current_choice, { let key = key.clone(); let label = label.clone(); move |s: &mut State| pick(s, key.clone(), label.clone()) }));
     }
     popup = popup.child(list);
     Some(popup)
@@ -191,11 +194,6 @@ fn harness_pick(s: &mut State, id: String, _name: String) {
     s.start.menu = None;
     s.start.harness = id;
     s.load_start_config(false);
-    s.draft.focused = true;
-}
-fn effort_pick(s: &mut State, key: String, _name: String) {
-    s.start.thinking = key;
-    s.start.menu = None;
     s.draft.focused = true;
 }
 fn permission_pick(s: &mut State, key: String, _name: String) {
@@ -219,13 +217,22 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
         let pop = crate::picker_ui::popup(&s.theme, "start-role-menu", "start-role", 420.0).padding(6.0);
         layer.push(crate::picker_ui::agent_menu(s, &agents, current.as_deref(), true, pop));
     }
-    let effort = s.start.catalog.thinking_levels.iter().map(|level| (level.clone(), level.clone(), String::new())).collect();
-    if let Some(menu) = config_menu(s, "effort", "start-effort", effort, &s.start.thinking, effort_pick) { layer.push(menu); }
+    if s.start.menu.as_deref() == Some("effort") {
+        let t = &s.theme;
+        let label = s.start_effort_label();
+        let pop = crate::menus_ui::popup(t, "start-effort-menu", "start-effort", crate::ui::TRACK_W + 36.0).padding(12.0).gap(10.0).on_escape(|s: &mut State, _tx: &mut rune::Tx| { s.start.menu = None; s.draft.focused = true; })
+            .child(row().w_full().center_y().child(text("Effort").font(theme::heading()).color(t.text)).child(el().grow(1.0)).child(text(label.clone()).font(theme::label()).color(t.muted)))
+            .child(crate::ui::effort_track(s, s.start.effort_stop, &label, |s, stop| {
+                s.start.effort_stop = stop;
+                s.start.thinking = crate::ui::level_at(stop, &s.start.catalog.thinking_levels);
+            }));
+        layer.push(pop);
+    }
     let permission = s.start.catalog.permission_modes.iter().map(|mode| (mode.id.clone(), mode.label.clone(), mode.description.clone())).collect();
     if let Some(menu) = config_menu(s, "permission", "start-permission", permission, s.start.permission.as_deref().unwrap_or(""), permission_pick) { layer.push(menu); }
     if s.start.menu.as_deref() == Some("folder") {
         let t = &s.theme;
-        let mut menu = col().key("start-folder-menu").role("menu").label("Folder").anchored("start-folder".to_string(), rune::Side::Top, rune::Align::Start, 8.0).w(320.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55)).on_escape(|s: &mut State, _tx| s.start.menu = None).transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        let mut menu = crate::menus_ui::popup(t, "start-folder-menu", "start-folder", 320.0).padding(6.0).on_escape(|s: &mut State, _tx| s.start.menu = None);
         let current = s.start.workspace.as_ref().map(|w| w.path.as_str());
         if crate::remote_ui::target(s).is_some() {
             for (id, workspace) in &s.remote.folders {
@@ -365,6 +372,8 @@ pub(crate) struct StartState {
     pub model: Option<String>,
     pub model_name: String,
     pub thinking: String,
+    /// The shared slider's stop for this screen's level, kept apart from a chat's own.
+    pub effort_stop: usize,
     pub permission: Option<String>,
     pub agent: Option<String>,
     pub menu: Option<String>,
@@ -378,7 +387,7 @@ pub(crate) struct StartState {
 }
 impl Default for StartState {
     fn default() -> Self {
-        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), permission: Some("auto-edit".into()), agent: None, menu: None, busy: false, loading: false, pending: None, remote_attempt: None, error: None, config_seq: 0 }
+        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), effort_stop: 2, permission: Some("auto-edit".into()), agent: None, menu: None, busy: false, loading: false, pending: None, remote_attempt: None, error: None, config_seq: 0 }
     }
 }
 
@@ -402,6 +411,21 @@ impl State {
     }
     pub(crate) fn start_read_only(&self) -> bool { self.start.harnesses.iter().find(|h| h.id == self.start.harness).is_some_and(|h| h.capabilities.read_only_harness) }
     pub(crate) fn start_effort_label(&self) -> String { if self.start.thinking.is_empty() { "Default effort".into() } else { self.start.thinking.clone() } }
+
+    /// Point the shared slider at the start screen's own level, apart from a chat's stop.
+    pub(crate) fn sync_start_effort(&mut self) {
+        let stop = {
+            let levels = &self.start.catalog.thinking_levels;
+            let current = if self.start.thinking.is_empty() {
+                self.start.catalog.default_model.as_ref().and_then(|default| default.thinking_level.as_deref())
+            } else { Some(self.start.thinking.as_str()) };
+            crate::ui::stop_for_level(current, levels)
+        };
+        self.start.effort_stop = stop;
+        self.effort.from = self.effort_last_stop;
+        self.effort.target = crate::EFFORT_STOPS[stop];
+        self.effort.armed = true;
+    }
     pub(crate) fn start_permission_label(&self) -> String {
         let id = self.start.permission.as_deref().unwrap_or("");
         self.start.catalog.permission_modes.iter().find(|m| m.id == id).map(|m| m.label.clone()).unwrap_or_else(|| "Default permissions".into())
@@ -569,14 +593,25 @@ impl State {
                 self.base = Some(base.to_string());
                 self.session = Some(opened);
                 self.opening = self.start.pending.take().map(|prompt| Opening { chat_id: chat.to_string(), prompt, at: self.now, fixture: false });
-                self.tabs = vec![crate::ui::rail_label(self.opening.as_ref().map_or("", |o| o.prompt.as_str()))];
-                self.tab_ids = vec![chat.to_string()];
-                self.active_tab = 0;
+                let at = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                let title = crate::ui::rail_label(self.opening.as_ref().map_or("", |o| o.prompt.as_str()));
+                if self.tabs.is_empty() {
+                    self.tabs = vec![title];
+                    self.tab_ids = vec![chat.to_string()];
+                    self.tab_rows = vec![usize::MAX];
+                    self.active_tab = 0;
+                } else {
+                    self.tabs[at] = title;
+                    self.tab_ids[at] = chat.to_string();
+                    self.tab_rows[at] = usize::MAX;
+                    self.active_tab = at;
+                }
                 self.draft = TextEdit::new(failed.as_ref().map_or("", |(draft, _)| draft));
                 self.draft.focused = true;
                 self.apply_session();
                 if let Some(session) = &self.session {
-                    self.tabs = vec![session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or_else(|| self.tabs.first().map_or("New chat", String::as_str)).to_string()];
+                    let title = session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or_else(|| self.tabs.get(self.active_tab).map_or("New chat", String::as_str)).to_string();
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) { *tab = title; }
                 }
                 if let Some((_, error)) = failed { self.toasts.push("start-send", &error, crate::toasts::Kind::Danger, self.now); }
             }
@@ -710,9 +745,22 @@ impl State {
     /// Offline fixtures are safe only without a named real server; they must never masquerade as a live harness.
 fn fixtures_allowed(live: bool) -> bool { !live }
 
-    /// Return to the form without creating or starting anything. Its folder remains the one just used.
+    /// Open the start screen in a tab of its own (the tab strip's `+`, a sidebar's New
+    /// chat). The chats already open keep their tabs; a start screen already showing is
+    /// not doubled.
     pub(crate) fn show_start(&mut self) {
+        if self.session.is_some() || self.opening.is_some() {
+            self.draft_seq += 1;
+            self.tabs.push("New chat".into());
+            self.tab_ids.push(format!("draft:{}", self.draft_seq));
+            self.tab_rows.push(usize::MAX);
+            self.active_tab = self.tabs.len() - 1;
+        }
+        self.show_start_surface();
+    }
 
+    /// Blank the transcript to the start form without touching the tab strip.
+    pub(crate) fn show_start_surface(&mut self) {
         self.session = None;
         let target = self.remote.target.take();
         self.remote = crate::remote_ui::RemoteLink::default();
@@ -752,7 +800,6 @@ fn fixtures_allowed(live: bool) -> bool { !live }
         self.start_rx = None;
         self.draft = TextEdit::new("");
         self.draft.focused = true;
-        self.sidebar_pref = Some(false);
         self.load_start_config(false);
     }
 }
@@ -859,6 +906,45 @@ mod tests {
         s.now = 10.0;
         assert_eq!(awui_view::hero_grid::sheet_offset(0.0), 0.0);
         assert_eq!(awui_view::hero_grid::sheet_offset(4000.0), 0.0);
+    }
+
+    #[test]
+    fn the_start_effort_menu_is_the_shared_slider() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.start.menu = Some("effort".into());
+        s.sync_start_effort();
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 900.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(keys.iter().any(|key| key == "start-effort-menu"), "the start effort popover exists");
+        assert!(keys.iter().any(|key| key == "effort-liquid"), "it is the chat's own slider");
+    }
+
+    #[test]
+    fn a_new_tab_keeps_the_open_tabs_and_the_sidebar() {
+        let mut s = State::new();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "one", serde_json::json!({
+            "chatId": "one", "harnessId": "pi", "status": "idle", "title": "one",
+            "items": [], "pending": [], "capabilities": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.tabs = vec!["one".into()];
+        s.tab_ids = vec!["one".into()];
+        s.tab_rows = vec![0];
+        s.active_tab = 0;
+        s.sidebar_pref = Some(true);
+        s.player.no_stream = true;
+        s.show_start();
+        assert_eq!(s.tabs, vec!["one".to_string(), "New chat".to_string()], "the open tab stays and the new chat gets its own");
+        assert_eq!(s.active_tab, 1, "the new tab is the one shown");
+        assert!(s.tab_ids.get(1).is_some_and(|id| id.starts_with("draft:")), "the new tab is a draft");
+        assert_eq!(s.sidebar_pref, Some(true), "the person's sidebar choice is untouched");
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 844.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(keys.iter().any(|key| key == "tabs"), "the tab strip stays over the start screen");
+        assert!(keys.iter().any(|key| key == "sidebar-head"), "the sidebar stays");
     }
 
     #[test]
