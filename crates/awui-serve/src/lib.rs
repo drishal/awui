@@ -238,16 +238,46 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         }
     });
     let (stop, mut stopping) = tokio::sync::watch::channel(false);
+    let mut drain_watch = stopping.clone();
     let task_app_state=app_state.clone();
     let task = tokio::spawn(async move {
         let _owner_lock = owner_lock;
-        let result = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
-            while !*stopping.borrow() {
-                if stopping.changed().await.is_err() {
-                    break;
+        // Bound the drain as the TS server bounds its whole teardown (5 s): SSE
+        // streams never close on their own, so an unbounded graceful shutdown
+        // waits for systemd's SIGKILL and `Restart=always` sits deactivated
+        // until the stop timeout. On deadline the serve future is dropped,
+        // taking its connections with it.
+        let mut serve_task = tokio::spawn(async move {
+            axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(async move {
+                    while !*stopping.borrow() {
+                        if stopping.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await
+        });
+        let joined = tokio::select! {
+            r = &mut serve_task => r,
+            _ = async move {
+                while !*drain_watch.borrow() {
+                    if drain_watch.changed().await.is_err() {
+                        break;
+                    }
+                }
+            } => {
+                tokio::select! {
+                    r = &mut serve_task => r,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                        println!("awui: shutdown hit its deadline; forcing drain");
+                        serve_task.abort();
+                        Ok(Ok(()))
+                    }
                 }
             }
-        }).await;
+        };
+        let result = joined.unwrap_or_else(|_| Ok(()));
         sampler.abort();
         scheduled.abort();
         // End remote subscriptions before removing the HTTP endpoint or session state.
@@ -257,10 +287,15 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
         // Preserve the person's interrupted intent before this process loses its
         // harness children. No harness is opened here; the next explicit open decides.
         awui_http::resume_intents::record_shutdown(&task_app_state,now_ms() as f64);
-        if let Some(computers) = task_app_state.computers() { computers.drain().await; }
-        // A shell that ignored the hang-up still gets its SIGKILL: wait out the
-        // grace, never a hung timer, before the process leaves.
-        task_app_state.terminals().drain().await;
+        let teardown = async {
+            if let Some(computers) = task_app_state.computers() { computers.drain().await; }
+            // A shell that ignored the hang-up still gets its SIGKILL: wait out the
+            // grace, never a hung timer, before the process leaves.
+            task_app_state.terminals().drain().await;
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(5), teardown).await.is_err() {
+            println!("awui: shutdown teardown hit its deadline; forcing exit");
+        }
         // A stopped server leaves no endpoint for a client to attach to.
         let _ = tokio::fs::remove_file(&endpoint_file).await;
         println!("awui: stopped");

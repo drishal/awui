@@ -147,7 +147,7 @@ fn existing(state_dir: &Path) -> Option<(String, awui_client::Health)> {
         _ => return None,
     };
     let base = format!("http://{host}:{}", endpoint.port);
-    let client = awui_client::Client::builder(&base).with_timeout(Duration::from_secs(1)).build().ok()?;
+    let client = awui_client::Client::builder(&base).with_timeout(Duration::from_secs(3)).build().ok()?;
     let health = client.health().ok()?;
     health.ok.then_some((base, health))
 }
