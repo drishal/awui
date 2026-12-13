@@ -206,7 +206,7 @@ pub fn usage_of(messages: &[Value]) -> Vec<Value> {
         if message.get("type").and_then(Value::as_str) != Some("assistant") { continue; }
         let Some(tokens) = message.get("tokens") else { continue };
         let model = model_key(message.get("model").unwrap_or(&Value::Null));
-        let at = message.get("time").map(|time| number(time.get("completed")).max(number(time.get("created")))).unwrap_or(0.0);
+        let at = message.get("time").map(|time| if number(time.get("completed")) != 0.0 { number(time.get("completed")) } else { number(time.get("created")) }).unwrap_or(0.0);
         out.push(json!({
             "at": at as i64, "model": model,
             "input": number(tokens.get("input")) as u64,
@@ -261,11 +261,20 @@ mod tests {
     }
     #[test]
     fn a_stored_step_keeps_fractional_cost_and_cache() {
-        let rows = usage_of(&[json!({"type":"assistant", "time":{"completed":2}, "model":{"providerID":"opencode","id":"fast"}, "tokens":{"input":12,"output":3,"reasoning":1,"cache":{"read":4,"write":5}}, "cost":0.002})]);
+        let rows = usage_of(&[json!({"type":"assistant", "time":{"completed":2, "created":1}, "model":{"providerID":"opencode","id":"fast"}, "tokens":{"input":12,"output":3,"reasoning":1,"cache":{"read":4,"write":5}}, "cost":0.002})]);
         assert_eq!(rows[0]["cost"], json!(0.002));
         assert_eq!(rows[0]["output"], json!(4));
         assert_eq!(rows[0]["cachedInput"], json!(4));
         assert!(rows[0]["model"].as_str().unwrap().starts_with("opencode/"));
+        assert_eq!(rows[0]["at"], json!(2));
+        assert_eq!(rows[0]["input"], json!(12));
+        assert_eq!(rows[0]["cacheWrite"], json!(5));
+        assert_eq!(rows[0]["output"], json!(4));
+        let unpriced = usage_of(&[json!({"type":"assistant", "time":{"completed":4,"created":1}, "model":{"providerID":"opencode","id":"slow"}, "tokens":{"input":0,"output":0,"cache":{"read":100,"write":10}}, "cost":null})]);
+        assert_eq!(unpriced[0]["at"], json!(4));
+        assert_eq!(unpriced[0]["cachedInput"], json!(100));
+        assert_eq!(unpriced[0]["cacheWrite"], json!(10));
+        assert_eq!(unpriced[0]["cost"], json!(null));
     }
     #[test]
     fn default_kind_only_filters_default_variants() {

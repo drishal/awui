@@ -347,6 +347,27 @@ impl Adapter for OpenCodeAdapter {
         if !matches { return Vec::new(); }
         messages::transcript_of(&read_messages(&connection,native_id))
     }
+    fn native_usage_sessions(&self, roots: &[std::path::PathBuf], limit: usize) -> Vec<SessionRow> {
+        self.recent_sessions(roots, limit)
+    }
+
+    /// Read the calls from the session's own messages in its matching project. Unpriced calls stay unpriced.
+    fn native_usage(&self, cwd: &std::path::Path, native_id: &str) -> Vec<crate::types::UsageEntry> {
+        let Some(connection) = self.connect(cwd) else { return Vec::new() };
+        let Some(record) = connection.call("GET", &format!("/api/session/{native_id}"), None).ok().and_then(|response| response.get("data").cloned()) else { return Vec::new() };
+        let Some(location) = record.get("location").and_then(|location| location.get("directory")).and_then(Value::as_str) else { return Vec::new() };
+        if std::fs::canonicalize(location).ok().zip(std::fs::canonicalize(cwd).ok()).is_none_or(|(session, project)| session != project) { return Vec::new(); }
+        messages::usage_of(&read_messages(&connection, native_id)).into_iter().map(|entry| crate::types::UsageEntry {
+            at: entry.get("at").and_then(Value::as_i64).unwrap_or(0),
+            model: entry.get("model").and_then(Value::as_str).map(str::to_string),
+            input: entry.get("input").and_then(Value::as_i64).unwrap_or(0),
+            cached_input: entry.get("cachedInput").and_then(Value::as_i64).unwrap_or(0),
+            cache_write: entry.get("cacheWrite").and_then(Value::as_i64).unwrap_or(0),
+            output: entry.get("output").and_then(Value::as_i64).unwrap_or(0),
+            cost: entry.get("cost").and_then(Value::as_f64),
+        }).collect()
+    }
+
     /// A fork is OpenCode's own copy, before the prompt after `through_turns` (the whole session at
     /// zero). OpenCode keeps the child in its own store; the source is never rewritten.
     fn fork_session(&self, cwd: &std::path::Path, native_id: &str, through_turns: u32) -> Result<String, String> {
@@ -1090,6 +1111,44 @@ mod tests {
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
     }
+    #[test]
+    fn native_usage_reads_only_this_projects_stored_calls() {
+        use std::io::{Read as _, Write as _};
+        let root = crate::testing::Scratch::new("opencode-usage");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let project = std::fs::canonicalize(&root.path).unwrap().display().to_string();
+        let worker = std::thread::spawn(move || {
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut headers = [0u8; 4096];
+                let bytes = stream.read(&mut headers).unwrap();
+                let request = String::from_utf8_lossy(&headers[..bytes]);
+                let path = request.split(' ').nth(1).unwrap();
+                let content = match path {
+                    "/api/session/ses-usage" => json!({"data": {"id":"ses-usage","location":{"directory":project}}}),
+                    "/api/session/other" => json!({"data": {"id":"other","location":{"directory":"/"}}}),
+                    "/api/session/ses-usage/message?order=asc&limit=200" => json!({"data":[{"type":"assistant","model":{"providerID":"opencode","id":"fast"},"time":{"completed":42,"created":50},"tokens":{"input":300,"output":14,"reasoning":6,"cache":{"read":200,"write":40}},"cost":0.004}]}),
+                    _ => { assert!(index == 2, "unexpected extra request: {path}"); break; }
+                };
+                let body = content.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).unwrap();
+            }
+        });
+        let adapter = OpenCodeAdapter::with_external(&format!("http://{address}"), "fixture-key");
+        let entries = adapter.native_usage(&root.path, "ses-usage");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].at, 42);
+        assert_eq!(entries[0].input, 300);
+        assert_eq!(entries[0].cached_input, 200);
+        assert_eq!(entries[0].cache_write, 40);
+        assert_eq!(entries[0].output, 20);
+        assert_eq!(entries[0].model.as_deref(), Some("opencode/fast"));
+        assert_eq!(entries[0].cost, Some(0.004));
+        assert!(adapter.native_usage(&root.path, "other").is_empty(), "another project's session must not contribute tokens");
+        worker.join().unwrap();
+    }
+
     #[test] fn location_encoding_never_leaves_spaces() { assert!(!location_query("/tmp/space dir").contains(' ')); }
 
     /// Two chats share the one server but not the tools: the neighbour's bridge is refused on this
