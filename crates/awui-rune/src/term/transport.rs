@@ -51,6 +51,7 @@ pub struct TermHandle {
     commands: SyncSender<Command>,
     events: Receiver<TermEvent>,
     pending: Arc<AtomicUsize>,
+    detached: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     stop: Option<TerminalStreamStop>,
     worker: Option<thread::JoinHandle<()>>,
@@ -71,18 +72,20 @@ impl TermHandle {
             }
         };
         let pending = Arc::new(AtomicUsize::new(0));
+        let detached = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let (commands, command_rx) = mpsc::sync_channel::<Command>(256);
         let (events, event_rx) = mpsc::sync_channel::<TermEvent>(256);
         let worker = {
             let pending = Arc::clone(&pending);
+            let detached = Arc::clone(&detached);
             let closed = Arc::clone(&closed);
             let id = created.id.clone();
             thread::Builder::new().name(format!("awui-terminal-{}", created.id)).spawn(move || {
-                run(client, workspace, id, stream, command_rx, events, pending, closed);
+                run(client, workspace, id, stream, command_rx, events, pending, detached, closed);
             }).map_err(|error| error.to_string())?
         };
-        Ok(Self { id: created.id, commands, events: event_rx, pending, closed, stop: Some(stop), worker: Some(worker) })
+        Ok(Self { id: created.id, commands, events: event_rx, pending, detached, closed, stop: Some(stop), worker: Some(worker) })
     }
 
     /// The server's opaque id, useful for diagnostics. No path or credential is exposed.
@@ -130,6 +133,15 @@ impl TermHandle {
         Some(event)
     }
 
+    /// The shell ended by itself (`exit`, Ctrl+D): stop reading without the DELETE an explicit
+    /// close sends, so the server's exit cleanup owns any processes the shell left behind — the
+    /// web terminal's rule. The worker sees the flag within its 250 ms park or socket interrupt
+    /// and returns without closing; it is not joined, so a frame in flight never stalls on it.
+    pub fn detach(mut self) {
+        self.detached.swap(true, Ordering::AcqRel);
+        self.shutdown();
+    }
+
     /// Explicit close terminates this PTY and joins a reader that has been interrupted. The server
     /// owns its process-tree cleanup; no client-side shell, command or process signal is involved.
     pub fn close(mut self) {
@@ -172,10 +184,12 @@ impl Events {
 
 /// The same terminal id survives one retry. A lost stream is an Error event before recovery;
 /// an exit or explicit close is terminal, not a retryable connection failure.
-fn run(client: Client, workspace: String, id: String, initial: TerminalStream, commands: Receiver<Command>, events: SyncSender<TermEvent>, pending: Arc<AtomicUsize>, closed: Arc<AtomicBool>) {
+fn run(client: Client, workspace: String, id: String, initial: TerminalStream, commands: Receiver<Command>, events: SyncSender<TermEvent>, pending: Arc<AtomicUsize>, detached: Arc<AtomicBool>, closed: Arc<AtomicBool>) {
     let out = Events { tx: events, pending };
     let mut state = Some(State::Read { stream: initial, retried: false });
     loop {
+        // A natural exit detaches first: the shell ended itself, so no DELETE follows.
+        if detached.load(Ordering::Acquire) { return; }
         if closed.load(Ordering::Acquire) { let _ = client.terminal_close(&workspace, &id); return; }
         if state.as_ref().is_some_and(State::done) { std::thread::park_timeout(Duration::from_millis(250)); continue; }
         let wait = if matches!(state, Some(State::Drain { .. })) || out.pending.load(Ordering::Acquire) >= MAX_PENDING_OUTPUT { Duration::from_millis(250) } else { Duration::ZERO };
@@ -262,12 +276,16 @@ fn event_of(frame: &SseFrame) -> Result<Option<TermEvent>, String> {
             Ok(Some(TermEvent::Exit(code)))
         }
         "heartbeat" => Ok(None),
+        // Both servers open every stream with a bare `retry:` frame; the parser surfaces it as an
+        // unnamed frame with no data. That is framing, not an event (the chat stream reads it the
+        // same way), so it is liveness only. An unnamed frame carrying data stays an error.
+        "message" if frame.data.is_empty() => Ok(None),
         other => Err(format!("unknown terminal event {other:?}")),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::io::{Read, Write};
@@ -275,18 +293,18 @@ mod tests {
     use std::sync::Mutex;
 
     #[derive(Debug, Clone)]
-    struct Request { method: String, path: String, body: String }
+    pub(crate) struct Request { pub(crate) method: String, pub(crate) path: String, pub(crate) body: String }
 
     /// A real local HTTP/SSE server, not an invented terminal WebSocket protocol. It answers create,
     /// ordered writes, resize, two event attachments and the explicit DELETE used by close.
-    struct StandIn {
-        base: String,
+    pub(crate) struct StandIn {
+        pub(crate) base: String,
         requests: Arc<Mutex<Vec<Request>>>,
         worker: Option<thread::JoinHandle<()>>,
     }
 
     impl StandIn {
-        fn start() -> Self {
+        pub(crate) fn start() -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let requests = Arc::new(Mutex::new(Vec::new()));
@@ -313,11 +331,14 @@ mod tests {
                         events += 1;
                         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
                         if events == 1 {
+                            // Every real stream opens with the bare retry frame.
+                            socket.write_all(b"retry: 2000\n\n").unwrap();
                             socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\n\"}\n\n").unwrap();
                             socket.write_all(b"event: terminal\ndata: {\"text\":\"before\"}\n\n").unwrap();
                             // Dropping an idle live stream triggers exactly one reattachment.
                             socket.shutdown(std::net::Shutdown::Both).unwrap();
                         } else {
+                            socket.write_all(b"retry: 2000\n\n").unwrap();
                             socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\nbeforeagain\"}\n\n").unwrap();
                             socket.write_all(b"event: terminal\ndata: {\"text\":\"after\"}\n\n").unwrap();
                             socket.write_all(b"event: exit\ndata: {\"code\":7}\n\n").unwrap();
@@ -334,7 +355,7 @@ mod tests {
             Self { base, requests, worker: Some(worker) }
         }
 
-        fn finish(mut self) -> Vec<Request> {
+        pub(crate) fn finish(mut self) -> Vec<Request> {
             let handle = self.worker.take().unwrap();
             handle.join().unwrap();
             Arc::try_unwrap(self.requests).unwrap().into_inner().unwrap()
@@ -415,7 +436,36 @@ mod tests {
         let frame = SseFrame { id: None, event: "terminal".into(), data: r#"{"text":"x"}"#.into(), retry_ms: None };
         assert_eq!(event_of(&frame).unwrap(), Some(TermEvent::Output(b"x".to_vec())));
         assert!(event_of(&SseFrame { event: "exit".into(), data: r#"{"code":null}"#.into(), ..frame.clone() }).is_err());
+        // The bare `retry:` frame every stream opens with parses as unnamed and empty: liveness,
+        // never an error. Unnamed data is still refused.
+        assert_eq!(event_of(&SseFrame { event: "message".into(), data: String::new(), ..frame.clone() }).unwrap(), None);
+        assert!(event_of(&SseFrame { event: "message".into(), data: r#"{"text":"x"}"#.into(), ..frame.clone() }).is_err());
         assert_eq!(event_of(&SseFrame { event: "heartbeat".into(), ..frame }).unwrap(), None);
+    }
+
+    #[test]
+    fn detach_after_a_natural_exit_sends_no_delete() {
+        let server = StandIn::start();
+        let client = Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
+        let handle = TermHandle::open(client.clone(), "project", 100, 30).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut exit = None;
+        while exit.is_none() {
+            assert!(std::time::Instant::now() < deadline, "the shell exit never arrived");
+            match handle.try_recv() {
+                Some(TermEvent::Exit(code)) => exit = Some(code),
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert_eq!(exit, Some(7));
+        // The shell ended itself: detach stops the reader without the DELETE an explicit
+        // close sends, leaving the server's exit cleanup to own what the shell left behind.
+        handle.detach();
+        std::thread::sleep(Duration::from_millis(500));
+        client.terminal_close("project", "term").unwrap();
+        let requests = server.finish();
+        assert_eq!(requests.iter().filter(|request| request.method == "DELETE").count(), 1, "only the manual cleanup deletes: {requests:?}");
     }
 
     #[test]
