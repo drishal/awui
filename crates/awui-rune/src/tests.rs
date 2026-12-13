@@ -54,22 +54,43 @@ fn a_startup_error_replaces_the_whole_window_with_its_dialog() {
 }
 
 #[test]
-fn unified_items_map_sessions_to_rows_and_fold_the_tail_sections() {
+fn unified_categories_match_web_order_and_each_fold_is_persistent() {
     let mut s = State::new();
+    let folder = std::env::temp_dir().join(format!("awui-rune-fold-test-{}", std::process::id()));
+    s.prefs = crate::prefs::Prefs::at(folder.join("prefs.json"));
     scene_session_nav(&mut s, "browse");
-    let items = sidebar_ui::unified_items(&s);
-    assert!(items.iter().any(|i| matches!(i, sidebar_ui::UnifiedItem::Head(_, _, false))), "an open section head leads the list");
-    for item in &items {
-        if let sidebar_ui::UnifiedItem::Session(row) = item {
-            assert!(*row < s.rows.len(), "every unified session maps to a drawn row");
-        }
+    let heads = || sidebar_ui::unified_items(&s).into_iter().filter_map(|i| match i { sidebar_ui::UnifiedItem::Head(name, _) => Some(name), _ => None }).collect::<Vec<_>>();
+    assert_eq!(heads(), ["Pinned", "Needs you", "Working", "Done", "Idle"]);
+    assert!(!sidebar_ui::section_open(&s, "inboxDoneOpen"));
+    assert!(!sidebar_ui::section_open(&s, "inboxSnoozedOpen"));
+    for (key, _) in sidebar_ui::UNIFIED_FOLD_KEYS {
+        let first = sidebar_ui::section_open(&s, key);
+        s.prefs.set_flag(key, !first);
+        assert_eq!(sidebar_ui::section_open(&s, key), !first, "{key} toggles from its own saved value");
+        let restored = crate::prefs::Prefs::at(folder.join("prefs.json"));
+        assert_eq!(restored.value(key).as_bool(), Some(!first), "{key} survives a client restart in its own file");
+        s.prefs.set_flag(key, first);
     }
-    let shown = items.iter().filter(|i| matches!(i, sidebar_ui::UnifiedItem::Session(_))).count();
-    let sections = awui_view::unified_navigation::inbox_sections(&s.sessions.sessions, wall_ms());
-    let open = sections.pinned.len() + sections.needs.len() + sections.working.len() + sections.idle.len();
-    assert!(shown <= open, "closed Settled/Snoozed folds hide their sessions: {shown} shown of {open}");
+    for (_, name) in sidebar_ui::UNIFIED_FOLD_KEYS {
+        let key = sidebar_ui::UNIFIED_FOLD_KEYS.iter().find(|(_, label)| *label == name).map(|(key, _)| *key).expect("every category has a preference key");
+        let before = sidebar_ui::section_open(&s, key);
+        s.prefs.set_flag(key, !before);
+        let shown = sidebar_ui::unified_items(&s);
+        let heads = shown.iter().filter_map(|item| match item { sidebar_ui::UnifiedItem::Head(_, count) => Some(count), _ => None }).sum::<usize>();
+        assert_eq!(heads, s.rows.len(), "{name} counts every session once whether open or folded");
+        if before { assert!(shown.iter().filter_map(|item| match item { sidebar_ui::UnifiedItem::Session(row) => Some(row), _ => None }).count() < s.rows.len(), "{name} folds its own rows without hiding others"); }
+        s.prefs.set_flag(key, before);
+    }
+    let _ = std::fs::remove_dir_all(folder);
 }
 
+#[test]
+fn a_lone_idle_list_doesnt_claim_a_pointless_section_head() {
+    let mut s = State::new();
+    s.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id: "idle@1".into(), harness_id: "fake".into(), workspace_id: "w".into(), title: "idle".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), inbox: Some(true), ..Default::default() }];
+    s.rows = vec![session_nav::SessionNav::test_row(&s, &s.sessions.sessions[0])];
+    assert!(sidebar_ui::unified_items(&s).iter().all(|item| matches!(item, sidebar_ui::UnifiedItem::Session(_))));
+}
 #[test]
 fn sidebar_width_tweens_on_the_web_clock() {
     let mut s = State::new();

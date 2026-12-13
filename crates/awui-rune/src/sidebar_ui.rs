@@ -175,7 +175,7 @@ fn agent_chip(t: &Theme) -> El {
         .radius(8.0)
         .center_y()
         .hover(t.hover())
-        .on_press(|s: &mut State| { s.open_settings(); s.settings.section = 2; })
+        .on_press(|s: &mut State| { s.open_settings(); s.settings.section = 4; })
         .child(icon("agent-mark", icons::SPARK, 16.0, t.accent))
         .child(text("awui").font(theme::title()).color(t.text))
         .child(icon("agent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
@@ -186,64 +186,71 @@ fn agent_chip(t: &Theme) -> El {
 /// Pressing it folds the section, by pointer or by Enter/Space while the roving group has the keyboard.
 /// One unified-list entry: a section head (foldable ones carry their open state) or a session row index.
 #[derive(Clone)]
-pub(crate) enum UnifiedItem { Head(String, usize, bool), Session(usize) }
+pub(crate) enum UnifiedItem { Head(String, usize), Session(usize) }
 
-/// The unified inbox flattened: Pinned, Needs you, Working and Idle open; Settled and Snoozed
-/// fold shut until opened (`unified_navigation::inbox_sections`, the web's rule).
+/// The web's categories, all independently foldable and restored with the same client keys.
+pub(crate) const UNIFIED_FOLD_KEYS: [(&str, &str); 6] = [
+    ("inboxPinnedOpen", "Pinned"),
+    ("inboxNeedsOpen", "Needs you"),
+    ("inboxWorkingOpen", "Working"),
+    ("inboxDoneOpen", "Done"),
+    ("inboxIdleOpen", "Idle"),
+    ("inboxSnoozedOpen", "Snoozed"),
+];
+
+/// Done and Snoozed start folded. The attention groups follow the browser's open default.
+pub(crate) fn section_open(s: &State, key: &str) -> bool {
+    s.prefs.value(key).as_bool().unwrap_or_else(|| !matches!(key, "inboxDoneOpen" | "inboxSnoozedOpen"))
+}
+
 pub(crate) fn unified_items(s: &State) -> Vec<UnifiedItem> {
     let sections = awui_view::unified_navigation::inbox_sections(&s.sessions.sessions, crate::wall_ms());
     let by_id: std::collections::HashMap<&str, usize> = s.rows.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
+    let separated = !sections.pinned.is_empty() || !sections.needs.is_empty() || !sections.working.is_empty() || !sections.done.is_empty();
     let mut out = Vec::new();
-    for (name, sessions, foldable) in [
-        ("Pinned", &sections.pinned, false),
-        ("Needs you", &sections.needs, false),
-        ("Working", &sections.working, false),
-        ("Idle", &sections.idle, false),
-        ("Settled", &sections.done, true),
-        ("Snoozed", &sections.snoozed, true),
-    ] {
+    for (key, sessions) in UNIFIED_FOLD_KEYS.into_iter().zip([&sections.pinned, &sections.needs, &sections.working, &sections.done, &sections.idle, &sections.snoozed]) {
+        let (pref, name) = key;
         let rows: Vec<usize> = sessions.iter().filter_map(|sess| by_id.get(sess.id.as_str()).copied()).collect();
         if rows.is_empty() { continue; }
-        out.push(UnifiedItem::Head(name.to_string(), rows.len(), foldable));
-        if !foldable || s.unified_folds.contains(name) {
-            out.extend(rows.into_iter().map(UnifiedItem::Session));
-        }
+        // A lone Idle head is unnecessary chrome; the web skips it too.
+        if name == "Idle" && !separated { continue; }
+        out.push(UnifiedItem::Head(name.to_string(), rows.len()));
+        if section_open(s, pref) { out.extend(rows.into_iter().map(UnifiedItem::Session)); }
     }
     out
 }
 
-fn unified_head(s: &State, name: &str, count: usize, foldable: bool) -> El {
+fn unified_head(s: &State, name: &str, count: usize) -> El {
     let t = &s.theme;
-    let open = !foldable || s.unified_folds.contains(name);
-    let mut r = row()
+    let Some((pref, _)) = UNIFIED_FOLD_KEYS.iter().find(|(_, label)| *label == name) else { return el() };
+    let pref = pref.to_string();
+    let open = section_open(s, &pref);
+    row()
         .key(format!("uhead-{name}"))
         .w_full()
         .h(HEAD_H)
         .px(10.0)
         .gap(7.0)
         .center_y()
+        .role("button")
+        .label(format!("{name}, {count} sessions"))
+        .expanded(open)
+        .focusable(true)
+        .hover(t.active())
         .child(text(name.to_string()).font(theme::heading()).color(t.text_2))
         .child(el().grow(1.0))
-        .child(text(format!("{count}")).font(theme::label()).color(t.muted));
-    if foldable {
-        let name = name.to_string();
-        r = r.role("button")
-            .label(format!("{name}, {count} sessions"))
-            .expanded(open)
-            .focusable(true)
-            .hover(t.active())
-            .child(
-                el()
-                    .size(12.0, 12.0)
-                    .rotate(if open { 90f32.to_radians() } else { 0.0 })
-                    .motion(theme::SPRING)
-                    .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())),
-            )
-            .on_press(move |s: &mut State| {
-                if s.unified_folds.contains(&name) { s.unified_folds.remove(&name); } else { s.unified_folds.insert(name.clone()); }
-            });
-    }
-    r
+        .child(text(format!("{count}")).font(theme::label()).color(t.muted))
+        .child(
+            el()
+                .size(12.0, 12.0)
+                .rotate(if open { 90f32.to_radians() } else { 0.0 })
+                .motion(theme::SPRING)
+                .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())),
+        )
+        .on_press(move |s: &mut State| {
+            let next = !section_open(s, &pref);
+            s.prefs.set_flag(&pref, next);
+        })
 }
 
 /// The unified list in the classic list's own frame: one roving-focus virtual list of heads and rows.
@@ -266,7 +273,7 @@ fn unified_list(s: &State) -> El {
                     None => format!("none-{i}").into(),
                 },
                 |s: &State, i| match unified_items(s).get(i).cloned() {
-                    Some(UnifiedItem::Head(name, count, foldable)) => unified_head(s, &name, count, foldable),
+                    Some(UnifiedItem::Head(name, count)) => unified_head(s, &name, count),
                     Some(UnifiedItem::Session(row)) => session_row(s, i, row),
                     None => el(),
                 },

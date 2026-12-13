@@ -14,7 +14,7 @@ use crate::{State, local_offset_ms, wall_ms};
 
 pub const FILTER_KEY: &str = "sidebarQuick";
 pub const HIDE_KEY: &str = "sidebarHide";
-pub const VIEW_KEY: &str = "sidebarScope";
+pub const VIEW_KEY: &str = "sidebarView";
 pub const PROJECT_KEY: &str = "sidebarFocusProject";
 
 pub enum Reply {
@@ -264,6 +264,8 @@ impl SessionNav {
         let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| session.workspace_id.clone());
         crate::feed::Row { title: session.title.clone(), subtitle: project, time: String::new(), state: crate::feed::RowState::Idle, harness: session.harness_id.clone(), id: session.id.clone(), live_chat: session.live_chat_id.clone(), workspace: session.workspace_id.clone(), harness_id: session.harness_id.clone(), handover: session.handover.unwrap_or(false), computer: session.computer.clone() }
     }
+    #[cfg(test)]
+    pub(crate) fn test_row(s: &State, session: &ProjectSession) -> crate::feed::Row { Self::session_as_row(s, session) }
 }
 
 pub fn choose_view(s: &mut State, view: SidebarView) {
