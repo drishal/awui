@@ -749,6 +749,24 @@ impl Chat {
     /// to the harness early; the target's fake queue drains it like any other prompt.
     fn attach_images_to_user(&self, text: &str, images: Vec<Value>) {
         if images.is_empty() { return; }
+        let item = self.state.lock().ok().and_then(|mut state| {
+            let at = state.items.iter().rposition(|item| item.get("kind").and_then(Value::as_str) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text));
+            let Some(at) = at else { return None };
+            let item_ref = state.items.get_mut(at)?;
+            if matches!(item_ref.get("interjected").and_then(Value::as_bool), Some(true)) {
+                item_ref["images"] = Value::Array(images.clone());
+                item_ref["imageCount"] = Value::from(images.len());
+                Some(item_ref.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(item) = item {
+            // A copied item leaves the locked state before publication can read it through
+            // `edit_item`: broadcasting while locked deadlocks this same thread.
+            self.publish(json!({ "type": "item", "item": item }));
+            return;
+        }
         if let Ok(mut state) = self.state.lock() {
             state.next_item += 1;
             let id = format!("{}-i{}-attachments", self.chat_id, state.next_item);
@@ -1378,7 +1396,9 @@ impl Chat {
             "streaming": true,
             "at": now_ms(),
         });
-        if let Some(model) = state.current_model.take() {
+        // Unlike a turn-ending `assistant_end`, a tool start does not imply a new model.
+        // The web retains `currentModel` for subsequent segments in the same run.
+        if let Some(model) = state.current_model.clone() {
             item["model"] = json!(model);
         }
         let at = state.items.len();
@@ -1589,6 +1609,25 @@ impl Chat {
                 // A future turn with a different expected text makes its own user item below.
                 let (echoed, id, existing) = {
                     let Ok(mut state) = self.state.lock() else { return };
+                    // A steer/queue's original local item keeps attachment references; this is
+                    // its one interjected echo, not a second user message carrying only text.
+                    if interjected && !images.is_empty() {
+                        if let Some(at) = state.items.iter().position(|item| item.get("kind").and_then(Value::as_str) == Some("user") && item.get("text").and_then(Value::as_str) == Some(text.as_str())) {
+                            let at = at;
+                            let item = {
+                                let existing = state.items.get_mut(at).unwrap();
+                                existing["interjected"] = json!(true);
+                                existing["images"] = serde_json::Value::Array(images.clone());
+                                existing["imageCount"] = json!(images.len() as u32);
+                                existing.clone()
+                            };
+                            let expected = state.expected_echo.take();
+                            let _ = expected;
+                            drop(state);
+                            self.publish(json!({ "type": "item", "item": item }));
+                            return;
+                        }
+                    }
                     let expected = state.expected_echo.take();
                     // An echo of this chat's pending send is appended only if the harness reports
                     // the turn itself; reducing all later queued text to this echo duplicates it.
@@ -1813,7 +1852,8 @@ impl Chat {
                 if let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) {
                     if let Some(item) = self.edit_item(at, |item| { item["streaming"] = json!(false); item["endedAt"] = json!(now_ms()); }) { self.publish(json!({ "type": "item", "item": item })); }
                 }
-                if let Ok(mut state) = self.state.lock() { state.stream_item = None; state.current_model = None; }
+                // `ensureAssistant` retains this model across the new segment until a switch says otherwise.
+                if let Ok(mut state) = self.state.lock() { state.stream_item = None; }
                 let category = tool_category(&name);
                 let summary = tool_summary(&args);
                 let declared_kind = self.live.tool_kind(&tool_call_id);
@@ -4096,6 +4136,7 @@ mod tests {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(), workspace());
         chat.send("go");
+        chat.publish_orchestration_event(HarnessEvent::AssistantStart { model: Some("fake/model".into()) });
         chat.publish_orchestration_event(HarnessEvent::AssistantDelta { field:crate::types::DeltaField::Thinking, delta:"think before first call".into() });
         chat.publish_orchestration_event(HarnessEvent::ToolStart { tool_call_id:"first".into(), name:"read".into(), args:json!({"path":"first.ts"}) });
         chat.publish_orchestration_event(HarnessEvent::AssistantDelta { field:crate::types::DeltaField::Thinking, delta:"think before second call".into() });
@@ -4104,6 +4145,7 @@ mod tests {
         let items = chat.items();
         let order: Vec<&str> = items.iter().map(|item| item["kind"].as_str().unwrap_or("")).collect();
         assert_eq!(order, ["user", "assistant", "tool", "assistant", "tool", "assistant"]);
+        assert!(items.iter().filter(|item| item["kind"] == "assistant").all(|item| item["model"] == "fake/model"), "a tool boundary preserves that announced model");
         let thoughts = items.iter().filter(|item| item["kind"] == "assistant").map(|item| item["thinking"].as_str().unwrap_or("")).collect::<Vec<_>>();
         assert_eq!(thoughts, ["think before first call", "think before second call", ""], "thinking attaches to the tool that follows it, not the preceding tool");
     }
