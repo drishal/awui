@@ -15,7 +15,7 @@ use crate::theme::{self, Theme};
 #[path = "sidebar_view_ui.rs"]
 mod views;
 pub(crate) use views::session_row;
-use views::{project_head, show_more};
+use views::{date_head, project_head, show_more, tail};
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
 use crate::State;
 
@@ -208,16 +208,18 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                         Some(ListItem::Group(group, _)) => format!("head-{group}").into(),
                         Some(ListItem::Session(row)) => format!("session-{row}").into(),
                         Some(ListItem::Project(id, ..)) => format!("project-{id}").into(),
-                        Some(ListItem::RecentDivider(label, _)) => format!("date-{label}").into(),
-                        Some(ListItem::ShowMore(at)) => format!("more-{at}").into(),
+                        Some(ListItem::RecentDivider(label, ..)) => format!("date-{label}").into(),
+                        Some(ListItem::ShowMore(_)) => "recent-more".into(),
+                        Some(ListItem::Tail) => "recent-tail".into(),
                         None => format!("none-{i}").into(),
                     },
                     |s: &State, i| match crate::session_nav::items(s).get(i).cloned() {
                         Some(ListItem::Group(group, count)) => section_head(s, i, group, count),
                         Some(ListItem::Session(row)) => session_row(s, i, row),
                         Some(ListItem::Project(id, count, current)) => project_head(s, &id, count, current),
-                        Some(ListItem::RecentDivider(label, count)) => row().key(format!("date-{label}")).w_full().h(HEAD_H).px(10.0).center_y().child(text(format!("{label} · {count}")).font(theme::label()).color(s.theme.muted)),
-                        Some(ListItem::ShowMore(_)) => show_more(s),
+                        Some(ListItem::RecentDivider(label, count, shown)) => date_head(s, label, count, shown),
+                        Some(ListItem::ShowMore(count)) => show_more(s, count),
+                        Some(ListItem::Tail) => tail(s),
                         None => el(),
                     },
                 ),

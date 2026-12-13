@@ -147,6 +147,13 @@ pub fn inbox_for(overview: &SessionsOverview, now_ms: f64, computer: Option<&str
             out.rows.push(row_of(overview, session, state, now_ms));
         }
     }
+    // Classic Recent can reveal archives, but the unified inbox deliberately excludes them.
+    // Keep those records addressable here without adding them to any unified section's indices.
+    let shown: std::collections::HashSet<&str> = sessions.iter().filter(|session| session.archived != Some(true)).map(|session| session.id.as_str()).collect();
+    for session in sessions.iter().filter(|session| session.archived == Some(true) && !shown.contains(session.id.as_str())) {
+        let state = if session.asking == Some(true) { crate::feed::RowState::Asking } else if session.settled == Some(true) { crate::feed::RowState::Done } else { crate::feed::RowState::Idle };
+        out.rows.push(row_of(overview, session, state, now_ms));
+    }
     out
 }
 

@@ -3460,6 +3460,24 @@ fn main() {
             ("project-focus", |s| scene_session_nav(s, "project-focus")),
             ("filter-focus", |s| scene_session_nav(s, "filter-focus")),
             ("sidebar-filters", |s| scene_session_nav(s, "sidebar-filters")),
+            ("sidebar-recent-tail", |s| {
+                scene_session_nav(s, "sidebar-filters");
+                s.nav.filters_open = false;
+                s.prefs.set_flag("unifiedSessions", false);
+                s.nav.quick = None;
+                s.prefs.set_value("sidebarHide", serde_json::json!([]));
+                s.nav.hide.clear();
+                for (index, session) in s.sessions.sessions.iter_mut().skip(3).take(3).enumerate() {
+                    match index {
+                        0 => session.snoozed_until = Some((wall_ms() + 86_400_000.0) as i64),
+                        1 => session.settled = Some(true),
+                        _ => session.archived = Some(true),
+                    }
+                }
+                let listed = inbox::inbox(&s.sessions, wall_ms());
+                s.rows = listed.rows.clone();
+                s.inbox = listed;
+            }),
             ("sidebar-harness", |s| {
                 scene_session_nav(s, "sidebar-filters");
                 s.nav.filters_open = false;

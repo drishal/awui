@@ -88,7 +88,7 @@ pub fn filtered(s: &State) -> SessionsOverview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, bool), RecentDivider(String, usize), ShowMore(usize) }
+pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, bool), RecentDivider(String, usize, usize), ShowMore(usize), Tail }
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
@@ -102,9 +102,11 @@ pub fn items(s: &State) -> Vec<ListItem> {
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
         for row in recent(s) {
-            match row { RecentRow::Divider { label, count, .. } => out.push(ListItem::RecentDivider(label, count)), RecentRow::Session { s: session, .. } => if let Some(row) = s.rows.iter().position(|row| row.id == session.id) { out.push(ListItem::Session(row)); } }
+            match row { RecentRow::Divider { label, count, shown, .. } => out.push(ListItem::RecentDivider(label, count, shown)), RecentRow::Session { s: session, .. } => if let Some(row) = s.rows.iter().position(|row| row.id == session.id) { out.push(ListItem::Session(row)); } }
         }
-        if s.nav.recent_page < filtered(s).sessions.len() { out.push(ListItem::ShowMore(s.nav.recent_page)); }
+        let hidden = recent_hidden(s);
+        if hidden > 0 { out.push(ListItem::ShowMore(hidden)); }
+        if s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.project_focus.is_none() { out.push(ListItem::Tail); }
         return out;
     }
     if s.nav.view == SidebarView::Projects {
@@ -284,6 +286,7 @@ pub fn choose_harness(s: &mut State, id: &str) {
 }
 
 pub fn choose_view(s: &mut State, view: SidebarView) {
+    if s.nav.view != view { s.nav.recent_page = RECENT_PAGE; }
     s.nav.view = view;
     s.nav.harness_menu = false;
     s.nav.filters_open = false;
@@ -465,14 +468,26 @@ pub fn hover_card(s: &State) -> Option<ElData> {
 
 pub struct ElData { pub title: String, pub subtitle: String, pub line: Option<String>, pub model: Option<String>, pub turns: Option<String>, pub provenance: Option<String>, pub files: Vec<String> }
 
+/// Classic Recent hides its three quiet tails until the person asks to see them, like the web's list toggles.
+pub fn group_options(s: &State) -> GroupOptions {
+    GroupOptions { current_id: current_project(s), harness_id: Some(s.nav.harness.clone()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(s.prefs.flag("classicArchived")), show_snoozed: Some(s.prefs.flag("classicSnoozed")), show_settled: Some(s.prefs.flag("classicSettled")), ..Default::default() }
+}
+
 pub fn recent(s: &State) -> Vec<RecentRow> {
-    let opts = GroupOptions { current_id: current_project(s), harness_id: Some(s.nav.harness.clone()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..Default::default() };
-    recent_rows(&filtered(s), &opts, s.nav.recent_page).rows
+    recent_rows(&filtered(s), &group_options(s), s.nav.recent_page).rows
+}
+
+pub fn recent_hidden(s: &State) -> usize {
+    recent_rows(&filtered(s), &group_options(s), s.nav.recent_page).hidden
+}
+
+pub fn tail_counts(s: &State) -> awui_view::session_groups::PlaceCounts {
+    awui_view::session_groups::sidebar_sections(&filtered(s), &group_options(s)).counts
 }
 
 pub fn project_rows(s: &State) -> Vec<awui_view::sidebar_nav::SidebarRow> {
     let current = s.nav.project_focus.clone().or_else(|| current_project(s));
-    let opts = GroupOptions { current_id: current.clone(), harness_id: Some(s.nav.harness.clone()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..Default::default() };
+    let opts = GroupOptions { current_id: current.clone(), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..group_options(s) };
     let mut folded = if current.is_some() { HashSet::new() } else { awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| format!("shut:project:{}", project.workspace.id)).collect() };
     if let Some(current) = current { for id in awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| project.workspace.id.clone()).filter(|id| *id != current) { folded.insert(format!("shut:project:{id}")); } }
     folded.extend(s.nav.project_folds.iter().map(|id| format!("shut:project:{id}")));
