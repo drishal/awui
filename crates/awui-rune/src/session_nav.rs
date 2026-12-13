@@ -61,6 +61,8 @@ pub struct SessionNav {
     pub selecting: bool,
     pub copy_notice: Option<String>,
     pub previews: Vec<(String, Option<awui_view::session_preview::SessionPreview>)>,
+    /// Preview keys with a fetch in flight, so resting the pointer on one row queues one fetch, not one per enter.
+    pub preview_pending: Vec<String>,
     pub hover: Option<usize>,
     pub marks_seq: u64,
     pub busy_ids: HashSet<String>,
@@ -69,7 +71,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
     }
 }
 
@@ -415,7 +417,9 @@ pub fn queue_preview(s: &mut State, index: usize) {
     let Some(session) = s.rows.get(index).and_then(|row| s.sessions.sessions.iter().find(|session| session.id == row.id)).cloned() else { return };
     let key = awui_view::session_preview::preview_key(&session.id, session.updated_at.as_deref());
     if s.nav.previews.iter().any(|(known, _)| known == &key) { return; }
+    if s.nav.preview_pending.iter().any(|pending| pending == &key) { return; }
     let Some(base) = s.base.clone() else { return; };
+    s.nav.preview_pending.push(key.clone());
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| match client.session_preview(&session.harness_id, &session.workspace_id, &session.id) {
@@ -507,7 +511,9 @@ pub fn apply(s: &mut State, reply: Reply) {
             else if let Err(error) = result { s.nav.error = Some(format!("Order change refused: {error}")); }
         }
         Reply::Preview { key, result } => {
-            if !key.starts_with(s.nav.hover.and_then(|index| s.rows.get(index)).map(|row| row.id.as_str()).unwrap_or("")) { return; }
+            // Cache whatever arrived, hovered or not: dropping a reply because the pointer moved on
+            // meant every pass over a row refetched it.
+            s.nav.preview_pending.retain(|pending| pending != &key);
             let value = result.ok().flatten();
             awui_view::session_preview::preview_fetch(&mut s.nav.previews, &key, value);
         }
