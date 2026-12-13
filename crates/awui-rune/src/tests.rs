@@ -43,6 +43,49 @@ fn _old(socket: &mut std::net::TcpStream, remaining: &[&str]) {
 }
 
 #[test]
+fn a_startup_error_replaces_the_whole_window_with_its_dialog() {
+    let mut s = State::new();
+    s.startup_error = Some("No awui server found.\n\nStart awui (awui) and reopen this window.".into());
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("startup-error")), "the error dialog is the window");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("startup-error-quit")));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("startup-error-demo")));
+}
+
+#[test]
+fn unified_items_map_sessions_to_rows_and_fold_the_tail_sections() {
+    let mut s = State::new();
+    scene_session_nav(&mut s, "browse");
+    let items = sidebar_ui::unified_items(&s);
+    assert!(items.iter().any(|i| matches!(i, sidebar_ui::UnifiedItem::Head(_, _, false))), "an open section head leads the list");
+    for item in &items {
+        if let sidebar_ui::UnifiedItem::Session(row) = item {
+            assert!(*row < s.rows.len(), "every unified session maps to a drawn row");
+        }
+    }
+    let shown = items.iter().filter(|i| matches!(i, sidebar_ui::UnifiedItem::Session(_))).count();
+    let sections = awui_view::unified_navigation::inbox_sections(&s.sessions.sessions, wall_ms());
+    let open = sections.pinned.len() + sections.needs.len() + sections.working.len() + sections.idle.len();
+    assert!(shown <= open, "closed Settled/Snoozed folds hide their sessions: {shown} shown of {open}");
+}
+
+#[test]
+fn sidebar_width_tweens_on_the_web_clock() {
+    let mut s = State::new();
+    s.sidebar_pref = Some(true);
+    assert_eq!(ui::sidebar_width_now(&s, 1280.0), 292.0);
+    s.sidebar_anim = Some((292.0, 44.0, millis_now()));
+    let start = ui::sidebar_width_now(&s, 1280.0);
+    assert!(start > 280.0 && start <= 292.0, "tween start {start}");
+    s.sidebar_anim = Some((292.0, 44.0, millis_now() - 90));
+    let mid = ui::sidebar_width_now(&s, 1280.0);
+    assert!(mid > 44.0 && mid < 292.0, "tween mid {mid}");
+    s.sidebar_anim = Some((292.0, 44.0, millis_now() - 500));
+    assert_eq!(ui::sidebar_width_now(&s, 1280.0), 44.0);
+}
+
+#[test]
 fn a_natural_terminal_exit_closes_the_pane() {
     let mut s = State::new();
     s.file_open = Some(FileOpen::Terminal);
