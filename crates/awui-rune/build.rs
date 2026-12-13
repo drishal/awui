@@ -1,0 +1,25 @@
+//! Bake the build shell's runtime libraries into RUNPATH.
+//!
+//! The window dlopens library names at run time: winit loads `libwayland-client`,
+//! wgpu loads `libvulkan`, and X11 fallback loads `libX11`. In devenv those come
+//! from `LD_LIBRARY_PATH`, which an ordinary shell on NixOS does not set, so a
+//! binary built in the shell fails with "The wayland library could not be loaded".
+//! The executable's own RUNPATH is searched for a `dlopen` it makes, so recording
+//! the same directories at link time makes the client start from anywhere.
+//!
+//! The paths are the build environment's store paths, the same ones a Nix wrapper
+//! would export; they are only emitted on Linux and only when the variable is set.
+use std::path::Path;
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=LD_LIBRARY_PATH");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return;
+    }
+    let Some(paths) = std::env::var_os("LD_LIBRARY_PATH") else { return };
+    for dir in std::env::split_paths(&paths) {
+        if dir.is_absolute() && Path::new(&dir).is_dir() {
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+        }
+    }
+}
