@@ -956,12 +956,22 @@ mod live {
             self.opened.lock().unwrap().push(chat.clone());
             chat
         }
-        /// Wait for the fixture's own answer to this prompt: a resumed chat's seeded history
-        /// already carries an assistant row, so `Scene::is_idle_with_answer` is not enough.
+        /// Wait for this prompt's answer. A tool boundary can leave a partial assistant row
+        /// with the same prefix, and a resumed chat carries older assistant rows.
         async fn prompt(&self, chat: &Arc<crate::chats::Chat>, text: &str) {
             let answer = format!("grok says {text}");
+            let previous_items = chat.items().len();
             chat.send(text);
-            self.wait(|| chat.status() == crate::chats::Status::Idle && chat.items().iter().any(|item| item["kind"] == "assistant" && item["text"].as_str().unwrap_or("").contains(&answer)), 8).await;
+            self.wait(|| {
+                if chat.status() != crate::chats::Status::Idle { return false }
+                // A tool boundary may split the visible answer into `"grok says "` and the
+                // remainder; joining only the new turn's assistant rows checks both halves
+                // without confusing a resumed chat's older answer with this prompt's.
+                chat.items().into_iter().skip(previous_items)
+                    .filter(|item| item["kind"] == "assistant")
+                    .filter_map(|item| item["text"].as_str().map(str::to_string))
+                    .collect::<Vec<_>>().concat().contains(&answer)
+            }, 8).await;
         }
         async fn wait(&self, done: impl Fn() -> bool, secs: u64) {
             let end = Instant::now() + Duration::from_secs(secs);

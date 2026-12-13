@@ -2573,6 +2573,25 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hermes_reasoning_preserves_each_tool_start_boundary() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-thought-order");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        chat.send("chronology");
+        assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000), "items={:?}", chat.items());
+        let Some(prompt) = chat.items().into_iter().find(|item| item["kind"] == "user" && item["text"] == "chronology").and_then(|item| item["id"].as_str().map(str::to_string)) else { panic!("missing prompt") };
+        let items: Vec<Value> = chat.items().into_iter().skip_while(|item| item["id"].as_str() != Some(&prompt)).collect();
+        let order: Vec<&str> = items.iter().map(|item| item["kind"].as_str().unwrap_or("")).collect();
+        assert_eq!(order, ["user", "assistant", "tool", "assistant", "tool", "assistant"], "items={items:?}");
+        assert_eq!(items[1]["thinking"], "Find the first file");
+        assert_eq!(items[3]["thinking"], "Inspect the second file");
+        assert_eq!(items[3]["text"], "");
+        assert_eq!(items[5]["text"], "hermes says chronology");
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_rejected_steer_and_a_follow_up_wait_in_the_native_queue() {
         let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
         let scratch = crate::testing::Scratch::new("hermes-fallback-steer");

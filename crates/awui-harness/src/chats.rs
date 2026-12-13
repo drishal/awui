@@ -1809,6 +1809,11 @@ impl Chat {
                 name,
                 args,
             } => {
+                // A tool starts a new process segment: later reasoning must not join the previous tool's assistant row.
+                if let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) {
+                    if let Some(item) = self.edit_item(at, |item| { item["streaming"] = json!(false); item["endedAt"] = json!(now_ms()); }) { self.publish(json!({ "type": "item", "item": item })); }
+                }
+                if let Ok(mut state) = self.state.lock() { state.stream_item = None; state.current_model = None; }
                 let category = tool_category(&name);
                 let summary = tool_summary(&args);
                 let declared_kind = self.live.tool_kind(&tool_call_id);
@@ -4086,6 +4091,23 @@ mod tests {
         assert_eq!(item["thinking"],"thought");
         assert_eq!(item["streaming"],false);
     }
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_later_tool_thought_does_not_join_the_previous_calls_process() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.send("go");
+        chat.publish_orchestration_event(HarnessEvent::AssistantDelta { field:crate::types::DeltaField::Thinking, delta:"think before first call".into() });
+        chat.publish_orchestration_event(HarnessEvent::ToolStart { tool_call_id:"first".into(), name:"read".into(), args:json!({"path":"first.ts"}) });
+        chat.publish_orchestration_event(HarnessEvent::AssistantDelta { field:crate::types::DeltaField::Thinking, delta:"think before second call".into() });
+        chat.publish_orchestration_event(HarnessEvent::ToolStart { tool_call_id:"second".into(), name:"read".into(), args:json!({"path":"second.ts"}) });
+        chat.publish_orchestration_event(HarnessEvent::AssistantEnd { text:"answer".into(), thinking:String::new(), error:None, usage:None });
+        let items = chat.items();
+        let order: Vec<&str> = items.iter().map(|item| item["kind"].as_str().unwrap_or("")).collect();
+        assert_eq!(order, ["user", "assistant", "tool", "assistant", "tool", "assistant"]);
+        let thoughts = items.iter().filter(|item| item["kind"] == "assistant").map(|item| item["thinking"].as_str().unwrap_or("")).collect::<Vec<_>>();
+        assert_eq!(thoughts, ["think before first call", "think before second call", ""], "thinking attaches to the tool that follows it, not the preceding tool");
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn native_pi_only_nested_rows_keep_real_results_and_background_state() {
         let chats = Chats::new();

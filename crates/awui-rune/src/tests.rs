@@ -326,6 +326,37 @@ fn an_open_named_harness_and_edit_rows_use_server_identity_and_relative_paths() 
     assert!(rows.iter().all(|e| e.text.as_deref() != Some("/workspace/demo/src/")));
 }
 #[test]
+fn enter_steers_the_running_turn_instead_of_defaulting_to_follow_up() {
+    let mut s = State::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    s.session = Some(crate::session::Session::recorded(&base, "working", serde_json::json!({
+        "chatId":"working", "harnessId":"fake", "status":"running", "title":"alive",
+        "items": [], "pending": [], "capabilities": {"supportsSteer":true,"supportsFollowUp":true},
+        "config": {}, "workspace": {"id":"ws","path":"/workspace/demo","name":"demo"}
+    })));
+    s.apply_session();
+    s.draft = rune::TextEdit::new("Correct its course");
+    s.draft.focused = true;
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let body = request(&mut socket);
+        assert!(body.starts_with("POST /api/chats/working/messages "), "{body}");
+        assert!(body.contains(r#""mode":"steer""#), "the default Enter steers instead of queueing a normal turn: {body}");
+        assert!(!body.contains(r#""mode":"followUp""#), "no follow-up is sent implicitly: {body}");
+        reply(&mut socket);
+    });
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click("composer-input");
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+    rt.frame(0.0);
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.state.working, "Steer keeps the run active; no follow-up queue substitutes for it");
+    server.join().unwrap();
+}
+
+#[test]
 fn the_follow_up_segment_still_explicitly_queues_a_prompt() {
     let mut s = State::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -775,6 +806,24 @@ fn an_exact_tool_hit_has_its_own_fold_and_scroll_target() {
     crate::find_ui::step(&mut s, 1, &mut rune::Tx::default());
     assert_eq!(s.find_hit, Some(crate::find_exact::Target::Prompt { turn_id }), "navigation wraps in occurrence order");
 }
+#[test]
+fn tool_relative_thinking_stays_with_its_own_tool_block() {
+    let item = |kind, id, text, thinking| serde_json::json!({"kind":kind,"id":id,"text":text,"thinking":thinking,"streaming":false,"name":"read","args":"{}","status":"done","output":"","truncated":false,"category":"read","summary":"source","paths":[]});
+    let items = vec![
+        item("user", "r0", "continue", ""),
+        item("assistant", "r1", "Inspect", "plan the inventory"),
+        item("tool", "r2", "", ""),
+        item("assistant", "r3", "Inspect more", "decide where to look"),
+        item("tool", "r4", "", ""),
+        item("assistant", "r5", "Done", ""),
+    ].into_iter().map(|value| serde_json::from_value(value).unwrap()).collect();
+    let turn = awui_view::turns::build_turns(items, awui_view::turns::ChatStatus::Idle, None).remove(0);
+    let ids: Vec<String> = turn.process.iter().map(|row| row.id().to_owned()).collect();
+    assert_eq!(ids, ["r1", "r2", "r3", "r4"], "each thought immediately precedes its own tool, not a fused thought above the previous call");
+    assert_eq!(turn.answer.as_ref().map(|answer| answer.id.as_str()), Some("r5"));
+    assert_eq!(turn.answer_at, 4.0);
+}
+
 
 #[test]
 fn answer_hover_uses_only_the_turns_own_clock() {

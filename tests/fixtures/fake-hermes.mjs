@@ -174,6 +174,15 @@ async function runTurn(text) {
     event("tool.start", { tool_id: "t-vitest", name: "terminal", args: { command: "npx vitest run tests/unit/normalizer-redact.test.ts" } });
     event("tool.complete", { tool_id: "t-vitest", name: "terminal", result: JSON.stringify({ output, exit_code: 0, error: null }) });
   }
+  if (/\bchronology\b/.test(text)) {
+    event("message.delta", { text: "Inspecting " });
+    event("reasoning.delta", { text: "Find the first file" });
+    event("tool.start", { tool_id: "timeline-1", name: "read", args: { path: "first.ts" } });
+    event("tool.complete", { tool_id: "timeline-1", name: "read", result: { content: [{ type: "text", text: "first" }] } });
+    event("reasoning.delta", { text: "Inspect the second file" });
+    event("tool.start", { tool_id: "timeline-2", name: "read", args: { path: "second.ts" } });
+    event("tool.complete", { tool_id: "timeline-2", name: "read", result: { content: [{ type: "text", text: "second" }] } });
+  }
   if (/\btool\b|\bbig\b/.test(text)) {
     const big = /\bbig\b/.test(text);
     event("tool.start", { tool_id: "t1", name: "read", args: { path: "README.md" } });
