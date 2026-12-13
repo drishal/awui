@@ -204,7 +204,8 @@ fn unified_options_group_paginate_focus_and_return_to_classic() {
 #[test]
 fn classic_recent_tails_and_pages_match_the_visible_sessions() {
     let mut s = State::new();
-    s.prefs = crate::prefs::Prefs::at(std::env::temp_dir().join(format!("awui-rune-tail-test-{}/prefs.json", std::process::id())));
+    s.prefs = crate::prefs::Prefs::memory();
+    s.prefs.set_flag("unifiedSessions", false);
     s.harnesses = vec![harness_fixture(true, "fake", "Fake")];
     s.nav.harness = "fake".into();
     s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/tmp/ws".into(), name: "WS".into(), direnv: None }];
@@ -223,7 +224,11 @@ fn classic_recent_tails_and_pages_match_the_visible_sessions() {
     assert_eq!(shown(&s).iter().filter(|title| matches!(title.as_str(), "settled" | "archived" | "snoozed")).count(), 0);
     let items = session_nav::items(&s);
     assert!(items.contains(&session_nav::ListItem::ShowMore(2)));
-    assert!(items.contains(&session_nav::ListItem::RecentDivider("Today".into(), 14, 12)));
+    // The divider's total/shown figures describe the whole calendar bucket and its page.
+    // Calendar names move with the local clock; do not pin a historical timestamp to Today.
+    let updated_ms = s.sessions.sessions.first().map(awui_view::session_groups::recency).unwrap_or_default();
+    let date_label = awui_view::session_groups::date_group(updated_ms, crate::wall_ms(), 0, crate::local_offset_ms()).label;
+    assert!(items.contains(&session_nav::ListItem::RecentDivider(date_label, 14, 12)), "recent dividers were {items:?}");
     s.prefs.set_flag("classicSettled", true);
     s.prefs.set_flag("classicArchived", true);
     s.prefs.set_flag("classicSnoozed", true);
