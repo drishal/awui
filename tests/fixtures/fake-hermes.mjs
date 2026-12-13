@@ -56,6 +56,8 @@ const state = () => {
       steers: Array.isArray(raw?.steers) ? raw.steers : [],
       busySubmits: Array.isArray(raw?.busySubmits) ? raw.busySubmits : [],
       sudoAnswers: Array.isArray(raw?.sudoAnswers) ? raw.sudoAnswers : [],
+      attachments: Array.isArray(raw?.attachments) ? raw.attachments : [],
+      submits: Array.isArray(raw?.submits) ? raw.submits : [],
     };
   } catch {
     return { rows: [], spawns: [], cwd: "" };
@@ -338,6 +340,7 @@ rl.on("line", (line) => {
       return fail(id, 4018, `not a quick/plugin/bundle/skill command: ${params.name}`);
     case "prompt.submit": {
       // Hermes Desktop's edit: cut before a stored user row, only when confirmed.
+      persist({ submits: [...(state().submits ?? []), { type: "prompt", text: params.text }].slice(-16) });
       const cutRow = params.truncate_before_row_id;
       if (cutRow !== undefined || params.truncate_before_user_ordinal !== undefined) {
         if (params.confirm_truncate !== true) return fail(id, 4029, "truncation parameters require confirm_truncate=true");
@@ -362,6 +365,8 @@ rl.on("line", (line) => {
       return;
     }
     case "image.attach_bytes":
+      persist({ attachments: [...(state().attachments ?? []), { data: params.content_base64, filename: params.filename }].slice(-16) });
+      persist({ submits: [...(state().submits ?? []), { type: "image", filename: params.filename }].slice(-16) });
       return ok(id, { attached: true, count: 1, name: params.filename ?? "pasted.png" });
     case "config.set":
       if (params.key === "model") {
