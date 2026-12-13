@@ -69,7 +69,7 @@ pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     // A published page is body content, not a synthesized success tale under raw tool JSON.
     // The real owning chat ID, not the harness-native session id, scopes the server's page route.
     if let Some(render) = item.html_render.as_ref() {
-        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).transition(Transition::opacity()).transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE)
+        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0)
             .child(crate::render_ui::card(s, s.session.as_ref().map_or(t.id.as_str(), |session| session.chat_id.as_str()), render));
         out = out.child(generic_input(s, item));
         if c.status == Status::Failed && !c.error.is_empty() { out = out.child(error_block(s, &c.error)); }
@@ -82,7 +82,7 @@ pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         }
     }
     if !c.diff.is_empty() {
-        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).transition(Transition::opacity()).transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE).child(crate::chat_ui::diff(&s.theme, &c.diff));
+        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).child(crate::chat_ui::diff(&s.theme, &c.diff));
         if c.status == Status::Failed && !c.error.is_empty() {
             // A failed call's reason is in this body once, after its diff as the web's failure notes read.
             out = out.child(error_block(s, &c.error));
@@ -94,7 +94,7 @@ pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         }
         return out;
     }
-    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).transition(Transition::opacity()).transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE);
+    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
     out = out.child(generic_input(s, item));
     if c.status == Status::Failed && !c.error.is_empty() {
         out = out.child(error_block(s, &c.error));
@@ -153,7 +153,7 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
     if item.truncated {
         terminal = terminal.child(text("Output truncated").font(theme::label()).color(th.muted));
     }
-    col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).transition(Transition::opacity()).transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE)
+    col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0)
         .child(terminal)
 }
 
@@ -223,7 +223,7 @@ fn json_tree(s: &State, key: String, value: &Value, raw: &str, accessible: &str)
 
 fn script_body(s: &State, item: &ToolItem) -> El {
     let th = &s.theme;
-    let mut body = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).transition(Transition::opacity()).transition_motion(theme::FOLD_SPRING, theme::FOLD_CLOSE);
+    let mut body = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
     if let Some(calls) = item.extra.get("script").and_then(|script| script.get("calls")).and_then(Value::as_array) {
         let mut rows = col().key("script-calls").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(6.0).child(text("Calls").font(theme::label()).color(th.muted));
         for (i, call) in calls.iter().enumerate() {
