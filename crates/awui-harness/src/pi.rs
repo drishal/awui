@@ -459,7 +459,11 @@ impl PiAdapter {
         let shared = Arc::clone(fold);
         let sender = events.clone();
         let omp = self.is_omp();
-        std::thread::spawn(move || crate::pi_rpc::read_records(stdout,answers,omp,|record| {
+        // The pipe closes when the child goes away. A disposed chat kills its child on purpose,
+        // so only a child nobody closed is a failure (the reference's `disposed` guard).
+        let supervisor = Arc::downgrade(rpc);
+        std::thread::spawn(move || {
+            crate::pi_rpc::read_records(stdout,answers,omp,|record| {
             if omp && record.get("type").and_then(Value::as_str) == Some("ready") { return Vec::new() }
             if record.get("type").and_then(Value::as_str) == Some("command_output") {
                 if let Ok(mut fold) = shared.lock() {
@@ -473,8 +477,13 @@ impl PiAdapter {
             }
             let events = shared.lock().map(|mut fold| fold.record(record,omp)).unwrap_or_default();
             events.into_iter().filter(|event| !matches!(event,HarnessEvent::UserMessage { .. }) && !matches!(event,HarnessEvent::ToolImages { tool_call_id, .. } if tool_call_id.is_empty())).collect()
-        },sender));
-        let _ = events.send(HarnessEvent::Fatal { message:format!("{} stopped unexpectedly",if self.is_omp() { "omp" } else { "pi" }) });
+            },sender);
+            if let Some(rpc) = supervisor.upgrade()
+                && !rpc.is_closed()
+            {
+                let _ = events.send(HarnessEvent::Fatal { message:format!("{} stopped unexpectedly ({})",if omp { "omp" } else { "pi" },rpc.exit_description()) });
+            }
+        });
     }
     fn detached_chat(&self, _options: &OpenChat, reason: String) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let sender_events = tokio::sync::mpsc::unbounded_channel();
@@ -806,9 +815,45 @@ mod tests {
         let id=adapter.seed_session(&scratch.path,&seed).unwrap();
         let native=crate::pi_sessions::session_file(&adapter.session_root().unwrap(),&id).expect("seed is indexed");
         assert!(adapter.history(&scratch.path,&id).iter().any(|item|item["text"]=="carried"));
-        #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(native).unwrap().permissions().mode()&0o777,0o600);}
+        #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(native).unwrap().permissions().mode()&0o777,0o600);        }
     }
 
+    #[test]
+    fn a_running_or_disposed_pi_child_never_reports_an_unexpected_stop() {
+        let scratch = crate::testing::Scratch::new("pi-stop");
+        let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
+        let (rpc, stdout) = PiRpc::spawn("sleep", &["60".to_string()], &scratch.path, &env).unwrap();
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let adapter = PiAdapter::with_parts("pi", "Pi", "sleep".into(), vec![], Default::default(), None);
+        adapter.spawn_reader(&rpc, stdout, &Arc::new(Mutex::new(crate::pi_events::PiFold::default())), events);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(rx.try_recv().is_err(), "a running child is not a stop");
+        rpc.kill();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(rx.try_recv().is_err(), "a disposed chat is not an unexpected stop");
+    }
+
+    #[test]
+    fn a_pi_child_that_ends_on_its_own_names_its_exit_status() {
+        let scratch = crate::testing::Scratch::new("pi-exit");
+        let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
+        let (rpc, stdout) = PiRpc::spawn("sh", &["-c".to_string(), "exit 7".to_string()], &scratch.path, &env).unwrap();
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let adapter = PiAdapter::with_parts("pi", "Pi", "sh".into(), vec![], Default::default(), None);
+        adapter.spawn_reader(&rpc, stdout, &Arc::new(Mutex::new(crate::pi_events::PiFold::default())), events);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let event = loop {
+            match rx.try_recv() {
+                Ok(event) => break event,
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(error) => panic!("the child's end is not reported: {error:?}"),
+            }
+        };
+        match event {
+            HarnessEvent::Fatal { message } => assert!(message.contains("exit status 7"), "{message}"),
+            other => panic!("expected a fatal stop, got {other:?}"),
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn pi_and_omp_keep_inline_images_on_all_three_message_paths() {
