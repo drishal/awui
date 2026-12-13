@@ -417,6 +417,7 @@ async function handle(frame) {
     return;
   }
   if (method === "session/prompt") {
+    record("promptBlocks", (frame.params?.prompt ?? []).slice(0, 12));
     cancelled = false;
     const text = (frame.params?.prompt ?? []).map((block) => block?.text ?? "").join(" ");
     await turn(frame.id, text);

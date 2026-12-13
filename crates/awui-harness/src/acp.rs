@@ -177,6 +177,23 @@ impl AcpAdapter{
     pub fn native_usage(&self,_cwd:&Path,_id:&str)->Vec<Value>{Vec::new()}
 }
 
+/// ACP's prompt content has inline image data (`model.Content.Image`), so the stored id alone is not enough for the wire.
+pub(crate) fn prompt_blocks(text: &str, images: &[Value]) -> Result<Vec<Value>,String> {
+    let mut blocks = Vec::new();
+    for image in images {
+        let (data,mime) = if let Some(data) = image.get("data").and_then(Value::as_str) {
+            (data.to_string(), image.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string())
+        } else {
+            let Some(stored) = image.get("id").and_then(Value::as_str).and_then(awui_core::image_store::stored_image) else { return Err("an attached image is missing".into()) };
+            (base64::Engine::encode(&base64::engine::general_purpose::STANDARD,stored.bytes), stored.mime_type)
+        };
+        if !(matches!(mime.as_str(),"image/png"|"image/jpeg"|"image/gif"|"image/webp") && !data.is_empty()) { return Err("an attached image is not a supported raster image".into()) }
+        blocks.push(json!({"type":"image","mimeType":mime,"data":data}));
+    }
+    blocks.push(json!({"type":"text","text":text}));
+    Ok(blocks)
+}
+
 fn blank_shared(client:Arc<Client>,tx:UnboundedSender<HarnessEvent>,display:&str,resume:Option<&str>,auth_method:Option<String>,tool_env:Vec<(String,String)>)->Arc<Shared>{
     Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),replaying:AtomicBool::new(resume.is_some()),events:tx,replay:Mutex::new(vec![]),history:Mutex::new(None),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),model:Mutex::new(None),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),mcp_seen:AtomicBool::new(false),failed:Mutex::new(None)})
 }
@@ -237,7 +254,37 @@ impl LiveChat for AcpChat{
         let probe=self.shared.probe.lock().unwrap().clone();
         if images.is_empty()||probe.image {Ok(())}else{Err(format!("{} cannot take images in this build",self.shared.display))}
     }
-    fn prompt(&self,text:String,_:Option<&'static str>){let shared=Arc::clone(&self.shared);tokio::spawn(async move{if shared.native_id.lock().unwrap().is_empty(){shared.ready.notified().await;}let session=shared.native_id.lock().unwrap().clone();if session.is_empty(){shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:"ACP has no session".into()});shared.send(HarnessEvent::Settled);return}{let mut held=shared.turn_id.lock().unwrap();*held+=1;}shared.turn_open.store(true,Ordering::SeqCst);let result=shared.client.call("session/prompt",json!({"sessionId":session,"prompt":[{"type":"text","text":text}]})).await;match result{Ok(value)=>{if value.get("stopReason").and_then(Value::as_str).is_some_and(|s|s!="end_turn"&&s!="cancelled"){shared.send(HarnessEvent::Notice{level:NoticeLevel::Warning,text:format!("the agent stopped: {}",value["stopReason"])});}},Err(error)=>shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:error})}shared.turn_open.store(false,Ordering::SeqCst);shared.send(HarnessEvent::Settled);});}
+    fn prompt(&self, text: String, source: Option<&'static str>) { self.prompt_with_images(text, source, Vec::new()) }
+    fn prompt_with_images(&self, text: String, _: Option<&'static str>, images: Vec<Value>) {
+        let shared = Arc::clone(&self.shared);
+        tokio::spawn(async move {
+            if shared.native_id.lock().unwrap().is_empty() { shared.ready.notified().await; }
+            let session = shared.native_id.lock().unwrap().clone();
+            if session.is_empty() { shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "ACP has no session".into() }); shared.send(HarnessEvent::Settled); return }
+            let blocks = match prompt_blocks(&text, &images) {
+                Ok(blocks) => blocks,
+                Err(message) => {
+                    shared.send(HarnessEvent::Rejected { message: message.clone() });
+                    shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: message });
+                    shared.send(HarnessEvent::Settled);
+                    return;
+                }
+            };
+            { let mut held = shared.turn_id.lock().unwrap(); *held += 1; }
+            shared.turn_open.store(true, Ordering::SeqCst);
+            let result = shared.client.call("session/prompt", json!({"sessionId":session,"prompt":blocks})).await;
+            match result {
+                Ok(value) => {
+                    if value.get("stopReason").and_then(Value::as_str).is_some_and(|s| s != "end_turn" && s != "cancelled") {
+                        shared.send(HarnessEvent::Notice { level: NoticeLevel::Warning, text: format!("the agent stopped: {}", value["stopReason"]) });
+                    }
+                },
+                Err(error) => shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }),
+            }
+            shared.turn_open.store(false, Ordering::SeqCst);
+            shared.send(HarnessEvent::Settled);
+        });
+    }
     fn stop(&self){let session=self.shared.native_id.lock().unwrap().clone();let _=self.shared.client.write(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}));self.shared.answer_all();let id=*self.shared.turn_id.lock().unwrap();self.shared.cancelled.lock().unwrap().insert(id);}
     fn respond(&self,id:&str,answer:Value){self.shared.respond_with(id,answer)}
     fn set_config(&self,patch:&Value)->bool{let shared=Arc::clone(&self.shared);let patch=patch.clone();let mut valid=true;if let Some(model)=patch.get("model").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid=model_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==model&&o.category=="model"));}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let options=shared.options.lock().unwrap();valid&=effort_option(&options).is_some_and(|o|o.choices.iter().any(|c|c.value==level));}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){valid&=shared.modes.lock().unwrap().as_ref().is_some_and(|m|m["available"].as_array().unwrap().iter().any(|m|m["id"]==mode));}if !valid{return false}tokio::spawn(async move{let result=async{if let Some(model)=patch.get("model").and_then(Value::as_str){let id=model_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,model).await?;}if let Some(level)=patch.get("thinkingLevel").and_then(Value::as_str){let id=effort_option(&shared.options.lock().unwrap()).map(|o|o.id.clone()).unwrap_or_default();Self::call_option(shared.clone(),&id,level).await?;}if let Some(mode)=patch.get("permissionMode").and_then(Value::as_str){let session=shared.native_id.lock().unwrap().clone();shared.client.call("session/set_mode",json!({"sessionId":session,"modeId":mode})).await?;shared.modes.lock().unwrap().as_mut().unwrap()["current"]=json!(mode);shared.config.lock().unwrap()["permissionMode"]=json!(mode);shared.emit_config();}Ok::<(),String>(())}.await;if let Err(error)=result{shared.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:error});}});valid}
@@ -254,4 +301,32 @@ mod tests {
     #[test]fn modes_are_bounded_in_the_config(){let modes=modes_from(&json!({"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask"},{"id":"yolo","name":"Auto"}]})).unwrap();assert_eq!(modes["current"],"default");assert_eq!(modes["available"].as_array().unwrap().len(),2);}
     #[test]fn grouped_flat_options_become_one_model_list(){let map=options_from(&json!([{"id":"model","category":"model","currentValue":"a","options":[{"group":"x","options":[{"value":"a","name":"A"}]},{"options":[{"value":"b"}]}]},{"id":"verbose","type":"boolean","currentValue":true}]));assert_eq!(models_from(&map,"x").iter().map(|m|m["key"].as_str().unwrap()).collect::<Vec<_>>(),["a","b"]);}
     #[tokio::test]async fn the_scripted_agent_completes_a_full_session_and_resume(){let fixture=extension_file("../tests/fixtures/fake-acp.mjs");assert!(fixture.exists());let scratch=crate::testing::Scratch::new("acp-full");let state=scratch.path.join("state.json");let adapter=AcpAdapter::configured("acp","Fake ACP","node",vec![fixture.to_string_lossy().to_string()],vec![("FAKE_ACP_STATE".into(),state.to_string_lossy().to_string())],None,scratch.path.clone(),scratch.path.join("state"));let(chats,workspace)=(crate::chats::Chats::new(),awui_core::workspaces::WorkspaceInfo{id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(),direnv:None});let chat=chats.create(&adapter,workspace.clone());chat.send("tool diff");let end=std::time::Instant::now()+std::time::Duration::from_secs(10);while chat.status()!=crate::chats::Status::Idle&&std::time::Instant::now()<end{tokio::time::sleep(std::time::Duration::from_millis(20)).await;}assert_eq!(chat.status(),crate::chats::Status::Idle);let tools=chat.items().into_iter().filter(|i|i["kind"]=="tool").collect::<Vec<_>>();assert_eq!(tools.len(),2);assert_eq!(tools[0]["category"],"read");assert_eq!(tools[1]["category"],"edit");assert_eq!(tools[1]["diffStat"]["added"],1);let native=chat.session_id().unwrap().split_once(':').unwrap().1.to_string();let(live,mut events)=adapter.open(Some(&native),&scratch.path,crate::types::OpenChat::default());assert_eq!(live.native_id(),native);let end=std::time::Instant::now()+std::time::Duration::from_secs(5);while std::time::Instant::now()<end{match events.try_recv(){Ok(HarnessEvent::Session{native_id})=>{assert_eq!(native_id,native);break},Ok(_)=>{},Err(tokio::sync::mpsc::error::TryRecvError::Empty)=>tokio::time::sleep(std::time::Duration::from_millis(20)).await,Err(_)=>panic!("closed")}}let history=live.history();assert!(history.iter().any(|i|i["text"]=="first answer"));}
+    #[tokio::test]
+    async fn prompt_images_are_inline_acp_blocks_and_missing_images_reject() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-image");
+        let state = scratch.path.join("state.json");
+        let adapter = AcpAdapter::configured("acp","Fake ACP","node",vec![fixture.to_string_lossy().to_string()],vec![("FAKE_ACP_STATE".into(),state.to_string_lossy().to_string())],None,scratch.path.clone(),scratch.path.join("state"));
+        let (chats,workspace) = (crate::chats::Chats::new(),awui_core::workspaces::WorkspaceInfo{id:"w".into(),path:scratch.path.to_string_lossy().to_string(),name:"scratch".into(),direnv:None});
+        let chat = chats.create(&adapter,workspace.clone());
+        let end = std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while chat.session_id().is_none() && std::time::Instant::now()<end { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        assert!(chat.session_id().is_some());
+        chat.send_with_images("show",vec![json!({"type":"image","data":"aRVSVDI=","mimeType":"image/jpeg","id":"inline"})]);
+        let end = std::time::Instant::now()+std::time::Duration::from_secs(10);
+        let mut blocks = Vec::new();
+        while blocks.is_empty() && std::time::Instant::now()<end {
+            blocks = std::fs::read(&state).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value|value.get("promptBlocks").and_then(Value::as_array).cloned()).unwrap_or_default();
+            if blocks.is_empty() { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        }
+        assert_eq!(blocks[0][0],json!({"type":"image","mimeType":"image/jpeg","data":"aRVSVDI="}));
+        assert_eq!(blocks[0][1],json!({"type":"text","text":"show"}));
+        chat.send_with_images("invalid",vec![json!({"type":"image","id":"missing-image","mimeType":"image/png"})]);
+        let end = std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while !chat.items().iter().any(|item|item["text"]=="an attached image is missing") && std::time::Instant::now()<end { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        let observed = std::fs::read(&state).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value|value.get("promptBlocks").and_then(Value::as_array).cloned()).unwrap_or_default();
+        assert_eq!(observed.len(),1,"a missing stored image must not become a text-only turn");
+        chat.dispose("done");
+    }
+
 }

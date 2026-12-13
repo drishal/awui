@@ -588,6 +588,7 @@ rl.on("line", (line) => {
       setConfigOption(frame.id, params);
       return;
     case "session/prompt":
+      record("promptBlocks", (params.prompt ?? []).slice(0, 12));
       void prompt(frame.id, promptText(params));
       return;
     case "session/close":
