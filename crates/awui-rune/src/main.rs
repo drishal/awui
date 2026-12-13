@@ -273,7 +273,7 @@ struct State {
     tabs: Vec<String>,
     /// Under `--live`, the sidebar row each tab shows (parallel to `tabs`).
     tab_rows: Vec<usize>,
-    /// The session id behind each tab, so a refreshed list finds its rows again.
+    /// The canonical session id behind each tab, so a new live chat id cannot detach it.
     tab_ids: Vec<String>,
     /// A start-screen tab's number, so pressing `+` twice never reuses an id.
     draft_seq: u64,

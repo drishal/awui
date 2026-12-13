@@ -436,6 +436,8 @@ struct Core {
     /// The status line this chat currently shows, so an equal repeat is not re-published.
     status: Option<String>,
     queue: (Vec<String>, Vec<String>),
+    /// Image refs match Hermes's queued follow-up messages one-for-one.
+    queued_images: Vec<Vec<Value>>,
     pending: HashMap<String, Pending>,
     model_confirms: u64,
     disposed: bool,
@@ -460,6 +462,7 @@ impl Default for Core {
             streamed: String::new(),
             status: None,
             queue: (Vec::new(), Vec::new()),
+            queued_images: Vec::new(),
             pending: HashMap::new(),
             model_confirms: 0,
             disposed: false,
@@ -753,9 +756,13 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
 
     /// A follow-up the harness took is the next turn's prompt: its user row opens that turn.
     fn start_follow_up(&self) {
-        let next = if let Ok(mut core) = self.core.lock() { core.queue.1.first().cloned().map(|_| core.queue.1.remove(0)) } else { None };
-        let Some(text) = next else { return };
-        self.emit(HarnessEvent::UserMessage { text, image_count: None, images: Vec::new(), source: None, interjected: false });
+        let Some((text, images)) = self.core.lock().ok().and_then(|mut core| {
+            if core.queue.1.is_empty() { None } else {
+                let refs = if core.queued_images.is_empty() { Vec::new() } else { core.queued_images.remove(0) };
+                Some((core.queue.1.remove(0), refs))
+            }
+        }) else { return };
+        self.emit(HarnessEvent::UserMessage { text, image_count: Some(images.len() as u32), images, source: None, interjected: false });
         self.emit_queue();
     }
 
@@ -1030,7 +1037,10 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
     // ---- prompts and commands ------------------------------------------------------------------
 
     fn prompt_queued(&self, text: String) {
-        if let Ok(mut core) = self.core.lock() { core.queue.1.push(text.clone()) }
+        if let Ok(mut core) = self.core.lock() {
+            core.queue.1.push(text.clone());
+            core.queued_images.push(Vec::new());
+        }
         self.emit_queue();
         match self.require().and_then(|id| self.request("prompt.submit", json!({ "session_id": id, "text": text, "queued": true })).map_err(|error| error.message)) {
             Ok(_) => {}
@@ -1039,6 +1049,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
                     && let Some(at) = core.queue.1.iter().rposition(|queued| queued == &text)
                 {
                     core.queue.1.remove(at);
+                    core.queued_images.remove(at);
                 }
                 self.emit_queue();
                 self.notice(NoticeLevel::Error, error);
@@ -1182,7 +1193,6 @@ impl LiveChat for HermesChat {
         let Some(id) = self.runtime() else { return false };
         let uploads = images.iter().map(Self::attachment_upload).collect::<Result<Vec<_>,_>>();
         let Ok(uploads) = uploads else {
-            self.emit(HarnessEvent::Rejected { message: "an attached image is missing".into() });
             self.notice(NoticeLevel::Error, "an attached image is missing");
             return false;
         };
@@ -1208,6 +1218,42 @@ impl LiveChat for HermesChat {
         let refs: Vec<Value> = images;
         self.emit(HarnessEvent::UserMessage { text, image_count: Some(refs.len() as u32), images: refs, source: None, interjected: true });
         true
+    }
+
+    fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool {
+        if images.is_empty() { return self.follow_up(text); }
+        self.wait_ready();
+        let Some(id) = self.runtime() else { return false };
+        let uploads = images.iter().map(Self::attachment_upload).collect::<Result<Vec<_>,_>>();
+        let Ok(uploads) = uploads else {
+            self.notice(NoticeLevel::Error, "an attached image is missing");
+            return false;
+        };
+        for (data, filename) in uploads {
+            if let Err(error) = self.request("image.attach_bytes", json!({ "session_id": id, "content_base64": data, "filename": filename })) {
+                self.notice(NoticeLevel::Error, error.message);
+                return false;
+            }
+        }
+        if let Ok(mut core) = self.core.lock() {
+            core.queue.1.push(text.clone());
+            core.queued_images.push(images);
+        }
+        self.emit_queue();
+        match self.request("prompt.submit", json!({ "session_id": id, "text": text, "queued": true })) {
+            Ok(_) => true,
+            Err(error) => {
+                if let Ok(mut core) = self.core.lock()
+                    && let Some(at) = core.queue.1.iter().rposition(|queued| queued == &text)
+                {
+                    core.queue.1.remove(at);
+                    core.queued_images.remove(at);
+                }
+                self.emit_queue();
+                self.notice(NoticeLevel::Error, error.message);
+                false
+            }
+        }
     }
 
     fn steer(&self, text: String) -> bool {
@@ -2138,6 +2184,7 @@ impl LiveChat for ChatHolder {
     fn stop(&self) { self.0.stop() }
     fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool { self.0.steer_with_images(text, images) }
     fn steer(&self, text: String) -> bool { self.0.steer(text) }
+    fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool { self.0.follow_up_with_images(text, images) }
     fn follow_up(&self, text: String) -> bool { self.0.follow_up(text) }
     fn rewind(&self, turn: u64, text: String) -> bool { self.0.rewind(turn, text) }
     fn compact(&self, instructions: Option<&str>) -> bool { self.0.compact(instructions) }
@@ -2608,6 +2655,52 @@ mod tests {
         assert_eq!(users[1]["interjected"], true);
         assert_eq!(users[1]["images"], serde_json::Value::Array(vec![reference.clone()]), "the stored ref stays intact on the interjected row: {users:?}");
         assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000), "the held turn settles after the accepted steer: {:?}", chat.items());
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_follow_up_with_an_image_is_uploaded_then_queued_with_its_refs_at_start() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-image-follow-up");
+        let state = scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        chat.send("hold please");
+        assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Running, 15_000), "fixture could not hold {:?}", chat.items());
+        let reference = awui_core::image_store::remember_image("image/png", "aRVSVDI=").expect("stored fixture image");
+        chat.send_mode_with_images("use this image next", "followUp", vec![reference.clone()]).await.expect("queue submit accepted");
+        let ref_received = wait_for(&chat, || {
+            chat.items().iter().any(|item| {
+                item["kind"] == "user"
+                    && item["text"] == "use this image next"
+                    && item["images"] == serde_json::json!([reference.clone()])
+            })
+        }, 15_000);
+        assert!(ref_received, "the queued prompt and its original refs appear as ordinary next turn: {:?}", chat.items());
+        let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        let mut actual_types = recorded["submits"].as_array().unwrap().iter().map(|submit| submit["type"].as_str()).collect::<Vec<_>>();
+        assert_eq!(actual_types, [Some("prompt"), Some("image"), Some("prompt")], "the gateway receives an image upload before the follow-up: {recorded}");
+        assert_eq!(recorded["attachments"].as_array().unwrap().len(), 1, "there is exactly one uploaded image, not a text-only degraded queue entry");
+        assert!(recorded["busySubmits"].as_array().into_iter().flatten().any(|submit| submit["text"]=="use this image next" && submit["queued"] == true), "this follow-up itself was queued with its uploaded bytes: {recorded}");
+        let next_prompt = chat.items().into_iter().find(|row| row["kind"] == "user" && row["text"] == "use this image next").expect("the ordinary next-turn prompt");
+        assert_eq!(next_prompt["images"], serde_json::json!([reference]), "the stored ref stays attached to that queued prompt: {next_prompt}");
+        chat.dispose("test");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unavailable_images_mid_turn_are_errors_not_rejections_or_old_prompt_deletions() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-image-missing-steer");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        chat.send("hold please");
+        assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Running, 15_000));
+        let error = chat.send_mode_with_images("missing image now", "steer", vec![json!({"type":"image","id":"not-stored-now","mimeType":"image/jpeg"})]).await.unwrap_err();
+        assert_eq!(error, (400, "unsupported"));
+        assert_eq!(chat.status(), crate::chats::Status::Running, "the held turn remains running");
+        assert!(chat.items().iter().any(|item| item["kind"] == "user" && item["text"] == "hold please"), "the accepted earlier prompt stays");
+        assert!(wait_for(&chat, || chat.items().iter().any(|item| item["kind"] == "notice" && item["level"] == "error"), 15_000), "an ordinary error notice tells what failed: {:?}", chat.items());
+        assert_eq!(chat.status(), crate::chats::Status::Running, "the held run is not falsely settled");
+        assert!(chat.items().iter().any(|item| item["kind"] == "user" && item["text"] == "hold please"), "the accepted earlier prompt stays");
         chat.dispose("test");
     }
 

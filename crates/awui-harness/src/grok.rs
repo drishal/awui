@@ -488,8 +488,25 @@ impl LiveChat for GrokChat {
             let mut blocks = Vec::new();
             for image in &images {
                 let mime = image.get("mimeType").and_then(Value::as_str).unwrap_or("");
-                let data = image.get("data").and_then(Value::as_str).unwrap_or("");
-                if !data.is_empty() { blocks.push(json!({"type":"image","mimeType":mime,"data":data})); }
+                let data = match image.get("data").and_then(Value::as_str) {
+                    Some(data) if !data.is_empty() => data.to_string(),
+                    _ => match image.get("id").and_then(Value::as_str).and_then(awui_core::image_store::stored_image) {
+                        Some(stored) => base64::Engine::encode(&base64::engine::general_purpose::STANDARD, stored.bytes),
+                        None => {
+                            state.send(HarnessEvent::Rejected { message: "an attached image is no longer stored".into() });
+                            state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:"an attached image is no longer stored".into() });
+                            state.send(HarnessEvent::Settled);
+                            return;
+                        },
+                    },
+                };
+                if !matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+                    state.send(HarnessEvent::Rejected { message: "an attached image is not a supported raster image".into() });
+                    state.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:"an attached image is not a supported raster image".into() });
+                    state.send(HarnessEvent::Settled);
+                    return;
+                }
+                blocks.push(json!({"type":"image","mimeType":mime,"data":data}));
             }
             blocks.push(json!({"type":"text","text":text}));
             // This turn's generation. A `session/prompt` answer can land after the chat has

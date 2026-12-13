@@ -258,7 +258,8 @@ impl LiveChat for AcpChat{
     fn prompt_with_images(&self, text: String, _: Option<&'static str>, images: Vec<Value>) {
         let shared = Arc::clone(&self.shared);
         tokio::spawn(async move {
-            if shared.native_id.lock().unwrap().is_empty() { shared.ready.notified().await; }
+            // Resuming pre-seeds `native_id`; it is not evidence that initialize completed.
+            shared.ready.notified().await;
             let session = shared.native_id.lock().unwrap().clone();
             if session.is_empty() { shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "ACP has no session".into() }); shared.send(HarnessEvent::Settled); return }
             // The browser route always sends stored refs, not the inline data the probe reads.
