@@ -786,10 +786,17 @@ export function Composer({
   // app): the open is a morph, the card's height springing and its parts gliding to their new places.
   const phone = useMediaQuery("(max-width: 600px)");
   const pillRow = composerFolded({ phone, hero: Boolean(hero), closed, writing, text, images: images.length, pastes: pastes.length, menuOpen, dragging, busy });
-  useMorph(cardRef, pillRow, MORPH_PARTS);
+  const glideResize = useMorph(cardRef, pillRow, MORPH_PARTS);
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    // Browser layout has already reapportioned the width; spring the card and its measured controls into that new place.
+    const observer = new ResizeObserver(() => glideResize());
+    observer.observe(el.parentElement!);
+    return () => observer.disconnect();
+  }, [glideResize]);
   // A chat that a start screen just made: the box glides down from where the start screen's was (morph.ts) on an
-  // ease, not the spring, since a large surface that bounces looks cheap. One flight, then nothing: the watch below
-  // stops with the animation it was watching.
+  // on the shared spring. The watch stops with the animation, so a dock does not keep springing on every event.
   const landing = useRef<Flight | null>(null);
   /** Where the card lays out, with its own flight taken back out: the height it animates and the move it paints. */
   const baseBottomOf = (el: HTMLElement): number => {
@@ -821,7 +828,7 @@ export function Composer({
     }
     const ms = durationMs(el, "--dur-spring", 420);
     const from = peekBox("start-card");
-    const run = land("start-card", el, { height: true, anchor: "bottom", while: "is-landing", duration: ms });
+    const run = land("start-card", el, { height: true, anchor: "bottom", while: "is-landing", duration: ms, spring: true });
     if (!run) {
       focusLanded();
       return;
@@ -885,7 +892,7 @@ export function Composer({
         flight.run.oncancel = flight.run.onfinish = null;
         flight.run.cancel();
         el.dataset.landingRetargets = String(Number(el.dataset.landingRetargets ?? "0") + 1);
-        const again = glide(from, el, { height: true, anchor: "bottom", while: "is-landing", duration: left, id: "morph:start-card" });
+        const again = glide(from, el, { height: true, anchor: "bottom", while: "is-landing", duration: left, id: "morph:start-card", spring: true });
         if (!again) {
           stop();
           return;
@@ -897,21 +904,11 @@ export function Composer({
       frame = requestAnimationFrame(watch);
     };
     frame = requestAnimationFrame(watch);
-    // A keyboard resizing the visual viewport ends the flight and leaves the dock where it now lays out. A desktop
-    // window resize fires this too (the visual viewport follows it), so resizing the window cancels the glide; that
-    // is acceptable for a flight that lasts 380 ms.
-    const resized = () => {
-      const flight = landing.current;
-      if (!flight) return;
-      flight.run.oncancel = flight.run.onfinish = null;
-      flight.run.cancel();
-      el.classList.remove("is-landing");
-      stop();
-    };
-    window.visualViewport?.addEventListener("resize", resized);
+    // A window or side-pane resize retargets the spring through the existing watch, not a cancelled animation.
+    window.visualViewport?.addEventListener("resize", watch);
     return () => {
       stop();
-      window.visualViewport?.removeEventListener("resize", resized);
+      window.visualViewport?.removeEventListener("resize", watch);
     };
   }, []);
   const model = chat.config.models.find((m) => m.key === chat.config.model);

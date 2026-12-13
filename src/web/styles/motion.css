@@ -879,6 +879,12 @@
 .composer-card.is-landing {
   overflow: hidden;
 }
+/* A pane resize starts from the old width and height, then springs both to their new layout. Clip intermediate controls
+ * rather than letting a button draw beyond its box while it travels. */
+.composer-card.is-morphing {
+  overflow: hidden;
+}
+
 
 /* The dock's own chrome (its chips, its row of controls) comes in once the card has set off, so it does not sit under
    the words that are lifting out of the box. The field is never one of them: it is the reader's from the first frame

@@ -324,6 +324,59 @@ test("a new tab's start screen starts with an empty box, not the words typed on 
   await expect(page.getByRole("textbox", { name: box })).toHaveValue("words for the first draft");
 });
 
+
+test("the new tab's composer takes the dock's box through its shared spring", async ({ page }) => {
+  await signInAndOpen(page);
+  await sendAndWait(page, "a chat to keep while composing a new tab");
+  await page.getByRole("button", { name: "New chat in a new tab" }).click();
+  const flight = await page.waitForFunction(() => {
+    const run = document.getAnimations().find((animation) => animation.id === "morph:start-card");
+    return run ? { id: run.id, easing: run.effect?.getComputedTiming().easing ?? "" } : null;
+  });
+  const timing = await flight.jsonValue();
+  expect(timing).not.toBeNull();
+  expect((timing as { easing: string }).easing).toMatch(/^linear\(/);
+  await expect(page.locator(".start-screen .composer-card.is-landing")).toHaveCount(0, { timeout: 5000 });
+});
+
+
+test("the settled composer and its controls spring after a window resize", async ({ page }) => {
+  await signInAndOpen(page);
+  await sendAndWait(page, "a settled chat to resize");
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await page.evaluate(() => {
+    const observer = new ResizeObserver(() => {});
+    observer.observe(document.body);
+  });
+  await page.setViewportSize({ width: 900, height: 820 });
+  const frames = await page.evaluate(async () => {
+    const card = document.querySelector(".chat-body .composer-card") as HTMLElement;
+    const controls = card.querySelector(".composer-bar") as HTMLElement;
+    const observed = card.getAnimations().filter((run) => run.id === "use-morph:resize");
+    if (observed.length === 0) return { rects: card.getBoundingClientRect().toJSON(), ids: [] as string[] };
+    observed.forEach((run) => run.pause());
+    const first = observed[0]!;
+    first.currentTime = 180;
+    return { rects: card.getBoundingClientRect().toJSON(), ids: card.getAnimations().map((run) => run.id), controls: controls.getBoundingClientRect().toJSON() };
+  });
+  expect(frames.ids).toContain("use-morph:resize");
+  await endFlight(page);
+  await page.evaluate(() => {
+    for (const run of document.getAnimations()) if (run.id.startsWith("use-morph:")) run.play();
+  });
+  await expect(page.locator(".chat-body .composer-card.is-morphing")).toHaveCount(0);
+});
+
+
+test("reduced motion places a resized composer without an animation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await signInAndOpen(page);
+  await sendAndWait(page, "a quiet resize");
+  await page.setViewportSize({ width: 880, height: 820 });
+  expect(await page.locator(".chat-body .composer-card").evaluate((el) => el.getAnimations().filter((run) => run.id.startsWith("use-morph:")).length)).toBe(0);
+  await expect(page.locator(".chat-body .composer-card.is-morphing")).toHaveCount(0);
+});
+
 test("a project's + opens its start screen in a new tab, without replacing the shown history", async ({ page }) => {
   // The per-folder + and the focus mode it is reached through are the grouped view's.
   await useProjectsView(page);
@@ -600,7 +653,8 @@ test("the dock flies from the start screen's box to its own place", async ({ pag
   const mid = await holdFlight(page, 0.5);
   const rest = await holdFlight(page, 1);
   expect(mid.top).toBeGreaterThan(first.top + 1);
-  expect(mid.top).toBeLessThan(rest.top - 1);
+  const settledBox = await page.locator(".chat-body .composer-card").evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(settledBox - rest.top), "a small spring overshoot is allowed before settling near the real dock").toBeLessThanOrEqual(40);
   // Finished, it rests on its own layout box with no transform left, and nothing is still watching it.
   await endFlight(page);
   const settled = await page.locator(".chat-body .composer-card").evaluate((el) => {
@@ -641,6 +695,24 @@ test("a base shift under the flight is retargeted, not stepped", async ({ page }
   expect(Math.abs(retake.bottom - before.bottom)).toBeLessThanOrEqual(2);
   await endFlight(page);
   await expect(page.locator(".composer-card.is-landing")).toHaveCount(0);
+});
+
+
+test("a window resize retargets the composer's shared spring instead of cancelling it", async ({ page }) => {
+  await signInAndOpen(page);
+  await page.getByRole("textbox", { name: box }).fill("keep the dock moving as the window changes");
+  await sendFromBox(page);
+  await waitForFlight(page);
+  await holdFlight(page, 0.25);
+  await page.setViewportSize({ width: 1040, height: 820 });
+  await expect(page.locator(".chat-body .composer-card.is-landing")).toHaveCount(1);
+  await expect(page.locator(".chat-body .composer-card")).toHaveAttribute("data-landing-retargets", /[1-9]/);
+  const retarget = await holdFlight(page, 0);
+  expect(retarget.retargets).toBeGreaterThanOrEqual(1);
+  await endFlight(page);
+  const actualWidth = await page.locator(".chat-body .composer-card").evaluate((el) => el.getBoundingClientRect().width);
+  expect(actualWidth).toBeLessThanOrEqual(retarget.width + 1);
+  expect(actualWidth).toBeGreaterThan(600);
 });
 
 test("the field is the reader's from the first frame: focus and typing survive the glide", async ({ page }) => {

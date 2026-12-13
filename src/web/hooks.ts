@@ -1,6 +1,6 @@
 // Small shared React hooks: the ticker behind live timestamps, and the
 // outside-pointerdown / Escape dismissal shared by every popover.
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { VIEW_SLIDE_MS, VIEW_SLIDE_OFFSET, viewSlideDirection } from "./view-slide.js";
 
 /** A ticking clock for "2m ago" style labels; paused while `enabled` is false. */
@@ -195,27 +195,40 @@ export function useMediaQuery(query: string): boolean {
  * bottom (the composer) moves its top as it grows, and its parts ride along with it. Measured after every
  * render, so the "before" is always the last layout drawn. Off under reduced motion.
  */
-export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, parts: readonly string[], durationMs = 380): void {
+export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, parts: readonly string[], durationMs = 380): () => void {
   const last = useRef<{ box: DOMRect; parts: Array<DOMRect | null> } | null>(null);
   const was = useRef(state);
-  useLayoutEffect(() => {
+  const measureAndMorph = useCallback(() => {
     const el = root.current;
     if (!el) return;
-    const measure = () => ({ box: el.getBoundingClientRect(), parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) });
+    // An earlier resize still running has its own transform: finish its native layout first, then measure a fresh base.
+    // Never rebuild a glide from one of its own in-flight frames.
+    for (const running of el.getAnimations().filter((run) => run.id === "use-morph:resize")) {
+      running.onfinish = running.oncancel = null;
+      running.cancel();
+    }
+    el.classList.remove("is-morphing");
     const before = last.current;
     const changed = was.current !== state;
     was.current = state;
-    const now = measure();
-    last.current = now;
-    if (!changed || !before || typeof el.animate !== "function") return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const easing = getComputedStyle(el).getPropertyValue("--spring").trim() || "ease-out";
-    const timing = { duration: durationMs, easing };
-    if (Math.abs(before.box.height - now.box.height) > 0.5) {
-      el.classList.add("is-morphing");
-      const grow = el.animate([{ height: `${before.box.height}px` }, { height: `${now.box.height}px` }], timing);
-      grow.onfinish = grow.oncancel = () => el.classList.remove("is-morphing");
+    if (!changed && el.classList.contains("is-landing")) {
+      last.current = { box: el.getBoundingClientRect(), parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
+      return;
     }
+    const now = { box: el.getBoundingClientRect(), parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
+    last.current = now;
+    if ((!changed && (!before || (before.box.width === now.box.width && before.box.height === now.box.height))) || !before || typeof el.animate !== "function") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if (el.classList.contains("is-landing")) return;
+    const timing = { duration: durationMs, easing: getComputedStyle(el).getPropertyValue("--spring").trim() || "ease-out", id: "use-morph:resize" };
+    const dx = before.box.left - now.box.left;
+    const dy = before.box.top + before.box.height - now.box.bottom;
+    el.classList.add("is-morphing");
+    const grow = el.animate([
+      { width: `${before.box.width}px`, height: `${before.box.height}px`, transform: `translate(${dx}px, ${dy}px)` },
+      { width: `${now.box.width}px`, height: `${now.box.height}px`, transform: "none" },
+    ], timing);
+    grow.onfinish = grow.oncancel = () => el.classList.remove("is-morphing");
     parts.forEach((sel, i) => {
       const from = before.parts[i];
       const to = now.parts[i];
@@ -224,7 +237,10 @@ export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, pa
       const dx = from.left - before.box.left - (to.left - now.box.left);
       const dy = from.top - before.box.top - (to.top - now.box.top);
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
-      node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], timing);
+      node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { ...timing, id: `use-morph:${sel}` });
     });
-  });
+  }, [root, state, parts, durationMs]);
+
+  useLayoutEffect(() => { measureAndMorph(); }, [measureAndMorph]);
+  return measureAndMorph;
 }
