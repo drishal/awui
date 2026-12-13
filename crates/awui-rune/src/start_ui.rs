@@ -316,7 +316,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
 pub fn view(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     let title = start_heading(&setup(s));
-    let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(ui_col());
+    let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(ui_col(s));
     let display = start_text_style(width, 40.0, 600.0);
     let mut title_row = row().w_full().justify_center().items_center().flex_wrap();
     title_row = title_row.child(text(title.before.clone()).font(display).color(t.text).wrap());
@@ -332,7 +332,7 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
     head = head.child(text(subtitle).font(start_text_style(width, 13.5, 400.0)).color(t.text_2));
     let examples_row = row().key("start-examples").w_full().gap(10.0).justify_center().items_center().flex_wrap().children(awui_view::start_screen::start_examples(Some(&s.start.harness)).into_iter().enumerate().map(|(i, e)| example(t, i, e)));
     col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(
-        col().key("start-inner").w_full().max_w(ui_col()).px(16.0).gap(15.0).items_center().justify_center()
+        col().key("start-inner").w_full().max_w(ui_col(s)).px(16.0).gap(15.0).items_center().justify_center()
 
             .child(el().w_full().h(56.0).center().child(el().key("start-mark-stage").size(420.0, 280.0).child(hero_wash(t)).child(hero_grid(s).absolute(66.0, -4.0)).child(chevron_mark(t).absolute(182.0, 112.0))))
             .child(head)
@@ -341,7 +341,7 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
     ).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
 }
 
-fn ui_col() -> f32 { crate::ui::CHAT_COL + 8.0 }
+fn ui_col(s: &State) -> f32 { crate::ui::chat_col(s) + 8.0 }
 
 /// The short-lived first prompt while the newly opened live chat is still reading its stream.
 /// Only server events show an answer or tool work from here. The card morph itself belongs to the ordinary dock.

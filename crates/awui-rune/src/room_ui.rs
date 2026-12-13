@@ -145,7 +145,9 @@ pub fn header(s: &State) -> El {
     let count = s.room_ui.state.as_ref().map_or(0, |room| room.room["members"].as_array().map_or(0, Vec::len));
     let status = s.room_ui.state.as_ref().and_then(|room| room.active_turn.as_ref()).map_or("Idle", |turn| match value(turn, "state") { "waiting_for_user" => "Waiting for you", "running" => "Working", "stopping" => "Stopping", other => other });
     row().key("room-header").w_full().h(44.0).px(12.0).gap(8.0).center_y()
-        .child(icon_button("sidebar-toggle", icons::SIDEBAR, "Sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()))
+        // No sidebar toggle here either (the sidebar's own header keeps it); the zero-size
+        // stand-in keeps the header's node count — see ui.rs chat_header for why.
+        .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)))
         .child(text("awui").font(theme::small()).color(t.muted))
         .child(text("/").font(theme::small()).color(t.faint()))
         .child(text(name.to_string()).font(theme::row_title()).color(t.text).truncate())
@@ -163,9 +165,9 @@ pub fn body(s: &State) -> El {
         return result.child(text(s.room_ui.error.as_deref().unwrap_or("Opening the room…").to_string()).font(theme::small()).color(t.muted).py(24.0));
     };
     if let Some(topic) = room.room["topic"].as_str().filter(|topic| !topic.is_empty()) {
-        result = result.child(text(topic.to_string()).font(theme::small()).color(t.muted).w_full().max_w(crate::ui::CHAT_COL).px(16.0).py(6.0));
+        result = result.child(text(topic.to_string()).font(theme::small()).color(t.muted).w_full().max_w(crate::ui::chat_col(s)).px(16.0).py(6.0));
     }
-    let mut transcript = col().key("room-transcript").w_full().max_w(crate::ui::CHAT_COL).gap(18.0).growth(GrowthSpec::default());
+    let mut transcript = col().key("room-transcript").w_full().max_w(crate::ui::chat_col(s)).gap(18.0).growth(GrowthSpec::default());
     let queued: Vec<&str> = room.queued.iter().filter_map(|turn| turn["id"].as_str()).collect();
     for record in &room.records {
         if record["kind"].as_str() == Some("user") && queued.contains(&record["turnId"].as_str().unwrap_or("")) { continue; }
@@ -189,13 +191,13 @@ pub fn body(s: &State) -> El {
     result = result.child(col().key("room-scroll").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: true }).px(16.0).py(14.0).child(transcript));
     for turn in &room.queued {
         let id = value(turn, "id").to_string();
-        result = result.child(row().key(format!("queued-{id}")).w_full().max_w(crate::ui::CHAT_COL).px(16.0).py(6.0).gap(8.0).center_y().child(text("Queued").font(theme::label()).color(t.accent)).child(text(value(turn,"text").to_string()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(crate::github_ui::button(s, &format!("queue-cancel-{id}"), "Cancel", rune_kit::ButtonVariant::Ghost, move |s| s.room_stop(Some(id.clone())))));
+        result = result.child(row().key(format!("queued-{id}")).w_full().max_w(crate::ui::chat_col(s)).px(16.0).py(6.0).gap(8.0).center_y().child(text("Queued").font(theme::label()).color(t.accent)).child(text(value(turn,"text").to_string()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(crate::github_ui::button(s, &format!("queue-cancel-{id}"), "Cancel", rune_kit::ButtonVariant::Ghost, move |s| s.room_stop(Some(id.clone())))));
     }
     if !room.pending.is_empty() {
         let pending = &room.pending[0];
         let request = &pending["request"];
         let id = value(pending, "id").to_string();
-        result = result.child(col().key("room-approval").w_full().max_w(crate::ui::CHAT_COL).px(16.0).py(10.0).gap(8.0)
+        result = result.child(col().key("room-approval").w_full().max_w(crate::ui::chat_col(s)).px(16.0).py(10.0).gap(8.0)
             .child(text("A bot is waiting for you").font(theme::heading()).color(t.warn))
             .child(text(format!("{}\n{}", value(request,"title"), value(request,"description"))).font(theme::small()).color(t.text_2).wrap())
             .child(row().gap(8.0).justify_end()
@@ -261,7 +263,7 @@ fn composer(s: &State) -> El {
     let members = members(room);
     let resolved = resolve_mentions(&s.room_ui.draft.text, &members);
     let field = TextInput::new(&s.room_ui.draft).label("Message the room").plain().width(None).placeholder("Message the lead, or @mention another bot…").on_edit(|s: &mut State| &mut s.room_ui.draft).on_submit(|s: &mut State, _tx: &mut rune::Tx| s.room_send()).build(&s.kit).key("room-input");
-    let mut out = col().key("room-composer").w_full().max_w(crate::ui::CHAT_COL).px(16.0).pb(12.0).gap(6.0);
+    let mut out = col().key("room-composer").w_full().max_w(crate::ui::chat_col(s)).px(16.0).pb(12.0).gap(6.0);
     let caret = caret_from_bytes_for(s);
     if let Some(range) = mention_range(&s.room_ui.draft.text, caret) {
         let matches = awui_view::room_mentions::match_members(&members, &range.query);
