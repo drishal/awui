@@ -15,9 +15,10 @@ typecheck:
 e2e-fast:
     npm run test:e2e:fast
 
-# Build the native desktop client (its own workspace).
+# Build the native desktop client (its own workspace). `fast` is release codegen without
+# cross-crate LTO: the profile Cargo.toml recommends for installing on this machine.
 rune:
-    cd crates/awui-rune && cargo build -j6
+    cd crates/awui-rune && cargo build --profile fast -j6
 
 # A headless still of one Rune scene: `just still usage /tmp/usage.png`.
 still scene out:
