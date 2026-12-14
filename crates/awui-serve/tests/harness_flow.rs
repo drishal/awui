@@ -210,8 +210,19 @@ fn recorded_lines(path: &Path) -> Vec<Value> {
 
 /// Resume the closed chat by its full native id and prove the resumed chat answers.
 async fn resume_and_answer(client: &Client, harness: &str, workspace: &str, native: &str, prompt: &str, expected: &str) {
-    let resumed = client.resume_chat(harness, workspace, native).unwrap_or_else(|error| panic!("{harness} did not resume {native}: {error}"));
+    // Codex's writer lock is released by its killed helper child asynchronously; a held
+    // lease is retried until the dead holder is reaped, as a person reopening would.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let resumed = loop {
+        match client.resume_chat(harness, workspace, native) {
+            Ok(chat) => break chat,
+            Err(ClientError::Http { status: 409, code, .. }) if code == "session_held" && Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(error) => panic!("{harness} did not resume {native}: {error}"),
+        }
+    };
     let expected_session = format!("{harness}:{native}");
+    // A resumed child may name its session after the handshake, as it did when it was created.
+    let resumed = until(client, &resumed.chat_id, "the resumed session", |snapshot| snapshot.session_id.is_some()).await;
     assert_eq!(resumed.session_id.as_deref(), Some(expected_session.as_str()), "{harness} resumed under another id");
     client.send_message(&resumed.chat_id, prompt).expect("the resumed chat takes a prompt");
     until(client, &resumed.chat_id, "the resumed answer", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, expected)).await;
@@ -373,6 +384,199 @@ async fn omp_flow_through_the_registry() {
     resume_and_answer(&client, "omp", &workspace.id, &native, "after resume", "omp says after resume").await;
     let argv = std::fs::read_to_string(fixture.path("bin/argv.log")).unwrap_or_default();
     assert!(argv.lines().any(|arg| arg == &native), "the full native id reaches omp's launcher: {argv}");
+    stop(server).await;
+}
+
+// ---- Hermes: the profile gateway is the agent ----------------------------------------------
+
+/// A child process a test owns and reaps, so no gateway outlives its fixture.
+struct Process(std::process::Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn recorded(path: &Path) -> Value {
+    std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hermes_flow_through_the_registry() {
+    let fixture = Fixture::new("hermes");
+    let home = fixture.path("home/.hermes");
+    std::fs::create_dir_all(&home).unwrap();
+    let state = fixture.path("state/hermes.json");
+    let mut child = std::process::Command::new("node")
+        .arg(Fixture::fixture("fake-hermes-gateway.mjs"))
+        .arg(&home)
+        .env("FAKE_HERMES_STATE", &state)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .expect("the scripted gateway starts");
+    let mut ready = [0u8; 6];
+    use std::io::Read as _;
+    child.stdout.take().expect("the gateway announces readiness").read_exact(&mut ready).expect("the gateway is ready");
+    let gateway = Process(child);
+    fixture.config("harnesses:\n  hermes:\n    command: /nonexistent/hermes\n");
+    let home_text = home.display().to_string();
+    let (server, client, base, workspace) = fixture.serve("hermes", &[("HERMES_HOME", &home_text)]).await;
+    let row = client.bootstrap().unwrap().harnesses.into_iter().find(|row| row.id == "hermes").expect("the hermes row");
+    assert!(row.available, "the gateway owns its home: {row:?}");
+    assert!(row.capabilities.supports_steer && row.capabilities.supports_follow_up);
+    assert!(!row.capabilities.supports_fork && !row.capabilities.supports_branches);
+    assert!(!row.capabilities.supports_queue_edit && !row.capabilities.supports_permission_mode);
+    assert!(!row.capabilities.supports_resume_command && row.capabilities.supports_rewind);
+
+    let chat = client.create_chat("hermes", &workspace.id).unwrap();
+    let chat = until(&client, &chat.chat_id, "hermes' stored session", |snapshot| snapshot.session_id.is_some()).await;
+    let native = session_native(&chat, "hermes");
+    streamed_turn(&base, &client, &chat.chat_id, "hello there", "hermes says hello there").await;
+
+    client.send_message(&chat.chat_id, "tool please").unwrap();
+    until(&client, &chat.chat_id, "hermes' read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read")).await;
+
+    client.send_message(&chat.chat_id, "ask please").unwrap();
+    let title = answer_first(&client, &chat.chat_id, false).await;
+    assert_eq!(title, "Approve terminal?");
+    until(&client, &chat.chat_id, "hermes after the approval", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "hermes says ask please")).await;
+
+    client.send_message(&chat.chat_id, "hold please").unwrap();
+    until(&client, &chat.chat_id, "hermes' held turn", |snapshot| snapshot.status == ChatStatus::Running && said_contains(snapshot, "holding")).await;
+    client.send_message_mode(&chat.chat_id, "use the other file", "steer").expect("hermes steers a live turn");
+    until(&client, &chat.chat_id, "hermes' steered answer", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "hermes says hold please")).await;
+    let steers = recorded(&state)["steers"].as_array().cloned().unwrap_or_default();
+    assert_eq!(steers.last().and_then(|steer| steer["status"].as_str()), Some("queued"), "{steers:?}");
+
+    client.send_message(&chat.chat_id, "hold please").unwrap();
+    until(&client, &chat.chat_id, "hermes' second held turn", |snapshot| snapshot.status == ChatStatus::Running && said_contains(snapshot, "holding")).await;
+    client.send_message_mode(&chat.chat_id, "and then this", "followUp").expect("hermes queues a follow-up");
+    until(&client, &chat.chat_id, "hermes' queued turn", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "hermes says and then this")).await;
+
+    client.send_message(&chat.chat_id, "hold please").unwrap();
+    until(&client, &chat.chat_id, "hermes' third held turn", |snapshot| snapshot.status == ChatStatus::Running && said_contains(snapshot, "holding")).await;
+    client.stop(&chat.chat_id).expect("hermes stops");
+    until(&client, &chat.chat_id, "the stopped hermes run", |snapshot| snapshot.status == ChatStatus::Idle).await;
+    let canonical = recorded(&state.with_file_name("hermes.json.canonical.json"));
+    let calls: Vec<String> = canonical.as_array().into_iter().flatten().filter_map(|call| call["name"].as_str().map(str::to_string)).collect();
+    assert!(calls.iter().any(|name| name == "session.interrupt"), "the stop reached the owner: {calls:?}");
+
+    client.close(&chat.chat_id).unwrap();
+    resume_and_answer(&client, "hermes", &workspace.id, &native, "after resume", "hermes says after resume").await;
+    stop(server).await;
+    drop(gateway);
+}
+
+// ---- Claude Code: stream-json over stdio --------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_flow_through_the_registry() {
+    let fixture = Fixture::new("claude");
+    let state = fixture.path("state/claude.json");
+    let claude_home = fixture.path("home/.claude");
+    fixture.config(&format!(
+        "harnesses:\n  claude:\n    command: {}\n    env:\n      CLAUDE_CONFIG_DIR: {}\n      FAKE_CLAUDE_STATE: {}\n",
+        serde_json::to_string(&Fixture::fixture("fake-claude.mjs").display().to_string()).unwrap(),
+        serde_json::to_string(&claude_home.display().to_string()).unwrap(),
+        serde_json::to_string(&state.display().to_string()).unwrap(),
+    ));
+    let (server, client, base, workspace) = fixture.serve("claude", &[]).await;
+    let row = client.bootstrap().unwrap().harnesses.into_iter().find(|row| row.id == "claude").expect("the claude row");
+    assert!(row.available);
+    assert!(row.capabilities.supports_steer && row.capabilities.supports_follow_up);
+    assert!(row.capabilities.supports_fork && row.capabilities.supports_branches && row.capabilities.supports_read_only_open);
+    assert!(row.capabilities.supports_permission_mode && row.capabilities.supports_resume_command);
+    assert!(!row.capabilities.supports_handoff && !row.capabilities.supports_rewind);
+
+    let chat = client.create_chat("claude", &workspace.id).unwrap();
+    let chat = until(&client, &chat.chat_id, "claude's own session", |snapshot| snapshot.session_id.is_some()).await;
+    let native = session_native(&chat, "claude");
+    assert_eq!(native.len(), 36, "the CLI names a UUID: {native}");
+    streamed_turn(&base, &client, &chat.chat_id, "hello there", "claude says hello there").await;
+
+    client.send_message(&chat.chat_id, "tool please").unwrap();
+    until(&client, &chat.chat_id, "claude's read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "Read")).await;
+
+    client.send_message(&chat.chat_id, "ask please").unwrap();
+    let title = answer_first(&client, &chat.chat_id, false).await;
+    assert!(title.contains("Bash"), "{title}");
+    until(&client, &chat.chat_id, "claude after the approval", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "claude says ask please")).await;
+
+    client.send_message(&chat.chat_id, "ask first").unwrap();
+    until(&client, &chat.chat_id, "claude's approval before steering", |snapshot| !snapshot.pending.is_empty()).await;
+    client.send_message_mode(&chat.chat_id, "also this", "steer").expect("claude steers");
+    client.send_message_mode(&chat.chat_id, "and then that", "followUp").expect("claude queues a follow-up");
+    until(&client, &chat.chat_id, "claude's queue", |snapshot| snapshot.queue.steering.iter().any(|text| text == "also this") && snapshot.queue.follow_up.iter().any(|text| text == "and then that")).await;
+    let pending = until(&client, &chat.chat_id, "claude's open card", |snapshot| !snapshot.pending.is_empty()).await;
+    let request = pending.pending[0].clone();
+    client.answer_request(&chat.chat_id, &request.id, &InteractionAnswer::Select { value: request.options.first().cloned().unwrap_or_default() }).expect("the approval is answered");
+    until(&client, &chat.chat_id, "claude's queued turn", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "claude says and then that")).await;
+
+    client.send_message(&chat.chat_id, "slow please").unwrap();
+    until(&client, &chat.chat_id, "claude's slow run", |snapshot| snapshot.status == ChatStatus::Running && said_contains(snapshot, "claude says")).await;
+    client.send_message_mode(&chat.chat_id, "never run", "followUp").expect("a follow-up waits behind the slow run");
+    client.stop(&chat.chat_id).expect("claude stops");
+    until(&client, &chat.chat_id, "the stopped claude run", |snapshot| snapshot.status == ChatStatus::Idle).await;
+    until(&client, &chat.chat_id, "claude's cancelled follow-up", |_| recorded(&state)["cancelled"].as_array().is_some_and(|cancelled| cancelled.len() == 1)).await;
+    assert!(!said_contains(&client.get_chat(&chat.chat_id).unwrap(), "never run"), "a stop drops what it queued");
+
+    client.close(&chat.chat_id).unwrap();
+    resume_and_answer(&client, "claude", &workspace.id, &native, "after resume", "claude says after resume").await;
+    stop(server).await;
+}
+
+// ---- Codex: app-server JSON-RPC ------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_flow_through_the_registry() {
+    let fixture = Fixture::new("codex");
+    let launcher = fixture.launcher("codex", "fake-codex.mjs");
+    let state = fixture.path("state/codex.json");
+    let codex_home = fixture.path("home/.codex");
+    fixture.config(&format!(
+        "harnesses:\n  codex:\n    command: {}\n    env:\n      CODEX_HOME: {}\n      FAKE_CODEX_HOME: {}\n      FAKE_CODEX_STATE: {}\n",
+        serde_json::to_string(&launcher.display().to_string()).unwrap(),
+        serde_json::to_string(&codex_home.display().to_string()).unwrap(),
+        serde_json::to_string(&codex_home.display().to_string()).unwrap(),
+        serde_json::to_string(&state.display().to_string()).unwrap(),
+    ));
+    let (server, client, base, workspace) = fixture.serve("codex", &[]).await;
+    let row = client.bootstrap().unwrap().harnesses.into_iter().find(|row| row.id == "codex").expect("the codex row");
+    assert!(row.available);
+    assert!(row.capabilities.supports_steer && row.capabilities.supports_follow_up);
+    assert!(row.capabilities.supports_fork && !row.capabilities.supports_branches);
+    assert!(row.capabilities.supports_permission_mode && row.capabilities.supports_resume_command);
+    assert!(!row.capabilities.supports_handoff && !row.capabilities.supports_rewind);
+
+    let chat = client.create_chat("codex", &workspace.id).unwrap();
+    let chat = until(&client, &chat.chat_id, "codex's own thread", |snapshot| snapshot.session_id.is_some()).await;
+    let native = session_native(&chat, "codex");
+    streamed_turn(&base, &client, &chat.chat_id, "hello there", "Fake reply: hello there").await;
+
+    client.send_message(&chat.chat_id, "tool please").unwrap();
+    until(&client, &chat.chat_id, "codex's shell call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "shell")).await;
+
+    client.send_message(&chat.chat_id, "ask please").unwrap();
+    let title = answer_first(&client, &chat.chat_id, false).await;
+    assert!(title.to_ascii_lowercase().contains("command") || title.to_ascii_lowercase().contains("shell"), "{title}");
+    until(&client, &chat.chat_id, "codex after the approval", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "Ran the command.")).await;
+
+    client.send_message(&chat.chat_id, "slow please").unwrap();
+    until(&client, &chat.chat_id, "codex's slow run", |snapshot| snapshot.status == ChatStatus::Running).await;
+    client.send_message_mode(&chat.chat_id, "make it shorter", "steer").expect("codex steers");
+    until(&client, &chat.chat_id, "codex's recorded steer", |_| recorded(&state)["steers"].as_array().is_some_and(|steers| steers.iter().any(|steer| steer["text"] == "make it shorter"))).await;
+    client.send_message_mode(&chat.chat_id, "queued please", "followUp").expect("codex queues a follow-up");
+    until(&client, &chat.chat_id, "codex's queued turn", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "Fake reply: queued please")).await;
+
+    client.send_message(&chat.chat_id, "slow please").unwrap();
+    until(&client, &chat.chat_id, "codex's second slow run", |snapshot| snapshot.status == ChatStatus::Running).await;
+    client.stop(&chat.chat_id).expect("codex stops");
+    until(&client, &chat.chat_id, "the stopped codex run", |snapshot| snapshot.status == ChatStatus::Idle).await;
+
+    client.close(&chat.chat_id).unwrap();
+    resume_and_answer(&client, "codex", &workspace.id, &native, "after resume", "Fake reply: after resume").await;
     stop(server).await;
 }
 
