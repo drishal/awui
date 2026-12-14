@@ -260,6 +260,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         if s.nav.unified_options { layer.push(crate::sidebar_ui::unified_options_menu(s)); }
         if let Some(tab_overlay) = crate::tab_browser::overlays(s) { layer.push(tab_overlay); }
     if s.nav.filters_open { layer.push(crate::browse_ui::filters(s)); }
+    if s.nav.view_menu { layer.push(crate::classic_sidebar::view_menu(s)); }
     if let Some(index) = s.nav.row_menu { layer.push(crate::browse_ui::row_actions(s, index)); }
     if let Some(card) = crate::browse_ui::preview(s) { layer.push(card); }
     crate::toasts::stack(s, &mut layer);
@@ -599,7 +600,7 @@ fn tab_strip(s: &State) -> El { crate::tab_browser::strip(s) }
 
 /// Prefer the server's own name for a named instance too; built-ins are a
 /// fallback for a fixture, not a reason to relabel the running harness.
-fn harness_label(s: &State) -> &str {
+pub(crate) fn harness_label(s: &State) -> &str {
     let id = match (s.base.is_some(), s.session.as_ref().and_then(|session| session.value.get("harnessId").and_then(serde_json::Value::as_str)), s.open_row.and_then(|i| s.rows.get(i))) {
         (true, Some(id), _) => id,
         (true, _, Some(row)) => &row.harness,
@@ -626,7 +627,9 @@ fn chat_header(s: &State) -> El {
     // server is read. Its state is that session's, so the dot and the word agree with its row.
     let title = s.tabs.get(s.active_tab).map(String::as_str).unwrap_or("");
     let state = s.run_state();
-    let (dot, status) = match state {
+    let status_note = s.session.as_ref().map(|session| session.note.as_str()).unwrap_or("");
+    let status = if status_note.starts_with("reconnecting") { "Reconnecting" } else if !status_note.is_empty() { "Offline" } else if state == RunState::Asking { "Needs you" } else { s.snapshot_status() };
+    let (dot, _) = match state {
         RunState::Working => (t.accent, "Working"),
         RunState::Asking => (t.warn, "Needs you"),
         RunState::Failed => (t.danger, "Failed"),

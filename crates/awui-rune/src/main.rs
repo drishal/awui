@@ -22,6 +22,9 @@ mod agents_runtime_tests;
 mod settings_rest_tests;
 mod context_details;
 mod effort;
+mod classic_sidebar;
+#[cfg(test)]
+mod classic_sidebar_tests;
 mod fixture;
 mod menus_ui;
 mod palette_ui;
@@ -1596,6 +1599,11 @@ impl State {
             model::RunState::Idle
         }
     }
+    /// The web's full snapshot status, then any pending request, then a dropped connection.
+    fn snapshot_status(&self) -> &'static str {
+        let raw = self.session.as_ref().and_then(|session| session.value.get("status")).and_then(serde_json::Value::as_str).unwrap_or("idle");
+        match raw { "starting" => "Starting", "running" => "Working", "stopping" => "Stopping", "compacting" => "Compacting", "error" => "Error", "disposed" => "Closed", _ => "Idle" }
+    }
 
     /// Open one popover and close the others; opening the open one closes it.
     fn pop(&mut self, which: u8) {
@@ -1617,6 +1625,7 @@ impl State {
 
     fn close_pops(&mut self) {
         self.nav.harness_menu = false;
+        self.nav.view_menu = false;
         self.nav.unified_options = false;
         self.menu_open = false;
         self.effort_open = false;
@@ -1636,6 +1645,7 @@ impl State {
     fn any_pop(&self) -> bool {
         self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some()
             || self.nav.harness_menu
+            || self.nav.view_menu
             || self.nav.unified_options
             || self.tab_controls.action.is_some() || self.tab_controls.overflow
     }
@@ -2594,6 +2604,7 @@ impl State {
             *folded = !*folded;
         }
         self.items = inbox::items(&self.inbox, &self.folded);
+        if group == 2 && !self.prefs.flag("unifiedSessions") { self.prefs.set_flag("workingOpen", !self.folded[group]); }
     }
 
     /// The glass gate: no blur while a run streams or a scroll is settling (600 ms), as
@@ -4924,7 +4935,8 @@ fn start_state() -> State {
     }
     s.nav.quick = awui_view::sidebar_filter::as_quick_filter(s.prefs.value(session_nav::FILTER_KEY));
     s.nav.hide = awui_view::sidebar_filter::as_hide_groups(s.prefs.value(session_nav::HIDE_KEY));
-    s.nav.view = awui_view::sidebar_view::read_sidebar_view(s.prefs.value(session_nav::VIEW_KEY).as_str().or_else(|| s.prefs.value("sidebarScope").as_str()).filter(|raw| raw.starts_with('"')));
+    s.folded[2] = !s.prefs.value("workingOpen").as_bool().unwrap_or(true);
+    s.nav.view = awui_view::sidebar_view::read_sidebar_view(s.prefs.value(session_nav::VIEW_KEY).as_str().or_else(|| s.prefs.value("sidebarScope").as_str()));
     s.nav.project_focus = session_nav::saved_project(&s.prefs);
     if let Some(ids) = s.prefs.value("inboxFolded").as_array() { s.nav.project_folds = ids.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect(); }
     s.nav.search_at = f64::INFINITY;
