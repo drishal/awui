@@ -24,14 +24,12 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-const ROW_H: f32 = 64.0;
 /// Most registry entries one form draws: the server's list stays bounded, and so does the frame.
 const REGISTRY_SHOWN: usize = 24;
 
-/// One saved agent as the form edits it: its baseline row (what Save compares against) and the fields.
+/// One saved agent as the form edits it: its name, id, one-line command, environment and auth method.
 #[derive(Clone, Debug)]
 pub struct AcpEdit {
-    pub baseline: AcpAgentRow,
     pub name: TextEdit,
     pub id: TextEdit,
     /// The command line: the program and its literal arguments, split with `acp_command`'s rules.
@@ -49,7 +47,6 @@ impl AcpEdit {
             line: TextEdit::new(join_command_line(&baseline.command, &args)),
             env: TextEdit::new(baseline.env.clone()),
             auth: TextEdit::new(baseline.auth_method.clone()),
-            baseline,
         }
     }
 
@@ -238,9 +235,6 @@ fn field(s: &mut State, i: usize, pick: impl Fn(&mut AcpEdit) -> &mut TextEdit) 
     }
 }
 
-fn hint(t: &Theme, words: String) -> El {
-    text(words).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).wrap()
-}
 
 fn note(t: &Theme, words: &str) -> El {
     text(words.to_string()).font(theme::small()).color(t.muted).wrap()

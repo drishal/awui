@@ -4562,9 +4562,6 @@ fn main() {
                 s.settings.open = true;
                 s.settings.section = 5;
                 s.settings.draft = Some(settings_ui::sample_draft());
-                if let Some(d) = s.settings.draft.as_mut() {
-                    d.values.acp_agents = settings_acp_agents();
-                }
                 s.settings.reseed();
                 s.settings.acp.add_open = true;
                 s.settings.acp.registry = Some(settings_acp_registry());
