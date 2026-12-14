@@ -590,25 +590,12 @@ impl State {
         };
         match opened {
             Ok(opened) => {
+                self.capture_tab_session();
                 self.base = Some(base.to_string());
-                self.session = Some(opened);
+                self.adopt_native_session(opened);
                 self.opening = self.start.pending.take().map(|prompt| Opening { chat_id: chat.to_string(), prompt, at: self.now, fixture: false });
-                let at = self.active_tab.min(self.tabs.len().saturating_sub(1));
-                let title = crate::ui::rail_label(self.opening.as_ref().map_or("", |o| o.prompt.as_str()));
-                if self.tabs.is_empty() {
-                    self.tabs = vec![title];
-                    self.tab_ids = vec![chat.to_string()];
-                    self.tab_rows = vec![usize::MAX];
-                    self.active_tab = 0;
-                } else {
-                    self.tabs[at] = title;
-                    self.tab_ids[at] = chat.to_string();
-                    self.tab_rows[at] = usize::MAX;
-                    self.active_tab = at;
-                }
                 self.draft = TextEdit::new(failed.as_ref().map_or("", |(draft, _)| draft));
                 self.draft.focused = true;
-                self.apply_session();
                 if let Some(session) = &self.session {
                     let title = session.value.get("title").and_then(serde_json::Value::as_str).unwrap_or_else(|| self.tabs.get(self.active_tab).map_or("New chat", String::as_str)).to_string();
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) { *tab = title; }
@@ -749,18 +736,31 @@ fn fixtures_allowed(live: bool) -> bool { !live }
     /// chat). The chats already open keep their tabs; a start screen already showing is
     /// not doubled.
     pub(crate) fn show_start(&mut self) {
-        if self.session.is_some() || self.opening.is_some() {
-            self.draft_seq += 1;
-            self.tabs.push("New chat".into());
-            self.tab_ids.push(format!("draft:{}", self.draft_seq));
-            self.tab_rows.push(usize::MAX);
-            self.active_tab = self.tabs.len() - 1;
+        self.room_stream = None;
+        self.room_ui.view = false;
+        let fresh = self.session.is_some() || self.opening.is_some()
+            || (!self.is_draft_tab(self.active_tab) && (self.tab_lifecycle.state.active >= 0 || self.tabs.iter().any(|tab| tab != "New chat")));
+        if fresh {
+            let harness = self.session.as_ref().and_then(|session| session.value.get("harnessId").and_then(serde_json::Value::as_str)).unwrap_or(&self.nav.harness).to_string();
+            let workspace = self.session.as_ref().and_then(|session| session.value.pointer("/workspace/path").and_then(serde_json::Value::as_str)).map(str::to_string)
+                .or_else(|| self.start.workspace.as_ref().map(|workspace| workspace.path.clone())).unwrap_or_default();
+            let origin = self.session.as_ref().and_then(|session| session.value.get("workspace").cloned())
+                .and_then(|value| serde_json::from_value::<awui_client::Workspace>(value).ok());
+            self.capture_tab_session();
+            self.tab_lifecycle.new_draft(&harness, &workspace);
+            if origin.is_some() { self.start.workspace = origin; }
+            self.sync_tab_projection();
         }
         self.show_start_surface();
     }
 
     /// Blank the transcript to the start form without touching the tab strip.
     pub(crate) fn show_start_surface(&mut self) {
+        self.capture_tab_session();
+        self.open.clear();
+        self.pending_scroll = None;
+        self.memento_session = None;
+        self.scrolled_up = false;
         self.session = None;
         let target = self.remote.target.take();
         self.remote = crate::remote_ui::RemoteLink::default();
@@ -798,7 +798,20 @@ fn fixtures_allowed(live: bool) -> bool { !live }
         self.start.pending = None;
         self.start.error = None;
         self.start_rx = None;
-        self.draft = TextEdit::new("");
+        let active_draft = self.tab_lifecycle.state.tabs.get(self.tab_lifecycle.active_index())
+            .filter(|tab| tab.session_id.is_none() && tab.chat_id.is_none() && tab.room_id.is_none())
+            .cloned();
+        if let Some(tab) = active_draft {
+            self.nav.harness = tab.harness_id.clone();
+            self.start.harness = tab.harness_id;
+            self.start.workspace = self.sessions.workspaces.iter()
+                .find(|workspace| workspace.path == tab.workspace_path)
+                .cloned()
+                .or_else(|| self.start.workspace.take().filter(|project| project.path == tab.workspace_path));
+            self.draft.text = self.prefs.tab_draft(&tab.key).unwrap_or_default();
+        } else if self.tab_lifecycle.has_sessions() {
+            self.draft.text.clear();
+        }
         self.draft.focused = true;
         self.load_start_config(false);
     }
@@ -943,7 +956,7 @@ mod tests {
         s.show_start();
         assert_eq!(s.tabs, vec!["one".to_string(), "New chat".to_string()], "the open tab stays and the new chat gets its own");
         assert_eq!(s.active_tab, 1, "the new tab is the one shown");
-        assert!(s.tab_ids.get(1).is_some_and(|id| id.starts_with("draft:")), "the new tab is a draft");
+        assert!(s.is_draft_tab(1), "the new tab is a draft");
         assert_eq!(s.sidebar_pref, Some(true), "the person's sidebar choice is untouched");
         let mut rt = rune::Runtime::new(s, crate::view, (1200.0, 844.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);

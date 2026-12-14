@@ -26,7 +26,7 @@ use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, SCROLL_AT_MS, State, millis_n
 pub(crate) const SIDEBAR_W: f32 = 292.0;
 pub(crate) const CHAT_COL: f32 = 960.0;
 const HEADER_H: f32 = 44.0;
-const TAB_H: f32 = 36.0;
+pub(crate) const TAB_H: f32 = 36.0;
 /// The spike panel holds the cards from the demo spec; it is a scratch column, not an awui surface.
 const SPIKE_W: f32 = 300.0;
 
@@ -72,8 +72,14 @@ pub(crate) fn sidebar_target(s: &State, shown: bool, window_w: f32) -> f32 {
 /// 180 ms ease), else its rest width. Pure over the stored tween, so the view stays a function
 /// of state and the clock.
 pub(crate) fn sidebar_width_now(s: &State, window_w: f32) -> f32 {
+    sidebar_width_at(s, window_w, millis_now())
+}
+
+/// Sample the millisecond tween at one requested time, including before the process's clock epoch.
+pub(crate) fn sidebar_width_at(s: &State, window_w: f32, now: u64) -> f32 {
     if let Some((from, to, at)) = s.sidebar_anim {
-        let p = ((millis_now() - at) as f32 / 180.0).clamp(0.0, 1.0);
+        let elapsed = if now >= at.saturating_add(180) { 180.0 } else { now.saturating_sub(at) as f32 };
+        let p = (elapsed / 180.0).clamp(0.0, 1.0);
         let e = 1.0 - (1.0 - p).powi(3);
         return from + (to - from) * e;
     }
@@ -251,7 +257,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(match s.nav.scope { crate::session_nav::Scope::Sessions => crate::browse_ui::dialog(s, cx.window_size()), crate::session_nav::Scope::Project => crate::project_search_ui::dialog(s, cx.window_size()) });
     }
     if s.nav.harness_menu { layer.push(crate::sidebar_ui::harness_menu(s)); }
-    if s.nav.unified_options { layer.push(crate::sidebar_ui::unified_options_menu(s)); }
+        if s.nav.unified_options { layer.push(crate::sidebar_ui::unified_options_menu(s)); }
+        if let Some(tab_overlay) = crate::tab_browser::overlays(s) { layer.push(tab_overlay); }
     if s.nav.filters_open { layer.push(crate::browse_ui::filters(s)); }
     if let Some(index) = s.nav.row_menu { layer.push(crate::browse_ui::row_actions(s, index)); }
     if let Some(card) = crate::browse_ui::preview(s) { layer.push(card); }
@@ -587,96 +594,8 @@ fn stage(s: &State, layer: &mut Vec<El>) -> El {
 }
 
 
-/// A room names its own tab, with the rooms' mark instead of an unrelated session's tab.
-fn room_tabs(s: &State) -> El {
-    let t = &s.theme;
-    let name = s.room_ui.state.as_ref().map_or("Room", |room| room.room["name"].as_str().unwrap_or("Room"));
-    col().key("tab-strip-wrap").w_full().child(
-        row().key("tabs").h(TAB_H).child(
-            row().key("room-tab").w(220.0).h(TAB_H).pl(12.0).pr(10.0).gap(8.0).center_y().fill(t.bg)
-                .child(icon("room-tab-mark", icons::ROOMS, 13.0, t.accent))
-                .child(text(name.to_string()).font(theme::small()).color(t.text).truncate())
-                .child(el().grow(1.0))
-        )
-    ).child(el().w_full().h(1.0).fill(t.hairline()))
-}
-
-/// The open chats as tabs: the shown one takes the page's colour and an accent underline.
-fn tab_strip(s: &State) -> El {
-    let t = &s.theme;
-    if s.room_ui.view { return room_tabs(s); }
-    // The tabs are the open chats: a live screen names the server's sessions, the demo names
-    // its own three. The first is the one on screen.
-    if s.tabs.is_empty() && s.session.is_none() && s.opening.is_none() { return el().key("no-tabs"); }
-    let mut strip = row().key("tab-list").h(TAB_H).fill(t.surface);
-    for (i, title) in s.tabs.iter().enumerate() {
-        if i > 0 {
-            strip = strip.child(el().w(1.0).h(TAB_H).fill(t.hairline()));
-        }
-        strip = strip.child(tab(s, i, title, true));
-    }
-    col()
-        .key("tab-strip-wrap")
-        .w_full()
-        .child(
-            row()
-                .key("tabs")
-                .h(TAB_H)
-                .child(strip)
-                .child(
-                    row()
-                        .key("tab-new")
-                        .h(TAB_H)
-                        .px(8.0)
-                        .center_y()
-                        .child(icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t).on_press(|s: &mut State| s.show_start())),
-                ),
-        )
-        .child(el().w_full().h(1.0).fill(t.hairline()))
-}
-
-fn tab(s: &State, i: usize, title: &str, close: bool) -> El {
-    let t = &s.theme;
-    let active = s.active_tab == i && (s.session.is_some() || s.opening.is_some() || s.tab_ids.get(i).is_some_and(|id| id.starts_with("draft:")));
-    let mut body = row()
-        .key(format!("tab-{i}"))
-        .w(220.0)
-        .h(TAB_H)
-        .pl(12.0)
-        .pr(10.0)
-        .gap(7.0)
-        .center_y()
-        .role("button")
-        .label(title)
-        .focusable(true)
-        .expanded(active)
-        .fill(if active { t.bg } else { Color::TRANSPARENT })
-        .hover(if active { t.bg } else { t.hover() })
-
-        .on_press(move |s: &mut State| {
-            if s.is_draft_tab(i) {
-                s.active_tab = i;
-                s.show_start_surface();
-            } else if let Some(row) = s.tab_rows.get(i).copied().filter(|row| *row < s.rows.len()) {
-                s.open_row(row);
-            } else {
-                s.active_tab = i;
-            }
-        })
-        .child(el().size(7.0, 7.0).radius(3.5).fill(if active { t.accent } else { t.muted.alpha(0.6) }))
-        .child(text(title).font(theme::small()).color(if active { t.text } else { t.muted }).truncate())
-        .child(el().grow(1.0));
-    if close {
-        body = body.child(
-            icon_button(format!("tab-close-{i}"), icons::X, "Close tab", if active { t.muted } else { t.faint() }, t).on_press(move |s: &mut State| s.close_tab(i)),
-        );
-    }
-    if active {
-        // The shown tab's accent underline, two pixels along its own bottom edge.
-        body = body.child(el().absolute(0.0, TAB_H - 2.0).w_full().h(2.0).fill(t.accent));
-    }
-    body
-}
+/// Every chat, draft and room uses the owned tab controller; no second room-only projection.
+fn tab_strip(s: &State) -> El { crate::tab_browser::strip(s) }
 
 /// Prefer the server's own name for a named instance too; built-ins are a
 /// fallback for a fixture, not a reason to relabel the running harness.
@@ -934,11 +853,7 @@ fn transcript(s: &State, reserve: f32) -> El {
         .pt(24.0)
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
-        .on_scroll_offset(|pos| {
-            SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
-            crate::TRANSCRIPT_OFFSET_Y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
-            crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
-        })
+        .on_scroll_offset(viewport_scroll(s))
         .child(turns);
 
     if !rail {
@@ -956,6 +871,17 @@ fn transcript(s: &State, reserve: f32) -> El {
         .child(turn_rail(s))
 }
 
+/// Emit a scroll position with its emitting session's native ID, not a borrowed `State`.
+fn viewport_scroll(s: &State) -> impl Fn(rune::ScrollPos) + 'static {
+    let native = s.session.as_ref().map(crate::tab_state::canonical);
+    move |pos| {
+        crate::note_viewport_native(native.as_deref());
+        SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
+        crate::TRANSCRIPT_OFFSET_Y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
+        crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
 /// The chat drawn from the view model (`chat_ui`), in the same scroller and with the same rail.
 fn real_transcript(s: &State, _reserve: f32) -> El {
     let scroll = col()
@@ -971,11 +897,7 @@ fn real_transcript(s: &State, _reserve: f32) -> El {
         // would still stay under the composer.
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
-        .on_scroll_offset(|pos| {
-            SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
-            crate::TRANSCRIPT_OFFSET_Y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
-            crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
-        })
+        .on_scroll_offset(viewport_scroll(s))
         .child(turns_face(s));
     // A column, so the scroller's `grow` is a share of a bounded height and it clips to it.
     let stage = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).items_center().child(scroll);
