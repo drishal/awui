@@ -10,7 +10,7 @@
 
 use awui_client::AwuiSettingsSnapshot;
 use rune::{El, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune_kit::TextInput;
 use serde_json::{Map, Value, json};
 
 use crate::settings_ui;
@@ -197,7 +197,8 @@ fn provider_row(s: &State, i: usize, edit: &ProviderEdit) -> El {
     block = block.child(row().w_full().gap(6.0).center_y().child(el().grow(1.0).min_w(0.0).child(name)).child(remove));
     block = block.child(base_url);
     block = block
-        .child(row().w_full().gap(6.0).child(el().grow(1.0).min_w(0.0).child(api)).child(el().grow(1.0).min_w(0.0).child(key)))
+        .child(api)
+        .child(key)
         .child(if edit.had_key { note(t, "A key is stored. Leave it blank to keep it, or type - to clear it.") } else { el() });
     block
 }
@@ -238,11 +239,6 @@ fn providers_row(s: &State) -> El {
         }
         body = body.child(list);
     }
-    let mut add = Button::new("Add provider").variant(ButtonVariant::Ghost).control_size(ControlSize::Small).leading(icon("plus", icons::PLUS, 12.0, t.text_2));
-    if !awui.busy {
-        add = add.on_press(|s: &mut State| s.settings.awui.add_provider());
-    }
-    body = body.child(row().child(add.build(&s.kit).key("awui-add-provider")));
     settings_ui::ruled(t, "awui-providers-row".into(), body, true)
 }
 

@@ -216,7 +216,6 @@ fn check_minutes_row(s: &State, editable: bool, last: bool) -> El {
 
 /// "Use the default order", under the list and only while the saved order differs from the server's.
 fn default_order_row(s: &State, editable: bool) -> El {
-    let t = &s.theme;
     let mut button = Button::new("Use the default order").variant(ButtonVariant::Neutral).control_size(ControlSize::Small);
     if editable {
         button = button.on_press(|s: &mut State| {
