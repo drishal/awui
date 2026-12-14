@@ -380,12 +380,12 @@ fn add_form(s: &State) -> El {
         body = body.child(text(error.clone()).font(theme::small()).color(t.warn).wrap());
     }
     if let Some(registry) = &acp.registry {
-        let launched: Vec<&awui_client::AcpRegistryAgent> = registry.agents.iter().filter(|agent| agent.launch.is_some()).collect();
+        let launched: Vec<(usize, &awui_client::AcpRegistryAgent)> = registry.agents.iter().enumerate().filter(|(_, agent)| agent.launch.is_some()).collect();
         if !launched.is_empty() {
             body = body.child(note(t, "From the ACP Registry (reviewed entries; awui only starts the command it names):"));
             let mut list = col().key("acp-registry-list").role("list").label("ACP Registry agents").w_full().gap(2.0);
-            for (index, agent) in launched.iter().take(REGISTRY_SHOWN).enumerate() {
-                list = list.child(registry_row(t, index, agent));
+            for (index, agent) in launched.iter().take(REGISTRY_SHOWN) {
+                list = list.child(registry_row(t, *index, agent));
             }
             body = body.child(list);
             if launched.len() > REGISTRY_SHOWN {
