@@ -59,6 +59,18 @@ pub fn mcp_inventory() -> Req { Req::get("/api/mcp/inventory") }
 pub fn settings_save(patch: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/settings", patch) }
 /// Run the saved tool-card backend once on a fixed example (never a tool's output).
 pub fn normalizer_test() -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/normalizer/test", &json!({})) }
+/// Ask one harness again now (Settings → Agents' Check again): POST, no body.
+pub fn harness_check(harness_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/harnesses/{}/check", path_segment(harness_id)), &json!({})) }
+/// The Awui harness's isolated provider settings; keys are redacted to a flag by the server.
+pub fn awui_settings_get() -> Req { Req::get("/api/awui/settings") }
+/// Replace the Awui providers and, when present, apply the share-login toggle.
+pub fn awui_settings_save(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/awui/settings", body) }
+/// The Add an ACP agent dialog's registry feed.
+pub fn acp_registry() -> Req { Req::get("/api/settings/acp/registry") }
+/// Which static command names this machine can run, for the known-agent picker.
+pub fn acp_detect(commands: &[String]) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/acp/detect", &json!({ "commands": commands })) }
+/// One saved ACP agent's handshake probe, by id.
+pub fn acp_test(id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/acp/test", &json!({ "id": id })) }
 pub fn theme() -> Req { Req::get("/api/theme") }
 pub fn open_workspace(path: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/workspaces/open", &json!({ "path": path })) }
 /// Folder names and allowed roots, through the server's confinement, never a local directory walk.
@@ -639,5 +651,24 @@ mod tests {
         assert_eq!(request.method, Method::Put);
         assert_eq!(request.path, "/api/settings");
         assert_eq!(serde_json::from_str::<Value>(&request.body.unwrap()).unwrap(), json!({"normalizerEnabled":true,"harnessesOff":["grok"]}));
+    }
+
+    #[test]
+    fn agents_routes_keep_their_verbs_paths_and_bodies() {
+        let check = harness_check("fake/b").unwrap();
+        assert_eq!((check.method, check.path.as_str()), (Method::Post, "/api/harnesses/fake%2Fb/check"));
+        assert_eq!(check.body.as_deref(), Some("{}"));
+        assert_eq!((awui_settings_get().method, awui_settings_get().path.as_str()), (Method::Get, "/api/awui/settings"));
+        let save = awui_settings_save(&json!({"providers":{"litellm":{"baseUrl":"http://h:1/v1","api":"openai-completions","apiKey":"k"}}})).unwrap();
+        assert_eq!((save.method, save.path.as_str()), (Method::Put, "/api/awui/settings"));
+        assert_eq!(serde_json::from_str::<Value>(&save.body.unwrap()).unwrap()["providers"]["litellm"]["api"], "openai-completions");
+        let registry = acp_registry();
+        assert_eq!((registry.method, registry.path.as_str()), (Method::Get, "/api/settings/acp/registry"));
+        let detect = acp_detect(&["gemini".to_string(), "claude-agent-acp".to_string()]).unwrap();
+        assert_eq!((detect.method, detect.path.as_str()), (Method::Post, "/api/settings/acp/detect"));
+        assert_eq!(serde_json::from_str::<Value>(&detect.body.unwrap()).unwrap(), json!({"commands":["gemini","claude-agent-acp"]}));
+        let test = acp_test("gemini").unwrap();
+        assert_eq!((test.method, test.path.as_str()), (Method::Post, "/api/settings/acp/test"));
+        assert_eq!(serde_json::from_str::<Value>(&test.body.unwrap()).unwrap(), json!({"id":"gemini"}));
     }
 }
