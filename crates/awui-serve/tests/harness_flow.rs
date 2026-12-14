@@ -242,6 +242,8 @@ async fn fake_and_fake_b_flow_through_the_registry() {
     let fake = bootstrap.harnesses.iter().find(|row| row.id == "fake").expect("the fake row");
     assert!(fake.available);
     assert!(fake.capabilities.supports_steer && fake.capabilities.supports_follow_up && fake.capabilities.supports_fork);
+    assert!(fake.capabilities.supports_rename && fake.capabilities.supports_compact && fake.capabilities.supports_permission_mode);
+    assert!(fake.capabilities.supports_account_selection && fake.capabilities.supports_resume_command);
     let fake_b = bootstrap.harnesses.iter().find(|row| row.id == "fake-b").expect("the fake-b row");
     assert!(!fake_b.capabilities.supports_steer, "fake-b declares no steer");
     assert!(fake_b.capabilities.supports_follow_up);
@@ -271,15 +273,17 @@ async fn fake_and_fake_b_flow_through_the_registry() {
 
     // Fake B refuses exactly what it does not declare, at the server route as well as the pill.
     let b = client.create_chat("fake-b", &workspace.id).unwrap();
-    session_native(&b, "fake-b");
+    let b_native = session_native(&b, "fake-b");
     client.send_message(&b.chat_id, "slow please").unwrap();
     until(&client, &b.chat_id, "the fake-b run", |snapshot| snapshot.status == ChatStatus::Running).await;
     let error = client.send_message_mode(&b.chat_id, "not taken", "steer").unwrap_err();
     assert!(matches!(error, ClientError::Http { status: 400, .. }), "{error:?}");
     client.send_message_mode(&b.chat_id, "queued", "followUp").expect("fake-b queues a follow-up");
+    until(&client, &b.chat_id, "fake-b's follow-up row", |snapshot| snapshot.queue.follow_up.iter().any(|text| text == "queued")).await;
     client.stop(&b.chat_id).unwrap();
     until(&client, &b.chat_id, "the stopped fake-b run", |snapshot| snapshot.status == ChatStatus::Idle).await;
     client.close(&b.chat_id).unwrap();
+    resume_and_answer(&client, "fake-b", &workspace.id, &b_native, "after resume", "Echo: after resume\n\n- line 1 with **markdown**").await;
     stop(server).await;
 }
 
@@ -618,7 +622,7 @@ async fn opencode_flow_through_the_registry() {
 
 
     client.send_message(&chat.chat_id, "slow please").unwrap();
-    until(&client, &chat.chat_id, "opencode's slow run", |snapshot| snapshot.status == ChatStatus::Running).await;
+    until(&client, &chat.chat_id, "opencode's slow run", |snapshot| snapshot.status == ChatStatus::Running && said_contains(snapshot, "1 2 3")).await;
     client.send_message_mode(&chat.chat_id, "steer here", "steer").expect("opencode steers");
     client.send_message_mode(&chat.chat_id, "queue here", "followUp").expect("opencode queues a follow-up");
     until(&client, &chat.chat_id, "opencode's steered step", |snapshot| said_contains(snapshot, "Steered: steer here")).await;
@@ -662,11 +666,15 @@ async fn grok_flow_through_the_registry() {
     assert!(!row.capabilities.supports_steer && !row.capabilities.supports_follow_up);
     assert!(!row.capabilities.supports_rename && !row.capabilities.supports_fork && !row.capabilities.supports_compact);
     assert!(row.capabilities.supports_resume_command && row.capabilities.supports_html_render);
+    assert!(row.capabilities.supports_model_selection && row.capabilities.supports_thinking_level);
+    assert!(!row.capabilities.supports_queue_edit && !row.capabilities.supports_permission_mode);
 
     let chat = client.create_chat("grok", &workspace.id).unwrap();
     let chat = until(&client, &chat.chat_id, "grok's own session", |snapshot| snapshot.session_id.is_some()).await;
     let native = session_native(&chat, "grok");
     streamed_turn(&base, &client, &chat.chat_id, "hello there", "grok says hello there").await;
+    let error = client.rename(&chat.chat_id, "Renamed?").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "grok refuses a rename it does not declare: {error:?}");
 
     client.send_message(&chat.chat_id, "tool please").unwrap();
     until(&client, &chat.chat_id, "grok's read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read_file")).await;
@@ -716,11 +724,15 @@ async fn dsh_flow_through_the_registry() {
     assert!(!row.capabilities.supports_steer && !row.capabilities.supports_follow_up);
     assert!(!row.capabilities.supports_rename && !row.capabilities.supports_fork && !row.capabilities.supports_compact);
     assert!(row.capabilities.supports_html_render && !row.capabilities.supports_resume_command);
+    assert!(row.capabilities.supports_model_selection && row.capabilities.supports_thinking_level);
+    assert!(!row.capabilities.supports_queue_edit && !row.capabilities.supports_permission_mode);
 
     let chat = client.create_chat("dsh", &workspace.id).unwrap();
     let chat = until(&client, &chat.chat_id, "dsh's own session", |snapshot| snapshot.session_id.is_some()).await;
     let native = session_native(&chat, "dsh");
     streamed_turn(&base, &client, &chat.chat_id, "hello there", "dsh says hello there").await;
+    let error = client.rename(&chat.chat_id, "Renamed?").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "dsh refuses a rename it does not declare: {error:?}");
 
     client.send_message(&chat.chat_id, "tool please").unwrap();
     until(&client, &chat.chat_id, "dsh's read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read")).await;
@@ -763,11 +775,14 @@ async fn custom_acp_flow_through_the_registry() {
     assert!(!row.capabilities.supports_steer && !row.capabilities.supports_follow_up);
     assert!(!row.capabilities.supports_rename && !row.capabilities.supports_compact && !row.capabilities.supports_fork);
     assert!(row.capabilities.supports_permission_mode && row.capabilities.supports_html_render);
+    assert!(!row.capabilities.supports_read_only_open && !row.capabilities.supports_queue_edit && !row.capabilities.supports_resume_command);
 
     let chat = client.create_chat("custom-agent", &workspace.id).unwrap();
     let chat = until(&client, &chat.chat_id, "the ACP agent's own session", |snapshot| snapshot.session_id.is_some()).await;
     let native = session_native(&chat, "custom-agent");
     streamed_turn(&base, &client, &chat.chat_id, "hello there", "acp says ok").await;
+    let error = client.rename(&chat.chat_id, "Renamed?").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "the ACP agent refuses a rename it does not declare: {error:?}");
 
     client.send_message(&chat.chat_id, "tool please").unwrap();
     until(&client, &chat.chat_id, "the ACP read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read_file")).await;

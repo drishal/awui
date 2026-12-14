@@ -134,7 +134,8 @@ if (args[0] === "acp") {
   let rememberParent = null;
   let rememberAt = 0;
   const remember = (role, text) => {
-    const agent = process.env.PI_CODING_AGENT_DIR ?? process.env.OMP_AGENT_DIR ?? `${process.env.HOME ?? ""}/.omp/agent`;
+    const agent = process.env.PI_CODING_AGENT_DIR ?? process.env.OMP_AGENT_DIR ?? (process.env.HOME ? `${process.env.HOME}/.omp/agent` : "");
+    if (!agent) return;
     const cwd = process.cwd();
     const key = `--${cwd.replace(/^[/\\]/, "").replace(/[^A-Za-z0-9]/g, "-")}--`;
     const dir = `${agent}/sessions/${key}`;
