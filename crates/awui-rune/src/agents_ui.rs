@@ -235,7 +235,7 @@ pub(crate) fn agent_rows(s: &State, editable: bool, launch_editable: bool) -> Ve
     let start = start_harness(rows);
     let on_count = rows.iter().filter(|row| row.enabled).count();
     let total = rows.len();
-    let mut out: Vec<El> = rows
+    let mut out: Vec<settings_ui::SettingRow> = rows
         .iter()
         .enumerate()
         .map(|(index, row_view)| {
