@@ -222,7 +222,9 @@ async fn resume_and_answer(client: &Client, harness: &str, workspace: &str, nati
     };
     let expected_session = format!("{harness}:{native}");
     // A resumed child may name its session after the handshake, as it did when it was created.
-    let resumed = until(client, &resumed.chat_id, "the resumed session", |snapshot| snapshot.session_id.is_some()).await;
+    // A deferred resume shows its transcript while the handshake runs. Its first prompt must
+    // wait for the harness to accept, or the handshake's own settle would end that run.
+    let resumed = until(client, &resumed.chat_id, "the resumed session", |snapshot| snapshot.session_id.is_some() && (snapshot.status == ChatStatus::Idle || snapshot.config.model.is_some())).await;
     assert_eq!(resumed.session_id.as_deref(), Some(expected_session.as_str()), "{harness} resumed under another id");
     client.send_message(&resumed.chat_id, prompt).expect("the resumed chat takes a prompt");
     until(client, &resumed.chat_id, "the resumed answer", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, expected)).await;
@@ -577,6 +579,216 @@ async fn codex_flow_through_the_registry() {
 
     client.close(&chat.chat_id).unwrap();
     resume_and_answer(&client, "codex", &workspace.id, &native, "after resume", "Fake reply: after resume").await;
+    stop(server).await;
+}
+
+// ---- OpenCode: one shared HTTP server -------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_flow_through_the_registry() {
+    let fixture = Fixture::new("opencode");
+    let state = fixture.path("state/opencode.json");
+    let xdg = fixture.path("home/.config");
+    fixture.config(&format!(
+        "harnesses:\n  opencode:\n    command: {}\n    env:\n      FAKE_OPENCODE_STATE: {}\n      FAKE_OPENCODE_DELAY_MS: \"30\"\n      XDG_CONFIG_HOME: {}\n",
+        serde_json::to_string(&Fixture::fixture("fake-opencode.mjs").display().to_string()).unwrap(),
+        serde_json::to_string(&state.display().to_string()).unwrap(),
+        serde_json::to_string(&xdg.display().to_string()).unwrap(),
+    ));
+    let (server, client, base, workspace) = fixture.serve("opencode", &[]).await;
+    let row = client.bootstrap().unwrap().harnesses.into_iter().find(|row| row.id == "opencode").expect("the opencode row");
+    assert!(row.available);
+    assert!(row.capabilities.supports_steer && row.capabilities.supports_follow_up);
+    assert!(row.capabilities.supports_thinking_default && row.capabilities.supports_agent_selection);
+    assert!(!row.capabilities.supports_branches && !row.capabilities.supports_read_only_open);
+    assert!(!row.capabilities.supports_permission_mode && !row.capabilities.supports_resume_command);
+
+    let chat = client.create_chat("opencode", &workspace.id).unwrap();
+    streamed_turn(&base, &client, &chat.chat_id, "hello there", "Echo: hello there").await;
+    let chat = until(&client, &chat.chat_id, "opencode's own session", |snapshot| snapshot.session_id.is_some()).await;
+    let native = session_native(&chat, "opencode");
+
+    client.send_message(&chat.chat_id, "tool please").unwrap();
+    until(&client, &chat.chat_id, "opencode's read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read")).await;
+
+    client.send_message(&chat.chat_id, "ask please").unwrap();
+    let title = answer_first(&client, &chat.chat_id, false).await;
+    assert!(!title.is_empty(), "the shell call names itself");
+    until(&client, &chat.chat_id, "opencode after the approval", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "Echo: ask please")).await;
+
+
+    client.send_message(&chat.chat_id, "slow please").unwrap();
+    until(&client, &chat.chat_id, "opencode's slow run", |snapshot| snapshot.status == ChatStatus::Running).await;
+    client.send_message_mode(&chat.chat_id, "steer here", "steer").expect("opencode steers");
+    client.send_message_mode(&chat.chat_id, "queue here", "followUp").expect("opencode queues a follow-up");
+    until(&client, &chat.chat_id, "opencode's steered step", |snapshot| said_contains(snapshot, "Steered: steer here")).await;
+    until(&client, &chat.chat_id, "opencode's queued turn", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "Echo: queue here")).await;
+
+    client.close(&chat.chat_id).unwrap();
+    let resumed = client.resume_chat("opencode", &workspace.id, &native).expect("opencode resumes its own session");
+    let expected = format!("opencode:{native}");
+    let resumed = until(&client, &resumed.chat_id, "opencode's resumed session", |snapshot| snapshot.session_id.is_some() && (snapshot.status == ChatStatus::Idle || snapshot.config.model.is_some())).await;
+    assert_eq!(resumed.session_id.as_deref(), Some(expected.as_str()), "opencode resumed under another id");
+    client.send_message(&resumed.chat_id, "after resume").unwrap();
+    until(&client, &resumed.chat_id, "the resumed answer", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "Echo: after resume")).await;
+    // A stop is the last action on this shared server: the interrupted run must not be
+    // followed by another prompt, which the stand-in would deliver into a stale queue.
+    client.send_message(&resumed.chat_id, "slow please").unwrap();
+    until(&client, &resumed.chat_id, "opencode's stoppable run", |snapshot| snapshot.status == ChatStatus::Running && said_contains(snapshot, "1 2 3")).await;
+    client.stop(&resumed.chat_id).expect("opencode stops");
+    until(&client, &resumed.chat_id, "the stopped opencode run", |snapshot| snapshot.status == ChatStatus::Idle).await;
+    client.close(&resumed.chat_id).unwrap();
+    stop(server).await;
+}
+
+// ---- Grok Build: ACP over stdio, sessions in its own store ----------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grok_flow_through_the_registry() {
+    let fixture = Fixture::new("grok");
+    let launcher = fixture.launcher("grok", "fake-grok.mjs");
+    let state = fixture.path("state/grok.json");
+    let grok_home = fixture.path("home/.grok");
+    fixture.config(&format!(
+        "harnesses:\n  grok:\n    command: {}\n    env:\n      GROK_HOME: {}\n      FAKE_GROK_HOME: {}\n      FAKE_GROK_STATE: {}\n",
+        serde_json::to_string(&launcher.display().to_string()).unwrap(),
+        serde_json::to_string(&grok_home.display().to_string()).unwrap(),
+        serde_json::to_string(&grok_home.display().to_string()).unwrap(),
+        serde_json::to_string(&state.display().to_string()).unwrap(),
+    ));
+    let (server, client, base, workspace) = fixture.serve("grok", &[]).await;
+    let row = client.bootstrap().unwrap().harnesses.into_iter().find(|row| row.id == "grok").expect("the grok row");
+    assert!(row.available);
+    assert!(!row.capabilities.supports_steer && !row.capabilities.supports_follow_up);
+    assert!(!row.capabilities.supports_rename && !row.capabilities.supports_fork && !row.capabilities.supports_compact);
+    assert!(row.capabilities.supports_resume_command && row.capabilities.supports_html_render);
+
+    let chat = client.create_chat("grok", &workspace.id).unwrap();
+    let chat = until(&client, &chat.chat_id, "grok's own session", |snapshot| snapshot.session_id.is_some()).await;
+    let native = session_native(&chat, "grok");
+    streamed_turn(&base, &client, &chat.chat_id, "hello there", "grok says hello there").await;
+
+    client.send_message(&chat.chat_id, "tool please").unwrap();
+    until(&client, &chat.chat_id, "grok's read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read_file")).await;
+
+    client.send_message(&chat.chat_id, "ask please").unwrap();
+    let title = answer_first(&client, &chat.chat_id, false).await;
+    assert_eq!(title, "Bash");
+    until(&client, &chat.chat_id, "grok after the approval", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "grok says ask please")).await;
+
+    let slow = format!("slow {}", "x".repeat(120));
+    client.send_message(&chat.chat_id, &slow).unwrap();
+    until(&client, &chat.chat_id, "grok's slow run", |snapshot| snapshot.status == ChatStatus::Running).await;
+    let error = client.send_message_mode(&chat.chat_id, "not taken", "steer").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "{error:?}");
+    let error = client.send_message_mode(&chat.chat_id, "not queued", "followUp").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "{error:?}");
+    client.stop(&chat.chat_id).expect("grok stops");
+    until(&client, &chat.chat_id, "the stopped grok run", |snapshot| snapshot.status == ChatStatus::Idle).await;
+
+    client.close(&chat.chat_id).unwrap();
+    resume_and_answer(&client, "grok", &workspace.id, &native, "after resume", "grok says after resume").await;
+    stop(server).await;
+}
+
+// ---- DeepSeek Harness: ACP app with its own session log ------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsh_flow_through_the_registry() {
+    let fixture = Fixture::new("dsh");
+    let launcher = fixture.launcher("dsh", "fake-dsh.mjs");
+    let state = fixture.path("state/dsh.json");
+    let dsh_home = fixture.path("home/.dsh");
+    let package = dsh_home.join("profiles/acp/node_modules/@deepseek-ai/dsh-acp-app/package.json");
+    std::fs::create_dir_all(package.parent().unwrap()).unwrap();
+    std::fs::write(&package, serde_json::json!({"name":"@deepseek-ai/dsh-acp-app","version":"0.2.2-alpha.3"}).to_string()).unwrap();
+    fixture.config(&format!(
+        "harnesses:\n  dsh:\n    command: {}\n    env:\n      DSH_HOME: {}\n      FAKE_DSH_HOME: {}\n      FAKE_DSH_STATE: {}\n      FAKE_DSH_MARKER: {}\n      AWUI_DSH_FLOW: \"0\"\n",
+        serde_json::to_string(&launcher.display().to_string()).unwrap(),
+        serde_json::to_string(&dsh_home.display().to_string()).unwrap(),
+        serde_json::to_string(&dsh_home.display().to_string()).unwrap(),
+        serde_json::to_string(&state.display().to_string()).unwrap(),
+        serde_json::to_string(&fixture.path("state/dsh-args.txt").display().to_string()).unwrap(),
+    ));
+    let (server, client, base, workspace) = fixture.serve("dsh", &[]).await;
+    let row = client.bootstrap().unwrap().harnesses.into_iter().find(|row| row.id == "dsh").expect("the dsh row");
+    assert!(row.available, "{row:?}");
+    assert!(!row.capabilities.supports_steer && !row.capabilities.supports_follow_up);
+    assert!(!row.capabilities.supports_rename && !row.capabilities.supports_fork && !row.capabilities.supports_compact);
+    assert!(row.capabilities.supports_html_render && !row.capabilities.supports_resume_command);
+
+    let chat = client.create_chat("dsh", &workspace.id).unwrap();
+    let chat = until(&client, &chat.chat_id, "dsh's own session", |snapshot| snapshot.session_id.is_some()).await;
+    let native = session_native(&chat, "dsh");
+    streamed_turn(&base, &client, &chat.chat_id, "hello there", "dsh says hello there").await;
+
+    client.send_message(&chat.chat_id, "tool please").unwrap();
+    until(&client, &chat.chat_id, "dsh's read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read")).await;
+
+    client.send_message(&chat.chat_id, "ask please").unwrap();
+    let title = answer_first(&client, &chat.chat_id, false).await;
+    assert!(!title.is_empty(), "the command card names itself");
+    until(&client, &chat.chat_id, "dsh after the approval", |snapshot| snapshot.status == ChatStatus::Idle && said(snapshot, "dsh says ask please")).await;
+
+    let slow = format!("slow {}", "x".repeat(120));
+    client.send_message(&chat.chat_id, &slow).unwrap();
+    until(&client, &chat.chat_id, "dsh's slow run", |snapshot| snapshot.status == ChatStatus::Running).await;
+    let error = client.send_message_mode(&chat.chat_id, "not taken", "steer").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "{error:?}");
+    let error = client.send_message_mode(&chat.chat_id, "not queued", "followUp").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "{error:?}");
+    client.stop(&chat.chat_id).expect("dsh stops");
+    until(&client, &chat.chat_id, "the stopped dsh run", |snapshot| snapshot.status == ChatStatus::Idle).await;
+
+    client.close(&chat.chat_id).unwrap();
+    resume_and_answer(&client, "dsh", &workspace.id, &native, "after resume", "dsh says after resume").await;
+    stop(server).await;
+}
+
+// ---- A custom ACP agent from config.yml ----------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_acp_flow_through_the_registry() {
+    let fixture = Fixture::new("acp");
+    let state = fixture.path("state/acp.json");
+    fixture.config(&format!(
+        "harnesses:\n  acp:\n    - id: custom-agent\n      name: Custom Agent\n      command: {}\n      env:\n        FAKE_ACP_STATE: {}\n",
+        serde_json::to_string(&Fixture::fixture("fake-acp.mjs").display().to_string()).unwrap(),
+        serde_json::to_string(&state.display().to_string()).unwrap(),
+    ));
+    let (server, client, base, workspace) = fixture.serve("custom-agent", &[]).await;
+    let row = client.bootstrap().unwrap().harnesses.into_iter().find(|row| row.id == "custom-agent").expect("the configured agent row");
+    assert_eq!(row.display_name, "Custom Agent");
+    assert!(row.available, "{row:?}");
+    assert!(!row.capabilities.supports_steer && !row.capabilities.supports_follow_up);
+    assert!(!row.capabilities.supports_rename && !row.capabilities.supports_compact && !row.capabilities.supports_fork);
+    assert!(row.capabilities.supports_permission_mode && row.capabilities.supports_html_render);
+
+    let chat = client.create_chat("custom-agent", &workspace.id).unwrap();
+    let chat = until(&client, &chat.chat_id, "the ACP agent's own session", |snapshot| snapshot.session_id.is_some()).await;
+    let native = session_native(&chat, "custom-agent");
+    streamed_turn(&base, &client, &chat.chat_id, "hello there", "acp says ok").await;
+
+    client.send_message(&chat.chat_id, "tool please").unwrap();
+    until(&client, &chat.chat_id, "the ACP read call", |snapshot| snapshot.status == ChatStatus::Idle && tool_named(snapshot, "read_file")).await;
+
+    client.send_message(&chat.chat_id, "ask please").unwrap();
+    let title = answer_first(&client, &chat.chat_id, false).await;
+    assert!(!title.is_empty(), "the permission card names its tool");
+    until(&client, &chat.chat_id, "the answered ACP permission", |snapshot| snapshot.status == ChatStatus::Idle && snapshot.pending.is_empty()).await;
+
+    let slow = format!("slow {}", "x".repeat(120));
+    client.send_message(&chat.chat_id, &slow).unwrap();
+    until(&client, &chat.chat_id, "the ACP slow run", |snapshot| snapshot.status == ChatStatus::Running).await;
+    let error = client.send_message_mode(&chat.chat_id, "not taken", "steer").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "{error:?}");
+    let error = client.send_message_mode(&chat.chat_id, "not queued", "followUp").unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 400, .. }), "{error:?}");
+    client.stop(&chat.chat_id).expect("the ACP agent stops");
+    until(&client, &chat.chat_id, "the stopped ACP run", |snapshot| snapshot.status == ChatStatus::Idle).await;
+
+    client.close(&chat.chat_id).unwrap();
+    resume_and_answer(&client, "custom-agent", &workspace.id, &native, "after resume", "acp says ok").await;
     stop(server).await;
 }
 
