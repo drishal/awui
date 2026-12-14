@@ -870,7 +870,7 @@ impl LocalHost for LocalComputerHost {
                     let config=chat.set_config(&Value::Object(patch)).map_err(command_error_short)?;
                     Ok(SessionCommandResponse::Configure(config))
                 },
-                SessionCommand::Rename{name}=>{let name=bounded_required(&name,MAX_TITLE_CHARS,"name")?.trim().to_string();if name.is_empty(){return Err(refusal(ErrorCode::InvalidParams,"name must be non-empty"));}chat.rename(&name);self.chats_announce(&chat);Ok(SessionCommandResponse::Rename(RenameAccepted{title:name}))},
+                SessionCommand::Rename{name}=>{let name=bounded_required(&name,MAX_TITLE_CHARS,"name")?.trim().to_string();if name.is_empty(){return Err(refusal(ErrorCode::InvalidParams,"name must be non-empty"));}chat.rename(&name).map_err(command_error_short)?;self.chats_announce(&chat);Ok(SessionCommandResponse::Rename(RenameAccepted{title:name}))},
                 SessionCommand::QueueEdit{steering,follow_up}=>{chat.replace_queue(steering,follow_up).map_err(command_error_short)?;Ok(SessionCommandResponse::QueueEdit(Accepted{accepted:true}))},
             }.map(|response|{
                 if let Ok(mut commands)=writes.commands.lock() {
