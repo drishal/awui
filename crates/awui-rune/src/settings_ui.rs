@@ -24,8 +24,8 @@ const ITEM_GAP: f32 = 2.0;
 const ROW_H: f32 = 64.0;
 
 /// Sections in the rail's order, as the web's (`SettingsDialog.tsx`'s SECTIONS): the sections
-/// Rune has no surface for yet (ACP agents, Desktop app, Invitations, Awui harness)
-/// are absent rather than drawn empty.
+/// Sections in the rail's order, as the web's (`SettingsDialog.tsx`'s SECTIONS): the sections
+/// Rune has no surface for yet (ACP agents, Awui harness) are absent rather than drawn empty.
 const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("device", "This device", icons::SCREEN),
     ("look", "Appearance", icons::PALETTE),
@@ -38,7 +38,14 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("computers", "Computers", icons::MONITOR),
     ("access", "Folders and access", icons::FOLDER),
     ("awui", "Awui harness", icons::SPARK),
+    ("desktop", "Desktop app", icons::SCREEN),
+    ("invites", "Invitations", icons::SHIELD),
 ];
+
+/// A section's rail index by its id, so scenes and tests open one without counting the list.
+pub(crate) fn section_at(key: &str) -> usize {
+    SECTIONS.iter().position(|(id, _, _)| *id == key).unwrap_or(0)
+}
 
 /// What the dialog keeps: whether it is open, the section, and the server's settings as a draft being edited. The
 /// window's own switches (This device) live in the device's prefs beside its per-tab state, never here.
@@ -69,6 +76,8 @@ pub struct SettingsState {
     pub instances: Vec<crate::instances_ui::InstanceEdit>,
     /// Delegation roles' text fields, and which role's card is unfurled.
     pub roles: Vec<crate::roles_ui::RoleEdit>,
+    /// Shared agent profiles' text fields, replaced whole on Save (`profiles_ui`).
+    pub profiles: Vec<crate::profiles_ui::ProfileEdit>,
     pub role_open: Option<usize>,
     pub add: crate::instances_ui::AddForm,
     /// A buffer for a keystroke that arrives after its field went away.
@@ -169,6 +178,7 @@ impl SettingsState {
         self.launches = self.draft.as_ref().map(|d| crate::launch_ui::seed(&d.view().server.values.harness_launch)).unwrap_or_default();
         self.instances = self.draft.as_ref().map(|d| crate::instances_ui::seed(&d.view().server.values.harness_instances)).unwrap_or_default();
         self.roles = self.draft.as_ref().map(|d| crate::roles_ui::seed(&d.values.orchestration_roles)).unwrap_or_default();
+        self.profiles = self.draft.as_ref().map(|d| crate::profiles_ui::seed(&d.values.agent_profiles)).unwrap_or_default();
         self.role_open = None;
         self.add = Default::default();
         self.acp.reseed(&self.draft.as_ref().map(|d| d.values.acp_agents.clone()).unwrap_or_default());
@@ -191,6 +201,7 @@ impl SettingsState {
                     .then(|| "Check the agents every 0–1440 minutes (0 is never).".to_string())
             }))
             .or_else(|| crate::acp_ui::issue(&self.acp))
+            .or_else(|| crate::profiles_ui::issue(self))
     }
 
     /// Whether Save has anything to send: the draft's own keys, a typed credential, or a launch.
@@ -227,7 +238,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default() }
+        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default() }
     }
 }
 
@@ -324,17 +335,29 @@ pub(crate) fn flip_device_pref(prefs: &mut crate::prefs::Prefs, key: &str) -> bo
     next
 }
 
+/// One settings row as the section draws it beside the words a search matches (`settings-search.ts`).
+pub(crate) struct SettingRow {
+    text: String,
+    el: El,
+}
+
+impl SettingRow {
+    pub(crate) fn new(label: &str, hint: &str, el: El) -> SettingRow {
+        SettingRow { text: format!("{label} {hint}"), el }
+    }
+}
+
 /// A row: name and hint at the start, the control at the end, a hairline under all but the last. The hairline is the
 /// row's own last child, so a hint that wraps to a second line grows the row instead of running under the rule.
-fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> El {
+fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
     let line = row().w_full().min_h(ROW_H).px(16.0).py(10.0).gap(16.0).center_y().child(row_text(t, label, hint).grow(1.0).min_w(0.0)).child(control);
-    ruled(t, key, line, last)
+    SettingRow::new(label, hint, ruled(t, key, line, last))
 }
 
 /// A row whose control is wider than its words (a list, one entry per line): the name and hint over the control (`is-stack`).
-fn stack_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> El {
+fn stack_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
     let body = col().w_full().px(16.0).py(12.0).gap(8.0).child(row_text(t, label, hint).w_full()).child(control);
-    ruled(t, key, body, last)
+    SettingRow::new(label, hint, ruled(t, key, body, last))
 }
 
 pub(crate) fn row_text(t: &Theme, label: &str, hint: &str) -> El {
@@ -511,24 +534,15 @@ fn draft_switch_enabled(s: &State, on: bool, label: &str, enabled: bool, set: im
     })
 }
 
-fn section(s: &State) -> El {
+/// Every row a section draws, in its own order: the element and the words a search reads. Computers
+/// and Connectors build their own section body (`section` returns them directly), so their search
+/// words come from the fixed row names beside the rail's matcher.
+fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
     let t = &s.theme;
-    let (key, name, _) = SECTIONS[s.settings.section.min(SECTIONS.len() - 1)];
-    if key == "computers" {
-        return crate::computers_ui::section(s);
-    }
-    if key == "connectors" {
-        return crate::connectors_ui::section(s);
-    }
-    if key == "acp" {
-        return crate::acp_ui::section(s);
-    }
-    if key == "awui" {
-        return crate::awui_harness_ui::section(s);
-    }
     let (view, _live) = view_of(s);
     let values = view.values();
-    let rows: Vec<El> = match key {
+    match key {
+        "computers" | "connectors" | "acp" | "awui" => Vec::new(),
         "device" => {
             let mut rows = vec![setting_row(
                 t,
@@ -709,6 +723,14 @@ fn section(s: &State) -> El {
                     "Denied delegation models",
                     "Optional, one harness/model glob per line. Denial always wins, including over an allowed pattern.",
                     list(s, "field-denied-models", &s.settings.fields.denied_models, "Denied delegation models", "one glob per line", |s| &mut s.settings.fields.denied_models),
+                    false,
+                )))
+                .chain(std::iter::once(stack_row(
+                    t,
+                    "profiles-row".into(),
+                    "Shared agent profiles",
+                    "Named seats every room and delegation can use, in config.yml for every device: a harness, the model and thinking level it offers here, its permission mode, and a note a delegating model reads. An empty field is that harness's own default. Provider logins stay in each harness's own auth; a profile never holds one.",
+                    crate::profiles_ui::editor(s, editable),
                     true,
                 )))
                 .collect()
@@ -911,6 +933,18 @@ fn section(s: &State) -> El {
             }
             rows
         }
+        "desktop" => vec![setting_row(
+            t,
+            "background".into(),
+            "Keep running in the background",
+            "Closing the window hides it to the tray, so finished runs and approvals still notify you. Quit from the tray or with Ctrl+Q. Off: closing the window quits the app.",
+            draft_switch(s, values.desktop_background, "Keep running in the background", |d, on| d.values.desktop_background = on),
+            true,
+        )],
+        "invites" => crate::invitations_ui::rows(s)
+            .into_iter()
+            .map(|row| stack_row(t, format!("invite-{}-row", row.key), row.label, row.hint, row.control, row.last))
+            .collect(),
         _ => {
             let f = &s.settings.fields;
             let editable = view.editable && view.writable;
@@ -936,20 +970,54 @@ fn section(s: &State) -> El {
                 setting_row(t, "state".into(), "State folder", "Where awui keeps its own notes, never your sessions.", value(t, view.state_folder.as_deref().unwrap_or("kept by the server")), true),
             ]
         }
-    };
-    let mut body = col().key("settings-section").w_full().max_w(880.0).gap(14.0);
+    }
+}
+
+fn section(s: &State) -> El {
+    let t = &s.theme;
+    let (key, name, _) = SECTIONS[s.settings.section.min(SECTIONS.len() - 1)];
+    if key == "computers" {
+        return crate::computers_ui::section(s);
+    }
+    if key == "connectors" {
+        return crate::connectors_ui::section(s);
+    }
+    if key == "acp" {
+        return crate::acp_ui::section(s);
+    }
+    if key == "awui" {
+        return crate::awui_harness_ui::section(s);
+    }
+    let (view, _live) = view_of(s);
+    let rows = visible_rows(s, name, rows_for(s, key));
+    // The detail swap glides like the rail: a new section enters on the spring while the old one
+    // leaves on the quick exit; Reduce Motion lands it whole (the runtime turns transitions off).
+    let mut body = col()
+        .key(format!("settings-section-{key}"))
+        .w_full()
+        .max_w(880.0)
+        .gap(14.0)
+        .transition(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_opacity_motion(theme::ENTER, theme::LEAVE);
     body = body.child(text(name.to_string()).font(TextStyle::new(17.0, 600.0).lh(24.0)).color(t.text));
     match key {
         "network" => body = body.child(note(t, "Takes effect when the server restarts.")),
         "access" => body = body.child(note(t, "One per line. Takes effect when the server restarts.")),
+        "invites" => body = body.child(note(t, "A limited sign-in can only do what its invitation names. Revoke to cut a session off at once.")),
         _ => {}
     }
     if let Some(error) = &s.settings.load_error {
         body = body.child(text(format!("Could not read the server's settings: {error}")).font(theme::small()).color(t.danger).wrap());
     }
-    body = body.child(card(t, rows));
+    body = body.child(card(t, rows.into_iter().map(|row| row.el).collect()));
     if key == "access" && !view.env_overrides.is_empty() {
         body = body.child(note(t, &format!("Set by the environment, so config.yml cannot change: {}.", view.env_overrides.join(", "))));
+    }
+    if key == "invites" {
+        if let Some(error) = crate::invitations_ui::error(s) {
+            body = body.child(text(error).font(theme::small()).color(t.danger).wrap().key("invites-error"));
+        }
     }
     body
 }
@@ -959,12 +1027,67 @@ fn note(t: &Theme, words: &str) -> El {
     text(words.to_string()).font(theme::small()).color(t.muted).wrap()
 }
 
+/// The rows a search keeps: a query hides every row whose words (with its section's name) do not
+/// say what was typed, as the web's `shows` does; no query keeps every row.
+fn visible_rows(s: &State, section_label: &str, rows: Vec<SettingRow>) -> Vec<SettingRow> {
+    let Some(matcher) = crate::settings_search::Matcher::parse(&s.settings.search.text) else { return rows };
+    rows.into_iter().filter(|row| matcher.keeps_row(section_label, &row.text)).collect()
+}
+
+/// Row names for the sections that build their own body (Computers and Connectors), so a search for
+/// "ask-first" or "MCP" still keeps them in the rail. The other sections read their own rows.
+fn fixed_rows(key: &str) -> &'static [&'static str] {
+    match key {
+        "computers" => &["This computer", "Linked computers", "Link a computer", "Waiting for an Accept", "Accept", "Decline", "Ask-first approvals", "Nothing is asking."],
+        "connectors" => &["Connectors", "The MCP servers each harness is configured to reach, read from the server's inventory."],
+        _ => &[],
+    }
+}
+
+/// The sections a search keeps, in rail order: a section survives when any of its rows still matches
+/// its name and words together (the web reads its page's `data-settings-row` the same way).
+fn matched_sections(s: &State) -> Option<Vec<usize>> {
+    let matcher = crate::settings_search::Matcher::parse(&s.settings.search.text)?;
+    Some(
+        SECTIONS
+            .iter()
+            .enumerate()
+            .filter(|(_, (key, label, _))| {
+                let rows: Vec<String> = rows_for(s, key).into_iter().map(|row| row.text).collect();
+                let rows: Vec<String> = if rows.is_empty() { fixed_rows(key).iter().map(|row| row.to_string()).collect() } else { rows };
+                // A section that builds its own body and has no indexed rows (ACP agents, Awui harness)
+                // still matches by its own name.
+                if rows.is_empty() {
+                    return matcher.says(label);
+                }
+                rows.iter().any(|row| matcher.keeps_row(label, row))
+            })
+            .map(|(index, _)| index)
+            .collect(),
+    )
+}
+
+/// Typing a search that no row of the open section matches opens the first section that does (the
+/// web's effect): the pane never sits empty while another section holds what was asked for.
+pub(crate) fn search_changed(s: &mut State) {
+    let Some(matches) = matched_sections(s) else { return };
+    let current = s.settings.section.min(SECTIONS.len() - 1);
+    if matches.is_empty() || matches.contains(&current) {
+        return;
+    }
+    s.settings.section = matches[0];
+    section_opened(s);
+}
+
 /// The section just shown reads what it needs. Computers save as they change and read their own list, not the settings draft.
 pub(crate) fn section_opened(s: &mut State) {
     match SECTIONS.get(s.settings.section).map(|(key, _, _)| *key) {
         Some("computers") => crate::computers_ui::load(s),
         Some("awui") if s.settings.awui.snapshot.is_none() && !s.settings.awui.busy => s.load_awui_settings(),
         _ => {}
+    }
+    if SECTIONS.get(s.settings.section).is_some_and(|(key, _, _)| *key == "invites") {
+        crate::invitations_ui::load(s);
     }
 }
 
@@ -975,15 +1098,16 @@ pub(crate) fn on_awui_section(s: &State) -> bool {
 
 fn rail(s: &State, compact: bool) -> El {
     let t = &s.theme;
-    let query = s.settings.search.text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let filtering = crate::settings_search::Matcher::parse(&s.settings.search.text).is_some();
     // The Awui harness section exists only while that harness is registered (the web hides it the same way).
     let shown = |key: &str| key != "awui" || s.settings.awui.snapshot.is_some() || s.settings.draft.as_ref().is_some_and(|d| d.view().harnesses.iter().any(|h| h.id == "awui")) || s.harnesses.iter().any(|h| h.id == "awui");
-    let matched = SECTIONS.iter().enumerate().filter(|(_, (key, label, _))| shown(key) && query.split_whitespace().all(|word| label.to_lowercase().contains(word))).map(|(index, _)| index).collect::<Vec<_>>();
+    let mut matched = matched_sections(s).unwrap_or_else(|| (0..SECTIONS.len()).collect::<Vec<_>>());
+    matched.retain(|index| SECTIONS.get(*index).is_some_and(|(key, _, _)| shown(key)));
     let at = if matched.contains(&s.settings.section) { s.settings.section.min(SECTIONS.len() - 1) } else { 0 };
     let mut list = col().key("settings-rail-list").role("tablist").label("Settings sections").orientation(rune::Orientation::Vertical).focus_group().w_full().gap(ITEM_GAP);
     // The indicator belongs to the displayed section, not to the section's former position in a filtered list.
     if matched.contains(&s.settings.section) { list = list.child(el().key("settings-face").absolute(0.0, 0.0).w_full().h(ITEM_H).radius(8.0).fill(t.raised()).border(1.0, t.hairline()).offset(0.0, matched.iter().position(|index| *index == at).unwrap_or(0) as f32 * (ITEM_H + ITEM_GAP)).motion(theme::SPRING)); }
-    for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, (key, _, _))| shown(key) && (query.is_empty() || matched.contains(index))) {
+    for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| matched.contains(index)) {
         let on = i == at;
         let mut item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
             .on_press(move |s: &mut State| { s.settings.section = i; section_opened(s); })
@@ -993,11 +1117,11 @@ fn rail(s: &State, compact: bool) -> El {
         }
         list = list.child(item);
     }
-    if !query.is_empty() && matched.is_empty() {
+    if filtering && matched.is_empty() {
         list = list.child(text(format!("Nothing matches “{}”", s.settings.search.text.trim())).font(theme::small()).color(t.muted).px(12.0).py(8.0));
     }
     let search = row().w_full().h(34.0).px(10.0).gap(8.0).radius(10.0).center_y().fill(t.hover()).child(icon("g", icons::SEARCH, 14.0, t.muted)).child(
-        TextInput::new(&s.settings.search).label("Search settings").plain().width(None).placeholder("Search settings").text_style(theme::small()).on_edit(|s: &mut State| &mut s.settings.search).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| { if key.key == rune::Key::Escape && !s.settings.search.text.is_empty() { s.settings.search.text.clear(); true } else { false } }).build(&s.kit).key("settings-search")
+        TextInput::new(&s.settings.search).label("Search settings").plain().width(None).placeholder("Search settings").text_style(theme::small()).on_edit(|s: &mut State| &mut s.settings.search).on_change(|s: &mut State, _tx: &mut rune::Tx| search_changed(s)).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| { if key.key == rune::Key::Escape && !s.settings.search.text.is_empty() { s.settings.search.text.clear(); true } else { false } }).build(&s.kit).key("settings-search")
     );
     col().key("settings-rail").w(if compact { 48.0 } else { RAIL_W }).h_full().px(if compact { 6.0 } else { 12.0 }).py(16.0).gap(12.0)
         // Full descriptive names remain available to keyboard and assistive readers when only glyphs fit.

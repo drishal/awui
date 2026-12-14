@@ -188,6 +188,22 @@ impl Client {
         self.decode(self.execute(api::endpoints::settings_save(patch)?, None))
     }
 
+    /// `GET /api/invites`: the limited-session invitations and the grants they may carry.
+    pub fn invites(&self) -> Result<api::invite::InvitesReply, ClientError> {
+        self.decode(self.execute(api::endpoints::invites(), None))
+    }
+
+    /// `POST /api/invites`: mint one invitation; the returned path carries the one-time secret.
+    pub fn create_invite(&self, name: &str, grants: &[String]) -> Result<api::invite::InviteCreated, ClientError> {
+        let body = serde_json::json!({ "name": name, "grants": grants });
+        self.decode(self.execute(api::endpoints::create_invite(&body)?, None))
+    }
+
+    /// `DELETE /api/invites/{id}`: revoke one at once.
+    pub fn revoke_invite(&self, id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::revoke_invite(id), None))
+    }
+
     /// One probe of the saved tool-card backend.
     pub fn normalizer_test(&self) -> Result<api::NormalizerProbe, ClientError> {
         self.decode(self.execute(api::endpoints::normalizer_test()?, None))

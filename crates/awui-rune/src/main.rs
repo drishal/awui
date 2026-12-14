@@ -19,6 +19,7 @@ mod context_ui;
 mod tests;
 #[cfg(test)]
 mod agents_runtime_tests;
+mod settings_rest_tests;
 mod context_details;
 mod effort;
 mod fixture;
@@ -41,6 +42,7 @@ mod ripple;
 mod instances_ui;
 mod launch_ui;
 mod roles_ui;
+mod profiles_ui;
 mod computers_ui;
 mod remote_ui;
 mod pairing_ui;
@@ -48,6 +50,8 @@ mod settings_ui;
 mod agents_ui;
 mod acp_ui;
 mod awui_harness_ui;
+mod settings_search;
+mod invitations_ui;
 mod connectors_ui;
 mod shortcuts_ui;
 mod usage_ui;
@@ -422,6 +426,8 @@ struct State {
     settings: settings_ui::SettingsState,
     /// Settings → Computers: the linked computers, their editors and the pairing sheet (`computers_ui`, `pairing_ui`).
     computers: computers_ui::ComputersState,
+    /// Settings → Invitations: limited sign-in links and the one the last create showed once (`invitations_ui`).
+    invitations: invitations_ui::InvitationsState,
     /// The open chat's link to the computer it lives on, and the start screen's target (`remote_ui`).
     remote: remote_ui::RemoteLink,
     remote_rx: Option<std::sync::mpsc::Receiver<remote_ui::RemoteReply>>,
@@ -670,6 +676,7 @@ impl State {
                     pending_copy: None,
             settings: settings_ui::SettingsState::default(),
             computers: computers_ui::ComputersState::default(),
+            invitations: invitations_ui::InvitationsState::default(),
             remote: remote_ui::RemoteLink::default(),
             remote_rx: None,
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
@@ -3183,6 +3190,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     if computers_ui::poll(s, tx) {
+        changed = true;
+    }
+    if invitations_ui::poll(s, tx) {
         changed = true;
     }
     if let Some(rx) = &s.settings_rx {

@@ -166,6 +166,10 @@ impl SettingsDraft {
     /// The baseline's pending values, not unsaved edits. A refused save never claims a restart itself.
     pub fn needs_restart(&self) -> bool { !self.baseline.restart_pending.is_empty() }
 
+    /// Whether the server's settings are editable at all (the web's `server.editable`); a profile
+    /// list's duplicate-name issue only matters when a save could carry it.
+    pub fn editable(&self) -> bool { self.baseline.editable }
+
     pub fn dirty(&self) -> bool { !self.patch().as_object().is_some_and(Map::is_empty) }
 
     /// Only changed keys, as `SettingsDialog.tsx`'s `patchOf` sends them. The server remains the
@@ -455,7 +459,7 @@ const SCALAR_PATCH_FIELDS: &[&str] = &[
     "port", "host", "username", "workspaceRoots", "allowedHosts", "allowedTailscaleUsers",
     "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "font", "tuiIcons",
     "autocollapseSidebar", "showStatusBar", "herdr", "desktopBackground",
-    "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels", "orchestrationRoles",
+    "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels", "orchestrationRoles", "agentProfiles",
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",
     "normalizerEnabled", "normalizerBackend", "normalizerEndpoint", "normalizerJevBaseUrl", "normalizerJevModel", "normalizerCloudflareAccountId",
     "normalizerMinChoiceProbability", "normalizerMinNoul", "normalizerCache", "normalizerTimeoutMs", "normalizerAllowFreeText",

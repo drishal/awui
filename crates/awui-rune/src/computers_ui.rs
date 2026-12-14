@@ -45,6 +45,8 @@ pub enum Msg {
     Pairing(Result<awui_client::PairingResponse, String>),
     Linked(Result<Computer, (String, String)>),
     Answered(u64, Result<Option<Computer>, String>),
+    /// An ask-first approval answered here; `Ok` is the reloaded list.
+    Approval(Result<ComputersResponse, String>),
 }
 
 /// Everything the section keeps: the server's answer, which card is unfurled, the open menu and the dialogs over it.
@@ -194,6 +196,27 @@ pub fn choose_level(s: &mut State, id: &str, level: ComputerLevel) {
     grant(s, id, words::level_patch(level));
 }
 
+/// Answer an ask-first approval: the owner route for a string id (`ask-N`), then the list again.
+/// With no server the sample drops the row at once, so the control still answers.
+fn answer(s: &mut State, id: &str, approve: bool) {
+    s.computers.error = None;
+    let owned = id.to_string();
+    let decision = owned.clone();
+    if spawn(s, move |client| {
+        let sent = if approve { client.approve_terminal_request(&decision) } else { client.decline_terminal_request(&decision) };
+        let result = match sent {
+            Ok(()) => client.computers().map_err(|e| e.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        Msg::Approval(result)
+    }) {
+        return;
+    }
+    if let Some(d) = s.computers.data.as_mut() {
+        d.approvals.retain(|a| a.id != id);
+    }
+}
+
 fn unlink(s: &mut State, id: &str) {
     s.computers.unlink = None;
     s.computers.menu = None;
@@ -254,6 +277,13 @@ fn fold(s: &mut State, msg: Msg) {
         Msg::Pairing(result) => crate::pairing_ui::on_code(s, result),
         Msg::Linked(result) => crate::pairing_ui::on_linked(s, result),
         Msg::Answered(id, result) => crate::pairing_ui::on_answered(s, id, result),
+        Msg::Approval(result) => match result {
+            Ok(data) => {
+                set_data(s, data);
+                s.computers.load_error = None;
+            }
+            Err(error) => s.computers.error = Some(error),
+        },
     }
 }
 
@@ -793,6 +823,55 @@ fn computer_card(s: &State, c: &Computer, now: f64) -> El {
 }
 
 /// The section: its name, this computer's card, the linked computers and the button that links another.
+/// The "Ask-first approvals" block: one line per request with Approve and Deny, or the empty line.
+fn approvals(s: &State, data: &ComputersResponse, now: f64) -> El {
+    let t = &s.theme;
+    let mut rows = col().key("approval-rows").w_full();
+    if data.approvals.is_empty() {
+        rows = rows.child(col().w_full().px(16.0).py(10.0).child(hint(t, words::NOTHING_ASKING)));
+    } else {
+        for (i, approval) in data.approvals.iter().enumerate() {
+            let id = approval.id.clone();
+            let id_approve = id.clone();
+            let approve = Button::new("Approve")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut State| answer(s, &id_approve, true))
+                .build(&s.kit)
+                .key(format!("approval-{}-approve", approval.id));
+            let deny = Button::new("Deny")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut State| answer(s, &id, false))
+                .build(&s.kit)
+                .key(format!("approval-{}-deny", approval.id));
+            if i > 0 {
+                rows = rows.child(el().w_full().h(1.0).fill(t.hairline()));
+            }
+            rows = rows.child(
+                row()
+                    .key(format!("approval-{}", approval.id))
+                    .w_full()
+                    .min_h(48.0)
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(10.0)
+                    .center_y()
+                    .child(text(words::approval_words(approval, now)).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
+                    .child(approve)
+                    .child(deny),
+            );
+        }
+    }
+    col()
+        .key("approvals-block")
+        .w_full()
+        .gap(10.0)
+        .child(heading(t, words::APPROVALS_LABEL))
+        .child(hint(t, words::APPROVALS_HINT))
+        .child(crate::settings_ui::card(t, vec![rows]))
+}
+
 pub fn section(s: &State) -> El {
     let t = &s.theme;
     let mut body = col().key("settings-section").w_full().max_w(880.0).gap(14.0);
@@ -824,7 +903,8 @@ pub fn section(s: &State) -> El {
                 .child(el().grow(1.0))
                 .child(accent_pill(t, "link-a-computer", "Link a computer", Some(icons::PLUS), |s: &mut State| crate::pairing_ui::open(s))),
         )
-        .child(list);
+        .child(list)
+        .child(approvals(s, data, now));
     if let Some(error) = &s.computers.error {
         body = body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap().key("computers-error"));
     }

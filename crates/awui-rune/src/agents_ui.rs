@@ -87,7 +87,7 @@ fn hint(t: &Theme, words: String) -> El {
 
 /// One harness row: the moves, its mark and words, Check again, the launch gear, and the switch. The gear
 /// and the launch editor are `launch_ui`'s; this row only decides where they sit, exactly as the web's.
-fn harness_row(s: &State, row_view: &HarnessView, index: usize, total: usize, start: Option<&str>, last_on: bool, editable: bool, launch_editable: bool) -> El {
+fn harness_row(s: &State, row_view: &HarnessView, index: usize, total: usize, start: Option<&str>, last_on: bool, editable: bool, launch_editable: bool) -> settings_ui::SettingRow {
     let t = &s.theme;
     let id = row_view.id.clone();
     let mut moves = col().key(format!("agent-{id}-move")).gap(0.0).w(22.0);
@@ -113,7 +113,7 @@ fn harness_row(s: &State, row_view: &HarnessView, index: usize, total: usize, st
     if checking {
         detail = format!("{detail} · checking…");
     }
-    let mut words = col().gap(2.0).w_full().child(title).child(hint(t, detail));
+    let mut words = col().gap(2.0).w_full().child(title).child(hint(t, detail.clone()));
     if last_on {
         words = words.child(text("One agent always stays on: a new page needs one to start in.").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).wrap());
     }
@@ -185,11 +185,11 @@ fn harness_row(s: &State, row_view: &HarnessView, index: usize, total: usize, st
                 .child(text(message.clone()).font(theme::small()).color(t.danger).wrap().grow(1.0).min_w(0.0)),
         );
     }
-    settings_ui::ruled(t, format!("agent-{id}"), body, index + 1 == total)
+    settings_ui::SettingRow::new(&row_view.name, &format!("{detail}{}", if start == Some(id.as_str()) { " Default" } else { "" }), settings_ui::ruled(t, format!("agent-{id}"), body, index + 1 == total))
 }
 
 /// The "Check every … minutes" control under the list.
-fn check_minutes_row(s: &State, editable: bool, last: bool) -> El {
+fn check_minutes_row(s: &State, editable: bool, last: bool) -> settings_ui::SettingRow {
     let t = &s.theme;
     let field = &s.settings.fields.check_minutes;
     let input = TextInput::new(field)
@@ -211,11 +211,11 @@ fn check_minutes_row(s: &State, editable: bool, last: bool) -> El {
         .center_y()
         .child(settings_ui::row_text(t, "Check the agents", "Every so many minutes in the background. 0 is never: a page still asks when it loads.").grow(1.0).min_w(0.0))
         .child(control);
-    settings_ui::ruled(t, "agent-check-every".into(), line, last)
+    settings_ui::SettingRow::new("Check the agents", "Every so many minutes in the background. 0 is never: a page still asks when it loads.", settings_ui::ruled(t, "agent-check-every".into(), line, last))
 }
 
 /// "Use the default order", under the list and only while the saved order differs from the server's.
-fn default_order_row(s: &State, editable: bool) -> El {
+fn default_order_row(s: &State, editable: bool) -> settings_ui::SettingRow {
     let mut button = Button::new("Use the default order").variant(ButtonVariant::Neutral).control_size(ControlSize::Small);
     if editable {
         button = button.on_press(|s: &mut State| {
@@ -225,11 +225,11 @@ fn default_order_row(s: &State, editable: bool) -> El {
         });
     }
     let button = button.build(&s.kit).key("agent-default-order").opacity(if editable { 1.0 } else { 0.5 });
-    row().key("agent-default-order-row").w_full().px(16.0).py(10.0).child(button)
+    settings_ui::SettingRow::new("Use the default order", "", row().key("agent-default-order-row").w_full().px(16.0).py(10.0).child(button))
 }
 
 /// The agent list's rows, in the web's order: every harness, then the check interval under them.
-pub(crate) fn agent_rows(s: &State, editable: bool, launch_editable: bool) -> Vec<El> {
+pub(crate) fn agent_rows(s: &State, editable: bool, launch_editable: bool) -> Vec<settings_ui::SettingRow> {
     let view = view(s);
     let rows = &view.harnesses;
     let start = start_harness(rows);
