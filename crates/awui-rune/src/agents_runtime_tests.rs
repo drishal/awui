@@ -295,6 +295,13 @@ fn the_awui_section_reads_redacted_providers_and_saves_a_typed_key_only() {
     assert!(rt.state.settings.awui.rows[0].had_key);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("awui-provider-0-name")));
     assert!(!serde_json::to_string(&rt.state.settings.awui.snapshot).unwrap().contains("sk-"), "the read carries no key");
+    rt.click("awui-bar-add");
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.awui.rows.len(), 2, "the bar's Add provider appends a blank row");
+    assert_eq!(rt.state.settings.awui.request_body()["providers"].as_object().unwrap().len(), 1, "a row without a name or URL is not sent");
+    rt.click("awui-provider-1-remove");
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.awui.rows.len(), 1, "Remove drops the row");
 
     rt.click("awui-provider-0-key");
     rt.key(rune::KeyEvent { key: rune::Key::Text("sk-new".into()), mods: rune::Mods::default() });
@@ -337,4 +344,34 @@ fn a_read_only_environment_field_is_disabled_with_the_web_reason() {
     rt.click("host-pick-1");
     rt.frame(0.0);
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.host.as_str(), "127.0.0.1");
+}
+
+
+#[test]
+fn an_acp_record_edits_and_removes_as_a_whole_list_patch() {
+    let mut s = settings_state("http://127.0.0.1:1");
+    if let Some(draft) = s.settings.draft.as_mut() {
+        draft.values.acp_agents = vec![
+            serde_json::from_value(json!({"id": "gemini", "name": "Gemini CLI", "command": "gemini", "args": ["--acp"], "envNames": ["GEMINI_API_KEY"], "authMethod": null})).unwrap(),
+        ];
+    }
+    s.settings.reseed();
+    let mut rt = runtime(s);
+    rt.update(|s, _| s.settings.section = 5);
+    rt.frame(0.0);
+    assert!(crate::acp_ui::patch(&rt.state.settings.acp).is_none(), "an untouched record is not a save");
+    rt.click("acp-0-name");
+    rt.key(rune::KeyEvent { key: rune::Key::Text(" X".into()), mods: rune::Mods::default() });
+    rt.frame(0.0);
+    let typed = rt.state.settings.acp.rows[0].name.text.clone();
+    assert_ne!(typed, "Gemini CLI", "the name field edits the record");
+    let edited = crate::acp_ui::patch(&rt.state.settings.acp).expect("an edit is a change");
+    assert_eq!(edited[0]["name"], typed.as_str());
+    assert_eq!(edited[0]["command"], "gemini", "editing the name leaves the literal command");
+    rt.click("acp-0-remove");
+    rt.frame(0.0);
+    assert!(rt.state.settings.acp.rows.is_empty());
+    assert_eq!(crate::acp_ui::patch(&rt.state.settings.acp).unwrap(), json!([]), "a removed record leaves the whole-list patch empty");
+    assert!(rt.state.settings.dirty());
+    assert!(rt.state.settings.issue().is_none());
 }
