@@ -7752,18 +7752,22 @@ async fn harness_check(
     axum::extract::Path(id): axum::extract::Path<String>,
     req: Request,
 ) -> Response {
-    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "chat.read") {
+    // A forced ask spawns the harness's own CLI, so only a settings manager may make it (the reference route takes
+    // settings.manage too). The cached row gives the ordered name and accent; `status()` is the fresh probe.
+    if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "settings.manage") {
         return refusal;
     }
-    match harness_by_id(&state, &id) {
-        Some(harness) => Json(harness).into_response(),
-        None => error_response(
-            StatusCode::NOT_FOUND,
-            "unknown_harness",
-            "No such harness",
-            None,
-        ),
-    }
+    let Some(cached) = harness_by_id(&state, &id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
+    };
+    let Some(adapter) = state.adapter_for(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "unknown_harness", "No such harness", None);
+    };
+    let mut fresh = adapter.status();
+    fresh.display_name = cached.display_name;
+    fresh.accent = cached.accent;
+
+    Json(fresh).into_response()
 }
 
 async fn awui_settings(State(state):State<AppState>, req:Request) -> Response {
