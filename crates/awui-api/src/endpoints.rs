@@ -6,8 +6,10 @@ use crate::pr::{PrDraftRequest, PrRepairRequest, PrWatchRequest};
 use crate::stack::{PrStackCreateRequest, PrStackMergeRequest};
 use crate::types::{InteractionAnswer, PrCreateRequest, QueueState, ResumeOptions};
 use serde_json::{Value, json};
-
 pub fn health() -> Req { Req::get("/api/health") }
+pub fn invites() -> Req { Req::get("/api/invites") }
+pub fn create_invite(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/invites", body) }
+pub fn revoke_invite(id: &str) -> Req { Req::delete(format!("/api/invites/{}", path_segment(id))) }
 pub fn sessions() -> Req { Req::get("/api/sessions") }
 /// Remote rows are opt-in so an older native client sees only its own sessions.
 pub fn linked_sessions() -> Req { sessions().with_query("computers", "1") }

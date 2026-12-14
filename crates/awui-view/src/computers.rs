@@ -310,6 +310,36 @@ pub fn just_linked(arrived_ms: f64, now_ms: f64) -> f32 {
 /// The empty list's hint.
 pub const EMPTY_HINT: &str = "No computers yet: link one to see its sessions here and run agents on it.";
 
+/// The web's "Ask-first approvals" block: its name, the description under it, and the empty line.
+pub const APPROVALS_LABEL: &str = "Ask-first approvals";
+pub const APPROVALS_HINT: &str = "A linked computer's requests that this computer's grant set to ask: approve or deny. Unanswered requests expire.";
+pub const NOTHING_ASKING: &str = "Nothing is asking.";
+
+/// One approval's remaining time, in the web's largest whole unit: "12m left", "9s left", or "expired".
+/// An approval the server sent with no expiry reads as no words at all.
+pub fn time_left(expires_at_ms: Option<i64>, now_ms: f64) -> String {
+    let Some(expires_at_ms) = expires_at_ms else { return String::new() };
+    let ms = expires_at_ms as f64 - now_ms;
+    if ms <= 0.0 {
+        return "expired".to_string();
+    }
+    let minutes = (ms / 60_000.0).floor() as i64;
+    if minutes >= 1 { format!("{minutes}m left") } else { format!("{}s left", (ms / 1000.0).floor() as i64) }
+}
+
+/// One approval's line: who asked, what it asks for (its summary, else its capability, else its method), and the time left.
+pub fn approval_words(approval: &awui_client::PendingApproval, now_ms: f64) -> String {
+    let computer = approval.computer.as_deref().unwrap_or("A linked computer");
+    let what = approval.summary.as_deref().or(approval.capability.as_deref()).or(approval.method.as_deref()).unwrap_or_default();
+    let left = time_left(approval.expires_at, now_ms);
+    match (what.is_empty(), left.is_empty()) {
+        (true, true) => computer.to_string(),
+        (true, false) => format!("{computer} · {left}"),
+        (false, true) => format!("{computer}: {what}"),
+        (false, false) => format!("{computer}: {what} · {left}"),
+    }
+}
+
 /// The line while Nearby searches.
 pub const NEARBY_SEARCHING: &str = "Looking on Tailscale and this network";
 
@@ -524,6 +554,26 @@ mod tests {
         assert_eq!(age_slot("Desk", "", true), "Desk");
         assert_eq!(age_slot("Desk", "17m", false), "Desk offline");
         assert_eq!(on_computer("Desk"), "on Desk");
+    }
+
+    #[test]
+    fn an_approval_reads_who_summary_and_the_time_left() {
+        let now = 1_700_000_000_000.0;
+        let approval = |computer: Option<&str>, summary: Option<&str>, capability: Option<&str>, expires: Option<i64>| awui_client::PendingApproval {
+            id: "ask-1".into(),
+            computer: computer.map(str::to_string),
+            summary: summary.map(str::to_string),
+            capability: capability.map(str::to_string),
+            expires_at: expires,
+            ..Default::default()
+        };
+        assert_eq!(time_left(Some(now as i64 + 12 * 60_000), now), "12m left");
+        assert_eq!(time_left(Some(now as i64 + 9_500), now), "9s left");
+        assert_eq!(time_left(Some(now as i64 - 1), now), "expired");
+        assert_eq!(time_left(None, now), "");
+        assert_eq!(approval_words(&approval(Some("Laptop"), Some("run a command"), None, Some(now as i64 + 60_000)), now), "Laptop: run a command · 1m left");
+        assert_eq!(approval_words(&approval(None, None, Some("terminal"), None), now), "A linked computer: terminal");
+        assert_eq!(approval_words(&approval(None, None, None, Some(now as i64 - 1)), now), "A linked computer · expired");
     }
 
     #[test]
