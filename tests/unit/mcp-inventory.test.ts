@@ -174,7 +174,7 @@ describe("the inventory", () => {
     expect(pi.servers).toHaveLength(5);
     expect(inventory.groups.find((g) => g.harnessId === "grok")).toMatchObject({ source: null, servers: [] });
     // The Awui harness is not a coding group; its own list is the one a bot's chat reaches, read from its agent folder.
-    expect(inventory.awui).toMatchObject({ harnessId: "awui", installed: true, source: "~/state/awui-agent/mcp.json" });
+    expect(inventory.awui).toMatchObject({ harnessId: "awui", installed: true, source: "Awui agent folder" });
     expect(inventory.awui.servers.map((s) => [s.name, s.awuiOwn])).toEqual([["awui-r-abcd12", true]]);
     expect(mcpInventorySchema.parse(inventory)).toEqual(inventory);
   });
@@ -209,6 +209,45 @@ describe("the inventory", () => {
     symlinkSync(inside, path.join(home, ".pi", "agent", "mcp.json"));
     const followed = await gatherMcpInventory({ home, stateDir: null, harnesses: [HARNESSES[0]!] });
     expect(followed.groups[0]?.servers).toHaveLength(5);
+  });
+
+  it("clips a long display name to 80 characters with an ellipsis, and never leaks a state folder outside the home", async () => {
+    const home = homeWith({});
+    const state = tempDir("awui-mcp-state-outside-");
+    mkdirSync(path.join(state, "awui-agent"), { recursive: true });
+    writeFileSync(path.join(state, "awui-agent/mcp.json"), JSON.stringify({ mcpServers: { "awui-r-abcd12": { command: "node" } } }));
+    const longName = "A very long harness display name that goes on and on ".repeat(3);
+    const inventory = await gatherMcpInventory({
+      home,
+      stateDir: state,
+      harnesses: [{ id: "pi", displayName: longName, installed: true }, { id: "awui", displayName: "Awui", installed: true }],
+    });
+    const pi = inventory.groups[0]!;
+    expect(pi.displayName.length).toBe(80);
+    expect(pi.displayName.endsWith("…")).toBe(true);
+    expect(inventory.awui.source).toBe("Awui agent folder");
+    expect(inventory.awui.source).not.toContain(state);
+    expect(inventory.awui.servers).toHaveLength(1);
+  });
+
+  it("clips by wire code units, never splits a surrogate pair or changes a discovery id", async () => {
+    const home = homeWith({});
+    const shared = "x".repeat(65);
+    const omitted = await gatherMcpInventory({
+      home, stateDir: home,
+      harnesses: [
+        { id: `${shared}-a`, displayName: "One", installed: true },
+        { id: `${shared}-b`, displayName: "Two", installed: true },
+      ],
+    });
+    expect(omitted.groups).toEqual([]);
+    expect(mcpInventorySchema.parse(omitted).awui.source).toBe("Awui agent folder");
+    const inventory = await gatherMcpInventory({ home, stateDir: home, harnesses: [{ id: "pi", displayName: "😀".repeat(41), installed: true }] });
+    expect(inventory.groups[0]!.harnessId).toBe("pi");
+    expect(inventory.groups[0]!.displayName).toBe("😀".repeat(39) + "…");
+    // The ellipsis reserves one code unit, so retaining its unused pair would split no glyph.
+    expect(inventory.groups[0]!.displayName.length).toBe(79);
+    expect(mcpInventorySchema.parse(inventory).groups[0]!.servers).toEqual([]);
   });
 
   it("refuses a file past its cap, and a folder where the file should be", async () => {

@@ -137,6 +137,74 @@ fn a_refused_save_keeps_the_servers_status_code_and_reason() {
     server.join().unwrap();
 }
 
+/// The read-only connector inventory as a server sends it. The extras (arguments, environment
+/// values, headers) are transport-side detail a shared shape must neither decode nor propagate;
+/// the typed fields stay exactly the ones `api::mcp_inventory` declares.
+fn inventory_response() -> Value {
+    json!({
+        "scope": "this machine's MCP servers, filtered",
+        "awui": {
+            "harnessId": "awui", "displayName": "Awui", "installed": true,
+            "source": null, "note": null,
+            "servers": [{"name": "delegation", "transport": "stdio", "target": "awui orchestrator", "disabled": false, "awuiOwn": true}]
+        },
+        "groups": [{
+            "harnessId": "pi", "displayName": "Pi", "installed": true,
+            "source": "~/.pi/agent/mcp.json", "note": "arguments and environment values stay server-side",
+            "servers": [
+                {"name": "review-tools", "transport": "http", "target": "127.0.0.1:4783", "disabled": false, "awuiOwn": false},
+                {"name": "paused", "transport": "stdio", "target": "tracker", "disabled": true, "awuiOwn": false}
+            ]
+        }],
+        // Server-internal detail: present in the HTTP body, absent from the decoded shape.
+        "transportExtras": {
+            "arguments": ["--port", "4783"], "environment": {"PI_MCP_TOKEN": "static-test-only"},
+            "headers": {"Authorization": "Bearer static-test-only"}
+        }
+    })
+}
+
+#[test]
+fn mcp_inventory_is_a_get_whose_shape_drops_arguments_env_and_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = read_request(&mut socket);
+        assert!(request.starts_with("GET /api/mcp/inventory "), "{request}");
+        assert!(!request.contains("Authorization"), "the credential header must stay reserved for streaming");
+        reply(&mut socket, "200 OK", &inventory_response().to_string());
+    });
+    let inventory = Client::new(base).unwrap().mcp_inventory().unwrap();
+    assert_eq!(inventory.scope, "this machine's MCP servers, filtered");
+    // Awui's own harness folder is distinct from the user-level groups.
+    assert_eq!(inventory.awui.harness_id, "awui");
+    assert_eq!(inventory.awui.servers.len(), 1);
+    assert!(inventory.awui.servers[0].awui_own);
+    assert_eq!(inventory.awui.servers[0].transport, "stdio");
+    assert!(inventory.awui.source.is_none());
+    // Group fields decode in full, including the bounded reason when a source is absent.
+    let group = &inventory.groups[0];
+    assert_eq!(group.harness_id, "pi");
+    assert_eq!(group.display_name, "Pi");
+    assert!(group.installed);
+    assert_eq!(group.source.as_deref(), Some("~/.pi/agent/mcp.json"));
+    assert_eq!(group.note.as_deref(), Some("arguments and environment values stay server-side"));
+    assert_eq!(group.servers.len(), 2);
+    assert_eq!(group.servers[1].name, "paused");
+    assert!(group.servers[1].disabled);
+    assert!(!group.servers[1].awui_own);
+    // The decoded shape carries no transport-side detail: no extra key survives decoding into
+    // the typed inventory, and no argument/env/header value appears in any display field.
+    let decoded = serde_json::to_value(&inventory).unwrap();
+    assert!(decoded.get("transportExtras").is_none());
+    let rendered = decoded.to_string();
+    assert!(!rendered.contains("PI_MCP_TOKEN"), "{rendered}");
+    assert!(!rendered.contains("--port"), "{rendered}");
+    assert!(!rendered.contains("Bearer"), "{rendered}");
+    server.join().unwrap();
+}
+
 #[test]
 fn a_missing_settings_folder_stays_distinct_from_a_validation_refusal() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

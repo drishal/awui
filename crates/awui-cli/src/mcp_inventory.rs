@@ -11,7 +11,6 @@
 //! never a parser's.
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -23,6 +22,10 @@ const MAX_TARGET: usize = 200;
 /// Most harnesses one inventory groups, and most servers one harness's file is listed with.
 pub const MAX_MCP_GROUPS: usize = 24;
 pub const MAX_MCP_SERVERS: usize = 40;
+/// Longest harness id one group carries: an id is this server's own discovery key, never a title.
+const MAX_HARNESS_ID: usize = 64;
+/// Longest display name one group carries: the dialog shows one line.
+const MAX_DISPLAY_NAME: usize = 80;
 /// The two servers awui serves to a harness that takes MCP config (src/shared/awui-mcp.ts).
 pub const AWUI_MCP_SERVER_PREFIX: &str = "awui-";
 pub const AWUI_RENDER_MCP_SERVER: &str = "awui";
@@ -41,15 +44,8 @@ pub enum McpConfigShape {
 }
 
 /// One server as its config names it. Exactly five fields: no argument, env value or header.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct McpServerEntry {
-    pub name: String,
-    pub transport: String,
-    pub target: String,
-    pub disabled: bool,
-    #[serde(rename = "awuiOwn")]
-    pub awui_own: bool,
-}
+
+pub use awui_api::mcp_inventory::McpServerEntry;
 
 /// What one file said: its servers, and why the list is empty or short when it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,25 +55,12 @@ pub struct McpFileReading {
 }
 
 /// One group: a harness, where its file is, and what it holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct McpInventoryGroup {
-    #[serde(rename = "harnessId")]
-    pub harness_id: String,
-    #[serde(rename = "displayName")]
-    pub display_name: String,
-    pub installed: bool,
-    pub source: Option<String>,
-    pub note: Option<String>,
-    pub servers: Vec<McpServerEntry>,
-}
+
+pub use awui_api::mcp_inventory::McpInventoryGroup;
 
 /// The whole read: what was read, one group per coding harness, and the Awui harness apart.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct McpInventory {
-    pub scope: String,
-    pub groups: Vec<McpInventoryGroup>,
-    pub awui: McpInventoryGroup,
-}
+
+pub use awui_api::mcp_inventory::McpInventory;
 
 pub struct McpHarnessInput {
     pub id: String,
@@ -100,13 +83,18 @@ fn is_record(value: &Value) -> Option<&serde_json::Map<String, Value>> {
 
 /// A name or a program cut to one row: a config may hold anything, and the dialog shows one line.
 fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() > max {
-        let mut cut: String = text.chars().take(max - 1).collect();
-        cut.push('…');
-        cut
-    } else {
-        text.to_string()
+    if text.encode_utf16().count() <= max {
+        return text.to_string();
     }
+    let (mut cut, mut units) = (0usize, 0usize);
+    for (at, ch) in text.char_indices() {
+        if units + ch.len_utf16() > max - 1 { break; }
+        units += ch.len_utf16();
+        cut = at + ch.len_utf8();
+    }
+    let mut result = text[..cut].to_string();
+    result.push('…');
+    result
 }
 
 /// awui's own tool servers as a harness config names them: the render server, the
@@ -485,18 +473,21 @@ fn harness_file(id: &str) -> Option<HarnessFile> {
     })
 }
 
-/// A path as a person writes it: under the home folder, `~` first; never a bare absolute path.
-fn tildify(abs: &Path, home: &Path) -> String {
-    match inside(abs, home) {
-        true if abs != home => format!("~/{}", abs.strip_prefix(home).unwrap_or(abs).to_string_lossy().replace('\\', "/")),
-        _ => abs.to_string_lossy().into_owned(),
-    }
-}
+/// Awui's isolated agent source is named, not exposed as the server's local filesystem path.
+/// The harness's own configuration read remains confined to the state folder above.
+fn awui_source() -> Option<String> { Some("Awui agent folder".into()) }
 
 type Group = McpInventoryGroup;
 
 fn group_of(harness: &McpHarnessInput, installed: bool, source: Option<String>, note: Option<String>, servers: Vec<McpServerEntry>) -> Group {
-    Group { harness_id: harness.id.clone(), display_name: harness.display_name.clone(), installed, source, note, servers }
+    Group {
+        harness_id: harness.id.trim().into(),
+        display_name: clip(harness.display_name.trim(), MAX_DISPLAY_NAME),
+        installed,
+        source,
+        note,
+        servers,
+    }
 }
 
 /// One harness's group, read from its own file. Never fails for a missing or unreadable file.
@@ -527,7 +518,7 @@ fn read_awui_group(input: &McpInventoryInput, enabled: bool) -> Group {
         return group_of(&base, false, None, Some("This server keeps no state folder, so the Awui harness has no agent folder.".into()), Vec::new());
     };
     let file = state_dir.join(AWUI_AGENT_DIR).join("mcp.json");
-    let source = Some(tildify(&file, &input.home));
+    let source = awui_source();
     if !enabled {
         return group_of(&base, false, source, Some("The Awui harness is not enabled on this server.".into()), Vec::new());
     }
@@ -548,7 +539,9 @@ const SCOPE: &str = "Read from the user-level config file each harness already r
 /// The whole inventory: one group per harness this server runs, and the Awui harness's own
 /// list apart. Pure apart from the bounded file reads; a group that cannot be read says why.
 pub fn gather(input: McpInventoryInput) -> McpInventory {
-    let coding: Vec<&McpHarnessInput> = input.harnesses.iter().filter(|harness| harness.id != "awui").take(MAX_MCP_GROUPS - 1).collect();
+    // Overlong discovery identifiers are omitted from this display-only list, never truncated into
+    // a duplicate identity. Native session IDs are unrelated and are not involved in this list.
+    let coding: Vec<&McpHarnessInput> = input.harnesses.iter().filter(|harness| harness.id != "awui" && harness.id.encode_utf16().count() <= MAX_HARNESS_ID).take(MAX_MCP_GROUPS - 1).collect();
     let awui_enabled = input.harnesses.iter().any(|harness| harness.id == "awui" && harness.installed);
     let groups = coding.into_iter().map(|harness| read_harness_group(&input, harness)).collect();
     let awui = read_awui_group(&input, awui_enabled);
@@ -734,7 +727,7 @@ mod tests {
         assert_eq!(pi.servers.len(), 5);
         assert_eq!(inventory.groups[1].source, None);
         assert!(inventory.groups[1].servers.is_empty());
-        assert_eq!(inventory.awui.source.as_deref(), Some("~/state/awui-agent/mcp.json"));
+        assert_eq!(inventory.awui.source.as_deref(), Some("Awui agent folder"));
         assert_eq!(inventory.awui.servers.iter().map(|server| (server.name.as_str(), server.awui_own)).collect::<Vec<_>>(), [("awui-r-abcd12", true)]);
         std::fs::remove_dir_all(home).unwrap();
     }
@@ -780,6 +773,53 @@ mod tests {
         assert_eq!(followed.groups[0].servers.len(), 5);
         std::fs::remove_dir_all(home).unwrap();
         std::fs::remove_dir_all(outside.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn bounds_a_group_identity_and_does_not_reveal_a_state_folder_outside_the_home() {
+        let home = temp_home("identity");
+        let state = temp_home("state-outside");
+        std::fs::create_dir_all(state.join("awui-agent")).unwrap();
+        std::fs::write(state.join("awui-agent/mcp.json"), r#"{"mcpServers":{"awui-r-abcd12":{"command":"node"}}}"#).unwrap();
+        let long_name = "A very long harness display name that goes on and on ".repeat(3);
+        let inventory = gather(McpInventoryInput {
+            home: home.clone(),
+            state_dir: Some(state.clone()),
+            harnesses: vec![McpHarnessInput { id: "pi".into(), display_name: long_name.clone(), installed: true }, harness("awui", true)],
+        });
+        let pi = &inventory.groups[0];
+        assert_eq!(pi.display_name.encode_utf16().count(), 80);
+        assert!(pi.display_name.ends_with('…'));
+        assert!(pi.display_name.starts_with(&long_name[..79]));
+        assert_eq!(inventory.awui.source.as_deref(), Some("Awui agent folder"));
+        assert!(!inventory.awui.source.as_deref().unwrap().contains(&state.to_string_lossy().to_string()));
+        assert_eq!(inventory.awui.servers.len(), 1);
+        std::fs::remove_dir_all(home).unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn text_fits_wire_lengths_without_splitting_unicode_or_changing_identity() {
+        let home = temp_home("identity-utf16");
+        let shared = "x".repeat(65);
+        let inventory = gather(McpInventoryInput {
+            home: home.clone(), state_dir: Some(home.clone()),
+            harnesses: vec![
+                McpHarnessInput { id: format!("{shared}-a"), display_name: "One".into(), installed: true },
+                McpHarnessInput { id: format!("{shared}-b"), display_name: "Two".into(), installed: true },
+            ],
+        });
+        assert!(inventory.groups.is_empty(), "oversize IDs are omitted, not folded into one identity");
+        let inventory = gather(McpInventoryInput {
+            home: home.clone(), state_dir: Some(home.clone()),
+            harnesses: vec![McpHarnessInput { id: "pi".into(), display_name: "😀".repeat(41), installed: true }],
+        });
+        assert_eq!(inventory.groups[0].harness_id, "pi");
+        // The ellipsis reserves one UTF-16 unit, and retaining a partial emoji is never correct.
+        assert_eq!(inventory.groups[0].display_name.encode_utf16().count(), 79, "surrogate pairs are never split at a wire limit");
+        serde_json::to_string(&inventory).unwrap();
+        assert_eq!(inventory.awui.source.as_deref(), Some("Awui agent folder"));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

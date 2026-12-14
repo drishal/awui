@@ -108,6 +108,126 @@ fn sidebar_resize_matches_web_bounds_and_reset() {
     assert_eq!(rt.elements().iter().find(|e| e.key.as_deref() == Some("sidebar-resizer")).map(|e| e.rect[0]), Some(340.0));
 }
 
+fn connector_read_case(status: u16, body: serde_json::Value) -> State {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let text = request(&mut socket);
+        assert!(text.starts_with("GET /api/mcp/inventory HTTP/1.1\r\n"), "{text}");
+        let body = body.to_string();
+        write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut s = fixture_at(&base, "connectors-test", Default::default());
+    s.start_mcp_read(awui_client::Client::new(base).unwrap());
+    // The fixture serves only this route: the normal settings bootstrap/work/GitHub refresh paths
+    // have already run elsewhere, or must not consume its deliberately one-shot connection.
+    s.settings_kicked = true;
+    let (status, _) = github_ui::sample();
+    s.github.status = Some(status);
+    s.work_chat = Some("connectors-test".into());
+    s.ctx_open = false;
+    s.work_at = millis_now();
+    let draft = settings_ui::sample_draft();
+    s.settings.draft = Some(draft);
+    s.settings.reseed();
+    let mut tx = rune::Tx::default();
+    for step in 0..1000 {
+        poll(&mut s, step as f64 / 60.0, &mut tx);
+        if s.settings_rx.is_none() && s.mcp_rx.is_none() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    server.join().unwrap();
+    assert!(s.settings_rx.is_none() && s.mcp_rx.is_none(), "the connector reply is applied before its channel completes");
+    assert!(s.settings.draft.is_some(), "connector failures cannot discard the ordinary Settings draft");
+    assert!(s.settings.load_error.is_none());
+    s
+}
+
+#[test]
+fn connector_read_uses_only_the_filtered_server_inventory() {
+    let s = connector_read_case(200, serde_json::json!({
+        "scope":"Filtered local HTTP fixture",
+        "groups":[{"harnessId":"fake","displayName":"Fixture agent","installed":true,"source":"server fixture","note":null,
+                    "servers":[{"name":"docs","transport":"http","target":"127.0.0.1:4783","disabled":false,"awuiOwn":false,
+                                "args":["fixture-configuration-excluded"],"env":{"TOKEN":"fixture-configuration-excluded"},"headers":{}}]}],
+        "awui":{"harnessId":"awui","displayName":"Awui","installed":false,"source":null,"note":"Not installed on this server.","servers":[]}
+    }));
+    let inventory = s.settings.mcp.expect("decoded inventory");
+    assert_eq!(inventory.groups[0].display_name, "Fixture agent");
+    assert_eq!(inventory.groups[0].servers[0].transport, "http");
+    assert_eq!(inventory.groups[0].servers[0].target, "127.0.0.1:4783");
+    assert_eq!(inventory.awui.note.as_deref(), Some("Not installed on this server."));
+    assert!(!serde_json::to_string(&inventory).unwrap().contains("fixture-configuration-excluded"));
+    assert!(s.settings.mcp_error.is_none());
+}
+
+#[test]
+fn an_older_server_shows_the_explicit_offline_connector_sample() {
+    let s = connector_read_case(404, serde_json::json!({"code":"not_found","error":"Route unavailable"}));
+    assert!(s.settings.mcp.as_ref().is_some_and(|inventory| inventory.scope.starts_with("read-only sample")));
+    assert!(s.settings.mcp_error.is_none());
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.state.settings.open = true;
+    rt.state.settings.section = 7;
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|element| element.text.as_deref().is_some_and(|text| text.starts_with("Offline sample only"))));
+    for (width, height) in [(1280.0, 800.0), (390.0, 844.0)] {
+        let mut small = State::new();
+        connectors_ui::offline_sample(&mut small);
+        let mut narrow = rune::Runtime::new(small, crate::view, (width, height), rune::Env::new(true, 1.0));
+        narrow.update(|s, _| { s.settings.open = true; s.settings.section = 7; });
+        narrow.frame(0.0);
+        let elements = narrow.elements();
+        let room = elements.iter().find(|element| element.key.as_deref() == Some("settings-room")).expect("Settings is visible");
+        assert!(room.rect[0] >= 0.0 && room.rect[0] + room.rect[2] <= width, "dialog fits the viewport at {width}");
+        assert!(room.rect[1] >= 0.0 && room.rect[1] + room.rect[3] <= height, "dialog height fits at {width}");
+        let tab = elements.iter().find(|element| element.key.as_deref() == Some("section-connectors")).expect("Connectors exists with its accessible name");
+        assert_eq!(tab.label.as_deref(), Some("Connectors"));
+        assert!(tab.rect[0] >= 0.0 && tab.rect[0] + tab.rect[2] <= width);
+    }
+}
+
+#[test]
+fn no_server_uses_the_explicit_offline_sample_without_a_request() {
+    let mut s = State::new();
+    s.open_settings();
+    assert!(s.settings_rx.is_none() && s.mcp_rx.is_none(), "offline mode starts no network read");
+    assert!(s.settings.mcp.is_some_and(|inventory| inventory.scope.starts_with("read-only sample")));
+    assert!(s.settings.mcp_error.is_none());
+}
+
+#[test]
+fn saving_settings_does_not_cancel_a_connector_read() {
+    let mut s = State::new();
+    let (settings_sender, settings_receiver) = std::sync::mpsc::channel();
+    s.settings_rx = Some(settings_receiver);
+    let (connector_sender, connector_receiver) = std::sync::mpsc::channel();
+    s.mcp_rx = Some(connector_receiver);
+    let (save_sender, save_receiver) = std::sync::mpsc::channel();
+    s.settings_rx = Some(save_receiver);
+    let mut tx = rune::Tx::default();
+    poll(&mut s, 0.0, &mut tx);
+    // A later Settings read or Save does not borrow or invalidate the connector's own channel.
+    drop(settings_sender);
+    drop(save_sender);
+    let sample = serde_json::from_value(serde_json::json!({"scope":"Server fixture","groups":[],"awui":{"harnessId":"awui","displayName":"Awui","installed":false,"source":"Awui agent folder","note":"None","servers":[]}})).unwrap();
+    connector_sender.send(settings_ui::McpRead::Live(sample)).unwrap();
+    drop(connector_sender);
+    poll(&mut s, 1.0 / 60.0, &mut tx);
+    assert!(s.settings.mcp.is_some(), "the connector result survives the independently replaced save channel");
+    assert!(s.settings_rx.is_none());
+    assert!(s.mcp_rx.is_none());
+}
+
+#[test]
+fn a_failed_connector_read_is_bounded_and_never_becomes_fake_inventory() {
+    let s = connector_read_case(503, serde_json::json!({"code":"busy","error":"unavailable ".repeat(500)}));
+    assert!(s.settings.mcp.is_none());
+    let error = s.settings.mcp_error.expect("ordinary error stays separate from the sample");
+    assert!(error.starts_with("Could not read the server's connector inventory:"));
+    assert!(error.chars().count() < 600, "the page gets bounded error text, not an unbounded response");
+}
 #[test]
 fn the_collapsed_rail_has_a_working_theme_toggle() {
     let mut s = State::new();

@@ -26,6 +26,10 @@ const MAX_CONFIG_BYTES = 256 * 1024;
 
 /** Longest program or host a row carries. */
 const MAX_TARGET = 200;
+/** Longest harness id one group carries: an id is this server's own discovery key, never a title. */
+const MAX_HARNESS_ID = 64;
+/** Longest display name one group carries: the dialog shows one line. */
+const MAX_DISPLAY_NAME = 80;
 /** One chat's server pair on OpenCode (shared/awui-mcp.ts), as a config written by hand would spell it. */
 const PER_CHAT_SERVER = new RegExp(`^${AWUI_MCP_SERVER_PREFIX}[ro]-[a-z0-9]+$`);
 
@@ -44,7 +48,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** A name or a program cut to one row: a config may hold anything, and the dialog shows one line. */
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  // The wire limit is UTF-16 units as `.length` counts them; cutting a surrogate pair creates invalid later decoding.
+  if (text.length <= max) return text;
+  let prefix = "";
+  let units = 0;
+  for (const char of text) {
+    if (units + char.length > max - 1) break;
+    units += char.length;
+    prefix += char;
+  }
+  return `${prefix}…`;
 }
 
 /**
@@ -266,9 +279,12 @@ const HARNESS_FILES: Record<string, HarnessFile> = {
 };
 
 
-/** A path as a person writes it: under the home folder, `~` first; never a bare absolute path in the dialog. */
-function tildify(abs: string, home: string): string {
-  return inside(abs, home) && abs !== home ? `~${path.sep}${path.relative(home, abs)}`.replaceAll(path.sep, "/") : abs;
+/** A stable source label, not the server's state-folder path; the config itself stays state-confined. */
+const AWUI_SOURCE = "Awui agent folder";
+
+/** A group's display name is clipped; its discovery key is not altered into a collision. */
+function groupOf(harness: McpHarnessInput): Pick<McpInventoryGroup, "harnessId" | "displayName"> {
+  return { harnessId: harness.id.trim(), displayName: clip(harness.displayName.trim(), MAX_DISPLAY_NAME) };
 }
 
 export interface McpHarnessInput {
@@ -288,20 +304,20 @@ export interface McpInventoryInput {
 
 /** One harness's group, read from its own file. Never throws for a missing or unreadable file. */
 async function readHarnessGroup(input: McpInventoryInput, harness: McpHarnessInput): Promise<McpInventoryGroup> {
+  const identity = groupOf(harness);
   const read = HARNESS_FILES[harness.id];
   if (read === undefined) {
     return {
-      harnessId: harness.id,
-      displayName: harness.displayName,
+      ...identity,
       installed: harness.installed,
       source: null,
       note: "awui does not read this harness's MCP setup: it keeps its servers in its own store or takes them per session.",
       servers: [],
     };
   }
-  if (!harness.installed) return { harnessId: harness.id, displayName: harness.displayName, installed: false, source: read.label, note: "Not installed here.", servers: [] };
+  if (!harness.installed) return { ...identity, installed: false, source: read.label, note: "Not installed here.", servers: [] };
   const file = await readConfigFile(path.join(input.home, read.file), input.home);
-  const base = { harnessId: harness.id, displayName: harness.displayName, installed: true, source: read.label };
+  const base = { ...identity, installed: true, source: read.label };
   if (file.problem !== null) return { ...base, note: file.problem, servers: [] };
   if (file.text === null) return { ...base, note: "No such file, so it has no MCP servers of its own.", servers: [] };
   const reading = readMcpServers(read.shape, file.text);
@@ -314,10 +330,10 @@ async function readHarnessGroup(input: McpInventoryInput, harness: McpHarnessInp
  * usual case: the user's Pi setup is not copied in, and a bot reaches connectors only from here.
  */
 async function readAwuiGroup(input: McpInventoryInput, enabled: boolean): Promise<McpInventoryGroup> {
-  const base = { harnessId: "awui", displayName: "Awui", installed: enabled, servers: [] as McpServerEntry[] };
+  const base = { ...groupOf({ id: "awui", displayName: "Awui", installed: enabled }), installed: enabled, servers: [] as McpServerEntry[] };
   if (input.stateDir === null) return { ...base, installed: false, source: null, note: "This server keeps no state folder, so the Awui harness has no agent folder." };
   const file = path.join(input.stateDir, AWUI_AGENT_DIR, "mcp.json");
-  const source = tildify(file, input.home);
+  const source = AWUI_SOURCE;
   if (!enabled) return { ...base, source, note: "The Awui harness is not enabled on this server." };
   const read = await readConfigFile(file, input.stateDir);
   if (read.problem !== null) return { ...base, source, note: read.problem };
@@ -335,7 +351,8 @@ const SCOPE =
  * list apart. Pure apart from the bounded file reads; a group that cannot be read says why.
  */
 export async function gatherMcpInventory(input: McpInventoryInput): Promise<McpInventory> {
-  const coding = input.harnesses.filter((harness) => harness.id !== "awui").slice(0, MAX_MCP_GROUPS - 1);
+  // This inventory is display-only: never truncate a long discovery key into another harness's identity.
+  const coding = input.harnesses.filter((harness) => harness.id !== "awui" && harness.id.length <= MAX_HARNESS_ID).slice(0, MAX_MCP_GROUPS - 1);
   const awuiEnabled = input.harnesses.some((harness) => harness.id === "awui" && harness.installed);
   const [groups, awui] = await Promise.all([Promise.all(coding.map((harness) => readHarnessGroup(input, harness))), readAwuiGroup(input, awuiEnabled)]);
   return { scope: SCOPE, groups, awui };
