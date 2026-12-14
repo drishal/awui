@@ -197,7 +197,10 @@ impl SettingsDraft {
                 _ => current.get(*key).cloned().unwrap_or(Value::Null),
             };
             let before = if *key == "orchestrationRoles" { Value::Array(self.baseline.values.orchestration_roles.iter().enumerate().map(|(index, role)| role_patch(role, self.role_wire.get(index))).collect()) } else { saved.get(*key).cloned().unwrap_or(Value::Null) };
-            if now != before {
+            // `patchOf` normalizes an unset text scale to 1: selecting Default over a saved
+            // null writes nothing, and changing a saved non-default back to 1 writes 1.
+            let changed = if *key == "textScale" { now.as_f64() != before.as_f64().or(Some(1.0)) } else { now != before };
+            if changed {
                 let now = if *key == "orchestrationRoles" { role_defaults_for_changed_roles(now) } else { now };
                 patch.insert((*key).to_string(), now);
             }

@@ -1,0 +1,41 @@
+//! Offline scenes proving Appearance's real palette, geometry and tool choices.
+use awui_client::{Density, SidebarStyle, ThemeChoice, ToolStyle};
+
+use crate::State;
+
+pub fn scene(s: &mut State, light: bool, base16: bool) {
+    s.load_fixture("showcase");
+    crate::scene_session_nav(s, "sidebar-filters");
+    s.nav.filters_open = false;
+    s.settings.open = true;
+    s.settings.section = 1;
+    s.settings.light = light;
+    s.settings.draft = Some(crate::settings_ui::sample_draft());
+    s.settings.reseed();
+    let library = serde_json::json!({
+        "themes":[
+            {"id":"ocean","name":"Ocean","polarity":"dark","palette":{"base00":"#2b303b","base08":"#bf616a","base0D":"#8fa1b3"},"vars":{"--bg":"#2b303b"},"themeColor":"#2b303b","fonts":{},"readOnly":true},
+            {"id":"broken","name":"Broken scheme","polarity":"light","palette":{},"vars":{},"themeColor":null,"fonts":{},"readOnly":false,"problem":"Cannot parse this file"}
+        ],
+        "selected":"ocean", "writable":false, "max":64
+    });
+    s.appearance.library = Some(serde_json::from_value(library).expect("scene theme library"));
+    let theme = if base16 { Some(ThemeChoice::Base16) } else if light { Some(ThemeChoice::Light) } else { Some(ThemeChoice::Dark) };
+    s.appearance.theme = theme.clone();
+    s.appearance.sidebar_style = Some(SidebarStyle::Compact);
+    s.appearance.tool_style = Some(ToolStyle::Lines);
+    s.appearance.density = Some(Density::Compact);
+    s.appearance.show_status_bar = true;
+    s.appearance.server_version = "0.0.3".into();
+    s.appearance.text_scale = 1.0;
+    s.appearance.server_theme = if base16 {
+        awui_client::ServerTheme {
+            source:"library".into(), name:Some("Ocean".into()), polarity:Some("dark".into()),
+            vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(key,value)|(format!("--{key}"),value.into())).collect(),
+            ..Default::default()
+        }
+    } else { Default::default() };
+    s.theme = crate::appearance_ui::resolve_theme(theme.as_ref(), Some(&s.appearance.server_theme), light);
+    s.kit = crate::kit_for(&s.theme);
+    s.chat_kit = s.kit.with_text_scale(s.appearance.text_scale);
+}

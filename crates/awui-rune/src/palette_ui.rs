@@ -123,7 +123,6 @@ fn run_command(s: &mut State, index: usize) {
             Act::Compact => s.compact_chat(),
             Act::Scheme => {
                 let light = !s.settings.light;
-                s.settings.light = light;
                 s.set_scheme(light);
             }
             Act::Nothing => {}

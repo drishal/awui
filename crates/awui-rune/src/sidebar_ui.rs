@@ -209,7 +209,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                 .focus_group()
                 .virtual_rows(
                     count,
-                    ROW_H,
+                    crate::appearance_ui::sidebar_row_height(s),
                     |s: &State, i| match crate::session_nav::items(s).get(i) {
                         Some(ListItem::Group(group, _)) => format!("head-{group}").into(),
                         Some(ListItem::Session(row)) => format!("session-{row}").into(),

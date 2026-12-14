@@ -16,6 +16,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 use crate::model::{AgentRun, DiffKind, DiffRow, FileChange, Kind, Plan, Process, Request, RequestKind, Status, Step, ToolCall, Turn};
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icons};
+use crate::appearance_ui;
 use crate::State;
 use crate::transcript_rows;
 use crate::ui::chat_col;
@@ -52,7 +53,7 @@ fn arrive() -> Transition {
 /// [`transcript_rows::element`] instead (Rune's index-built lazy rows); this eager column
 /// remains the demo transcript's own (`ui.rs::transcript`), whose turns have no record.
 pub fn turns(s: &State) -> El {
-    let mut col_ = col().key("turns").w_full().max_w(chat_col(s)).gap(26.0).growth(GrowthSpec::default());
+    let mut col_ = col().key("turns").w_full().max_w(chat_col(s)).gap(appearance_ui::turn_gap(s)).growth(GrowthSpec::default());
     for turn_ in &s.turns {
         col_ = col_.child(turn(s, turn_));
     }
@@ -76,7 +77,7 @@ fn turn(s: &State, t: &Turn) -> El {
     let mut body = col()
         .key(format!("turn-{}", t.id))
         .w_full()
-        .gap(14.0)
+        .gap(appearance_ui::process_gap(s))
         .growth(GrowthSpec::default())
         .child(prompt(s, t));
     if let Some(p) = &t.process {
@@ -117,7 +118,7 @@ fn prompt(s: &State, t: &Turn) -> El {
             .radius(14.0)
             .fill(th.bubble())
             .border(1.0, th.hairline_strong())
-            .child(text(t.prompt.as_str()).font(theme::body()).color(th.text).wrap()),
+            .child(text(t.prompt.as_str()).font(appearance_ui::scale_text(theme::body(), s.appearance.text_scale)).color(th.text).wrap()),
     );
     let meta = row()
         .key(format!("meta-{}", t.id))
@@ -220,7 +221,7 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     let mut head = row()
         .key(format!("{key}-head"))
         .w_full()
-        .h(40.0)
+        .h((40.0 * s.appearance.text_scale).round())
         .pl(10.0)
         .pr(12.0)
         .gap(10.0)
@@ -248,15 +249,19 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     }
     head = head.child(chevron(format!("{key}-chev"), open, th, true));
 
+    let style = crate::appearance_ui::tool_style(s);
+    let line_skin = !matches!(style, awui_client::ToolStyle::Cards);
     let mut card = col()
         .key(key.clone())
         .w_full()
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(th.card())
-        .border(1.0, th.hairline())
         .growth(GrowthSpec::default())
         .child(head);
+    if !line_skin {
+        card = card.radius(12.0).clip_rounded(12.0).fill(th.card()).border(1.0, th.hairline());
+    }
+    if matches!(style, awui_client::ToolStyle::Zen) {
+        card = card.pl(13.0).child(el().absolute(2.0, 0.0).w(1.0).h_full().fill(th.hairline()));
+    }
     card = card.child(fold_body(s, &key, open, None, || {
         // A run can hold hundreds of calls; mount its tail until the person asks for all of
         // them, so one open card never lays out a whole run on every frame.
@@ -276,7 +281,8 @@ fn process_card(s: &State, t: &Turn, p: &Process) -> El {
             );
         }
         for (i, step) in p.steps.iter().enumerate().skip(start) {
-            body = body.child(hairline(th)).child(step_row(s, t, p, i, step));
+            if !line_skin { body = body.child(hairline(th)); }
+            body = body.child(step_row(s, t, p, i, step));
         }
         if all && total > VISIBLE_STEPS {
             let toggle = all_key.clone();
@@ -415,7 +421,7 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
     // The lead is always the kind's own mark; liveness and failure are the row's end, never its lead.
     let lead = match c.monogram {
         Some(m) => monogram(m, th),
-        None => icon("lead", path, 14.0, ink),
+        None => icon("lead", path, if matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) { 13.0 } else { 14.0 }, ink),
     };
     let quiet = looks_only(c.kind);
     let matching = s.find_hit.as_ref().is_some_and(|hit| matches!(hit, crate::find_exact::Target::Call { call_id, .. } if call_id == &c.id));
@@ -443,7 +449,7 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
     let mut head = row()
         .key(format!("{key}-head"))
         .w_full()
-        .min_h(33.0)
+        .min_h(appearance_ui::tool_row_height(s))
         .pl(10.0)
         .pr(12.0)
         .py(5.0)
@@ -461,11 +467,13 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
     }
     // The status column: a turning mark while it runs, one small muted mark once it failed, nothing when done.
     // A fixed 14 px slot, so every row's chevron keeps one column whatever its status is.
-    head = head.child(el().key("status").size(14.0, 14.0).center().child(match c.status {
-        Status::Running => working_rays(th, true),
-        Status::Failed => icon("failed", icons::ALERT_CIRCLE, 12.0, th.muted),
-        Status::Done => el(),
-    }));
+    if !matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) {
+        head = head.child(el().key("status").size(14.0, 14.0).center().child(match c.status {
+            Status::Running => working_rays(th, true),
+            Status::Failed => icon("failed", icons::ALERT_CIRCLE, 12.0, th.muted),
+            Status::Done => el(),
+        }));
+    }
     // Every row opens, as the web's do: a call with no output yet shows its own sentence in full.
     let toggle_key = key.clone();
     head = head
@@ -477,13 +485,13 @@ fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
         // Exact find paints the matching row itself rather than merely washing its whole turn.
         r = r.radius(4.0).outline(1.0, 2.0, th.accent.alpha(0.55));
     }
-    if c.status == Status::Running {
+    if !matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) && c.status == Status::Running {
         r = r.fill(th.accent.alpha(0.06));
     }
     r = r.child(head);
     if c.status == Status::Running {
         // The harness rule: 2 px down the row's left edge, the one place a live call is marked twice.
-        r = r.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(33.0).fill(th.accent));
+        r = r.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(appearance_ui::tool_row_height(s)).fill(th.accent));
     }
     r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     r = r.child(fold_body(s, &key, open, None, || crate::tool_body::body(s, t, c)));
@@ -632,7 +640,7 @@ fn thought_row(s: &State, id: &str, body: &str, secs: f32, streaming: bool) -> E
     let mut head = row()
         .key(format!("{key}-head"))
         .w_full()
-        .min_h(33.0)
+        .min_h(appearance_ui::tool_row_height(s))
         .pl(10.0)
         .pr(12.0)
         .py(5.0)
@@ -767,7 +775,7 @@ fn waiting_row(s: &State, id: &str, body: &str) -> El {
     row()
         .key(format!("waiting-{id}"))
         .w_full()
-        .min_h(33.0)
+        .min_h(appearance_ui::tool_row_height(s))
         .pl(10.0)
         .pr(12.0)
         .py(5.0)

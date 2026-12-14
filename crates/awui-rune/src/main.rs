@@ -6,6 +6,8 @@
 pub use awui_view::{fold, model, session};
 mod chat_ui;
 mod harness_mark;
+mod appearance_ui;
+pub(crate) mod appearance_state;
 mod request_ui;
 mod composer_images;
 mod composer_keys;
@@ -20,6 +22,8 @@ mod tests;
 #[cfg(test)]
 mod agents_runtime_tests;
 mod settings_rest_tests;
+mod appearance_tests;
+mod appearance_scene;
 mod context_details;
 mod effort;
 mod classic_sidebar;
@@ -240,6 +244,11 @@ struct CodeRun {
 struct State {
     theme: Theme,
     kit: Kit,
+    /// Accepted server appearance settings and the conversation-only text kit.
+    pub(crate) appearance: appearance_state::Appearance,
+    pub(crate) chat_kit: Kit,
+    pub(crate) theme_rx: Option<(u64, std::sync::mpsc::Receiver<Result<awui_client::ServerTheme, String>>)>,
+    pub(crate) theme_seq: u64,
     rows: Vec<Row>,
     messages: Vec<Message>,
     /// The chat as the real transcript draws it (`chat_ui`): turns, and what waits on a person.
@@ -565,22 +574,30 @@ fn kit_for(theme: &Theme) -> Kit {
 }
 
 impl State {
-    /// Settings, Appearance: swap the built-in pair at run time (a server scheme, when one was read, is not on offer here).
+    /// A device light/dark choice stays local to this window. The server Theme selector owns scheme state.
     fn set_scheme(&mut self, light: bool) {
-        self.theme = if light { Theme::light() } else { Theme::dark() };
+        self.settings.light = light;
+        self.prefs.set_flag("lightTheme", light);
+        self.theme = appearance_ui::resolve_theme(self.appearance.theme.as_ref(), Some(&self.appearance.server_theme), light);
         self.kit = kit_for(&self.theme);
+        self.chat_kit = self.kit.with_text_scale(self.appearance.text_scale);
+        self.refresh_transcript_memo();
+    }
+
+    /// Appearance changes invalidate memoized transcript rows without changing the chat record.
+    fn refresh_transcript_memo(&mut self) {
+        self.ledger.invalidate();
     }
 
     fn new() -> State {
-        let mut theme = if std::env::args().any(|a| a == "--light") { Theme::light() } else { Theme::dark() };
-        // A server's own scheme (config.yml's `theme_scheme`, a base16 file) wins over the built-in pair, so the
-        // native window wears the same colours as the web UI beside it. A server that does not answer keeps the built-in.
-        if let Some(Some(base)) = LIVE.get() {
-            match awui_client::Client::new(base.as_str()).and_then(|c| c.theme()) {
-                Ok(server) => theme = theme.with_server(&server),
-                Err(e) => eprintln!("awui: no theme from {base}: {e}"),
-            }
-        }
+        let device_light = std::env::args().any(|a| a == "--light") || prefs::Prefs::load().flag("lightTheme");
+        let mut appearance = appearance_state::Appearance { text_scale: 1.0, ..Default::default() };
+        let server_theme = LIVE.get().and_then(|base| base.as_ref()).and_then(|base| match awui_client::Client::new(base.as_str()).and_then(|client| client.theme()) {
+            Ok(server) => Some(server),
+            Err(error) => { eprintln!("awui: no theme from {base}: {error}"); None }
+        }).unwrap_or_default();
+        appearance.server_theme = server_theme.clone();
+        let theme = appearance_ui::resolve_theme(None, Some(&server_theme), device_light);
         let kit = kit_for(&theme);
         let (nav_reply_tx, nav_reply) = std::sync::mpsc::channel();
         let mut draft = TextEdit::new("");
@@ -592,7 +609,11 @@ impl State {
         let folded = inbox::initial_folds();
         State {
             theme,
-            kit,
+            kit: kit.clone(),
+            chat_kit: kit,
+            appearance,
+            theme_rx: None,
+            theme_seq: 0,
             items: inbox::items(&demo, &folded),
             inbox: demo,
             rows,
@@ -683,7 +704,7 @@ impl State {
             nav_reply: Some(nav_reply),
             nav_reply_tx,
                     pending_copy: None,
-            settings: settings_ui::SettingsState::default(),
+            settings: settings_ui::SettingsState { light: device_light, ..Default::default() },
             computers: computers_ui::ComputersState::default(),
             invitations: invitations_ui::InvitationsState::default(),
             remote: remote_ui::RemoteLink::default(),
@@ -1136,7 +1157,7 @@ impl State {
         // Reopening replaces only this read's connector result; the unrelated settings draft stays visible.
         self.settings.mcp = None;
         self.settings.mcp_error = None;
-        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+        let Some(client) = metadata_client(self) else {
             self.settings_rx = None;
             self.mcp_rx = None;
             connectors_ui::offline_sample(self);
@@ -1146,8 +1167,22 @@ impl State {
             }
             return;
         };
+        if self.settings.draft.is_some() {
+            let (mcp_tx, mcp_rx) = std::sync::mpsc::channel();
+            self.mcp_rx = Some(mcp_rx);
+            std::thread::spawn(move || { let _ = mcp_tx.send(Self::mcp_result(&client)); });
+            appearance_ui::ensure_library(self);
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let (mcp_tx, mcp_rx) = std::sync::mpsc::channel();
+        let (theme_tx, theme_rx) = std::sync::mpsc::channel();
+        let theme_client = client.clone();
+        std::thread::spawn(move || {
+            let list = theme_client.themes().map_err(|error| error.to_string());
+            let _ = theme_tx.send(list);
+        });
+        self.appearance.library_rx = Some(theme_rx);
         self.settings_rx = Some(rx);
         self.mcp_rx = Some(mcp_rx);
         std::thread::spawn(move || {
@@ -1297,12 +1332,13 @@ impl State {
 
     /// Send only what the draft changed. The server's answer is the new baseline, or its refusal stays beside Save.
     fn save_settings(&mut self) {
+        let client = metadata_client(self);
         let st = &mut self.settings;
         let Some(draft) = st.draft.as_ref() else { return };
         if st.saving || !st.dirty() || st.issue().is_some() {
             return;
         }
-        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+        let Some(client) = client else {
             st.refusal = Some("This window has no server, so there is nothing to save to.".into());
             return;
         };
@@ -2711,6 +2747,24 @@ impl State {
         });
     }
 }
+/// Settings metadata needs no live chat or workspace. Falling back to the named server also
+/// lets the start screen restore the same Appearance values as an existing conversation.
+pub(crate) fn metadata_client(s: &State) -> Option<awui_client::Client> {
+    s.session.as_ref().and_then(|session| session.file_client()).map(|(client, _)| client)
+        .or_else(|| s.base.clone().or_else(live_base).and_then(|base| awui_client::Client::new(base).ok()))
+}
+
+/// Read the active scheme only after a Settings read or accepted save. The sequence prevents
+/// a late older answer from replacing a more recent selection.
+pub(crate) fn read_current_theme(s: &mut State) {
+    let Some(client) = metadata_client(s) else { return };
+    s.theme_seq = s.theme_seq.wrapping_add(1);
+    let seq = s.theme_seq;
+    let (reply, rx) = std::sync::mpsc::channel();
+    s.theme_rx = Some((seq, rx));
+    std::thread::spawn(move || { let _ = reply.send(client.theme().map_err(|error| error.to_string())); });
+}
+
 
 fn open_beside(s: &mut State) {
     let opened = !s.side.open;
@@ -2734,7 +2788,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // dialog's own read reuses the same reply): the font families switch on the text system, the
     // chat column takes its width, and narrow windows fold the sidebar away per the setting.
     if !s.settings_kicked {
-        if let Some((client, _)) = s.session.as_ref().and_then(|session| session.file_client()) {
+        if let Some(client) = metadata_client(s) {
             s.settings_kicked = true;
             let (tx2, rx) = std::sync::mpsc::channel();
             s.settings_rx = Some(rx);
@@ -2743,21 +2797,6 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 let _ = tx2.send(settings_ui::SettingsMsg::Loaded(draft));
             });
         }
-    }
-    if let Some(draft) = &s.settings.draft {
-        let values = &draft.values;
-        let system = matches!(values.font, Some(awui_client::UiFont::System));
-        if s.font_system != system {
-            s.font_system = system;
-            if system { tx.set_font_families(ui::FONT_STACKS_SYSTEM.0, ui::FONT_STACKS_SYSTEM.1); }
-            else { let (sans, mono) = ui::FONT_STACKS_BUNDLED; tx.set_font_families(sans, mono); }
-        }
-        s.chat_width_px = match values.chat_width {
-            Some(awui_client::ChatWidth::Wide) => 1400.0,
-            Some(awui_client::ChatWidth::Full) => f32::INFINITY,
-            _ => ui::CHAT_COL,
-        };
-        s.autocollapse = values.autocollapse_sidebar;
     }
     if let Some(url) = s.pending_open_url.take() {
         if let Err(error) = tx.open_url(&url) { s.render_ui.error = Some(format!("Could not open the captured page: {error}")); }
@@ -3224,6 +3263,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                         s.settings.draft = Some(draft);
                         s.settings.reseed();
                         s.settings.load_error = None;
+                        appearance_ui::apply(s, tx);
                         if settings_ui::on_awui_section(s) && s.settings.awui.snapshot.is_none() && !s.settings.awui.busy {
                             s.load_awui_settings();
                         }
@@ -3243,6 +3283,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                                 }
                                 s.settings.reseed();
                                 s.settings.saved = true;
+                                appearance_ui::apply(s, tx);
                             }
                             Err(error) => s.settings.refusal = s.settings.draft.as_ref().map(|d| d.refusal(&error).message).or_else(|| Some(error.to_string())),
                         }
@@ -3252,6 +3293,30 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.settings_rx = None,
+        }
+    }
+    if let Some(rx) = &s.theme_rx {
+        match rx.1.try_recv() {
+            Ok(result) => {
+                changed |= appearance_ui::receive_theme(s, result, rx.0);
+                s.theme_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.theme_rx = None,
+        }
+    }
+    if let Some(rx) = &s.appearance.library_rx {
+        match rx.try_recv() {
+            Ok(result) => {
+                match result {
+                    Ok(list) => { s.appearance.library = Some(list); s.appearance.library_error = None; }
+                    Err(error) => s.appearance.library_error = Some(format!("Could not read the server's theme library: {error}")),
+                }
+                s.appearance.library_rx = None;
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.appearance.library_rx = None,
         }
     }
     if let Some(rx) = &s.mcp_rx {
@@ -3904,6 +3969,26 @@ fn main() {
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
             ("classic-harness", scene_classic_harness),
+            ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
+            ("appearance-light", |s| appearance_scene::scene(s, true, false)),
+            ("appearance-base16", |s| appearance_scene::scene(s, false, true)),
+            ("appearance-zen", |s| {
+                appearance_scene::scene(s, false, true);
+                s.settings.open = false;
+                s.appearance.tool_style = Some(awui_client::ToolStyle::Zen);
+            }),
+            ("appearance-small", |s| {
+                appearance_scene::scene(s, false, true);
+                s.settings.open = false;
+                s.appearance.text_scale = 0.92;
+                s.chat_kit = s.kit.with_text_scale(0.92);
+            }),
+            ("appearance-large", |s| {
+                appearance_scene::scene(s, false, true);
+                s.settings.open = false;
+                s.appearance.text_scale = 1.22;
+                s.chat_kit = s.kit.with_text_scale(1.22);
+            }),
             ("sidebar-unified", |s| {
                 scene_session_nav(s, "sidebar-filters");
                 s.nav.filters_open = false;
@@ -4970,6 +5055,7 @@ fn start_state() -> State {
                 s.base = Some(base.clone());
                 let boot = awui_client::Client::new(base.as_str()).and_then(|client| client.bootstrap()).ok();
                 if let Some(boot) = boot.as_ref() {
+                    s.appearance.server_version = boot.version.clone();
                     s.harnesses = boot.harnesses.clone();
                     s.status_place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place);
                     let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");

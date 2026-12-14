@@ -74,6 +74,8 @@ pub fn acp_detect(commands: &[String]) -> Result<Req, ApiError> { Req::json(Meth
 /// One saved ACP agent's handshake probe, by id.
 pub fn acp_test(id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/settings/acp/test", &json!({ "id": id })) }
 pub fn theme() -> Req { Req::get("/api/theme") }
+/// The read-only base16/base24 library, shared with the web's theme chooser.
+pub fn themes() -> Req { Req::get("/api/themes") }
 pub fn open_workspace(path: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/workspaces/open", &json!({ "path": path })) }
 /// Folder names and allowed roots, through the server's confinement, never a local directory walk.
 pub fn browse_workspaces(path: Option<&str>) -> Req {

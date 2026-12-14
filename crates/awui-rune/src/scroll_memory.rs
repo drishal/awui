@@ -89,6 +89,12 @@ impl TurnLedger {
         self.epoch
     }
 
+    /// Repaint the same record after appearance changes its type scale or density.
+    pub fn invalidate(&mut self) {
+        self.serial = self.serial.wrapping_add(1);
+        for revision in &mut self.revisions { *revision = self.serial; }
+        self.epoch = self.epoch.wrapping_add(1);
+    }
     pub fn as_slice(&self) -> &[u64] {
         &self.revisions
     }

@@ -19,6 +19,7 @@ use crate::effort;
 use crate::model::RunState;
 use crate::feed::{self, Block, DiffKind, DiffLine, Message, Part, RowState};
 use crate::theme::{self, Theme};
+use crate::appearance_ui;
 use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, SCROLL_AT_MS, State, millis_now, pulse};
 
 /// The sidebar's own width (`--sidebar-w`), the chat column's (`--chat-col`), the chat header's
@@ -205,6 +206,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             frame = frame.child(face);
         }
         crate::computers_ui::menus(s, &mut layer);
+        crate::appearance_ui::overlay(s, &mut layer);
         crate::remote_ui::presence_menu(s, &mut layer);
     }
     if s.usage.open {
@@ -519,6 +521,7 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
     column
         .child(if s.room_ui.view { crate::room_ui::header(s) } else { chat_header(s) })
         .child(if s.room_ui.view { crate::room_ui::body(s) } else { stage(s, layer) })
+        .children(crate::appearance_ui::status_bar(s))
 }
 
 /// "Jump to latest" (`.jump`): a 32 px round button at the right, outside the chat column when there is room, floating 8 px
@@ -828,7 +831,7 @@ fn transcript(s: &State, reserve: f32) -> El {
     if !s.turns.is_empty() {
         return real_transcript(s, reserve);
     }
-    let mut turns = col().key("turns").w_full().max_w(chat_col(s)).gap(26.0).growth(GrowthSpec::default());
+    let mut turns = col().key("turns").w_full().max_w(chat_col(s)).gap(appearance_ui::turn_gap(s)).growth(GrowthSpec::default());
     for (i, m) in s.messages.iter().enumerate() {
         let streaming = s.player.target() == Some(m.id) && !m.user;
         turns = turns.child(message(s, i, m, streaming));
@@ -949,7 +952,7 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
                     .radius(14.0)
                     .fill(t.bubble())
                     .border(1.0, t.text.alpha(0.21))
-                    .child(text(text_src.as_str()).font(theme::body()).color(t.text).wrap())
+                    .child(text(text_src.as_str()).font(appearance_ui::scale_text(theme::body(), s.appearance.text_scale)).color(t.text).wrap())
                     .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
                     .transition_motion(theme::ENTER, theme::LEAVE),
             )
@@ -967,7 +970,7 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
     col()
         .key(format!("turn-{i}"))
         .w_full()
-        .gap(10.0)
+        .gap(appearance_ui::process_gap(s))
         .child(tool_row(s, i))
         .child(body)
         .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
@@ -993,7 +996,7 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool) 
             Block::Prose(source) => Markdown::new(source.as_str())
                 .selectable(true)
                 .reveal(if streaming { 0.18 } else { 0.0 })
-                .build(&s.kit)
+                .build(&s.chat_kit)
                 .key(format!("md-{i}-{j}-{k}")),
             Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
             Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
@@ -1003,7 +1006,7 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool) 
         body = body.child(
             text(tail.as_str())
                 .key(format!("tail-{i}-{j}"))
-                .font(theme::body())
+                .font(appearance_ui::scale_text(theme::body(), s.appearance.text_scale))
                 .color(t.text)
                 .wrap(),
         );
@@ -1026,7 +1029,7 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
         .child(hairline(t));
     let wrap = crate::code_ui_actions::wrap(s);
     for (n, line) in lines.iter().enumerate() {
-        let content = text(line.as_str()).font(theme::mono()).color(t.text_2);
+        let content = text(line.as_str()).font(appearance_ui::scale_text(theme::mono(), s.appearance.text_scale)).color(t.text_2);
         panel = panel.child(
             row()
                 .key(format!("code-line-{n}"))
@@ -1096,7 +1099,8 @@ fn tool_row(s: &State, i: usize) -> El {
     let open = s.tool_open;
     let head = row()
         .w_full()
-        .h(40.0)
+        .h((40.0 * s.appearance.text_scale).round())
+
         .px(10.0)
         .gap(8.0)
         .center_y()
@@ -1122,16 +1126,16 @@ fn tool_row(s: &State, i: usize) -> El {
     let mut card = col()
         .key(format!("tool-row-{i}"))
         .w_full()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(t.card())
-        .border(1.0, t.hairline())
+        .radius(if matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Cards) { 10.0 } else { 0.0 })
+        .clip_rounded(if matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Cards) { 10.0 } else { 0.0 })
+        .fill(if matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Cards) { t.card() } else { Color::TRANSPARENT })
+        .border(1.0, if matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Cards) { t.hairline() } else { Color::TRANSPARENT })
         .child(head);
     if open {
         let body = col()
             .key("tool-body")
             .w_full()
-            .px(10.0)
+            .px(if matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) { 13.0 } else { 10.0 })
             .pb(10.0)
             .gap(6.0)
             .transition(Transition::opacity())

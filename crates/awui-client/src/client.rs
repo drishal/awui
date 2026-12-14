@@ -599,8 +599,14 @@ impl Client {
     }
 
     /// The server's computed custom properties let a native client use the active scheme.
+    /// The server's computed custom properties let a native client use the active scheme.
     pub fn theme(&self) -> Result<ServerTheme, ClientError> {
         self.decode(self.execute(api::endpoints::theme(), None))
+    }
+
+    /// The server's base16/base24 library. Choosing a scheme remains a Settings write.
+    pub fn themes(&self) -> Result<api::ThemeList, ClientError> {
+        self.decode(self.execute(api::endpoints::themes(), None))
     }
 
     /// The project's folder choices. The server confines every path; this client never walks a root.
