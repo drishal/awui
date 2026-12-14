@@ -25,6 +25,9 @@ mod effort;
 mod classic_sidebar;
 #[cfg(test)]
 mod classic_sidebar_tests;
+#[cfg(test)]
+mod classic_identity_proof;
+
 mod fixture;
 mod menus_ui;
 mod palette_ui;
@@ -3714,6 +3717,18 @@ fn scene_handoff(s: &mut State) {
     s.handoff.source.harness_id = "fake".into();
     s.handoff.models = vec![serde_json::from_value(serde_json::json!({"key":"fake/cheap","provider":"fake","id":"cheap","name":"Fake cheap"})).expect("named model")];
 }
+/// Classic harness marker plus the native inline filter, server-fed Fake B identity.
+fn scene_classic_harness(s: &mut State) {
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "fake-b", "Fake B")];
+    s.nav.harness = "fake-b".into();
+    s.nav.query.text = "Fake B".into();
+    s.nav.harness_menu = true;
+    s.sessions = inbox::demo_overview(&crate::feed::inbox(8), wall_ms());
+    for session in &mut s.sessions.sessions { session.harness_id = "fake-b".into(); session.inbox = Some(true); }
+    s.apply_listing(&s.sessions.clone());
+}
 fn scene_restore(s: &mut State) {
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
     s.timeline.restore.turn = Some(2);
@@ -3888,6 +3903,7 @@ fn main() {
         families: ui::FONT_STACKS_BUNDLED,
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
+            ("classic-harness", scene_classic_harness),
             ("sidebar-unified", |s| {
                 scene_session_nav(s, "sidebar-filters");
                 s.nav.filters_open = false;
