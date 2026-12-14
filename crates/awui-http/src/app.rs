@@ -6589,7 +6589,7 @@ async fn run_pr_writer(
         let mut runs = crate::routines::RoutineRuns::open(state.config().state_dir.as_path()).await;
         let _ = runs.hide(&format!("{}:{native_id}", adapter.id())).await;
     }
-    writer.rename(&format!("Pull request description · {}", source.workspace.name));
+    let _ = writer.rename(&format!("Pull request description · {}", source.workspace.name));
     if let Some(model) = source.config_json().get("model").and_then(Value::as_str) {
         let _ = writer.set_config(&json!({ "model": model }));
     }
@@ -7206,7 +7206,7 @@ async fn handoff_chat(
         state.chats().create_seeded(target.as_ref(),source.workspace.clone(),&native,false)
     }else{state.chats().create(target.as_ref(),source.workspace.clone())};
     if let Some(model)=body.get("model").and_then(Value::as_str){let _=fresh.set_config(&json!({"model":model}));}
-    if target.capabilities().supports_rename&&let Some(title)=&seed.title{fresh.rename(title);}
+    if target.capabilities().supports_rename&&let Some(title)=&seed.title{let _=fresh.rename(title);}
     let model_name=model_name_of(&fresh);
     let done=if how=="copy"{"copied"}else if let Some(text)=written{
         let writer_name=writer_used.as_ref().map(|(harness,_)|target_display(&state,harness)).unwrap_or_else(||target_display(&state,""));
@@ -8000,7 +8000,10 @@ pub(crate) async fn rename_chat(
     if name.is_empty() || name.chars().count() > 200 {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "name: must be 1-200 characters", None);
     }
-    chat.rename(name);
+    if let Err((status, code)) = chat.rename(name) {
+        let message = if code == "unsupported" { "Rename is not supported" } else { "This chat cannot be renamed" };
+        return error_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), code, message, None);
+    }
     state.chats().announce(&chat);
     Json(json!({ "title": name })).into_response()
 }
@@ -9481,7 +9484,7 @@ async fn open_side_chat(State(state): State<AppState>, axum::extract::Path(id): 
         if read_only{contextual}else{format!("{}\n\n{contextual}",awui_harness::handoff::SIDE_READ_ONLY_LINE)}
     };
     child.send(&prompt);
-    child.rename(&record.title);
+    let _ = child.rename(&record.title);
     refresh_side_chats(&state, &parent_session);
     let summary = side_summary_of(&state, &state.side_chats().get(&record_id).unwrap_or(record));
     (StatusCode::CREATED, Json(json!({ "snapshot": child.snapshot_json(), "readOnly": read_only, "side": summary, "reused": false }))).into_response()

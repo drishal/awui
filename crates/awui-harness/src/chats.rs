@@ -1330,16 +1330,20 @@ impl Chat {
 
     /// Rename the chat: the title a person sees and the sidebar lists. The harness's own
     /// session keeps its own name only on a harness that does not implement native rename.
-    pub fn rename(&self, name: &str) {
+    pub fn rename(&self, name: &str) -> Result<(), (u16, &'static str)> {
+        // The reference's `Chat.rename`: a harness that declares no native rename refuses it,
+        // so the route can answer 400 instead of claiming a title the agent never took.
+        if !self.capabilities.supports_rename { return Err((400, "unsupported")) }
         let _ = self.live.rename(name);
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
-                return;
+                return Err((409, "disposed"));
             }
             state.title = name.to_string();
         }
         let session_id = self.session_id();
         self.publish(serde_json::json!({ "type": "title", "title": name, "sessionId": session_id }));
+        Ok(())
     }
 
     /// Fill a new chat with a previous transcript: the fork's session starts where
@@ -3203,7 +3207,7 @@ impl Chats {
         if capabilities.supports_model_selection && let Some(model) = config.get("model").and_then(Value::as_str) { patch.insert("model".into(),json!(model)); }
         if capabilities.supports_thinking_level && let Some(level) = config.get("thinkingLevel").and_then(Value::as_str) { patch.insert("thinkingLevel".into(),json!(level)); }
         if !patch.is_empty() { let _ = fresh.set_config(&Value::Object(patch)); }
-        if capabilities.supports_rename && let Some(title) = seed.title { fresh.rename(&title); }
+        if capabilities.supports_rename && let Some(title) = seed.title { let _ = fresh.rename(&title); }
         Ok(fresh)
     }
 
@@ -4240,4 +4244,21 @@ mod tests {
         assert_eq!(snapshot["status"], "idle");
         assert!(snapshot["lastEventId"].as_u64().unwrap_or(0) > 0);
     }
+    #[tokio::test]
+    async fn a_harness_that_declares_no_rename_refuses_it() {
+        struct NoRename(FakeAdapter);
+        impl Adapter for NoRename {
+            fn id(&self) -> &str { "no-rename" }
+            fn display_name(&self) -> &str { "No rename" }
+            fn capabilities(&self) -> Capabilities { Capabilities { supports_rename: false, ..Capabilities::default() } }
+            fn open(&self, resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) { Adapter::open(&self.0, resume, cwd, options) }
+        }
+        let chats = Chats::new();
+        let chat = chats.create(&NoRename(FakeAdapter::default()), workspace());
+        // The reference throws ChatError(400, "unsupported"); the title never changes.
+        assert_eq!(chat.rename("Not allowed"), Err((400, "unsupported")));
+        assert_ne!(chat.title(), "Not allowed");
+        chat.dispose("test");
+    }
+
 }

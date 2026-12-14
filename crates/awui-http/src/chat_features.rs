@@ -85,7 +85,7 @@ pub(crate) async fn create_opinion(State(state): State<AppState>, Path(id): Path
     let moved = state.chats().create(target.as_ref(), source.workspace.clone());
     let target_name = target.display_name().to_string();
     moved.send(&brief);
-    if target.capabilities().supports_rename { moved.rename(&format!("Second opinion from {}", source_adapter.display_name())); }
+    if target.capabilities().supports_rename { let _ = moved.rename(&format!("Second opinion from {}", source_adapter.display_name())); }
     let opinion = match state.opinions().add(&source.chat_id, turn, &source.harness_id, &harness, &moved.chat_id, &ask).await {
         Ok(record) => record,
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "opinion_failed", &format!("{target_name} could not take this turn: {}", error.to_string()),
