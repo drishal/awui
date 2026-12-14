@@ -10,7 +10,7 @@
 //   "form"  raise omp 19.1's whole-HTML-form request, then report its data
 // State lives in $FAKE_OMP_STATE (JSON) so separate processes share sessions.
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import readline from "node:readline";
 
 const args = process.argv.slice(2);
@@ -130,11 +130,32 @@ if (args[0] === "acp") {
   const imageCommands = [];
   const userContent = (message, images) => [...(images ?? []), { type: "text", text: message }];
 
+  // omp writes the Pi-family JSONL session the adapter and the resume route read.
+  let rememberParent = null;
+  let rememberAt = 0;
+  const remember = (role, text) => {
+    const agent = process.env.PI_CODING_AGENT_DIR ?? process.env.OMP_AGENT_DIR ?? `${process.env.HOME ?? ""}/.omp/agent`;
+    const cwd = process.cwd();
+    const key = `--${cwd.replace(/^[/\\]/, "").replace(/[^A-Za-z0-9]/g, "-")}--`;
+    const dir = `${agent}/sessions/${key}`;
+    mkdirSync(dir, { recursive: true });
+    const file = `${dir}/2026-12-13T00-00-00-000Z_${sessionId}.jsonl`;
+    const now = new Date().toISOString();
+    if (!existsSync(file)) writeFileSync(file, `${JSON.stringify({ type: "session", version: 3, id: sessionId, timestamp: now, cwd })}\n`);
+    const id = `entry-${++rememberAt}`;
+    const message = role === "user"
+      ? { role, content: [{ type: "text", text }], timestamp: Date.now() }
+      : { role, content: [{ type: "text", text }], api: "fake", provider: "fakeomp", model: "m1", usage: { input: 900, output: 12, cacheRead: 300, cacheWrite: 0 }, stopReason: "stop", timestamp: Date.now() };
+    appendFileSync(file, `${JSON.stringify({ type: "message", id, parentId: rememberParent, timestamp: now, message })}\n`);
+    rememberParent = id;
+  };
+
   async function runPrompt(id, message, images) {
     running = true;
     aborted = false;
     out({ type: "agent_start" });
     persist({ role: "user", content: userContent(message, images) });
+    remember("user", message);
     out({ type: "message_start", messageId: "u", message: { role: "user", content: userContent(message, images) } });
     if (/\bform\b/.test(message)) {
       // The whole form omp 19.1's ask tool sends; the host answers with data.
@@ -198,6 +219,7 @@ if (args[0] === "acp") {
       ? { role: "assistant", content: [], stopReason: "error", errorMessage: "Fake failure", model: "m1", usage }
       : { role: "assistant", content: [{ type: "text", text }], stopReason: aborted ? "aborted" : "stop", model: "m1", usage };
     persist(final);
+    remember("assistant", final.content.map((block) => block.text ?? "").join(""));
     out({ type: "message_end", messageId: "a", message: final });
     out({ type: "prompt_result", id, agentInvoked: true, status: aborted ? "aborted" : "completed", sessionSettled: true });
     out({ type: "session_settled" });

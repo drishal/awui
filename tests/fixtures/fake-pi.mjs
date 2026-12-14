@@ -4,14 +4,14 @@
 // recorded from a live model call: the shapes are the implementation's own, the *answers* are
 // this file's.
 //
-// Prompt text selects behaviour:
 //   "tool"   a bash call, then the answer      "think"  a thought before the text
-//   "fail"   the run ends with an error        "slow"   many small chunks
+//   "ask"    a confirm dialog first            "slow"   small chunks a stop can interrupt
+//   "fail"   the run ends with an error
 // Anything else answers `Echo: <text>`.
 //
 // Every command and every event written is recorded in $FAKE_PI_STATE, so a test can read what
 // went out on the wire.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import readline from "node:readline";
 
 const argv = process.argv.slice(2);
@@ -27,6 +27,10 @@ const record = (key, value) => {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 let sessionId = process.env.FAKE_PI_SESSION ?? "pi-session-1";
 let nextToolCall = 0;
+// The RPC dialog ids this child is waiting on, and whether a stop has ended the run.
+const pendingUi = new Map();
+let aborted = false;
+let running = false;
 
 function usage() {
   return { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -46,21 +50,50 @@ async function bashCall(command) {
 }
 
 async function streamText(text, { chunk = text.length, delay = 2 } = {}) {
+  let shown = "";
   for (let at = 0; at < text.length; at += chunk) {
+    if (aborted) break;
+    const delta = text.slice(at, at + chunk);
     out({
       type: "message_update",
       usage: usage(),
-      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text.slice(at, at + chunk) },
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta },
     });
+    shown += delta;
     await sleep(delay);
   }
   out({
     type: "message_end",
-    message: { role: "assistant", content: [{ type: "text", text }], usage: usage() },
+    message: { role: "assistant", content: [{ type: "text", text: shown }], usage: usage(), ...(aborted ? { stopReason: "aborted" } : {}) },
   });
+  return shown;
+}
+
+// Pi keeps one JSONL session per conversation in its agent dir's per-project bucket.
+let rememberParent = null;
+let rememberAt = 0;
+function remember(role, text) {
+  const agent = process.env.PI_CODING_AGENT_DIR ?? `${process.env.HOME ?? ""}/.pi/agent`;
+  const cwd = process.cwd();
+  const key = `--${cwd.replace(/^[/\\]/, "").replace(/[^A-Za-z0-9]/g, "-")}--`;
+  const dir = `${agent}/sessions/${key}`;
+  mkdirSync(dir, { recursive: true });
+  const file = `${dir}/2026-12-13T00-00-00-000Z_${sessionId}.jsonl`;
+  const now = new Date().toISOString();
+  if (!existsSync(file)) writeFileSync(file, `${JSON.stringify({ type: "session", version: 3, id: sessionId, timestamp: now, cwd })}\n`);
+  const id = `entry-${++rememberAt}`;
+  const message = role === "user"
+    ? { role, content: [{ type: "text", text }], timestamp: Date.now() }
+    : { role, content: [{ type: "text", text }], api: "fake", provider: "fake", model: "m1", usage: usage(), stopReason: "stop", timestamp: Date.now() };
+  appendFileSync(file, `${JSON.stringify({ type: "message", id, parentId: rememberParent, timestamp: now, message })}\n`);
+  rememberParent = id;
 }
 
 async function run(text) {
+  // A stop ends this run; the next prompt starts a fresh one.
+  aborted = false;
+  running = true;
+  remember("user", text);
   out({ type: "agent_start" });
   out({ type: "turn_start" });
   out({ type: "message_start", message: { role: "assistant", content: [] } });
@@ -71,29 +104,52 @@ async function run(text) {
       assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "thinking it over" },
     });
   }
-  if (text.includes("tool")) await bashCall("ls");
+  if (text.includes("ask")) {
+    // Pi's extension_ui_request dialogs: the RPC frame id is the answer's id.
+    const uiId = "ask-1";
+    const { promise, resolve } = Promise.withResolvers();
+    pendingUi.set(uiId, resolve);
+    out({ type: "extension_ui_request", id: uiId, method: "select", title: "Allow tool: bash", options: ["Approve", "Deny"] });
+    const answer = await promise;
+    pendingUi.delete(uiId);
+    record("answers", answer);
+  }
+  if (!aborted && text.includes("tool")) await bashCall("ls");
   if (text.includes("fail")) {
     out({ type: "agent_end", messages: [], willRetry: false });
     out({ type: "agent_settled", aborted: false });
+    running = false;
     return;
   }
   const answer = text.includes("slow") ? "A slow reply, word by word. ".repeat(4) : `Echo: ${text}`;
-  await streamText(answer, text.includes("slow") ? { chunk: 3, delay: 8 } : {});
-  out({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: answer }] }, toolResults: [] });
+  const shown = await streamText(answer, text.includes("slow") ? { chunk: 3, delay: 60 } : {});
+  remember("assistant", shown);
+  out({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: shown }], ...(aborted ? { stopReason: "aborted" } : {}) }, toolResults: [] });
   out({ type: "agent_end", messages: [], willRetry: false });
-  out({ type: "agent_settled", aborted: false });
+  out({ type: "agent_settled", aborted });
+  running = false;
 }
 
 const commands = {
-  get_state: (id) => ({ id, type: "response", command: "get_state", success: true, data: { sessionId, sessionFile: null, model: { provider: "fake", id: "m1", reasoning: true }, thinkingLevel: "medium", isStreaming: false } }),
+  get_state: (id) => ({ id, type: "response", command: "get_state", success: true, data: { sessionId, sessionFile: null, model: { provider: "fake", id: "m1", reasoning: true }, thinkingLevel: "medium", isStreaming: running } }),
   get_available_models: (id) => ({ id, type: "response", command: "get_available_models", success: true, data: { models: [{ provider: "fake", id: "m1", name: "Fake m1", reasoning: true }, { provider: "fake", id: "m2", name: "Fake m2" }] } }),
   get_available_thinking_levels: (id) => ({ id, type: "response", command: "get_available_thinking_levels", success: true, data: { levels: ["low", "medium", "high"] } }),
   get_commands: (id) => ({ id, type: "response", command: "get_commands", success: true, data: { commands: [] } }),
   get_messages: (id) => ({ id, type: "response", command: "get_messages", success: true, data: { messages: [] } }),
   get_session_stats: (id) => ({ id, type: "response", command: "get_session_stats", success: true, data: { userMessages: 0, assistantMessages: 0, tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, cost: 0 } }),
-  steer: (id) => ({ id, type: "response", command: "steer", success: true, data: {} }),
-  follow_up: (id) => ({ id, type: "response", command: "follow_up", success: true, data: {} }),
-  clear_queue: (id) => ({ id, type: "response", command: "clear_queue", success: true, data: {} }),
+  // Pi's own queue frames: steering for this run, follow-ups for the next.
+  steer: (id, command) => {
+    out({ type: "queue_update", steering: [String(command.message ?? "")], followUp: [] });
+    return { id, type: "response", command: "steer", success: true, data: {} };
+  },
+  follow_up: (id, command) => {
+    out({ type: "queue_update", steering: [], followUp: [String(command.message ?? "")] });
+    return { id, type: "response", command: "follow_up", success: true, data: {} };
+  },
+  clear_queue: (id) => {
+    out({ type: "queue_update", steering: [], followUp: [] });
+    return { id, type: "response", command: "clear_queue", success: true, data: {} };
+  },
   set_thinking_level: (id) => ({ id, type: "response", command: "set_thinking_level", success: true, data: {} }),
   set_session_name: (id) => ({ id, type: "response", command: "set_session_name", success: true, data: {} }),
   compact: (id) => ({ id, type: "response", command: "compact", success: true, data: {} }),
@@ -103,7 +159,15 @@ const commands = {
     void run(String(command.message ?? ""));
     return { id, type: "response", command: "prompt", success: true, data: { disposition: "started" } };
   },
-  abort: (id) => ({ id, type: "response", command: "abort", success: true, data: {} }),
+  abort: (id) => {
+    aborted = true;
+    for (const [uiId, resolve] of pendingUi) {
+      pendingUi.delete(uiId);
+      out({ type: "extension_ui_request", id: `cancel-${uiId}`, method: "cancel", targetId: uiId });
+      resolve({ cancelled: true });
+    }
+    return { id, type: "response", command: "abort", success: true, data: {} };
+  },
   set_model: (id, command) => ({ id, type: "response", command: "set_model", success: true, data: { model: command.model ?? null } }),
 };
 
@@ -116,6 +180,14 @@ lines.on("line", (line) => {
     command = JSON.parse(trimmed);
   } catch {
     out({ type: "response", command: "parse", success: false, error: "Failed to parse command" });
+    return;
+  }
+  if (command.type === "extension_ui_response") {
+    const resolve = pendingUi.get(command.id);
+    if (resolve) {
+      pendingUi.delete(command.id);
+      resolve(command);
+    }
     return;
   }
   record("commands", command);
