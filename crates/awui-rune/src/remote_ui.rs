@@ -304,7 +304,7 @@ pub fn presence_menu(s: &State, layer: &mut Vec<El>) {
     menu = menu.child(presence_action(s, "settings", "Computer settings", move |s| {
         s.remote.presence = None;
         s.open_settings();
-        s.settings.section = 6;
+        s.settings.section = 8;
     }));
     layer.push(menu);
 }

@@ -113,6 +113,8 @@ pub struct SettingsDraft {
     pub normalizer_min_choice_probability: String,
     pub normalizer_min_noul: String,
     pub normalizer_timeout_ms: String,
+    /// `harnessCheckMinutes` as typed: an integer 0-1440, saved as a number (`0` is never).
+    pub harness_check_minutes: String,
 }
 
 impl SettingsDraft {
@@ -137,6 +139,7 @@ impl SettingsDraft {
             normalizer_timeout_ms: values.normalizer_timeout_ms.map_or_else(String::new, |value| value.to_string()),
             password: String::new(),
             remove_password: false,
+            harness_check_minutes: values.harness_check_minutes.to_string(),
             values,
         }
     }
@@ -178,6 +181,7 @@ impl SettingsDraft {
             let now = match *key {
                 "orchestrationRoles" => Value::Array(self.values.orchestration_roles.iter().enumerate().map(|(index, role)| role_patch(role, self.role_wire.get(index))).collect()),
                 "port" => number(self.port.trim()),
+                "harnessCheckMinutes" => number(self.harness_check_minutes.trim()),
                 "normalizerMinChoiceProbability" => number(self.normalizer_min_choice_probability.trim()),
                 "normalizerMinNoul" => number(self.normalizer_min_noul.trim()),
                 "normalizerTimeoutMs" if self.normalizer_timeout_ms.trim().is_empty() => Value::Null,
@@ -232,6 +236,24 @@ impl SettingsDraft {
             return false;
         }
         self.values.harness_order = ids;
+        true
+    }
+
+    /// Go back to the server's default harness order: the web sends the whole list empty.
+    pub fn reset_harness_order(&mut self) -> bool {
+        if self.values.harness_order.is_empty() {
+            return false;
+        }
+        self.values.harness_order.clear();
+        true
+    }
+
+    /// Put one harness's freshly checked row in place (Settings → Agents' Check again), keeping its place.
+    pub fn refresh_harness(&mut self, status: HarnessStatus) -> bool {
+        let Some(row) = self.harnesses.iter_mut().find(|row| row.id == status.id) else {
+            return false;
+        };
+        *row = status;
         true
     }
 

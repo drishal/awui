@@ -169,14 +169,14 @@ fn an_older_server_shows_the_explicit_offline_connector_sample() {
     assert!(s.settings.mcp_error.is_none());
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.state.settings.open = true;
-    rt.state.settings.section = 7;
+    rt.state.settings.section = 6;
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|element| element.text.as_deref().is_some_and(|text| text.starts_with("Offline sample only"))));
     for (width, height) in [(1280.0, 800.0), (390.0, 844.0)] {
         let mut small = State::new();
         connectors_ui::offline_sample(&mut small);
         let mut narrow = rune::Runtime::new(small, crate::view, (width, height), rune::Env::new(true, 1.0));
-        narrow.update(|s, _| { s.settings.open = true; s.settings.section = 7; });
+        narrow.update(|s, _| { s.settings.open = true; s.settings.section = 6; });
         narrow.frame(0.0);
         let elements = narrow.elements();
         let room = elements.iter().find(|element| element.key.as_deref() == Some("settings-room")).expect("Settings is visible");
