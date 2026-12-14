@@ -24,8 +24,14 @@ mod tests {
         s.base = Some(base);
         s.harnesses = vec![harness_fixture(true, "fake-b", "Fake B")];
         s.rows = vec![crate::feed::Row { title:"Second family".into(), subtitle:"ws".into(), time:String::new(), state:crate::feed::RowState::Idle, harness:"fake-b".into(), id:"fake-b:native".into(), live_chat:Some("fake-b-live".into()), workspace:"ws".into(), harness_id:"fake-b".into(), handover:false, computer:None, detail:None }];
-        s.open_row(0);
-        assert_eq!(crate::ui::harness_label(&s), "Fake B");
+        s.apply_listing(&s.sessions.clone());
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click_by_role("button", "Second family — ws, idle");
+        assert_eq!(crate::ui::harness_label(&rt.state), "Fake B");
+        assert!(rt.state.session.as_ref().is_some_and(|session| session.value["harnessId"] == "fake-b"));
+        assert!(rt.elements().iter().any(|element| element.text.as_deref() == Some("Fake B") && element.parent.is_some()));
+        assert!(rt.elements().iter().all(|element| element.label.as_deref() != Some("Continue in terminal")));
         server.join().unwrap();
     }
 }

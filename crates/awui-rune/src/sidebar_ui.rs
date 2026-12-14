@@ -16,6 +16,7 @@ use crate::theme::{self, Theme};
 mod views;
 pub(crate) use views::session_row;
 use views::{date_head, project_head, show_more, tail};
+pub(crate) use views::harness_hue;
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
 use crate::State;
 
@@ -145,25 +146,29 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
 
     // inbox list: no view menu, since there is one view.
     let unified = s.prefs.flag("unifiedSessions");
-    let mut search = col().w_full().gap(4.0)
-        .child(row()
-            .key("search-sessions")
-            .w_full()
-            .h(36.0)
-            .pl(10.0)
-            .gap(8.0)
-            .radius(10.0)
-            .center_y()
-            .role("button")
-            .label("Search sessions")
-            .description("Browse titles and messages. Ctrl Shift F searches this project.")
-            .focusable(true)
-            .fill(t.hover())
-            .hover(t.active())
-            .motion(theme::SPRING)
-            .on_press(crate::browse_ui::open)
-            .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
-            .child(text("Search sessions").font(theme::small()).color(t.muted)));
+    let mut search = if unified {
+        col().w_full().gap(4.0)
+            .child(row()
+                .key("search-sessions")
+                .w_full()
+                .h(36.0)
+                .pl(10.0)
+                .gap(8.0)
+                .radius(10.0)
+                .center_y()
+                .role("button")
+                .label("Search sessions")
+                .description("Browse titles and messages. Ctrl Shift F searches this project.")
+                .focusable(true)
+                .fill(t.hover())
+                .hover(t.active())
+                .motion(theme::SPRING)
+                .on_press(crate::browse_ui::open)
+                .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
+                .child(text("Search sessions").font(theme::small()).color(t.muted)))
+    } else {
+        crate::classic_sidebar::search(s)
+    };
     if !unified {
         search = search.child(row().key("sidebar-tools").w_full().gap(4.0).center_y()
             .child(row()
@@ -174,14 +179,15 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                 .radius(8.0)
                 .center_y()
                 .role("button")
-                .label("Sidebar view: Recent, Projects, or Team")
+                .label(format!("Sidebar view: {}", crate::session_nav::view_name(s)))
                 .focusable(true)
+                .expanded(s.nav.view_menu)
                 .hover(t.active())
-                .on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open)
+                .on_press(|s: &mut State| s.nav.view_menu = !s.nav.view_menu)
                 .child(text(crate::session_nav::view_name(s)).font(theme::body_medium_13()).color(t.text_2))
                 .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)))
             .child(el().grow(1.0))
-            .child(icon_button("filter", icons::FILTER, "Filters", t.muted, t).on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open))
+            .child(icon_button("filter", icons::FILTER, "Filters", if s.nav.quick.is_some() || !s.nav.hide.is_empty() { t.accent } else { t.muted }, t).on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open))
             .child(icon_button("select-sessions", icons::CHECK_SQUARE, if s.nav.selecting { "Finish selecting sessions" } else { "Select sessions for bulk actions" }, t.muted, t).on_press(|s: &mut State| { s.nav.selecting = !s.nav.selecting; if !s.nav.selecting { s.nav.selection.clear(); } })));
     }
     let top = if unified { unified_navigation(s) } else { el() };
@@ -222,7 +228,13 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                         Some(ListItem::Tail) => tail(s),
                         None => el(),
                     },
-                ),
+                )
+                .virtual_row_heights(|s: &State, i| match crate::session_nav::items(s).get(i) {
+                    Some(ListItem::Session(_)) => ROW_H,
+                    Some(ListItem::Tail) => [crate::session_nav::tail_counts(s).snoozed, crate::session_nav::tail_counts(s).settled, crate::session_nav::tail_counts(s).archived].into_iter().filter(|count| *count > 0).count() as f32 * 28.0,
+                    Some(_) => HEAD_H,
+                    None => 0.0,
+                }),
         )
     };
     let footer = row()
@@ -263,6 +275,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .gap(8.0)
         .child(head)
         .child(search)
+        .child(if !unified && !s.nav.query.text.trim().is_empty() && count == 0 { crate::classic_sidebar::empty(s) } else { el() })
         .child(top)
         .child(heading)
         .child(if let Some(bar) = crate::browse_ui::bulk_bar(s) { bar } else { el() })
@@ -285,35 +298,48 @@ fn agent_chip(s: &State) -> El {
         return row().key("agent-app").h(32.0).px(8.0).center_y().child(icon("agent-mark", icons::SPARK, 16.0, t.accent)).child(el().w(8.0)).child(text("awui").font(theme::title()).color(t.text));
     }
     let name = s.harnesses.iter().find(|h| h.id == s.nav.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| crate::inbox::harness_name(&s.nav.harness).to_string());
-    row()
+    let chip = row()
         .key("agent-switch")
-        .role("button")
-        .label(format!("Choose harness: {name}"))
-        .expanded(s.nav.harness_menu)
-        .focusable(true)
         .h(32.0)
         .px(8.0)
         .gap(7.0)
         .radius(8.0)
         .center_y()
+        .child(icon("agent-mark", icons::SPARK, 16.0, harness_hue(s, &s.nav.harness)))
+        .child(text(name.clone()).font(theme::title()).color(t.text).truncate())
+        .child(icon("agent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    if harnesses(s).len() == 1 {
+        return chip.role("text").label(format!("Harness: {name}"));
+    }
+    chip.role("button")
+        .label(format!("Harness: {name}"))
+        .description("Filters the list; new chats start with this agent.")
+        .expanded(s.nav.harness_menu)
+        .focusable(true)
         .hover(t.hover())
         .on_press(|s: &mut State| s.nav.harness_menu = !s.nav.harness_menu)
-        .child(icon("agent-mark", icons::SPARK, 16.0, t.accent))
-        .child(text(name).font(theme::title()).color(t.text).truncate())
-        .child(icon("agent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
 }
 
 /// Scope the classic list and new chat to one harness, as the web's HarnessMenu does.
 pub(crate) fn harness_menu(s: &State) -> El {
     let t = &s.theme;
-    let mut menu = crate::menus_ui::popup(t, "sidebar-harness-menu", "agent-switch", 252.0).child(row().key("harness-menu-title").w_full().px(10.0).py(6.0).child(text("Choose an agent").font(theme::heading()).color(t.text)));
+    let mut menu = crate::menus_ui::popup(t, "sidebar-harness-menu", "agent-switch", 252.0)
+        .role("listbox").label("Harness").focus_group()
+        .child(col().key("harness-menu-title").w_full().px(10.0).py(6.0).gap(4.0)
+            .child(text("Harness").font(theme::heading()).color(t.text))
+            .child(text("Filters the list; new chats start with this agent.").font(theme::subline()).color(t.muted).wrap()));
     for harness in harnesses(s).into_iter().filter(|h| h.enabled != Some(false)) {
         let id = harness.id.clone();
         let reason = if !harness.available { harness.reason.clone().unwrap_or_else(|| "Not available".into()) } else { String::new() };
-        let version = if reason.is_empty() { harness.version.clone().unwrap_or_default() } else { reason.clone() };
-        menu = menu.child(crate::menus_ui::item(t, format!("harness-option-{id}"), &harness.display_name, &version, id == s.nav.harness, move |s: &mut State| {
-            if harness.available { crate::session_nav::choose_harness(s, &id); }
-        }));
+        let note = if reason.is_empty() { harness.version.clone().unwrap_or_default() } else { reason };
+        let pick = id.clone();
+        menu = menu.child(row().key(format!("harness-option-{id}")).role("option").label(harness.display_name.clone()).description(note.clone())
+            .w_full().h(36.0).px(10.0).gap(8.0).radius(8.0).center_y().focusable(harness.available).disabled(!harness.available)
+            .fill(if id == s.nav.harness { t.accent.alpha(0.14) } else { rune::Color::TRANSPARENT }).hover(if harness.available { t.hover() } else { rune::Color::TRANSPARENT })
+            .focus_selected(id == s.nav.harness).on_press(move |s: &mut State| { if harness.available { crate::session_nav::choose_harness(s, &pick); } })
+            .child(text(harness.display_name).font(theme::body_medium_13()).color(if id == s.nav.harness { t.accent } else { t.text }).truncate())
+            .child(el().grow(1.0)).child(text(note).font(theme::label()).color(t.muted).truncate().max_w(108.0))
+            .child(if id == s.nav.harness { icon("harness-check", icons::CHECK, 13.0, t.accent) } else { el() }));
     }
     rune_kit::popover::anchored(&s.kit, menu, "agent-switch", rune_kit::Placement::BottomStart, 8.0)
 }

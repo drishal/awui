@@ -26,7 +26,7 @@ fn badge_sized(t: &crate::theme::Theme, name: &str, size: f32, radius: f32, font
 
 /// A harness's hue: the accent token the server gave it (`HarnessStatus.accent`, by its place in the configured list), as this
 /// theme has it. The web's `--rare` and `--brown` have no Rune token, so they borrow the nearest hue the theme does have.
-fn harness_hue(s: &State, id: &str) -> Color {
+pub(crate) fn harness_hue(s: &State, id: &str) -> Color {
     let t = &s.theme;
     match s.harnesses.iter().find(|h| h.id == id).map(|h| h.accent.as_str()) {
         Some("link") => t.link,
@@ -76,33 +76,45 @@ fn host_of(s: &State, r: &Row) -> Option<(String, bool)> {
     linked.then(|| (data.map(|d| d.this_computer.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "This computer".into()), true))
 }
 
-/// The second line's end: the age, or the state's own word (the avatar carries the ring, so no icon or dot repeats it here).
-/// Once a computer is linked the slot leads with the computer's name, muted, a middle dot, then the age or the word; an
-/// offline computer's slot is a hollow dot and "Desk offline" in place of the age.
+/// The second line's end: the age, elapsed run time, or the same one state word the web puts here.
+/// Once a computer is linked its name leads the slot; offline replaces the age but not attention words.
 fn status(s: &State, r: &Row) -> (String, El) {
     let t = &s.theme;
     let hue = harness_hue(s, &r.harness_id);
-    let (word, end) = match r.state {
-        RowState::Working => ("working", text("Working").key("end").font(theme::meta()).color(srgb_mix(hue, t.text, 0.18))),
-        RowState::Asking => ("needs you", text("Needs you").key("end").font(theme::meta_strong()).color(srgb_mix(t.warn, t.text, 0.15))),
-        RowState::Done => ("done", text(r.time.as_str()).key("end").font(theme::meta()).color(t.muted)),
-        RowState::Idle => ("idle", text(r.time.as_str()).key("end").font(theme::meta()).color(t.muted)),
+    let now = crate::wall_ms();
+    let detail = r.detail.as_ref();
+    let working = detail.map(|session| awui_view::session_groups::is_working(session.status.as_ref())).unwrap_or(r.state == RowState::Working);
+    let model = detail.map(|session| awui_view::session_state::row_state(session, &awui_view::session_state::RowStateOptions { working, show_harness:true, now:Some(now as i64), ..Default::default() }));
+    let word = model.as_ref().and_then(|model| model.word.as_ref()).map(|word| word.text.clone()).or_else(|| match r.state { RowState::Working if working => Some("Working".into()), RowState::Asking => Some("Needs you".into()), _ => None });
+    let elapsed = detail.and_then(|session| awui_view::session_state::run_elapsed(session, now));
+    let quiet = word.is_none();
+    let text_age = if working && elapsed.is_some() { elapsed.unwrap_or_else(|| r.time.clone()) } else { r.time.clone() };
+    let (word_style, word_color) = match model.as_ref().and_then(|model| model.word.as_ref()).map(|word| word.tone.as_str()) {
+        Some("ok") => (theme::meta_strong(), srgb_mix(t.ok, t.text, 0.15)),
+        Some("warn") => (theme::meta_strong(), srgb_mix(t.warn, t.text, 0.15)),
+        _ => (theme::meta_strong(), srgb_mix(hue, t.text, 0.18)),
     };
-    let Some((host, online)) = host_of(s, r) else { return (word.into(), end) };
-    let quiet = matches!(r.state, RowState::Done | RowState::Idle);
+    let end = if let Some(word) = word.clone() { text(word).key("end").font(word_style).color(word_color) }
+        else { text(text_age.clone()).key("end").font(if working { theme::meta_strong() } else { theme::meta() }).color(if working { t.text_2 } else { t.muted }) };
+    let label = word.unwrap_or_else(|| if working { "working" } else { "idle" }.into());
+    let empty_age = quiet && text_age.is_empty();
+    let lifecycle = model.as_ref().and_then(|model| model.glyph.as_ref());
+    let end = row().key("status-end").gap(6.0).center_y().child(if let Some(glyph) = lifecycle {
+        let diamond = glyph.kind != "parked";
+        el().key("lifecycle-mark").size(6.0, 6.0).radius(if diamond { 1.0 } else { 3.0 }).rotate(if diamond { std::f32::consts::FRAC_PI_4 } else { 0.0 }).fill(if glyph.kind == "handover" { rune::Color::TRANSPARENT } else { t.muted }).border(if glyph.kind == "handover" { 1.0 } else { 0.0 }, t.muted).label(glyph.label.clone()).role("img")
+    } else { el() }).child(end);
+    let Some((host, online)) = host_of(s, r) else { return (label, end) };
     let host_text = |words: String| text(words).key("end-host").font(theme::meta()).color(t.muted).truncate().min_w(0.0);
     let mut slot = row().key("end-slot").gap(4.0).center_y().min_w(0.0).max_w(160.0);
     if !online {
-        // A hollow dot, inside the row's padding with the words, says the computer is gone; the words say it too.
         let words = awui_view::computers::age_slot(&host, "", false);
         slot = slot.child(el().key("offline-dot").size(6.0, 6.0).radius(3.0).border(1.0, t.muted)).child(host_text(words.clone()));
         if !quiet { slot = slot.child(text("·").font(theme::meta()).color(t.faint())).child(end); }
-        return (format!("{word}, {words}"), slot);
+        return (format!("{label}, {words}"), slot);
     }
-    // The hostname truncates first; the age or the state word after it never does.
     slot = slot.child(host_text(host.clone()));
-    if !(quiet && r.time.is_empty()) { slot = slot.child(text("·").font(theme::meta()).color(t.faint())).child(end); }
-    (format!("{word}, on {host}"), slot)
+    if !empty_age { slot = slot.child(text("·").font(theme::meta()).color(t.faint())).child(end); }
+    (format!("{label}, on {host}"), slot)
 }
 
 fn selection_checkbox(s: &State, index: usize) -> El {
@@ -123,7 +135,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     // The ⋯ is for the pointer: it fades in over a hovered or menu-open row and is out of the tab order while it is not drawn
     // (Shift+F10 on the row opens the same menu). It keeps its 28px (4px past the text, the row's 10px gap pulled in by 6), so a row never reflows on hover.
     let shown = s.nav.hover == Some(index) || s.nav.row_menu == Some(index);
-    let project = r.subtitle.split(" · ").next().unwrap_or_default();
+    let project = r.subtitle.split(" · ").last().unwrap_or_default();
     let mut line = row()
         .key(format!("session-{marker_position}"))
         .w_full()
