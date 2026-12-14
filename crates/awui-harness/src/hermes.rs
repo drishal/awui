@@ -1751,6 +1751,10 @@ pub struct HermesAdapter {
     pub args: Vec<String>,
     /// The profile home this adapter drives; unset means HERMES_HOME or `~/.hermes` at call time.
     pub home_override: Option<PathBuf>,
+    /// The server's resolved home folder, so the profile does not come from the process's HOME.
+    home: PathBuf,
+    /// The profile home from the server's environment (`HERMES_HOME`), expanded under `home`.
+    hermes_home: Option<PathBuf>,
     env: awui_core::user_config::EnvMap,
     direct: bool,
     verdict: Arc<Mutex<Option<(Instant, String, GatewayVerdict)>>>,
@@ -1761,6 +1765,8 @@ impl HermesAdapter {
     /// The launcher `hermes`, with the stdio child `python -m tui_gateway.entry`.
     pub fn new() -> HermesAdapter {
         let program = std::env::var("HERMES_PYTHON").ok().filter(|bin| !bin.is_empty()).unwrap_or_else(|| "python3".to_string());
+        let home = std::env::var("HOME").ok().filter(|dir| !dir.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let hermes_home = std::env::var("HERMES_HOME").ok().filter(|dir| !dir.trim().is_empty()).map(|dir| awui_core::platform::expand_home(&dir, &home));
         HermesAdapter {
             id: "hermes".to_string(),
             display_name: "Hermes".to_string(),
@@ -1768,6 +1774,8 @@ impl HermesAdapter {
             program,
             args: vec!["-m".to_string(), "tui_gateway.entry".to_string()],
             home_override: None,
+            home,
+            hermes_home,
             env: Default::default(),
             direct: false,
             verdict: Arc::new(Mutex::new(None)),
@@ -1787,6 +1795,15 @@ impl HermesAdapter {
             adapter.launcher = command;
         }
         if let Some(launch) = launch { adapter.env = launch.env.clone(); }
+        adapter
+    }
+
+    /// The registry's launch: the server's own HOME and HERMES_HOME decide the profile home,
+    /// never the process the server runs in.
+    pub fn with_launch_in(launch: Option<&awui_core::user_config::LaunchSetting>, home: &Path, hermes_home: Option<&str>) -> HermesAdapter {
+        let mut adapter = Self::with_launch(launch);
+        adapter.home = home.to_path_buf();
+        adapter.hermes_home = hermes_home.filter(|dir| !dir.trim().is_empty()).map(|dir| awui_core::platform::expand_home(dir, home));
         adapter
     }
 
@@ -1813,9 +1830,7 @@ impl HermesAdapter {
 
     fn home(&self) -> PathBuf {
         if let Some(home) = &self.home_override { return home.clone(); }
-        let home = std::env::var("HERMES_HOME").ok().filter(|home| !home.trim().is_empty()).map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".hermes"));
-        awui_core::platform::expand_home(&home.to_string_lossy(), Path::new("/")) .pipe(|path| if path.is_absolute() { path } else { home })
+        self.hermes_home.clone().unwrap_or_else(|| self.home.join(".hermes"))
     }
 
     fn verdict(&self, home: &Path, fresh: bool) -> GatewayVerdict {
@@ -2015,7 +2030,7 @@ impl Adapter for HermesAdapter {
             accent: "orange".to_string(),
         };
         let home = self.home();
-        status.overrides.insert("HERMES_HOME".to_string(), json!(if std::env::var("HERMES_HOME").ok().is_some_and(|value| !value.trim().is_empty()) { "set" } else { "unset" }));
+        status.overrides.insert("HERMES_HOME".to_string(), json!(if self.hermes_home.is_some() { "set" } else { "unset" }));
         if self.direct {
             return status;
         }
@@ -2131,6 +2146,8 @@ impl Adapter for HermesAdapter {
             program: self.program.clone(),
             args: self.args.clone(),
             home_override: self.home_override.clone(),
+            home: self.home.clone(),
+            hermes_home: self.hermes_home.clone(),
             env: self.env.clone(),
             direct: self.direct,
             verdict: self.verdict.clone(),
@@ -2767,6 +2784,19 @@ mod tests {
         assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 15_000));
         assert_eq!(chat.snapshot()["queue"], json!({ "steering": [], "followUp": [] }));
         chat.dispose("test");
+    }
+
+    #[test]
+    fn a_registry_home_and_environment_name_the_profile_not_the_process() {
+        let server_home = Path::new("/tmp/awui-server-home");
+        let plain = HermesAdapter::with_launch_in(None, server_home, None);
+        assert_eq!(plain.home(), server_home.join(".hermes"));
+        assert_eq!(plain.status().overrides.get("HERMES_HOME").and_then(Value::as_str), Some("unset"));
+        let named = HermesAdapter::with_launch_in(None, server_home, Some("~/hermes-profile"));
+        assert_eq!(named.home(), server_home.join("hermes-profile"));
+        assert_eq!(named.status().overrides.get("HERMES_HOME").and_then(Value::as_str), Some("set"));
+        let absolute = HermesAdapter::with_launch_in(None, server_home, Some("/srv/hermes"));
+        assert_eq!(absolute.home(), Path::new("/srv/hermes"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
