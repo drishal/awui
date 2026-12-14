@@ -327,6 +327,8 @@ struct State {
     mention_seed: String,
     /// A fixture-only hint that the in-flight run can be steered/followed-up (a real session answers from its record).
     fixture_steer: bool,
+    /// A scene's one-shot scroll into view (a row below the Settings fold brought into its still), drained by poll.
+    scene_scroll: Option<String>,
     /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
     player: feed::Player,
     /// The tool card's body is open.
@@ -628,6 +630,7 @@ impl State {
             composer: Default::default(),
             recall: None,
             fixture_steer: false,
+            scene_scroll: None,
             mention: Default::default(),
             mention_seed: String::new(),
             player: feed::Player::new(),
@@ -2706,6 +2709,10 @@ fn open_beside(s: &mut State) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.take_operations(tx);
+    // A scene may name one control below the fold to bring into view for its still.
+    if let Some(key) = s.scene_scroll.take() {
+        tx.scroll_into_view_in("settings-pane", key);
+    }
     if let Some((_, _, at)) = s.sidebar_anim {
         if millis_now().saturating_sub(at) >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
     }
@@ -3648,6 +3655,11 @@ fn scene_remote_delegate(s: &mut State) {
             }
         }
     }
+}
+
+/// The grant vocabulary the Invitations scenes show (the server's fixed list, in its order).
+fn inv_grants() -> Vec<String> {
+    crate::invitations_ui::GRANT_LABEL.iter().map(|(id, _)| (*id).to_string()).collect()
 }
 
 /// Settings open on Computers with the sample list: what the `settings-computers` and `pairing-*` scenes start from.
@@ -4688,6 +4700,67 @@ fn main() {
                 scene_computers(s);
                 pairing_ui::open(s);
                 s.computers.pairing.linked = Some(fixture::desk());
+            }),
+            ("settings-invites", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = settings_ui::section_at("invites");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+                s.invitations.loaded = true;
+                s.invitations.name = rune::TextEdit::new("Studio phone");
+                s.invitations.list = Some(awui_api::invite::InvitesReply {
+                    invites: vec![
+                        awui_api::invite::Invite { id: "inv-b".into(), name: "Phone (read-only)".into(), grants: vec!["chat.read".into()], created_at: 2 },
+                        awui_api::invite::Invite { id: "inv-a".into(), name: "Laptop".into(), grants: vec!["chat.read".into(), "chat.write".into()], created_at: 1 },
+                    ],
+                    all: inv_grants(),
+                });
+                s.invitations.issued = Some("http://127.0.0.1:4783/login?invite=inv-b&key=shown-once".into());
+            }),
+            ("settings-desktop", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = settings_ui::section_at("desktop");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+            }),
+            ("settings-profiles", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = settings_ui::section_at("agents");
+                s.settings.draft = Some(settings_ui::sample_draft_with(0));
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.values.orchestration_roles.clear();
+                    d.values.harness_instances.clear();
+                    d.values.agent_profiles = vec![
+                        serde_json::json!({ "name": "reviewer", "harness": "omp", "model": "acme/mini", "thinking": "high", "permissionMode": "plan", "note": "Read only; cite file:line." }),
+                        serde_json::json!({ "name": "implementer", "harness": "claude", "permissionMode": "acceptEdits" }),
+                    ];
+                    // The scene stands for what the server holds: the shown draft is the saved baseline, so no
+                    // unsaved bar appears in the still.
+                    let server = d.view().server;
+                    d.saved(server, None);
+                }
+                s.settings.reseed();
+                s.scene_scroll = Some("profile-add".into());
+            }),
+            ("settings-computers-approvals", |s| {
+                scene_computers(s);
+                if let Some(d) = s.computers.data.as_mut() {
+                    d.approvals = vec![
+                        awui_api::PendingApproval { id: "ask-1".into(), computer: Some("Laptop".into()), summary: Some("run `npm test` in /workspace/demo".into()), expires_at: Some((crate::wall_ms() / 1000.0).floor() as i64 * 1000 + 12 * 60_000), ..Default::default() },
+                        awui_api::PendingApproval { id: "ask-2".into(), computer: Some("Lab".into()), capability: Some("terminal".into()), expires_at: Some((crate::wall_ms() / 1000.0).floor() as i64 * 1000 + 45_000), ..Default::default() },
+                    ];
+                }
+            }),
+            ("settings-search", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+                s.settings.search = rune::TextEdit::new("port");
+                settings_ui::search_changed(s);
             }),
             ("settings-instances", |s| {
                 s.load_fixture("showcase");
