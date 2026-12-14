@@ -17,6 +17,8 @@ mod mention_ui;
 mod context_ui;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod agents_runtime_tests;
 mod context_details;
 mod effort;
 mod fixture;
@@ -43,6 +45,9 @@ mod computers_ui;
 mod remote_ui;
 mod pairing_ui;
 mod settings_ui;
+mod agents_ui;
+mod acp_ui;
+mod awui_harness_ui;
 mod connectors_ui;
 mod shortcuts_ui;
 mod usage_ui;
@@ -434,6 +439,12 @@ struct State {
     settings_rx: Option<std::sync::mpsc::Receiver<settings_ui::SettingsMsg>>,
     /// Connector reads may finish after Settings Save; they own no editable settings state.
     mcp_rx: Option<std::sync::mpsc::Receiver<settings_ui::McpRead>>,
+    /// Settings → Agents' Check again: the harness asked, and its fresh row or why the ask failed.
+    check_rx: Option<std::sync::mpsc::Receiver<(String, Result<awui_client::HarnessStatus, String>)>>,
+    /// Settings → Awui harness: the provider read or save (only one at a time).
+    awui_rx: Option<std::sync::mpsc::Receiver<awui_harness_ui::Reply>>,
+    /// Settings → ACP agents: the Add form's registry read, and each saved agent's Test.
+    acp_rx: Option<std::sync::mpsc::Receiver<acp_ui::Reply>>,
     /// The tool-card Test's answer, while one is out.
     probe_rx: Option<std::sync::mpsc::Receiver<Result<awui_api::NormalizerProbe, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
@@ -664,6 +675,9 @@ impl State {
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
             settings_rx: None,
             mcp_rx: None,
+            check_rx: None,
+            awui_rx: None,
+            acp_rx: None,
             probe_rx: None,
             github: github_ui::GithubState::default(),
             github_rx: None,
@@ -1167,6 +1181,104 @@ impl State {
         });
     }
 
+    /// Ask one harness again (Settings → Agents' Check again). The server's own probe answers; the row
+    /// takes its fresh status, and a failure stays under that row. A window with no server cannot ask.
+    fn check_harness(&mut self, id: &str) {
+        if self.settings.checking.is_some() {
+            return;
+        }
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings.check_error = Some((id.to_string(), "This window has no server to ask.".into()));
+            return;
+        };
+        self.settings.checking = Some(id.to_string());
+        self.settings.check_error = None;
+        let asked = id.to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.check_rx = Some(rx);
+        std::thread::spawn(move || {
+            let answer = client.harness_check(&asked).map_err(|e| e.to_string());
+            let _ = tx.send((asked, answer));
+        });
+    }
+
+    /// Read the Awui harness's own provider settings (Settings → Awui harness). Keys never come back;
+    /// the server answers only whether each provider has one.
+    fn load_awui_settings(&mut self) {
+        if self.awui_rx.is_some() {
+            return;
+        }
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings.awui.error = Some("This window has no server to read the Awui harness's providers from.".into());
+            return;
+        };
+        self.settings.awui.busy = true;
+        self.settings.awui.error = None;
+        self.settings.awui.saved = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.awui_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(awui_harness_ui::Reply::Loaded(client.awui_settings().map_err(|e| e.to_string())));
+        });
+    }
+
+    /// Save the Awui providers and, when the toggle changed, the Pi-login share. The server answers the
+    /// new snapshot; a blank key it kept stays blank here and still says it is set.
+    fn save_awui_settings(&mut self) {
+        if self.settings.awui.busy || self.settings.awui.snapshot.is_none() {
+            return;
+        }
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings.awui.error = Some("This window has no server to save the Awui providers to.".into());
+            return;
+        };
+        let body = self.settings.awui.request_body();
+        self.settings.awui.busy = true;
+        self.settings.awui.error = None;
+        self.settings.awui.saved = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.awui_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(awui_harness_ui::Reply::Saved(client.save_awui_settings(&body).map_err(|e| e.to_string())));
+        });
+    }
+
+    /// Read the ACP Registry once for the Add form. The server owns the fetch, its cache and its bounds.
+    fn load_acp_registry(&mut self) {
+        if self.settings.acp.loading {
+            return;
+        }
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings.acp.registry_error = Some("This window has no server to read the ACP Registry from.".into());
+            return;
+        };
+        self.settings.acp.loading = true;
+        self.settings.acp.registry_error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.acp_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(acp_ui::Reply::Registry(client.acp_registry().map_err(|e| e.to_string())));
+        });
+    }
+
+    /// One saved ACP agent's handshake probe. The answer carries no path, token or stderr.
+    fn test_acp_agent(&mut self, id: &str) {
+        if self.settings.acp.testing.is_some() {
+            return;
+        }
+        let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings.acp.tests.insert(id.to_string(), Err("This window has no server to test with.".into()));
+            return;
+        };
+        let asked = id.to_string();
+        self.settings.acp.testing = Some(asked.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.acp_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(acp_ui::Reply::Tested(asked.clone(), client.acp_test(&asked).map_err(|e| e.to_string())));
+        });
+    }
+
     /// Send only what the draft changed. The server's answer is the new baseline, or its refusal stays beside Save.
     fn save_settings(&mut self) {
         let st = &mut self.settings;
@@ -1180,6 +1292,9 @@ impl State {
         };
         let mut patch = draft.patch();
         // Instances before launches, as the web sends them: the server applies them first, so a new one's folder lands in its own entry.
+        if let Some(acp) = acp_ui::patch(&st.acp) {
+            patch["acpAgents"] = acp;
+        }
         if let Some(instances) = st.instances_patch() {
             patch["harnessInstances"] = instances;
         }
@@ -3078,6 +3193,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                         s.settings.draft = Some(draft);
                         s.settings.reseed();
                         s.settings.load_error = None;
+                        if settings_ui::on_awui_section(s) && s.settings.awui.snapshot.is_none() && !s.settings.awui.busy {
+                            s.load_awui_settings();
+                        }
                     }
                     settings_ui::SettingsMsg::Loaded(Err(error)) => s.settings.load_error = Some(error),
                     settings_ui::SettingsMsg::Saved(result) => {
@@ -3126,6 +3244,81 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.mcp_rx = None,
+        }
+    }
+    if let Some(rx) = &s.awui_rx {
+        match rx.try_recv() {
+            Ok(reply) => {
+                s.awui_rx = None;
+                s.settings.awui.busy = false;
+                let saved = matches!(reply, awui_harness_ui::Reply::Saved(_));
+                let result = match reply {
+                    awui_harness_ui::Reply::Loaded(result) | awui_harness_ui::Reply::Saved(result) => result,
+                };
+
+                match result {
+                    Ok(snapshot) => {
+                        s.settings.awui.adopt(snapshot);
+                        if saved {
+                            s.settings.awui.saved = true;
+                        }
+                    }
+                    Err(error) => s.settings.awui.error = Some(error.chars().take(512).collect::<String>()),
+                }
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                s.awui_rx = None;
+                s.settings.awui.busy = false;
+            }
+        }
+    }
+    if let Some(rx) = &s.acp_rx {
+        match rx.try_recv() {
+            Ok(reply) => {
+                s.acp_rx = None;
+                match reply {
+                    acp_ui::Reply::Registry(result) => {
+                        s.settings.acp.loading = false;
+                        match result {
+                            Ok(registry) => s.settings.acp.registry = Some(registry),
+                            Err(error) => s.settings.acp.registry_error = Some(error.chars().take(512).collect::<String>()),
+                        }
+                    }
+                    acp_ui::Reply::Tested(id, result) => {
+                        s.settings.acp.testing = None;
+                        s.settings.acp.tests.insert(id, result.map_err(|error| error.chars().take(512).collect::<String>()));
+                    }
+                }
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                s.acp_rx = None;
+                s.settings.acp.loading = false;
+            }
+        }
+    }
+    if let Some(rx) = &s.check_rx {
+        match rx.try_recv() {
+            Ok((id, answer)) => {
+                s.check_rx = None;
+                s.settings.checking = None;
+                match answer {
+                    Ok(status) => {
+                        s.settings.check_error = None;
+                        agents_ui::apply_status(s, status);
+                    }
+                    Err(error) => s.settings.check_error = Some((id, format!("Couldn't check it: {}", error.chars().take(512).collect::<String>()))),
+                }
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                s.check_rx = None;
+                s.settings.checking = None;
+            }
         }
     }
     if let Some(rx) = &s.probe_rx {
@@ -3355,6 +3548,29 @@ fn sample_files() -> serde_json::Value {
 fn harness_fixture(available: bool, id: &str, name: &str) -> awui_api::HarnessStatus {
     serde_json::from_value(serde_json::json!({"id":id,"displayName":name,"available":available,"accent":"blue","reason":if available { None::<String> } else { Some("Not connected in the recorded fixture".into()) },"capabilities":{"supportsHandoff":true,"supportsReadOnlyOpen":true,"supportsModelSelection":true,"supportsFork":true,"webOnly":id == "awui"}})).expect("known harness fixture")
 }
+
+/// Two saved ACP agents for the Settings still: the same shape `GET /api/settings` carries (names only).
+fn settings_acp_agents() -> Vec<awui_client::AcpAgentSettings> {
+    serde_json::from_value(serde_json::json!([
+        {"id":"gemini","name":"Gemini CLI","command":"gemini","args":["--acp"],"envNames":["GEMINI_API_KEY"],"authMethod":null},
+        {"id":"amp-acp","name":"Amp","command":"amp-acp","args":["--acp"],"envNames":[],"authMethod":null}
+    ]))
+    .expect("known ACP agent stills")
+}
+
+/// The Add form's registry still: entries with a launch here, and one the server would not offer.
+fn settings_acp_registry() -> awui_client::AcpRegistryResponse {
+    serde_json::from_value(serde_json::json!({
+        "source": "live",
+        "fetchedAt": "2026-12-14T09:00:00.000Z",
+        "agents": [
+            {"id":"fast-agent","name":"fast-agent","description":"A small coding agent over uvx","version":"0.10.66","license":"MIT","launch":{"kind":"uvx","command":"uvx","args":["fast-agent-acp==0.10.66"],"env":{"FAST_AGENT_MODEL":"codexplan"}}},
+            {"id":"gemini","name":"Gemini CLI","description":"Google's terminal agent, over the registry's npx entry","version":"0.20.1","launch":{"kind":"npx","command":"npx","args":["-y","@google/gemini-cli","--acp"],"env":{}}},
+            {"id":"amp","name":"Amp","description":"No launch for this platform","version":"1.2.3"}
+        ]
+    }))
+    .expect("known ACP registry still")
+}
 fn json_side(s: &mut State, _title: &str, json: &str) {
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
     s.side.record(&serde_json::from_str(json).expect("recorded side fixture"));
@@ -3428,7 +3644,7 @@ fn scene_remote_delegate(s: &mut State) {
 fn scene_computers(s: &mut State) {
     s.load_fixture("showcase");
     s.settings.open = true;
-    s.settings.section = 6;
+    s.settings.section = 8;
     s.settings.draft = Some(settings_ui::sample_draft());
     s.settings.reseed();
     computers_ui::set_data(s, fixture::computers());
@@ -3439,7 +3655,7 @@ fn scene_computers(s: &mut State) {
 fn scene_connectors(s: &mut State) {
     s.load_fixture("showcase");
     s.settings.open = true;
-    s.settings.section = 7;
+    s.settings.section = 6;
     s.settings.draft = Some(settings_ui::sample_draft());
     s.settings.reseed();
     s.settings.mcp = serde_json::from_value(serde_json::json!({
@@ -4324,10 +4540,44 @@ fn main() {
                 s.settings.open = true;
                 s.settings.section = 4;
                 s.settings.draft = Some(settings_ui::sample_draft());
-                s.settings.reseed();
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.set_harness_enabled("grok", false);
+                    d.move_harness(2, 1);
+                    d.harness_check_minutes = "15".into();
                 }
+                s.settings.reseed();
+            }),
+            ("settings-acp", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 5;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.values.acp_agents = settings_acp_agents();
+                }
+                s.settings.reseed();
+            }),
+            ("settings-acp-add", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 5;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.values.acp_agents = settings_acp_agents();
+                }
+                s.settings.reseed();
+                s.settings.acp.add_open = true;
+                s.settings.acp.registry = Some(settings_acp_registry());
+                s.settings.acp.add.name = rune::TextEdit::new("Antigravity");
+                s.settings.acp.add.line = rune::TextEdit::new("agy acp");
+            }),
+            ("settings-awui", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 10;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+                s.settings.awui = awui_harness_ui::AwuiState::sample();
             }),
             ("settings-launch", |s| {
                 s.load_fixture("showcase");
@@ -4445,14 +4695,14 @@ fn main() {
             ("settings-network", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 5;
+                s.settings.section = 7;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
             ("settings-access", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 8;
+                s.settings.section = 9;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.workspace_roots = vec!["~/projects".into(), "~/work/clients".into()];

@@ -32,10 +32,12 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("layout", "Layout", icons::SIDEBAR),
     ("tools", "Tool cards", icons::TOOL),
     ("agents", "Agents", icons::AGENTS),
+    ("acp", "ACP agents", icons::LINK),
+    ("connectors", "Connectors", icons::LINK),
     ("network", "Network and sign-in", icons::GLOBE),
     ("computers", "Computers", icons::MONITOR),
-    ("connectors", "Connectors", icons::LINK),
     ("access", "Folders and access", icons::FOLDER),
+    ("awui", "Awui harness", icons::SPARK),
 ];
 
 /// What the dialog keeps: whether it is open, the section, and the server's settings as a draft being edited. The
@@ -77,6 +79,13 @@ pub struct SettingsState {
     /// A server-filtered connector read; never configuration text, arguments, env or headers.
     pub mcp: Option<awui_view::mcp_inventory::McpInventory>,
     pub mcp_error: Option<String>,
+    /// The harness a Check again is out for, and the last ask's failure for its row.
+    pub checking: Option<String>,
+    pub check_error: Option<(String, String)>,
+    /// Settings → ACP agents: the rows being edited, the Add form and the registry read (`acp_ui`).
+    pub acp: crate::acp_ui::AcpState,
+    /// Settings → Awui harness: the last provider snapshot and the rows being edited (`awui_harness_ui`).
+    pub awui: crate::awui_harness_ui::AwuiState,
 }
 
 /// The draft's text values as the fields hold them. A list is one entry per line, as the web's textareas take it.
@@ -101,6 +110,7 @@ pub struct Fields {
     pub jev_key: TextEdit,
     pub cc_key: TextEdit,
     pub cf_token: TextEdit,
+    pub check_minutes: TextEdit,
 }
 
 impl Fields {
@@ -125,6 +135,7 @@ impl Fields {
             jev_key: TextEdit::default(),
             cc_key: TextEdit::default(),
             cf_token: TextEdit::default(),
+            check_minutes: TextEdit::new(d.harness_check_minutes.clone()),
         }
     }
 
@@ -136,6 +147,7 @@ impl Fields {
         d.normalizer_min_choice_probability = self.min_choice.text.clone();
         d.normalizer_min_noul = self.min_noul.text.clone();
         d.normalizer_timeout_ms = self.timeout.text.clone();
+        d.harness_check_minutes = self.check_minutes.text.clone();
         let v = &mut d.values;
         v.username = self.username.text.clone();
         v.workspace_roots = lines(&self.roots);
@@ -159,6 +171,7 @@ impl SettingsState {
         self.roles = self.draft.as_ref().map(|d| crate::roles_ui::seed(&d.values.orchestration_roles)).unwrap_or_default();
         self.role_open = None;
         self.add = Default::default();
+        self.acp.reseed(&self.draft.as_ref().map(|d| d.values.acp_agents.clone()).unwrap_or_default());
     }
 
     /// `harnessInstances` for Save, when the list changed.
@@ -169,12 +182,24 @@ impl SettingsState {
 
     /// The first reason Save must wait: an instance or a launch that cannot be saved.
     pub fn issue(&self) -> Option<String> {
-        crate::instances_ui::issue(&self.instances).or_else(|| crate::launch_ui::first_issue(&self.launches)).or_else(|| crate::roles_ui::issue(self))
+        crate::instances_ui::issue(&self.instances)
+            .or_else(|| crate::launch_ui::first_issue(&self.launches))
+            .or_else(|| crate::roles_ui::issue(self))
+            .or_else(|| self.draft.as_ref().and_then(|draft| {
+                let text = draft.harness_check_minutes.trim();
+                (!text.is_empty() && text.parse::<i64>().map_or(true, |minutes| !(0..=1440).contains(&minutes)))
+                    .then(|| "Check the agents every 0–1440 minutes (0 is never).".to_string())
+            }))
+            .or_else(|| crate::acp_ui::issue(&self.acp))
     }
 
     /// Whether Save has anything to send: the draft's own keys, a typed credential, or a launch.
     pub fn dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(SettingsDraft::dirty) || !self.secrets().is_empty() || self.launches.iter().any(crate::launch_ui::LaunchEdit::changed) || self.instances_patch().is_some()
+        self.draft.as_ref().is_some_and(SettingsDraft::dirty)
+            || !self.secrets().is_empty()
+            || self.launches.iter().any(crate::launch_ui::LaunchEdit::changed)
+            || self.instances_patch().is_some()
+            || crate::acp_ui::patch(&self.acp).is_some()
     }
 
     /// The credentials typed since the last read, as the patch names them (the web's `normalizerJevApiKey` and kin).
@@ -202,7 +227,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None }
+        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default() }
     }
 }
 
@@ -326,10 +351,13 @@ pub(crate) fn ruled(t: &Theme, key: String, body: El, last: bool) -> El {
 }
 
 /// A field changed: keep the port to digits (the web's `inputMode="numeric"` filter), then copy every field into the draft.
-fn sync(s: &mut State) {
+pub(crate) fn sync(s: &mut State) {
     let st = &mut s.settings;
     if st.fields.port.text.contains(|c: char| !c.is_ascii_digit()) {
         st.fields.port = TextEdit::new(st.fields.port.text.chars().filter(char::is_ascii_digit).collect::<String>());
+    }
+    if st.fields.check_minutes.text.contains(|c: char| !c.is_ascii_digit()) {
+        st.fields.check_minutes = TextEdit::new(st.fields.check_minutes.text.chars().filter(char::is_ascii_digit).collect::<String>());
     }
     if let Some(d) = st.draft.as_mut() {
         st.fields.apply(d);
@@ -346,11 +374,17 @@ fn input(edit: &TextEdit, label: &str, placeholder: &str, width: f32, get: fn(&m
 
 /// A list field: one entry per line, full width under its row's words.
 fn list(s: &State, key: &str, edit: &TextEdit, label: &str, placeholder: &str, get: fn(&mut State) -> &mut TextEdit) -> El {
+    list_enabled(s, key, edit, label, placeholder, false, get)
+}
+
+/// A list field that is read-only when the server owns it (the environment or a limited session).
+fn list_enabled(s: &State, key: &str, edit: &TextEdit, label: &str, placeholder: &str, read_only: bool, get: fn(&mut State) -> &mut TextEdit) -> El {
     TextArea::new(edit)
         .label(label.to_string())
         .placeholder(placeholder.to_string())
         .width(None)
         .auto_grow(2, 6)
+        .read_only(read_only)
         .on_edit(get)
         .on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
         .build(&s.kit)
@@ -413,6 +447,12 @@ fn switch(s: &State, key: &str, label: &str) -> El {
 /// to the chosen slot (the web's `glide()` on `--spring-indicator`); slots share one width, sized to the longest label, so
 /// the offset is known without measuring. Reduce Motion lands it in place.
 pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    segmented_enabled(t, key, options, chosen, true, on_pick)
+}
+
+/// A segmented choice that can be read-only (a server setting the environment or a limited session owns):
+/// it keeps its selected pill and dims, and takes no press or focus, as the web's disabled control does.
+pub(crate) fn segmented_enabled(t: &Theme, key: &str, options: &[&str], chosen: usize, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     let longest = options.iter().map(|o| o.chars().count()).max().unwrap_or(0) as f32;
     let slot = (longest * 7.4 + 24.0).ceil();
     let at = chosen.min(options.len().saturating_sub(1)) as f32;
@@ -430,7 +470,12 @@ pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, o
     for (i, name) in options.iter().enumerate() {
         let pick = on_pick.clone();
         let item_key = format!("{key}-{i}");
-        let mut b = el().key(item_key.clone()).role("button").label(name.to_string()).focusable(true).w(slot).h(28.0).radius(8.0).center().on_press(move |s: &mut State| pick(s, i));
+        let mut b = el().key(item_key.clone()).role("button").label(name.to_string()).focusable(enabled).w(slot).h(28.0).radius(8.0).center();
+        if enabled {
+            b = b.on_press(move |s: &mut State| pick(s, i));
+        } else {
+            b = b.opacity(0.5);
+        }
         if i != chosen {
             b = b.hover(t.hover());
         }
@@ -455,7 +500,12 @@ pub(crate) fn card(t: &Theme, rows: Vec<El>) -> El {
 
 /// A switch bound to the draft: `get` reads it off the view's values, `set` writes the new state.
 fn draft_switch(s: &State, on: bool, label: &str, set: impl Fn(&mut SettingsDraft, bool) + 'static) -> El {
-    crate::controls::switch(s, format!("switch-{label}"), on, label, move |s: &mut State| {
+    draft_switch_enabled(s, on, label, true, set)
+}
+
+/// A draft switch that can be read-only (a server setting the environment or a limited session owns).
+fn draft_switch_enabled(s: &State, on: bool, label: &str, enabled: bool, set: impl Fn(&mut SettingsDraft, bool) + 'static) -> El {
+    crate::controls::switch_enabled(s, format!("switch-{label}"), on, label, enabled, move |s: &mut State| {
         let next = !on;
         edit(s, |d| set(d, next));
     })
@@ -469,6 +519,12 @@ fn section(s: &State) -> El {
     }
     if key == "connectors" {
         return crate::connectors_ui::section(s);
+    }
+    if key == "acp" {
+        return crate::acp_ui::section(s);
+    }
+    if key == "awui" {
+        return crate::awui_harness_ui::section(s);
     }
     let (view, _live) = view_of(s);
     let values = view.values();
@@ -588,7 +644,10 @@ fn section(s: &State) -> El {
                 ),
             ]
         }
-        "layout" => vec![
+        "layout" => {
+            let editable = view.editable && view.writable;
+            let herdr_locked = !editable || view.env_overrides.iter().any(|name| name == "herdr");
+            vec![
             setting_row(
                 t,
                 "autocollapse".into(),
@@ -602,38 +661,16 @@ fn section(s: &State) -> El {
                 "herdr".into(),
                 "Work with herdr",
                 "Mark the sessions open in its panes, and let atui in a pane report its chats.",
-                draft_switch(s, values.herdr, "Work with herdr", |d, on| d.values.herdr = on),
+                draft_switch_enabled(s, values.herdr, "Work with herdr", !herdr_locked, |d, on| d.values.herdr = on),
                 true,
             ),
-        ],
+            ]},
         "agents" => {
+            // The launch editor is the machine's to edit; the list itself follows the form's own editable.
             let editable = view.server.launch_editable.unwrap_or(view.editable);
-            view.harnesses
-                .iter()
-                .map(|h| {
-                    let id = h.id.clone();
-                    // A harness the server did not find can still be switched, but its line says why it will not start.
-                    let switch = draft_switch(s, h.enabled, &h.name, move |d, on| {
-                        d.set_harness_enabled(&id, on);
-                    });
-                    let hint = if h.available { format!("{} · {}", h.id, h.detail) } else { format!("{} · {}", h.id, if h.detail.is_empty() { "not installed" } else { &h.detail }) };
-                    let launch = s.settings.launches.iter().position(|l| l.saved.id == h.id);
-                    let open = launch.is_some() && s.settings.launch_open.as_deref() == Some(h.id.as_str());
-                    let mut control = row().gap(8.0).center_y();
-                    if launch.is_some() {
-                        let id = h.id.clone();
-                        let gear = icon_button(format!("launch-gear-{}", h.id), icons::SETTINGS, &format!("{} launch", h.name), if open { t.text } else { t.muted }, t)
-                            .on_press(move |s: &mut State| s.settings.launch_open = if s.settings.launch_open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) });
-                        control = control.child(gear);
-                    }
-                    let line = row().w_full().min_h(ROW_H).px(16.0).py(10.0).gap(16.0).center_y().child(row_text(t, &h.name, &hint).grow(1.0).min_w(0.0)).child(control.child(switch));
-                    // The editor unfurls under its row: the row grows on the spring and the body fades in over it.
-                    let mut body = col().w_full().growth(GrowthSpec::default()).child(line);
-                    if let (true, Some(li)) = (open, launch) {
-                        body = body.child(crate::launch_ui::editor(s, li, &h.name, editable));
-                    }
-                    ruled(t, format!("agent-{}", h.id), body, false)
-                })
+            let launch_editable = editable;
+            crate::agents_ui::agent_rows(s, view.editable && view.writable, launch_editable)
+                .into_iter()
                 .chain(std::iter::once(stack_row(
                     t,
                     "instances-row".into(),
@@ -815,6 +852,9 @@ fn section(s: &State) -> El {
         }
         "network" => {
             let everywhere = values.host.as_str() == "0.0.0.0";
+            let editable = view.editable && view.writable;
+            let overridden = |key: &str| view.env_overrides.iter().any(|name| name == key);
+            let field = |key: &str| !editable || overridden(key);
             let f = &s.settings.fields;
             let has_password = view.remote_sign_in.has_password;
             let removing = s.settings.draft.as_ref().is_some_and(|d| d.remove_password);
@@ -824,19 +864,19 @@ fn section(s: &State) -> El {
                     "host".into(),
                     "Listen on",
                     if everywhere { "Every network this machine is on (0.0.0.0); other devices sign in." } else { "This machine only (127.0.0.1): no sign-in needed here." },
-                    segmented(t, "host-pick", &["This machine", "All networks"], usize::from(everywhere), |s, i| {
+                    segmented_enabled(t, "host-pick", &["This machine", "All networks"], usize::from(everywhere), !field("host"), |s, i| {
                         edit(s, |d| d.values.host = if i == 1 { awui_client::ListenHost::Everywhere } else { awui_client::ListenHost::Loopback });
                     }),
                     false,
                 ),
                 setting_row(t, "address".into(), "Address", "Where this server answers now.", value(t, &view.listen_address), false),
-                setting_row(t, "port".into(), "Port", "", input(&f.port, "Port", "4783", 96.0, |s| &mut s.settings.fields.port).build(&s.kit).key("field-port"), false),
+                setting_row(t, "port".into(), "Port", "", input(&f.port, "Port", "4783", 96.0, |s| &mut s.settings.fields.port).read_only(field("port")).build(&s.kit).key("field-port").opacity(if field("port") { 0.55 } else { 1.0 }), false),
                 setting_row(
                     t,
                     "username".into(),
                     "Username",
                     "For signing in from other devices.",
-                    input(&f.username, "Username", "", 220.0, |s| &mut s.settings.fields.username).build(&s.kit).key("field-username"),
+                    input(&f.username, "Username", "", 220.0, |s| &mut s.settings.fields.username).read_only(field("username")).build(&s.kit).key("field-username").opacity(if field("username") { 0.55 } else { 1.0 }),
                     false,
                 ),
                 setting_row(
@@ -846,20 +886,20 @@ fn section(s: &State) -> El {
                     if has_password { "Set. Type a new one to change it." } else { "Not set." },
                     input(&f.password, "Password", if has_password { "••••••••" } else { "Not set" }, 220.0, |s| &mut s.settings.fields.password)
                         .secure()
-                        .read_only(removing)
+                        .read_only(field("hasPassword") || removing)
                         .build(&s.kit)
                         .key("field-password")
-                        .opacity(if removing { 0.5 } else { 1.0 }),
+                        .opacity(if field("hasPassword") || removing { 0.5 } else { 1.0 }),
                     !has_password,
                 ),
             ];
-            if has_password {
+            if has_password && !overridden("hasPassword") {
                 rows.push(setting_row(
                     t,
                     "remove-password".into(),
                     "Remove the password from config.yml",
                     "Other devices can no longer sign in with it.",
-                    crate::controls::switch(s, "switch-remove-password".into(), removing, "Remove the password from config.yml", move |s: &mut State| {
+                    crate::controls::switch_enabled(s, "switch-remove-password".into(), removing, "Remove the password from config.yml", editable, move |s: &mut State| {
                         s.settings.fields.password = TextEdit::new("");
                         edit(s, |d| {
                             d.remove_password = !removing;
@@ -873,14 +913,16 @@ fn section(s: &State) -> El {
         }
         _ => {
             let f = &s.settings.fields;
+            let editable = view.editable && view.writable;
+            let overridden = |key: &str| view.env_overrides.iter().any(|name| name == key);
             vec![
-                stack_row(t, "roots".into(), "Workspace roots", "The folders projects may be opened in.", list(s, "field-roots", &f.roots, "Workspace roots", "Your home folder", |s| &mut s.settings.fields.roots), false),
+                stack_row(t, "roots".into(), "Workspace roots", "The folders projects may be opened in.", list_enabled(s, "field-roots", &f.roots, "Workspace roots", "Your home folder", !editable || overridden("workspaceRoots"), |s| &mut s.settings.fields.roots).opacity(if !editable || overridden("workspaceRoots") { 0.6 } else { 1.0 }), false),
                 stack_row(
                     t,
                     "hosts".into(),
                     "Allowed hosts",
                     "Names this server answers to besides localhost.",
-                    list(s, "field-hosts", &f.hosts, "Allowed hosts", "e.g. machine.tailnet.ts.net", |s| &mut s.settings.fields.hosts),
+                    list_enabled(s, "field-hosts", &f.hosts, "Allowed hosts", "e.g. machine.tailnet.ts.net", !editable || overridden("allowedHosts"), |s| &mut s.settings.fields.hosts).opacity(if !editable || overridden("allowedHosts") { 0.6 } else { 1.0 }),
                     false,
                 ),
                 stack_row(
@@ -888,7 +930,7 @@ fn section(s: &State) -> El {
                     "tailscale".into(),
                     "Allowed Tailscale users",
                     "Empty lets anyone on the tailnet who signs in.",
-                    list(s, "field-tailscale", &f.tailscale, "Allowed Tailscale users", "one login per line", |s| &mut s.settings.fields.tailscale),
+                    list_enabled(s, "field-tailscale", &f.tailscale, "Allowed Tailscale users", "one login per line", !editable || overridden("allowedTailscaleUsers"), |s| &mut s.settings.fields.tailscale).opacity(if !editable || overridden("allowedTailscaleUsers") { 0.6 } else { 1.0 }),
                     false,
                 ),
                 setting_row(t, "state".into(), "State folder", "Where awui keeps its own notes, never your sessions.", value(t, view.state_folder.as_deref().unwrap_or("kept by the server")), true),
@@ -919,20 +961,29 @@ fn note(t: &Theme, words: &str) -> El {
 
 /// The section just shown reads what it needs. Computers save as they change and read their own list, not the settings draft.
 pub(crate) fn section_opened(s: &mut State) {
-    if SECTIONS.get(s.settings.section).is_some_and(|(key, _, _)| *key == "computers") {
-        crate::computers_ui::load(s);
+    match SECTIONS.get(s.settings.section).map(|(key, _, _)| *key) {
+        Some("computers") => crate::computers_ui::load(s),
+        Some("awui") if s.settings.awui.snapshot.is_none() && !s.settings.awui.busy => s.load_awui_settings(),
+        _ => {}
     }
+}
+
+/// Whether Settings is on the Awui harness section, which reads its own providers.
+pub(crate) fn on_awui_section(s: &State) -> bool {
+    SECTIONS.get(s.settings.section).is_some_and(|(key, _, _)| *key == "awui")
 }
 
 fn rail(s: &State, compact: bool) -> El {
     let t = &s.theme;
     let query = s.settings.search.text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let matched = SECTIONS.iter().enumerate().filter(|(_, (_, label, _))| query.split_whitespace().all(|word| label.to_lowercase().contains(word))).map(|(index, _)| index).collect::<Vec<_>>();
+    // The Awui harness section exists only while that harness is registered (the web hides it the same way).
+    let shown = |key: &str| key != "awui" || s.settings.awui.snapshot.is_some() || s.settings.draft.as_ref().is_some_and(|d| d.view().harnesses.iter().any(|h| h.id == "awui")) || s.harnesses.iter().any(|h| h.id == "awui");
+    let matched = SECTIONS.iter().enumerate().filter(|(_, (key, label, _))| shown(key) && query.split_whitespace().all(|word| label.to_lowercase().contains(word))).map(|(index, _)| index).collect::<Vec<_>>();
     let at = if matched.contains(&s.settings.section) { s.settings.section.min(SECTIONS.len() - 1) } else { 0 };
     let mut list = col().key("settings-rail-list").role("tablist").label("Settings sections").orientation(rune::Orientation::Vertical).focus_group().w_full().gap(ITEM_GAP);
     // The indicator belongs to the displayed section, not to the section's former position in a filtered list.
     if matched.contains(&s.settings.section) { list = list.child(el().key("settings-face").absolute(0.0, 0.0).w_full().h(ITEM_H).radius(8.0).fill(t.raised()).border(1.0, t.hairline()).offset(0.0, matched.iter().position(|index| *index == at).unwrap_or(0) as f32 * (ITEM_H + ITEM_GAP)).motion(theme::SPRING)); }
-    for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| query.is_empty() || matched.contains(index)) {
+    for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, (key, _, _))| shown(key) && (query.is_empty() || matched.contains(index))) {
         let on = i == at;
         let mut item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
             .on_press(move |s: &mut State| { s.settings.section = i; section_opened(s); })
@@ -957,8 +1008,43 @@ fn rail(s: &State, compact: bool) -> El {
 fn save_bar(s: &State) -> El {
     let t = &s.theme;
     let st = &s.settings;
+    // The Awui harness saves its own read-only chat providers, apart from the form's draft.
+    if SECTIONS.get(st.section).is_some_and(|(key, _, _)| *key == "awui") {
+        let awui = &st.awui;
+        let (words, tint) = if let Some(error) = &awui.error {
+            (error.clone(), t.danger)
+        } else if awui.busy {
+            ("Saving…".to_string(), t.muted)
+        } else if awui.saved {
+            ("Saved.".to_string(), t.ok)
+        } else {
+            (String::new(), t.muted)
+        };
+        let live = awui.snapshot.is_some() && !awui.busy;
+        let mut add = Button::new("Add provider").variant(ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small).leading(icon("plus", icons::PLUS, 12.0, t.text_2));
+        if live {
+            add = add.on_press(|s: &mut State| s.settings.awui.add_provider());
+        }
+        let mut save = Button::new(if awui.busy { "Saving" } else { "Save providers" }).variant(ButtonVariant::Contrast);
+        if live {
+            save = save.on_press(|s: &mut State| s.save_awui_settings());
+        }
+        return row()
+            .key("settings-save")
+            .w_full()
+            .h(60.0)
+            .px(20.0)
+            .gap(12.0)
+            .center_y()
+            .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0))
+            .child(el().grow(1.0))
+            .child(crate::ripple::on(add.build(&s.kit).key("awui-bar-add").opacity(if live { 1.0 } else { 0.45 }), "awui-bar-add", 8.0, t.text, 0.12))
+            .child(crate::ripple::on(save.build(&s.kit).key("awui-bar-save").opacity(if live { 1.0 } else { 0.45 }), "awui-bar-save", 8.0, t.inverse_fg, 0.20));
+    }
     let dirty = st.dirty();
     let blocked = st.issue();
+    // A limited session (or a server that cannot write config.yml) may read but not save.
+    let editable = st.draft.as_ref().is_some_and(|draft| draft.view().editable && draft.view().writable);
     let (words, tint) = if let Some(refusal) = &st.refusal {
         (refusal.clone(), t.danger)
     } else if let Some(issue) = &blocked {
@@ -969,6 +1055,8 @@ fn save_bar(s: &State) -> El {
         (note.clone(), t.warn)
     } else if st.saved {
         ("All changes saved.".to_string(), t.ok)
+    } else if !editable {
+        ("These settings are read-only here: this server cannot write config.yml.".to_string(), t.muted)
     } else if dirty {
         ("You have unsaved changes.".to_string(), t.text_2)
     } else if SECTIONS.get(st.section).is_some_and(|(key, _, _)| *key == "computers") {
@@ -976,7 +1064,7 @@ fn save_bar(s: &State) -> El {
     } else {
         ("Changes apply when you save.".to_string(), t.muted)
     };
-    let ready = dirty && !st.saving && blocked.is_none();
+    let ready = editable && dirty && !st.saving && blocked.is_none();
     row()
         .key("settings-save")
         .w_full()
