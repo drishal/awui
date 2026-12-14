@@ -73,7 +73,9 @@ async function streamText(text, { chunk = text.length, delay = 2 } = {}) {
 let rememberParent = null;
 let rememberAt = 0;
 function remember(role, text) {
-  const agent = process.env.PI_CODING_AGENT_DIR ?? `${process.env.HOME ?? ""}/.pi/agent`;
+  const agent = process.env.PI_CODING_AGENT_DIR ?? (process.env.HOME ? `${process.env.HOME}/.pi/agent` : "");
+  // An adapter test with no agent folder configured runs the wire without a session store.
+  if (!agent) return;
   const cwd = process.cwd();
   const key = `--${cwd.replace(/^[/\\]/, "").replace(/[^A-Za-z0-9]/g, "-")}--`;
   const dir = `${agent}/sessions/${key}`;
