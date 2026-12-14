@@ -38,6 +38,8 @@ pub struct Row {
     pub handover: bool,
     /// The linked computer the session lives on; `None` for this one.
     pub computer: Option<awui_client::ComputerInfo>,
+    /// Server-side state detail; empty on the explicitly synthetic demo.
+    pub detail: Option<awui_view::session_groups::ProjectSession>,
 }
 
 const HARNESSES: [&str; 5] = ["pi", "omp", "claude", "codex", "opencode"];
@@ -92,6 +94,7 @@ pub fn inbox(count: usize) -> Vec<Row> {
                 harness_id: String::new(),
                 handover: false,
                 computer: None,
+                detail: None,
             }
         })
         .collect()

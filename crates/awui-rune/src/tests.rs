@@ -412,7 +412,7 @@ fn classic_navigation_scopes_its_list_and_new_chat_to_the_chosen_harness() {
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Fake")), "the header names the real harness, not a static awui label");
-    rt.click_by_role("button", "Choose harness: Fake");
+    rt.click_by_role("button", "Harness: Fake");
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("harness-option-fake-b")), "named instances appear in the harness menu");
     rt.click("harness-option-fake-b");
     assert!(!rt.state.nav.harness_menu);

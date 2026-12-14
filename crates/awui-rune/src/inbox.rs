@@ -109,6 +109,18 @@ fn row_of(overview: &SessionsOverview, s: &ProjectSession, state: RowState, now_
         harness_id: s.harness_id.clone(),
         handover: s.handover.unwrap_or(false),
         computer: s.computer.clone(),
+        detail: Some(s.clone()),
+    }
+}
+
+/// One muted subline: agent status words before the project it belongs to.
+fn row_subline(session: &ProjectSession, tag: Option<awui_view::recent_view::ProjectTag>) -> Option<String> {
+    use awui_view::session_state::{RowSubline, TagFact};
+    match awui_view::session_state::row_subline(session, &awui_view::session_state::RowOptions { tag, ..Default::default() })? {
+        RowSubline::Tag { tag, fact: Some(TagFact::State { word, note }) } => Some([word, note.unwrap_or_default(), tag.name].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")),
+        RowSubline::Tag { tag, fact: Some(TagFact::Words { text }) } => Some(format!("{text} · {}", tag.name)),
+        RowSubline::Tag { tag, .. } => Some(tag.name),
+        RowSubline::Agent { text, .. } | RowSubline::Branch { text } | RowSubline::Origin { text } => Some(text),
     }
 }
 
@@ -144,15 +156,22 @@ pub fn inbox_for(overview: &SessionsOverview, now_ms: f64, computer: Option<&str
                 RowState::Idle
             };
             out.sections[slot].push(out.rows.len());
-            out.rows.push(row_of(overview, session, state, now_ms));
+            let mut row = row_of(overview, session, state, now_ms);
+            row.subtitle = row_subline(session, awui_view::recent_view::project_tag(overview, session)).unwrap_or(row.subtitle);
+            out.rows.push(row);
         }
     }
-    // Classic Recent can reveal archives, but the unified inbox deliberately excludes them.
-    // Keep those records addressable here without adding them to any unified section's indices.
-    let shown: std::collections::HashSet<&str> = sessions.iter().filter(|session| session.archived != Some(true)).map(|session| session.id.as_str()).collect();
-    for session in sessions.iter().filter(|session| session.archived == Some(true) && !shown.contains(session.id.as_str())) {
+    // Unified skips ordinary local sessions never worked in here. Classic still needs every row addressable.
+    let mut extra: Vec<&ProjectSession> = sessions.iter().filter(|session| {
+        (session.archived == Some(true) || (session.computer.is_none() && session.inbox != Some(true) && session.pinned != Some(true)))
+            && !out.rows.iter().any(|row| row.id == session.id)
+    }).collect();
+    extra.sort_by(|a, b| recency(b).total_cmp(&recency(a)));
+    for session in extra {
         let state = if session.asking == Some(true) { crate::feed::RowState::Asking } else if session.settled == Some(true) { crate::feed::RowState::Done } else { crate::feed::RowState::Idle };
-        out.rows.push(row_of(overview, session, state, now_ms));
+        let mut row = row_of(overview, session, state, now_ms);
+        row.subtitle = row_subline(session, awui_view::recent_view::project_tag(overview, session)).unwrap_or(row.subtitle);
+        out.rows.push(row);
     }
     out
 }

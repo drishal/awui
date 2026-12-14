@@ -12,7 +12,7 @@ use awui_view::sidebar_view::SidebarView;
 use rune::TextEdit;
 use crate::{State, local_offset_ms, wall_ms};
 
-pub const FILTER_KEY: &str = "sidebarQuick";
+pub const FILTER_KEY: &str = "sidebarFilter";
 pub const HIDE_KEY: &str = "sidebarHide";
 pub const VIEW_KEY: &str = "sidebarView";
 /// The web's saved classic harness (`App.tsx` `"harness"`); unified sessions stay cross-harness.
@@ -35,6 +35,8 @@ pub enum SearchMode { Titles, Messages }
 
 pub struct SessionNav {
     pub browse: bool,
+    /// The classic sidebar's local title query, kept separate from the Browse sheet's `text`.
+    pub query: rune::TextEdit,
     pub scope: Scope,
     pub text: TextEdit,
     pub mode: SearchMode,
@@ -55,6 +57,7 @@ pub struct SessionNav {
     pub view: SidebarView,
     pub harness: String,
     pub harness_menu: bool,
+    pub view_menu: bool,
     pub unified_options: bool,
     pub quick: Option<QuickFilter>,
     pub hide: Vec<HideGroup>,
@@ -76,7 +79,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
     }
 }
 
@@ -92,7 +95,7 @@ pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, 
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
-    if s.prefs.flag("unifiedSessions") && s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.hide.is_empty() {
+    if s.prefs.flag("unifiedSessions") && s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.hide.is_empty() && s.nav.query.text.is_empty() {
         return s.items.iter().filter_map(|item| match *item {
             crate::inbox::SidebarItem::GroupHead { group: group_index, count } => Some(ListItem::Group(group_index, count)),
             crate::inbox::SidebarItem::Session(row_index) => { let row = s.inbox.rows.get(row_index)?; s.rows.iter().position(|canonical| canonical.id == row.id).map(ListItem::Session) }
@@ -106,7 +109,7 @@ pub fn items(s: &State) -> Vec<ListItem> {
         }
         let hidden = recent_hidden(s);
         if hidden > 0 { out.push(ListItem::ShowMore(hidden)); }
-        if s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.project_focus.is_none() { out.push(ListItem::Tail); }
+        if s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.project_focus.is_none() && s.nav.query.text.trim().is_empty() { out.push(ListItem::Tail); }
         return out;
     }
     if s.nav.view == SidebarView::Projects {
@@ -269,17 +272,44 @@ pub fn select(s: &mut State, new_tab: bool) {
 impl SessionNav {
     fn session_as_row(s: &State, session: &ProjectSession) -> crate::feed::Row {
         let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| session.workspace_id.clone());
-        crate::feed::Row { title: session.title.clone(), subtitle: project, time: String::new(), state: crate::feed::RowState::Idle, harness: session.harness_id.clone(), id: session.id.clone(), live_chat: session.live_chat_id.clone(), workspace: session.workspace_id.clone(), harness_id: session.harness_id.clone(), handover: session.handover.unwrap_or(false), computer: session.computer.clone() }
+        crate::feed::Row { title: session.title.clone(), subtitle: project, time: String::new(), state: crate::feed::RowState::Idle, harness: session.harness_id.clone(), id: session.id.clone(), live_chat: session.live_chat_id.clone(), workspace: session.workspace_id.clone(), harness_id: session.harness_id.clone(), handover: session.handover.unwrap_or(false), computer: session.computer.clone(), detail: Some(session.clone()) }
     }
     #[cfg(test)]
     pub(crate) fn test_row(s: &State, session: &ProjectSession) -> crate::feed::Row { Self::session_as_row(s, session) }
 }
 
+/// The classic local query follows the web's immediate title-only narrowing.
+pub fn edit_query(s: &mut State) { set_query(s, s.nav.query.text.clone()); }
+
+pub fn set_query(s: &mut State, query: String) {
+    s.nav.query.text = query;
+    s.nav.recent_page = RECENT_PAGE;
+    s.draft.focused = s.nav.query.text.is_empty() && !s.nav.query.focused;
+    s.nav.query.focused = !s.nav.query.text.is_empty() && s.nav.query.focused;
+}
+
+pub fn search_everywhere(s: &mut State) {
+    let query = s.nav.query.text.clone();
+    open(s, Scope::Sessions);
+    s.nav.text = TextEdit::new(query);
+    s.nav.text.focused = true;
+    edit(s);
+}
+
+pub fn views(s: &State) -> Vec<SidebarView> {
+    if s.nav.harness == "awui" && s.harnesses.iter().any(|h| h.id == "awui") { vec![SidebarView::Recent, SidebarView::Projects, SidebarView::Team] }
+    else { vec![SidebarView::Recent, SidebarView::Projects] }
+}
 /// Classic navigation and a new chat share the web's harness selection. Opening an existing chat keeps its own harness.
 pub fn choose_harness(s: &mut State, id: &str) {
     s.nav.harness = id.to_string();
     s.nav.harness_menu = false;
+
     s.nav.recent_page = RECENT_PAGE;
+    if s.team.sidebar || (s.nav.view == SidebarView::Team && (id != "awui" || !s.harnesses.iter().any(|h| h.id == "awui"))) {
+        s.team.sidebar = false;
+        s.nav.view = SidebarView::Recent;
+    }
     s.prefs.set_value(HARNESS_KEY, serde_json::Value::String(id.to_string()));
     if s.session.is_none() { s.start.harness = id.to_string(); s.load_start_config(false); }
     rebuild(s);
@@ -289,6 +319,7 @@ pub fn choose_view(s: &mut State, view: SidebarView) {
     if s.nav.view != view { s.nav.recent_page = RECENT_PAGE; }
     s.nav.view = view;
     s.nav.harness_menu = false;
+    s.nav.view_menu = false;
     s.nav.filters_open = false;
     s.nav.project_focus = None;
     s.nav.quick = None;
@@ -298,7 +329,7 @@ pub fn choose_view(s: &mut State, view: SidebarView) {
         SidebarView::Projects => { s.team.sidebar = false; rebuild(s); }
     }
     match awui_view::sidebar_view::stored_sidebar_view(view) {
-        Some(raw) => s.prefs.set_value(VIEW_KEY, serde_json::Value::String(raw)),
+        Some(_) => s.prefs.set_value(VIEW_KEY, serde_json::Value::String(view.as_str().into())),
         None => s.prefs.remove(VIEW_KEY),
     }
 }
@@ -470,7 +501,7 @@ pub struct ElData { pub title: String, pub subtitle: String, pub line: Option<St
 
 /// Classic Recent hides its three quiet tails until the person asks to see them, like the web's list toggles.
 pub fn group_options(s: &State) -> GroupOptions {
-    GroupOptions { current_id: current_project(s), harness_id: Some(s.nav.harness.clone()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(s.prefs.flag("classicArchived")), show_snoozed: Some(s.prefs.flag("classicSnoozed")), show_settled: Some(s.prefs.flag("classicSettled")), ..Default::default() }
+    GroupOptions { query: s.nav.query.text.clone(), current_id: current_project(s), harness_id: Some(s.nav.harness.clone()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(s.prefs.flag("classicArchived")), show_snoozed: Some(s.prefs.flag("classicSnoozed")), show_settled: Some(s.prefs.flag("classicSettled")), ..Default::default() }
 }
 
 pub fn recent(s: &State) -> Vec<RecentRow> {

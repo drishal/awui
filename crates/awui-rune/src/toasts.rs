@@ -323,7 +323,7 @@ mod tests {
     }
 
     fn listing(id: &str, state: RowState) -> Row {
-        Row { title: format!("Chat {id}"), subtitle: String::new(), time: String::new(), state, harness: "pi".into(), id: id.into(), live_chat: None, workspace: String::new(), harness_id: "pi".into(), handover: false, computer: None }
+        Row { title: format!("Chat {id}"), subtitle: String::new(), time: String::new(), state, harness: "pi".into(), id: id.into(), live_chat: None, workspace: String::new(), harness_id: "pi".into(), handover: false, computer: None, detail: None }
     }
 
     #[test]

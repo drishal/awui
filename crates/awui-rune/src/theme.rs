@@ -243,9 +243,9 @@ pub fn body() -> TextStyle {
 pub fn body_medium() -> TextStyle {
     TextStyle::new(14.5, 500.0).lh(23.5)
 }
-/// A row's title and a card's own line: 13 at the medium weight.
+/// A row's title: 14 / 500 on an 18px line, as the web's SessionRow measures it.
 pub fn row_title() -> TextStyle {
-    TextStyle::new(13.5, 500.0).lh(19.0)
+    TextStyle::new(14.0, 500.0).lh(18.0)
 }
 pub fn small() -> TextStyle {
     TextStyle::new(13.0, 400.0).lh(19.5)
