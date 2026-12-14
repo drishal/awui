@@ -259,7 +259,16 @@ impl LiveChat for AcpChat{
         let shared = Arc::clone(&self.shared);
         tokio::spawn(async move {
             // Resuming pre-seeds `native_id`; it is not evidence that initialize completed.
-            shared.ready.notified().await;
+            // The handshake notifies once. A second prompt must not wait for a second
+            // notification, and a failed handshake must end it with the reason, not a hang.
+            while !shared.accepting.load(Ordering::SeqCst) {
+                if let Some(error) = shared.failed.lock().unwrap().clone() {
+                    shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
+                    shared.send(HarnessEvent::Settled);
+                    return;
+                }
+                shared.ready.notified().await;
+            }
             let session = shared.native_id.lock().unwrap().clone();
             if session.is_empty() { shared.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "ACP has no session".into() }); shared.send(HarnessEvent::Settled); return }
             // The browser route always sends stored refs, not the inline data the probe reads.
@@ -356,6 +365,31 @@ mod tests {
         while !chat.items().iter().any(|item|item["text"]=="an attached image is missing") && std::time::Instant::now()<end { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
         let observed = std::fs::read(&state).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value|value.get("promptBlocks").and_then(Value::as_array).cloned()).unwrap_or_default();
         assert_eq!(observed.len(),1,"a missing stored image must not become a text-only turn");
+        chat.dispose("done");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_prompt_does_not_wait_for_another_handshake() {
+        let fixture = extension_file("../tests/fixtures/fake-acp.mjs");
+        let scratch = crate::testing::Scratch::new("acp-second-prompt");
+        let state = scratch.path.join("state.json");
+        let adapter = AcpAdapter::configured("acp", "Fake ACP", "node", vec![fixture.to_string_lossy().to_string()], vec![("FAKE_ACP_STATE".into(), state.to_string_lossy().to_string())], None, scratch.path.clone(), scratch.path.join("state"));
+        let (chats, workspace) = (crate::chats::Chats::new(), awui_core::workspaces::WorkspaceInfo { id: "w".into(), path: scratch.path.to_string_lossy().to_string(), name: "scratch".into(), direnv: None });
+        let chat = chats.create(&adapter, workspace);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while chat.session_id().is_none() && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        assert!(chat.session_id().is_some());
+        chat.send("first");
+        while chat.status() != crate::chats::Status::Idle && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        assert_eq!(chat.status(), crate::chats::Status::Idle, "the first turn settled");
+        // The handshake notifies readiness once; the first prompt consumes it. A second prompt
+        // must send its turn instead of waiting for a notification that will never come.
+        chat.send("tool second");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !chat.items().iter().any(|item| item["kind"] == "tool") && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        assert!(chat.items().iter().any(|item| item["kind"] == "tool"), "a second prompt ran after the handshake: {:?}", chat.items());
+        while chat.status() != crate::chats::Status::Idle && std::time::Instant::now() < deadline { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+        assert_eq!(chat.status(), crate::chats::Status::Idle);
         chat.dispose("done");
     }
 
