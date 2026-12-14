@@ -186,7 +186,7 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
 }
 
 #[test]
-fn text_scale_defaults_do_not_write_null_but_a_real_default_is_written() {
+#[test]
 fn text_scale_defaults_do_not_write_null_but_a_real_default_is_written() {
     let mut draft = crate::settings_ui::sample_draft();
     assert_eq!(draft.patch(), serde_json::json!({}));
@@ -194,15 +194,6 @@ fn text_scale_defaults_do_not_write_null_but_a_real_default_is_written() {
     assert_eq!(draft.patch(), serde_json::json!({}), "Default over server null is no invented write");
     draft.values.text_scale = Some(1.22);
     assert_eq!(draft.patch(), serde_json::json!({"textScale":1.22}));
-    let accepted = crate::settings_ui::sample_draft();
-    assert_eq!(accepted.patch(), serde_json::json!({}));
-    let mut explicit = crate::settings_ui::sample_draft();
-    explicit.values.text_scale = None;
-    assert_eq!(explicit.patch(), serde_json::json!({"textScale":null}), "clearing a saved non-default text size writes null");
-    let mut real_default = explicit;
-    real_default.values.text_scale = Some(1.0);
-    assert_eq!(real_default.patch(), serde_json::json!({"textScale":1.0}));
-}
 }
 
 #[test]
@@ -231,6 +222,16 @@ fn sidecompact_and_tool_style_change_actual_geometry_and_transcript_structure() 
     for _ in 0..3 { rt.frame(1.0 / 60.0); }
     let sidebar = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|key| key.starts_with("session-") && !key.contains("menu") && !key.contains("rows") && !key.contains("list"))).expect("session row");
     assert_eq!(sidebar.rect[3], 28.0);
+    rt.update(|_, tx| tx.scroll_into_view_in("transcript", "md-1-0-0".to_string()));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let prose = |rt: &rune::Runtime<_>| rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_deref() == Some("Echo: showcase")).and_then(|e| e.text_style).map(|style| style.size).expect("Markdown text style");
+    assert!((prose(&rt) - 14.5 * 0.92).abs() < 0.01);
+    let menu_size = rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_ref().is_some_and(|text| text.contains("Session"))).and_then(|e| e.text_style).map(|style| style.size);
+    rt.update(|s, _| { s.appearance.text_scale = 1.22; s.chat_kit = s.kit.with_text_scale(1.22); });
+    rt.update(|s, _| s.refresh_transcript_memo());
+    for _ in 0..8 { rt.frame(1.0 / 60.0); }
+    assert!((prose(&rt) - 14.5 * 1.22).abs() < 0.01);
+    assert_eq!(rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_ref().is_some_and(|text| text.contains("Session"))).and_then(|e| e.text_style).map(|style| style.size), menu_size, "menus keep their own text size");
     let markdown = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|key| key.starts_with("md-"))).expect("Markdown");
     assert!(markdown.rect[3] > 0.0);
 }

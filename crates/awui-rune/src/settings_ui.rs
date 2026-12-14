@@ -275,7 +275,7 @@ pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
         "values": {
             "port": 4783, "host": "127.0.0.1", "username": "", "hasPassword": false,
             "workspaceRoots": ["~/projects"], "allowedHosts": [], "allowedTailscaleUsers": [],
-            "theme": null, "themeScheme": null, "textScale": null, "chatWidth": null, "density": null,
+            "theme": null, "themeScheme": null, "textScale": null, "chatWidth": null, "density": "comfortable",
             "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
