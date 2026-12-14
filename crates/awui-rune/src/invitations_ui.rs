@@ -288,7 +288,7 @@ fn issued(s: &State, t: &Theme) -> El {
                     .px(8.0)
                     .py(6.0)
                     .radius(6.0)
-                    .fill(t.raised()),
+                    .fill(t.hover()),
             )
             .child(crate::chat_ui::copy_text_button(s, "invite-copy".into(), "Copy link", "Copied", url)),
         )
