@@ -856,15 +856,33 @@ mod tests {
     fn a_running_or_disposed_pi_child_never_reports_an_unexpected_stop() {
         let scratch = crate::testing::Scratch::new("pi-stop");
         let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
-        let (rpc, stdout) = PiRpc::spawn("sleep", &["60".to_string()], &scratch.path, &env).unwrap();
+        // The child says it started, then stays alive: the reader is provably running while
+        // the child is, without a sleep standing in for the thread's start.
+        let (rpc, stdout) = PiRpc::spawn("sh", &["-c".to_string(), "printf '%s\\n' '{\"type\":\"agent_start\"}'; sleep 60".to_string()], &scratch.path, &env).unwrap();
         let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let adapter = PiAdapter::with_parts("pi", "Pi", "sleep".into(), vec![], Default::default(), None);
+        let adapter = PiAdapter::with_parts("pi", "Pi", "sh".into(), vec![], Default::default(), None);
         adapter.spawn_reader(&rpc, stdout, &Arc::new(Mutex::new(crate::pi_events::PiFold::default())), events);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(rx.try_recv().is_err(), "a running child is not a stop");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let started = loop {
+            match rx.try_recv() {
+                Ok(event) => break event,
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(error) => panic!("a running child is not a stop: {error:?}"),
+            }
+        };
+        assert!(matches!(started, HarnessEvent::Busy), "the reader reports the child's start, not a stop: {started:?}");
         rpc.kill();
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(rx.try_recv().is_err(), "a disposed chat is not an unexpected stop");
+        // The reader ends when the killed child's pipe closes; waiting for that end proves
+        // it ran the dispose guard, instead of asserting before the guard could report.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match rx.try_recv() {
+                Ok(event) => panic!("a disposed chat is not an unexpected stop: {event:?}"),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(error) => panic!("the reader did not finish after the kill: {error:?}"),
+            }
+        }
     }
 
     #[test]
