@@ -284,8 +284,6 @@ pub fn edit_query(s: &mut State) { set_query(s, s.nav.query.text.clone()); }
 pub fn set_query(s: &mut State, query: String) {
     s.nav.query.text = query;
     s.nav.recent_page = RECENT_PAGE;
-    s.draft.focused = s.nav.query.text.is_empty() && !s.nav.query.focused;
-    s.nav.query.focused = !s.nav.query.text.is_empty() && s.nav.query.focused;
 }
 
 pub fn search_everywhere(s: &mut State) {

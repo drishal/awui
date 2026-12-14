@@ -1,0 +1,136 @@
+//! Classic sidebar and harness-identity Runtime checks. Loopback fixtures are
+//! deliberately isolated; no real server or harness session is touched.
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use super::*;
+use crate::session_nav;
+
+#[test]
+fn bootstrap_identity_reaches_every_surface_before_settings_opens() {
+    let mut s = State::new();
+    let fake_b = harness_fixture(true, "fake-b", "Fake B");
+    assert!(s.receive_start(start_ui::StartReply::Bootstrap(Ok((vec![fake_b], None, BTreeMap::new())))));
+    assert_eq!(s.harnesses.first().map(|h| h.display_name.as_str()), Some("Fake B"));
+    assert_eq!(s.start.harnesses.iter().map(|h| h.display_name.as_str()).collect::<Vec<_>>(), ["Fake B"]);
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.update(|s, _| s.nav.harness_menu = true);
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sidebar-harness-menu") && e.role == "listbox"));
+}
+
+#[test]
+fn the_real_harness_menu_names_checks_and_refuses_unavailable_agents() {
+    let mut s = State::new();
+    let mut unavailable = harness_fixture(false, "fake-b", "Fake B");
+    unavailable.version = Some("recorded 1.0".into());
+    unavailable.reason = Some("not running".into());
+    let mut available = harness_fixture(true, "fake", "Fake");
+    available.version = Some("1.2.3".into());
+    s.harnesses = vec![available, unavailable];
+    s.nav.harness = "fake".into();
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click_by_role("button", "Harness: Fake");
+    assert!(!rt.state.settings.open);
+    let elements = rt.elements();
+    let blocked = elements.iter().find(|e| e.key.as_deref() == Some("harness-option-fake-b")).expect("Fake B option");
+    assert!(blocked.disabled, "unavailable harnesses cannot be picked");
+    assert_eq!(blocked.description.as_deref(), Some("not running"));
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("harness-option-fake") && e.item_selected));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("1.2.3")));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(0.0);
+    assert!(!rt.state.nav.harness_menu);
+}
+
+
+#[test]
+fn inline_query_narrows_classic_rows_and_escape_restores_them() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    s.sessions.workspaces = vec![awui_client::Workspace { id:"ws".into(), path:"/ws".into(), name:"ws".into(), direnv:None }];
+    s.nav.harness = "fake".into();
+    s.sessions.sessions = vec![
+        awui_view::session_groups::ProjectSession { id:"one".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Keep the query".into(), updated_at:Some("2026-12-13T10:00:00Z".into()), ..Default::default() },
+        awui_view::session_groups::ProjectSession { id:"other".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Another row".into(), updated_at:Some("2026-12-13T09:00:00Z".into()), ..Default::default() },
+    ];
+    s.apply_listing(&s.sessions.clone());
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(1.0 / 60.0);
+    rt.click("sidebar-query");
+    rt.key(rune::KeyEvent { key:rune::Key::Text("Keep".into()), mods:rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.nav.query.text, "Keep");
+    assert_eq!(session_nav::items(&rt.state).into_iter().filter(|item| matches!(item, session_nav::ListItem::Session(_))).count(), 1);
+    assert!(!rt.state.nav.browse);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Keep the query")));
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("sidebar-query", true));
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent { key:rune::Key::Escape, mods:rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.nav.query.text.is_empty());
+    assert!(session_nav::items(&rt.state).into_iter().filter(|item| matches!(item, session_nav::ListItem::Session(_))).count() >= 2);
+}
+
+#[test]
+fn view_choice_working_fold_and_filter_use_the_web_keys() {
+    let dir = std::env::temp_dir().join(format!("awui-classic-{}-{}", std::process::id(), line!()));
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::at(dir.join("prefs.json"));
+    s.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id:"working".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Working".into(), status:Some(awui_client::ChatStatus::Running), updated_at:Some("2026-12-13T10:00:00Z".into()), ..Default::default() }];
+    s.apply_listing(&s.sessions.clone());
+    s.nav.view = awui_view::sidebar_view::SidebarView::Projects;
+    s.toggle_fold(2);
+    assert!(s.folded[2]);
+    let restored = crate::prefs::Prefs::at(dir.join("prefs.json"));
+    assert_eq!(restored.value("workingOpen").as_bool(), Some(false));
+    s.toggle_fold(2);
+    let restored = crate::prefs::Prefs::at(dir.join("prefs.json"));
+    assert_eq!(restored.value("workingOpen").as_bool(), Some(true));
+    session_nav::choose_view(&mut s, awui_view::sidebar_view::SidebarView::Projects);
+    assert_eq!(s.prefs.value("sidebarView").as_str(), Some("projects"));
+    session_nav::toggle_quick(&mut s, awui_view::sidebar_filter::QuickFilter::Running);
+    assert_eq!(s.prefs.value("sidebarFilter").as_str(), Some("running"));
+    assert!(!s.nav.quick.is_none());
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click_by_role("button", "Clear Running filter");
+    assert!(rt.state.nav.quick.is_none());
+    assert_eq!(rt.state.prefs.value("sidebarFilter"), &serde_json::Value::Null);
+}
+
+#[test]
+fn title_metrics_and_status_words_follow_the_web_model() {
+    assert_eq!(theme::row_title().size, 14.0);
+    assert_eq!(theme::row_title().line_px(), 18.0);
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sessions.workspaces = vec![awui_client::Workspace { id:"ws".into(), path:"/ws".into(), name:"ws".into(), direnv:None }];
+    s.sessions.sessions = vec![
+        awui_view::session_groups::ProjectSession { id:"review".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Review me".into(), agent_status:Some(awui_view::session_groups::AgentStatusLine { state:awui_view::session_groups::AgentStatusState::Review, comment:"ready to merge".into(), at:1 }), ..Default::default() },
+        awui_view::session_groups::ProjectSession { id:"blocked".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Blocked".into(), agent_status:Some(awui_view::session_groups::AgentStatusLine { state:awui_view::session_groups::AgentStatusState::Blocked, comment:"waiting on CI".into(), at:1 }), ..Default::default() },
+    ];
+    let review = inbox::inbox(&s.sessions, crate::wall_ms()).rows.into_iter().find(|r| r.id == "review").expect("review row");
+    assert_eq!(review.subtitle, "ready to merge · ws");
+    let blocked = inbox::inbox(&s.sessions, crate::wall_ms()).rows.into_iter().find(|r| r.id == "blocked").expect("blocked row");
+    assert_eq!(blocked.subtitle, "blocked · waiting on CI · ws");
+    assert_eq!(awui_view::session_state::row_state(&review.detail.unwrap(), &awui_view::session_state::RowStateOptions { working:false, show_harness:true, now:Some(crate::wall_ms() as i64), ..Default::default() }).word.unwrap().text, "Review");
+}
+
+#[test]
+fn header_status_covers_snapshot_phases_pending_requests_and_the_stream() {
+    let mut s = State::new();
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "one", serde_json::json!({"chatId":"one","harnessId":"fake-b","status":"compacting","items":[],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/ws","name":"ws"}})));
+    assert_eq!(s.snapshot_status(), "Compacting");
+    for (raw, expected) in [("starting", "Starting"), ("stopping", "Stopping"), ("compacting", "Compacting"), ("error", "Error"), ("disposed", "Closed")] {
+        s.session.as_mut().unwrap().value["status"] = serde_json::Value::String(raw.into());
+        assert_eq!(s.snapshot_status(), expected);
+    }
+    s.session.as_mut().unwrap().note = "reconnecting in 2s".into();
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Reconnecting")));
+}
