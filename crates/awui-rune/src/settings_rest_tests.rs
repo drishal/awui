@@ -476,7 +476,7 @@ fn section_pose(rt: &rune::Runtime<State>, key: &str) -> (f32, f32) {
 
 #[test]
 fn the_detail_swap_glides_on_the_spring_and_reduce_motion_lands_it_whole() {
-    // Motion on: the arriving section starts displaced and faint, then settles whole.
+    // Motion on: the arriving section starts displaced and glides into place on the spring.
     let mut s = State::new();
     open_at(&mut s, "look");
     let mut rt = runtime(s);
@@ -489,8 +489,8 @@ fn the_detail_swap_glides_on_the_spring_and_reduce_motion_lands_it_whole() {
     }
     let (settled_opacity, settled_y) = section_pose(&rt, "layout");
     assert!(settled_opacity >= 0.999, "the section settles at full opacity ({settled_opacity})");
-    assert!(start_opacity < 1.0 || (start_y - settled_y).abs() > 0.5, "the swap is not an instant cut (opacity {start_opacity}, y {start_y} vs {settled_y})");
-    // Reduce Motion: the new section lands whole and in place on the first frame.
+    assert!((start_y - settled_y).abs() > 0.5, "the arriving section starts displaced and glides down ({start_y} vs {settled_y}, start opacity {start_opacity})");
+    // Reduce Motion: Rune turns the spring slide into its short fade and lands the section in place.
     let mut s = State::new();
     open_at(&mut s, "look");
     s.reduced = true;
@@ -499,10 +499,10 @@ fn the_detail_swap_glides_on_the_spring_and_reduce_motion_lands_it_whole() {
     rt.click_by_role("tab", "Layout");
     rt.frame(0.0);
     let (landed_opacity, landed_y) = section_pose(&rt, "layout");
-    assert!(landed_opacity >= 0.999, "Reduce Motion turns the swap into a cut (opacity {landed_opacity})");
-    for _ in 0..45 {
+    for _ in 0..15 {
         rt.frame(1.0 / 60.0);
     }
-    let (_, rest_y) = section_pose(&rt, "layout");
-    assert!((landed_y - rest_y).abs() <= 0.5, "Reduce Motion lands in place ({landed_y} vs {rest_y})");
+    let (after_opacity, rest_y) = section_pose(&rt, "layout");
+    assert!((landed_y - rest_y).abs() <= 0.5, "Reduce Motion drops the glide: the section is already in place ({landed_y} vs {rest_y}, landed opacity {landed_opacity})");
+    assert!(after_opacity >= 0.999, "the reduced fade settles quickly ({after_opacity}, landed {landed_opacity})");
 }
