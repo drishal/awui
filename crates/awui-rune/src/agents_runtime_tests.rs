@@ -197,7 +197,8 @@ fn the_add_form_reads_the_registry_and_a_registry_entry_saves_as_an_acp_patch() 
     let (listener, base) = fixture_listener();
     let registry = serve(listener, "GET /api/settings/acp/registry HTTP/1.1\r\n", |_request| json!({
         "source": "live", "fetchedAt": "2026-12-14T09:00:00.000Z",
-        "agents": [{"id": "fast-agent", "name": "fast-agent", "description": "A small agent", "version": "0.10.66",
+        "agents": [{"id": "no-launch", "name": "No launch", "description": "Nothing here", "version": "0.0.1"},
+                   {"id": "fast-agent", "name": "fast-agent", "description": "A small agent", "version": "0.10.66",
                     "launch": {"kind": "uvx", "command": "uvx", "args": ["fast-agent-acp"], "env": {"MODEL": "codex"}}}]
     }));
     let mut rt = runtime(settings_state(&base));
@@ -210,9 +211,9 @@ fn the_add_form_reads_the_registry_and_a_registry_entry_saves_as_an_acp_patch() 
     assert!(rt.state.settings.acp.registry_error.is_none());
     rt.frame(0.0);
     let elements = rt.elements();
-    let row = elements.iter().find(|e| e.key.as_deref() == Some("acp-registry-0")).expect("the registry row is drawn");
+    let row = elements.iter().find(|e| e.key.as_deref() == Some("acp-registry-1")).expect("the registry row keeps its entry's index");
     assert_eq!(row.label.as_deref(), Some("Add fast-agent"));
-    rt.click("acp-registry-0");
+    rt.click("acp-registry-1");
     rt.frame(0.0);
     let saved = crate::acp_ui::patch(&rt.state.settings.acp).expect("a new agent is a change");
     assert_eq!(saved, json!([{
