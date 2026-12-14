@@ -60,7 +60,7 @@ pub fn build(id: &str, config: &awui_core::config::ServerConfig, env: &Env) -> O
     let mut adapter: Arc<dyn Adapter> = match base {
         "pi" | "omp" => Arc::new(PiAdapter::with_launch(base,launch)),
         "awui" => Arc::new(PiAdapter::awui(&config.state_dir,config.launch.iter().find(|(name,_)| name == "pi").and_then(|(_,launch)| launch.command.as_deref()))),
-        "hermes" => Arc::new(HermesAdapter::with_launch(launch)),
+        "hermes" => Arc::new(HermesAdapter::with_launch_in(launch, &config.home, env.get("HERMES_HOME"))),
         "claude" => Arc::new(ClaudeAdapter::with_launch(launch)),
         "codex" => Arc::new(CodexAdapter::with_launch(launch)),
         "grok" => Arc::new(GrokAdapter::with_launch(launch,config.home.clone(),config.state_dir.clone())),
