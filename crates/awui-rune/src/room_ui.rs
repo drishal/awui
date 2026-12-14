@@ -38,6 +38,24 @@ pub fn sample() -> RoomState {
     }))
 }
 
+/// Leave the foreground room viewer, not its running turn. Navigate via the ordinary tab owner
+/// so a chat keeps one retained reader and no room stream survives a chat switch.
+pub fn leave(s: &mut State) {
+    let at = s.tab_lifecycle.active_index();
+    let at = if s.tab_lifecycle.state.tabs.get(at).and_then(|tab| tab.room_id.as_deref()) == Some(s.room_id().as_str()) { at.saturating_sub(1) } else { at };
+    s.room_ui.view = false;
+    s.room_stream = None;
+    s.team.active_room = None;
+    s.room_ui.state = None;
+    if s.tab_lifecycle.state.tabs.is_empty() {
+        s.tab_lifecycle.state.active = -1;
+        s.sync_tab_projection();
+        s.show_start();
+        return;
+    }
+    s.activate_tab(at);
+}
+
 pub fn edit_room(s: &mut State) {
     let Some(room)=s.room_ui.state.clone() else{return};
     let budgets=awui_view::room_state::budgets_of(&room.room);
@@ -51,12 +69,30 @@ pub fn new_room(s: &mut State) {
 }
 
 pub fn open(s: &mut State, id: &str) {
-    crate::team_ui::open_sidebar(s);
+    if s.room_ui.view && s.team.active_room.as_deref() == Some(id) {
+        s.team.sidebar = true;
+        return;
+    }
+    if s.room_ui.view {
+        s.room_ui.view = false;
+        s.room_stream = None;
+        s.team.active_room = None;
+    } else {
+        s.capture_tab_session();
+    }
+    s.team.sidebar = true;
+    if s.base.is_none() && s.team.bots.is_none() { s.team = crate::team_ui::TeamState::sample(); }
+    let title = s.team.rooms.as_ref().and_then(|rooms| rooms.iter().find(|room| room.id == id)).map(|room| room.name.clone()).unwrap_or_else(|| "Room".into());
+    s.tab_lifecycle.select_room(id, &title);
+    s.sync_tab_projection();
     s.team.active_room = Some(id.into());
     s.close_file();
     s.file_open = None;
     s.room_ui.view = true;
+    s.room_stream = None;
     s.room_ui.draft.focused = true;
+    s.draft.focused = false;
+    s.tab_lifecycle.save(&mut s.prefs);
     s.room_ui.error = None;
     if s.base.is_none() {
         s.room_ui.state = Some(sample());
@@ -86,7 +122,13 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
             Ok(snapshot) => {
                 s.room_ui.busy=None;
                 let id=snapshot["room"]["id"].as_str().unwrap_or(s.room_id().as_str()).to_string();
-                open(s,&id);
+                let fresh = room_snapshot(snapshot);
+                s.room_ui.busy = None;
+                s.room_ui.editor.busy = false;
+                s.room_ui.editor.open = false;
+                s.tab_lifecycle.room_named(&id, fresh.room["name"].as_str().unwrap_or("Room"));
+                s.room_ui.state = Some(fresh);
+                s.sync_tab_projection();
             }
             Err(error) => {s.room_ui.busy=None;s.room_ui.editor.busy=false;s.room_ui.editor.error=Some(error);}
         }
@@ -98,7 +140,10 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
             s.room_stream = None;
             s.room_rx = None;
             s.room_ui.stream_failed = None;
-            s.room_ui.state = Some(room_snapshot(snapshot));
+            let fresh = room_snapshot(snapshot);
+            s.tab_lifecycle.room_named(&fresh.room_id, fresh.room["name"].as_str().unwrap_or("Room"));
+            s.room_ui.state = Some(fresh);
+            s.sync_tab_projection();
             if let Some(base) = s.base.clone() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 s.room_rx = Some(rx);
@@ -155,7 +200,7 @@ pub fn header(s: &State) -> El {
         .child(el().grow(1.0))
         .child(icon_button("room-members", icons::AGENTS, "Room members", t.muted, t).expanded(s.room_ui.members_open).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }))
         .child(icon_button("room-edit", icons::EDIT, "Edit room", t.muted, t).on_press(edit_room))
-        .child(icon_button("room-back", icons::CHEVRON_LEFT, "Back to chats", t.muted, t).on_press(|s: &mut State| { s.room_ui.view = false; s.room_stream = None; }))
+        .child(icon_button("room-back", icons::CHEVRON_LEFT, "Back to chats", t.muted, t).on_press(leave))
 }
 
 pub fn body(s: &State) -> El {

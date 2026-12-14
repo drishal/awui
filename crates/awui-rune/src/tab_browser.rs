@@ -1,0 +1,435 @@
+//! Tab-strip presentation and actions over the retained-session owner in `tab_state.rs`.
+//! Only small `Tab` records move for pin/order/history; readers are never cloned or duplicated.
+use rune::{Color, El, ScrollSpec, Transition, col, el, row, text};
+use crate::{State, theme, ui};
+use crate::ui::{icon, icon_button, icons};
+
+#[derive(Default)]
+pub(crate) struct Controls {
+    pub action: Option<String>,
+    pub overflow: bool,
+}
+
+impl State {
+    pub(crate) fn activate_tab(&mut self, index: usize) {
+        self.tab_controls.action = None;
+        self.tab_controls.overflow = false;
+        let room = self.tab_lifecycle.state.tabs.get(index).and_then(|tab| tab.room_id.clone());
+        if self.room_ui.view && room.is_none() {
+            self.room_stream = None;
+            self.room_ui.view = false;
+            self.team.active_room = None;
+            self.room_ui.state = None;
+            self.draft.focused = true;
+        }
+        if let Some(room) = room {
+            crate::room_ui::open(self, &room);
+            return;
+        }
+        if self.is_draft_tab(index) {
+            self.capture_tab_session();
+            self.tab_lifecycle.select_index(index);
+            self.show_start_surface();
+            self.sync_tab_projection();
+            self.tab_lifecycle.save(&mut self.prefs);
+            return;
+        }
+        let Some(tab) = self.tab_lifecycle.state.tabs.get(index).cloned() else { return };
+        let Some(native) = tab.session_id.clone() else { return };
+        self.capture_tab_session();
+        if let Some(session) = self.tab_lifecycle.select(&native) {
+            self.session = Some(session);
+            self.restore_tab_mementos(&native);
+            self.apply_session();
+            self.reopen_file();
+            self.tab_lifecycle.save(&mut self.prefs);
+            self.sync_tab_projection();
+            return;
+        }
+        if let Some(row) = self.tab_rows.get(index).copied().filter(|row| *row < self.rows.len()) {
+            self.open_row(row);
+            return;
+        }
+        let Some(base) = self.base.clone() else { return };
+        match self.tab_lifecycle.restore_native(&base, &tab, &self.sessions.sessions) {
+            Ok(session) => {
+                self.session = Some(session);
+                self.restore_tab_mementos(&native);
+                self.apply_session();
+                self.reopen_file();
+                self.tab_lifecycle.save(&mut self.prefs);
+                self.sync_tab_projection();
+            }
+            Err(error) => {
+                self.notify_open_failure(error);
+                self.foreground_current_tab();
+                self.sync_tab_projection();
+            }
+        }
+    }
+
+    /// Reinsert only a closed native session, reusing its channel first or resuming at its real workspace.
+    pub(crate) fn reopen_closed_tab(&mut self) {
+        self.tab_controls.action = None;
+        self.tab_controls.overflow = false;
+        self.capture_tab_session();
+        let Some(base) = self.base.clone() else { return };
+        match self.tab_lifecycle.restore_closed(&base, &self.sessions.sessions) {
+            Ok(session) => {
+                let native = crate::tab_state::canonical(&session);
+                self.session = Some(session);
+                self.restore_tab_mementos(&native);
+                self.apply_session();
+                self.reopen_file();
+                self.tab_lifecycle.save(&mut self.prefs);
+                self.sync_tab_projection();
+            }
+            Err(error) => {
+                self.notify_open_failure(error);
+                self.foreground_current_tab();
+                self.sync_tab_projection();
+            }
+        }
+    }
+
+    fn notify_open_failure(&mut self, error: String) {
+        self.toasts.push("reopen-failed", &format!("Could not open that session: {error}"), crate::toasts::Kind::Danger, self.now);
+    }
+}
+
+pub fn strip(s: &State) -> El {
+    let t = &s.theme;
+    let tabs = &s.tab_lifecycle.state.tabs;
+    let available = rune::memo::layout_with("tab-strip-wrap", |r| r[2]).unwrap_or(0.0);
+    let required = tabs.iter().map(|tab| if tab.pinned == Some(true) { 160.0 } else { 220.0 }).sum::<f32>() + tabs.len().saturating_sub(1) as f32;
+    let needs_overflow = available > 0.0 && (required > available || s.tab_lifecycle.has_closed_tab());
+    let mut widgets = Vec::new();
+    for (index, tab) in tabs.iter().enumerate() {
+        if index > 0 { widgets.push(el().w(1.0).h(ui::TAB_H).fill(t.hairline())); }
+        widgets.push(tab_widget(s, index, tab));
+    }
+    let list = row().key("tab-list").h(ui::TAB_H).fill(t.surface).children(widgets);
+    let strip = row().key("tabs").h(ui::TAB_H).w_full()
+        .child(el().key("tabs-scroll").grow(1.0).min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
+        .child(if needs_overflow {
+            icon_button("tab-overflow", icons::CHEVRON_DOWN, "All tabs", t.muted, t)
+                .expanded(s.tab_controls.overflow)
+                .on_press(|s: &mut State| {
+                    s.tab_controls.overflow = !s.tab_controls.overflow;
+                    s.tab_controls.action = None;
+                })
+        } else { el().key("tabs-fitting") })
+        .child(row().key("tab-new").h(ui::TAB_H).px(8.0).center_y().child(
+            icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t).on_press(|s: &mut State| s.show_start()),
+        ));
+    col().key("tab-strip-wrap").w_full().child(strip).child(el().w_full().h(1.0).fill(t.hairline()))
+}
+
+/// Popovers live at the root so neither the horizontally scrolling tabs nor the sidebar can swallow them.
+pub fn overlays(s: &State) -> Option<El> {
+    let mut overlays = Vec::new();
+    if let Some(key) = &s.tab_controls.action {
+        if let Some(menu) = action_menu(s, key) { overlays.push(menu); }
+    }
+    if s.tab_controls.overflow { overlays.push(all_tabs_menu(s)); }
+    if overlays.is_empty() { None } else { Some(col().key("session-tab-overlays").children(overlays)) }
+}
+
+fn action_menu(s: &State, key: &str) -> Option<El> {
+    let index = s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key)?;
+    let tab = s.tab_lifecycle.state.tabs.get(index)?.clone();
+    let pinned = tab.pinned == Some(true);
+    let Some((start, end)) = awui_view::tab_order::group_range(&s.tab_lifecycle.state.tabs, index as i64) else { return None };
+    let mut menu = col().key("tab-actions-menu").w(220.0).radius(12.0).px(12.0).py(8.0).gap(2.0)
+        .fill(s.theme.dock()).border(1.0, s.theme.hairline_strong()).role("menu").label("Tab actions")
+        .on_escape(|s: &mut State, _| s.tab_controls.action = None)
+        .transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    menu = menu.child(action(s, index, "tab-pin-action", if pinned { "Unpin tab" } else { "Pin tab" }, Action::Pin, false));
+    menu = menu.child(action(s, index, "tab-move-left", "Move tab left", Action::Left, start == index as i64));
+    menu = menu.child(action(s, index, "tab-move-right", "Move tab right", Action::Right, end == index as i64));
+    if !pinned { menu = menu.child(action(s, index, "tab-close-action", "Close tab", Action::Close, false)); }
+    if s.base.is_some() && s.tab_lifecycle.has_closed_tab() {
+        menu = menu.child(menu_item("tab-reopen", "Reopen closed tab", s, false)
+            .on_press(|s: &mut State| s.reopen_closed_tab()));
+    }
+    Some(rune_kit::popover::anchored(&s.kit, menu, &format!("tab-actions-anchor-{}", tab.key), rune_kit::Placement::RightStart, 8.0))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action { Pin, Left, Right, Close }
+
+fn action(s: &State, index: usize, key: &str, label: &str, action: Action, disabled: bool) -> El {
+    menu_item(key, label, s, disabled).on_press(move |s: &mut State| {
+        s.tab_controls.action = None;
+        if disabled || index >= s.tab_lifecycle.state.tabs.len() { return; }
+        let shown = s.tab_lifecycle.state.tabs.get(s.active_tab).map(|tab| tab.key.clone());
+        match action {
+            Action::Pin => s.tab_lifecycle.pin(index),
+            Action::Left => s.tab_lifecycle.moved(index, -1),
+            Action::Right => s.tab_lifecycle.moved(index, 1),
+            Action::Close => s.close_tab(index),
+        }
+        if action != Action::Close {
+            if let Some(index) = shown.and_then(|key| s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key)) {
+                s.tab_lifecycle.select_index(index);
+            }
+        }
+        s.sync_tab_projection();
+        s.tab_lifecycle.save(&mut s.prefs);
+    })
+}
+
+fn menu_item(key: &str, label: &str, s: &State, disabled: bool) -> El {
+    row().key(key.to_string()).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y()
+        .role("menuitem").label(label.to_string()).focusable(!disabled).disabled(disabled)
+        .hover(s.theme.active()).fill(s.theme.card())
+        .child(text(label.to_string()).font(theme::small()).color(if disabled { s.theme.muted } else { s.theme.text }))
+}
+
+fn all_tabs_menu(s: &State) -> El {
+    let items = s.tab_lifecycle.state.tabs.iter().enumerate().map(|(index, tab)| {
+        row().key(format!("overflow-tab-{}", tab.key)).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y()
+            .role("menuitem").label(format!("Open {}", tab.title)).focusable(true)
+            .hover(s.theme.active()).fill(if index == s.active_tab { s.theme.active() } else { s.theme.card() })
+            .on_press(move |s: &mut State| s.activate_tab(index))
+            .child(text(tab.title.clone()).font(theme::small()).color(s.theme.text).truncate())
+    }).collect::<Vec<_>>();
+    let mut menu = col().key("tab-overflow-menu").w(280.0).radius(12.0).px(12.0).py(8.0).gap(2.0)
+        .fill(s.theme.dock()).border(1.0, s.theme.hairline_strong()).role("menu").label("All tabs")
+        .on_escape(|s: &mut State, _| s.tab_controls.overflow = false)
+        .transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .child(col().key("tab-overflow-rows").max_h(380.0).scroll(ScrollSpec { stick_bottom: false }).children(items));
+    if s.base.is_some() && s.tab_lifecycle.has_closed_tab() {
+        menu = menu.child(menu_item("tabs-reopen", "Reopen closed tab", s, false)
+            .on_press(|s: &mut State| s.reopen_closed_tab()));
+    }
+    rune_kit::popover::anchored(&s.kit, menu, "tab-overflow", rune_kit::Placement::RightStart, 8.0)
+}
+
+fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab) -> El {
+    let t = &s.theme;
+    let pinned = tab.pinned == Some(true);
+    let room = tab.room_id.is_some();
+    let active = s.active_tab == index && (room || s.session.is_some() || s.opening.is_some() || s.is_draft_tab(index));
+    let mut body = row().key(format!("tab-{index}")).w(if pinned { 160.0 } else { 220.0 }).h(ui::TAB_H)
+        .pl(12.0).pr(10.0).gap(7.0).center_y().role("tab")
+        .label(if pinned { format!("{}, pinned", tab.title) } else { tab.title.clone() })
+        .focusable(true).expanded(active)
+        .fill(if active { t.bg } else { Color::TRANSPARENT }).hover(t.hover())
+        .on_press(move |s: &mut State| s.activate_tab(index));
+    body = if room {
+        body.child(icon("room-tab-mark", icons::ROOMS, 13.0, t.accent))
+    } else {
+        body.child(el().size(7.0, 7.0).radius(3.5).fill(if pinned { t.accent } else { t.muted.alpha(0.6) }))
+    };
+    body = body.child(text(tab.title.clone()).font(theme::small()).color(if active { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
+    let key = tab.key.clone();
+    body = body.child(row().key(format!("tab-actions-anchor-{}", tab.key)).center()
+        .child(icon("tab-actions-glyph", icons::CHEVRON_DOWN, 8.0, t.muted))
+        .role("button").label("Tab actions").focusable(true)
+        .on_press(move |s: &mut State| { s.tab_controls.action = Some(key.clone()); s.tab_controls.overflow = false; }));
+    if !pinned {
+        let name = format!("Close {}", tab.title);
+        body = body.child(icon_button(format!("tab-close-{index}"), icons::X, name.as_str(), t.muted, t)
+            .on_press(move |s: &mut State| s.close_tab(index)));
+    }
+    if active { body = body.child(el().absolute(0.0, ui::TAB_H - 2.0).w_full().h(2.0).fill(t.accent)); }
+    body
+}
+
+#[cfg(test)]
+mod native_interaction_tests {
+    use super::*;
+    use awui_view::session::Session;
+    use serde_json::json;
+
+    fn fixture(native: &str) -> Session {
+        Session::recorded("http://127.0.0.1:1", native, json!({
+            "chatId": native, "sessionId": native,             "harnessId": "fake", "title":native, "status":"running",
+            "workspace": {"id":"ws", "name":"local", "path":"/tmp/demo"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
+        }))
+    }
+
+    #[test]
+    fn overflow_selects_a_cached_tab_and_outside_press_dismisses_menu() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        for native in ["fake:a", "fake:b", "fake:c", "fake:d", "fake:e", "fake:f"] { s.adopt_native_session(fixture(native)); }
+        s.activate_tab(0);
+        let mut rt = rune::Runtime::new(s, crate::view, (760.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click("tab-overflow");
+        rt.frame(0.0);
+        rt.click_by_role("menuitem", "Open fake:f");
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:f");
+        assert!(!rt.state.tab_controls.overflow);
+        rt.click("tab-overflow");
+        rt.frame(0.0);
+        rt.click("pop-dismiss");
+        assert!(!rt.state.tab_controls.overflow);
+        let scroll = rt.elements().iter().find(|element| element.key.as_deref() == Some("tabs-scroll")).map(|element| element.rect).expect("tab scroller");
+        let new_tab = rt.elements().iter().find(|element| element.key.as_deref() == Some("tab-new-button")).map(|element| element.rect).expect("New tab stays beside the scroller");
+        assert!(new_tab[0] >= scroll[0] + scroll[2], "the New tab button is not inside the scrolling tab list");
+        let before = rt.state.tab_lifecycle.state.tabs.len();
+        rt.click_by_role("button", "New tab");
+        assert_eq!(rt.state.tab_lifecycle.state.tabs.len(), before + 1);
+        assert!(rt.state.is_draft_tab(rt.state.active_tab));
+    }
+
+    #[test]
+    fn inactive_close_reopens_at_its_full_workspace_and_does_not_reconnect_foreground() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let snapshot = json!({
+            "chatId":"reopened-b", "sessionId":"fake-b:beta", "harnessId":"fake-b", "title":"B reopened", "status":"running",
+            "workspace":{"id":"ws-b", "name":"Beta", "path":"/tmp/beta"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
+        });
+        let body = snapshot.to_string();
+        let (requests_tx, requests_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = crate::tests::request(&mut socket);
+                let first = request.lines().next().unwrap_or_default().to_string();
+                if first.starts_with("POST /api/chats/resume ") {
+                    let payload: serde_json::Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap();
+                    assert_eq!(payload["harnessId"], "fake-b");
+                    assert_eq!(payload["workspaceId"], "ws-b");
+                    assert_eq!(payload["sessionId"], "fake-b:beta");
+                    requests_tx.send("resume".to_string()).unwrap();
+                    std::io::Write::write_all(&mut socket, format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+                } else if first.starts_with("GET /api/chats/reopened-b/events ") {
+                    requests_tx.send("events".to_string()).unwrap();
+                    std::io::Write::write_all(&mut socket, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+                } else {
+                    assert!(first.starts_with("GET /api/chats/reopened-b "), "{first}");
+                    requests_tx.send("snapshot".to_string()).unwrap();
+                    std::io::Write::write_all(&mut socket, format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+                }
+            }
+        });
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.base = Some(base);
+        let snapshot = |native: &str, title: &str| json!({
+            "chatId":title, "sessionId":native, "harnessId":"fake-b", "title":title, "status":"running",
+            "workspace":{"id":"ws-b", "name":"Beta", "path":"/tmp/beta"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
+        });
+        s.adopt_native_session(Session::recorded("http://127.0.0.1:1", "a", snapshot("fake-b:alpha", "A")));
+        s.adopt_native_session(Session::recorded("http://127.0.0.1:1", "b", snapshot("fake-b:beta", "B")));
+        s.sessions.sessions.push(awui_view::session_groups::ProjectSession { id:"fake-b:beta".into(), harness_id:"fake-b".into(), workspace_id:"ws-b".into(), ..Default::default() });
+        s.activate_tab(s.tab_lifecycle.index_of("fake-b:alpha").unwrap());
+        let mut rt = rune::Runtime::new(s, crate::view, (1000.0,700.0), rune::Env::new(true,1.0));
+        rt.frame(0.0);
+        rt.click_by_role("button", "Close B");
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:alpha");
+        assert!(rt.state.tab_lifecycle.has_closed_tab());
+        rt.click("tab-overflow");
+        rt.frame(0.0);
+        rt.click_by_role("menuitem", "Reopen closed tab");
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:beta");
+        assert_eq!(rt.state.session.as_ref().unwrap().value["workspace"]["id"], "ws-b");
+        assert!(!rt.state.tab_lifecycle.has_closed_tab());
+        server.join().unwrap();
+        assert_eq!(requests_rx.try_iter().collect::<Vec<_>>(), ["resume", "snapshot", "events"]);
+        let alpha = rt.state.tab_lifecycle.index_of("fake-b:alpha").unwrap();
+        rt.state.activate_tab(alpha);
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:alpha");
+        let beta = rt.state.tab_lifecycle.index_of("fake-b:beta").unwrap();
+        rt.state.activate_tab(beta);
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:beta");
+    }
+
+    #[test]
+    fn native_menu_and_draft_switch_keep_owners_and_pending_text() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        let mk = |native: &str, harness: &str, workspace: &str| Session::recorded("http://127.0.0.1:1", native, json!({
+            "chatId": native, "sessionId": native, "harnessId": harness, "title": native,
+            "status": "running", "workspace": {"id": format!("ws-{native}"), "name":"local", "path":workspace},
+            "config": {}, "capabilities":{}, "items": [], "pending": []
+        }));
+        s.adopt_native_session(mk("fake:alpha", "fake", "/tmp/alpha"));
+        s.adopt_native_session(mk("fake-b:beta", "fake-b", "/tmp/beta"));
+        s.sessions.workspaces = s.tab_lifecycle.state.tabs.iter().map(|tab| awui_client::Workspace {
+            id: format!("ws-{}", tab.session_id.as_deref().unwrap_or_default()), name: "local".into(), path: tab.workspace_path.clone(), direnv: None,
+        }).collect();
+        let key = s.tab_lifecycle.state.tabs[0].key.clone();
+        let native = crate::tab_state::canonical(s.session.as_ref().unwrap());
+        let mut rt = rune::Runtime::new(s, crate::view, (1000.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click(&format!("tab-actions-anchor-{key}"));
+        rt.frame(0.0);
+        rt.click_by_role("menuitem", "Pin tab");
+        assert_eq!(rt.state.tab_lifecycle.state.tabs[0].pinned, Some(true));
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), native);
+        rt.click(&format!("tab-actions-anchor-{key}"));
+        rt.frame(0.0);
+        rt.click_by_role("menuitem", "Unpin tab");
+        rt.click(&format!("tab-actions-anchor-{key}"));
+        rt.frame(0.0);
+        rt.click_by_role("menuitem", "Move tab right");
+        assert_eq!(rt.state.tab_lifecycle.state.tabs[0].session_id.as_deref(), Some(native.as_str()));
+        assert_eq!(rt.state.session.as_ref().unwrap().value["workspace"]["path"], "/tmp/beta");
+        // Foreground B through State; select moves a channel rather than duplicating its reader.
+        let displayed = rt.state.tab_lifecycle.index_of("fake-b:beta").expect("B metadata remains");
+        rt.state.activate_tab(displayed);
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:beta");
+        assert_eq!(rt.state.session.as_ref().unwrap().value["harnessId"], "fake-b");
+        assert_eq!(rt.state.session.as_ref().unwrap().value["workspace"]["path"], "/tmp/beta");
+        rt.state.show_start();
+        let first = rt.state.tab_lifecycle.active_index();
+        let first_key = rt.state.tab_lifecycle.state.tabs[first].key.clone();
+        assert_eq!(rt.state.start.harness, "fake-b");
+        rt.state.draft.text = "unfinished local prompt".into();
+        rt.state.activate_tab(displayed);
+        rt.state.show_start();
+        assert_eq!(rt.state.draft.text, "", "the new draft must start without typed content");
+        let alpha_index = rt.state.tab_lifecycle.index_of("fake:alpha").expect("A metadata remains");
+        rt.state.activate_tab(alpha_index);
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:alpha");
+        assert_eq!(rt.state.session.as_ref().unwrap().value["workspace"]["path"], "/tmp/alpha");
+        rt.state.show_start();
+        assert_eq!(rt.state.draft.text, "", "A's new draft is blank and its origin remains local");
+        assert_eq!(rt.state.start.harness, "fake");
+        assert_eq!(rt.state.start.workspace.as_ref().map(|workspace| workspace.path.as_str()), Some("/tmp/alpha"));
+        assert_eq!(rt.state.start.workspace.as_ref().map(|workspace| workspace.id.as_str()), Some("ws-fake:alpha"));
+        let return_index = rt.state.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == first_key).expect("same draft key retained");
+        rt.state.activate_tab(return_index);
+        assert_eq!(rt.state.prefs.tab_draft(&first_key).as_deref(), Some("unfinished local prompt"));
+        assert_eq!(rt.state.draft.text, "unfinished local prompt", "the editor returns the text associated with its stable tab key");
+        assert_eq!(rt.state.start.harness, "fake-b");
+        assert_eq!(rt.state.start.workspace.as_ref().map(|workspace| workspace.path.as_str()), Some("/tmp/beta"));
+        assert_eq!(rt.state.start.workspace.as_ref().map(|workspace| workspace.id.as_str()), Some("ws-fake-b:beta"));
+    }
+
+    #[test]
+    fn a_room_is_an_ordinary_tab_without_a_native_reader() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.adopt_native_session(Session::recorded("http://127.0.0.1:1", "native-a", serde_json::json!({
+            "chatId": "native-a", "sessionId": "fake:a", "harnessId": "fake", "title": "Native chat", "status": "running",
+            "workspace": {"id":"ws-a", "name":"Project A", "path":"/tmp/a"}, "config": {}, "capabilities":{}, "items": [], "pending": []
+        })));
+        s.show_start();
+        crate::room_ui::open(&mut s, "release");
+        assert!(s.room_ui.view);
+        assert_eq!(s.tab_lifecycle.state.tabs[s.active_tab].room_id.as_deref(), Some("release"));
+        assert!(!s.is_draft_tab(s.active_tab));
+        s.close_tab(s.active_tab);
+        assert!(!s.room_ui.view);
+        assert!(s.is_draft_tab(s.active_tab));
+        assert!(s.session.is_none(), "leaving a room cannot reconnect an unrelated foreground reader");
+        let native = s.tab_lifecycle.index_of("fake:a").expect("the retained native tab");
+        s.activate_tab(native);
+        assert_eq!(crate::tab_state::canonical(s.session.as_ref().unwrap()), "fake:a");
+        crate::room_ui::open(&mut s, "release");
+        s.activate_tab(native);
+        assert!(!s.room_ui.view);
+        let room_index = s.tab_lifecycle.state.tabs.iter().position(|tab| tab.room_id.as_deref() == Some("release")).expect("retained room record");
+        s.activate_tab(room_index);
+        assert!(s.room_ui.view);
+        crate::room_ui::leave(&mut s);
+        assert_eq!(crate::tab_state::canonical(s.session.as_ref().unwrap()), "fake:a");
+    }
+}

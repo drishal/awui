@@ -133,16 +133,6 @@ impl Prefs {
         let _ = self.save();
     }
 
-    /// The tabs that were open when the window last closed, by stable row id, place kept.
-    pub fn open_tabs(&self) -> Vec<String> {
-        self.strings("tabs")
-    }
-
-    /// Remember the open tabs whole (the strip's order, capped like the recents).
-    pub fn set_open_tabs(&mut self, tabs: &[String]) {
-        let rows: Vec<String> = tabs.iter().filter(|id| !id.is_empty()).take(MAX_TABS).cloned().collect();
-        self.set_strings("tabs", rows);
-    }
 
     /// The tab the window last showed, by its stable row id.
     pub fn saved_tab(&self) -> Option<String> {

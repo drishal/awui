@@ -150,9 +150,9 @@ pub fn place_tab(state: &TabState, tab: &Tab, new_tab: bool, now_ms: u64, counte
         return TabState { tabs, active: existing as i64 };
     }
     if new_tab || state.active < 0 {
-        let at = ((state.active + 1).max(0) as usize).max(crate::tab_order::pinned_count(&state.tabs));
         let mut tabs = state.tabs.clone();
-        tabs.insert(at.min(tabs.len()), Tab { key: new_key(now_ms, counter), ..tab.clone() });
+        let at = ((state.active + 1).max(0) as usize).max(crate::tab_order::pinned_count(&state.tabs)).min(tabs.len());
+        tabs.insert(at, Tab { key: new_key(now_ms, counter), ..tab.clone() });
         return TabState { tabs, active: at as i64 };
     }
     let mut tabs = state.tabs.clone();

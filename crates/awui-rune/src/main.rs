@@ -25,6 +25,7 @@ mod palette_ui;
 mod browse_ui;
 mod project_search_ui;
 mod session_nav;
+mod tab_state;
 mod controls;
 mod find_ui;
 mod team_ui;
@@ -77,6 +78,7 @@ mod find_exact;
 mod restore_notice;
 mod transcript_rows;
 mod scroll_memory;
+mod tab_browser;
 
 use awui_view::settings::SettingsDraft;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,6 +100,18 @@ static FROM_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 /// The transcript's current vertical scroll offset in points, separate from the distance to its tail.
 /// `memo::window_layout_in` keeps laid-out content coordinates, so sticky navigation subtracts this.
 pub(crate) static TRANSCRIPT_OFFSET_Y: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Which native transcript last reported a viewport position, not which tab is currently selected.
+static VIEWPORT_NATIVE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn note_viewport_native(native: Option<&str>) {
+    if let Ok(mut current) = VIEWPORT_NATIVE.lock() {
+        if current.as_deref() != native { *current = native.map(ToOwned::to_owned); }
+    }
+}
+
+fn viewport_belongs_to(native: &str) -> bool {
+    VIEWPORT_NATIVE.lock().is_ok_and(|current| current.as_deref() == Some(native))
+}
 
 /// The wall clock in epoch ms: the inbox's ages and snoozes are read against it.
 /// The chat facts the cold-resume hint weighs: when it last did anything, its cache usage, the context its next prompt
@@ -275,8 +289,8 @@ struct State {
     tab_rows: Vec<usize>,
     /// The canonical session id behind each tab, so a new live chat id cannot detach it.
     tab_ids: Vec<String>,
-    /// A start-screen tab's number, so pressing `+` twice never reuses an id.
-    draft_seq: u64,
+    tab_lifecycle: tab_state::TabLifecycle,
+    tab_controls: tab_browser::Controls,
     /// The sidebar's refresh: a thread reads the listing every few seconds and sends it here.
     rows_rx: Option<std::sync::mpsc::Receiver<awui_view::session_groups::SessionsOverview>>,
     /// Second launches of the desktop app (`desktop.rs`), and whether the window is in front (notifications wait for it not to be).
@@ -393,6 +407,10 @@ struct State {
     nav_reply: Option<std::sync::mpsc::Receiver<session_nav::Reply>>,
     nav_reply_tx: std::sync::mpsc::Sender<session_nav::Reply>,
     pending_copy: Option<String>,
+    /// Per-native-session scroll restoration applies once after the new layout mounts.
+    pending_scroll: Option<(String, f64)>,
+    memento_session: Option<String>,
+    draft_tab_key: Option<String>,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
     /// Settings → Computers: the linked computers, their editors and the pairing sheet (`computers_ui`, `pairing_ui`).
@@ -620,6 +638,9 @@ impl State {
             find: find_ui::FindState::default(),
             find_hit: None,
             scrolled_up: false,
+            pending_scroll: None,
+            memento_session: None,
+            draft_tab_key: None,
             rename: rename_ui::RenameState::default(),
             rename_rx: None,
             compare: compare_ui::CompareState::default(),
@@ -663,9 +684,10 @@ impl State {
             file_truncated: false,
             folded,
             active_tab: 0,
+            tab_lifecycle: tab_state::TabLifecycle::default(),
+            tab_controls: tab_browser::Controls::default(),
             tab_rows: Vec::new(),
             tab_ids: Vec::new(),
-            draft_seq: 0,
             rows_rx: None,
             activations: desktop::ACTIVATIONS.lock().ok().and_then(|mut slot| slot.take()),
             tray_acts: None,
@@ -1317,6 +1339,90 @@ impl State {
         self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false });
     }
 
+    /// Preserve the outgoing tab's stream before changing the foreground view.
+    fn capture_tab_session(&mut self) {
+        if self.session.is_none() && self.tab_lifecycle.tab_is_draft(self.active_tab) {
+            if let Some(tab) = self.tab_lifecycle.state.tabs.get(self.active_tab).cloned() {
+                self.tab_lifecycle.stash_draft(&tab.key, &self.draft.text, &mut self.prefs);
+            }
+        }
+        let Some(session) = self.session.take() else { return };
+        let native = tab_state::canonical(&session);
+        if self.tab_lifecycle.state.tabs.is_empty() {
+            // Migrate the old projection before inserting: an empty initial projection must not
+            // look like an already selected tab that receives an insertion after itself.
+            self.tab_lifecycle.state = awui_view::tabs::TabState::default();
+            self.sync_tab_projection();
+        }
+        let folds: Vec<String> = self.open.iter().cloned().collect();
+        self.prefs.set_tab_folds(&native, &folds);
+        let offset = self.pending_scroll.as_ref().filter(|(target, _)| target == &native).map(|(_, y)| Some(*y))
+            .unwrap_or_else(|| (viewport_belongs_to(&native) && self.scrolled_up)
+                .then_some(f32::from_bits(crate::TRANSCRIPT_OFFSET_Y.load(std::sync::atomic::Ordering::Relaxed)) as f64))
+            .or_else(|| self.prefs.tab_scroll(&native));
+        self.memento_session = Some(native.clone());
+        self.prefs.set_tab_scroll(&native, offset);
+        // Shared capture selects the incoming chat for direct owner use. Only this view's chosen
+        // start tab keeps its surface when a chat running behind it is being parked.
+        let draft_key = self.tab_lifecycle.state.tabs.get(self.tab_lifecycle.active_index())
+            .filter(|tab| tab.session_id.is_none() && tab.chat_id.is_none() && tab.room_id.is_none())
+            .map(|tab| tab.key.clone());
+        self.tab_lifecycle.capture(session, &self.draft.text);
+        if let Some(draft_key) = draft_key {
+            if let Some(index) = self.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == draft_key) {
+                self.tab_lifecycle.select_index(index);
+            }
+        }
+        self.tab_lifecycle.save(&mut self.prefs);
+    }
+
+    /// Restore the same native tab's draft and disclosed folds; scroll applies once after layout.
+    fn restore_tab_mementos(&mut self, native: &str) {
+        if native.is_empty() || self.memento_session.as_deref() == Some(native) { return; }
+        self.open = self.prefs.tab_folds(native).into_iter().collect();
+        self.draft.text = self.tab_lifecycle.take_draft(native).unwrap_or_default();
+        self.pending_scroll = self.prefs.tab_scroll(native).map(|offset| (native.to_string(), offset));
+        self.scrolled_up = self.pending_scroll.is_some();
+        self.memento_session = Some(native.to_string());
+    }
+
+    /// Keep the legacy tab projection derived from retained native identities.
+    fn sync_tab_projection(&mut self) {
+        self.active_tab = self.tab_lifecycle.active_index();
+        self.tabs = self.tab_lifecycle.state.tabs.iter().map(|tab| tab.title.clone()).collect();
+        self.tab_ids = self.tab_lifecycle.state.tabs.iter().map(|tab| tab.session_id.clone().or_else(|| tab.chat_id.clone()).unwrap_or_else(|| tab.key.clone())).collect();
+        self.tab_rows = self.tab_ids.iter().map(|id| self.rows.iter().position(|row| &row.id == id).unwrap_or(usize::MAX)).collect();
+    }
+
+    /// Foreground the retained reader for the selected native tab, without another harness resume.
+    fn foreground_current_tab(&mut self) -> bool {
+        let Some(session) = self.tab_lifecycle.take_current() else { return false };
+        self.active_tab = self.tab_lifecycle.active_index();
+        let native = tab_state::canonical(&session);
+        self.session = Some(session);
+        self.restore_tab_mementos(&native);
+        self.apply_session();
+        self.reopen_file();
+        self.sync_tab_projection();
+        true
+    }
+
+    /// Opening a chat moves the channel that owns its reader into this tab; no reopen replaces it.
+    fn adopt_native_session(&mut self, opened: session::Session) {
+        self.room_stream = None;
+        self.room_ui.view = false;
+        // Adopting the same foreground chat transfers its reader to the owner first; another
+        // chat's adoption must not leave the reader currently on screen outside that owner.
+        self.capture_tab_session();
+        self.session = Some(self.tab_lifecycle.adopt(opened));
+        self.sync_tab_projection();
+        let native = self.session.as_ref().map(tab_state::canonical).unwrap_or_default();
+        self.restore_tab_mementos(&native);
+        self.tab_lifecycle.save(&mut self.prefs);
+        self.apply_session();
+        self.reopen_file();
+    }
+
     /// The inbox row whose chat is on screen: the first live row, or the demo's own first.
     fn active_tab_row(&self) -> usize {
         self.open_row.unwrap_or_else(|| self.rows.iter().position(|r| r.state == feed::RowState::Working).unwrap_or(0))
@@ -1357,6 +1463,8 @@ impl State {
         self.menu_open = false;
         self.effort_open = false;
         self.perm_open = false;
+        self.tab_controls.action = None;
+        self.tab_controls.overflow = false;
         self.more_open = false;
         self.rail_peek = None;
         self.remote.target_menu = false;
@@ -1371,6 +1479,7 @@ impl State {
         self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some()
             || self.nav.harness_menu
             || self.nav.unified_options
+            || self.tab_controls.action.is_some() || self.tab_controls.overflow
     }
 
     /// The open transcript's scope: the live chat's id, or a fixture's own serial. A replaced
@@ -2051,94 +2160,97 @@ impl State {
         self.rows = rows;
         self.items = inbox::items(&listed, &self.folded);
         self.inbox = listed;
-        let find = |rows: &[feed::Row], id: &str| rows.iter().position(|r| !id.is_empty() && r.id == id);
         self.open_row = open_chat
             .as_deref()
             .and_then(|chat| self.rows.iter().position(|r| r.live_chat.as_deref() == Some(chat)))
-            .or_else(|| open_id.as_deref().and_then(|id| find(&self.rows, id)));
-        // A chat that just started has no tab yet: its row arrives with the listing, and it takes one then.
-        if let Some(at) = self.open_row {
-            let id = self.rows[at].id.clone();
-            // The tab that started this chat still carries the chat id; it becomes the row id in place.
-            if let Some(chat) = open_chat.as_deref()
-                && let Some(slot) = self.tab_ids.iter().position(|tab| tab == chat)
-            {
-                self.tab_ids[slot] = id.clone();
-            }
-            if !self.tab_ids.contains(&id) && !id.is_empty() {
-                self.tab_ids.push(id);
-            }
-        }
-        let mut rows_for_tabs = Vec::new();
-        let mut ids = Vec::new();
-        let mut titles = Vec::new();
-        for id in &self.tab_ids {
-            // A start-screen tab has no row yet: keep it in the strip until it starts a chat.
-            if id.starts_with("draft:") {
-                rows_for_tabs.push(usize::MAX);
-                ids.push(id.clone());
-                titles.push("New chat".to_string());
-            } else if let Some(at) = find(&self.rows, id) {
-                rows_for_tabs.push(at);
-                ids.push(id.clone());
-                titles.push(self.rows[at].title.clone());
-            }
-        }
-        self.tab_rows = rows_for_tabs;
-        self.tab_ids = ids;
-        self.tabs = titles;
-        // The start screen keeps its own tab selected: there is no open row to find it by.
-        self.active_tab = if self.session.is_none() {
-            self.active_tab.min(self.tabs.len().saturating_sub(1))
-        } else {
-            self.open_row.and_then(|o| self.tab_rows.iter().position(|r| *r == o)).unwrap_or(0)
-        };
+            .or_else(|| self.tab_lifecycle.current_id().and_then(|id| self.rows.iter().position(|r| r.id == id)));
+        self.sync_tab_projection();
     }
 
     /// Close a tab: the neighbour on its left takes the screen (or the right one at the edge); the last tab leaves
     /// the start screen's empty chat.
-    fn close_tab(&mut self, i: usize) {
+    pub(crate) fn close_tab(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
         }
+        if self.tab_lifecycle.state.tabs.get(i).is_some_and(|tab| tab.pinned == Some(true)) { return; }
         let was_active = self.active_tab == i;
-        self.tabs.remove(i);
-        self.tab_ids.remove(i);
-        self.tab_rows.remove(i);
+        if was_active { self.capture_tab_session(); }
+        let Some(tab) = self.tab_lifecycle.close(i) else { return };
+        let closing_room = was_active && tab.room_id.is_some();
+        if closing_room {
+            self.room_ui.view = false;
+            self.room_stream = None;
+            self.team.active_room = None;
+        }
+        if let Some(native) = tab.session_id {
+            self.prefs.set_tab_draft(&native, None);
+            self.prefs.set_tab_scroll(&native, None);
+            self.prefs.set_tab_folds(&native, &[]);
+            if self.memento_session.as_deref() == Some(native.as_str()) { self.memento_session = None; }
+        }
+        self.sync_tab_projection();
+        self.tab_lifecycle.save(&mut self.prefs);
         if self.tabs.is_empty() {
-            // The last tab leaves a start-screen tab in its place.
+            // The last tab leaves a start screen rather than touching other harnesses.
             self.show_start();
             return;
         }
         if was_active {
-            let next = i.saturating_sub(1).min(self.tabs.len() - 1);
-            self.active_tab = next;
-            if self.is_draft_tab(next) {
+            if closing_room {
+                let next = self.active_tab;
+                self.activate_tab(next);
+            } else if self.is_draft_tab(self.active_tab) {
+                self.session = None;
                 self.show_start_surface();
-            } else if let Some(row) = self.tab_rows.get(next).copied().filter(|row| *row < self.rows.len()) {
-                self.open_row(row);
+            } else if let Some(room) = self.tab_lifecycle.state.tabs.get(self.active_tab).and_then(|tab| tab.room_id.clone()) {
+                crate::room_ui::open(self, &room);
+            } else if !self.foreground_current_tab() {
+                if let Some(row) = self.tab_rows.get(self.active_tab).copied().filter(|row| *row < self.rows.len()) {
+                    self.open_row(row);
+                }
             }
-        } else if self.active_tab > i {
-            self.active_tab -= 1;
+        } else if self.session.is_none() && !self.tab_lifecycle.tab_is_draft(self.active_tab) {
+            self.foreground_current_tab();
         }
     }
 
     /// Whether a tab is the start screen waiting for its first prompt.
     fn is_draft_tab(&self, i: usize) -> bool {
-        self.tab_ids.get(i).is_some_and(|id| id.starts_with("draft:"))
+        self.tab_lifecycle.tab_is_draft(i)
     }
 
 
     /// Open the chat behind a sidebar row, when the server has one live for it.
     fn open_row(&mut self, index: usize) {
         let (Some(base), Some(row)) = (self.base.clone(), self.rows.get(index).cloned()) else { return };
+        self.room_stream = None;
+        self.room_ui.view = false;
         if row.handover { self.open_handover(&row.id.clone()); return; }
+        if row.computer.is_none() {
+            if let Some(index) = self.tab_lifecycle.index_of(&row.id) {
+                self.activate_tab(index);
+                self.open_row = Some(index);
+                return;
+            }
+        }
         self.picker = None;
         self.timeline.open = false;
         self.ops.bump(crate::r2::Destination::Side);
         self.side.open = false;
         self.remote = crate::remote_ui::RemoteLink { chat: self.session.as_ref().map(|s| s.chat_id.clone()), ..Default::default() };
-        // A linked session's proxy owns the only writer. Resuming its native id here would start another session.
+        self.capture_tab_session();
+        if let Some(session) = self.tab_lifecycle.select(&row.id) {
+            self.active_tab = self.tab_lifecycle.active_index();
+            let native = tab_state::canonical(&session);
+            self.session = Some(session);
+            self.restore_tab_mementos(&native);
+            self.apply_session();
+            self.reopen_file();
+            self.tab_lifecycle.save(&mut self.prefs);
+            return;
+        }
+        // Linked computers are opened through their proxy rather than a mistaken local resume.
         let opened = if let Some(computer) = &row.computer {
             let remote_id = row.id.strip_prefix('@').map(str::to_string).unwrap_or_else(|| row.id.clone());
             awui_client::Client::new(&base).map_err(|error| error.to_string())
@@ -2156,21 +2268,13 @@ impl State {
         eprintln!("awui: opening {} ({})", row.title, if row.live_chat.is_some() { "live" } else { "resume" });
         match opened {
             Ok(opened) => {
-                self.session = Some(opened);
+                self.adopt_native_session(opened);
+                let native = self.session.as_ref().map(tab_state::canonical).unwrap_or_default();
+                self.restore_tab_mementos(&native);
+                self.tab_lifecycle.save(&mut self.prefs);
                 self.ops.bump(crate::r2::Destination::Main);
                 self.open_row = Some(index);
-                if let Some(at) = self.tab_rows.iter().position(|row| *row == index) {
-                    self.active_tab = at;
-                } else if self.is_draft_tab(self.active_tab) {
-                    // The start-screen tab becomes the chat the person picked.
-                    let at = self.active_tab;
-                    self.tab_rows[at] = index;
-                    if let Some(row) = self.rows.get(index) { self.tab_ids[at] = row.id.clone(); self.tabs[at] = row.title.clone(); }
-                } else {
-                    self.tab_rows.push(index);
-                    if let Some(row) = self.rows.get(index) { self.tab_ids.push(row.id.clone()); self.tabs.push(row.title.clone()); }
-                    self.active_tab = self.tabs.len().saturating_sub(1);
-                }
+                self.sync_tab_projection();
                 self.apply_session();
                 self.reopen_file();
             }
@@ -2178,6 +2282,7 @@ impl State {
                 let now = self.now;
                 eprintln!("awui: open {}: {error}", row.title);
                 self.toasts.push("open-failed", &format!("Could not open the chat: {error}"), toasts::Kind::Danger, now);
+                if self.session.is_none() { self.foreground_current_tab(); }
             }
         }
     }
@@ -2228,10 +2333,9 @@ impl State {
         self.picker = None;
         match session::Session::open(&base, chat_id) {
             Ok(opened) => {
-                self.session = Some(opened);
-                self.open_row = None;
-                self.apply_session();
-                self.reopen_file();
+                self.capture_tab_session();
+                self.adopt_native_session(opened);
+                self.open_row = self.rows.iter().position(|row| row.id == self.tab_lifecycle.current_id().unwrap_or_default());
             }
             Err(error) => {
                 let now = self.now;
@@ -2356,7 +2460,7 @@ impl State {
                 Some(row) => self.open_row(row),
                 None => if let Some(base) = self.base.clone() {
                     match crate::session::Session::resume(&base, &session.harness_id, &session.workspace_id, &session.id) {
-                        Ok(opened) => { self.session = Some(opened); self.apply_session(); self.room_ui.view = false; }
+                        Ok(opened) => { self.capture_tab_session(); self.adopt_native_session(opened); self.room_ui.view = false; }
                         Err(error) => { let now = self.now; self.toasts.push("bot-open-failed", &format!("Could not open the bot thread: {error}"), crate::toasts::Kind::Danger, now); }
                     }
                 },
@@ -2448,7 +2552,7 @@ fn open_beside(s: &mut State) {
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.take_operations(tx);
     if let Some((_, _, at)) = s.sidebar_anim {
-        if millis_now() - at >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
+        if millis_now().saturating_sub(at) >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
     }
     // The server's look settings apply to this window from its draft, loaded once at boot (the
     // dialog's own read reuses the same reply): the font families switch on the text system, the
@@ -2646,10 +2750,22 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.side.fold();
         changed = true;
     }
+    let mut applied_native_offset = false;
+    if let Some((target, offset)) = s.pending_scroll.take() {
+        if s.session.as_ref().map(tab_state::canonical).as_deref() == Some(target.as_str()) {
+            s.scrolled_up = offset > 160.0;
+            applied_native_offset = true;
+            tx.scroll_to_y("transcript", offset as f32);
+            changed = true;
+        }
+    }
+    changed |= s.tab_lifecycle.drain(s.session.as_ref().map(|session| tab_state::canonical(session)).as_deref());
     let mut streaming = false;
     if let Some(session) = &mut s.session {
         if session.drain() {
             changed = true;
+            s.tab_lifecycle.sync_current(session);
+            s.sync_tab_projection();
         }
         streaming = true;
     }
@@ -3086,7 +3202,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The transcript's distance from its end, read once a frame from what the scroll handler left.
     // Read the offset on the same tick: a static mid-scroll scene can then settle with its prompt stuck.
     let up = f32::from_bits(FROM_END.load(Ordering::Relaxed)) > 160.0;
-    if up != s.scrolled_up {
+    let restoring_native_offset = s.pending_scroll.as_ref().is_some_and(|(target, _)| s.session.as_ref().map(tab_state::canonical).as_deref() == Some(target.as_str()));
+    if !applied_native_offset && !restoring_native_offset && up != s.scrolled_up {
         s.scrolled_up = up;
         changed = true;
     }
@@ -3362,6 +3479,20 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     ui::view(s, cx)
 }
 
+fn scene_tabs(s: &mut State, overflow: bool) {
+    let titles = ["Restore native tabs", "Keep the draft local", "Close just one viewer", "Compare the surfaces", "Verify both themes", "Inspect overflow"];
+    for (index, title) in titles.into_iter().enumerate() {
+        let native = format!("fake:tab-{index}");
+        s.adopt_native_session(session::Session::recorded("http://127.0.0.1:9", &format!("scene-chat-{index}"), serde_json::json!({
+            "chatId":format!("scene-chat-{index}"), "sessionId":native, "harnessId":"fake", "title":title, "status":"running",
+            "workspace":{"id":"ws", "name":"awui", "path":"/home/drishal/awui"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
+        })));
+    }
+    s.activate_tab(0);
+    s.tab_controls.overflow = overflow;
+    s.player.no_stream = true;
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let no_stream = args.iter().any(|a| a == "--no-stream");
@@ -3511,6 +3642,16 @@ fn main() {
             ("model-picker-chat", picker_ui::scene_model_chat),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
+            ("tabs", |st| scene_tabs(st, false)),
+            ("tabs-overflow", |st| scene_tabs(st, true)),
+            ("tabs-base16", |s| {
+                scene_tabs(s, false);
+                s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {
+                    source:"library".into(), name:Some("Base16 Ocean".into()), polarity:Some("dark".into()),
+                    vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect(),
+                });
+                s.kit = kit_for(&s.theme);
+            }),
             ("team", |s| { crate::team_ui::open_sidebar(s); }),
             ("rooms", |s| { crate::team_ui::open_sidebar(s); s.team.rooms_open = true; }),
             ("bot-editor", |s| { crate::team_ui::open_bot_editor(s,Some("atlas")); s.team.editor.instructions.text = "Lead with the evidence. Keep the change small and report what you verified.".into(); }),
@@ -4406,6 +4547,7 @@ fn start_state() -> State {
                         }
                     }
                 });
+                s.tab_lifecycle.restore(awui_view::tabs::load_tabs(&s.prefs.value("tabs")), &s.sessions.sessions, base.as_str(), &s.prefs);
                 s.rows_rx = Some(rx);
                 // Existing sessions remain in their rows until a person chooses one. The empty
                 // start screen configures a new chat instead of opening an unrelated live stream.
@@ -4419,7 +4561,16 @@ fn start_state() -> State {
             }
         }
         // A new real chat begins with its own start configuration; it does not auto-open the newest session.
-        s.show_start();
+        if s.tab_lifecycle.has_sessions() {
+            s.session = s.tab_lifecycle.take_current();
+            s.active_tab = s.tab_lifecycle.active_index();
+            let native = s.session.as_ref().map(tab_state::canonical).unwrap_or_default();
+            s.restore_tab_mementos(&native);
+            s.apply_session();
+            s.sync_tab_projection();
+        } else {
+            s.show_start();
+        }
         s.boot_start();
     } else if DEMO.load(Ordering::Relaxed) || std::env::args().any(|a| matches!(a.as_str(), "--scene" | "--snap" | "--shot" | "--tree" | "--script" | "--bench")) {
         // Headless runs (--scene and friends) seed the demo like any `--demo` launch: they

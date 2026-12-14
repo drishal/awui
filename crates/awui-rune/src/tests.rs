@@ -17,7 +17,7 @@ fn fixture_at(base: &str, chat_id: &str, queue: awui_api::QueueState) -> State {
     s
 }
 
-fn request(socket: &mut std::net::TcpStream) -> String {
+pub(crate) fn request(socket: &mut std::net::TcpStream) -> String {
     socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     let mut input = Vec::new();
     let mut chunk = [0u8;8192];
@@ -449,14 +449,15 @@ fn sidebar_width_tweens_on_the_web_clock() {
     let mut s = State::new();
     s.sidebar_pref = Some(true);
     assert_eq!(ui::sidebar_width_now(&s, 1280.0), 292.0);
-    s.sidebar_anim = Some((292.0, 44.0, millis_now()));
-    let start = ui::sidebar_width_now(&s, 1280.0);
-    assert!(start > 280.0 && start <= 292.0, "tween start {start}");
-    s.sidebar_anim = Some((292.0, 44.0, millis_now() - 90));
-    let mid = ui::sidebar_width_now(&s, 1280.0);
+    let at = 10_000;
+    s.sidebar_anim = Some((292.0, 44.0, at));
+    assert_eq!(ui::sidebar_width_at(&s, 1280.0, at), 292.0);
+    s.sidebar_anim = Some((292.0, 44.0, at - 90));
+    let mid = ui::sidebar_width_at(&s, 1280.0, at);
     assert!(mid > 44.0 && mid < 292.0, "tween mid {mid}");
-    s.sidebar_anim = Some((292.0, 44.0, millis_now() - 500));
-    assert_eq!(ui::sidebar_width_now(&s, 1280.0), 44.0);
+    assert!((mid - 75.0).abs() < 0.1, "tween mid {mid}");
+    s.sidebar_anim = Some((292.0, 44.0, 0));
+    assert_eq!(ui::sidebar_width_at(&s, 1280.0, at), 44.0);
 }
 
 #[test]
@@ -754,6 +755,43 @@ fn transcript_data_allows_a_tool_family_dispatch() {
 }
 
 #[test]
+fn native_scroll_restores_a_saved_offset_once_on_the_real_transcript() {
+    let mut s = State::new();
+    s.player.no_stream = true;
+    s.turns = (0..45).map(|index| crate::model::Turn {
+        id: format!("turn-{index}"), prompt: format!("Inspect tab state {index}"), time: "now".into(),
+        answer: "A native reader's own transcript reminder. ".repeat(40),
+        process: None, files: Vec::new(), plan: None, running: false, answer_streaming: false,
+    }).collect();
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "native-scroll", serde_json::json!({"sessionId":"fake:native-scroll","harnessId":"fake","status":"idle","items":[],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/tmp/work","name":"ws"}})));
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("transcript")), "the native transcript is actually mounted");
+    rt.update(|s, tx| {
+        s.pending_scroll = Some(("fake:native-scroll".into(), 180.0));
+        poll(s, 1.0 / 60.0, tx);
+    });
+    // Allow a real Rune viewport to apply the request and compute all its virtual rows.
+    for _ in 0..32 { rt.frame(1.0 / 60.0); }
+    assert_eq!(rt.scroll_offset_f64("transcript").map(|offset| offset.1), Some(180.0),
+        "saved native scroll reaches the actual on_scroll_offset listener and stays there");
+    assert!(rt.state.pending_scroll.is_none(), "scroll intent is consumed once");
+    assert_eq!(rt.scroll_offset_f64("transcript").map(|offset| offset.1), Some(180.0));
+    let later_scroll_max = rt.scroll_max_f64("transcript").expect("transcript has a real vertical range").1;
+    assert!(later_scroll_max >= 551.078125, "the real long transcript is longer than the restored position");
+    rt.update(|_, tx| tx.scroll_to_y("transcript", 260.0));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| { poll(s, 2.0 / 60.0, tx); });
+    rt.frame(1.0 / 60.0);
+    for _ in 0..32 {
+        if rt.state.pending_scroll.is_some() || rt.frame(1.0 / 60.0) { } else { break; }
+    }
+    assert_eq!(rt.scroll_offset_f64("transcript").map(|offset| offset.1), Some(260.0), "the actual viewport reaches its own later reading range rather than the previous 180px");
+    TRANSCRIPT_OFFSET_Y.store(0, Ordering::Relaxed);
+    crate::FROM_END.store(0, Ordering::Relaxed);
+}
+
+#[test]
 fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
     let mut s = State::new();
     s.turns = (0..4).map(|i| crate::model::Turn {
@@ -836,6 +874,79 @@ fn answer_hover_uses_only_the_turns_own_clock() {
     let answer: awui_view::turns::ChatItem = serde_json::from_value(serde_json::json!({"kind":"assistant","id":"a1","at":2200,"endedAt":25000,"text":"done","thinking":"","streaming":false})).unwrap();
     let turn = awui_view::turns::build_turns(vec![user, answer], awui_view::turns::ChatStatus::Idle, None).remove(0);
     assert_eq!(crate::timeline_ui::turn_hover(&turn).as_deref(), Some("24s · first token 1.2s"));
+}
+
+#[test]
+fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
+    let cases = [("fake:one", "chat/one", "fake", "/tmp/one"), ("fake-b:two", "chat/two", "fake-b", "/tmp/two")];
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut event_streams = Vec::new();
+        for (native_id, chat_id, harness, workspace) in cases {
+            loop {
+                let (mut connection, _) = listener.accept().unwrap();
+                let text = request(&mut connection);
+                if text.contains("/events") {
+                    connection.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").unwrap();
+                    event_streams.push(connection);
+                    continue;
+                }
+                assert!(text.starts_with(&format!("GET /api/chats/{} ", chat_id.replace('/', "%2F"))), "{text}");
+                snapshot_request(&mut connection, &serde_json::json!({
+                    "sessionId":native_id,"chatId":chat_id,"harnessId":harness,"status":"running",
+                    "title":native_id,"workspace":{"id":native_id,"path":workspace,"name":harness},
+                    "items":[],"pending":[],"config":{},"capabilities":{}
+                }).to_string());
+                break;
+            }
+        }
+    });
+    let mut s = State::new();
+    s.prefs = prefs::Prefs::memory();
+    s.tab_lifecycle.new_draft("fake", "/tmp/draft");
+    s.base = Some(base);
+    s.rows = feed::inbox(2).into_iter().zip(&cases).map(|(mut row, (native_id, _, harness, _))| {
+        row.id = (*native_id).into(); row.title = (*native_id).into(); row.harness = (*harness).into(); row.harness_id = (*harness).into(); row
+    }).collect();
+    for (index, (native_id, live_chat, harness, workspace)) in cases.into_iter().enumerate() {
+        s.rows[index].live_chat = Some(live_chat.into());
+        s.open_row(index);
+        assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), native_id);
+        assert_eq!(s.session.as_ref().unwrap().value["harnessId"], harness);
+        assert_eq!(s.session.as_ref().unwrap().value["workspace"]["path"], workspace);
+        s.draft.text = format!("draft-{index}");
+        s.open = [format!("fold-{index}")].into_iter().collect();
+        s.scrolled_up = true;
+        crate::note_viewport_native(Some(native_id));
+        TRANSCRIPT_OFFSET_Y.store((320.0 + index as f32 * 80.0).to_bits(), Ordering::Relaxed);
+    }
+    for (index, (native_id, _, harness, workspace)) in cases.into_iter().enumerate() {
+        s.open_row(index);
+        assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), native_id);
+        assert_eq!(s.session.as_ref().unwrap().value["harnessId"], harness);
+        assert_eq!(s.session.as_ref().unwrap().value["workspace"]["path"], workspace);
+        assert_eq!(s.draft.text, format!("draft-{index}"));
+        assert_eq!(s.open.iter().cloned().collect::<Vec<_>>(), [format!("fold-{index}")]);
+        let expected = 320.0 + index as f64 * 80.0;
+        assert_eq!(s.pending_scroll, Some((native_id.into(), expected)));
+        let mut tx = rune::Tx::default();
+        poll(&mut s, 0.0, &mut tx);
+        assert!(s.pending_scroll.is_none(), "pending restoration is consumed for this native session only");
+        assert!(s.scrolled_up);
+    }
+    server.join().unwrap();
+    s.open_row(0);
+    s.close_tab(1);
+    assert_eq!(tab_state::canonical(s.session.as_ref().unwrap()), "fake:one");
+    assert_eq!(s.draft.text, "draft-0");
+    assert_eq!(s.pending_scroll, Some(("fake:one".into(), 320.0)));
+    assert_eq!(s.prefs.tab_draft("fake-b:two"), None);
+    let reopened = s.tab_lifecycle.reopen().expect("replay metadata retained");
+    assert_eq!(s.tab_lifecycle.state.tabs[reopened].session_id.as_deref(), Some("fake-b:two"));
+    assert_eq!(s.tab_lifecycle.state.tabs[reopened].harness_id, "fake-b");
+    assert_eq!(s.tab_lifecycle.state.tabs[reopened].workspace_path, "/tmp/two");
+    TRANSCRIPT_OFFSET_Y.store(0, Ordering::Relaxed);
 }
 
 #[test]
