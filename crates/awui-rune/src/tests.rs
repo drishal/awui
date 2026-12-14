@@ -345,7 +345,7 @@ fn classic_recent_tails_and_pages_match_the_visible_sessions() {
     let items = session_nav::items(&s);
     assert!(items.contains(&session_nav::ListItem::ShowMore(2)));
     // The divider's total/shown figures describe the whole calendar bucket and its page.
-    // Calendar names move with the local clock; do not pin a historical timestamp to Today.
+    // The local clock decides the calendar phrase; the page is still one 14-row bucket.
     let updated_ms = s.sessions.sessions.first().map(awui_view::session_groups::recency).unwrap_or_default();
     let date_label = awui_view::session_groups::date_group(updated_ms, crate::wall_ms(), 1, crate::local_offset_ms()).label;
     assert!(items.contains(&session_nav::ListItem::RecentDivider(date_label, 14, 12)), "recent dividers were {items:?}");

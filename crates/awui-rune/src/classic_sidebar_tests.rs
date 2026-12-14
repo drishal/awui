@@ -1,7 +1,6 @@
 //! Classic sidebar and harness-identity Runtime checks. Loopback fixtures are
 //! deliberately isolated; no real server or harness session is touched.
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use super::*;
 use crate::session_nav;
 
