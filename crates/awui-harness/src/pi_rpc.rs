@@ -114,13 +114,14 @@ impl PiRpc {
         "its output closed".to_string()
     }
     pub fn kill(&self) {
-        if let Ok(mut child) = self.child.lock()
-            && let Some(child) = child.as_mut()
-        { let _ = child.kill(); let _ = child.wait(); }
-        self.child.lock().ok().take();
+        // Mark the chat closed before the child's pipe can close: the reader thread checks
+        // this flag when its read ends, and a kill that closed the pipe first made a
+        // deliberate stop race the exit, reported as "stopped unexpectedly".
         let (lock,wake) = &*self.answers;
         if let Ok(mut answers) = lock.lock() { answers.closed = true; }
         wake.notify_all();
+        let child = self.child.lock().ok().and_then(|mut child| child.take());
+        if let Some(mut child) = child { let _ = child.kill(); let _ = child.wait(); }
     }
 }
 
