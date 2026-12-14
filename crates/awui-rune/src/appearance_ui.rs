@@ -28,6 +28,19 @@ pub fn scale_text(style: TextStyle, factor: f32) -> TextStyle {
     let factor = if factor.is_finite() { factor.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) } else { 1.0 };
     TextStyle { size: style.size * factor, line_height: style.line_height * factor, ..style }
 }
+/// The kit Markdown renderer has fixed type sizes; derive its three text profiles for this chat.
+/// Normal UI type continues to use the unscaled kit, so menus never grow with conversation text.
+pub fn markdown_style(s: &State) -> rune_kit::MarkdownStyle {
+    let body = scale_text(TextStyle::new(14.5, 400.0).lh(22.4), s.appearance.text_scale);
+    let heading = |size: f32, height: f32| TextStyle { size: scale_text(TextStyle::new(size, 400.0).lh(height), s.appearance.text_scale).size, weight: 600.0, line_height: height * s.appearance.text_scale, ..body };
+    let code = TextStyle { size: 13.0 * s.appearance.text_scale, line_height: 20.0 * s.appearance.text_scale, ..s.chat_kit.ty.mono };
+    rune_kit::MarkdownStyle::from_kit(&s.kit)
+        .body_font(body)
+        .heading_font(1, heading(17.0, 24.0))
+        .heading_font(2, heading(15.0, 24.0))
+        .heading_font(3, heading(13.0, 20.0))
+        .code_block_font(code)
+}
 
 pub fn compact(s: &State) -> bool { matches!(s.appearance.density, Some(Density::Compact)) }
 pub fn sidebar_compact(s: &State) -> bool { matches!(s.appearance.sidebar_style, Some(SidebarStyle::Compact)) }

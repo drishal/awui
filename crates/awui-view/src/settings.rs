@@ -199,7 +199,7 @@ impl SettingsDraft {
             let before = if *key == "orchestrationRoles" { Value::Array(self.baseline.values.orchestration_roles.iter().enumerate().map(|(index, role)| role_patch(role, self.role_wire.get(index))).collect()) } else { saved.get(*key).cloned().unwrap_or(Value::Null) };
             // `patchOf` normalizes an unset text scale to 1: selecting Default over a saved
             // null writes nothing, and changing a saved non-default back to 1 writes 1.
-            let changed = if *key == "textScale" { now.as_f64() != before.as_f64().or(Some(1.0)) } else { now != before };
+            let changed = if *key == "textScale" { now.as_f64().unwrap_or(1.0) != before.as_f64().unwrap_or(1.0) } else { now != before };
             if changed {
                 let now = if *key == "orchestrationRoles" { role_defaults_for_changed_roles(now) } else { now };
                 patch.insert((*key).to_string(), now);
@@ -565,6 +565,23 @@ mod tests {
         assert!(draft.dirty());
         assert!(draft.patch().get("harnessesOff").is_none());
         assert!(draft.patch().get("hasJevKey").is_none());
+    }
+
+    #[test]
+    fn text_scale_default_does_not_leak_into_unrelated_saves() {
+        let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
+        assert_eq!(draft.patch(), json!({}));
+        draft.values.text_scale = Some(1.0);
+        assert_eq!(draft.patch(), json!({}));
+        draft.values.text_scale = Some(1.22);
+        assert_eq!(draft.patch(), json!({"textScale":1.22}));
+        let mut server = draft.view().server;
+        server.values.text_scale = Some(1.22);
+        let mut reset = SettingsDraft::from_responses(server, &harnesses());
+        reset.values.text_scale = Some(1.0);
+        assert_eq!(reset.patch(), json!({"textScale":1.0}));
+        reset.values.text_scale = None;
+        assert_eq!(reset.patch(), json!({"textScale":null}));
     }
 
     #[test]

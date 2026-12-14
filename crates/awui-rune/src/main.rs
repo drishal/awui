@@ -1183,6 +1183,8 @@ impl State {
             let _ = theme_tx.send(list);
         });
         self.appearance.library_rx = Some(theme_rx);
+        // The boot read already owns this channel. Do not replace it with a duplicate read.
+        if self.settings_rx.is_some() { return; }
         self.settings_rx = Some(rx);
         self.mcp_rx = Some(mcp_rx);
         std::thread::spawn(move || {
@@ -3971,6 +3973,10 @@ fn main() {
             ("classic-harness", scene_classic_harness),
             ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
             ("appearance-light", |s| appearance_scene::scene(s, true, false)),
+            ("appearance-phone", |s| {
+                appearance_scene::scene(s, false, false);
+                s.scene_scroll = Some("density-1".into());
+            }),
             ("appearance-base16", |s| appearance_scene::scene(s, false, true)),
             ("appearance-zen", |s| {
                 appearance_scene::scene(s, false, true);

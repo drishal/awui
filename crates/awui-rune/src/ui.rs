@@ -996,7 +996,7 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool) 
             Block::Prose(source) => Markdown::new(source.as_str())
                 .selectable(true)
                 .reveal(if streaming { 0.18 } else { 0.0 })
-                .build(&s.chat_kit)
+                .render(&crate::appearance_ui::markdown_style(s))
                 .key(format!("md-{i}-{j}-{k}")),
             Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
             Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
