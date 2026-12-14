@@ -464,3 +464,45 @@ fn the_settings_rail_arrows_open_sections_as_they_move_and_wrap() {
     rt.frame(0.0);
     assert_eq!(rt.state.settings.section, 0);
 }
+
+/// The entering section's opacity and top edge, for the swap's motion proof.
+fn section_pose(rt: &rune::Runtime<State>, key: &str) -> (f32, f32) {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&format!("settings-section-{key}")) && !e.exiting)
+        .map(|e| (e.opacity, e.rect[1]))
+        .expect("the section is in the tree")
+}
+
+#[test]
+fn the_detail_swap_glides_on_the_spring_and_reduce_motion_lands_it_whole() {
+    // Motion on: the arriving section starts displaced and faint, then settles whole.
+    let mut s = State::new();
+    open_at(&mut s, "look");
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    rt.click_by_role("tab", "Layout");
+    rt.frame(0.0);
+    let (start_opacity, start_y) = section_pose(&rt, "layout");
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (settled_opacity, settled_y) = section_pose(&rt, "layout");
+    assert!(settled_opacity >= 0.999, "the section settles at full opacity ({settled_opacity})");
+    assert!(start_opacity < 1.0 || (start_y - settled_y).abs() > 0.5, "the swap is not an instant cut (opacity {start_opacity}, y {start_y} vs {settled_y})");
+    // Reduce Motion: the new section lands whole and in place on the first frame.
+    let mut s = State::new();
+    open_at(&mut s, "look");
+    s.reduced = true;
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    rt.click_by_role("tab", "Layout");
+    rt.frame(0.0);
+    let (landed_opacity, landed_y) = section_pose(&rt, "layout");
+    assert!(landed_opacity >= 0.999, "Reduce Motion turns the swap into a cut (opacity {landed_opacity})");
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (_, rest_y) = section_pose(&rt, "layout");
+    assert!((landed_y - rest_y).abs() <= 0.5, "Reduce Motion lands in place ({landed_y} vs {rest_y})");
+}
