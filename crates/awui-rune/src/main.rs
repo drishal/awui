@@ -43,6 +43,7 @@ mod computers_ui;
 mod remote_ui;
 mod pairing_ui;
 mod settings_ui;
+mod connectors_ui;
 mod shortcuts_ui;
 mod usage_ui;
 mod github_ui;
@@ -80,6 +81,7 @@ mod transcript_rows;
 mod scroll_memory;
 mod tab_browser;
 
+use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -430,6 +432,8 @@ struct State {
     github_pr_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
     github_tour_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
     settings_rx: Option<std::sync::mpsc::Receiver<settings_ui::SettingsMsg>>,
+    /// Connector reads may finish after Settings Save; they own no editable settings state.
+    mcp_rx: Option<std::sync::mpsc::Receiver<settings_ui::McpRead>>,
     /// The tool-card Test's answer, while one is out.
     probe_rx: Option<std::sync::mpsc::Receiver<Result<awui_api::NormalizerProbe, String>>>,
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
@@ -659,6 +663,7 @@ impl State {
             remote_rx: None,
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
             settings_rx: None,
+            mcp_rx: None,
             probe_rx: None,
             github: github_ui::GithubState::default(),
             github_rx: None,
@@ -1098,7 +1103,13 @@ impl State {
     fn open_settings(&mut self) {
         self.settings.open = true;
         settings_ui::section_opened(self);
+        // Reopening replaces only this read's connector result; the unrelated settings draft stays visible.
+        self.settings.mcp = None;
+        self.settings.mcp_error = None;
         let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            self.settings_rx = None;
+            self.mcp_rx = None;
+            connectors_ui::offline_sample(self);
             if self.settings.draft.is_none() {
                 self.settings.draft = Some(settings_ui::sample_draft());
                 self.settings.reseed();
@@ -1106,14 +1117,36 @@ impl State {
             return;
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        let (mcp_tx, mcp_rx) = std::sync::mpsc::channel();
         self.settings_rx = Some(rx);
+        self.mcp_rx = Some(mcp_rx);
         std::thread::spawn(move || {
             let draft = client
                 .bootstrap()
                 .and_then(|b| client.settings().map(|server| SettingsDraft::from_responses(server, &b.harnesses)))
                 .map_err(|e| e.to_string());
             let _ = tx.send(settings_ui::SettingsMsg::Loaded(draft));
+            let _ = mcp_tx.send(Self::mcp_result(&client));
         });
+    }
+
+    /// Read the server-filtered connector inventory once for this Settings opening. No local
+    /// MCP configuration is read, and an older supported server has an explicit offline sample.
+    #[cfg(test)]
+    fn start_mcp_read(&mut self, client: awui_client::Client) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.mcp_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(Self::mcp_result(&client));
+        });
+    }
+
+    fn mcp_result(client: &awui_client::Client) -> settings_ui::McpRead {
+        match client.mcp_inventory() {
+            Ok(inventory) => settings_ui::McpRead::Live(inventory),
+            Err(ApiError::Http { status: 404, .. }) => settings_ui::McpRead::Unsupported,
+            Err(error) => settings_ui::McpRead::Failed(error.to_string()),
+        }
     }
 
     /// Run the saved tool-card backend once (Settings → Tool cards → Test). It reads what config.yml holds now.
@@ -3040,7 +3073,6 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(rx) = &s.settings_rx {
         match rx.try_recv() {
             Ok(message) => {
-                s.settings_rx = None;
                 match message {
                     settings_ui::SettingsMsg::Loaded(Ok(draft)) => {
                         s.settings.draft = Some(draft);
@@ -3069,7 +3101,31 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 changed = true;
             }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.settings_rx = None,
+        }
+    }
+    if let Some(rx) = &s.mcp_rx {
+        match rx.try_recv() {
+            Ok(result) => {
+                s.settings.mcp_error = None;
+                match result {
+                    settings_ui::McpRead::Live(inventory) => s.settings.mcp = Some(inventory),
+                    settings_ui::McpRead::Unsupported => {
+                        s.settings.mcp = None;
+                        connectors_ui::offline_sample(s);
+                    }
+                    settings_ui::McpRead::Failed(error) => {
+                        s.settings.mcp = None;
+                        let bounded = error.chars().take(512).collect::<String>();
+                        s.settings.mcp_error = Some(format!("Could not read the server's connector inventory: {bounded}"));
+                    }
+                }
+                s.mcp_rx = None;
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.mcp_rx = None,
         }
     }
     if let Some(rx) = &s.probe_rx {
@@ -3378,6 +3434,24 @@ fn scene_computers(s: &mut State) {
     computers_ui::set_data(s, fixture::computers());
 }
 
+/// A deliberately synthetic live-server-shaped connector document, separate from the explicit offline sample.
+/// Rendering a fixture is not evidence of an HTTP read; the native behavior tests own that separate loopback proof.
+fn scene_connectors(s: &mut State) {
+    s.load_fixture("showcase");
+    s.settings.open = true;
+    s.settings.section = 7;
+    s.settings.draft = Some(settings_ui::sample_draft());
+    s.settings.reseed();
+    s.settings.mcp = serde_json::from_value(serde_json::json!({
+        "scope": "Fixture of a server-filtered read. Only names, transports, and bounded targets reach the native client.",
+        "awui": {"harnessId":"awui", "displayName":"Awui harness", "installed":true, "source":"Awui agent folder", "note":null,
+            "servers":[{"name":"delegation", "transport":"stdio", "target":"awui orchestrator", "disabled":false, "awuiOwn":true}]},
+        "groups":[{"harnessId":"pi", "displayName":"Pi", "installed":true, "source":"account agent settings", "note":null,
+            "servers":[{"name":"review-tools", "transport":"http", "target":"localhost:4783", "disabled":false, "awuiOwn":false}]},
+            {"harnessId":"codex", "displayName":"Codex", "installed":false, "source":"account coding agent settings", "note":"Not installed on this server.", "servers":[]}]
+    })).ok();
+}
+
 fn scene_handoff(s: &mut State) {
     json_side(s, "Handoff recorded", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
     let target = harness_fixture(false, "fake-b", "Fake B");
@@ -3630,6 +3704,15 @@ fn main() {
             ("row-snoozed", |s| scene_session_nav(s, "row-snoozed")),
             ("row-selection", |s| scene_session_nav(s, "row-selection")),
             ("row-hover", |s| scene_session_nav(s, "row-hover")),
+            ("settings-connectors", scene_connectors),
+            ("settings-connectors-base16", |s| {
+                scene_connectors(s);
+                s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {
+                    source:"library".into(), name:Some("Base16 Ocean".into()), polarity:Some("dark".into()),
+                    vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect(),
+                });
+                s.kit = kit_for(&s.theme);
+            }),
             ("r1-start", start_ui::scene),
             ("r1-start-folderless", start_ui::folderless),
             ("r1-start-picker", |s| { start_ui::scene(s); workspace_ui::open(s); }),
@@ -4369,7 +4452,7 @@ fn main() {
             ("settings-access", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
-                s.settings.section = 7;
+                s.settings.section = 8;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 if let Some(d) = s.settings.draft.as_mut() {
                     d.values.workspace_roots = vec!["~/projects".into(), "~/work/clients".into()];

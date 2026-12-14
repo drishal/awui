@@ -165,6 +165,13 @@ impl Client {
         self.decode(self.execute(api::endpoints::settings_get(), None))
     }
 
+    /// The server-filtered MCP inventory behind Settings → Connectors. No local configuration,
+    /// process or credential store is read; the shape's boundary carries no arguments, env values
+    /// or header values by construction (`api::mcp_inventory`).
+    pub fn mcp_inventory(&self) -> Result<api::mcp_inventory::McpInventory, ClientError> {
+        self.decode(self.execute(api::endpoints::mcp_inventory(), None))
+    }
+
     /// The same settings response as raw JSON for a native structured editor. The standard
     /// typed calls above remain unchanged; this keeps explicit null role targets intact.
     pub fn settings_value(&self) -> Result<Value, ClientError> {

@@ -5,6 +5,7 @@
 
 pub mod endpoints;
 pub mod computers;
+pub mod mcp_inventory;
 pub mod state;
 pub use endpoints::RemoteTerminalTarget;
 mod delegation;

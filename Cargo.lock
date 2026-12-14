@@ -166,6 +166,7 @@ dependencies = [
 name = "awui-cli"
 version = "0.1.0"
 dependencies = [
+ "awui-api",
  "awui-client",
  "awui-core",
  "awui-harness",

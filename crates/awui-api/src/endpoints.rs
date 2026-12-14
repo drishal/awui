@@ -53,6 +53,8 @@ pub fn bootstrap() -> Req { Req::get("/api/bootstrap") }
 
 /// Read the server's saved Settings document; device-local switches are not in this route.
 pub fn settings_get() -> Req { Req::get("/api/settings") }
+/// Read only the server-filtered MCP inventory, including which harness can be configured to reach each server.
+pub fn mcp_inventory() -> Req { Req::get("/api/mcp/inventory") }
 /// Save only the keys a draft changed. Both servers use PUT, not PATCH, for this partial document.
 pub fn settings_save(patch: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/settings", patch) }
 /// Run the saved tool-card backend once on a fixed example (never a tool's output).

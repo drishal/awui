@@ -272,6 +272,10 @@ pub fn title() -> TextStyle {
 pub fn heading() -> TextStyle {
     TextStyle::new(13.0, 600.0).lh(19.0)
 }
+/// The Settings section's web `h3`: the 17 / 24 paper heading, below the dialog's own title.
+pub fn section_heading() -> TextStyle {
+    TextStyle::new(17.0, 600.0).lh(24.0)
+}
 pub fn mono() -> TextStyle {
     TextStyle::new(12.5, 400.0).lh(18.75).mono()
 }

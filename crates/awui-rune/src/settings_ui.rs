@@ -24,7 +24,7 @@ const ITEM_GAP: f32 = 2.0;
 const ROW_H: f32 = 64.0;
 
 /// Sections in the rail's order, as the web's (`SettingsDialog.tsx`'s SECTIONS): the sections
-/// Rune has no surface for yet (ACP agents, Connectors, Desktop app, Invitations, Awui harness)
+/// Rune has no surface for yet (ACP agents, Desktop app, Invitations, Awui harness)
 /// are absent rather than drawn empty.
 const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("device", "This device", icons::SCREEN),
@@ -34,6 +34,7 @@ const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("agents", "Agents", icons::AGENTS),
     ("network", "Network and sign-in", icons::GLOBE),
     ("computers", "Computers", icons::MONITOR),
+    ("connectors", "Connectors", icons::LINK),
     ("access", "Folders and access", icons::FOLDER),
 ];
 
@@ -73,6 +74,9 @@ pub struct SettingsState {
     /// The tool-card Test: running, and its last answer (or why it could not ask).
     pub probing: bool,
     pub probe: Option<Result<awui_client::NormalizerProbe, String>>,
+    /// A server-filtered connector read; never configuration text, arguments, env or headers.
+    pub mcp: Option<awui_view::mcp_inventory::McpInventory>,
+    pub mcp_error: Option<String>,
 }
 
 /// The draft's text values as the fields hold them. A list is one entry per line, as the web's textareas take it.
@@ -185,6 +189,12 @@ impl SettingsState {
 }
 
 /// What a worker sends back: the first read of the server's settings, or the answer to a save.
+pub enum McpRead {
+    Live(awui_view::mcp_inventory::McpInventory),
+    Unsupported,
+    Failed(String),
+}
+
 pub enum SettingsMsg {
     Loaded(Result<SettingsDraft, String>),
     Saved(Result<ServerSettings, ApiError>),
@@ -192,7 +202,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None }
+        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None }
     }
 }
 
@@ -302,12 +312,15 @@ fn stack_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last:
     ruled(t, key, body, last)
 }
 
-fn row_text(t: &Theme, label: &str, hint: &str) -> El {
-    let words = col().gap(2.0).child(text(label.to_string()).font(TextStyle::new(14.0, 500.0).lh(20.0)).color(t.text));
+pub(crate) fn row_text(t: &Theme, label: &str, hint: &str) -> El {
+    let mut words = col().gap(2.0);
+    if !label.is_empty() {
+        words = words.child(text(label.to_string()).font(TextStyle::new(14.0, 500.0).lh(20.0)).color(t.text));
+    }
     if hint.is_empty() { words } else { words.child(text(hint.to_string()).font(TextStyle::new(12.5, 400.0).lh(17.0)).color(t.muted).wrap()) }
 }
 
-fn ruled(t: &Theme, key: String, body: El, last: bool) -> El {
+pub(crate) fn ruled(t: &Theme, key: String, body: El, last: bool) -> El {
     let r = col().key(key).w_full().child(body);
     if last { r } else { r.child(el().w_full().h(1.0).fill(t.hairline())) }
 }
@@ -453,6 +466,9 @@ fn section(s: &State) -> El {
     let (key, name, _) = SECTIONS[s.settings.section.min(SECTIONS.len() - 1)];
     if key == "computers" {
         return crate::computers_ui::section(s);
+    }
+    if key == "connectors" {
+        return crate::connectors_ui::section(s);
     }
     let (view, _live) = view_of(s);
     let values = view.values();
@@ -908,7 +924,7 @@ pub(crate) fn section_opened(s: &mut State) {
     }
 }
 
-fn rail(s: &State) -> El {
+fn rail(s: &State, compact: bool) -> El {
     let t = &s.theme;
     let query = s.settings.search.text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let matched = SECTIONS.iter().enumerate().filter(|(_, (_, label, _))| query.split_whitespace().all(|word| label.to_lowercase().contains(word))).map(|(index, _)| index).collect::<Vec<_>>();
@@ -918,18 +934,23 @@ fn rail(s: &State) -> El {
     if matched.contains(&s.settings.section) { list = list.child(el().key("settings-face").absolute(0.0, 0.0).w_full().h(ITEM_H).radius(8.0).fill(t.raised()).border(1.0, t.hairline()).offset(0.0, matched.iter().position(|index| *index == at).unwrap_or(0) as f32 * (ITEM_H + ITEM_GAP)).motion(theme::SPRING)); }
     for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| query.is_empty() || matched.contains(index)) {
         let on = i == at;
-        list = list.child(row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
+        let mut item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
             .on_press(move |s: &mut State| { s.settings.section = i; section_opened(s); })
-            .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }))
-            .child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 })));
+            .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }));
+        if !compact {
+            item = item.child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 }));
+        }
+        list = list.child(item);
     }
     if !query.is_empty() && matched.is_empty() {
         list = list.child(text(format!("Nothing matches “{}”", s.settings.search.text.trim())).font(theme::small()).color(t.muted).px(12.0).py(8.0));
     }
-    col().key("settings-rail").w(RAIL_W).h_full().px(12.0).py(16.0).gap(12.0)
-        .child(row().w_full().h(34.0).px(10.0).gap(8.0).radius(10.0).center_y().fill(t.hover()).child(icon("g", icons::SEARCH, 14.0, t.muted)).child(
-            TextInput::new(&s.settings.search).label("Search settings").plain().width(None).placeholder("Search settings").text_style(theme::small()).on_edit(|s: &mut State| &mut s.settings.search).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| { if key.key == rune::Key::Escape && !s.settings.search.text.is_empty() { s.settings.search.text.clear(); true } else { false } }).build(&s.kit).key("settings-search")
-        ))
+    let search = row().w_full().h(34.0).px(10.0).gap(8.0).radius(10.0).center_y().fill(t.hover()).child(icon("g", icons::SEARCH, 14.0, t.muted)).child(
+        TextInput::new(&s.settings.search).label("Search settings").plain().width(None).placeholder("Search settings").text_style(theme::small()).on_edit(|s: &mut State| &mut s.settings.search).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| { if key.key == rune::Key::Escape && !s.settings.search.text.is_empty() { s.settings.search.text.clear(); true } else { false } }).build(&s.kit).key("settings-search")
+    );
+    col().key("settings-rail").w(if compact { 48.0 } else { RAIL_W }).h_full().px(if compact { 6.0 } else { 12.0 }).py(16.0).gap(12.0)
+        // Full descriptive names remain available to keyboard and assistive readers when only glyphs fit.
+        .child(if compact { el() } else { search })
         .child(list)
 }
 
@@ -1001,10 +1022,15 @@ fn save_bar(s: &State) -> El {
 }
 
 /// The overlay: the dim, and the room over it.
+fn dialog_geometry(window: (f32, f32)) -> (f32, f32, bool) {
+    let margin_x = if window.0 < 560.0 { 16.0 } else { 64.0 };
+    let margin_y = if window.1 < 560.0 { 16.0 } else { 64.0 };
+    ((window.0 - margin_x).min(1100.0), (window.1 - margin_y).min(720.0), window.0 < 744.0)
+}
+
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
-    let w = (window.0 - 64.0).clamp(560.0, 1100.0);
-    let h = (window.1 - 64.0).clamp(420.0, 720.0);
+    let (w, h, compact) = dialog_geometry(window);
     let head = row()
         .key("settings-head")
         .w_full()
@@ -1020,13 +1046,13 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .min_w(0.0)
         .h_full()
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().w_full().px(28.0).py(24.0).child(section(s)));
+        .child(col().w_full().px(if compact { 12.0 } else { 28.0 }).py(if compact { 12.0 } else { 24.0 }).child(section(s)));
     let body = row()
         .key("settings-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(rail(s))
+        .child(rail(s, compact))
         .child(el().w(1.0).h_full().fill(t.hairline()))
         .child(pane);
     let room = col()
@@ -1060,6 +1086,12 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_settings_room_stays_inside_a_390px_window() {
+        assert_eq!(dialog_geometry((390.0, 844.0)), (374.0, 720.0, true));
+        assert_eq!(dialog_geometry((1280.0, 800.0)), (1100.0, 720.0, false));
+    }
 
     #[test]
     fn the_sample_draft_starts_clean_and_a_switch_makes_it_dirty() {
