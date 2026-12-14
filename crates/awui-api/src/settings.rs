@@ -282,6 +282,118 @@ pub struct ServerSettings {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// One provider of the Awui harness's isolated agent folder (`GET /api/awui/settings`). A key is
+/// never returned: `hasApiKey` says one is stored, and an omitted `apiKey` on a save keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AwuiProviderSettings {
+    pub base_url: String,
+    pub api: String,
+    pub has_api_key: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_overrides: Option<Value>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// The Awui harness's provider settings as the server reports them: keys redacted to a flag,
+/// whether the isolated `auth.json` is linked to the user's Pi login, and whether one exists.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AwuiSettingsSnapshot {
+    pub providers: BTreeMap<String, AwuiProviderSettings>,
+    pub share_auth: bool,
+    pub pi_login: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// One sign-in method an ACP agent advertises (`AcpAgentProbe.signInMethods`): a name, no credential.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcpSignInMethod {
+    pub id: String,
+    pub name: String,
+}
+
+/// `POST /api/settings/acp/test`'s answer (`AcpAgentProbe`): what a saved agent introduced itself
+/// as, and whether a session could start with no prompt. No path, token or stderr is carried.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcpAgentProbe {
+    pub agent_name: Option<String>,
+    pub version: Option<String>,
+    pub resume: bool,
+    pub replay: bool,
+    pub images: bool,
+    pub mcp_http: bool,
+    pub auth_methods: Vec<String>,
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub ready: Option<bool>,
+    #[serde(default)]
+    pub needs_sign_in: Option<bool>,
+    #[serde(default)]
+    pub sign_in_methods: Option<Vec<AcpSignInMethod>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// How a registry entry would start its agent on this server's platform (`AcpRegistryLaunch`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcpRegistryLaunch {
+    /// `npx`, `uvx` or `binary`.
+    pub kind: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Fixed, non-secret values only; a registry never gives awui a credential.
+    pub env: BTreeMap<String, String>,
+}
+
+/// One agent the ACP Registry offers (`AcpRegistryAgent`): bounded copy of the registry's own
+/// fields and the launch its entry makes here. Nothing is downloaded or run to list it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcpRegistryAgent {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Absent when the entry makes nothing for this platform or architecture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<AcpRegistryLaunch>,
+}
+
+/// `GET /api/settings/acp/registry`: the Add dialog's feed. `live` was fetched now, `cache` is the
+/// server's own copy, and `offline` means nothing at all (the dialog falls back to presets).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcpRegistryResponse {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+    pub agents: Vec<AcpRegistryAgent>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// `POST /api/settings/acp/detect`: which of these command names this machine can run. The
+/// answer carries no path.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcpDetectResponse {
+    pub found: BTreeMap<String, bool>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

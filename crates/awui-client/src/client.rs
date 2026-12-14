@@ -193,6 +193,36 @@ impl Client {
         self.decode(self.execute(api::endpoints::normalizer_test()?, None))
     }
 
+    /// Ask one harness again now (Settings → Agents' Check again); the answer is its fresh row.
+    pub fn harness_check(&self, harness_id: &str) -> Result<api::HarnessStatus, ClientError> {
+        self.decode(self.execute(api::endpoints::harness_check(harness_id)?, None))
+    }
+
+    /// The Awui harness's isolated provider settings. Provider keys are never in the answer.
+    pub fn awui_settings(&self) -> Result<api::AwuiSettingsSnapshot, ClientError> {
+        self.decode(self.execute(api::endpoints::awui_settings_get(), None))
+    }
+
+    /// Replace the Awui providers, and share or unshare Pi's login when `shareAuth` is given.
+    pub fn save_awui_settings(&self, body: &Value) -> Result<api::AwuiSettingsSnapshot, ClientError> {
+        self.decode(self.execute(api::endpoints::awui_settings_save(body)?, None))
+    }
+
+    /// The Add an ACP agent dialog's registry feed; the server fetched it, not this client.
+    pub fn acp_registry(&self) -> Result<api::AcpRegistryResponse, ClientError> {
+        self.decode(self.execute(api::endpoints::acp_registry(), None))
+    }
+
+    /// Which static command names this server's machine can run. No path is returned.
+    pub fn acp_detect(&self, commands: &[String]) -> Result<api::AcpDetectResponse, ClientError> {
+        self.decode(self.execute(api::endpoints::acp_detect(commands)?, None))
+    }
+
+    /// One saved ACP agent's handshake probe, by its config.yml id.
+    pub fn acp_test(&self, id: &str) -> Result<api::AcpAgentProbe, ClientError> {
+        self.decode(self.execute(api::endpoints::acp_test(id)?, None))
+    }
+
     /// Project-relative source paths for a file picker, bounded by the server's own file query.
     pub fn project_files(&self, workspace_id: &str, query: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))
