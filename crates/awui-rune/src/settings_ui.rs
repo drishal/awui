@@ -275,7 +275,7 @@ pub fn sample_draft_with(harnesses: usize) -> SettingsDraft {
         "values": {
             "port": 4783, "host": "127.0.0.1", "username": "", "hasPassword": false,
             "workspaceRoots": ["~/projects"], "allowedHosts": [], "allowedTailscaleUsers": [],
-            "theme": null, "themeScheme": null, "textScale": null, "chatWidth": null, "density": "comfortable",
+            "theme": null, "themeScheme": null, "textScale": null, "chatWidth": null, "density": null,
             "sidebarStyle": null, "toolStyle": null, "statusPlace": null, "font": null,
             "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
             "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
@@ -349,13 +349,13 @@ impl SettingRow {
 
 /// A row: name and hint at the start, the control at the end, a hairline under all but the last. The hairline is the
 /// row's own last child, so a hint that wraps to a second line grows the row instead of running under the rule.
-fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
+pub(crate) fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
     let line = row().w_full().min_h(ROW_H).px(16.0).py(10.0).gap(16.0).center_y().child(row_text(t, label, hint).grow(1.0).min_w(0.0)).child(control);
     SettingRow::new(label, hint, ruled(t, key, line, last))
 }
 
 /// A row whose control is wider than its words (a list, one entry per line): the name and hint over the control (`is-stack`).
-fn stack_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
+pub(crate) fn stack_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
     let body = col().w_full().px(16.0).py(12.0).gap(8.0).child(row_text(t, label, hint).w_full()).child(control);
     SettingRow::new(label, hint, ruled(t, key, body, last))
 }
@@ -555,129 +555,14 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             rows.extend(DEVICE.iter().enumerate().map(|(i, f)| setting_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 1 == DEVICE.len())));
             rows
         }
-        "look" => {
-            let compact = values.density.as_ref().is_some_and(|d| d.as_str() == "compact");
-            vec![
-                setting_row(
-                    t,
-                    "scheme".into(),
-                    "Colour scheme",
-                    "Light or dark for this window. A server scheme in config.yml wins when you start with --live.",
-                    segmented(t, "scheme-pick", &["Light", "Dark"], if s.settings.light { 0 } else { 1 }, |s, i| {
-                        s.settings.light = i == 0;
-                        s.set_scheme(i == 0);
-                    }),
-                    false,
-                ),
-                setting_row(
-                    t,
-                    "width".into(),
-                    "Chat width",
-                    match values.chat_width {
-                        Some(awui_client::ChatWidth::Wide) => "A 1400px column, for wide code and tables.",
-                        Some(awui_client::ChatWidth::Full) => "The whole pane, edge to edge.",
-                        _ => "A 960px column, easy to read.",
-                    },
-                    segmented(
-                        t,
-                        "width-pick",
-                        &["Comfortable", "Wide", "Full"],
-                        match values.chat_width {
-                            Some(awui_client::ChatWidth::Wide) => 1,
-                            Some(awui_client::ChatWidth::Full) => 2,
-                            _ => 0,
-                        },
-                        |s, i| {
-                            edit(s, |d| d.values.chat_width = Some([awui_client::ChatWidth::Comfortable, awui_client::ChatWidth::Wide, awui_client::ChatWidth::Full][i].clone()));
-                        },
-                    ),
-                    false,
-                ),
-                setting_row(
-                    t,
-                    "motion".into(),
-                    "Reduce motion",
-                    "Springs and folds become short fades. Also follows the system setting.",
-                    crate::controls::switch(s, "switch-reduce-motion".into(), s.reduced, "Reduce motion", |s: &mut State| s.reduced = !s.reduced),
-                    false,
-                ),
-                setting_row(
-                    t,
-                    "status".into(),
-                    "Status indicators",
-                    match values.status_place {
-                        Some(awui_client::StatusPlace::Panel) => "The queue, todos and the recap sit in the context panel on every screen; its button counts them while it is shut.",
-                        Some(awui_client::StatusPlace::Composer) => "The queue, todos and the recap sit above the composer on every screen, narrow windows too.",
-                        _ => "Above the composer in a wide window; in the context panel in a narrow one, where they would cost the conversation its height.",
-                    },
-                    segmented(
-                        t,
-                        "status-pick",
-                        &["Automatic", "Context panel", "Composer"],
-                        match values.status_place {
-                            Some(awui_client::StatusPlace::Panel) => 1,
-                            Some(awui_client::StatusPlace::Composer) => 2,
-                            _ => 0,
-                        },
-                        |s, i| {
-                            // Automatic is the default, saved as no setting at all (as the web's form does).
-                            edit(s, |d| d.values.status_place = match i { 1 => Some(awui_client::StatusPlace::Panel), 2 => Some(awui_client::StatusPlace::Composer), _ => None });
-                        },
-                    ),
-                    false,
-                ),
-                setting_row(
-                    t,
-                    "density".into(),
-                    "Density",
-                    "How much air the sidebar and the tool rows keep.",
-                    segmented(t, "density-pick", &["Comfortable", "Compact"], usize::from(compact), |s, i| {
-                        edit(s, |d| d.values.density = Some(if i == 1 { awui_client::Density::Compact } else { awui_client::Density::Comfortable }));
-                    }),
-                    false,
-                ),
-                setting_row(
-                    t,
-                    "font".into(),
-                    "Font",
-                    if values.font == Some(awui_client::UiFont::System) {
-                        "This device's own system font, as other apps here use."
-                    } else {
-                        "Inter and JetBrains Mono, shipped with awui, so every device reads the same."
-                    },
-                    segmented(
-                        t,
-                        "font-pick",
-                        &["Bundled", "System"],
-                        usize::from(values.font == Some(awui_client::UiFont::System)),
-                        |s, i| {
-                            edit(s, |d| d.values.font = Some(if i == 1 { awui_client::UiFont::System } else { awui_client::UiFont::Bundled }));
-                        },
-                    ),
-                    true,
-                ),
-            ]
-        }
+        "look" => crate::appearance_ui::rows(s),
         "layout" => {
             let editable = view.editable && view.writable;
             let herdr_locked = !editable || view.env_overrides.iter().any(|name| name == "herdr");
             vec![
-            setting_row(
-                t,
-                "autocollapse".into(),
-                "Fold the sidebar away in narrow windows",
-                "It comes back as a drawer from the edge.",
-                draft_switch(s, values.autocollapse_sidebar, "Fold the sidebar away in narrow windows", |d, on| d.values.autocollapse_sidebar = on),
-                false,
-            ),
-            setting_row(
-                t,
-                "herdr".into(),
-                "Work with herdr",
-                "Mark the sessions open in its panes, and let atui in a pane report its chats.",
-                draft_switch_enabled(s, values.herdr, "Work with herdr", !herdr_locked, |d, on| d.values.herdr = on),
-                true,
-            ),
+                setting_row(t, "autocollapse".into(), "Fold the sidebar away in narrow windows", "It comes back as a drawer from the edge.", draft_switch(s, values.autocollapse_sidebar, "Fold the sidebar away in narrow windows", |d, on| d.values.autocollapse_sidebar = on), false),
+                setting_row(t, "status-bar".into(), "Status bar", "Off by default: a thin strip under the conversation with the connection, the folder, and the version. The header and this dialog say both already.", draft_switch(s, values.show_status_bar, "Status bar", |d, on| d.values.show_status_bar = on), false),
+                setting_row(t, "herdr".into(), "Work with herdr", "Mark the sessions open in its panes, and let atui in a pane report its chats.", draft_switch_enabled(s, values.herdr, "Work with herdr", !herdr_locked, |d, on| d.values.herdr = on), true),
             ]},
         "agents" => {
             // The launch editor is the machine's to edit; the list itself follows the form's own editable.

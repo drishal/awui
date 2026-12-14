@@ -9,6 +9,7 @@ use crate::feed::{Row, RowState};
 use crate::ui::{icon, icons};
 
 pub const ROW_H: f32 = 56.0;
+pub fn row_height(s: &State) -> f32 { crate::appearance_ui::sidebar_row_height(s) }
 const HEAD_H: f32 = 32.0;
 
 pub fn badge(t: &crate::theme::Theme, name: &str) -> El {
@@ -139,7 +140,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let mut line = row()
         .key(format!("session-{marker_position}"))
         .w_full()
-        .h(ROW_H - 2.0)
+        .h(row_height(s) - 2.0)
         .px(10.0)
         .gap(10.0)
         .center_y()
@@ -168,14 +169,19 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
             } else { s.open_row(index); }
         })
         .child(avatar(s, r, index))
-        // Both lines start on one edge, 10px past the tile: the project badge sits in the second line's own flow, so the words
-        // above and below it never drift apart.
-        .child(col().grow(1.0).min_w(0.0).gap(4.0).justify_center()
-            .child(text(r.title.as_str()).font(theme::row_title()).color(if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
-            .child(row().w_full().gap(6.0).center_y()
-                .child(badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
-                .child(text(r.subtitle.as_str()).font(theme::subline()).color(t.muted).truncate().grow(1.0).min_w(0.0))
-                .child(end)));
+        .child(if crate::appearance_ui::sidebar_compact(s) {
+            row().grow(1.0).min_w(0.0).gap(6.0).center_y()
+                .child(text(r.title.as_str()).font(theme::row_title()).color(if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate().grow(1.0).min_w(0.0))
+                .child(text(project).font(theme::meta()).color(t.muted).truncate().max_w(56.0))
+                .child(end)
+        } else {
+            col().grow(1.0).min_w(0.0).gap(4.0).justify_center()
+                .child(text(r.title.as_str()).font(theme::row_title()).color(if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
+                .child(row().w_full().gap(6.0).center_y()
+                    .child(badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
+                    .child(text(r.subtitle.as_str()).font(theme::subline()).color(t.muted).truncate().grow(1.0).min_w(0.0))
+                    .child(end))
+        });
     if !s.nav.selecting {
         line = line.child(el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).ml(-6.0).role("button").label("Session actions").focusable(shown).radius(8.0).hover(t.active()).motion(theme::SPRING).opacity(if shown { 1.0 } else { 0.0 }).center()
             .child(icon(format!("session-menu-{index}"), icons::MORE, 16.0, t.muted))
@@ -184,9 +190,9 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     if open {
         // The open row: a wash of its own harness's hue (the web's `--sidebar-active-wash`) and a free-standing 3 x 18 rule 3px in
         // from the edge, never a sliver cut by the corner radius.
-        line = line.fill(srgb_mix(t.surface_2, hue, 0.12)).child(el().key("rule").absolute(3.0, (ROW_H - 2.0 - 18.0) / 2.0).size(3.0, 18.0).radius(1.5).fill(srgb_mix(hue, t.text, 0.15)));
+        line = line.fill(srgb_mix(t.surface_2, hue, 0.12)).child(el().key("rule").absolute(3.0, (row_height(s) - 2.0 - 18.0) / 2.0).size(3.0, 18.0).radius(1.5).fill(srgb_mix(hue, t.text, 0.15)));
     }
-    let mut housing = col().key(format!("slot-{index}")).w_full().h(ROW_H).child(line);
+    let mut housing = col().key(format!("slot-{index}")).w_full().h(row_height(s)).child(line);
     housing
 }
 

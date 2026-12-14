@@ -15,6 +15,7 @@ use rune_kit::TextInput;
 
 use crate::theme::{self, Theme};
 use crate::ui::{self, icon, icons};
+use crate::appearance_ui;
 use crate::State;
 
 /// The band above the dock's first card, in points, as the web's `.conversation-wrap::after`: the transcript runs on under
@@ -547,7 +548,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     // The solid tier is opaque when there is no blur, so text never shows through it.
     let glass = if sigma > 0.0 { t.dock().alpha(0.92) } else { t.dock() };
 
-    let field = TextInput::new(&s.draft)
+    let field = TextInput::new(&s.draft).text_style(appearance_ui::scale_text(TextStyle::new(15.0, 400.0).lh(22.5), s.appearance.text_scale))
         .label("Message")
         .plain()
         .width(None)
@@ -639,8 +640,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .max_w(ui::chat_col(s))
         .gap(8.0)
         .px(16.0)
-        .pt(14.0)
-        .pb(10.0)
+        .pt(if appearance_ui::compact(s) { 6.0 } else { 14.0 })
+        .pb(if appearance_ui::compact(s) { 5.0 } else { 10.0 })
         .radius(24.0)
         .fill(glass)
         .backdrop_blur(sigma)

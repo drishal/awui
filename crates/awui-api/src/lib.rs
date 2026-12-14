@@ -15,6 +15,7 @@ mod pr;
 mod sse;
 mod start;
 mod settings;
+mod theme_list;
 mod stack;
 mod stream;
 mod types;
@@ -28,6 +29,7 @@ pub use work::*;
 
 pub use delegation::*;
 pub use settings::*;
+pub use theme_list::*;
 pub use http::{ApiError, IDEMPOTENCY_HEADER, MAX_BODY_BYTES, Method, Req, Response, ResponseBounds, decode, json_body, path_segment, read_bounded, server_error, validate_header};
 pub use sse::{FrameParser, MAX_FRAME_BYTES, ParseOutcome, SseFrame};
 pub use stream::{HEARTBEAT_DEAD_MS, Reconnect, StreamEvent, StreamRequest};

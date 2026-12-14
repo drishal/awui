@@ -1,0 +1,224 @@
+//! Rune's server-backed Appearance section and its window-level appearance state.
+//! Edits stay in the shared Settings draft until Save. Accepted values repaint the window,
+//! resize only conversation text, and feed the real sidebar, process, composer and density paths.
+use awui_client::{ChatWidth, Density, ServerTheme, SidebarStyle, StatusPlace, ThemeChoice, ToolStyle, UiFont};
+use rune::{El, TextStyle, col, el, row, text};
+use rune_kit::{Select, SelectOption};
+use crate::{State, theme};
+
+pub const TEXT_SCALE_MIN: f32 = 0.85;
+pub const TEXT_SCALE_MAX: f32 = 1.35;
+const SELECT_W: f32 = 260.0;
+
+
+pub fn resolve_theme(choice: Option<&ThemeChoice>, server: Option<&ServerTheme>, device_light: bool) -> theme::Theme {
+    let device = if device_light { theme::Theme::light() } else { theme::Theme::dark() };
+    let server = server.filter(|server| !server.vars.is_empty());
+    match choice {
+        Some(ThemeChoice::Light) => theme::Theme::light(),
+        Some(ThemeChoice::Dark) => theme::Theme::dark(),
+        Some(ThemeChoice::System) => device,
+        Some(ThemeChoice::Base16 | ThemeChoice::Custom) => server.map_or(device, |scheme| device.with_server(scheme)),
+        None => server.map_or(device, |scheme| device.with_server(scheme)),
+        Some(ThemeChoice::Other(_)) => device,
+    }
+}
+
+pub fn scale_text(style: TextStyle, factor: f32) -> TextStyle {
+    let factor = if factor.is_finite() { factor.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) } else { 1.0 };
+    TextStyle { size: style.size * factor, line_height: style.line_height * factor, ..style }
+}
+
+pub fn compact(s: &State) -> bool { matches!(s.appearance.density, Some(Density::Compact)) }
+pub fn sidebar_compact(s: &State) -> bool { matches!(s.appearance.sidebar_style, Some(SidebarStyle::Compact)) }
+pub fn tool_style(s: &State) -> ToolStyle { s.appearance.tool_style.clone().unwrap_or(ToolStyle::Cards) }
+pub fn sidebar_row_height(s: &State) -> f32 {
+    if sidebar_compact(s) { 28.0 } else if compact(s) { 44.0 } else { 56.0 }
+}
+pub fn turn_gap(s: &State) -> f32 { if compact(s) { 16.0 } else { 26.0 } }
+pub fn process_gap(s: &State) -> f32 { if compact(s) { 8.0 } else { 12.0 } }
+pub fn tool_row_height(s: &State) -> f32 { if compact(s) { 30.0 } else { 33.0 } }
+
+
+pub fn selected_key(s: &State) -> String {
+    let draft = s.settings.draft.as_ref().expect("Appearance draws a draft");
+    match draft.values.theme.as_ref() {
+        Some(ThemeChoice::Base16) => awui_view::themes::scheme_key(draft.values.theme_scheme.as_deref()),
+        Some(ThemeChoice::Light) => "light".into(),
+        Some(ThemeChoice::Dark) => "dark".into(),
+        _ => "system".into(),
+    }
+}
+
+fn scheme_entry(s: &State) -> Option<awui_client::ThemeEntry> {
+    let id = s.settings.draft.as_ref()?.values.theme_scheme.clone();
+    s.appearance.library.as_ref()?.themes.iter().find(|entry| entry.id == id).cloned()
+}
+
+/// The shared theme model gets an owned conversion of the wire entry; it never shares transport state.
+fn view_entries(list: &awui_client::ThemeList) -> Vec<awui_view::themes::ThemeEntry> {
+    list.themes.iter().map(|entry| awui_view::themes::ThemeEntry {
+        id: entry.id.clone(), name: entry.name.clone(), polarity: match entry.polarity { awui_client::ThemePolarity::Dark => awui_view::themes::Polarity::Dark, awui_client::ThemePolarity::Light => awui_view::themes::Polarity::Light },
+        palette: entry.palette.clone(), vars: entry.vars.clone(), theme_color: entry.theme_color.clone(), fonts: awui_view::themes::ThemeFonts { sans: entry.fonts.sans.clone(), mono: entry.fonts.mono.clone() }, read_only: entry.read_only, problem: entry.problem.clone(),
+    }).collect()
+}
+
+fn theme_options(s: &State) -> Vec<awui_view::themes::ThemeOption> {
+    awui_view::themes::theme_options(s.appearance.library.as_ref().map(view_entries).as_deref())
+}
+
+fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
+    let options = theme_options(s);
+    let key = selected_key(s);
+    let current = options.iter().find(|option| option.key == key).map(|option| option.label.clone()).unwrap_or_else(|| {
+        if matches!(s.settings.draft.as_ref().and_then(|draft| draft.values.theme.as_ref()), Some(ThemeChoice::Base16)) { "theme.yml".into() } else { "System".into() }
+    });
+    let options: Vec<SelectOption> = options.into_iter().map(|option| SelectOption::new(option.key, option.label)).collect();
+    Select::options("theme-picker", &options)
+        .current_label(Some(current))
+        .label("Theme")
+        .width(SELECT_W)
+        .open_state(&s.appearance.theme_select, |s: &mut State| &mut s.appearance.theme_select)
+        .on_choose(|s, choice, _| {
+            if let Some(option) = theme_options(s).into_iter().find(|option| option.key == choice) {
+                crate::settings_ui::edit(s, |draft| { draft.values.theme = Some(option.theme); draft.values.theme_scheme = option.theme_scheme; });
+            } else if let Some(choice) = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark].into_iter().find(|theme| match theme { ThemeChoice::System => choice == "system", ThemeChoice::Light => choice == "light", ThemeChoice::Dark => choice == "dark", _ => false }) {
+                crate::settings_ui::edit(s, |draft| { draft.values.theme = Some(choice); draft.values.theme_scheme = None; });
+            }
+        })
+        .build(&s.kit, layer)
+}
+
+/// Publish the select's listbox to the real window layer. A temporary vector would close it.
+pub fn overlay(s: &State, layer: &mut Vec<El>) {
+    if s.settings.open && s.settings.section == 1 && s.settings.draft.is_some() { theme_row(s, layer); }
+}
+
+fn scale_control(s: &State) -> El {
+    let value = s.settings.draft.as_ref().and_then(|draft| draft.values.text_scale).unwrap_or(1.0) as f32;
+    let slider = rune_kit::Slider::new("chat-text-scale", value)
+        .range(TEXT_SCALE_MIN..=TEXT_SCALE_MAX)
+        .step(0.01)
+        .keyboard_step(0.01)
+        .label("Chat text size")
+        .hide_label()
+        .width(SELECT_W)
+        .value_text(format!("{}%", (value * 100.0).round()))
+        .on_change(|s: &mut State, value, _done| crate::settings_ui::edit(s, |draft| draft.values.text_scale = Some(f64::from(value))))
+        .build(&s.kit);
+    row().gap(8.0).center_y().child(slider).child(text(format!("{}%", (value * 100.0).round())).font(theme::small()).color(s.theme.text_2))
+}
+
+fn segmented_row(s: &State, key: &str, label: &str, hint: String, options: &[&str], chosen: usize, set: impl Fn(&mut crate::State, usize) + Clone + 'static) -> crate::settings_ui::SettingRow {
+    crate::settings_ui::setting_row(&s.theme, key.into(), label, &hint, crate::settings_ui::segmented(&s.theme, key, options, chosen, set), false)
+}
+
+pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
+    if s.settings.draft.is_none() { return Vec::new(); }
+    let values = &s.settings.draft.as_ref().expect("checked above").values;
+    let t = &s.theme;
+    let theme_hint = match values.theme.as_ref() {
+        Some(ThemeChoice::Base16) => scheme_entry(s).map_or_else(|| "A base16 scheme: choose one below.".into(), |entry| if entry.id.is_some() { format!("The {} scheme.", entry.name) } else { format!("The {} scheme from theme.yml.", entry.name) }),
+        _ => "Follow the system, pin light or dark, or use a base16 scheme.".into(),
+    };
+    let sidebar_hint = if matches!(values.sidebar_style, Some(SidebarStyle::Compact)) { "Tight rows: the session list older versions drew, with no divider between sessions." } else { "Sessions set apart: a line between rows, and each clock against its title." };
+    let tool_hint = match values.tool_style.as_ref().unwrap_or(&ToolStyle::Cards) {
+        ToolStyle::Zen => "One quiet line per call and nothing more: no card, a hairline rail, and a call's detail only when you open it.",
+        ToolStyle::Lines => "Each call its own line under the run's counts, with no card around them.",
+        _ => "A run's calls grouped as one card, with a mark per call and an opened call's output under it.",
+    };
+    vec![
+        crate::settings_ui::setting_row(t, "theme".into(), "Theme", &theme_hint, theme_row(s, &mut Vec::new()), false),
+        crate::settings_ui::stack_row(t, "schemes".into(), "Schemes", "base16 and base24 themes, kept in ~/.config/awui/themes. Choosing one makes the theme base16.", schemes(s), false),
+        crate::settings_ui::setting_row(t, "text-size".into(), "Chat text size", "The conversation and the composer; menus keep their size.", scale_control(s), false),
+        segmented_row(s, "width", "Chat width", match values.chat_width { Some(ChatWidth::Wide) => "A 1400px column, for wide code and tables.".into(), Some(ChatWidth::Full) => "The whole pane, edge to edge.".into(), _ => "A 960px column, easy to read.".into() }, &["Comfortable", "Wide", "Full"], match values.chat_width { Some(ChatWidth::Wide) => 1, Some(ChatWidth::Full) => 2, _ => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.chat_width = (i > 0).then(|| [ChatWidth::Wide, ChatWidth::Full][i - 1].clone()))),
+        segmented_row(s, "density", "Density", if matches!(values.density, Some(Density::Compact)) { "Tighter rows and gaps, with a mouse (touch keeps the larger sizes)." } else { "Room to breathe between rows." }.into(), &["Comfortable", "Compact"], usize::from(matches!(values.density, Some(Density::Compact))), |s, i| crate::settings_ui::edit(s, |draft| draft.values.density = (i == 1).then_some(Density::Compact))),
+        crate::settings_ui::setting_row(t, "motion".into(), "Reduce motion", "Springs and folds become short fades. Also follows the system setting.", crate::controls::switch(s, "switch-reduce-motion".into(), s.reduced, "Reduce motion", |s: &mut State| s.reduced = !s.reduced), false),
+        segmented_row(s, "sidebar", "Sidebar", sidebar_hint.into(), &["Separated", "Compact"], usize::from(matches!(values.sidebar_style, Some(SidebarStyle::Compact))), |s, i| crate::settings_ui::edit(s, |draft| draft.values.sidebar_style = (i == 1).then_some(SidebarStyle::Compact))),
+        segmented_row(s, "tools", "Tool calls", tool_hint.into(), &["Cards", "Lines", "Zen"], match values.tool_style.as_ref().unwrap_or(&ToolStyle::Cards) { ToolStyle::Cards => 0, ToolStyle::Lines => 1, ToolStyle::Zen => 2, ToolStyle::Other(_) => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.tool_style = match i { 1 => Some(ToolStyle::Lines), 2 => Some(ToolStyle::Zen), _ => None })),
+        segmented_row(s, "status", "Status indicators", match values.status_place { Some(StatusPlace::Panel) => "Git, direnv, the queue, todos and jobs sit in the context panel on every screen; its button counts them while it is shut.", Some(StatusPlace::Composer) => "Git, direnv, the queue, todos and jobs sit above the composer on every screen, phones too.", _ => "Above the composer on a desk; in the context panel's sheet on a phone, where they would cost the conversation its height." }.into(), &["Automatic", "Context panel", "Composer"], match values.status_place { Some(StatusPlace::Panel) => 1, Some(StatusPlace::Composer) => 2, _ => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.status_place = match i { 1 => Some(StatusPlace::Panel), 2 => Some(StatusPlace::Composer), _ => None })),
+        segmented_row(s, "font", "Font", if values.font == Some(UiFont::System) { "This device's own system font, as other apps here use." } else { "Inter and JetBrains Mono, shipped with awui, so every device reads the same." }.into(), &["Bundled", "System"], usize::from(values.font == Some(UiFont::System)), |s, i| crate::settings_ui::edit(s, |draft| draft.values.font = (i == 1).then_some(UiFont::System))),
+    ]
+}
+
+
+fn schemes(s: &State) -> El {
+    let chosen = selected_key(s);
+    let Some(list) = s.appearance.library.as_ref() else {
+        let message = s.appearance.library_error.clone().unwrap_or_else(|| "Reading schemes…".into());
+        return text(message).font(theme::small()).color(s.theme.muted).wrap();
+    };
+    if list.themes.is_empty() { return text("No schemes yet. The server's library is empty.").font(theme::small()).color(s.theme.muted); }
+    let mut cards = col().key("scheme-library").w_full().gap(6.0);
+    for entry in &list.themes {
+        let key = awui_view::themes::scheme_key(entry.id.as_deref());
+        let broken = entry.problem.is_some();
+        let selected = key == chosen;
+        let name = if entry.id.is_none() { format!("{} (theme.yml)", entry.name) } else { entry.name.clone() };
+        let note = if broken { "Cannot be used".to_string() } else if entry.id.is_none() { "theme.yml".to_string() } else if entry.read_only { format!("{:?} · read-only", entry.polarity).to_lowercase() } else { format!("{:?}", entry.polarity).to_lowercase() };
+        let mut swatches = row().gap(3.0);
+        for colour in ["base08", "base0A", "base0B", "base0C", "base0D", "base0E"].iter().filter_map(|key| entry.palette.get(*key)).filter_map(|value| rune::color::hex(value)) {
+            swatches = swatches.child(el().size(10.0, 16.0).radius(2.0).fill(colour));
+        }
+        let id = entry.id.clone();
+        let pick = row().key(format!("scheme-{key}")).role("radio").label(name.clone()).checked(selected).focusable(!broken).w_full().min_h(38.0).px(12.0).py(6.0).gap(12.0).center_y().radius(8.0).border(1.0, if selected { s.theme.accent } else { s.theme.hairline() }).fill(if selected { s.theme.active() } else { s.theme.card() }).hover(if broken { s.theme.card() } else { s.theme.hover() });
+        let pick = if broken { pick } else { pick.on_press(move |s: &mut State| crate::settings_ui::edit(s, |draft| { draft.values.theme = Some(ThemeChoice::Base16); draft.values.theme_scheme = id.clone(); })) };
+        cards = cards.child(pick
+            .child(swatches)
+            .child(text(name).font(theme::small()).color(if broken { s.theme.muted } else { s.theme.text }).truncate().grow(1.0).min_w(0.0))
+            .child(text(note).font(theme::label()).color(s.theme.muted)));
+    }
+    cards
+}
+
+pub fn status_bar(s: &State) -> Option<El> {
+    if !s.appearance.show_status_bar { return None; }
+    let t = &s.theme;
+    let connection = s.session.as_ref().map_or("No chat open", |session| if session.note.is_empty() { "Connected" } else { "Reconnecting" });
+    let folder = s.session.as_ref().and_then(|session| session.value.get("workspace")?.get("path")?.as_str()).and_then(|path| path.split(['/', '\\']).filter(|part| !part.is_empty()).next_back()).unwrap_or("awui");
+    Some(row().key("status-bar").role("status").label("Status").w_full().h(28.0).px(12.0).gap(12.0).center_y().fill(t.surface).child(
+        text(connection).font(theme::label()).color(if connection == "Connected" { t.ok } else { t.muted })
+    ).child(text(folder).font(theme::label()).color(t.muted)).child(el().grow(1.0)).child(text(format!("v{}", s.appearance.server_version)).font(theme::label()).color(t.muted)).child(el().w_full().absolute(0.0, 0.0).h(1.0).fill(t.hairline())))
+}
+
+pub fn ensure_library(s: &mut State) {
+    if s.appearance.library.is_some() || s.appearance.library_rx.is_some() { return; }
+    let Some(client) = crate::metadata_client(s) else { s.appearance.library = Some(awui_client::ThemeList { themes: Vec::new(), selected: None, writable: false, max: 0 }); return; };
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.appearance.library_rx = Some(rx);
+    std::thread::spawn(move || { let _ = tx.send(client.themes().map_err(|error| error.to_string())); });
+}
+
+pub fn apply(s: &mut State, tx: &mut rune::Tx) {
+    let Some(values) = s.settings.draft.as_ref().map(|draft| draft.values.clone()) else { return; };
+    s.appearance.theme = values.theme.clone();
+    s.appearance.text_scale = values.text_scale.unwrap_or(1.0) as f32;
+    s.appearance.sidebar_style = values.sidebar_style.clone();
+    s.appearance.tool_style = values.tool_style.clone();
+    s.appearance.density = values.density.clone();
+    s.appearance.show_status_bar = values.show_status_bar;
+    s.theme = resolve_theme(s.appearance.theme.as_ref(), Some(&s.appearance.server_theme), s.settings.light);
+    s.kit = crate::kit_for(&s.theme);
+    s.chat_kit = s.kit.with_text_scale(s.appearance.text_scale);
+    let system = matches!(values.font, Some(UiFont::System));
+    if s.font_system != system {
+        s.font_system = system;
+        if system { tx.set_font_families(crate::ui::FONT_STACKS_SYSTEM.0, crate::ui::FONT_STACKS_SYSTEM.1); }
+        else { let (sans, mono) = crate::ui::FONT_STACKS_BUNDLED; tx.set_font_families(sans, mono); }
+    }
+    s.chat_width_px = match values.chat_width { Some(ChatWidth::Wide) => 1400.0, Some(ChatWidth::Full) => f32::INFINITY, _ => crate::ui::CHAT_COL };
+    s.autocollapse = values.autocollapse_sidebar;
+    s.status_place = values.status_place.clone().unwrap_or(StatusPlace::Auto);
+    s.refresh_transcript_memo();
+    // An accepted scheme needs its computed server tokens before it can paint. A built-in repaints now.
+    crate::read_current_theme(s);
+}
+
+pub fn receive_theme(s: &mut State, result: Result<ServerTheme, String>, seq: u64) -> bool {
+    if seq != s.theme_seq { return false; }
+    if let Ok(server) = result { s.appearance.server_theme = server; }
+    s.theme = resolve_theme(s.appearance.theme.as_ref(), Some(&s.appearance.server_theme), s.settings.light);
+    s.kit = crate::kit_for(&s.theme);
+    s.chat_kit = s.kit.with_text_scale(s.appearance.text_scale);
+    true
+}
