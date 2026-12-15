@@ -20,6 +20,8 @@ mod context_ui;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod polish_icons_tests;
+#[cfg(test)]
 mod agents_runtime_tests;
 mod settings_rest_tests;
 mod appearance_tests;

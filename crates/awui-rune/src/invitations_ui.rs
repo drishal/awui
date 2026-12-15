@@ -319,7 +319,7 @@ fn compose(s: &State) -> El {
     let create = Button::new("Create")
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Small)
-        .leading(icon("create-plus", icons::PLUS, 12.0, t.text))
+        .leading_with(move |color| icon("create-plus", icons::PLUS, 12.0, color))
         .disabled(!ready)
         .on_press(|s: &mut State| create(s))
         .build(&s.kit)
