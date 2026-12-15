@@ -341,7 +341,7 @@ fn body(s: &State) -> El {
                         .role("button")
                         .label(format!("View the {} check", c.name))
                         .focusable(true)
-                        .font(theme::small())
+                        .font(theme::label())
                         .color(t.link)
                         .hover(t.hover())
                         .on_press(move |st: &mut State, tx: &mut rune::Tx| {
