@@ -32,6 +32,8 @@ pub enum Reply {
     Order { seq: u64, key: String, result: Result<Vec<String>, String> },
     Preview { key: String, result: Result<Option<awui_view::session_preview::SessionPreview>, String> },
     Resume { session: String, result: Result<String, String> },
+    /// The latest full limit window's reset (`limitResetAt`), read when a snooze fold first opens.
+    Limits(Option<i64>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,11 +97,21 @@ pub struct SessionNav {
     pub marks_seq: u64,
     pub busy_ids: HashSet<String>,
     pub order_seq: u64,
+    /// The row whose snooze fold is open (its session id); the fold follows the menu it opened in.
+    pub snooze_open_for: Option<String>,
+    /// The session the custom "Snooze until" dialog is open for.
+    pub snooze_dialog: Option<String>,
+    /// The dialog's datetime-local value, and its past-time refusal.
+    pub snooze_value: TextEdit,
+    pub snooze_error: Option<String>,
+    /// The latest full limit window's reset, once read; the fold's "Until the limit resets" row.
+    pub snooze_reset: Option<i64>,
+    pub snooze_limits_tried: bool,
 }
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
     }
 }
 
@@ -509,13 +521,27 @@ pub fn mark(s: &mut State, ids: Vec<String>, kind: &str) {
     if ids.is_empty() || s.nav.busy_ids.iter().any(|id| ids.contains(id)) { return; }
     let Some(base) = s.base.clone() else { s.nav.row_menu = None; return; };
     let Some(first) = ids.first().and_then(|id| s.sessions.sessions.iter().find(|session| &session.id == id)).cloned() else { return; };
-    let change = if ids.len() == 1 { change_for(&first, kind) } else { match kind {
-        "settle" => SessionMarkChange { settled: Some(true), ..Default::default() },
-        "snooze" => SessionMarkChange { snoozed_until: Some(Some((wall_ms() + 86_400_000.0) as i64)), ..Default::default() },
-        "archive" => SessionMarkChange { archived: Some(true), pinned: Some(false), ..Default::default() },
-        "unread" => SessionMarkChange { unread: Some(true), ..Default::default() },
-        _ => change_for(&first, kind),
-    } };
+    // The bulk bar's Pin and hour-snooze set absolutes (the web's selection bar), never toggles.
+    let change = match kind {
+        "pin" => SessionMarkChange { pinned: Some(true), ..Default::default() },
+        "snooze-hour" => SessionMarkChange { snoozed_until: Some(Some((wall_ms() + 3_600_000.0) as i64)), ..Default::default() },
+        _ if ids.len() == 1 => change_for(&first, kind),
+        _ => match kind {
+            "settle" => SessionMarkChange { settled: Some(true), ..Default::default() },
+            "snooze" => SessionMarkChange { snoozed_until: Some(Some((wall_ms() + 86_400_000.0) as i64)), ..Default::default() },
+            "archive" => SessionMarkChange { archived: Some(true), pinned: Some(false), ..Default::default() },
+            "unread" => SessionMarkChange { unread: Some(true), ..Default::default() },
+            _ => change_for(&first, kind),
+        },
+    };
+    mark_change(s, &ids, &first, change);
+}
+
+/// One marks write for an explicit change (a snooze preset, a wake, the custom dialog): same Undo and
+/// toast the toggle marks carry, decided from `first` before the write lands.
+fn mark_change(s: &mut State, ids: &[String], first: &ProjectSession, change: SessionMarkChange) {
+    let ids = ids.to_vec();
+    let Some(base) = s.base.clone() else { s.nav.row_menu = None; return; };
     // What an Undo would restore, and the words its card carries, decided before the change lands.
     let (undo, toast) = if ids.len() == 1 {
         (vec![(ids[0].clone(), undo_change_for(&first))], Some(mark_text(&change, &first.title)))
@@ -530,6 +556,7 @@ pub fn mark(s: &mut State, ids: Vec<String>, kind: &str) {
     let seq = s.nav.marks_seq;
     s.nav.busy_ids.extend(ids.iter().cloned());
     s.nav.row_menu = None;
+    s.nav.snooze_open_for = None;
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let reply = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| if ids.len() == 1 {
@@ -570,6 +597,66 @@ pub fn mark_selected(s: &mut State, kind: &str) {
     mark(s, ids, kind);
     s.nav.selection.clear();
     s.nav.selecting = false;
+}
+
+/// Write an explicit mark change for sessions (the snooze presets and the custom dialog pick the time,
+/// so the toggle kinds cannot name it).
+pub fn mark_at(s: &mut State, ids: Vec<String>, change: SessionMarkChange) {
+    if ids.is_empty() || s.nav.busy_ids.iter().any(|id| ids.contains(id)) { return; }
+    let Some(first) = ids.first().and_then(|id| s.sessions.sessions.iter().find(|session| &session.id == id)).cloned() else { return; };
+    mark_change(s, &ids, &first, change);
+}
+
+/// Snooze one session until `until` (epoch ms), through the marks route.
+pub fn snooze_until(s: &mut State, id: &str, until: i64) {
+    mark_at(s, vec![id.to_string()], SessionMarkChange { snoozed_until: Some(Some(until)), ..Default::default() });
+}
+
+/// Wake a snoozed session now: the inverse of every snooze.
+pub fn wake(s: &mut State, id: &str) {
+    mark_at(s, vec![id.to_string()], SessionMarkChange { snoozed_until: Some(None), ..Default::default() });
+}
+
+/// Read the accounts' latest full-window reset once (`GET /api/limits` → `limit_reset_at`), for the
+/// snooze fold's "Until the limit resets" row. A failed read simply leaves the row out.
+pub fn fetch_snooze_limit(s: &mut State) {
+    if s.nav.snooze_limits_tried { return; }
+    s.nav.snooze_limits_tried = true;
+    let Some(base) = s.base.clone() else { return };
+    let tx = s.nav_reply_tx.clone();
+    std::thread::spawn(move || {
+        let reset = awui_client::Client::new(base).ok()
+            .and_then(|client| client.limits().ok())
+            .and_then(|value| serde_json::from_value::<awui_view::usage::UsageLimitsInput>(value).ok())
+            .and_then(|limits| awui_view::limit_stop::limit_reset_at(Some(&limits), wall_ms(), None))
+            .map(|at| at as i64);
+        let _ = tx.send(Reply::Limits(reset));
+    });
+}
+
+/// Open the custom snooze dialog for a session, seeded tomorrow at nine in the local zone (the web's default).
+pub fn open_snooze_until(s: &mut State, id: &str) {
+    s.nav.snooze_value = TextEdit::new(&awui_view::session_groups::snooze_input_default(wall_ms(), local_offset_ms()));
+    s.nav.snooze_value.focused = true;
+    s.nav.snooze_error = None;
+    s.nav.snooze_dialog = Some(id.to_string());
+    s.nav.snooze_open_for = None;
+    s.nav.row_menu = None;
+}
+
+pub fn close_snooze_until(s: &mut State) {
+    s.nav.snooze_dialog = None;
+    s.nav.snooze_error = None;
+}
+
+/// The dialog's Snooze: a past or unparseable time refuses in the dialog's own words (the marks route
+/// refuses it too); a future time snoozes through the marks route and closes.
+pub fn submit_snooze_until(s: &mut State) {
+    let Some(id) = s.nav.snooze_dialog.clone() else { return };
+    match awui_view::session_groups::snooze_input_at(&s.nav.snooze_value.text, wall_ms(), local_offset_ms()) {
+        Some(at) => { close_snooze_until(s); snooze_until(s, &id, at); }
+        None => s.nav.snooze_error = Some("Pick a time in the future".into()),
+    }
 }
 
 pub fn resume(s: &mut State, index: usize) {
@@ -737,6 +824,7 @@ pub fn apply(s: &mut State, reply: Reply) {
             awui_view::session_preview::preview_fetch(&mut s.nav.previews, &key, value);
         }
         Reply::Resume { result, .. } => match result { Ok(command) => s.pending_copy = Some(command), Err(error) => s.nav.error = Some(format!("Could not copy the resume command: {error}")) },
+        Reply::Limits(reset) => s.nav.snooze_reset = reset,
         Reply::Order { .. } => {}
     }
 }
