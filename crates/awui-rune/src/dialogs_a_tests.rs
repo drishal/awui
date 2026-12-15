@@ -355,6 +355,14 @@ fn bulk_bar_pins_and_snoozes_an_hour_through_the_bulk_route() {
     s.nav.selecting = true;
     s.nav.selection = ["a".to_string(), "b".to_string()].into_iter().collect();
     let mut rt = runtime(s);
+    // Every chip stands inside the bar (the web's flex-wrap selection bar): nothing clips at the edge.
+    let bar = by_key(&rt, "session-bulk-bar");
+    assert!(bar.rect[3] >= 44.0, "the bar keeps its 44 px minimum height: {:?}", bar.rect);
+    for key in ["bulk-read", "bulk-pin", "bulk-snooze", "bulk-archive"] {
+        let chip = by_key(&rt, key);
+        assert!(chip.rect[0] >= bar.rect[0] + 12.0 - 0.5 && chip.rect[0] + chip.rect[2] <= bar.rect[0] + bar.rect[2] - 12.0 + 0.5, "{key} inside the bar's insets: {:?} in {:?}", chip.rect, bar.rect);
+        assert_eq!(chip.rect[3], by_key(&rt, "bulk-pin").rect[3], "bulk chips share one height");
+    }
     let pin = by_label(&rt, "Pin");
     let before = crate::wall_ms();
     click(&mut rt, &pin);
@@ -372,6 +380,127 @@ fn bulk_bar_pins_and_snoozes_an_hour_through_the_bulk_route() {
     assert_eq!(path, "/api/sessions/marks/bulk");
     let until = sent["snoozedUntil"].as_i64().expect("snoozedUntil set");
     assert!((until as f64 - before - 3_600_000.0).abs() < 15_000.0, "bulk snooze is one hour: {until}");
+}
+
+/// A loopback stand-in for resume/reclaim: answers the resume snapshot for session `b` and records paths.
+fn resume_server() -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let snapshot = |chat_id: &str| serde_json::json!({
+        "chatId": chat_id, "sessionId": "fake:b", "harnessId": "fake", "status": "idle",
+        "title": "Beta", "items": [], "pending": [], "capabilities": {}, "config": {}, "generation": 1,
+        "workspace": {"id": "ws", "name": "demo", "path": "/tmp/demo"}
+    }).to_string();
+    std::thread::spawn(move || {
+        loop {
+            let Ok((mut socket, _)) = listener.accept() else { return };
+            let request = crate::tests::request(&mut socket);
+            let path = request.split_whitespace().nth(1).unwrap_or_default().to_string();
+            let _ = tx.send(path.clone());
+            let reply = if path == "/api/chats/resume" {
+                snapshot("chat-b")
+            } else if path == "/api/chats/chat-b" {
+                snapshot("chat-b")
+            } else if path.starts_with("/api/sessions/resume-command") {
+                r#"{"command":"pi --session b","live":false,"held":true}"#.into()
+            } else {
+                "{}".into()
+            };
+            let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes());
+        }
+    });
+    (base, rx)
+}
+
+fn wait_for(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&State) -> bool) {
+    for _ in 0..200 {
+        rt.frame(1.0 / 60.0);
+        if done(&rt.state) { return; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn open_beside_opens_that_session_in_the_side_pane_through_resume() {
+    let (base, rx) = resume_server();
+    let mut s = listed_state(base.clone());
+    s.session = Some(crate::session::Session::recorded(&base, "pal", record()));
+    s.apply_session();
+    let mut rt = runtime(s);
+    open_row_menu(&mut rt, "Beta");
+    let beside = by_label(&rt, "Open beside");
+    click(&mut rt, &beside);
+    wait_for(&mut rt, "the side session to open", |s| s.side.session.is_some());
+    assert!(rt.state.side.open, "the side pane opens");
+    let side = rt.state.side.session.as_ref().unwrap();
+    assert_eq!(side.value["sessionId"], "fake:b", "Beta resumed beside the main chat");
+    let mut saw_resume = false;
+    while let Ok(path) = rx.try_recv() { if path == "/api/chats/resume" { saw_resume = true; } }
+    assert!(saw_resume, "the resume route carried the open");
+}
+
+#[test]
+fn open_bot_in_team_opens_team_focused_on_that_bot() {
+    let (base, _rx) = marks_server();
+    let mut s = listed_state(base);
+    s.team.bots = Some(vec![awui_view::session_groups::BotProfile { id: "atlas".into(), name: "Atlas".into(), ..Default::default() }]);
+    s.sessions.sessions.iter_mut().find(|session| session.id == "b").unwrap().bot = Some("atlas".into());
+    s.apply_listing(&s.sessions.clone());
+    let mut rt = runtime(s);
+    open_row_menu(&mut rt, "Beta");
+    let bot = by_label(&rt, "Open Atlas in Team");
+    click(&mut rt, &bot);
+    assert!(rt.state.team.sidebar, "the Team sidebar opens");
+    assert_eq!(rt.state.team.focus_bot.as_deref(), Some("atlas"), "Team is focused on Atlas");
+    settle(&mut rt, 6);
+    let _ = by_key(&rt, "team-bot-atlas");
+}
+
+#[test]
+fn reclaim_session_releases_the_lock_and_opens_the_session_here() {
+    let (base, rx) = resume_server();
+    let mut s = listed_state(base);
+    s.sessions.sessions.iter_mut().find(|session| session.id == "b").unwrap().handover = Some(true);
+    s.apply_listing(&s.sessions.clone());
+    let mut rt = runtime(s);
+    open_row_menu(&mut rt, "Beta");
+    let reclaim = by_label(&rt, "Reclaim session");
+    click(&mut rt, &reclaim);
+    wait_for(&mut rt, "the reclaimed session to open", |s| s.session.is_some());
+    assert_eq!(rt.state.session.as_ref().unwrap().value["sessionId"], "fake:b", "the reclaimed session is the open chat");
+    assert!(rt.state.handover.pick.is_none(), "the handover pick clears once reclaimed");
+    let mut saw_reclaim = false;
+    while let Ok(path) = rx.try_recv() { if path == "/api/sessions/reclaim" { saw_reclaim = true; } }
+    assert!(saw_reclaim, "the reclaim route released the lock first");
+}
+
+#[test]
+fn row_menu_order_matches_the_web_with_separators() {
+    let (base, _rx) = marks_server();
+    let mut s = listed_state(base);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "pal", record()));
+    s.team.bots = Some(vec![awui_view::session_groups::BotProfile { id: "atlas".into(), name: "Atlas".into(), ..Default::default() }]);
+    let beta = s.sessions.sessions.iter_mut().find(|session| session.id == "b").unwrap();
+    beta.bot = Some("atlas".into());
+    beta.handover = Some(true);
+    s.apply_listing(&s.sessions.clone());
+    let mut rt = runtime(s);
+    open_row_menu(&mut rt, "Beta");
+    let labels: Vec<String> = rt.elements().iter().filter(|e| e.role == "menuitem").filter_map(|e| e.label.clone()).collect();
+    let expected = [
+        "Open in new tab", "Open beside", "Open Atlas in Team", "Copy resume command", "Reclaim session",
+        "Pin", "Mark unread", "Settle", "Snooze", "Select sessions", "Move up", "Move down", "Archive",
+    ];
+    let positions: Vec<Option<usize>> = expected.iter().map(|want| labels.iter().position(|l| l == want)).collect();
+    assert!(positions.iter().all(|p| p.is_some()), "every web row draws; have {labels:?}");
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "rows stand in the web's order: {labels:?}");
+    // One label per row: no element carries the same menuitem label twice.
+    let mut sorted = labels.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), labels.len(), "each row's label is unique: {labels:?}");
 }
 
 #[test]

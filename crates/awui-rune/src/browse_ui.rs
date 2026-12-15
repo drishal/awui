@@ -89,29 +89,54 @@ pub fn row_actions(s: &State, index: usize) -> El {
     let archived = session.archived.unwrap_or(false);
     let busy = s.nav.busy_ids.contains(&session.id);
     let mut list = col().key("session-actions").w(250.0).radius(12.0).px(12.0).py(8.0).fill(t.dock()).border(1.0, t.hairline_strong()).gap(2.0).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(|s: &mut State, _tx| s.nav.row_menu = None).transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
-    let actions = vec![
-        ("new-tab", "Open in new tab", icons::NEW_TAB),
-        ("pin", if pinned { "Unpin" } else { "Pin" }, icons::PIN),
-        ("settle", if settled { "Unsettle" } else { "Settle" }, icons::CHECK),
-        ("snooze", if snoozed { "Wake now" } else { "Snooze" }, icons::CLOCK),
-        ("unread", if unread { "Mark read" } else { "Mark unread" }, icons::EYE),
-        ("archive", if archived { "Unarchive" } else { "Archive" }, icons::ARCHIVE),
-        ("up", "Move up", icons::ARROW_UP),
-        ("down", "Move down", icons::CHEVRON_DOWN),
-        ("resume", "Copy resume command", icons::COPY),
-        ("select", "Select sessions", icons::CHECK_SQUARE),
-    ];
+    // The web's order (`Sidebar.tsx`'s RowMenu): every way out first, then the marks, then organise,
+    // then Archive — a hairline between groups. Beside needs a main chat to sit beside; the bot row
+    // needs the session tagged with a bot whose profiles have arrived; Reclaim needs the handover lock.
+    let main_native = s.session.as_ref().and_then(|main| main.value.get("sessionId")).and_then(|id| id.as_str());
+    let can_beside = s.session.is_some() && main_native != Some(session.id.as_str());
+    let bot = awui_view::team::bot_of(&session, s.team.bots.as_deref());
+    let handed_over = session.handover.unwrap_or(false);
+    let mut actions: Vec<(&'static str, String, crate::icons::Glyph)> = vec![("new-tab", "Open in new tab".into(), icons::NEW_TAB)];
+    if can_beside { actions.push(("beside", "Open beside".into(), icons::SPLIT)); }
+    if let Some(bot) = &bot { actions.push(("bot", format!("Open {} in Team", bot.name), icons::AGENTS)); }
+    actions.push(("resume", "Copy resume command".into(), icons::COPY));
+    if handed_over { actions.push(("reclaim", "Reclaim session".into(), icons::TERMINAL)); }
+    actions.push(("sep", String::new(), icons::COPY));
+    actions.push(("pin", if pinned { "Unpin".into() } else { "Pin".into() }, icons::PIN));
+    actions.push(("unread", if unread { "Mark read".into() } else { "Mark unread".into() }, icons::EYE));
+    actions.push(("settle", if settled { "Unsettle".into() } else { "Settle".into() }, icons::CHECK));
+    actions.push(("snooze", if snoozed { "Wake now".into() } else { "Snooze".into() }, icons::CLOCK));
+    actions.push(("sep", String::new(), icons::COPY));
+    actions.push(("select", "Select sessions".into(), icons::CHECK_SQUARE));
+    actions.push(("up", "Move up".into(), icons::ARROW_UP));
+    actions.push(("down", "Move down".into(), icons::CHEVRON_DOWN));
+    actions.push(("sep", String::new(), icons::COPY));
+    actions.push(("archive", if archived { "Unarchive".into() } else { "Archive".into() }, icons::ARCHIVE));
+    let bot_id = bot.map(|bot| bot.id);
     // The snooze fold rides under its row (the web's `Snooze` disclosure): presets, the limit reset
     // once read, and the custom dialog's "Until a time…". A snoozed row trades the fold for Wake now.
     let snooze_fold_open = !snoozed && s.nav.snooze_open_for.as_deref() == Some(session.id.as_str());
+    let mut separates = 0usize;
     for (action, name, glyph) in actions {
+        if action == "sep" {
+            separates += 1;
+            list = list.child(el().key(format!("row-sep-{index}-{separates}")).w_full().h(1.0).mt(6.0).mb(6.0).fill(t.hairline()));
+            continue;
+        }
         let index_of = index;
         let id = entry.id.clone();
         let owned_session = session.clone();
+        let name = name.as_str();
+        let bot_id = bot_id.clone();
         let mut menu_row = row().key(format!("row-{action}-{index}")).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { t.card() }).role("menuitem").label(if busy { format!("{name}; waiting for server") } else { name.to_string() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
             if s.nav.busy_ids.contains(&id) { return; }
             match action {
                 "new-tab" => { s.nav.row_menu = None; session_nav::retain_tab(s, &owned_session); s.open_row(index_of); }
+                "beside" => { s.nav.row_menu = None; crate::side_ui::open_beside_session(s, &owned_session); }
+                "bot" => { s.nav.row_menu = None; if let Some(bot_id) = &bot_id { crate::team_ui::open_bot(s, bot_id); } }
+                // The web's reclaim: the lock goes and the session opens here, in one move — the
+                // handover pick stands held so the existing reclaim path (reclaim route, then resume) runs.
+                "reclaim" => { s.nav.row_menu = None; s.handover.pick = Some(owned_session.clone()); s.handover.held = true; s.handover.command = None; s.handover.error = None; s.reclaim_session(); }
                 "resume" => session_nav::resume(s, index_of),
                 "select" => { s.nav.row_menu = None; s.nav.selecting = true; s.nav.selection.insert(id.clone()); },
                 "snooze" if snoozed => session_nav::wake(s, &id),
@@ -182,9 +207,11 @@ pub fn bulk_bar(s: &State) -> Option<El> {
     if !s.nav.selecting { return None; }
     let t = &s.theme;
     let count = s.nav.selection.len();
-    // Fully round action chips inside a rounded bar that floats 6 px off the rail's edges (DESIGN.md: rounded over square).
+    // Fully round action chips inside a rounded bar (DESIGN.md: rounded over square).
     let action = |key: &'static str, name: &'static str, press: fn(&mut State)| row().key(key).h(28.0).px(10.0).radius(14.0).center_y().role("button").label(name).focusable(true).fill(t.hover()).hover(t.active()).motion(theme::SPRING).on_press(press).child(text(name).font(theme::label()).color(t.text));
-    Some(row().key("session-bulk-bar").w_full().h(44.0).px(12.0).gap(4.0).center_y().radius(12.0).role("toolbar").label(format!("{count} sessions selected")).fill(t.surface_2).child(text(format!("{count} selected")).font(theme::label()).color(t.text).grow(1.0))
+    // The web's selection bar wraps (`flex-wrap`): count, then chips, spilling to a second line at
+    // sidebar width rather than clipping the last chip at the bar's edge.
+    Some(row().key("session-bulk-bar").w_full().min_h(44.0).px(12.0).py(8.0).gap(6.0).center_y().flex_wrap().radius(12.0).role("toolbar").label(format!("{count} sessions selected")).fill(t.surface_2).child(text(format!("{count} selected")).font(theme::label()).color(t.text))
         .child(action("bulk-read", "Read", |s| session_nav::bulk_mark_read(s)))
         .child(action("bulk-pin", "Pin", |s| session_nav::mark_selected(s, "pin")))
         .child(action("bulk-snooze", "Snooze an hour", |s| session_nav::mark_selected(s, "snooze-hour")))

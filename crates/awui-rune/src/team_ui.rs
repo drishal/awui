@@ -144,6 +144,8 @@ pub struct TeamState {
     pub routines: Option<Vec<TeamRoutineInput>>,
     pub rooms_open: bool,
     pub archived_open: bool,
+    /// The bot a row menu asked to show ("Open <bot> in Team"); its card carries the wash.
+    pub focus_bot: Option<String>,
     pub active_room: Option<String>,
     pub error: Option<String>,
     pub loading: bool,
@@ -254,7 +256,15 @@ impl TeamState {
     }
 }
 
+/// Open Team focused on one bot (a bot thread's row menu): the sidebar lists it washed.
+pub fn open_bot(s: &mut State, bot_id: &str) {
+    s.team.focus_bot = Some(bot_id.to_string());
+    open_sidebar(s);
+    s.team.focus_bot = Some(bot_id.to_string());
+}
+
 pub fn open_sidebar(s: &mut State) {
+    s.team.focus_bot = None;
     s.team.sidebar = true;
     s.room_ui.view = false;
     s.room_stream = None;
@@ -286,7 +296,7 @@ pub fn sidebar(s: &State) -> El {
     list = list.child(bots_head);
     for bot in &model.bots {
         let detail = bot.capability.clone().unwrap_or_else(|| "Named agent".into());
-        list = list.child(col().key(format!("team-bot-{}", bot.id)).w_full().px(8.0).py(5.0).gap(2.0)
+        list = list.child(col().key(format!("team-bot-{}", bot.id)).w_full().px(8.0).py(5.0).gap(2.0).radius(8.0).fill(if s.team.focus_bot.as_deref() == Some(bot.id.as_str()) { t.active() } else { rune::Color::TRANSPARENT })
             .child(row().w_full().gap(6.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.accent)).child(text(bot.name.clone()).font(theme::row_title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(text(bot.role.clone().unwrap_or_default()).font(theme::label()).color(t.muted).truncate()))
             .child(text(detail).font(theme::label()).color(t.muted).truncate().pl(12.0))
             .child(text(format!("{} · {}", bot.model.as_deref().map(awui_view::team::short_model).unwrap_or_else(|| "Harness default".into()), bot.spend)).font(theme::label()).color(t.muted).truncate().pl(12.0))
