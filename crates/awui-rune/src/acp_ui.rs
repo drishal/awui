@@ -484,7 +484,11 @@ pub(crate) fn section(s: &State) -> El {
         }
         rows = rows.child(list);
     }
-    let mut add = Button::new(if acp.add_open { "Close the form" } else { "Add an ACP agent" }).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).leading(icon("plus", icons::PLUS, 12.0, t.text_2));
+    let open = acp.add_open;
+    let mut add = Button::new(if open { "Close the form" } else { "Add an ACP agent" }).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).expanded(open);
+    if !open {
+        add = add.leading(icon("plus", icons::PLUS, 12.0, t.text_2));
+    }
     add = add.on_press(|s: &mut State| {
         if s.settings.acp.add_open {
             s.settings.acp.add = AddForm::default();
