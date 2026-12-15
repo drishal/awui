@@ -1,0 +1,634 @@
+//! Git in the composer (`GitStatusView.tsx`, `git.ts`): the branch lane at the stack's base —
+//! branch, operation, upstream sync, what changed, the diff tally — a direnv row at the stack's
+//! top, and the panel the lane opens: facts, grouped files with their diffs, and the write row
+//! (stage, unstage, commit). Readings come from the one `GET /api/chats/:id/git` answer (status
+//! and direnv ride together); the panel refetches after every write. Words are `awui_view`'s
+//! (`git_words`); this module draws and drives the shared client.
+
+use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
+
+use awui_api::GitFileDiff;
+use awui_view::git_words::{DirenvState, GitStatus, branch_words, commit_words, counts_line, direnv_file, direnv_shown, group_files, group_label, operation_label, state_letter, state_tone, sync_words_of};
+use rune::{El, TextEdit, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+
+use crate::State;
+use crate::theme::{self, Theme};
+use crate::ui::{icon, icon_button, icons};
+
+/// How often the reading refreshes while the chat works (`git.ts`'s `WORKING_POLL_MS`).
+pub const WORKING_POLL_MS: f64 = 8_000.0;
+
+/// One reading: the repository's status (None: not a repository) and its direnv state.
+#[derive(Clone)]
+pub struct Reading {
+    pub status: Option<GitStatus>,
+    pub direnv: Option<DirenvState>,
+}
+
+/// One file diff's kept state in the panel: open or shut, and what the fetch brought back.
+pub struct DiffState {
+    pub open: bool,
+    pub result: Option<Result<GitFileDiff, String>>,
+}
+
+/// What the poll and the panel keep: the last reading, the panel's form, and what is in flight.
+pub struct GitUi {
+    /// The reading the row draws, and the chat it belongs to (a switch forgets it).
+    pub reading: Option<Reading>,
+    pub chat_id: String,
+    /// When the reading landed (wall ms); the working poll keys off it.
+    pub at: f64,
+    /// The panel stands open.
+    pub open: bool,
+    /// The commit message field.
+    pub message: TextEdit,
+    /// "read", "stage", "unstage" or "commit" while a call is out.
+    pub busy: Option<&'static str>,
+    /// The server's own refusal, worded as it came.
+    pub error: Option<String>,
+    /// File diffs by `path` + side, fetched on first open and kept.
+    pub diffs: HashMap<String, DiffState>,
+    /// The chat was working at the last poll, so settling refetches once.
+    pub was_working: bool,
+    pub(crate) seq: u64,
+    rx: Option<Receiver<(u64, GitReply)>>, 
+}
+
+impl Default for GitUi {
+    fn default() -> Self {
+        GitUi { reading: None, chat_id: String::new(), at: 0.0, open: false, message: TextEdit::new(""), busy: None, error: None, diffs: HashMap::new(), was_working: false, seq: 0, rx: None }
+    }
+}
+
+/// What a worker sends back to the window.
+pub enum GitReply {
+    Reading(Result<Reading, String>),
+    Diff(String, Result<GitFileDiff, String>),
+    Wrote(Result<Reading, String>),
+}
+
+fn parse_reading(value: &serde_json::Value) -> Reading {
+    Reading {
+        status: value.get("status").and_then(|status| serde_json::from_value(status.clone()).ok()),
+        direnv: value.get("direnv").and_then(|direnv| serde_json::from_value(direnv.clone()).ok()),
+    }
+}
+
+impl GitUi {
+    /// The status the row draws, when the reading holds one.
+    pub fn status(&self) -> Option<&GitStatus> {
+        self.reading.as_ref().and_then(|reading| reading.status.as_ref())
+    }
+
+    /// Fold one reply at its sequence; a superseded request's answer changes nothing.
+    pub(crate) fn apply(&mut self, seq: u64, reply: GitReply) -> bool {
+        if seq != self.seq {
+            return false;
+        }
+        self.rx = None;
+        match reply {
+            GitReply::Reading(Ok(reading)) => {
+                self.reading = Some(reading);
+                self.at = crate::wall_ms();
+                self.busy = None;
+                self.error = None;
+            }
+            GitReply::Reading(Err(error)) => {
+                self.busy = None;
+                self.error = Some(error);
+            }
+            GitReply::Diff(key, result) => {
+                if let Some(state) = self.diffs.get_mut(&key) {
+                    state.result = Some(result);
+                }
+            }
+            GitReply::Wrote(Ok(reading)) => {
+                self.reading = Some(reading);
+                self.at = crate::wall_ms();
+                self.busy = None;
+                self.error = None;
+            }
+            GitReply::Wrote(Err(error)) => {
+                self.busy = None;
+                self.error = Some(error);
+            }
+        }
+        true
+    }
+}
+
+/// Spawn one bounded call on a worker under a fresh sequence, folded by `poll`.
+fn spawn(s: &mut State, busy: &'static str, work: impl FnOnce(awui_client::Client, String) -> GitReply + Send + 'static) {
+    let Some(session) = s.session.as_ref() else { return };
+    let (client, chat_id) = session.action_client();
+    s.git_ui.seq += 1;
+    let seq = s.git_ui.seq;
+    s.git_ui.busy = Some(busy);
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.git_ui.rx = Some(rx);
+    std::thread::spawn(move || {
+        let _ = tx.send((seq, work(client, chat_id)));
+    });
+}
+
+/// Refetch the reading now (the panel's Refresh, and the poll's triggers).
+pub fn fetch(s: &mut State) {
+    // The automatic poll never fetches for a fixture record; explicit presses (the panel's
+    // Refresh and writes) still go through `spawn` on their own.
+    if s.session.as_ref().is_some_and(|session| session.is_recorded()) || s.git_ui.rx.is_some() {
+        return;
+    }
+    s.git_ui.error = None;
+    spawn(s, "read", |client, chat_id| match client.git_status(&chat_id) {
+        Ok(value) => GitReply::Reading(Ok(parse_reading(&value))),
+        Err(error) => GitReply::Reading(Err(error.to_string())),
+    });
+}
+
+/// The window's poll fold: replies land, a chat switch forgets, settling and working refetch.
+pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
+    let mut changed = false;
+    if let Some(rx) = &s.git_ui.rx {
+        match rx.try_recv() {
+            Ok((seq, reply)) => changed |= s.git_ui.apply(seq, reply),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                s.git_ui.rx = None;
+                s.git_ui.busy = None;
+                changed = true;
+            }
+        }
+    }
+    let chat_id = s.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
+    if !chat_id.is_empty() && chat_id != s.git_ui.chat_id {
+        s.git_ui.chat_id = chat_id.clone();
+        s.git_ui.reading = None;
+        s.git_ui.at = 0.0;
+        s.git_ui.diffs.clear();
+        s.git_ui.open = false;
+        changed = true;
+    }
+    let settled = s.git_ui.was_working && !s.working;
+    s.git_ui.was_working = s.working;
+    let due = s.git_ui.at == 0.0 || settled || (s.working && crate::wall_ms() - s.git_ui.at >= WORKING_POLL_MS);
+    if due && !chat_id.is_empty() {
+        let was_rx = s.git_ui.rx.is_some();
+        fetch(s);
+        changed |= s.git_ui.busy.is_some() && !was_rx;
+    }
+    if s.git_ui.rx.is_some() {
+        tx.wake_after(std::time::Duration::from_millis(50));
+    }
+    changed
+}
+
+/// Stage or unstage whole paths, then refetch: the server answers through the next reading.
+pub fn write_paths(s: &mut State, kind: &'static str, paths: Vec<String>) {
+    if s.git_ui.rx.is_some() {
+        return;
+    }
+    s.git_ui.error = None;
+    spawn(s, kind, move |client, chat_id| {
+        let body = serde_json::json!({"paths": paths});
+        match client.git_write(&chat_id, kind, &body) {
+            Ok(_) => match client.git_status(&chat_id) {
+                Ok(value) => GitReply::Wrote(Ok(parse_reading(&value))),
+                Err(error) => GitReply::Wrote(Err(error.to_string())),
+            },
+            Err(error) => GitReply::Wrote(Err(error.to_string())),
+        }
+    });
+}
+
+/// Commit the staged files with the panel's message, then refetch.
+pub fn commit(s: &mut State) {
+    if s.git_ui.rx.is_some() {
+        return;
+    }
+    let message = s.git_ui.message.text.clone();
+    if message.trim().is_empty() {
+        return;
+    }
+    s.git_ui.error = None;
+    spawn(s, "commit", move |client, chat_id| {
+        let body = serde_json::json!({"message": message});
+        match client.git_write(&chat_id, "commit", &body) {
+            Ok(_) => match client.git_status(&chat_id) {
+                Ok(value) => GitReply::Wrote(Ok(parse_reading(&value))),
+                Err(error) => GitReply::Wrote(Err(error.to_string())),
+            },
+            Err(error) => GitReply::Wrote(Err(error.to_string())),
+        }
+    });
+}
+
+/// Toggle one file's diff in the panel, fetching it the first time it opens.
+pub fn toggle_diff(s: &mut State, path: String, side: &'static str) {
+    let key = format!("{path}\u{0}{side}");
+    let was_open = s.git_ui.diffs.get(&key).is_some_and(|state| state.open);
+    let entry = s.git_ui.diffs.entry(key.clone()).or_insert(DiffState { open: false, result: None });
+    entry.open = !was_open;
+    if entry.open && entry.result.is_none() && s.git_ui.rx.is_none() {
+        s.git_ui.seq += 1;
+        let seq = s.git_ui.seq;
+        let Some(session) = s.session.as_ref() else { return };
+        let (client, chat_id) = session.action_client();
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.git_ui.rx = Some(rx);
+        std::thread::spawn(move || {
+            let reply = GitReply::Diff(key, client.git_diff(&chat_id, &path, side).map_err(|e| e.to_string()));
+            let _ = tx.send((seq, reply));
+        });
+    }
+}
+
+/// The diff tally as the row and the facts draw it: `+12 −3`, each in its ink.
+fn diff_badge(s: &State, added: f64, removed: f64) -> El {
+    let t = &s.theme;
+    let words = |value: f64| awui_view::words::js_number_to_string(value);
+    row()
+        .key("git-diff-badge")
+        .gap(5.0)
+        .center_y()
+        .shrink()
+        .child(text(format!("+{}", words(added))).font(theme::mono_small()).color(t.ok))
+        .child(text(format!("\u{2212}{}", words(removed))).font(theme::mono_small()).color(t.danger))
+}
+
+/// One count word with its dot (`git-count`): changed and conflicts warn, new files are ok.
+fn count_word(t: &Theme, word: &str, clean: bool) -> El {
+    let ink = if clean {
+        t.muted
+    } else if word.contains("changed") || word.contains("conflict") || word.contains("staged") {
+        t.warn
+    } else if word.contains("new") {
+        t.ok
+    } else {
+        t.muted
+    };
+    row()
+        .gap(5.0)
+        .center_y()
+        .shrink()
+        .child(el().key("git-count-dot").size(6.0, 6.0).radius(3.0).fill(if clean {
+            t.ok
+        } else {
+            ink
+        }).shrink())
+        .child(text(word.to_string()).font(theme::small()).color(ink))
+}
+
+/// The branch lane (`GitRow`): branch, operation, sync, the counts and the tally, opening the
+/// panel. Sits at the stack's base and folds with it.
+pub fn git_row(s: &State) -> Option<El> {
+    let git = s.git_ui.status()?;
+    let t = &s.theme;
+    let clean = git.files.is_empty();
+    let counts = counts_line(git.files.len(), git.counts);
+    let mut r = row()
+        .key("git-row")
+        .w_full()
+        .min_h(34.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(t.card())
+        .border(1.0, t.hairline())
+        .role("button")
+        .label("Git status: open for files and diffs")
+        .help("Git status: open for files and diffs")
+        .focusable(true)
+        .hover(t.hover())
+        .on_press(|st: &mut State| st.git_ui.open = true)
+        .child(icon("git-branch", icons::FORK, 14.0, t.muted))
+        .child(text(branch_words(git.branch.as_deref(), git.head.as_deref())).key("git-branch-words").font(theme::small()).color(t.text).truncate().min_w(0.0).shrink());
+    if let Some(operation) = git.operation.as_deref().and_then(operation_label) {
+        r = r.child(el().key("git-op").radius(999.0).clip_rounded(999.0).fill(t.warn.alpha(0.18)).px(6.0).py(1.0).shrink().child(text(operation).font(theme::label()).color(t.warn)));
+    }
+    if git.upstream.is_none() {
+        r = r.child(text("not pushed").key("git-sync").font(theme::label()).color(t.muted).shrink());
+    } else if git.ahead == 0.0 && git.behind == 0.0 {
+        r = r.child(el().key("git-sync").shrink().center().child(icon("git-even", icons::CHECK, 11.0, t.ok)));
+    } else {
+        r = r.child(text(sync_words_of(git.upstream.as_deref(), git.ahead, git.behind)).key("git-sync").font(theme::label()).color(t.info).shrink());
+    }
+    r = r.child(el().grow(1.0).min_w(0.0));
+    for (i, word) in counts.split(" · ").enumerate() {
+        let _ = i;
+        r = r.child(count_word(t, word, clean));
+    }
+    if git.added != 0.0 || git.removed != 0.0 {
+        r = r.child(diff_badge(s, git.added, git.removed));
+    }
+    r = r.child(icon("git-open", icons::CHEVRON_RIGHT, 13.0, t.muted));
+    // The row itself carries the card face (`.git-row` over the dock face), one lane tall.
+    Some(r.h(34.0))
+}
+
+/// The direnv lane (`DirenvRow`): shown only when direnv loads the project's .envrc.
+pub fn direnv_row(s: &State) -> Option<El> {
+    let direnv = s.git_ui.reading.as_ref()?.direnv.as_ref()?;
+    if !direnv_shown(direnv) {
+        return None;
+    }
+    let t = &s.theme;
+    let path = direnv.rc_path.clone().unwrap_or_default();
+    Some(
+        row()
+            .key("direnv-row")
+            .w_full()
+            .h(34.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .fill(t.card())
+            .border(1.0, t.hairline())
+            .help(format!("direnv loads {path} into every agent this project starts"))
+            .child(icon("direnv-icon", icons::TERMINAL, 14.0, t.muted))
+            .child(text("direnv").font(theme::small()).color(t.text_2))
+            .child(text(direnv_file(&path).to_string()).key("direnv-file").font(theme::mono_small()).color(t.muted).truncate().min_w(0.0).shrink())
+            .child(el().grow(1.0).min_w(0.0))
+            .child(icon("direnv-check", icons::CHECK, 13.0, t.ok)),
+    )
+}
+
+/// The harness's own status line (`<harness>:status` from the snapshot's extension status).
+pub fn harness_notice(s: &State) -> Option<String> {
+    let session = s.session.as_ref()?;
+    let harness = session.value.get("harnessId").and_then(serde_json::Value::as_str).unwrap_or("");
+    let key = format!("{harness}:status");
+    session.value.get("extensionStatus").and_then(|status| status.get(&key)).and_then(serde_json::Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
+}
+
+/// One fact row in the panel: the label left in muted, the value after it.
+fn fact_row(t: &Theme, key: &str, label: &str, value: El) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(text(label.to_string()).key("git-fact-label").font(theme::small()).color(t.muted).w(108.0))
+        .child(value.grow(1.0).min_w(0.0))
+}
+
+fn small_button(s: &State, key: &str, label: String, ghost: bool, enabled: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let b = Button::new(label)
+        .variant(if ghost { ButtonVariant::Ghost } else { ButtonVariant::Outline })
+        .control_size(ControlSize::Small)
+        .disabled(!enabled)
+        .on_press(on_press)
+        .build(&s.kit)
+        .key(key.to_string());
+    crate::ripple::on(b, key, 8.0, s.theme.text, 0.12)
+}
+
+/// The panel (`GitPanel`): facts, the write row, and every changed file by group, each opening
+/// to its diff against HEAD. Drawn as the shared dialog shell over the dock's layer.
+pub fn dialog(s: &State) -> Option<El> {
+    if !s.git_ui.open {
+        return None;
+    }
+    let git = s.git_ui.status()?;
+    let t = &s.theme;
+    let window = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
+    let now = crate::wall_ms();
+    let counts = git.counts;
+    let unstaged: Vec<String> = git.files.iter().filter(|file| file.unstaged.is_some() || file.staged == Some(awui_view::git_words::GitFileState::Conflict)).map(|file| file.path.clone()).collect();
+    let staged: Vec<String> = git.files.iter().filter(|file| file.staged.is_some()).map(|file| file.path.clone()).collect();
+    let busy = s.git_ui.busy.is_some();
+    let can_commit = counts.staged > 0.0 && !s.git_ui.message.text.trim().is_empty() && !busy;
+    let commit_label = if counts.staged > 0.0 { format!("Commit {}", awui_view::words::js_number_to_string(counts.staged)) } else { "Commit".to_string() };
+    let older = awui_view::turn_time::format_when(git.last_commit.as_ref().map_or(0.0, |commit| commit.at), now, crate::local_offset_ms(), "en-US");
+    let mut body = col().key("git-panel-body").w_full().px(12.0).pt(10.0).pb(12.0).gap(10.0);
+    body = body.child(
+        row()
+            .key("git-panel-subhead")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(text(git.root.clone()).key("git-root").font(theme::mono_small()).color(t.muted).truncate().grow(1.0).min_w(0.0))
+            .child(text(format!("updated {}", awui_view::words::ago(s.git_ui.at, now))).font(theme::label()).color(t.muted).shrink())
+            .child(icon_button("git-refresh", icons::REFRESH, "Refresh", t.muted, t).opacity(if busy { 0.45 } else { 1.0 }).on_press(|st: &mut State| fetch(st))),
+    );
+    let field = TextInput::new(&s.git_ui.message)
+        .label("Commit message")
+        .placeholder(if counts.staged > 0.0 { "Commit message" } else { "Stage a change, then commit" })
+        .on_edit(|st: &mut State| &mut st.git_ui.message)
+        .on_submit(|st: &mut State, _tx: &mut rune::Tx| {
+            let ready = st.git_ui.status().is_some_and(|git| git.counts.staged > 0.0) && !st.git_ui.message.text.trim().is_empty() && st.git_ui.busy.is_none();
+            if ready {
+                commit(st);
+            }
+        })
+        .build(&s.kit)
+        .key("git-commit-message")
+        .grow(1.0)
+        .min_w(140.0);
+    let unstaged_count = unstaged.len();
+    let staged_count = staged.len();
+    let write_row = row()
+        .key("git-write")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(field)
+        .child(small_button(s, "git-commit", commit_label, false, can_commit, |st: &mut State| commit(st)))
+        .child(small_button(s, "git-stage-all", "Stage all".to_string(), true, !busy && unstaged_count > 0, move |st: &mut State| write_paths(st, "stage", unstaged.clone())));
+    let write_row = if staged_count > 0 {
+        write_row.child(small_button(s, "git-unstage-all", "Unstage all".to_string(), true, !busy, move |st: &mut State| write_paths(st, "unstage", staged.clone())))
+    } else {
+        write_row
+    };
+    body = body.child(write_row);
+    if let Some(error) = &s.git_ui.error {
+        body = body.child(text(error.clone()).key("git-write-error").role("alert").font(theme::small()).color(t.danger).wrap());
+    }
+    // Facts, in the web's order.
+    let mut facts = col().key("git-facts").w_full().gap(6.0);
+    let mut branch_value = row().gap(8.0).center_y().child(text(branch_words(git.branch.as_deref(), git.head.as_deref())).font(theme::mono_small()).color(t.text).truncate().min_w(0.0).shrink());
+    if let Some(operation) = git.operation.as_deref().and_then(operation_label) {
+        branch_value = branch_value.child(text(operation.to_string()).font(theme::label()).color(t.warn));
+    }
+    facts = facts.child(fact_row(t, "git-fact-branch", "Branch", branch_value));
+    let upstream_value = match &git.upstream {
+        Some(upstream) => {
+            let meta = if git.ahead == 0.0 && git.behind == 0.0 {
+                "up to date".to_string()
+            } else {
+                format!("{} ahead · {} behind", awui_view::words::js_number_to_string(git.ahead), awui_view::words::js_number_to_string(git.behind))
+            };
+            row().gap(8.0).center_y().child(text(upstream.clone()).font(theme::mono_small()).color(t.text).truncate().min_w(0.0).shrink()).child(text(meta).font(theme::label()).color(t.muted).shrink())
+        }
+        None => text("none: this branch has not been pushed").font(theme::small()).color(t.muted),
+    };
+    facts = facts.child(fact_row(t, "git-fact-upstream", "Upstream", upstream_value));
+    let commit_value = match &git.last_commit {
+        Some(commit) => row().gap(8.0).center_y().child(text(commit.hash.clone()).font(theme::mono_small()).color(t.text)).child(text(commit_words(&commit.subject, &commit.author, commit.at, now, &older)).font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink()),
+        None => text("no commits yet").font(theme::small()).color(t.muted),
+    };
+    facts = facts.child(fact_row(t, "git-fact-commit", "Last commit", commit_value));
+    let changes_value = if git.files.is_empty() {
+        text("working tree clean").font(theme::small()).color(t.muted)
+    } else {
+        row().gap(8.0).center_y().child(text(counts_line(git.files.len(), git.counts)).font(theme::mono_small()).color(t.text).truncate().min_w(0.0).shrink()).child(diff_badge(s, git.added, git.removed))
+    };
+    facts = facts.child(fact_row(t, "git-fact-changes", "Changes", changes_value));
+    if git.stashes > 0.0 {
+        facts = facts.child(fact_row(t, "git-fact-stashes", "Stashes", text(awui_view::words::js_number_to_string(git.stashes)).font(theme::small()).color(t.text)));
+    }
+    body = body.child(facts);
+    if git.files.is_empty() {
+        body = body.child(row().key("git-clean").gap(8.0).center_y().child(icon("git-clean-check", icons::CHECK, 14.0, t.ok)).child(text("Nothing to commit").font(theme::small()).color(t.text_2)));
+    }
+    for group in group_files(&git.files) {
+        body = body.child(text(format!("{} {}", group_label(&group.group), group.files.len())).key(format!("git-group-{}", group.group)).role("heading").font(theme::heading()).color(t.text_2).mt(4.0));
+        for entry in &group.files {
+            body = body.child(file_row(s, &entry.file.path, entry));
+        }
+    }
+    if git.more > 0.0 {
+        body = body.child(text(format!("and {} more files", awui_view::words::js_number_to_string(git.more))).font(theme::small()).color(t.muted));
+    }
+    let width = (window.0 - 24.0).min(720.0).max(280.0);
+    Some(crate::dialog::shell(s, "git", "Git", width, window, |st: &mut State| st.git_ui.open = false, body))
+}
+
+fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) -> El {
+    let t = &s.theme;
+    let busy = s.git_ui.busy.is_some();
+    let side = match entry.side {
+        awui_view::git_words::GitDiffSide::Staged => "staged",
+        awui_view::git_words::GitDiffSide::Unstaged => "unstaged",
+        awui_view::git_words::GitDiffSide::Untracked => "untracked",
+    };
+    let key = format!("{path}\u{0}{side}");
+    let state = s.git_ui.diffs.get(&key).unwrap_or(&DANGLING);
+    let open_row = state.open;
+    let tone_ink = match state_tone(entry.state) {
+        "warn" => t.warn,
+        "ok" => t.ok,
+        "danger" => t.danger,
+        _ => t.info,
+    };
+    let (dir, name) = match path.rfind('/') {
+        Some(at) => (&path[..=at], &path[at + 1..]),
+        None => ("", path),
+    };
+    let full_from = entry.file.from.as_deref().map(|from| format!("{from} → {path}"));
+    let mut head = row()
+        .key(format!("git-file-head-{path}-{side}"))
+        .w_full()
+        .h(34.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .role("button")
+        .label(path.to_string())
+        .help(full_from.clone().unwrap_or_else(|| path.to_string()))
+        .expanded(open_row)
+        .focusable(true)
+        .hover(t.hover())
+        .child(el().size(12.0, 12.0).rotate(if open_row { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).motion(theme::SPRING).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)))
+        .child(text(state_letter(entry.state).to_string()).key("git-file-state").font(theme::mono_small()).color(tone_ink).w(14.0).shrink())
+        .child(text(dir.to_string()).font(theme::mono_small_plain()).color(t.muted).truncate().shrink())
+        .child(text(name.to_string()).key("git-file-name").font(theme::mono_small_plain()).color(t.text).truncate().grow(1.0).min_w(0.0));
+    let badge = entry.lines.as_ref().filter(|lines| lines.added.is_some() && lines.removed.is_some()).map(|lines| diff_badge(s, lines.added.unwrap_or(0.0), lines.removed.unwrap_or(0.0)));
+    head = match badge {
+        Some(badge) => head.child(badge),
+        None => {
+            let note = if entry.state == awui_view::git_words::GitFileState::Untracked {
+                "new"
+            } else if entry.state == awui_view::git_words::GitFileState::Conflict {
+                "conflict"
+            } else if entry.lines.is_some() {
+                "binary"
+            } else {
+                ""
+            };
+            if note.is_empty() { head } else { head.child(text(note).font(theme::label()).color(t.muted).shrink()) }
+        }
+    };
+    let stage = entry.side == awui_view::git_words::GitDiffSide::Staged;
+    let label = if stage { "Unstage" } else { "Stage" };
+    let row_path = path.to_string();
+    let head_path = row_path.clone();
+    let write_kind = if stage { "unstage" } else { "stage" };
+    // The write rides the head row's right end (`.git-file-write`), after the tally.
+    head = head.child(small_button(s, &format!("git-file-write-{path}-{side}"), label.to_string(), true, !busy, move |st: &mut State| write_paths(st, write_kind, vec![row_path.clone()])));
+    let mut out = col().key(format!("git-file-{path}-{side}")).w_full()
+        .child(head.on_press(move |st: &mut State| toggle_diff(st, head_path.clone(), side)));
+    if open_row {
+        out = out.child(diff_body(s, &key));
+    }
+    out
+}
+
+const DANGLING: DiffState = DiffState { open: false, result: None };
+
+/// The sample reading the stills draw (`status-git` scenes), in the protocol's own shape.
+pub fn sample_reading() -> Reading {
+    let now = crate::wall_ms();
+    let value = serde_json::json!({
+        "status": {
+            "root": "/projects/awui", "branch": "rust", "head": "abc1234", "upstream": "origin/rust",
+            "ahead": 2, "behind": 1, "operation": null,
+            "lastCommit": {"hash": "abc1234", "subject": "Draw the chain", "author": "drishal", "at": now - 3_600_000.0},
+            "stashes": 1,
+            "files": [
+                {"path": "src/web/net.ts", "staged": "modified", "unstaged": null, "added": 12, "removed": 3, "stagedLines": {"added": 12, "removed": 3}},
+                {"path": "src/new-file.ts", "staged": null, "unstaged": "modified", "added": 5, "removed": 0, "unstagedLines": {"added": 5, "removed": 0}},
+                {"path": "README.md", "staged": null, "unstaged": "untracked", "added": null, "removed": null},
+            ],
+            "counts": {"staged": 1, "changed": 1, "untracked": 1, "conflicts": 0},
+            "added": 17, "removed": 3, "more": 2,
+        },
+        "direnv": {"rcPath": "/projects/awui/.envrc", "blocked": false, "allowed": true},
+    });
+    parse_reading(&value)
+}
+
+/// The still's chat (`status-git` scenes): a working session whose harness status line is set,
+/// the seeded reading in the dock, and the panel open when asked.
+pub fn scene(s: &mut State, panel_open: bool) {
+    s.prefs = crate::prefs::Prefs::memory();
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:4783/", "chat-a", serde_json::json!({
+        "chatId": "chat-a", "sessionId": "fake:chat-a", "harnessId": "fake", "title": "Ship it", "status": "running",
+        "extensionStatus": {"fake:status": "Provider temporarily unavailable — retrying in 69s"},
+        "items": [
+            {"kind": "user", "id": "u1", "text": "Ship it", "at": 1796703001000_u64},
+            {"kind": "assistant", "id": "a1", "text": "Working on it.", "at": 1796703002000_u64},
+        ],
+        "pending": [],
+    })));
+    s.working = true;
+    s.git_ui.reading = Some(sample_reading());
+    s.git_ui.chat_id = "chat-a".into();
+    s.git_ui.at = crate::wall_ms();
+    s.git_ui.open = panel_open;
+}
+
+fn diff_body(s: &State, key: &str) -> El {
+    let t = &s.theme;
+    let mut body = col().key(format!("git-file-body-{key}")).w_full().px(12.0).pb(10.0).gap(6.0);
+    match s.git_ui.diffs.get(key).and_then(|state| state.result.as_ref()) {
+        None => body = body.child(text("Loading…").font(theme::small()).color(t.muted)),
+        Some(Err(error)) => body = body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()),
+        Some(Ok(diff)) => {
+            if let Some(typed) = &diff.diff {
+                let rows = awui_view::fold::diff_rows(&serde_json::json!({"diff": typed}));
+                body = body.child(crate::chat_ui::diff(t, &rows));
+            } else {
+                body = body.child(text(diff.note.clone().unwrap_or_else(|| "No changes to show".into())).font(theme::small()).color(t.muted));
+            }
+        }
+    }
+    body
+}

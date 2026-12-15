@@ -25,7 +25,7 @@ pub struct ChangeLines { pub added: Option<f64>, pub removed: Option<f64> }
 pub struct GitStatus {
     pub root: String, pub branch: Option<String>, pub head: Option<String>, pub upstream: Option<String>,
     pub ahead: f64, pub behind: f64, pub operation: Option<String>, pub last_commit: Option<GitCommit>, pub stashes: f64,
-    pub files: Vec<GitFile>, pub counts: GitCounts, pub added: f64, pub removed: f64,
+    pub files: Vec<GitFile>, pub counts: GitCounts, pub added: f64, pub removed: f64, pub more: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -50,6 +50,38 @@ pub struct GitFile {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+/// The project's environment as direnv loaded it (`DirenvState`): the nearest .envrc, whether
+/// direnv refuses it, and whether it is allowed to load.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DirenvState {
+    pub rc_path: Option<String>,
+    pub blocked: bool,
+    pub allowed: Option<bool>,
+}
+
+/// Whether the composer's direnv row shows: an .envrc exists, direnv does not refuse it, and it
+/// is allowed to load into every spawn here (`DirenvRow`).
+pub fn direnv_shown(direnv: &DirenvState) -> bool {
+    direnv.rc_path.is_some() && !direnv.blocked && direnv.allowed == Some(true)
+}
+
+/// The .envrc's file name, as the row shows it.
+pub fn direnv_file(rc_path: &str) -> &str {
+    rc_path.rsplit('/').next().unwrap_or(rc_path)
+}
+
+/// A status group's heading word (`GROUP_LABEL`).
+pub fn group_label(group: &str) -> &'static str {
+    match group {
+        "conflicts" => "Conflicts",
+        "staged" => "Staged",
+        "changed" => "Changed",
+        "untracked" => "Untracked",
+        _ => "Changed",
+    }
+}
+
 /// The letter a file's state shows.
 pub fn state_letter(state: GitFileState) -> &'static str {
     match state { GitFileState::Modified => "M", GitFileState::Added => "A", GitFileState::Deleted => "D", GitFileState::Renamed => "R", GitFileState::Copied => "C", GitFileState::Typechange => "T", GitFileState::Untracked => "U", GitFileState::Conflict => "!" }
@@ -120,6 +152,20 @@ mod tests {
     use serde_json::json;
 
     fn file(staged: Option<GitFileState>, unstaged: Option<GitFileState>) -> GitFile { serde_json::from_value(json!({"path":"a.ts","staged":staged,"unstaged":unstaged,"added":null,"removed":null})).unwrap() }
+
+    #[test]
+    fn the_direnv_lane_shows_only_an_allowed_unblocked_envrc() {
+        let shown = |rc_path: Option<&str>, blocked: bool, allowed: Option<bool>| direnv_shown(&DirenvState { rc_path: rc_path.map(str::to_string), blocked, allowed });
+        assert!(shown(Some("/p/.envrc"), false, Some(true)));
+        assert!(!shown(Some("/p/.envrc"), true, Some(true)), "blocked draws nothing");
+        assert!(!shown(Some("/p/.envrc"), false, Some(false)));
+        assert!(!shown(Some("/p/.envrc"), false, None), "direnv could not say: nothing");
+        assert!(!shown(None, false, Some(true)));
+        assert_eq!(direnv_file("/a/b/.envrc"), ".envrc");
+        assert_eq!(direnv_file(".envrc"), ".envrc");
+        assert_eq!(group_label("staged"), "Staged");
+        assert_eq!(group_label("changed"), "Changed");
+    }
 
     #[test]
     fn every_state_has_its_letter_and_colour_role() {
