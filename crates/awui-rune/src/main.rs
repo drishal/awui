@@ -106,6 +106,8 @@ mod header_ui;
 mod layout_rail_tests;
 #[cfg(test)]
 mod chips_fit_tests;
+#[cfg(test)]
+mod polish2_tests;
 mod menus_ui;
 mod palette_ui;
 mod browse_ui;
@@ -1127,7 +1129,7 @@ impl State {
         self.term.reset();
         self.file_open = Some(FileOpen::Terminal);
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), root.1);
+        let (cols, rows) = terminal_ui::cells_for(code_ui::terminal_fit_width(), root.1);
         self.term.size = (cols, rows);
         let workspace_id = self.session.as_ref().and_then(|session| session.file_client()).map(|(_, workspace)| workspace).unwrap_or_default();
         // A server without linked computers answers no usable rows and the menu stays hidden, as the web's does.
@@ -3415,7 +3417,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // The pane follows the window: a resize re-fits the shell, then output is drawn as it arrives.
         // The tab strip sits over the screen, so the fit leaves its height room.
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), (root.1 - s.term.chrome_h).max(120.0));
+        let (cols, rows) = terminal_ui::cells_for(code_ui::terminal_fit_width(), (root.1 - s.term.chrome_h).max(120.0));
         if s.term.fit(cols, rows) || s.term.apply_due_pty_resize() {
             changed = true;
         }

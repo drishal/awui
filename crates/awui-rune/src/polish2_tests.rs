@@ -1,0 +1,60 @@
+//! POLISH-2 visual-defect repairs, proved through the real Rune runtime: rects and text at the
+//! widths the coordinator's pictures were taken at (390 px phone, 1280 px desk).
+use super::*;
+use rune::Runtime;
+
+fn runtime(mut s: State, width: f32, height: f32) -> Runtime<State> {
+    s.player.no_stream = true;
+    s.settings_kicked = true;
+    let mut rt = Runtime::new(s, crate::view, (width, height), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    rt
+}
+
+/// Frames until the layout memos the tiers read (`centre`) have converged.
+fn settle(rt: &mut Runtime<State>) {
+    rt.frame(0.0);
+    for _ in 0..40 {
+        rt.frame(1.0 / 120.0);
+    }
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).unwrap_or_else(|| panic!("{key} has no layout"))
+}
+
+fn text_rect(rt: &Runtime<State>, want: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.text.as_deref() == Some(want)).map(|e| e.rect).unwrap_or_else(|| panic!("no laid-out text {want:?}"))
+}
+
+/// A recorded chat with the terminal pane open (the sample shell), pane width at its default.
+fn terminal_state() -> State {
+    crate::code_ui::set_pane_width_kind("terminal", None);
+    let mut s = State::new();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.prefs = prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.open_terminal();
+    s
+}
+
+#[test]
+fn the_terminal_pane_takes_the_phone_width() {
+    // At 390 px the web's terminal is a full-width sheet over the chat; Rune's slot took its
+    // 320 px floor beside a squeezed chat sliver. The pane now takes the window, as the document
+    // pane already did, and the chat column collapses behind it.
+    let mut rt = runtime(terminal_state(), 390.0, 844.0);
+    settle(&mut rt);
+    let slot = rect(&rt, "file-slot");
+    assert!(slot[2] >= 389.0, "the terminal slot is {} px wide at 390 px, not the window", slot[2]);
+    let pane = rect(&rt, "terminal-pane");
+    assert!(pane[0] + pane[2] >= 378.0, "the pane card ends at {} px, short of the window's right edge minus its well", pane[0] + pane[2]);
+    let centre = rect(&rt, "centre");
+    assert!(centre[2] < 40.0, "the chat column keeps {} px beside a phone terminal", centre[2]);
+    // The grid follows the full-width pane instead of the 320 px floor it replaces.
+    let cols = rt.state.term.grid.as_ref().expect("the terminal grid").cols;
+    let expect = crate::terminal_ui::cells_for(390.0, 844.0).0;
+    assert_eq!(cols, expect, "the grid is fitted to the full phone width (term size {:?})", rt.state.term.size);
+    let (pane_r, grid_r) = (pane, rect(&rt, "term-grid"));
+    assert!(grid_r[0] + grid_r[2] <= pane_r[0] + pane_r[2] + 0.5, "grid {grid_r:?} spills out of the pane {pane_r:?}");
+}
