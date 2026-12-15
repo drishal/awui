@@ -80,6 +80,8 @@ mod file_viewer_tests;
 #[cfg(test)]
 mod project_search_tests;
 #[cfg(test)]
+mod line_mark_tests;
+#[cfg(test)]
 mod code_actions_tests;
 #[cfg(test)]
 mod markdown_tests;
@@ -5610,6 +5612,7 @@ fn main() {
             ("file-unknown", code_ui::scene_unknown),
             ("file-preview", code_ui::scene_preview),
             ("file-image", code_ui::scene_image),
+            ("file-marked", code_ui::scene_marked),
             ("file-binary", code_ui::scene_binary),
             ("project-search", crate::project_search_ui::scene),
             ("review", |s| {

@@ -1079,7 +1079,40 @@ fn preview_toggle(s: &State, preview: bool) -> El {
         .child(toggle_button(t, "file-preview-toggle", "Preview", preview, |s: &mut State| s.file_viewer.preview = true))
 }
 
-/// The second row: Code / Preview at the left; the facts and Code view's actions at the right.
+/// The draft text a Mention inserts: `@path`, `@path:line`, or `@path:start-end` for the marked range.
+pub(crate) fn mention_text(path: &str, range: Option<(u32, u32)>) -> String {
+    match range {
+        None => format!("@{path}"),
+        Some((a, b)) if a == b => format!("@{path}:{a}"),
+        Some((a, b)) => format!("@{path}:{a}-{b}"),
+    }
+}
+
+/// The toolbar's Mention button (the web's primary `btn-small`): it names the marked lines, or the
+/// file when none is marked, and puts the mention in the draft, closing the viewer as the web does.
+fn mention_button(s: &State, file: &FilePane) -> El {
+    let range = file.selection_range();
+    let label = match range {
+        None => "Mention file".to_string(),
+        Some((a, b)) if a == b => format!("Mention line {a}"),
+        Some((a, b)) => format!("Mention lines {a}-{b}"),
+    };
+    let mention = mention_text(file.path(), range);
+    rune_kit::Button::new(label)
+        .variant(rune_kit::ButtonVariant::Contrast)
+        .control_size(rune_kit::ControlSize::Small)
+        .help("Put this file, or the marked line, into your message")
+        .on_press(move |s: &mut State| {
+            let mention = mention.clone();
+            s.close_file();
+            s.add_to_draft(&mention);
+            s.draft.set_caret(s.draft.text.len());
+        })
+        .build(&s.kit)
+        .key("file-mention")
+}
+
+/// The second row: Code / Preview at the left; the facts, Code view's actions and Mention at the right.
 fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, rendered_preview: bool) -> El {
     let t = &s.theme;
     let kind = awui_view::preview::preview_kind(&view.path);
@@ -1097,6 +1130,7 @@ fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, render
         right = right.child(wrap_button(s, file.wrap()));
         right = right.child(viewer_copy_icon(s, "file-copy-code", icons::COPY, "Copy code", view.text.clone().unwrap_or_default()));
     }
+    right = right.child(mention_button(s, file));
     row().key("file-toolbar").w_full().h(40.0).px(12.0).gap(8.0).center_y().child(left).child(el().grow(1.0)).child(right)
 }
 
@@ -1269,6 +1303,15 @@ pub(crate) fn scene_long_path(s: &mut State) {
 pub(crate) fn scene_unknown(s: &mut State) {
     s.load_fixture("showcase");
     s.open_file("Cargo.toml", "[package]\nname = \"awui\"\nversion = \"0.0.1\"\n");
+}
+
+/// Lines 3–5 marked by their numbers, with the toolbar's Mention naming the range.
+pub(crate) fn scene_marked(s: &mut State) {
+    s.load_fixture("showcase");
+    s.open_file("src/theme.rs", include_str!("theme.rs"));
+    if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
+        file.doc.set_selection(Some(opencode_code_view::FileLineSelection { start: 3, end: 5 }));
+    }
 }
 
 /// The Markdown Preview toggle on, showing prose instead of source.
