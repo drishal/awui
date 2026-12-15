@@ -312,9 +312,14 @@ impl State {
             }
             Reply::Opinions { chat_id, result } => {
                 if self.opinions_chat.as_deref() == Some(chat_id.as_str()) {
-                    if let Ok(list) = result {
-                        self.opinions = list;
-                        self.opinions_version = self.opinions_version.wrapping_add(1);
+                    self.opinions_fetching = false;
+                    match result {
+                        Ok(list) => {
+                            self.opinions = list;
+                            self.opinions_version = self.opinions_version.wrapping_add(1);
+                            self.opinions_seen_at = f64::INFINITY;
+                        }
+                        Err(_) => self.opinions_seen_at = self.now,
                     }
                 }
             }
@@ -440,16 +445,31 @@ impl State {
         });
     }
 
-    /// Read this chat's second opinions the first time the chat is applied (the web loads them
-    /// with the chat): a new chat clears the last one's cards before its own list lands.
+    /// Note a newly applied chat for its second opinions (the web loads them with the chat):
+    /// the last chat's cards clear at once, and the read itself waits for the settle below.
     pub(crate) fn load_opinions_if_new_chat(&mut self) {
+        // A recorded fixture session is not a live chat: no background read fires for it, exactly
+        // as its dead stream feeds nothing.
         let Some(session) = &self.session else { return };
-        let base = session.base.clone();
+        if session.is_recorded() { return; }
         let chat = session.chat_id.clone();
         if self.opinions_chat.as_deref() == Some(chat.as_str()) { return; }
-        self.opinions_chat = Some(chat.clone());
+        self.opinions_chat = Some(chat);
         self.opinions.clear();
         self.opinions_version = self.opinions_version.wrapping_add(1);
+        self.opinions_seen_at = self.now;
+        self.opinions_fetching = false;
+    }
+
+    /// Read the noted chat's second opinions once it has settled (half a second applied): the
+    /// snapshot's own requests land first, and a failed read waits the same span before a retry.
+    pub(crate) fn maybe_load_opinions(&mut self) {
+        if self.opinions_fetching || self.now - self.opinions_seen_at < 0.5 { return; }
+        let Some(session) = &self.session else { return };
+        if session.is_recorded() || self.opinions_chat.as_deref() != Some(session.chat_id.as_str()) { return; }
+        let base = session.base.clone();
+        let chat = session.chat_id.clone();
+        self.opinions_fetching = true;
         self.ops.spawn(move |out| {
             let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.second_opinions(&chat).map_err(|e| e.to_string()));
             let _ = out.send(Reply::Opinions { chat_id: chat, result });

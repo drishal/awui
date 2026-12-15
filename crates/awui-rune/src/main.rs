@@ -478,6 +478,9 @@ struct State {
     opinions_chat: Option<String>,
     /// Bumps whenever `opinions` changes, so answer rows re-memo with their cards.
     opinions_version: u64,
+    /// When the current chat was first applied; its opinions load once the chat has settled.
+    opinions_seen_at: f64,
+    opinions_fetching: bool,
     /// The second-opinion ask sheet, collecting harness + question (web: `SecondOpinionDialog`).
     opinion_ask: Option<crate::second_opinion_ui::OpinionAsk>,
     pending_open_url: Option<String>,
@@ -823,7 +826,7 @@ impl State {
             term_rx: None,
             usage_rx: None,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
-            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, opinions: Vec::new(), opinions_chat: None, opinions_version: 0, opinion_ask: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
+            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, opinions: Vec::new(), opinions_chat: None, opinions_version: 0, opinions_seen_at: 0.0, opinions_fetching: false, opinion_ask: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
             file_open: None,
             main_width_for_panes: 0.0,
             pane_drawn: [0.0; 5],
@@ -2926,6 +2929,7 @@ fn open_beside(s: &mut State) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.take_operations(tx);
+    s.maybe_load_opinions();
     // A scene may name one control below the fold to bring into view for its still.
     if let Some(key) = s.scene_scroll.take() {
         tx.scroll_into_view_in("settings-pane", key);
