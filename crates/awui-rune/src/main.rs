@@ -17,6 +17,7 @@ mod picker_ui;
 mod queue_ui;
 mod mention_ui;
 mod prompt_ui;
+mod guest_ui;
 mod attachment_drafts;
 mod stash_ui;
 mod chain_ui;
@@ -33,6 +34,8 @@ mod composer_keys_tests;
 mod keys_tests;
 #[cfg(test)]
 mod dialogs_a_tests;
+#[cfg(test)]
+mod guest_share_tests;
 #[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
@@ -745,6 +748,8 @@ struct State {
     worktree: worktree_ui::WorktreeState,
     /// The saved prompts' manager (`prompt_ui.rs`), over the composer's `#` menu.
     prompts: prompt_ui::PromptState,
+    /// The "Share as guest link" dialog (`guest_ui.rs`), from the header More menu.
+    guest_share: guest_ui::GuestShare,
     /// Per-chat staged attachments remembered across tab switches (`attachment_drafts.rs`).
     attachment_drafts: attachment_drafts::AttachmentDrafts,
     worktree_rx: Option<std::sync::mpsc::Receiver<worktree_ui::Reply>>,
@@ -1018,6 +1023,7 @@ impl State {
             folder_rx: None,
             worktree: worktree_ui::WorktreeState::default(),
             prompts: prompt_ui::PromptState::default(),
+            guest_share: guest_ui::GuestShare::default(),
             attachment_drafts: attachment_drafts::AttachmentDrafts::default(),
             worktree_rx: None,
             project_icon: project_icon_ui::ProjectIconState::default(),
@@ -3268,6 +3274,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     project_icon_ui::request_logos(s);
     // The saved prompts' list read and save/delete answers land here (prompt_ui.rs).
     changed |= prompt_ui::poll(s, tx);
+    // The guest link dialog's reads and releases land here (guest_ui.rs).
+    changed |= guest_ui::poll(s, tx);
     changed |= agent_transcript_ui::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     s.request_data();
@@ -5698,6 +5706,32 @@ fn main() {
                 s.prompts.selected = Some("review".into());
                 s.prompts.name = rune::TextEdit::new("review");
                 s.prompts.editor = rune::TextEdit::new("Review {{file}} and list its risks for {{what}}");
+                base16_ocean(s);
+            }),
+            ("guest-link", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.guest_share.open = true;
+                s.guest_share.created_url = Some("http://127.0.0.1:4783/guest/tok.en-1_x".into());
+                s.guest_share.links = Some(vec![
+                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into(), at: crate::wall_ms() }] },
+                    crate::guest_ui::GuestLink { id: "g2".into(), expires_at: crate::wall_ms() + 43_200_000.0, claimed: false, pending: vec![] },
+                ]);
+            }),
+            ("guest-link-light", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.guest_share.open = true;
+                s.guest_share.created_url = Some("http://127.0.0.1:4783/guest/tok.en-1_x".into());
+                s.guest_share.links = Some(vec![
+                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into(), at: crate::wall_ms() }] },
+                ]);
+                s.set_scheme(true);
+            }),
+            ("guest-link-base16", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.guest_share.open = true;
+                s.guest_share.links = Some(vec![
+                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into(), at: crate::wall_ms() }] },
+                ]);
                 base16_ocean(s);
             }),
             ("status-git", |s| crate::git_panel_ui::scene(s, false)),

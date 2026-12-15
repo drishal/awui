@@ -134,6 +134,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
         if s.session.as_ref().is_some_and(|session| session.value["sessionId"].is_string()) {
             m = m.child(tool_item(t, "more-beside", icons::SPLIT, "Open a chat beside", |s| crate::open_beside(s)));
             m = m.child(tool_item(t, "more-timeline", icons::CLOCK, "File timeline", |s| s.open_file_timeline(false)));
+            m = m.child(tool_item(t, "more-share", icons::LINK, "Share as guest link", crate::guest_ui::open));
             m = m.child(tool_item(t, "more-handoff", icons::SWAP, "Hand off", |s| s.open_handoff_menu()));
         }
         if s.session.as_ref().is_some_and(|session| session.value["capabilities"]["supportsResumeCommand"].as_bool().unwrap_or(false)) {
