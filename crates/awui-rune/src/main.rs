@@ -69,6 +69,8 @@ mod markdown_tests;
 mod tool_body_tests;
 #[cfg(test)]
 mod diff_tests;
+#[cfg(test)]
+mod todo_plan_tests;
 
 mod fixture;
 mod diff_ui;
@@ -4350,6 +4352,72 @@ fn scene_edit_large(s: &mut State, light: bool, expanded: bool) {
     }
 }
 
+/// CHAT-06b stills: the recorded showcase todo call (`show-7`, two done ops) opened on its own.
+fn scene_record_todo(s: &mut State, light: bool) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "show-7")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-show-7".to_string());
+                s.scene_into = Some(("transcript".into(), "call-show-7".into()));
+            }
+        }
+    }
+}
+
+/// CHAT-06b stills: a generated todo call with phases and every status — pending
+/// work under two phase headers, then done, active and cancelled operations.
+fn scene_todo_phases(s: &mut State, light: bool) {
+    use serde_json::json;
+    let args = json!({"ops": [
+        {"op": "list", "list": [{"phase": "Design", "items": ["Sketch the diff layout", "Pick the gutter width"]}, {"phase": "Build", "items": ["Draw the rows", "Wire the fold"]}]},
+        {"op": "done", "task": "Ship the diff view"},
+        {"op": "start", "task": "Polish the spacing"},
+        {"op": "drop", "task": "The old idea"}
+    ]}).to_string();
+    let record = json!({
+        "items": [
+            {"id": "u-todo", "kind": "user", "text": "plan the work"},
+            {"id": "todo-1", "kind": "tool", "name": "todo_write", "category": "other", "toolKind": "todo", "status": "done", "args": args, "output": "Updated", "summary": "", "truncated": false, "paths": []},
+            {"id": "a-todo", "kind": "assistant", "text": "Planned."}
+        ],
+        "title": "todo phases", "status": "idle", "pending": []
+    });
+    s.load_record(&record.to_string());
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "todo-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-todo-1".to_string());
+                s.scene_into = Some(("transcript".into(), "call-todo-1".into()));
+            }
+        }
+    }
+}
+
+/// CHAT-06b stills: a generated proposed plan whose Markdown keeps its heading,
+/// prose with bold and code, nested list items, a fenced block and a link.
+fn scene_plan_record(s: &mut State, light: bool) {
+    use serde_json::json;
+    let plan = "## Ship the diff\n\nSplit `diff_ui.rs` into **small pieces** first, then wire the fold.\n\n- read the web numbers\n- draw the rows\n  - tint every row\n  - mark the changed words\n\n```ts\nconst folded = lines.length > 400;\n```\n\nSee [the docs](https://example.com/docs) last.";
+    let record = json!({
+        "items": [
+            {"id": "u-plan", "kind": "user", "text": "plan the diff"},
+            {"id": "plan-1", "kind": "tool", "name": "ExitPlanMode", "category": "other", "toolKind": "plan", "status": "done", "args": "{}", "output": "", "summary": "", "truncated": false, "paths": [], "plan": plan},
+            {"id": "a-plan", "kind": "assistant", "text": "Here is the plan."}
+        ],
+        "title": "plan markdown", "status": "idle", "pending": []
+    });
+    s.load_record(&record.to_string());
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+}
+
 fn scene_classic_harness(s: &mut State) {
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
@@ -5117,6 +5185,14 @@ fn main() {
             ("edit-large", |s| scene_edit_large(s, false, false)),
             ("edit-large-light", |s| scene_edit_large(s, true, false)),
             ("edit-large-open", |s| scene_edit_large(s, false, true)),
+            // CHAT-06b: a todo call's checklist (recorded ops, and phases with every status).
+            ("todo-record", |s| scene_record_todo(s, false)),
+            ("todo-record-light", |s| scene_record_todo(s, true)),
+            ("todo-phases", |s| scene_todo_phases(s, false)),
+            ("todo-phases-light", |s| scene_todo_phases(s, true)),
+            // CHAT-06b: a proposed plan as full Markdown (headings, prose, lists, a fence, a link).
+            ("plan-record", |s| scene_plan_record(s, false)),
+            ("plan-record-light", |s| scene_plan_record(s, true)),
             ("ask", |s| {
                 s.load_fixture("ask");
             }),

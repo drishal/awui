@@ -138,6 +138,17 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
             return web_body(s, item, url, query);
         }
     }
+    // A todo call's checklist in its own body (`TodoList`): the server's family
+    // word first, the name's spelling only when the record carries none.
+    let is_todo = match item.extra.get("toolKind").and_then(Value::as_str) {
+        Some(kind) => kind == "todo",
+        None => item.name.to_lowercase().contains("todo"),
+    };
+    if is_todo {
+        if let Some(entries) = awui_view::todo_entries::todo_entries(Some(&args(item))) {
+            return todo_body(s, c, item, &entries);
+        }
+    }
     let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
     out = out.child(generic_input(s, item));
     if c.status == Status::Failed && !c.error.is_empty() {
@@ -290,6 +301,44 @@ fn web_body(s: &State, item: &ToolItem, url: Option<String>, query: Option<Strin
         None => {}
     }
     section_body(s, item, Some(head))
+}
+
+/// A todo call's checklist (`TodoList`, `.todo-card`): a phase header where the
+/// phase changes, one status icon per entry, done and cancelled rows muted.
+/// (Rune text has no strikethrough, so the muted ink carries those two.)
+fn todo_body(s: &State, c: &ToolCall, item: &ToolItem, entries: &[awui_view::todo_entries::TodoEntry]) -> El {
+    let t = &s.theme;
+    let mut card = col().key("todo-card").w_full().px(12.0).py(8.0).gap(2.0);
+    let mut prev_phase: Option<&str> = None;
+    let mut drawn = false;
+    for (i, entry) in entries.iter().enumerate() {
+        if let Some(phase) = entry.phase.as_deref() {
+            if !phase.is_empty() && Some(phase) != prev_phase {
+                card = card.child(text(phase.to_uppercase()).key(format!("todo-phase-{i}")).font(theme::label()).color(t.muted).mt(if drawn { 4.0 } else { 0.0 }));
+            }
+            prev_phase = Some(phase);
+        }
+        let (glyph, icon_ink, ink, font) = match entry.status.as_str() {
+            "done" => (icons::CHECK, t.ok, t.muted, theme::small()),
+            "active" => (icons::DOT, t.accent, t.text, rune::TextStyle::new(13.0, 500.0).lh(19.5)),
+            "cancelled" => (icons::X, t.muted, t.muted, theme::small()),
+            _ => (icons::CIRCLE, t.muted, t.text_2, theme::small()),
+        };
+        card = card.child(
+            row().key(format!("todo-row-{i}")).w_full().gap(6.0).items_start()
+                .child(el().key(format!("todo-icon-{i}")).w(18.0).center().child(icon(format!("todo-glyph-{i}"), glyph, 13.0, icon_ink)))
+                .child(text(entry.text.clone()).key(format!("todo-text-{i}")).font(font).color(ink).wrap().grow(1.0).min_w(0.0)),
+        );
+        drawn = true;
+    }
+    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).child(card);
+    if c.status == Status::Failed {
+        let reason = if !c.error.is_empty() { c.error.as_str() } else { item.output.as_str() };
+        if !reason.is_empty() {
+            out = out.child(error_block(s, reason));
+        }
+    }
+    out
 }
 
 fn error_block(s: &State, error: &str) -> El {

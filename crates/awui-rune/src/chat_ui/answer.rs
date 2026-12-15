@@ -125,45 +125,47 @@ fn opinion_card(s: &State, opinion: &awui_api::SecondOpinion) -> El {
         .child(inner)
 }
 
-/// The plan the agent proposed: a labelled card with the title large, the steps numbered, and the two
-/// answers a person can give (Revise, Implement).
+/// The plan the agent proposed (`PlanCard.tsx`): a labelled card whose body is
+/// the plan's own Markdown, with the two answers a person can give (Revise,
+/// Implement). The typed record carries that Markdown; a fixture turn without
+/// one falls back to its title and steps as a numbered list.
 pub(super) fn plan_card(s: &State, t: &Turn, p: &Plan) -> El {
     let th = &s.theme;
-    let mut list = col().w_full().gap(5.0);
-    for (i, item) in p.items.iter().enumerate() {
-        list = list.child(
-            row()
-                .key(format!("plan-{i}"))
-                .w_full()
-                .gap(10.0)
-                .child(el().w(22.0).child(text(format!("{}.", i + 1)).font(theme::body()).color(th.muted)))
-                .child(text(item.replace('`', "")).font(theme::body()).color(th.text).wrap()),
-        );
-    }
+    let markdown = s.source.iter().find(|web| web.id == t.id).and_then(|web| web.plans.first()).map(|plan| plan.plan.clone()).unwrap_or_else(|| {
+        let mut text = format!("# {}\n", p.title);
+        for (i, item) in p.items.iter().enumerate() {
+            text.push_str(&format!("{}. {}\n", i + 1, item));
+        }
+        text
+    });
+    let body = crate::ui::markdown_part(s, 0, 0, &markdown, false, None);
     col()
         .key(format!("plan-{}", t.id))
         .w_full()
-        .px(16.0)
-        .pt(12.0)
-        .pb(12.0)
-        .gap(8.0)
-        .radius(14.0)
-        .fill(th.card())
-        .border(1.0, th.hairline())
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(theme::srgb_mix(th.accent, th.card(), 0.95))
+        .border(1.0, theme::srgb_mix(th.accent, th.hairline(), 0.7))
         .child(
             row()
-                .gap(7.0)
+                .key("plan-head")
+                .w_full()
+                .px(14.0)
+                .pt(8.0)
+                .gap(6.0)
                 .center_y()
-                .child(icon("plan", icons::PLAN, 13.0, th.accent))
-                .child(text("PLAN").font(rune::TextStyle::new(11.0, 700.0).lh(14.0)).color(th.accent)),
+                .child(icon("plan", icons::PLAN, 14.0, th.accent))
+                .child(text("PLAN").key("plan-head-text").font(theme::label()).color(th.accent)),
         )
-        .child(text(p.title.as_str()).font(rune::TextStyle::new(22.0, 700.0).lh(28.0)).color(th.text))
-        .child(list)
+        .child(col().key("plan-body").w_full().px(14.0).pt(2.0).pb(4.0).child(body))
         .children((!s.working && s.requests.is_empty() && s.transcript.busy.is_none() && s.turns.last().is_some_and(|last| last.id == t.id)).then(|| {
             row()
+                .key("plan-foot")
                 .w_full()
-                .gap(8.0)
-                .pt(6.0)
+                .px(14.0)
+                .pt(4.0)
+                .pb(10.0)
+                .gap(6.0)
                 .justify_end()
                 .child(button(th, "revise", "Revise", Tone::Outline, |s: &mut State| s.add_to_draft("About the plan: ")))
                 .child(button_tx(th, "implement", "Implement", Tone::Primary, |s: &mut State, tx: &mut rune::Tx| {
