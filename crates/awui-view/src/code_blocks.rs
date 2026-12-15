@@ -111,6 +111,26 @@ mod tests {
     }
 
     #[test]
+    fn syntax_tokens_keep_every_whitespace_byte_and_the_web_kinds() {
+        use crate::highlight::{highlight_lines, TokenKind};
+        let js = "const answer: Answer = \"forty\" + 2;  // why";
+        let lines = highlight_lines(js, Some("js"));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].iter().map(|t| t.text.as_str()).collect::<String>(), js);
+        for (kind, text) in [(TokenKind::Keyword, "const"), (TokenKind::Type, "Answer"), (TokenKind::String, "\"forty\""), (TokenKind::Number, "2"), (TokenKind::Comment, "// why")] {
+            assert!(lines[0].iter().any(|t| t.kind == kind && t.text == text), "{text:?} is {kind:?}");
+        }
+        let spaced = "const two  =  1;\treturn two; //  end";
+        assert_eq!(highlight_lines(spaced, Some("js"))[0].iter().map(|t| t.text.as_str()).collect::<String>(), spaced);
+        let sh = "if [ -f \"$HOME/.bashrc\" ]; then echo 'ok'; fi # note";
+        let lines = highlight_lines(sh, Some("sh"));
+        assert_eq!(lines[0].iter().map(|t| t.text.as_str()).collect::<String>(), sh);
+        for (kind, text) in [(TokenKind::Keyword, "if"), (TokenKind::String, "\"$HOME/.bashrc\""), (TokenKind::String, "'ok'"), (TokenKind::Comment, "# note")] {
+            assert!(lines[0].iter().any(|t| t.kind == kind && t.text == text), "{text:?} is {kind:?}");
+        }
+    }
+
+    #[test]
     fn bounds_rich_blocks_and_the_gutter() {
         assert!(rich_block(&"a\n".repeat(MAX_RICH_LINES)));
         assert!(!rich_block(&"a\n".repeat(MAX_RICH_LINES + 1)));

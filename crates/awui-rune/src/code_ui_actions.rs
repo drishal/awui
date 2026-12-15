@@ -45,9 +45,9 @@ pub fn mermaid_panel(s: &State, key: String, lines: &[String]) -> El {
     let code = lines.join("\n");
     let font = crate::appearance_ui::scale_text(theme::mono(), s.appearance.text_scale);
     let line_h = font.line_height;
-    let mut source = col().key(format!("mermaid-source-{key}")).px(12.0).py(10.0);
+    let mut source = col().key(format!("mermaid-source-{key}")).px(14.0).py(12.0);
     for (n, line) in lines.iter().enumerate() {
-        source = source.child(text(line.as_str()).key(format!("code-line-{n}")).font(font).color(th.text_2).nowrap().min_h(line_h));
+        source = source.child(text(line.as_str()).key(format!("code-line-{n}")).font(font).color(th.text).nowrap().min_h(line_h));
     }
     col()
         .key(key.clone())
@@ -57,7 +57,7 @@ pub fn mermaid_panel(s: &State, key: String, lines: &[String]) -> El {
         .fill(th.code_bg())
         .border(1.0, th.hairline())
         .child(
-            row().key("code-head").w_full().h(30.0).px(12.0).gap(7.0).center_y()
+            row().key("code-head").w_full().h(30.0).pl(14.0).pr(12.0).gap(7.0).center_y()
                 .child(text("Mermaid").font(theme::mono_small()).color(th.muted))
                 .child(el().grow(1.0))
                 .child(text("Source").key("mermaid-source-label").font(theme::mono_small()).color(th.muted))
@@ -72,7 +72,7 @@ pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) 
     let label = awui_view::code_blocks::language_label(Some(lang).filter(|lang| !lang.is_empty())).unwrap_or_else(|| "code".into());
     let Some(runnable) = awui_view::code_blocks::runnable(Some(lang).filter(|lang| !lang.is_empty()), code) else {
         let facts = awui_view::file_facts::file_facts(lines as u64, code.len() as u64);
-        return row().key("code-head").w_full().h(30.0).px(12.0).gap(7.0).center_y()
+        return row().key("code-head").w_full().h(30.0).pl(14.0).pr(12.0).gap(7.0).center_y()
             .child(text(label).font(theme::mono_small()).color(th.muted))
             .child(el().grow(1.0)).child(text(facts.compact.clone()).key("code-facts").role("text").label(facts.spoken.clone()).help(facts.spoken).font(theme::mono_small()).color(th.faint()))
             .child(wrap_action(s, key))
@@ -81,7 +81,7 @@ pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) 
     let busy = s.code_runs.get(key).is_some_and(|run| run.running);
     let shell = match runnable.shell { awui_view::code_blocks::RunShell::Bash => "bash", awui_view::code_blocks::RunShell::Sh => "sh", awui_view::code_blocks::RunShell::Zsh => "zsh", awui_view::code_blocks::RunShell::Fish => "fish" };
     let run_key = key.to_string();
-    row().key("code-head").w_full().h(30.0).px(12.0).gap(7.0).center_y()
+    row().key("code-head").w_full().h(30.0).pl(14.0).pr(12.0).gap(7.0).center_y()
         .child(text(label).font(theme::mono_small()).color(th.muted))
         .child(el().grow(1.0))
         .child(icon_button(format!("run-{key}"), icons::PLAY, &run_label(busy, shell), th.accent, th).help(format!("Run in the project folder ({shell})")).on_press(move |s: &mut State| {

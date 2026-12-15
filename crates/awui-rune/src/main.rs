@@ -4120,23 +4120,61 @@ flowchart LR
   B -->|no| D[Continue]
 ```";
 
-fn scene_markdown(s: &mut State, light: bool) {
+fn scene_markdown_answer(s: &mut State, light: bool, answer: &str) {
     s.player.no_stream = true;
     s.prefs = prefs::Prefs::memory();
-    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "markdown-fixture", serde_json::json!({"chatId":"markdown-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{}})));
-    s.turns = vec![crate::model::Turn {
-        id: "md".into(), prompt: "Render these Markdown edge cases".into(), time: "9:40 am".into(),
-        answer: SCENE_MARKDOWN_ANSWER.into(), plan: None, process: None, running: false, answer_streaming: false,
-        prompt_source: None, answer_error: None, ending: None, files: Vec::new(),
-    }];
-    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
-    s.scene_into = Some(("transcript".into(), "ans-md".into()));
+    let snapshot = serde_json::json!({
+        "chatId": "markdown-fixture", "harnessId": "fake", "status": "idle", "title": "Markdown edge cases",
+        "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"},
+        "items": [
+            {"kind": "user", "id": "u1", "text": "Render these Markdown edge cases", "at": 1765000000000_i64},
+            {"kind": "assistant", "id": "a1", "text": answer, "streaming": false}
+        ],
+        "pending": [], "capabilities": {}
+    });
+    s.load_record(&snapshot.to_string());
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "markdown-fixture", snapshot));
     if light {
         s.theme = theme::Theme::light();
         s.kit = kit_for(&s.theme);
         s.chat_kit = s.kit.clone();
     }
 }
+
+fn scene_markdown(s: &mut State, light: bool) {
+    scene_markdown_answer(s, light, SCENE_MARKDOWN_ANSWER);
+    s.scene_into = Some(("transcript".into(), "ans-u1".into()));
+}
+
+const SCENE_MARKDOWN_CODE: &str = "\
+```typescript
+const v1 = 1;
+const v2 = 2;
+const v3 = 3;
+const v4 = 4;
+const v5 = 5;
+const v6 = 6;
+const longLine = \"this line is deliberately long so the code block scrolls sideways instead of truncating its text\";
+const v8 = 8;
+```";
+
+const SCENE_MARKDOWN_MERMAID: &str = "\
+```mermaid
+flowchart LR
+  A[Prompt] --> B{Needs you?}
+  B -->|yes| C[Approve]
+  B -->|no| D[Continue]
+```";
+
+fn scene_markdown_code(s: &mut State, light: bool, wrapped: bool) {
+    scene_markdown_answer(s, light, SCENE_MARKDOWN_CODE);
+    if wrapped { s.prefs.set_flag("codeWrap", true); }
+}
+
+fn scene_markdown_mermaid(s: &mut State, light: bool) {
+    scene_markdown_answer(s, light, SCENE_MARKDOWN_MERMAID);
+}
+
 
 fn scene_classic_harness(s: &mut State) {
     s.sidebar_pref = Some(true);
@@ -4665,6 +4703,12 @@ fn main() {
             ("markdown-light", |s| scene_markdown(s, true)),
             ("markdown-wrapped", |s| { scene_markdown(s, false); s.prefs.set_flag("codeWrap", true); }),
             ("markdown-wrapped-light", |s| { scene_markdown(s, true); s.prefs.set_flag("codeWrap", true); }),
+            ("markdown-code", |s| scene_markdown_code(s, false, false)),
+            ("markdown-code-light", |s| scene_markdown_code(s, true, false)),
+            ("markdown-code-wrapped", |s| scene_markdown_code(s, false, true)),
+            ("markdown-code-wrapped-light", |s| scene_markdown_code(s, true, true)),
+            ("markdown-mermaid", |s| scene_markdown_mermaid(s, false)),
+            ("markdown-mermaid-light", |s| scene_markdown_mermaid(s, true)),
             ("plan-implement", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
                 s.prefs = prefs::Prefs::memory();

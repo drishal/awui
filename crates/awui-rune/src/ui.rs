@@ -9,7 +9,7 @@
 //! Everything here reads [`State`] and returns elements. The only state mutations are queued
 //! handlers, so the view stays a plain function of the state, as Rune expects.
 
-use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Side, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Side, Span, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown};
 
 use crate::effort;
@@ -1113,7 +1113,7 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
                 if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks)) { page = page.highlights(marks); }
                 page.render(&crate::appearance_ui::markdown_style(s)).key(format!("md-{i}-{j}-{k}"))
             }
-            Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
+            Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines, streaming),
             Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
         });
     }
@@ -1129,13 +1129,45 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
     body
 }
 
-/// A fenced block as awui draws it: a rounded dark panel, the language in its header and a line
-/// number beside every line.
-fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
+/// A fenced block as awui draws it (`CodeBlock.tsx`): a rounded panel with its language header,
+/// syntax colours and a line-number gutter once settled and small enough, wrapped or scrolled
+/// sideways by the device's one `codeWrap` choice. An unwrapped long line scrolls; it never
+/// truncates.
+fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: bool) -> El {
     if awui_view::code_blocks::is_mermaid_fence(Some(lang)) {
         return crate::code_ui_actions::mermaid_panel(s, key, lines);
     }
     let t = &s.theme;
+    let code = lines.join("\n");
+    let wrap = crate::code_ui_actions::wrap(s);
+    // The web colours and numbers only a settled block under both bounds; while streaming or on a
+    // huge block it stays plain text, with no gutter.
+    let rich = !streaming && awui_view::code_blocks::rich_block(&code);
+    let lang_id = awui_view::code_blocks::highlight_language(Some(lang));
+    let tokens = rich.then(|| awui_view::highlight::highlight_lines(&code, lang_id));
+    let font = appearance_ui::scale_text(theme::mono(), s.appearance.text_scale);
+    let line_h = font.line_height;
+    let numbered = rich && lines.len() >= awui_view::code_blocks::NUMBERED_FROM;
+    let gutter = if numbered {
+        let digits = awui_view::code_blocks::gutter_digits(lines.len());
+        rune::text::measure("0", &[], font, None).0 * digits as f32
+    } else { 0.0 };
+    let mut rows = col().key(format!("code-lines-{key}"));
+    if wrap { rows = rows.w_full(); }
+    for (n, line) in lines.iter().enumerate() {
+        let line_tokens = tokens.as_ref().and_then(|all| all.get(n)).map(Vec::as_slice);
+        let content = code_line_el(t, line, line_tokens, font);
+        let mut row = row().key(format!("code-line-{n}")).min_h(line_h);
+        row = if wrap { row.w_full().items_start() } else { row.center_y() };
+        if numbered {
+            row = row.gap(14.0).child(
+                text(format!("{}", n + 1)).key(format!("code-no-{n}")).font(font).color(t.faint()).w(gutter).align(Align::End),
+            );
+        }
+        row = row.child(if wrap { content.grow(1.0).min_w(0.0).wrap_anywhere() } else { content.nowrap() });
+        rows = rows.child(row);
+    }
+    let rows = rows.px(14.0).py(12.0);
     let mut panel = col()
         .key(key.clone())
         .w_full()
@@ -1143,30 +1175,62 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
         .clip_rounded(10.0)
         .fill(t.code_bg())
         .border(1.0, t.hairline())
-        .child(crate::code_ui_actions::panel_header(s, &key, lang, lines.len(), &lines.join("\n")))
+        .child(crate::code_ui_actions::panel_header(s, &key, lang, lines.len(), &code))
         .child(hairline(t));
-    let wrap = crate::code_ui_actions::wrap(s);
-    for (n, line) in lines.iter().enumerate() {
-        let content = text(line.as_str()).font(appearance_ui::scale_text(theme::mono(), s.appearance.text_scale)).color(t.text_2);
-        panel = panel.child(
-            row()
-                .key(format!("code-line-{n}"))
-                .w_full()
-                .px(12.0)
-                .gap(12.0)
-                .child(
-                    el().w(if wrap { 0.0 } else { 18.0 }).child(
-                        if wrap { el() } else { text(format!("{}", n + 1)).font(theme::mono_small()).color(t.faint()) },
-                    ),
-                )
-                .child(if wrap { content.wrap() } else { content.truncate() }),
-        );
-    }
-    let panel = panel.child(el().w_full().h(8.0));
+    panel = if wrap {
+        panel.child(rows)
+    } else {
+        panel.child(el().key(format!("code-scroll-{key}")).w_full().min_w(0.0).scroll_x().child(rows))
+    };
     if let Some(result) = crate::code_ui_actions::run_result(s, &key) {
         return panel.child(result);
     }
     panel
+}
+
+/// One code line: the web's token colours when the block is rich, otherwise plain text. Spaces
+/// stay in the tokens exactly as the highlighter scanned them.
+fn code_line_el(t: &Theme, line: &str, tokens: Option<&[awui_view::highlight::Token]>, font: TextStyle) -> El {
+    let Some(tokens) = tokens.filter(|tokens| !tokens.is_empty()) else {
+        return text(line.to_string()).font(font).color(t.text);
+    };
+    let mut content = String::with_capacity(line.len());
+    let mut spans: Vec<Span> = Vec::new();
+    for token in tokens {
+        let start = content.len();
+        content.push_str(&token.text);
+        let end = content.len();
+        if token.kind == awui_view::highlight::TokenKind::Plain || start == end {
+            continue;
+        }
+        let mut span = Span::new(start, end).color(syntax_ink(t, token.kind));
+        if token.kind == awui_view::highlight::TokenKind::Comment {
+            span = span.italic();
+        }
+        if token.kind == awui_view::highlight::TokenKind::Heading {
+            span = span.weight(700.0);
+        }
+        spans.push(span);
+    }
+    if spans.is_empty() {
+        return text(content).font(font).color(t.text);
+    }
+    El::rich_shared(content, std::rc::Rc::from(spans)).font(font).color(t.text)
+}
+
+/// The web's `.tk-*` token inks (`src/web/styles/file-viewer.css`), mixed from awui's tokens.
+fn syntax_ink(t: &Theme, kind: awui_view::highlight::TokenKind) -> Color {
+    use awui_view::highlight::TokenKind::*;
+    match kind {
+        Plain => t.text,
+        Comment => t.muted,
+        String => theme::srgb_mix(t.ok, t.text, 0.15),
+        Number | Literal => theme::srgb_mix(t.orange, t.text, 0.15),
+        Keyword => theme::srgb_mix(t.thinking, t.text, 0.12),
+        Type => theme::srgb_mix(t.info, t.text, 0.15),
+        Key => theme::srgb_mix(t.link, t.text, 0.15),
+        Heading => t.accent,
+    }
 }
 
 /// A pipe table: a tinted label band over its rules, then one row per record.
