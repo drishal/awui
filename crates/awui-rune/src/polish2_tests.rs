@@ -39,6 +39,24 @@ fn terminal_state() -> State {
 }
 
 #[test]
+fn the_second_opinion_title_reads_whole_at_the_phone_width() {
+    // Title and route both shrank alike, cutting "Second opinion" to "Second opi…" at 390 px while
+    // the route kept half its width. The route gives way first now (the web wraps it under the title).
+    let mut s = State::new();
+    s.prefs = prefs::Prefs::memory();
+    crate::scene_chat_actions(&mut s, false);
+    let mut rt = runtime(s, 390.0, 844.0);
+    settle(&mut rt);
+    let title = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Second opinion")).expect("the opinion title");
+    assert!(!title.text_cut, "the title is cut at 390 px ({} px wide)", title.rect[2]);
+    assert!(title.rect[2] >= 80.0, "the title is {} px wide at 390 px", title.rect[2]);
+    // Open chat keeps the card's right inset.
+    let card = rect(&rt, "second-opinion-op1");
+    let button = rect(&rt, "open-opinion-op1");
+    assert!(card[0] + card[2] - (button[0] + button[2]) >= 9.5, "Open chat leaves {} px of the card's right inset", card[0] + card[2] - (button[0] + button[2]));
+}
+
+#[test]
 fn scheme_action_columns_line_up_across_rows() {
     // Rows without a Delete (theme.yml, read-only) right-aligned their Duplicate/Export into the
     // Delete column's place, so the icon columns stepped sideways between rows. Every row now
