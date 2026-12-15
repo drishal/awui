@@ -61,6 +61,38 @@ fn the_usage_dialog_draws_limits_heatmap_and_runway() {
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("usage-refresh")), "the refresh button draws");
 }
 
+fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("missing element {key}"))
+}
+
+#[test]
+fn at_phone_width_close_stays_on_the_title_row_and_the_range_drops_below() {
+    let mut rt = runtime(390.0, 844.0);
+    open_sample_usage(&mut rt);
+    let close = rect_of(&rt, "usage-close");
+    let refresh = rect_of(&rt, "usage-refresh");
+    let range = rect_of(&rt, "usage-range");
+    let room = rect_of(&rt, "usage-room");
+    // Refresh and Close share the title row at its top-right: same row as each other, above the range.
+    assert!((close[1] - refresh[1]).abs() < 2.0, "refresh and close share a row: refresh {refresh:?} close {close:?}");
+    assert!(close[1] < range[1], "close sits on the title row, the range below it: close {close:?} range {range:?}");
+    assert!((close[0] + close[2] - (room[0] + room[2] - 20.0)).abs() < 2.0, "close is right-aligned inside the room's 20px inset: close {close:?} room {room:?}");
+    assert!((refresh[0] + refresh[2] - (close[0] - 12.0)).abs() < 2.0, "refresh stands 12px left of close: refresh {refresh:?} close {close:?}");
+}
+
+#[test]
+fn the_activity_toggle_keeps_its_natural_width_right_aligned() {
+    for width in [390.0, 1280.0] {
+        let mut rt = runtime(width, 844.0);
+        open_sample_usage(&mut rt);
+        let toggle = rect_of(&rt, "usage-heat-metric");
+        let head = rect_of(&rt, "usage-heat-head");
+        assert!(toggle[2] < 220.0, "w={width}: the toggle keeps its natural width, not the row's: {toggle:?}");
+        assert!((toggle[0] + toggle[2] - (head[0] + head[2])).abs() < 2.0, "w={width}: the toggle is right-aligned: toggle {toggle:?} head {head:?}");
+        assert!(toggle[1] >= head[1] && toggle[1] < head[1] + head[3], "w={width}: the toggle sits on the Activity row: toggle {toggle:?} head {head:?}");
+    }
+}
+
 #[test]
 fn heatmap_arrows_step_between_days_and_the_metric_toggle_reshades() {
     let mut rt = runtime(1280.0, 800.0);
