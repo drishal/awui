@@ -26,18 +26,18 @@ pub fn active_turn(scroller_top: f64, turns: &[(impl AsRef<str>, f64)]) -> Optio
 pub fn active_turn_of(scroller_top: f64, turns: &[(impl AsRef<str>, Option<f64>)]) -> Option<String> {
     if turns.len() < MIN_PROMPTS { return None; }
     let limit = scroller_top + READ_OFFSET;
-    // Built rows are one contiguous window. Every turn before its first row is above the view, so the first turn
-    // stands when nothing is built yet and the turn just above the window stands until a built row crosses the offset.
-    let Some(first) = turns.iter().position(|(_, top)| top.is_some()) else { return Some(turns[0].0.as_ref().to_string()) };
-    let mut current = first.saturating_sub(1);
-    for (index, (_, top)) in turns.iter().enumerate().skip(first) {
-        match top {
-            // A built row the viewport has reached is the newest candidate; one below it ends the search, since
-            // every later row is further down and an unbuilt one after the window is below the view too.
-            Some(top) if *top <= limit => current = index,
-            _ => break,
-        }
+    // The web's rule, over every measured turn: the LAST one whose top has crossed the limit, even when the measured
+    // tops are not monotonic (a fixture's need not be), so the scan never stops early.
+    let mut crossed: Option<usize> = None;
+    for (index, (_, top)) in turns.iter().enumerate() {
+        if top.is_some_and(|top| top <= limit) { crossed = Some(index); }
     }
+    // Built rows are one contiguous window, and only an unbuilt turn needs a position from it: one before the window
+    // sits above the view, so when nothing built has crossed yet the turn just before the window is the one being read
+    // (and the first turn stands when the window starts the chat); one after the window sits below it and is never
+    // current. `active_turn` measures every turn, so `first` is 0 there and the fallback is the web's `ids[0]`.
+    let Some(first) = turns.iter().position(|(_, top)| top.is_some()) else { return Some(turns[0].0.as_ref().to_string()) };
+    let current = crossed.unwrap_or_else(|| first.saturating_sub(1));
     Some(turns[current].0.as_ref().to_string())
 }
 
@@ -105,5 +105,18 @@ mod tests {
         assert_eq!(active_turn_of(0.0, &window(&[("u0", None), ("u1", None), ("u2", None)])), Some("u0".into()));
         // And a short chat still has no chapter UI.
         assert_eq!(active_turn_of(0.0, &window(&[("u0", Some(0.0)), ("u1", None)])), None);
+    }
+
+    #[test]
+    fn measured_tops_need_not_be_monotonic_the_last_one_past_the_offset_wins() {
+        // The golden's own cases: the scan runs over every turn, so a turn whose top sits above the limit does not end
+        // it for the turns after it.
+        let mixed = vec![("a".to_string(), 100.0), ("b".to_string(), 50.0), ("c".to_string(), 90.0)];
+        assert_eq!(active_turn(0.0, &mixed), Some("b".into()));
+        assert_eq!(active_turn(100.5, &[("a".to_string(), 180.4), ("b".to_string(), 180.5), ("c".to_string(), 180.6)]), Some("b".into()));
+        // The same rule holds when the window carries unbuilt neighbours around the measured rows.
+        assert_eq!(active_turn_of(0.0, &window(&[("u0", None), ("u1", Some(100.0)), ("u2", Some(50.0)), ("u3", Some(90.0))])), Some("u2".into()));
+        // And a measured row after the window's last built one is still skipped unless the window itself crossed.
+        assert_eq!(active_turn_of(0.0, &window(&[("u0", None), ("u1", Some(300.0)), ("u2", Some(200.0))])), Some("u0".into()));
     }
 }
