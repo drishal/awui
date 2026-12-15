@@ -20,6 +20,7 @@ import { openDocument } from "../document-bus.js";
 import { documentKind } from "../document-reader.js";
 import { previewKind } from "../preview.js";
 import { uploadToProject } from "../upload.js";
+import { fileFacts } from "../file-facts.js";
 
 /** Rows drawn per block; a block off screen is skipped by the browser (content-visibility). */
 const CHUNK = 200;
@@ -277,8 +278,7 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
         {view ? (
           <div className="viewer-meta">
             {language ? <span className="viewer-chip">{LANGUAGE_NAMES[language] ?? language}</span> : null}
-            <span className="viewer-chip">{view.lines === 1 ? "1 line" : `${view.lines.toLocaleString()} lines`}</span>
-            <span className="viewer-chip">{bytes(view.size)}</span>
+            <span className="viewer-chip" title={fileFacts(view.lines, view.size).spoken}>{fileFacts(view.lines, view.size).compact}</span>
             {mine ? (
               <span className="viewer-chip is-changed" title="The lines this chat's edits added are marked">
                 Changed in this chat <DiffBadge added={mine.added} removed={mine.removed} />
