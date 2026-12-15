@@ -12,6 +12,7 @@ pub fn scene(s: &mut State, light: bool, base16: bool) {
     s.settings.light = light;
     s.settings.draft = Some(crate::settings_ui::sample_draft());
     s.settings.reseed();
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:9", "appearance-fixture", serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json"))).expect("recorded Appearance scene")));
     let library = serde_json::json!({
         "themes":[
             {"id":"ocean","name":"Ocean","polarity":"dark","palette":{"base00":"#2b303b","base08":"#bf616a","base0D":"#8fa1b3"},"vars":{"--bg":"#2b303b"},"themeColor":"#2b303b","fonts":{},"readOnly":true},
@@ -38,4 +39,15 @@ pub fn scene(s: &mut State, light: bool, base16: bool) {
     s.theme = crate::appearance_ui::resolve_theme(theme.as_ref(), Some(&s.appearance.server_theme), light);
     s.kit = crate::kit_for(&s.theme);
     s.chat_kit = s.kit.with_text_scale(s.appearance.text_scale);
+    crate::settings_ui::edit(s, |draft| {
+        draft.values.theme = theme;
+        draft.values.theme_scheme = if base16 { Some("ocean".into()) } else { None };
+        draft.values.sidebar_style = Some(SidebarStyle::Compact);
+        draft.values.tool_style = Some(ToolStyle::Lines);
+        draft.values.density = Some(Density::Compact);
+        draft.values.show_status_bar = true;
+    });
+    let accepted = s.settings.draft.as_ref().expect("scene draft").view().server;
+    s.settings.draft.as_mut().expect("scene draft").saved(accepted, None);
+    s.settings.reseed();
 }

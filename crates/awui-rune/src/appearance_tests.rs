@@ -1,5 +1,6 @@
 //! Loopback and Runtime proof for Rune's server-backed Appearance controls.
 use crate::appearance_ui;
+use crate::appearance_scene;
 use crate::model::{Kind, Process, Step, ToolCall, Turn};
 use crate::prefs::Prefs;
 use crate::{State, appearance_state, poll};
@@ -186,7 +187,6 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
 }
 
 #[test]
-#[test]
 fn text_scale_defaults_do_not_write_null_but_a_real_default_is_written() {
     let mut draft = crate::settings_ui::sample_draft();
     assert_eq!(draft.patch(), serde_json::json!({}));
@@ -226,12 +226,27 @@ fn sidecompact_and_tool_style_change_actual_geometry_and_transcript_structure() 
     for _ in 0..3 { rt.frame(1.0 / 60.0); }
     let prose = |rt: &rune::Runtime<_>| rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_deref() == Some("Echo: showcase")).and_then(|e| e.text_style).map(|style| style.size).expect("Markdown text style");
     assert!((prose(&rt) - 14.5 * 0.92).abs() < 0.01);
-    let menu_size = rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_ref().is_some_and(|text| text.contains("Session"))).and_then(|e| e.text_style).map(|style| style.size);
+    let menu_size = rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_deref() == Some("Recent")).and_then(|e| e.text_style).map(|style| style.size);
     rt.update(|s, _| { s.appearance.text_scale = 1.22; s.chat_kit = s.kit.with_text_scale(1.22); });
     rt.update(|s, _| s.refresh_transcript_memo());
     for _ in 0..8 { rt.frame(1.0 / 60.0); }
     assert!((prose(&rt) - 14.5 * 1.22).abs() < 0.01);
-    assert_eq!(rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_ref().is_some_and(|text| text.contains("Session"))).and_then(|e| e.text_style).map(|style| style.size), menu_size, "menus keep their own text size");
+    assert_eq!(rt.elements().into_iter().find(|e| e.role == "text" && e.text.as_deref() == Some("Recent")).and_then(|e| e.text_style).map(|style| style.size), menu_size, "menus keep their own text size");
     let markdown = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|key| key.starts_with("md-"))).expect("Markdown");
     assert!(markdown.rect[3] > 0.0);
+}
+
+#[test]
+fn the_390_pixel_sheet_stacks_choice_controls_and_keeps_their_labels() {
+    let mut s = State::new();
+    appearance_scene::scene(&mut s, false, true);
+    let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("width")).expect("width choice");
+    assert!(group.rect[2] > 190.0, "the choices use their row instead of covering its words: {group:?}");
+    let trigger = rt.elements().into_iter().position(|e| e.key.as_deref() == Some("theme-picker-trigger")).expect("theme trigger");
+    assert!(rt.elements().into_iter().any(|e| e.parent == Some(trigger) && e.key.as_deref() == Some("value") && e.text.as_deref() == Some("Ocean")));
+    for element in rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| matches!(key, "width" | "density" | "sidebar") || key.ends_with("-head"))) {
+        assert!(element.rect[0] >= 0.0 && element.rect[0] + element.rect[2] <= 390.0, "inside the sheet: {:?}", element.key);
+    }
 }
