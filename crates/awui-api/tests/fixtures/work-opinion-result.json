@@ -1,0 +1,94 @@
+{
+  "opinion": {
+    "id": "99999999-9999-4999-8999-999999999999",
+    "turn": 1,
+    "from": "fake",
+    "to": "fake-b",
+    "chatId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "ask": "Was that right?",
+    "askedAt": 1765000000000,
+    "report": "Echo: A second opinion on one turn",
+    "futureOpinionField": {
+      "kept": true
+    }
+  },
+  "snapshot": {
+    "capabilities": {
+      "jobsSurviveRestart": false,
+      "readOnlyHarness": false,
+      "supportsAccountSelection": false,
+      "supportsBranches": true,
+      "supportsCompact": true,
+      "supportsExtensions": true,
+      "supportsFollowUp": true,
+      "supportsFork": true,
+      "supportsHandoff": true,
+      "supportsHtmlRender": false,
+      "supportsInteractiveRequests": true,
+      "supportsModelSelection": true,
+      "supportsPermissionMode": true,
+      "supportsProjectFolders": true,
+      "supportsQueueEdit": true,
+      "supportsReadOnlyOpen": true,
+      "supportsRename": true,
+      "supportsResumeCommand": true,
+      "supportsRewind": true,
+      "supportsSteer": true,
+      "supportsThinkingLevel": true,
+      "webOnly": false
+    },
+    "chain": [],
+    "chainPaused": null,
+    "chatId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "checkpoints": [],
+    "config": {
+      "model": "fake/echo",
+      "models": [],
+      "permissionMode": "default",
+      "permissionModes": [],
+      "thinkingLevel": "low",
+      "thinkingLevels": [
+        "off",
+        "low",
+        "high"
+      ]
+    },
+    "context": null,
+    "contextHistory": [],
+    "continueAt": null,
+    "delegated": [],
+    "extensionStatus": {},
+    "generation": 1,
+    "harnessId": "fake",
+    "items": [
+      {
+        "at": 1765000000000,
+        "id": "user-1",
+        "kind": "user",
+        "source": "agent",
+        "status": "done",
+        "text": "edit"
+      }
+    ],
+    "lastEventId": 1,
+    "limitedAccounts": [],
+    "lineage": null,
+    "pending": [],
+    "queue": {
+      "followUp": [],
+      "steering": []
+    },
+    "runStartedAt": 1765000000000,
+    "sessionId": "fake:33333333-3333-4333-8333-333333333333",
+    "status": "running",
+    "title": "edit",
+    "todos": [],
+    "usage": null,
+    "viewers": 0,
+    "workspace": {
+      "id": "ws-alpha",
+      "name": "compare-fake-1a2b",
+      "path": "/tmp/awui-compare-http/project/.awui/worktrees/compare-fake-1a2b"
+    }
+  }
+}

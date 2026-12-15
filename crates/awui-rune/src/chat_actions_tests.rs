@@ -107,6 +107,43 @@ fn the_reply_menu_hides_fork_without_the_capability() {
 }
 
 #[test]
+fn second_opinion_cards_draw_under_their_answer_with_the_route_ask_and_report() {
+    let mut rt = runtime_with_snapshot(json!({"supportsHandoff": true}));
+    settle(&mut rt, 10);
+    rt.update(|s, _tx| {
+        s.opinions = vec![
+            awui_api::SecondOpinion { id: "op1".into(), turn: 1, from: "fake".into(), to: "claude".into(), chat_id: "op-chat".into(), ask: "Was that right?".into(), report: Some("Mostly yes.".into()), ..Default::default() },
+            awui_api::SecondOpinion { id: "op2".into(), turn: 1, from: "fake".into(), to: "claude".into(), chat_id: "op-chat-2".into(), ask: String::new(), report: None, ..Default::default() },
+            awui_api::SecondOpinion { id: "op3".into(), turn: 9, from: "fake".into(), to: "claude".into(), chat_id: "op-chat-3".into(), ask: "Not this turn".into(), report: None, ..Default::default() },
+        ];
+        s.opinions_version = s.opinions_version.wrapping_add(1);
+    });
+    settle(&mut rt, 20);
+    assert!(has(&rt, "second-opinion-op1") && has(&rt, "second-opinion-op2"), "each opinion on this turn draws its card");
+    assert!(!has(&rt, "second-opinion-op3"), "another turn's opinion stays under its own answer");
+    let text = |want: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(want));
+    assert!(text("fake → claude"), "the card shows the from → to route");
+    assert!(text("Was that right?"), "and the question it asked");
+    assert!(text("Mostly yes."), "and the reply's opening words");
+    assert!(text("Waiting for its reply…"), "an unanswered opinion waits in words");
+    assert!(has(&rt, "open-opinion-op1"), "and Open chat goes to the opinion's chat");
+}
+
+#[test]
+fn the_reply_menu_opens_the_second_opinion_sheet() {
+    let mut rt = runtime_with_snapshot(json!({"supportsHandoff": true}));
+    settle(&mut rt, 10);
+    rt.update(|s, _tx| s.turn_menu = Some((false, "u1".into())));
+    settle(&mut rt, 10);
+    assert!(has(&rt, "opinion"), "the menu offers Second opinion where the chat can hand off");
+    rt.click_by_role("button", "Second opinion");
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.opinion_ask.as_ref().map(|ask| ask.turn), Some(1), "the sheet collects for this turn");
+    assert!(has(&rt, "second-opinion-form"), "and draws the ask sheet");
+    assert!(has(&rt, "opinion-harness-none"), "with no other harness available, the choice says so");
+}
+
+#[test]
 fn a_quoted_prompt_draws_a_quote_block_links_and_the_source_badge() {
     let mut t = turn("u1", "> quoted words\nsee https://example.com/docs now", "Answer");
     t.prompt_source = Some("agent".into());

@@ -123,6 +123,7 @@ mod handoff_ui;
 mod r2;
 mod timeline_ui;
 mod turn_actions;
+mod second_opinion_ui;
 mod prompt_actions;
 mod tool_body;
 mod output_ui;
@@ -472,6 +473,13 @@ struct State {
     turn_menu: Option<(bool, String)>,
     /// The turn whose end-Retry was already pressed, until its ending settles (the web disables it then).
     turn_retry_sent: Option<String>,
+    /// This chat's second opinions (awui's own records), loaded for the chat that owns them.
+    opinions: Vec<awui_api::SecondOpinion>,
+    opinions_chat: Option<String>,
+    /// Bumps whenever `opinions` changes, so answer rows re-memo with their cards.
+    opinions_version: u64,
+    /// The second-opinion ask sheet, collecting harness + question (web: `SecondOpinionDialog`).
+    opinion_ask: Option<crate::second_opinion_ui::OpinionAsk>,
     pending_open_url: Option<String>,
     /// Review reads are per chat and edit set: another chat never inherits their threads.
     review_chat: Option<String>,
@@ -815,7 +823,7 @@ impl State {
             term_rx: None,
             usage_rx: None,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
-            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
+            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, opinions: Vec::new(), opinions_chat: None, opinions_version: 0, opinion_ask: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
             file_open: None,
             main_width_for_panes: 0.0,
             pane_drawn: [0.0; 5],
@@ -2392,6 +2400,7 @@ impl State {
         self.queued = queue_ui::rows(&self.queue);
         self.context_data = Some(context_details::ContextData::from_value(&session.value, &self.draft.text, self.wall_now()));
         self.clear_turn_retry_if_settled();
+        self.load_opinions_if_new_chat();
         self.read_config();
     }
 
@@ -2739,6 +2748,7 @@ impl State {
             images_version: self.images.version(),
             code_actions,
             retry_sent: self.turn_retry_sent.as_deref(),
+            opinions_version: self.opinions_version,
         }
     }
 

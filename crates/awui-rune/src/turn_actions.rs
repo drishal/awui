@@ -19,16 +19,22 @@ pub fn menu(s: &State, window: (f32, f32)) -> Option<El> {
         }
         s.turn_menu = None;
     }));
+    let through = {
+        let source = if side { &s.side.source } else { &s.source };
+        source.iter().find(|turn| turn.id == id).map_or(0, |turn| turn.through as u64)
+    };
     let timing_id = id.clone();
     body = body.child(action(t, "timing", icons::GAUGE, "Timing", move |s: &mut State| {
         let at = turn_index(s, side, &timing_id);
         s.show_turn_timing(side, at);
         s.turn_menu = None;
     }));
-    let through = {
-        let source = if side { &s.side.source } else { &s.source };
-        source.iter().find(|turn| turn.id == id).map_or(0, |turn| turn.through as u64)
-    };
+    if !side && through > 0 && crate::second_opinion_ui::offered(s) {
+        body = body.child(action(t, "opinion", icons::SPARK, "Second opinion", move |s: &mut State| {
+            s.opinion_ask = Some(crate::second_opinion_ui::OpinionAsk::new(s, through));
+            s.turn_menu = None;
+        }));
+    }
     let can_fork = through > 0 && (if side { s.side.session.as_ref() } else { s.session.as_ref() }).is_some_and(|session| session.capability("supportsFork"));
     if can_fork {
         body = body.child(action(t, "fork", icons::FORK, "Fork from here", move |s: &mut State| {

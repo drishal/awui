@@ -29,6 +29,10 @@ pub enum Reply {
     PutBack(Result<Value, String>),
     /// The answer row's Fork from here: the forked chat's snapshot, opened on arrival.
     Fork(Result<awui_api::ChatSnapshot, String>),
+    /// One chat's second-opinion records, bound to the chat they were read for.
+    Opinions { chat_id: String, result: Result<Vec<awui_api::SecondOpinion>, String> },
+    /// A second opinion just asked for: its record and the chat that answers it.
+    OpinionAsk(Result<awui_api::SecondOpinionResult, String>),
     Handover { handed: bool, result: Result<awui_api::ResumeCommand, String>, pick: awui_view::session_groups::ProjectSession },
     Reclaim(Result<Session, String>),
 
@@ -306,6 +310,30 @@ impl State {
                     (Err(error), _) => self.timeline.restore.error = Some(error),
                 }
             }
+            Reply::Opinions { chat_id, result } => {
+                if self.opinions_chat.as_deref() == Some(chat_id.as_str()) {
+                    if let Ok(list) = result {
+                        self.opinions = list;
+                        self.opinions_version = self.opinions_version.wrapping_add(1);
+                    }
+                }
+            }
+            Reply::OpinionAsk(result) => match result {
+                Ok(asked) => {
+                    let chat_id = asked.opinion.chat_id.clone();
+                    self.opinions.retain(|opinion| opinion.id != asked.opinion.id);
+                    self.opinions.insert(0, asked.opinion);
+                    self.opinions_version = self.opinions_version.wrapping_add(1);
+                    self.opinion_ask = None;
+                    self.open_side_chat(&chat_id);
+                }
+                Err(error) => {
+                    if let Some(ask) = &mut self.opinion_ask {
+                        ask.busy = false;
+                        ask.error = Some(error);
+                    }
+                }
+            },
             Reply::Fork(result) => match result {
                 Ok(snapshot) => self.open_work_chat(&snapshot.chat_id),
                 Err(error) => {
@@ -409,6 +437,22 @@ impl State {
         self.ops.spawn(move |out| {
             let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.fork_chat(&id, through).map_err(|e| e.to_string()));
             let _ = out.send(Reply::Fork(result));
+        });
+    }
+
+    /// Read this chat's second opinions the first time the chat is applied (the web loads them
+    /// with the chat): a new chat clears the last one's cards before its own list lands.
+    pub(crate) fn load_opinions_if_new_chat(&mut self) {
+        let Some(session) = &self.session else { return };
+        let base = session.base.clone();
+        let chat = session.chat_id.clone();
+        if self.opinions_chat.as_deref() == Some(chat.as_str()) { return; }
+        self.opinions_chat = Some(chat.clone());
+        self.opinions.clear();
+        self.opinions_version = self.opinions_version.wrapping_add(1);
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.second_opinions(&chat).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::Opinions { chat_id: chat, result });
         });
     }
 
