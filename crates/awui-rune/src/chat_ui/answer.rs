@@ -1,0 +1,171 @@
+//! The answer's Markdown and actions, the plan card, and the edit summary with its file rows.
+
+use rune::{El, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize};
+
+use crate::model::{FileChange, Plan, Turn};
+use crate::theme::{self, Theme};
+use crate::ui::{icon, icons};
+use crate::State;
+
+use super::buttons::{Tone, button, button_tx};
+use super::prompt::{copy_icon, ghost_icon};
+
+/// The answer's Markdown, then the three quiet actions under it (copy, the turn as Markdown, more).
+pub(super) fn answer(s: &State, t: &Turn) -> El {
+    let th = &s.theme;
+    let find_key = format!("find-ans-{}", t.id);
+    let marks = crate::find_ui::Marks { current: crate::find_ui::holds_answer(s, &t.id), key: &find_key };
+    let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running, Some(marks));
+    let hover = t.id.clone();
+    let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).child(body);
+    if !t.answer_streaming && !t.answer.trim().is_empty() {
+        let timing = s.source.iter().find(|web| web.id == t.id).and_then(crate::timeline_ui::turn_hover);
+        if s.answer_hover.as_deref() == Some(t.id.as_str()) {
+            if let Some(timing) = timing {
+                col_ = col_.child(text(timing).key("answer-time-hover").font(theme::label()).color(th.muted));
+            }
+        }
+        col_ = col_.child(
+            row()
+                .key("answer-actions")
+                .gap(2.0)
+                .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+                    s.answer_hover = inside.then(|| hover.clone());
+                })
+                .child(copy_icon(s, format!("ac-{}", t.id), icons::COPY, "Copy reply", "Copied", t.answer.clone()))
+                .children(s.copy_turn_markdown(&t.id).map(|markdown| copy_icon(s, format!("am-{}", t.id), icons::FILE, "Copy turn as Markdown", "Turn copied", markdown)))
+                .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) })),
+        );
+    }
+    col_
+}
+
+/// The plan the agent proposed: a labelled card with the title large, the steps numbered, and the two
+/// answers a person can give (Revise, Implement).
+pub(super) fn plan_card(s: &State, t: &Turn, p: &Plan) -> El {
+    let th = &s.theme;
+    let mut list = col().w_full().gap(5.0);
+    for (i, item) in p.items.iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("plan-{i}"))
+                .w_full()
+                .gap(10.0)
+                .child(el().w(22.0).child(text(format!("{}.", i + 1)).font(theme::body()).color(th.muted)))
+                .child(text(item.replace('`', "")).font(theme::body()).color(th.text).wrap()),
+        );
+    }
+    col()
+        .key(format!("plan-{}", t.id))
+        .w_full()
+        .px(16.0)
+        .pt(12.0)
+        .pb(12.0)
+        .gap(8.0)
+        .radius(14.0)
+        .fill(th.card())
+        .border(1.0, th.hairline())
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(icon("plan", icons::PLAN, 13.0, th.accent))
+                .child(text("PLAN").font(rune::TextStyle::new(11.0, 700.0).lh(14.0)).color(th.accent)),
+        )
+        .child(text(p.title.as_str()).font(rune::TextStyle::new(22.0, 700.0).lh(28.0)).color(th.text))
+        .child(list)
+        .children((!s.working && s.requests.is_empty() && s.transcript.busy.is_none() && s.turns.last().is_some_and(|last| last.id == t.id)).then(|| {
+            row()
+                .w_full()
+                .gap(8.0)
+                .pt(6.0)
+                .justify_end()
+                .child(button(th, "revise", "Revise", Tone::Outline, |s: &mut State| s.add_to_draft("About the plan: ")))
+                .child(button_tx(th, "implement", "Implement", Tone::Primary, |s: &mut State, tx: &mut rune::Tx| {
+                    s.draft = rune::TextEdit::new(crate::prompt_actions::IMPLEMENT_TEXT);
+                    s.draft.focused = true;
+                    s.send_mode(crate::composer_send::SendMode::Normal, tx);
+                }))
+        }))
+}
+
+/// "Edited 2 files +7 −2" with a Review button and one row per file: the directory dim, the name firm.
+pub(super) fn edit_summary(s: &State, t: &Turn) -> El {
+    let workspace = s.workspace_path.as_str();
+    let th = &s.theme;
+    let added: u32 = t.files.iter().map(|f| f.added).sum();
+    let removed: u32 = t.files.iter().map(|f| f.removed).sum();
+    let head = row()
+        .w_full()
+        .h(38.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(icon("lead", icons::EDIT, 14.0, th.orange))
+        .child(text(format!("Edited {} {}", t.files.len(), if t.files.len() == 1 { "file" } else { "files" })).font(theme::heading()).color(th.text))
+        .child(counts(added, removed, th))
+        .child(el().grow(1.0))
+        .child(
+            crate::ripple::on(
+                Button::new("Review")
+                    .on_press(|s: &mut State| s.open_review())
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .build(&s.kit)
+                    .key(format!("review-{}", t.id)),
+                &format!("review-{}", t.id),
+                8.0,
+                th.text,
+                0.12,
+            ),
+        );
+    let mut card = col()
+        .key(format!("files-{}", t.id))
+        .w_full()
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(th.card())
+        .border(1.0, th.hairline())
+        .child(head);
+    for (i, f) in t.files.iter().enumerate() {
+        card = card.child(file_row(th, i, f, workspace));
+    }
+    card
+}
+
+fn counts(added: u32, removed: u32, t: &Theme) -> El {
+    let mut r = row().gap(6.0).center_y();
+    if added > 0 {
+        r = r.child(text(format!("+{added}")).font(theme::mono_small_plain()).color(t.ok));
+    }
+    if removed > 0 {
+        r = r.child(text(format!("−{removed}")).font(theme::mono_small_plain()).color(t.danger));
+    }
+    r
+}
+
+fn file_row(t: &Theme, i: usize, f: &FileChange, workspace: &str) -> El {
+    let absolute = format!("{}{}", f.dir, f.name);
+    let relative = awui_view::words::relative_path(&absolute, workspace);
+    let (dir, name) = relative.rsplit_once('/').map_or(("", relative.as_ref()), |(dir, name)| (&relative[..dir.len() + 1], name));
+    row()
+        .key(format!("file-{i}"))
+        .w_full()
+        .h(33.0)
+        .pl(10.0)
+        .pr(12.0)
+        .gap(10.0)
+        .center_y()
+        .hover(t.hover())
+        .role("button")
+        .label(format!("Review {}", f.name))
+        .focusable(true)
+        .on_press(|s: &mut State| s.open_review())
+        .child(icon("lead", icons::FILE, 14.0, t.muted))
+        .child(text(dir).font(theme::mono_small_plain()).color(t.muted))
+        .child(text(name).font(theme::mono_target()).color(t.text).truncate())
+        .child(el().grow(1.0))
+        .child(counts(f.added, f.removed, t))
+}
