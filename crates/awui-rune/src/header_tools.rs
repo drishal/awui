@@ -72,7 +72,9 @@ fn shown_tools(s: &State) -> Vec<HeaderTool> {
         .into_iter()
         .filter(|tool| match tool {
             HeaderTool::Document | HeaderTool::Terminal | HeaderTool::Github => workspace && !narrow,
-            HeaderTool::Context => session && !narrow,
+            // The web keeps Active work in the header on a phone and folds only the project tools and
+            // Commands, so the context button still opens the sheet on a narrow screen.
+            HeaderTool::Context => session,
             HeaderTool::Split => session && !narrow && split_fits(),
             HeaderTool::Commands => !narrow,
             HeaderTool::Menu => true,

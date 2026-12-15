@@ -153,6 +153,28 @@ fn hidden_tools_keep_their_whole_order_slots_when_shown_ones_move() {
 }
 
 #[test]
+fn a_narrow_header_keeps_context_and_menu_in_stored_order() {
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.sidebar_pref = Some(false);
+    let mut rt = runtime(s, 500.0, 800.0);
+    for key in ["head-tool-document", "head-tool-terminal", "head-tool-github", "head-tool-split", "head-tool-commands"] {
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some(key)), "{key} folds away on a narrow header");
+    }
+    let ctx = rect(&rt, "head-tool-context");
+    let menu = rect(&rt, "head-tool-menu");
+    assert!(ctx[0] < menu[0], "default narrow order keeps context before menu");
+    let (x, y) = centre(ctx);
+    rt.pointer_down(x, y);
+    rt.pointer_move(menu[0] + menu[2] / 2.0 + 20.0, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.header_drag.as_ref().map(|drag| drag.to), Some(1));
+    rt.pointer_up(menu[0] + menu[2] / 2.0 + 20.0, y);
+    settle(&mut rt, 12);
+    assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::json!(["document", "terminal", "github", "menu", "split", "commands", "context"]), "hidden icons keep their slots while context passes menu");
+    assert!(rect(&rt, "head-tool-menu")[0] < rect(&rt, "head-tool-context")[0], "the narrow row takes the new order");
+}
+
+#[test]
 fn escape_cancels_a_pointer_drag_without_saving() {
     let mut rt = runtime(chat_state(prefs::Prefs::memory(), true), 1680.0, 900.0);
     let term = rect(&rt, "head-tool-terminal");
