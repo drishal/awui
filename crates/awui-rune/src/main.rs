@@ -92,6 +92,8 @@ mod agents_tests;
 #[cfg(test)]
 mod job_tests;
 #[cfg(test)]
+mod git_ui_tests;
+#[cfg(test)]
 mod status_stack_tests;
 
 mod fixture;
@@ -134,6 +136,7 @@ mod invitations_ui;
 mod connectors_ui;
 mod shortcuts_ui;
 mod usage_ui;
+mod git_panel_ui;
 mod github_ui;
 mod review_threads_ui;
 mod render_ui;
@@ -573,6 +576,7 @@ struct State {
     review_ui: review_threads_ui::ReviewState,
     review_rx: Option<std::sync::mpsc::Receiver<review_threads_ui::ReviewReply>>,
     render_ui: render_ui::RenderState,
+    git_ui: git_panel_ui::GitUi,
     render_rx: Option<std::sync::mpsc::Receiver<((String, String), render_ui::RenderReply)>>,
     /// The transcripts' and composer's pictures: one bounded decode worker and cache keyed by the
     /// server's image id (`image_store.rs`), and the full-size viewer it opens.
@@ -874,6 +878,7 @@ impl State {
             review_ui: review_threads_ui::ReviewState::default(),
             review_rx: None,
             render_ui: render_ui::RenderState::default(),
+            git_ui: git_panel_ui::GitUi::default(),
             render_rx: None,
             images: image_store::Store::default(),
             image_viewer: None,
@@ -3334,6 +3339,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.images.any_loading() { tx.wake_after(Duration::from_millis(16)); }
     // The preview's worker: the capture's reference, then the image bytes, decoded on the worker.
     if render_ui::receive(s) { changed = true; }
+    if git_panel_ui::poll(s, tx) { changed = true; }
     if s.render_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if let Some(rx) = &s.github_rx {
         match rx.try_recv() {
@@ -5411,6 +5417,10 @@ fn main() {
                 s.prompts.editor = rune::TextEdit::new("Review {{file}} and list its risks for {{what}}");
                 base16_ocean(s);
             }),
+            ("status-git", |s| crate::git_panel_ui::scene(s, false)),
+            ("status-git-panel", |s| crate::git_panel_ui::scene(s, true)),
+            ("status-git-light", |s| { crate::git_panel_ui::scene(s, true); s.set_scheme(true); }),
+            ("status-git-base16", |s| { crate::git_panel_ui::scene(s, true); base16_ocean(s); }),
             ("status-todos", |s| crate::composer_ui::scene_todos(s, true)),
             ("status-todos-phone", |s| { crate::composer_ui::scene_todos(s, true); s.status_place = awui_api::StatusPlace::Composer; s.open.insert("background".to_string()); s.open.insert("todos".to_string()); }),
             ("status-todos-idle", |s| crate::composer_ui::scene_todos(s, false)),

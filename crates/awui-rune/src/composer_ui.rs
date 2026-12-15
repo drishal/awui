@@ -91,6 +91,9 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(offer) = crate::composer_images::pending_paste_offer(s) {
         dock = dock.child(offer).child(el().h(6.0));
     }
+    if let Some(dialog) = crate::git_panel_ui::dialog(s) {
+        layer.push(dialog);
+    }
     // In the panel, the stack and its hide chip leave the dock: the panel's slot draws the cards.
     let in_panel = status_in_panel(s);
     let chip = status_count(s).filter(|_| !in_panel).map(|count| status_chip(s, count));
@@ -257,7 +260,7 @@ pub fn panel_stack(s: &State) -> Option<El> {
 
 /// How many things the stack holds (queued prompts, todos, the recap), or `None` when it has nothing to show or hide.
 fn status_count(s: &State) -> Option<usize> {
-    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!shown_background(s).is_empty()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + usize::from(!crate::chain_ui::steps(s).is_empty());
+    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!shown_background(s).is_empty()) + usize::from(crate::git_panel_ui::harness_notice(s).is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + usize::from(!crate::chain_ui::steps(s).is_empty());
     (n > 0).then_some(n)
 }
 
@@ -353,15 +356,24 @@ fn status_stack(s: &State) -> Option<El> {
     let recap = s.recap();
     let chain = crate::chain_ui::steps(s);
     let background = shown_background(s);
-    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() && background.is_empty() {
+    let notice = crate::git_panel_ui::harness_notice(s);
+    let direnv = crate::git_panel_ui::direnv_row(s);
+    let git = crate::git_panel_ui::git_row(s);
+    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() && background.is_empty() && notice.is_none() && direnv.is_none() && git.is_none() {
         return None;
     }
     let mut stack = col().key("status-stack").w_full().max_w(ui::chat_col(s)).gap(6.0).growth(GrowthSpec::default());
+    if let Some(direnv) = direnv {
+        stack = stack.child(direnv);
+    }
     if let Some(jobs) = &s.jobs {
         stack = stack.child(stack_card(s, t, "jobs-card").child(jobs_row(s, jobs)));
     }
     if !background.is_empty() {
         stack = stack.child(background_card(s, &background));
+    }
+    if let Some(notice) = &notice {
+        stack = stack.child(notice_card(s, notice));
     }
     if !s.queued.is_empty() {
         let mut card = stack_card(s, t, "queue-card");
@@ -393,7 +405,29 @@ fn status_stack(s: &State) -> Option<El> {
     if !s.todos.is_empty() {
         stack = stack.child(todos_card(s));
     }
+    if let Some(git) = git {
+        stack = stack.child(git);
+    }
     Some(stack)
+}
+
+/// The harness's own status line as one stack row (`StatusStack.tsx`'s `stack-notice`): the clock
+/// mark and its words, saying what the run is doing when that is not plain thinking.
+fn notice_card(s: &State, notice: &str) -> El {
+    let t = &s.theme;
+    stack_card(s, t, "harness-status-card").child(
+        row()
+            .key("harness-status")
+            .w_full()
+            .min_h(34.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .role("status")
+            .label(notice.to_string())
+            .child(el().size(14.0, 14.0).center().shrink().child(icon("notice-clock", icons::CLOCK, 13.0, t.muted)))
+            .child(text(notice.to_string()).key("harness-status-text").font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)),
+    )
 }
 
 /// The delegated runs as one stack row (`.stack-jobs`): what moves leads ("2 running agents"), the rest follows as quiet
