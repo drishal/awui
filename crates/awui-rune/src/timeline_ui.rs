@@ -1,6 +1,6 @@
 //! Turn timing and file timeline. Time values come from `awui-view::waterfall`; file comparisons
 //! and restore previews come from the server. Local state never projects a restore that isn't complete.
-use rune::{col, el, row, text, El};
+use rune::{TextStyle, col, el, row, text, El};
 use rune_kit::*;
 use serde_json::Value;
 use crate::theme::{self, Theme};
@@ -59,7 +59,7 @@ pub fn timing_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let turn = if s.timeline.side { &s.side.source } else { &s.source }.get(at)?;
     let t = &s.theme;
     let width = (window.0 - 24.0).min(560.0).max(280.0);
-    Some(dialog::shell(s, "timing", "Timing", width, window, close_timeline, timing_body(s, turn, width - 40.0)))
+    Some(dialog::shell(s, "timing", "Timing", width, window, close_timeline, timing_view(s, turn, width - 40.0, "timing")))
 }
 
 pub fn file_dialog(s: &State, window: (f32, f32)) -> Option<El> {
@@ -128,7 +128,13 @@ pub(crate) fn turn_hover(turn: &awui_view::turns::Turn) -> Option<String> {
     awui_view::turn_time::timing_label(&timing)
 }
 
-fn timing_body(s: &State, turn: &awui_view::turns::Turn, width: f32) -> El {
+/// One turn's waterfall as the web's `TimingView` draws it: a total line, a nice-axis row whose
+/// ticks sit over the tracks, then one row per step/call/run sharing the same columns (label,
+/// track, duration), the slowest call badged in words and not colour alone (`timing.css`).
+/// Rows are tab stops; the arrows step between them and Home/End jump (the web's `onKey`), and
+/// the focused or hovered row's full name shows above the axis. `prefix` keys every element, so
+/// the timing dialog (`timing`) and the context dialog (`ctx-timing`) never share a key.
+pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, prefix: &str) -> El {
     let t = &s.theme;
     let mut tools = serde_json::Map::new();
     for item in turn.process.iter().chain(&turn.work_after) {
@@ -137,18 +143,52 @@ fn timing_body(s: &State, turn: &awui_view::turns::Turn, width: f32) -> El {
         tools.insert(tool.id.clone(), serde_json::json!({"label":sentence.text,"chip":awui_view::tool_kinds::tool_kind(tool)}));
     }
     let waterfall = awui_view::waterfall::turn_waterfall(turn, &Value::Object(tools), s.now * 1000.0);
-    let mut body = col().key("timing-body").w_full().px(20.0).py(16.0).gap(6.0);
+    let mut body = col().key(format!("{prefix}-body")).w_full().px(20.0).py(16.0).gap(6.0);
     if waterfall.rows.is_empty() {
         return body.child(note(t, "The harness did not report times for this turn."));
     }
+    let total = waterfall.total.max(1.0);
     let end = waterfall.rows.iter().map(|row| row.end).fold(0.0f64, f64::max);
-    body = body.child(text(format!("{} from prompt to settle", awui_view::waterfall::at_label(end))).font(theme::small()).color(t.muted));
+    body = body.child(text(format!("{} from prompt to {}", awui_view::waterfall::at_label(end), if turn.live { "now" } else { "settle" })).font(theme::small()).color(t.muted));
     if let Some(hovered) = s.timeline.timing_hover.filter(|hovered| *hovered < waterfall.rows.len()) {
-        body = body.child(row().key("waterfall-hover").w_full().radius(8.0).fill(t.code_bg()).px(10.0).py(6.0)
+        body = body.child(row().key(format!("{prefix}-hover")).w_full().radius(8.0).fill(t.code_bg()).px(10.0).py(6.0)
             .child(text(awui_view::waterfall::row_name(&waterfall.rows[hovered])).font(theme::small()).color(t.muted).wrap()));
     }
-    let labels = (width * 0.35).clamp(150.0, 240.0);
-    let track = (width - labels - 80.0).max(64.0);
+    // The web's columns (`timing.css`): a 36% label, the track, a 64 px duration, 12 px gaps.
+    // Rows carry no gap of their own, so the axis row mirrors the same three widths to align.
+    // `width` is the dialog width less the shell's own inset; the body's 20 px padding on each
+    // side leaves `width - 40` for the three columns and their two 12 px gaps. Under 420 px the
+    // web stacks the label over the track (`timing.css` under 640 px), so the bars keep their
+    // width and the tick labels, spread over the whole track, never collide.
+    let inner = (width - 40.0).max(64.0);
+    let stacked = inner < 420.0;
+    let labels = if stacked { inner - 72.0 } else { (inner * 0.36).clamp(120.0, 240.0) };
+    let track = if stacked { inner } else { (inner - labels - 64.0 - 24.0).max(64.0) };
+    let tick_x = |ms: f64| (ms / total * track as f64) as f32;
+    let mut axis = el().key(format!("{prefix}-axis-track")).w(track).h(14.0);
+    let tick_count = waterfall.ticks.len();
+    for (j, tick) in waterfall.ticks.iter().enumerate() {
+        // Centred on its tick like the web's translateX(-50%); the first label starts at its
+        // tick and the last ends at its (the web's first/last transforms), so no label hangs
+        // over the label or duration columns.
+        let box_w = 48.0f32;
+        let at = (tick_x(tick.ms) - box_w / 2.0).clamp(0.0, (track - box_w).max(0.0));
+        let words = text(tick.label.clone()).font(TextStyle::new(11.0, 500.0).lh(14.0).mono()).color(t.muted);
+        let cell = el().key(format!("{prefix}-tick-{j}")).absolute(at, 0.0).w(box_w).h(14.0);
+        axis = axis.child(if j == 0 {
+            cell.child(words)
+        } else if j + 1 == tick_count {
+            cell.child(words.w(box_w).align(rune::Align::End))
+        } else {
+            cell.center().child(words)
+        });
+    }
+    let mut axis_row = row().key(format!("{prefix}-axis")).w_full().h(14.0).gap(12.0).center_y();
+    if !stacked { axis_row = axis_row.child(el().w(labels).h(14.0)); }
+    axis_row = axis_row.child(axis);
+    if !stacked { axis_row = axis_row.child(el().w(64.0).h(14.0)); }
+    body = body.child(axis_row);
+    let count = waterfall.rows.len();
     for (i, row) in waterfall.rows.iter().enumerate() {
         let ink = if row.slowest { t.warn } else { match row.kind {
             awui_view::waterfall::WaterfallKind::Thinking => t.thinking,
@@ -156,16 +196,53 @@ fn timing_body(s: &State, turn: &awui_view::turns::Turn, width: f32) -> El {
             awui_view::waterfall::WaterfallKind::Agent | awui_view::waterfall::WaterfallKind::Subagent => t.orange,
             _ => t.accent,
         }};
-        let left = (row.start / waterfall.total.max(1.0) * track as f64) as f32;
-        let w = ((row.end - row.start).max(1.0) / waterfall.total.max(1.0) * track as f64).max(2.0) as f32;
-        let tick = el().w(track).h(14.0).child(el().absolute(left, 2.0).w(w).h(10.0).radius(2.0).fill(ink.alpha(if row.running { 0.55 } else { 1.0 })));
-        body = body.child(rune::row().key(format!("timing-{i}")).w_full().h(30.0).center_y().hover(t.hover()).role("listitem").label(awui_view::waterfall::row_name(row)).focusable(true)
+        let left = tick_x(row.start).min(track);
+        let w = tick_x(row.end - row.start).max(track * 0.006).min((track - left).max(0.0));
+        let mut tick = el().key(format!("{prefix}-track-{i}")).w(track).h(14.0);
+        for (j, tick_mark) in waterfall.ticks.iter().enumerate() {
+            tick = tick.child(el().key(format!("{prefix}-grid-{i}-{j}")).absolute(tick_x(tick_mark.ms), 0.0).w(1.0).h(14.0).fill(t.hairline()));
+        }
+        tick = tick.child(el().key(format!("{prefix}-bar-{i}")).absolute(left, 2.0).w(w.max(2.0)).h(10.0).radius(3.0).fill(ink.alpha(if row.running { 0.55 } else { 1.0 })));
+        // The label column: a depth indent (the web's 16 px for a subagent run), the name
+        // ellipsised, then the slowest badge and any reported extra in words.
+        let mut label = rune::row().w(labels).gap(6.0).center_y();
+        if row.depth > 0 { label = label.child(el().w(16.0 * row.depth as f32).h(14.0)); }
+        label = label.child(text(row.label.clone()).font(theme::label()).color(if row.depth > 0 { t.muted } else { t.text_2 }).truncate().grow(1.0).min_w(0.0));
+        if row.slowest {
+            label = label.child(el().key(format!("{prefix}-slowest-{i}")).h(16.0).px(6.0).radius(8.0).fill(t.warn.alpha(0.16)).center()
+                .child(text("slowest").font(TextStyle::new(10.0, 600.0).lh(16.0)).color(t.warn)));
+        }
+        if !row.extra.is_empty() {
+            label = label.child(text(row.extra.clone()).font(theme::label()).color(t.muted).truncate());
+        }
+        let duration = text(awui_view::waterfall::at_label(row.end - row.start)).font(theme::mono_small()).color(t.muted).w(64.0).align(rune::Align::End);
+        let focus_prefix = prefix.to_string();
+        let mut line = if stacked { col().key(format!("{prefix}-{i}")).w_full().gap(2.0) } else { rune::row().key(format!("{prefix}-{i}")).w_full().h(30.0).gap(12.0).center_y() };
+        line = line.hover(t.hover()).role("listitem").label(awui_view::waterfall::row_name(row)).focusable(true)
             .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
                 s.timeline.timing_hover = inside.then_some(i);
             })
-            .child(text("  ".repeat(row.depth as usize) + &row.label).font(theme::label()).color(if row.depth > 0 { t.muted } else { t.text_2 }).truncate().w(labels))
-            .child(tick)
-            .child(text(awui_view::waterfall::at_label(row.end - row.start)).font(theme::mono_small()).color(t.muted).w(60.0)));
+            .on_focus_change(move |s: &mut State, focused: bool, _tx: &mut rune::Tx| {
+                if focused { s.timeline.timing_hover = Some(i); }
+            })
+            .on_key(move |s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| {
+                let next = match key.key {
+                    rune::Key::Down => (i + 1).min(count - 1),
+                    rune::Key::Up => i.saturating_sub(1),
+                    rune::Key::Home => 0,
+                    rune::Key::End => count - 1,
+                    _ => return false,
+                };
+                s.timeline.timing_hover = Some(next);
+                tx.focus(format!("{focus_prefix}-{next}"), true);
+                true
+            });
+        line = if stacked {
+            line.child(rune::row().w_full().gap(8.0).center_y().child(label).child(duration)).child(tick)
+        } else {
+            line.child(label).child(tick).child(duration)
+        };
+        body = body.child(line);
     }
     body
 }
