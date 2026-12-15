@@ -21,14 +21,15 @@ import { ChatIdContext } from "./Subagents.js";
 import { dotted } from "./Dot.js";
 import { CopyButton } from "./CopyButton.js";
 
-// The wrap choice is one per device, so every block on the page follows it.
+// The wrap choice is one per device, so every block on the page follows it. The file viewer's
+// toolbar shares the same store (its Wrap toggle is the same control).
 const wrapListeners = new Set<() => void>();
-const wrapNow = () => load<boolean>("codeWrap", false);
-const setWrap = (on: boolean) => {
+export const wrapNow = () => load<boolean>("codeWrap", false);
+export const setWrap = (on: boolean) => {
   save("codeWrap", on);
   for (const listener of wrapListeners) listener();
 };
-const onWrap = (listener: () => void) => {
+export const onWrap = (listener: () => void) => {
   wrapListeners.add(listener);
   return () => void wrapListeners.delete(listener);
 };

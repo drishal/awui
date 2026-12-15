@@ -55,10 +55,59 @@
 
 .viewer-head {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px 10px 18px;
+  flex-direction: column;
+  padding: 10px 12px 8px;
   border-bottom: 1px solid var(--hairline);
+}
+
+/* Row 1: the mark, the path, then the icon actions. One row that never wraps (rule 3); the
+   path ellipsises from its own middle, so the name stays visible. */
+.viewer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  min-width: 0;
+}
+
+/* The 20 px language monogram tile (Rune's leading mark): the mark at the file's left. */
+.viewer-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--muted-text);
+}
+
+.viewer-mark-text {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* A 4+-character mark (HTML, YAML) takes the smaller mono face to fit the tile. */
+.viewer-mark-text.is-small {
+  font-size: 7.5px;
+}
+
+/* An unrecognised file: the generic glyph tile, then the raw extension in small muted mono. */
+.viewer-file {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+}
+
+.viewer-extension {
+  color: var(--muted-text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .viewer-title {
@@ -90,6 +139,23 @@
 .viewer-name {
   color: var(--text);
   font-weight: 600;
+}
+
+/* Row 1's right end: the same 28 px icon ghosts the code block head uses. */
+.viewer-tools {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+/* The Search field, once opened: its own full-width row under row 1, where the old header's
+   permanent field sat. */
+.viewer-search-row {
+  padding-top: 8px;
+}
+
+.viewer-search-row .viewer-goto {
+  width: 100%;
 }
 
 .viewer-goto {
@@ -185,8 +251,28 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 8px 14px 8px 18px;
-  border-bottom: 1px solid var(--hairline);
+  padding-top: 8px;
+}
+
+/* The compact fact at row 2's right (10L · 137B), spoken counts as its tooltip. */
+.viewer-facts {
+  margin-left: auto;
+  color: var(--muted-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.viewer-meta .code-action.is-icon,
+.viewer-meta .btn {
+  flex: none;
+}
+
+.viewer-meta .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 /* The same file as the page it describes (Markdown): a Code / Preview switch,
@@ -245,32 +331,9 @@
   padding: 18px 22px 48px;
 }
 
-.viewer-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--hover);
-  color: var(--text-2);
-  font-size: 12px;
-}
-
 .viewer-chip.is-changed {
   background: color-mix(in srgb, var(--ok) 13%, transparent);
   color: var(--text);
-}
-
-.viewer-actions {
-  display: flex;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.viewer-actions .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .viewer-code {
@@ -403,13 +466,8 @@
 }
 
 @media (max-width: 640px) {
-  .viewer-head {
-    flex-wrap: wrap;
-  }
-
-  .viewer-goto {
-    order: 3;
-    width: 100%;
+  .viewer-meta .btn-small {
+    min-height: 36px;
   }
 }
 
