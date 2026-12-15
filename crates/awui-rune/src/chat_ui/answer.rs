@@ -19,6 +19,16 @@ pub(super) fn answer(s: &State, t: &Turn) -> El {
     let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running, Some(marks));
     let hover = t.id.clone();
     let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).child(body);
+    // How the answer ended, under its words: a user stop is a quiet pill, any other error word is
+    // the danger line (`Conversation.tsx` Answer: `stopped-pill` / `answer-error`).
+    if t.answer_error.as_deref() == Some("Stopped") {
+        col_ = col_.child(
+            el().key(format!("stopped-{}", t.id)).role("text").label("Stopped").mt(4.0).px(7.0).h(18.0).radius(8.0).fill(th.hover()).center()
+                .child(text("Stopped").font(rune::TextStyle::new(11.0, 400.0).lh(18.0)).color(th.muted)),
+        );
+    } else if let Some(error) = &t.answer_error {
+        col_ = col_.child(text(error.as_str()).key(format!("answer-error-{}", t.id)).mt(6.0).font(rune::TextStyle::new(13.0, 400.0).lh(18.0)).color(th.danger).wrap());
+    }
     if !t.answer_streaming && !t.answer.trim().is_empty() {
         let timing = s.source.iter().find(|web| web.id == t.id).and_then(crate::timeline_ui::turn_hover);
         if s.answer_hover.as_deref() == Some(t.id.as_str()) {
@@ -38,7 +48,33 @@ pub(super) fn answer(s: &State, t: &Turn) -> El {
                 .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) })),
         );
     }
+    if turn_end_retry(s, t) {
+        let id = t.id.clone();
+        col_ = col_.child(
+            el().key(format!("turn-retry-{}", t.id)).role("button").label("Retry: continue after the error").focusable(true).mt(6.0).h(32.0).px(10.0).gap(6.0).radius(10.0).center_y().hover(th.hover())
+                .on_press(rune::TxHandler::new(move |s: &mut State, _tx: &mut rune::Tx| {
+                    s.turn_retry_sent = Some(id.clone());
+                    s.continue_now();
+                }))
+                .child(icon("turn-retry-mark", icons::REFRESH, 13.0, th.text_2))
+                .child(text("Retry").font(rune::TextStyle::new(13.0, 400.0).lh(18.0)).color(th.text_2)),
+        );
+    }
     col_
+}
+
+/// The one Retry at a turn's end (`Conversation.tsx` `retryTurn` + `TurnEndRetry`): the last turn,
+/// idle and unasked, with a prompt, ending in an error the person can continue past — never a user
+/// stop, and never where a usage-limit stop already offers its own continue card.
+fn turn_end_retry(s: &State, t: &Turn) -> bool {
+    s.session.is_some()
+        && !s.working
+        && s.requests.is_empty()
+        && !t.prompt.is_empty()
+        && s.turns.last().is_some_and(|last| last.id == t.id)
+        && matches!(t.ending, Some(awui_view::turns::TurnEnding::Error { .. }))
+        && s.turn_retry_sent.as_deref() != Some(t.id.as_str())
+        && s.limit_stop().is_none()
 }
 
 /// The plan the agent proposed: a labelled card with the title large, the steps numbered, and the two

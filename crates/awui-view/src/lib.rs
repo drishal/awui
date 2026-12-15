@@ -80,6 +80,7 @@ pub mod job_progress;
 pub mod jobs;
 pub mod delegated_tasks;
 pub mod prompt_history;
+pub mod prompt_parts;
 pub mod strings;
 pub mod highlight;
 pub mod words;

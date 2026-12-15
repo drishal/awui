@@ -300,6 +300,8 @@ pub struct FileChange {
 pub struct Turn {
     pub id: String,
     pub prompt: String,
+    /// Who sent the prompt when it was not typed here (`agent`/`guest`); the web's source badge.
+    pub prompt_source: Option<String>,
     pub time: String,
     pub process: Option<Process>,
     /// The answer as Markdown; it streams in, so it can be unfinished.
@@ -311,6 +313,10 @@ pub struct Turn {
     /// The answer text is still streaming: its actions wait for the last token (the web's
     /// `!item.streaming`), not for the whole run to settle.
     pub answer_streaming: bool,
+    /// The answer row's own error word (`Stopped` included); the web draws it under the answer.
+    pub answer_error: Option<String>,
+    /// How the settled turn ended, as the web fold reads it; a live turn has none.
+    pub ending: Option<crate::turns::TurnEnding>,
 }
 
 /// What a request asks of the person.

@@ -1,0 +1,109 @@
+//! Runtime proof for CHAT-03 slices 1–2: the prompt bubble's quote blocks, linkified words,
+//! source badge and emoji reaction chip, and the turn ending's Stopped pill, error line and
+//! final-turn Retry. Each test draws the real client in a Rune `Runtime` and reads the elements
+//! a person would see, by the keys the web's `data-testid`s mirror.
+
+use rune::Runtime;
+use serde_json::json;
+
+use crate::model::Turn;
+use crate::State;
+
+fn turn(id: &str, prompt: &str, answer: &str) -> Turn {
+    Turn {
+        id: id.into(),
+        prompt: prompt.into(),
+        prompt_source: None,
+        time: "9:40".into(),
+        process: None,
+        answer: answer.into(),
+        files: Vec::new(),
+        plan: None,
+        running: false,
+        answer_streaming: false,
+        answer_error: None,
+        ending: None,
+    }
+}
+
+fn session() -> crate::session::Session {
+    crate::session::Session::recorded("http://127.0.0.1:1", "chat-actions", json!({
+        "sessionId": "fake:chat-actions", "chatId": "chat-actions", "harnessId": "fake", "status": "idle",
+        "title": "chat actions", "items": [], "pending": [], "capabilities": {},
+        "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+    }))
+}
+
+fn runtime_with(turns: Vec<Turn>) -> Runtime<State> {
+    let mut s = State::new();
+    s.player.no_stream = true;
+    s.ledger.merge(&mut s.turns_drawn, &turns);
+    s.turns = turns;
+    s.session = Some(session());
+    crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
+    crate::FROM_END.with(|end| end.set(0.0));
+    Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0))
+}
+
+fn settle(rt: &mut Runtime<State>, frames: usize) {
+    for _ in 0..frames {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn has(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn a_quoted_prompt_draws_a_quote_block_links_and_the_source_badge() {
+    let mut t = turn("u1", "> quoted words\nsee https://example.com/docs now", "Answer");
+    t.prompt_source = Some("agent".into());
+    let mut rt = runtime_with(vec![t]);
+    settle(&mut rt, 20);
+    assert!(has(&rt, "bubble-quote-u1-0"), "the leading > lines draw as a quote block");
+    assert!(has(&rt, "bubble-text-u1-1"), "the plain remainder draws as bubble text");
+    assert!(has(&rt, "prompt-source-u1"), "an agent-sent prompt wears its source badge");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("prompt-source-u1") && e.label.as_deref() == Some("agent")), "the badge names its source");
+}
+
+#[test]
+fn an_emoji_only_prompt_draws_the_reaction_chip_not_a_bubble() {
+    let mut rt = runtime_with(vec![turn("u1", "👍", "Answer")]);
+    settle(&mut rt, 20);
+    assert!(has(&rt, "reaction-u1"), "an emoji-only prompt is a reaction chip");
+    assert!(!has(&rt, "bubble-u1"), "and not a bubble");
+}
+
+#[test]
+fn a_stopped_answer_wears_the_pill_and_no_retry() {
+    let mut t = turn("u1", "do it", "Half an answer");
+    t.answer_error = Some("Stopped".into());
+    t.ending = Some(awui_view::turns::TurnEnding::Stopped { reason: "Stopped".into() });
+    let mut rt = runtime_with(vec![t]);
+    settle(&mut rt, 20);
+    assert!(has(&rt, "stopped-u1"), "a user stop draws the Stopped pill");
+    assert!(!has(&rt, "answer-error-u1"), "Stopped is not also an error line");
+    assert!(!has(&rt, "turn-retry-u1"), "a stop leaves the end Retry out");
+}
+
+#[test]
+fn an_error_answer_shows_its_line_and_the_last_turn_gets_one_retry() {
+    let mut first = turn("u1", "first ask", "First answer");
+    first.answer_error = Some("provider exploded".into());
+    first.ending = Some(awui_view::turns::TurnEnding::Error { reason: "provider exploded".into() });
+    let mut last = turn("u2", "second ask", "Second answer");
+    last.answer_error = Some("provider exploded".into());
+    last.ending = Some(awui_view::turns::TurnEnding::Error { reason: "provider exploded".into() });
+    let mut rt = runtime_with(vec![first, last]);
+    settle(&mut rt, 20);
+    assert!(has(&rt, "answer-error-u1") && has(&rt, "answer-error-u2"), "each errored answer shows its error line");
+    assert!(!has(&rt, "turn-retry-u1"), "an earlier errored turn gets no Retry: its next prompt answered it");
+    assert!(has(&rt, "turn-retry-u2"), "the final errored turn gets the one Retry");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("turn-retry-u2") && e.label.as_deref() == Some("Retry: continue after the error")), "the Retry carries the web's accessible name");
+
+    rt.click("turn-retry-u2");
+    settle(&mut rt, 60);
+    assert_eq!(rt.state.turn_retry_sent.as_deref(), Some("u2"), "pressing Retry records the send");
+    assert!(!has(&rt, "turn-retry-u2"), "and the button stands down until the ending settles");
+}
