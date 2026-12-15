@@ -163,6 +163,10 @@ fn a_narrow_header_keeps_context_and_menu_in_stored_order() {
     let ctx = rect(&rt, "head-tool-context");
     let menu = rect(&rt, "head-tool-menu");
     assert!(ctx[0] < menu[0], "default narrow order keeps context before menu");
+    // The kept tools stay inside the header: pushed past its right edge they would lie over
+    // the context rail, where two buttons share the point and either can take the press.
+    let header = rect(&rt, "chat-header");
+    assert!(menu[0] + menu[2] <= header[0] + header[2], "tools end inside the header: menu {menu:?} header {header:?}");
     let (x, y) = centre(ctx);
     rt.pointer_down(x, y);
     rt.pointer_move(menu[0] + menu[2] / 2.0 + 20.0, y);
