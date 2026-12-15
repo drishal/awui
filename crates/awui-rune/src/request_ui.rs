@@ -48,6 +48,9 @@ pub struct Drafts {
     pub form_source: HashMap<String, FormSource>,
     /// The last answered request's fold line, until it sinks away (2.6 s as the web holds it).
     pub folded: Option<(awui_view::approval_fold::FoldedRequest, f64)>,
+    /// The front request whose card already took the focus once (`autoFocus` in the web): a card keeps
+    /// the focus it was given until the next request comes forward, never stealing it back each frame.
+    pub focused: Option<String>,
 }
 
 impl Drafts {
@@ -60,6 +63,7 @@ impl Drafts {
         self.forms.retain(|id, _| ids.contains(id.as_str()));
         self.checks.retain(|id, _| ids.contains(id.as_str()));
         self.form_source.retain(|id, _| ids.contains(id.as_str()));
+        if self.focused.as_ref().is_some_and(|id| !ids.contains(id.as_str())) { self.focused = None; }
         if self.folded.as_ref().is_some_and(|(_, at)| now - at >= 2.6) { self.folded = None; }
     }
 
@@ -72,6 +76,41 @@ impl Drafts {
             edit
         })
     }
+}
+
+/// Move the focus to a new front request's first control, once per request (`autoFocus` in the web:
+/// Approve for an approval, the recommended choice for a question), so the keys the card answers work
+/// from the moment it arrives. The composer gives its focus up while the card holds it, and takes it
+/// back when the last card leaves, as the palette does. Text, editor and form cards focus their own
+/// field instead, so they take no button here.
+pub fn focus_front(s: &mut State, tx: &mut rune::Tx) {
+    let Some(r) = s.requests.first().cloned() else {
+        if s.request_drafts.focused.take().is_some() { s.draft.focused = true; }
+        return;
+    };
+    if s.request_drafts.focused.as_deref() == Some(r.id.as_str()) { return; }
+    s.request_drafts.focused = Some(r.id.clone());
+    let target = match &r.kind {
+        RequestKind::Approval => Some("btn-approve".to_string()),
+        RequestKind::Question { choices } => Some(format!("choice-{}", first_choice_index(&r, choices))),
+        _ => None,
+    };
+    if let Some(target) = target {
+        s.draft.focused = false;
+        tx.focus_when_shown(target, true);
+    }
+}
+
+/// The choice a question card focuses on arrival: the first recommended one, else the first (`ChoiceList`'s `first`).
+fn first_choice_index(r: &Request, choices: &[String]) -> usize {
+    let request = awui_view::turns::InteractionRequest {
+        id: r.id.clone(),
+        kind: "select".into(),
+        title: r.title.clone(),
+        options: Some(choices.to_vec()),
+        extra: serde_json::Map::from_iter([("optionDetails".into(), serde_json::json!(r.details))]),
+    };
+    awui_view::questions::choices_of(&request).iter().position(|c| c.recommended).unwrap_or(0)
 }
 
 /// The typed value the submit button sends; secrets never route through the transcript once sent.

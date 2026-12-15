@@ -52,6 +52,8 @@ mod classic_identity_proof;
 #[cfg(test)]
 mod header_tools_tests;
 #[cfg(test)]
+mod request_keys_tests;
+#[cfg(test)]
 mod file_viewer_tests;
 #[cfg(test)]
 mod code_actions_tests;
@@ -3005,6 +3007,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= prompt_ui::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     s.request_data();
+    request_ui::focus_front(s, tx);
     if !s.form_rx.is_empty() || s.request_drafts.folded.is_some() { tx.wake_after(Duration::from_millis(50)); changed = true; }
     // The picker's two background answers: a saved model-prefs map replaces the local one, and only
     // the newest refresh seq may settle its spinner (a late reply after a newer click is dropped).
@@ -4814,6 +4817,23 @@ fn main() {
             }),
             ("ask", |s| {
                 s.load_fixture("ask");
+            }),
+            // Two and three approvals waiting: the front card alone, its sheets behind it, the count in its strip.
+            ("approval-queued-1", |s| {
+                s.load_fixture("ask");
+                let mut second = fixture::approval();
+                second.id = "q2".into();
+                second.title = "Allow tool: write".into();
+                s.requests.push(second);
+            }),
+            ("approval-queued", |s| {
+                s.load_fixture("ask");
+                for (id, title) in [("q2", "Allow tool: write"), ("q3", "Allow tool: bash")] {
+                    let mut next = fixture::approval();
+                    next.id = id.into();
+                    next.title = title.into();
+                    s.requests.push(next);
+                }
             }),
             // Every human answer: the masked secret, the optional denial note, the native form,
             // an answered card's folded line, and Stop wired to the run. The theatre piece is the

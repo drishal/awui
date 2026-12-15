@@ -45,7 +45,7 @@ pub(super) fn settled_row(s: &State, id: &str, body: &str, approved: bool, _i: u
 /// approval", the wait, Stop), the question in 16 px, what it is about in mono, and its answers. The
 /// card carries one slow light round its edge, the only thing left moving while a person is the
 /// bottleneck.
-pub fn request_card(s: &State, r: &Request) -> El {
+pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
     let th = &s.theme;
     let id = r.id.clone();
     // A question's "(1/2)" rides in the status line as a chip ("1 of 2"), off the question itself.
@@ -53,7 +53,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
         RequestKind::Question { .. } | RequestKind::Text { .. } | RequestKind::Editor | RequestKind::Form => awui_view::questions::split_step(&r.title),
         RequestKind::Approval => awui_view::questions::SplitStep { text: r.title.clone(), step: None },
     };
-    let head = row()
+    let mut head = row()
         .key("req-strip")
         .w_full()
         .min_h(22.0)
@@ -66,16 +66,25 @@ pub fn request_card(s: &State, r: &Request) -> El {
                 RequestKind::Question { .. } | RequestKind::Text { .. } | RequestKind::Editor | RequestKind::Form => "Waiting for your answer",
             })
             .font(TextStyleHelper::strip())
-            .color(th.warn),
+            .color(th.warn)
+            .truncate()
+            .min_w(0.0),
         )
         .children(split.step.as_ref().map(|step| {
             // `.approval-chip`: a quiet pill on the hover wash.
             row().key("req-step").px(7.0).py(1.0).radius(999.0).fill(th.hover())
                 .child(text(step.as_str()).font(rune::TextStyle::new(11.0, 600.0).lh(15.0)).color(th.text_2))
         }))
-        .child(text(format!("{}s", r.waited)).font(theme::label()).color(th.muted))
-        .child(el().grow(1.0))
-        .child(
+        .child(text(format!("{}s", r.waited)).font(theme::label()).color(th.muted));
+    // The queue count (`2 more`) takes the free space before Stop (`.approval-more`); with none queued,
+    // the space still stands where Stop would otherwise sit against the wait.
+    head = head.child(el().grow(1.0));
+    if let Some(more) = awui_view::approval::more_label(pending) {
+        head = head
+            .child(text(more).key("req-more").font(rune::TextStyle::new(12.0, 500.0).lh(16.0)).color(th.muted))
+            .child(el().w(8.0));
+    }
+    head = head.child(
             row()
                 .key("req-stop")
                 .role("button")
@@ -145,11 +154,13 @@ pub fn request_card(s: &State, r: &Request) -> El {
                     };
                     st.fold_answer_with(&d, crate::session::Answer::Deny);
                     st.answer_request(&d, answer);
-                }))
+                }).on_key(decision_key(0)))
+                // Approve takes the focus when the card arrives (the web's `autoFocus`, moved there by
+                // `request_ui::focus_front`), so the first arrow press trades places with Deny.
                 .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| {
                     st.fold_answer_with(&a, crate::session::Answer::Approve);
                     st.answer_request(&a, crate::session::Answer::Approve);
-                }));
+                }).on_key(decision_key(1)));
             if reason_visible {
                 col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
             } else {
@@ -194,7 +205,7 @@ pub fn request_card(s: &State, r: &Request) -> El {
         (0.17, th.warn.alpha(0.0)),
         (1.0, th.warn.alpha(0.0)),
     ];
-    el()
+    let card = el()
         .key(format!("req-{}", r.id))
         .w_full()
         .max_w(chat_col(s))
@@ -205,7 +216,49 @@ pub fn request_card(s: &State, r: &Request) -> El {
         .shadow(12.0, 40.0, th.bg.alpha(0.55))
         .child(el().w_full().radius(15.0).clip_rounded(15.0).fill(th.dock()).child(body))
         .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    // Queued requests stand behind the front card (`.approval-stack.behind-N::before/::after`): one sheet
+    // lifted 7 px at 96% for a second request, a fainter second at 13 px and 92% for a third or more.
+    // Only the front card is drawn; the sheets say how much waits behind it, and the strip counts it.
+    match awui_view::approval::queue_depth(pending) {
+        0 => card,
+        depth => {
+            let mut stack = col().key(format!("req-stack-{}", r.id)).w_full().max_w(chat_col(s));
+            if depth > 1 {
+                stack = stack.child(sheet(th, 0.92, -13.0).opacity(0.7).key(format!("req-sheet-2-{}", r.id)));
+            }
+            stack.child(sheet(th, 0.96, -7.0).key(format!("req-sheet-1-{}", r.id))).child(card)
+        }
+    }
+}
+
+/// One queued sheet behind the front card: the card's own face and radius, lifted and shrunk from its
+/// top edge (`transform-origin: top center`), painted behind the card it stands for.
+fn sheet(th: &Theme, scale: f32, lift: f32) -> El {
+    el()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .radius(16.0)
+        .fill(th.card())
+        .border(1.0, th.hairline())
+        .shadow(12.0, 40.0, th.bg.alpha(0.55))
+        .origin(0.5, 0.0)
+        .scale(scale)
+        .offset(0.0, lift)
+}
+
+/// An arrow on a decision button (`moveDecision`): any arrow hands the focus to the other decision.
+/// The handler lives on the two buttons, so the denial note's field keeps its arrows while it is typed
+/// in, and a modified arrow (⌃⌘⌥) never moves focus.
+fn decision_key(at: usize) -> impl Fn(&mut State, &rune::KeyEvent, &mut rune::Tx) -> bool {
+    move |_st: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+        if k.mods.ctrl || k.mods.cmd || k.mods.alt { return false; }
+        if !matches!(k.key, rune::Key::Up | rune::Key::Down | rune::Key::Left | rune::Key::Right) { return false; }
+        let Some(next) = awui_view::approval::next_decision(Some(at), 2) else { return false; };
+        tx.focus(if next == 0 { "btn-deny" } else { "btn-approve" }, true);
+        true
+    }
 }
 
 /// One option as the web's `.choice` draws it: a numbered key tile (1-9 pick it), the label in 14/600 with a

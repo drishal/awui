@@ -44,8 +44,10 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
         .pt(SCRIM_H)
         .items_center()
         .linear_gradient(0.0, [(0.0, bg), (solid, bg), (1.0, bg.alpha(0.0))]);
-    for r in &s.requests {
-        dock = dock.child(crate::chat_ui::request_card(s, r)).child(el().h(8.0));
+    // One card at a time, as the web's stack draws it: the front request's card, with the queued
+    // depth behind it and its count in the strip. Answering it brings the next one forward.
+    if let Some(first) = s.requests.first() {
+        dock = dock.child(crate::chat_ui::request_card(s, first, s.requests.len())).child(el().h(8.0));
     }
     // The answered card's quiet last moment above the composer (ApprovalFolded), leaving on its own clock.
     if let Some((folded, _)) = &s.request_drafts.folded {
