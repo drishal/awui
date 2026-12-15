@@ -19,7 +19,51 @@ pub(crate) struct Controls {
     pub hover_tab: Option<usize>,
 }
 
+/// The tab chords the web answers anywhere (`shortcuts.ts`): Ctrl+[ / Ctrl+] step between the
+/// shown chats (stopping at either end), Ctrl+W closes the shown tab (a native window gets the
+/// key a browser keeps), and Alt+Shift+T reopens the last closed tab. Shared by the global key
+/// handler and the composer's: a focused editor takes its command chords before the global
+/// handler runs, and the web's capture listener answers from the composer too.
+pub(crate) fn global_tab_chord(s: &mut State, key: &KeyEvent) -> bool {
+    if !key.mods.alt && !key.mods.shift && key.is_command('[') {
+        s.step_tab(-1);
+        return true;
+    }
+    if !key.mods.alt && !key.mods.shift && key.is_command(']') {
+        s.step_tab(1);
+        return true;
+    }
+    if !key.mods.alt && !key.mods.shift && key.is_command('w') && !s.tabs.is_empty() {
+        let at = s.active_tab;
+        s.close_tab(at);
+        return true;
+    }
+    if key.mods.alt && key.mods.shift && !key.mods.ctrl && !key.mods.cmd
+        && (key.is_command('t') || matches!(&key.key, rune::Key::Text(t) if t.eq_ignore_ascii_case("t")))
+        && s.tab_lifecycle.has_closed_tab() {
+        s.reopen_closed_tab();
+        return true;
+    }
+    false
+}
+
 impl State {
+    /// Whether a tab step from the shown tab lands inside the strip (the palette Back/Forward rows' moment).
+    pub(crate) fn has_tab_step(&self, step: i32) -> bool {
+        let target = self.tab_lifecycle.active_index() as i32 + step;
+        target >= 0 && (target as usize) < self.tab_lifecycle.state.tabs.len()
+    }
+
+    /// Show the tab `step` places from the shown one, when there is one (Ctrl+[ / Ctrl+], the web's
+    /// visit step): tabs are stepped in strip order here, stopping at either end.
+    pub(crate) fn step_tab(&mut self, step: i32) {
+        let target = self.tab_lifecycle.active_index() as i32 + step;
+        if target >= 0 && (target as usize) < self.tab_lifecycle.state.tabs.len() {
+            let index = target as usize;
+            self.activate_tab(index);
+        }
+    }
+
     pub(crate) fn activate_tab(&mut self, index: usize) {
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
@@ -304,8 +348,11 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
         .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
             s.tab_controls.hover_tab = inside.then_some(index);
         })
-        .on_key(|s: &mut State, key: &KeyEvent, tx: &mut rune::Tx| {
-            // Escape lets go of a drag without dropping it (the web strip's key handler).
+        .on_key(move |s: &mut State, key: &KeyEvent, tx: &mut rune::Tx| {
+            // The web strip's key map (`TabStrip.tsx`'s onKey), on the focused tab: Escape lets go
+            // of a drag without dropping it; Alt+Shift+arrows reorder it inside its group with focus
+            // staying on it; plain arrows and Home/End only move focus (wrapping); Enter or Space
+            // opens it; Delete/Backspace closes it (a pinned tab stays), focus landing where it stood.
             if key.key == rune::Key::Escape && s.tab_controls.drag.is_some() {
                 s.tab_controls.drag = None;
                 s.tab_controls.drag_keys.clear();
@@ -313,7 +360,35 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
                 tx.cancel_pointer();
                 return true;
             }
-            false
+            let len = s.tab_lifecycle.state.tabs.len();
+            if len == 0 || index >= len { return false; }
+            let last = len - 1;
+            if key.mods.alt && key.mods.shift && !key.mods.ctrl && !key.mods.cmd && matches!(key.key, rune::Key::Left | rune::Key::Right) {
+                let step = if key.key == rune::Key::Right { 1 } else { -1 };
+                let tab_key = s.tab_lifecycle.state.tabs[index].key.clone();
+                s.tab_lifecycle.moved(index, step);
+                s.sync_tab_projection();
+                s.tab_lifecycle.save(&mut s.prefs);
+                let at = s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == tab_key).unwrap_or(index);
+                tx.focus(format!("tab-{at}"), true);
+                return true;
+            }
+            match key.key {
+                rune::Key::Right => { tx.focus(format!("tab-{}", if index == last { 0 } else { index + 1 }), true); true }
+                rune::Key::Left => { tx.focus(format!("tab-{}", if index == 0 { last } else { index - 1 }), true); true }
+                rune::Key::Home => { tx.focus("tab-0", true); true }
+                rune::Key::End => { tx.focus(format!("tab-{last}"), true); true }
+                rune::Key::Enter => { s.activate_tab(index); true }
+                rune::Key::Text(ref t) if t.as_str() == " " => { s.activate_tab(index); true }
+                rune::Key::Delete | rune::Key::Backspace => {
+                    if s.tab_lifecycle.state.tabs[index].pinned == Some(true) { return true; }
+                    s.close_tab(index);
+                    let len = s.tab_lifecycle.state.tabs.len();
+                    if len > 0 { tx.focus(format!("tab-{}", index.min(len - 1)), true); }
+                    true
+                }
+                _ => false,
+            }
         });
     if lifted {
         // The lifted face (`.session-tab.is-lifted`): card, floating shadow, 1.02x, above its neighbours.

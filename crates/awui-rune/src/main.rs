@@ -178,6 +178,8 @@ mod tab_browser;
 mod tab_drag_tests;
 #[cfg(test)]
 mod tab_marks_tests;
+#[cfg(test)]
+mod tab_keys_tests;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;
@@ -3891,6 +3893,9 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if key.is_command('/') {
                 s.shortcuts_open = !s.shortcuts_open;
+                return true;
+            }
+            if crate::tab_browser::global_tab_chord(s, key) {
                 return true;
             }
             false

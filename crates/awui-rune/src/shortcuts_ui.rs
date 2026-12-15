@@ -25,6 +25,19 @@ const GROUPS: &[(&str, &[Entry])] = &[
         ],
     ),
     (
+        "Tabs",
+        &[
+            Entry(&[&["\u{2190}"], &["\u{2192}"], &["Home"], &["End"]], "Move focus between tabs"),
+            Entry(&[&["Enter"]], "Open the focused tab"),
+            Entry(&[&["Alt", "Shift", "\u{2190}"], &["Alt", "Shift", "\u{2192}"]], "Move the focused tab left or right (inside its group, pinned or not)"),
+            Entry(&[&["Delete"]], "Close the focused tab (a pinned one stays)"),
+            Entry(&[&["Ctrl", "["]], "Show the previous tab"),
+            Entry(&[&["Ctrl", "]"]], "Show the next tab"),
+            Entry(&[&["Ctrl", "W"]], "Close the shown tab"),
+            Entry(&[&["Alt", "Shift", "T"]], "Reopen the last closed tab"),
+        ],
+    ),
+    (
         "Composer",
         &[Entry(&[&["Enter"]], "Send (while the agent works: steer)")],
     ),
