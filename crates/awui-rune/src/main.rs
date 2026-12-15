@@ -5613,6 +5613,12 @@ fn main() {
             ("file-preview", code_ui::scene_preview),
             ("file-image", code_ui::scene_image),
             ("file-marked", code_ui::scene_marked),
+            ("file-marked-dark", |s| { code_ui::scene_marked(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("file-marked-light", |s| { code_ui::scene_marked(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("file-goto-dark2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("file-goto-light2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("project-search-dark", |s| { crate::project_search_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("project-search-light", |s| { crate::project_search_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("file-binary", code_ui::scene_binary),
             ("project-search", crate::project_search_ui::scene),
             ("review", |s| {
