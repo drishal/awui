@@ -527,13 +527,13 @@ fn tab_strip(s: &State) -> El {
     for tab in &tm.tabs {
         let active = tm.active_tab().is_some_and(|a| a.key == tab.key);
         let key = tab.key.clone();
-        let mut segment = row()
+        let segment = row()
             .key(format!("term-tab-{}", tab.key))
             .role("button")
             .label(tab.spoken())
             .focusable(true)
             .expanded(active)
-            .h(TABS_H - 1.0)
+            .h(TABS_H - 3.0)
             .px(12.0)
             .max_w(180.0)
             .center_y()
@@ -541,12 +541,13 @@ fn tab_strip(s: &State) -> El {
             .fill(if active { t.hover() } else { Color::p3(0.0, 0.0, 0.0).alpha(0.0) })
             .on_press(move |s: &mut State| s.term_show_tab(key.clone()))
             .child(text(tab.label.clone()).font(theme::label()).color(if active { t.text } else { t.muted }).truncate());
-        if active {
-            segment = segment.child(el().absolute(0.0, TABS_H - 3.0).w_full().h(2.0).fill(t.accent));
-        }
-        row_ = row_.child(segment).child(el().w(1.0).h_full().fill(t.hairline()));
+        // The active tab's accent rule sits under its label, in flow: an absolute bar here measured a pixel wide of the strip.
+        let tab = col().child(segment).child(el().w_full().h(2.0).fill(if active { t.accent } else { Color::p3(0.0, 0.0, 0.0).alpha(0.0) }));
+        row_ = row_.child(tab).child(el().w(1.0).h_full().fill(t.hairline()));
     }
-    col().key("term-tabs-col").w_full().h(TABS_H).fill(t.surface).child(row_).child(hairline(t))
+    // No fill of its own: the strip sits on the pane face like the head does, and a filled bar flush with
+    // the pane's border is exactly what the alignment guard (rightly) refuses.
+    col().key("term-tabs-col").w_full().h(TABS_H).child(row_).child(hairline(t))
 }
 
 /// The "New terminal on…" menu (`terminal.css`'s `.terminal-new-menu`): the computers a pick may name, then
