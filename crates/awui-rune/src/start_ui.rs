@@ -173,6 +173,90 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
     })
 }
 
+/// The harness chip (`HarnessMenu`'s chip): the agent's own mark in its hue, its name, then a chevron. A
+/// harness with no mark (an ACP agent) wears its initial in the same 16 px tile. Opening it tints the face
+/// with the same hue, so the choice reads as the agent's, not as a generic pill.
+fn harness_chip(s: &State) -> El {
+    let t = &s.theme;
+    let harness = s.start.harnesses.iter().find(|h| h.id == s.start.harness);
+    let name = s.start_harness_name();
+    let open = s.start.menu.as_deref() == Some("agent");
+    let hue = harness.map_or(t.muted, |h| crate::harness_mark::accent(t, &h.accent));
+    let ink = theme::srgb_mix(hue, t.text, 0.20);
+    let mut mark = el().key("start-agent-mark").size(16.0, 16.0);
+    mark = match harness.and_then(|h| crate::harness_mark::mark(&h.id)) {
+        Some(pixels) => mark.pixels_fit(&pixels, rune::SurfaceFit::Fit).pixels_tint(ink),
+        None => mark.center().child(text(name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default()).font(TextStyle::new(10.5, 600.0).lh(14.0)).color(ink)),
+    };
+    row()
+        .key("start-agent")
+        .role("button")
+        .label(name.clone())
+        .focusable(true)
+        .expanded(open)
+        .h(32.0)
+        .px(8.0)
+        .gap(7.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if open { theme::srgb_mix(t.active(), hue, 0.15) } else { t.hover() })
+        .hover(theme::srgb_mix(t.active(), hue, 0.15))
+        .max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 })
+        .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("agent")).then(|| "agent".into()); s.close_pops(); })
+        .child(mark)
+        .child(text(name).font(theme::small()).color(t.text).truncate().max_w(200.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
+}
+
+/// One harness row (`HarnessMenu`'s option): its mark in its hue, its name, the reason it cannot be picked or
+/// its version, and a check on the current one. A blocked row is dimmed, disabled and presses nothing.
+fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El {
+    let t = &s.theme;
+    let current = h.id == s.start.harness;
+    let blocked = !h.available;
+    let hue = crate::harness_mark::accent(t, &h.accent);
+    let ink = theme::srgb_mix(hue, t.text, 0.20);
+    let mut mark = el().key("mark").size(17.0, 17.0);
+    mark = match crate::harness_mark::mark(&h.id) {
+        Some(pixels) => mark.pixels_fit(&pixels, rune::SurfaceFit::Fit).pixels_tint(ink),
+        None => mark.center().child(text(h.display_name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default()).font(TextStyle::new(11.0, 600.0).lh(14.0)).color(ink)),
+    };
+    let meta = if blocked { h.reason.clone().unwrap_or_else(|| "Not available".into()) } else { h.version.clone().or_else(|| h.version_detail.clone()).unwrap_or_default() };
+    let id = h.id.clone();
+    let mut row = row()
+        .key(format!("start-agent-{index}"))
+        .role("menuitem")
+        .label(h.display_name.clone())
+        .focusable(!blocked)
+        .w_full()
+        .min_h(36.0)
+        .px(8.0)
+        .gap(9.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
+        .hover(if blocked { Color::TRANSPARENT } else { t.hover() });
+    row = if blocked { row.disabled(true).opacity(0.55) } else { row.on_press(move |s: &mut State| harness_pick(s, id.clone(), String::new())) };
+    row.child(mark)
+        .child(text(h.display_name.clone()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }).truncate())
+        .child(el().grow(1.0).min_w(0.0))
+        .child(if meta.is_empty() { el() } else { text(meta).font(theme::label()).color(t.muted).truncate().max_w(120.0) })
+        .child(if current { icon("check", icons::CHECK, 14.0, t.accent) } else { el().w(14.0) })
+}
+
+/// The harness menu's listbox: an "Agent" head and every harness the server knows, blocked ones included.
+fn harness_menu(s: &State) -> Option<El> {
+    if s.start.menu.as_deref() != Some("agent") { return None; }
+    let t = &s.theme;
+    let popup = crate::menus_ui::popup(t, "start-agent-menu", "start-agent", 330.0).padding(6.0).on_escape(|s: &mut State, _tx: &mut rune::Tx| { s.start.menu = None; s.draft.focused = true; });
+    let mut list = col().key("start-agent-list").w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(text("Agent").font(theme::label()).color(t.muted).px(8.0).pt(6.0).pb(4.0));
+    for (index, harness) in s.start.harnesses.iter().enumerate() {
+        list = list.child(harness_option(s, harness, index));
+    }
+    Some(popup.child(list))
+}
+
 /// A menu of the real server-provided options; no extra harness, level or permission is invented offline.
 fn config_menu(s: &State, menu: &str, anchor: &str, entries: Vec<(String, String, String)>, current: &str, pick: fn(&mut State, String, String)) -> Option<El> {
     if s.start.menu.as_deref() != Some(menu) { return None; }
@@ -203,8 +287,7 @@ fn permission_pick(s: &mut State, key: String, _name: String) {
 }
 
 fn menus(s: &State, layer: &mut Vec<El>) -> El {
-    let harnesses: Vec<(String, String, String)> = s.start.harnesses.iter().map(|h| (h.id.clone(), h.display_name.clone(), if h.available { h.accent.clone() } else { h.reason.clone().unwrap_or_else(|| "Not available".into()) })).collect();
-    if let Some(menu) = config_menu(s, "agent", "start-agent", harnesses, &s.start.harness, harness_pick) { layer.push(menu); }
+    if let Some(menu) = harness_menu(s) { layer.push(menu); }
     crate::remote_ui::target_menu(s, layer);
     // The model and primary-role chips open the shared searchable picker (picker_ui.rs), not a flat list.
     if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Start) {
@@ -292,7 +375,7 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if !s.start.catalog.agents.is_empty() {
         controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
     }
-    controls = controls.child(start_choice(s, "agent", s.start_harness_name(), "agent", t.text));
+    controls = controls.child(harness_chip(s));
     if s.start.harnesses.iter().find(|h| h.id == s.start.harness).is_some_and(|h| h.capabilities.supports_model_selection) && !s.start.catalog.models.is_empty() {
         controls = controls.child(start_choice(s, "model", s.start.model_name.clone(), "model", t.muted));
     }
@@ -882,6 +965,52 @@ mod tests {
         assert_eq!(s.start.harness, "pi");
         assert_eq!(s.start.error.as_deref(), Some("Install it first"));
         assert!(s.start_rx.is_none());
+    }
+
+    /// The start view plus its overlay layer, so an open menu is clickable and inspectable.
+    fn start_runtime(s: State) -> rune::Runtime<State> {
+        rune::Runtime::new(s, |s, _cx| {
+            let mut layer = Vec::new();
+            let mut root = col().w_full().h_full().child(view(s, &mut layer));
+            for menu in layer { root = root.child(menu); }
+            root
+        }, (1200.0, 900.0), rune::Env::new(true, 1.0))
+    }
+
+    #[test]
+    fn the_harness_chip_wears_its_mark_and_the_menu_names_each_harnesss_state() {
+        let mut s = State::new();
+        scene(&mut s);
+        let mut claude = fixture_harness();
+        claude.id = "claude".into();
+        claude.display_name = "Claude Code".into();
+        claude.accent = "orange".into();
+        claude.version = Some("2.1.0".into());
+        let mut codex = fixture_harness();
+        codex.id = "codex".into();
+        codex.display_name = "Codex".into();
+        codex.available = false;
+        codex.reason = Some("Codex is not signed in".into());
+        s.start.harnesses = vec![fixture_harness(), claude, codex];
+        let mut rt = start_runtime(s);
+        rt.frame(0.0);
+        let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-agent")).expect("the harness chip is drawn");
+        assert_eq!(chip.rect[3], 32.0, "the chip is a composer pill");
+        let mark = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-agent-mark")).expect("the chip wears the harness's own mark");
+        assert_eq!((mark.rect[2], mark.rect[3]), (16.0, 16.0));
+        assert!(mark.rect[0] > chip.rect[0] && mark.rect[0] - chip.rect[0] < 20.0, "the mark leads the name inside the chip's inset");
+
+        rt.click("start-agent");
+        rt.frame(0.0);
+        let labels: Vec<Option<String>> = rt.elements().into_iter().filter(|e| e.role == "menuitem").map(|e| e.label).collect();
+        assert_eq!(labels, vec![Some("Pi".into()), Some("Claude Code".into()), Some("Codex".into())], "the list keeps the server's own order and names");
+        let blocked = rt.elements().into_iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some("Codex")).expect("the blocked row");
+        assert!(blocked.disabled, "a harness that cannot start is dimmed and presses nothing");
+
+        rt.click_by_role("menuitem", "Claude Code");
+        rt.frame(0.0);
+        assert_eq!(rt.state.start.harness, "claude", "choosing a row picks that harness");
+        assert!(rt.state.start.menu.is_none(), "the menu closes on the pick");
     }
 
     #[test]

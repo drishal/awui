@@ -34,6 +34,22 @@ pub fn mark(harness_id: &str) -> Option<Pixels> {
     })
 }
 
+/// A harness's hue from the server's accent token (`HarnessStatus.accent`), as this theme has it. The web's
+/// `--rare` and `--brown` have no Rune token, so they borrow the nearest hue the theme does have.
+pub(crate) fn accent(t: &crate::theme::Theme, token: &str) -> rune::Color {
+    match token {
+        "link" => t.link,
+        "thinking" => t.thinking,
+        "orange" => t.orange,
+        "info" => t.info,
+        "ok" => t.ok,
+        "rare" => crate::theme::srgb_mix(t.warn, t.text, 0.1),
+        "brown" => crate::theme::srgb_mix(t.orange, t.text_2, 0.4),
+        "accent" => t.accent,
+        _ => t.muted,
+    }
+}
+
 /// A PNG as white pixels with its own alpha, whatever colour type it was saved in.
 fn decode_alpha_mask(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
