@@ -134,9 +134,13 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
             Some(_) => seg_kind_stack(s, steps),
         });
     }
-    head = head.child(text(label).key("label").font(theme::heading()).color(th.text));
+    if !label.is_empty() {
+        head = head.child(text(label).key("label").font(theme::heading()).color(th.text));
+    }
     if count > 0 {
-        head = head.child(text(format!("·  Used {} {}", count, if count == 1 { "tool" } else { "tools" })).key("count").font(theme::small()).color(th.muted));
+        // A later settled stretch carries no duration word, and no dot before its counts either.
+        let words = format!("Used {} {}", count, if count == 1 { "tool" } else { "tools" });
+        head = head.child(text(if label.is_empty() { words } else { format!("·  {words}") }).key("count").font(theme::small()).color(th.muted));
     }
     head = head.child(el().key("spacer").grow(1.0));
     if p.live && segment.map_or(true, |n| n >= split_segments(&p.steps, p.live).len() - 1) {

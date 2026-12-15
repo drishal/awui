@@ -4087,8 +4087,47 @@ fn scene_chat_actions(s: &mut State, light: bool) {
     s.opinions_version = 1;
     if light {
         s.theme = theme::Theme::light();
-        s.kit = kit_for(&s.theme);
+    } else {
+        s.theme = theme::Theme::dark();
     }
+    s.kit = kit_for(&s.theme);
+}
+
+/// CHAT-01a's still: one chat holding the transcript rows this lane ports — a thought with code in
+/// its preview, an interim reply between its work stretches, work after the answer, a model-switch
+/// separator over the next prompt, and settled/waiting request rows (the denied one opened).
+fn scene_chat_items(s: &mut State, light: bool) {
+    s.player.no_stream = true;
+    let snapshot = r#"{
+        "chatId":"chat-items","sessionId":"fake:chat-items","harnessId":"fake","status":"idle","title":"Transcript rows",
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"capabilities":{},
+        "items":[
+            {"kind":"user","id":"u1","text":"Fix the cache and prove it","at":1000},
+            {"kind":"tool","id":"t1","name":"read","category":"read","status":"done","args":"{}","paths":["src/cache.ts"],"output":"export const key = 42;","at":1200,"endedAt":1800},
+            {"kind":"assistant","id":"a1","text":"First part done — the key missed on deploy.\n\nNow fixing and testing.","thinking":"Checking the cache key in `src/cache.ts` first.\nSecond thought line with more detail.","streaming":false,"at":1800,"endedAt":3200},
+            {"kind":"tool","id":"t2","name":"bash","category":"command","status":"done","args":"{}","summary":"npm test","output":"5 passed","at":3300,"endedAt":4000},
+            {"kind":"assistant","id":"a2","text":"All fixed.\n\nThe key now includes the deploy id.","thinking":"","streaming":false,"model":"sonnet-5","at":4000,"endedAt":4600},
+            {"kind":"tool","id":"t3","name":"read","category":"read","status":"done","args":"{}","paths":["src/net.ts"],"output":"export function bind() {}","at":4700,"endedAt":5200},
+            {"kind":"user","id":"u2","text":"And the docs?","at":10000},
+            {"kind":"tool","id":"t4","name":"read","category":"read","status":"done","args":"{}","paths":["README.md"],"output":"awui readme","at":10200,"endedAt":10600},
+            {"kind":"request","id":"rq2","at":10700,"outcome":"Denied","denialReason":"too broad — docs later","request":{"id":"rq2","kind":"confirm","title":"Allow tool: write docs/guide.md","message":"The agent wants to write the guide."}},
+            {"kind":"request","id":"rq1","at":10800,"request":{"id":"rq1","kind":"confirm","title":"Allow tool: run the formatter","message":"The agent wants to format the tree."}},
+            {"kind":"assistant","id":"a3","text":"Docs noted.\n\nI will write them next, after the formatter question.","thinking":"","streaming":false,"model":"opus-5","at":11200,"endedAt":12000}
+        ],"pending":[]}"#;
+    s.load_record(snapshot);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-items", serde_json::from_str(snapshot).unwrap_or_else(|_| serde_json::json!({}))));
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake")];
+    s.model_options = vec![("sonnet-5".into(), "Sonnet 5".into(), String::new()), ("opus-5".into(), "Opus 5.5".into(), String::new())];
+    // The stretches, the thought and the denied request stand open, as a reader left them.
+    for key in ["proc-process-u1-0-seg0", "proc-process-u1-0-seg1", "thought-a1-thought", "proc-process-u2-1", "request-rq2"] {
+        s.open.insert(key.to_string());
+    }
+    if light {
+        s.theme = theme::Theme::light();
+    } else {
+        s.theme = theme::Theme::dark();
+    }
+    s.kit = kit_for(&s.theme);
 }
 
 /// The assistant Markdown still: raw HTML as text, a lone tilde that does not strike, safe and
@@ -4491,6 +4530,10 @@ fn main() {
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
             ("classic-harness", scene_classic_harness),
+            ("chat-items", |s| scene_chat_items(s, false)),
+            ("chat-items-light", |s| scene_chat_items(s, true)),
+            ("chat-items-top", |s| { scene_chat_items(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
+            ("chat-items-top-light", |s| { scene_chat_items(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-actions", |s| scene_chat_actions(s, false)),
             ("chat-actions-top", |s| { scene_chat_actions(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-actions-top-light", |s| { scene_chat_actions(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
