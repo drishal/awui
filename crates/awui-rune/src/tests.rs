@@ -1,6 +1,21 @@
 use std::io::{Read, Write};
 use super::*;
 
+
+/// A unified fixture starts with no demo session owning a live reader or a visible run.
+pub(crate) fn prepare_standard_fixture(s: &mut State) {
+    s.prefs.set_flag("unifiedNavigation", true);
+    s.start.busy = false;
+    s.start.pending = None;
+    s.working = false;
+    s.turns.clear();
+    s.session = None;
+    s.tab_lifecycle = Default::default();
+    s.tab_rows.clear();
+    s.opening = None;
+    s.apply_listing(&s.sessions.clone());
+    unified_sidebar::refresh_places(s, 1.0);
+}
 fn fixture(chat_id: &str, queue: awui_api::QueueState) -> State {
     fixture_at("http://127.0.0.1:1", chat_id, queue)
 }
@@ -58,9 +73,21 @@ fn unified_categories_match_web_order_and_each_fold_is_persistent() {
     let mut s = State::new();
     let folder = std::env::temp_dir().join(format!("awui-rune-fold-test-{}", std::process::id()));
     s.prefs = crate::prefs::Prefs::at(folder.join("prefs.json"));
-    scene_session_nav(&mut s, "browse");
+    s.sessions.sessions = (0..6).map(|i| awui_view::session_groups::ProjectSession {
+        id: format!("fake:{i}"), harness_id: "fake".into(), workspace_id: "w".into(), title: format!("Chat {i}"), inbox: Some(true), updated_at: Some("2026-07-13T12:00:00Z".into()), ..Default::default()
+    }).collect();
+    for (i, id) in [(1, "asking"), (2, "running"), (3, "settled"), (5, "snoozed")] {
+        match id {
+            "asking" => s.sessions.sessions[i].asking = Some(true),
+            "running" => s.sessions.sessions[i].status = Some(awui_client::ChatStatus::Running),
+            "settled" => s.sessions.sessions[i].settled = Some(true),
+            _ => s.sessions.sessions[i].snoozed_until = Some(9_999_999_999_999),
+        }
+    }
+    s.sessions.sessions[0].pinned = Some(true);
+    prepare_standard_fixture(&mut s);
     let heads = || sidebar_ui::unified_items(&s).into_iter().filter_map(|i| match i { sidebar_ui::UnifiedItem::Head(name, _) => Some(name), _ => None }).collect::<Vec<_>>();
-    assert_eq!(heads(), ["Pinned", "Needs you", "Working", "Done", "Idle"]);
+    assert_eq!(heads(), ["Pinned", "Needs you", "Working", "Done", "Idle", "Snoozed"]);
     assert!(!sidebar_ui::section_open(&s, "inboxDoneOpen"));
     assert!(!sidebar_ui::section_open(&s, "inboxSnoozedOpen"));
     for (key, _) in sidebar_ui::UNIFIED_FOLD_KEYS {
@@ -294,14 +321,18 @@ fn unified_options_group_paginate_focus_and_return_to_classic() {
     let mut s = State::new();
     let temp = std::env::temp_dir().join(format!("awui-rune-unified-options-{}", std::process::id()));
     s.prefs = crate::prefs::Prefs::at(temp.join("prefs.json"));
-    s.prefs.set_flag("unifiedSessions", true);
-    s.sessions.sessions = (0..42).map(|i| awui_view::session_groups::ProjectSession { id: format!("fresh-{i}"), harness_id: "fake".into(), workspace_id: if i % 2 == 0 { "alpha".into() } else { "beta".into() }, title: format!("done-{i}"), inbox: Some(true), settled: Some(true), updated_at: Some("2026-12-13T12:00:00Z".into()), ..Default::default() }).collect();
-    s.apply_listing(&s.sessions.clone());
-    s.opening = None;
+    s.sessions.sessions = (0..33).map(|i| awui_view::session_groups::ProjectSession {
+        id: format!("done-{i}"), harness_id: "fake".into(), workspace_id: if i % 2 == 0 { "alpha".into() } else { "beta".into() },
+        title: format!("Done {i}"), inbox: Some(true), settled: Some(true), updated_at: Some("2026-12-13T12:00:00Z".into()), ..Default::default()
+    }).collect();
+    s.sessions.sessions.insert(0, awui_view::session_groups::ProjectSession { id: "alpha-open".into(), harness_id: "fake".into(), workspace_id: "alpha".into(), title: "Open project row".into(), inbox: Some(true), updated_at: Some("2026-12-13T12:00:00Z".into()), ..Default::default() });
+    prepare_standard_fixture(&mut s);
     s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(true));
     assert!(sidebar_ui::unified_items(&s).iter().any(|item| matches!(item, sidebar_ui::UnifiedItem::Project(_, _))));
     s.nav.project_folds.insert("alpha".into());
-    assert!(sidebar_ui::unified_items(&s).iter().all(|item| !matches!(item, sidebar_ui::UnifiedItem::Session(row) if row % 2 == 0)));
+    assert!(!sidebar_ui::unified_items(&s).iter().any(|item| matches!(item, sidebar_ui::UnifiedItem::Session(row) if s.rows[*row].id == "alpha-open")), "the project fold hides its open row");
+    s.nav.project_folds.remove("alpha");
+    assert!(sidebar_ui::unified_items(&s).iter().any(|item| matches!(item, sidebar_ui::UnifiedItem::Session(row) if s.rows[*row].id == "alpha-open")), "reopening restores that row without losing it from the grouped list");
     s.nav.unified_options = true;
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
@@ -315,17 +346,18 @@ fn unified_options_group_paginate_focus_and_return_to_classic() {
     rt.frame(0.1);
     rt.state.prefs.set_flag("inboxDoneOpen", true);
     rt.click("unified-done-more");
-    assert_eq!(rt.state.done_limit, 40);
-    rt.update(|s, _| s.nav.unified_options = true);
+    assert_eq!(rt.state.done_limit, 32);
+    rt.update(|s, _| { s.nav.selecting = false; s.nav.unified_options = true; });
+    rt.frame(0.1);
     rt.click("inbox-classic");
-    assert!(!rt.state.prefs.flag("unifiedSessions"));
+    assert!(!rt.state.prefs.flag("unifiedNavigation"));
 }
 
 #[test]
 fn classic_recent_tails_and_pages_match_the_visible_sessions() {
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();
-    s.prefs.set_flag("unifiedSessions", false);
+    s.prefs.set_flag("unifiedNavigation", false);
     s.harnesses = vec![harness_fixture(true, "fake", "Fake")];
     s.nav.harness = "fake".into();
     s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/tmp/ws".into(), name: "WS".into(), direnv: None }];
@@ -426,7 +458,7 @@ fn a_lone_idle_list_doesnt_claim_a_pointless_section_head() {
     s.prefs = crate::prefs::Prefs::memory();
     s.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id: "idle@1".into(), harness_id: "fake".into(), workspace_id: "w".into(), title: "idle".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), inbox: Some(true), ..Default::default() }];
     s.rows = vec![session_nav::SessionNav::test_row(&s, &s.sessions.sessions[0])];
-    assert!(sidebar_ui::unified_items(&s).iter().all(|item| matches!(item, sidebar_ui::UnifiedItem::Session(_))));
+    assert!({ prepare_standard_fixture(&mut s); sidebar_ui::unified_items(&s) }.iter().all(|item| matches!(item, sidebar_ui::UnifiedItem::Session(_))));
 }
 #[test]
 fn an_open_named_harness_and_edit_rows_use_server_identity_and_relative_paths() {

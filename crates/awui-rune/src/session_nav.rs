@@ -10,6 +10,7 @@ use awui_view::session_groups::{GroupOptions, ProjectSession, SessionsOverview};
 use awui_view::sidebar_filter::{HideContext, HideGroup, QUICK_FILTERS, QuickFilter, apply_hidden, apply_quick, hide_counts, quick_counts};
 use awui_view::sidebar_view::SidebarView;
 use rune::TextEdit;
+use crate::unified_sidebar;
 use crate::{State, local_offset_ms, wall_ms};
 
 pub const FILTER_KEY: &str = "sidebarFilter";
@@ -63,6 +64,14 @@ pub struct SessionNav {
     pub hide: Vec<HideGroup>,
     pub project_focus: Option<String>,
     pub project_folds: HashSet<String>,
+    /// The unified list's held row identities and their displayed categories, compared by id.
+    pub unified_places: Vec<(String, String)>,
+    /// Hover delay protects the pointer from live status moves without suspending its preview clock.
+    pub unified_hover_since: Option<f64>,
+    /// Keyboard focus anywhere in the unified panel pins displayed places until focus leaves it.
+    pub unified_focus: bool,
+    /// The deliberate-mark signature whose last update took effect immediately.
+    pub unified_marks: String,
     pub recent_page: usize,
     pub row_menu: Option<usize>,
     pub selection: HashSet<String>,
@@ -79,7 +88,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
     }
 }
 
@@ -95,7 +104,7 @@ pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, 
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
-    if s.prefs.flag("unifiedSessions") && s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.hide.is_empty() && s.nav.query.text.is_empty() {
+    if unified_sidebar::enabled(s) && s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.hide.is_empty() && s.nav.query.text.is_empty() {
         return s.items.iter().filter_map(|item| match *item {
             crate::inbox::SidebarItem::GroupHead { group: group_index, count } => Some(ListItem::Group(group_index, count)),
             crate::inbox::SidebarItem::Session(row_index) => { let row = s.inbox.rows.get(row_index)?; s.rows.iter().position(|canonical| canonical.id == row.id).map(ListItem::Session) }
@@ -557,6 +566,7 @@ pub fn apply(s: &mut State, reply: Reply) {
                             apply_mark(session, &mark);
                         }
                     }
+                    unified_sidebar::note_marks(s, &ids);
                     rebuild(s);
                     s.nav.error = None;
                 }

@@ -259,7 +259,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(match s.nav.scope { crate::session_nav::Scope::Sessions => crate::browse_ui::dialog(s, cx.window_size()), crate::session_nav::Scope::Project => crate::project_search_ui::dialog(s, cx.window_size()) });
     }
     if s.nav.harness_menu { layer.push(crate::sidebar_ui::harness_menu(s)); }
-        if s.nav.unified_options { layer.push(crate::sidebar_ui::unified_options_menu(s)); }
+        if s.nav.unified_options { layer.push(crate::unified_sidebar::options_menu(s)); }
         if let Some(tab_overlay) = crate::tab_browser::overlays(s) { layer.push(tab_overlay); }
     if s.nav.filters_open { layer.push(crate::browse_ui::filters(s)); }
     if s.nav.view_menu { layer.push(crate::classic_sidebar::view_menu(s)); }
