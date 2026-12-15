@@ -62,7 +62,9 @@ fn text_rows(s: &State, label: Option<&str>, rows: Vec<(String, String)>) -> El 
 pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     let thumbs = call_item(s, t, c).and_then(|item| {
         let images = crate::image_store::tool_images(item);
-        crate::image_store::thumbs(s, &format!("call-{}", item.id), &images, crate::ui::chat_col(s))
+        // `.tool-images` sits inset like the body's own blocks, above them (8 px down, 12 px in).
+        crate::image_store::thumbs(s, &format!("call-{}", item.id), &images, crate::ui::chat_col(s), crate::image_store::Place::Tool)
+            .map(|strip| col().key("tool-images").w_full().pl(34.0).pr(12.0).pt(8.0).child(strip))
     });
     let inner = body_inner(s, t, c);
     match thumbs {

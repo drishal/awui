@@ -146,14 +146,14 @@ fn prompt(s: &State, t: &Turn) -> El {
     // how many the server no longer lists, exactly as the web's `bubble-images` does.
     let (images, image_count) = crate::image_store::prompt_images(s, &t.id);
     let mut stack = col().w_full().gap(4.0);
-    if let Some(thumbs) = crate::image_store::thumbs(s, &t.id, &images, chat_col(s)) { stack = stack.child(thumbs); }
+    if let Some(thumbs) = crate::image_store::thumbs(s, &t.id, &images, chat_col(s), crate::image_store::Place::Prompt) { stack = stack.child(thumbs); }
     if let Some(edit) = s.transcript.editing.as_ref().filter(|edit| edit.id == t.id) {
         stack = stack.child(bubble).child(prompt_editor(s, edit));
-        if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(count); }
+        if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(row().w_full().justify_end().child(count)); }
         return stack;
     }
     stack = stack.child(bubble);
-    if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(count); }
+    if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(row().w_full().justify_end().child(count)); }
     stack.child(meta)
 }
 
