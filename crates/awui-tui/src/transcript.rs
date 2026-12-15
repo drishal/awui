@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn the_answer_marker_does_not_clip_a_wide_markdown_document() {
-        let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false, answer_streaming: false };
+        let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None };
         let text = visible(&turn(&source, &HashSet::new(), 32, None, crate::icons::Set::Unicode).rows);
         assert!(text.contains("● Heading"), "{text}");
         assert!(text.lines().all(|line| crate::text::width(line) <= 32), "{text}");
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn process_rows_expose_kinds_and_a_failed_call_reason() {
         let source = Turn {
-            id: "turn".into(), prompt: "check the workspace".into(), time: String::new(), files: Vec::new(), plan: None, answer: String::new(), running: false, answer_streaming: false,
+            id: "turn".into(), prompt: "check the workspace".into(), time: String::new(), files: Vec::new(), plan: None, answer: String::new(), running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
             process: Some(awui_view::model::Process {
                 id: "process".into(), label: "Worked for 1s".into(), live: false,
                 steps: vec![

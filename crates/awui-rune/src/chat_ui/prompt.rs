@@ -17,17 +17,7 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
     let th = &s.theme;
     let branch = s.can_branch(t);
     let can_edit = branch && s.transcript.editing.is_none();
-    let bubble = row().key(format!("prompt-bubble-row-{}", t.id)).w_full().justify_end().child(
-        col()
-            .key(format!("bubble-{}", t.id))
-            .max_w(640.0)
-            .px(16.0)
-            .py(10.0)
-            .radius(14.0)
-            .fill(th.bubble())
-            .border(1.0, th.hairline_strong())
-            .child(text(t.prompt.as_str()).font(appearance_ui::scale_text(theme::body(), s.appearance.text_scale)).color(th.text).wrap()),
-    );
+    let bubble = row().key(format!("prompt-bubble-row-{}", t.id)).w_full().justify_end().child(prompt_bubble(s, t));
     let meta = row()
         .key(format!("meta-{}", t.id))
         .w_full()
@@ -35,6 +25,7 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
         .center_y()
         .gap(2.0)
         .child(text(t.time.as_str()).font(theme::label()).color(th.muted))
+        .children(t.prompt_source.as_ref().map(|source| source_badge(s, t, source)))
         .child(el().w(8.0))
         .children(branch.then(|| ghost_icon(format!("retry-{}", t.id), icons::UNDO, "Retry", th)
             .key(format!("retry-{}-handle-{}", t.id, s.retry_count(&t.id)))
@@ -57,6 +48,78 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
     stack = stack.child(bubble);
     if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(row().w_full().justify_end().child(count)); }
     stack.child(meta)
+}
+
+/// The prompt's bubble as the web draws it (`Conversation.tsx` PromptBubble): an emoji-only
+/// prompt is a small round reaction chip; otherwise leading-`>` lines are quote blocks with a
+/// left rule and the rest is plain text with its raw links underlined in the link colour.
+fn prompt_bubble(s: &State, t: &Turn) -> El {
+    let th = &s.theme;
+    let font = appearance_ui::scale_text(theme::body(), s.appearance.text_scale);
+    if awui_view::turns::is_emoji_only(&t.prompt) {
+        return col()
+            .key(format!("reaction-{}", t.id))
+            .role("text")
+            .label(t.prompt.trim().to_string())
+            .max_w(640.0)
+            .px(12.0)
+            .py(6.0)
+            .radius(999.0)
+            .fill(th.bubble())
+            .child(text(t.prompt.trim()).font(rune::TextStyle::new(20.0, 400.0).lh(24.0)).color(th.text));
+    }
+    let mut body = col().key(format!("bubble-{}", t.id)).max_w(640.0).px(16.0).py(10.0).radius(14.0).fill(th.bubble()).border(1.0, th.hairline_strong()).gap(6.0);
+    for (i, part) in awui_view::prompt_parts::quote_parts(&t.prompt).iter().enumerate() {
+        if part.quote {
+            body = body.child(
+                col().key(format!("bubble-quote-{}-{i}", t.id)).border_sides([0.0, 0.0, 0.0, 2.0], th.muted).pl(10.0).py(2.0)
+                    .child(text(part.text.as_str()).font(font).color(th.text_2).wrap()),
+            );
+        } else {
+            body = body.child(linkified_text(s, t, part, i, font));
+        }
+    }
+    body
+}
+
+/// Plain prompt text with its valid raw links in the link colour, underlined (`LinkifiedText`).
+/// Rune's rich spans carry no press of their own, so the link colour is the affordance here.
+fn linkified_text(s: &State, t: &Turn, part: &awui_view::prompt_parts::PromptPart, i: usize, font: rune::TextStyle) -> El {
+    use awui_view::prompt_parts::PromptSegment;
+    let th = &s.theme;
+    let segments = awui_view::prompt_parts::linkified(&part.text);
+    if segments.iter().all(|segment| matches!(segment, PromptSegment::Text(_))) {
+        return text(part.text.as_str()).key(format!("bubble-text-{}-{i}", t.id)).font(font).color(th.text).wrap();
+    }
+    let mut spans = Vec::new();
+    let mut at = 0usize;
+    for segment in &segments {
+        match segment {
+            PromptSegment::Text(shown) => at += shown.len(),
+            PromptSegment::Url { shown, .. } => {
+                spans.push(rune::Span::new(at, at + shown.len()).color(th.link).underline(th.link));
+                at += shown.len();
+            }
+        }
+    }
+    rune::rich(part.text.as_str(), spans).key(format!("bubble-text-{}-{i}", t.id)).font(font).color(th.text).wrap()
+}
+
+/// Provenance beside the time: a prompt another agent (`agent`) or a guest link (`guest`) sent,
+/// not one typed here (`.prompt-source`: a 999 px pill, 1 px border, 11 px muted words).
+fn source_badge(s: &State, t: &Turn, source: &str) -> El {
+    let th = &s.theme;
+    el()
+        .key(format!("prompt-source-{}", t.id))
+        .role("text")
+        .label(source.to_string())
+        .ml(4.0)
+        .px(7.0)
+        .py(1.0)
+        .radius(999.0)
+        .border(1.0, th.hairline())
+        .center()
+        .child(text(source.to_string()).font(rune::TextStyle::new(11.0, 400.0).lh(14.0)).color(th.muted))
 }
 
 /// A 32 px ghost button with a 16 px mark (`.ghost-icon`: 8 px radius, a hover wash).

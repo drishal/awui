@@ -23,7 +23,7 @@ fn turn(id: &str, prompt: &str, answer: &str) -> Turn {
         files: Vec::new(),
         plan: None,
         running: false,
-        answer_streaming: false,
+        answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
     }
 }
 

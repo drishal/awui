@@ -35,6 +35,8 @@ mod polish_start_tests;
 mod agents_runtime_tests;
 #[cfg(test)]
 mod reading_tools_tests;
+#[cfg(test)]
+mod chat_actions_tests;
 mod settings_rest_tests;
 mod appearance_tests;
 mod appearance_scene;
@@ -468,6 +470,8 @@ struct State {
     /// Which tool call's complete retained output the full-output sheet names.
     output_full: Option<String>,
     turn_menu: Option<(bool, String)>,
+    /// The turn whose end-Retry was already pressed, until its ending settles (the web disables it then).
+    turn_retry_sent: Option<String>,
     pending_open_url: Option<String>,
     /// Review reads are per chat and edit set: another chat never inherits their threads.
     review_chat: Option<String>,
@@ -811,7 +815,7 @@ impl State {
             term_rx: None,
             usage_rx: None,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
-            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
+            side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
             file_open: None,
             main_width_for_panes: 0.0,
             pane_drawn: [0.0; 5],
@@ -1627,7 +1631,7 @@ impl State {
     /// A demo alone uses the old local animation; no server transcript is fabricated in a live chat.
     fn promote_demo_queue(&mut self, next: &awui_api::QueueState) {
         let Some(removed) = self.queued.iter().find(|q| !next.steering.contains(&q.text) && !next.follow_up.contains(&q.text)).cloned() else { return };
-        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false });
+        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None });
     }
 
     /// Preserve the outgoing tab's stream before changing the foreground view.
@@ -2156,6 +2160,13 @@ impl State {
         }
     }
 
+    /// Forget a pressed end-Retry once its turn no longer ends in error (it ran, or settled).
+    fn clear_turn_retry_if_settled(&mut self) {
+        if self.turn_retry_sent.as_deref().is_some_and(|id| !self.turns.iter().any(|t| t.id == id && matches!(t.ending, Some(awui_view::turns::TurnEnding::Error { .. })))) {
+            self.turn_retry_sent = None;
+        }
+    }
+
     /// Send the continue prompt now (`CONTINUE_TEXT`), which also clears an appointment the server held.
     fn continue_now(&mut self) {
         let now = self.now;
@@ -2380,6 +2391,7 @@ impl State {
         self.queue = folded.queue;
         self.queued = queue_ui::rows(&self.queue);
         self.context_data = Some(context_details::ContextData::from_value(&session.value, &self.draft.text, self.wall_now()));
+        self.clear_turn_retry_if_settled();
         self.read_config();
     }
 
@@ -2682,6 +2694,7 @@ impl State {
         let folded = fold::fold(&serde_json::from_str(json).expect("a recorded chat is JSON"));
         self.ledger.merge(&mut self.turns_drawn, &folded.turns);
         self.turns = folded.turns;
+        self.clear_turn_retry_if_settled();
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
         self.background_jobs = folded.jobs.clone();
@@ -2725,6 +2738,7 @@ impl State {
             find: find_ui::version(self),
             images_version: self.images.version(),
             code_actions,
+            retry_sent: self.turn_retry_sent.as_deref(),
         }
     }
 

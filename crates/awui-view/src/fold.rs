@@ -227,9 +227,12 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         let text = string_at(item, "text");
         if text.ends_with('\n') { bounded(text, MAX_THOUGHT) } else { format!("{}\n", bounded(text, MAX_THOUGHT)) }
     }).unwrap_or_default();
+    let answer_error = answer_item.and_then(|item| item.get("error")).and_then(Value::as_str).filter(|error| !error.is_empty()).map(str::to_string)
+        .or_else(|| web.and_then(|turn| turn.answer.as_ref()).and_then(|answer| answer.error.clone()).filter(|error| !error.is_empty()));
     Turn {
         id,
         prompt: prompt.map_or_else(String::new, |item| string_at(item, "text").to_string()),
+        prompt_source: prompt.and_then(|item| item.get("source")).and_then(Value::as_str).filter(|source| !source.is_empty()).map(str::to_string),
         time: prompt.map(clock).unwrap_or_default(),
         process,
         answer,
@@ -243,6 +246,8 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         plan,
         running,
         answer_streaming,
+        answer_error,
+        ending: web.and_then(|turn| turn.ending.clone()),
     }
 }
 
