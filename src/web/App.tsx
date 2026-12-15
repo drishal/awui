@@ -765,12 +765,16 @@ export function App() {
 
   /** Swap a whole surface only while nothing on it streams. The marker class leaves when the transition ends. */
   const surfaceSwap = (action: () => void) => {
+    // Leaving the start screen for a chat, the dock card glides in from the hero card's box (the start
+    // screen leaves it behind): a view transition photographs the swap and would hide that glide, so
+    // this swap commits plain and the card's own spring carries it.
+    const leavingStart = document.querySelector(".composer.is-hero > .composer-card") !== null;
     const transition = viewTransition(() => {
       flushSync(() => {
         setViewSwap(true);
         action();
       });
-    }, { busy: surfaceStreams() });
+    }, { busy: surfaceStreams() || leavingStart });
     if (!transition) {
       setViewSwap(false);
       return;
@@ -1021,6 +1025,9 @@ export function App() {
 
   /** Show the start screen: no chat on screen; the open tabs stay, none active. Nothing starts until a send. */
   const showStart = () => {
+    // The dock's box travels with the swap, as newTab's does: the start form lands from where the dock was.
+    const oldCard = document.querySelector<HTMLElement>(".chat-body > .composer > .composer-card");
+    handoff("start-card", oldCard ? boxOf(oldCard) : null);
     leaveRoom();
     rememberShown();
     setStartSeed(null);

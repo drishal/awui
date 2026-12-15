@@ -163,19 +163,26 @@ export function StartScreen({
     return () => observer.disconnect();
   }, [glideResize]);
 
-  // While held, remember where the box and the words are, and hand those places to the chat when the screen goes.
-  // Measured on each render, not in the cleanup: by then the swap has already moved things.
+  // Remember where the box (and, while held, the words) are, and hand those places to the chat when the
+  // screen goes: the dock glides from the hero card's box whether the send is held mid-flight or the
+  // person simply goes back to an open tab. Measured on each render, not in the cleanup: by then the
+  // swap has already moved things.
   const left = useRef<{ card: Box | null; words: Box | null; text: string } | null>(null);
   useLayoutEffect(() => {
-    if (!landing) {
-      left.current = null;
-      return;
-    }
     // `boxOf` takes a press give back out (measure.ts): the card can still be easing from the click that sent it,
     // and the dock must start where the box lays out, not where it happens to be painted.
     const cardBox = card.current ? boxOf(card.current) : null;
+    const cardCopy = cardBox ? { left: cardBox.left, top: cardBox.top, width: cardBox.width, height: cardBox.height } : null;
+    if (!landing) {
+      // Mid-glide the painted box is the flight's, not the layout's (the glide animates the height too):
+      // recording it would hand the next swap a box from halfway through this one. Keep the settled box.
+      if (!card.current?.classList.contains("is-landing")) {
+        left.current = cardCopy ? { card: cardCopy, words: null, text: "" } : null;
+      }
+      return;
+    }
     const wordBox = area.current ? boxOf(area.current) : null;
-    left.current = { card: cardBox ? { left: cardBox.left, top: cardBox.top, width: cardBox.width, height: cardBox.height } : null, words: wordBox ? { left: wordBox.left, top: wordBox.top, width: wordBox.width, height: wordBox.height } : null, text: landing.text };
+    left.current = { card: cardCopy, words: wordBox ? { left: wordBox.left, top: wordBox.top, width: wordBox.width, height: wordBox.height } : null, text: landing.text };
   });
   useLayoutEffect(
     () => () => {
