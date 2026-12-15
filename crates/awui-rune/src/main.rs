@@ -49,6 +49,8 @@ mod classic_sidebar_tests;
 mod classic_identity_proof;
 #[cfg(test)]
 mod header_tools_tests;
+#[cfg(test)]
+mod file_viewer_tests;
 
 mod fixture;
 mod header_tools;
@@ -249,8 +251,7 @@ struct Queued {
 struct FileRead {
     chat: Option<String>,
     seq: u64,
-    file: code_ui::FilePane,
-    truncated: bool,
+    result: Result<awui_client::FileView, String>,
 }
 
 /// One file or review pane at a time ensures every opener has a close and never overlaps the rail.
@@ -535,6 +536,8 @@ struct State {
     file_truncated: bool,
     /// The chat owning an outstanding file read; it gates both stale answers and refresh fetches.
     file_request_chat: Option<String>,
+    /// The viewer's Go to file search, Code/Preview toggle and image fetch.
+    file_viewer: code_ui::ViewerState,
     project_files: Option<Vec<String>>,
     files_rx: Option<std::sync::mpsc::Receiver<(u64, Option<Vec<String>>)>>,
     files_request: u64,
@@ -808,6 +811,7 @@ impl State {
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
             file_request_chat: None,
+            file_viewer: code_ui::ViewerState::default(),
             project_files: None,
             files_rx: None,
             files_request: 0,
@@ -887,7 +891,9 @@ impl State {
     }
 
     fn open_file(&mut self, path: &str, source: &str) {
+        code_ui::reset_for_file(self);
         self.file_open = Some(FileOpen::File(code_ui::FilePane::new(path, source)));
+        code_ui::apply_wrap_pref(self);
         self.ctx_open = false;
         self.file_truncated = false;
     }
@@ -918,6 +924,7 @@ impl State {
         self.file_request_chat = None;
         self.files_rx = None;
         self.project_files = None;
+        code_ui::reset_for_file(self);
     }
 
     fn read_file(&mut self, path: &str) {
@@ -929,12 +936,13 @@ impl State {
         self.files_rx = None;
         self.file_truncated = false;
         self.ctx_open = false;
+        code_ui::reset_for_file(self);
         let path_owned = path.to_owned();
-        self.file_open = Some(FileOpen::File(code_ui::FilePane::new(&path_owned, "")));
+        self.file_open = Some(FileOpen::File(code_ui::FilePane::pending(&path_owned)));
         let Some(session) = self.session.as_ref() else {
             // A fixture is text-only project input; no displayed path becomes a local read.
             let source = fixture::source(&path_owned).unwrap_or("");
-            self.file_open = Some(FileOpen::File(code_ui::FilePane::new(path, source)));
+            self.file_open = Some(FileOpen::File(code_ui::FilePane::new(&path_owned, source)));
             return;
         };
         let Some((client, workspace)) = session.file_client() else {
@@ -947,18 +955,8 @@ impl State {
         let chat = self.session.as_ref().map(|session| session.chat_id.clone());
         // Only the authenticated handle crosses the worker. Blocking HTTP never stalls drawing.
         std::thread::spawn(move || {
-            let _ = tx.send(match client.project_file(&workspace, &path_owned) {
-                Ok(value) => {
-                    let shown = value.get("path").and_then(|p| p.as_str()).unwrap_or("");
-                    let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                    FileRead { chat: chat.clone(), seq, file: code_ui::FilePane::new(shown, text), truncated: value.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false) }
-                }
-                Err(error) => {
-                    let mut file = code_ui::FilePane::new(&path_owned, "");
-                    file.fail(error.to_string());
-                    FileRead { chat, seq, file, truncated: false }
-                }
-            });
+            let result = client.project_file_view(&workspace, &path_owned).map_err(|error| error.to_string());
+            let _ = tx.send(FileRead { chat, seq, result });
         });
     }
     fn reopen_file(&mut self) {
@@ -1488,7 +1486,10 @@ impl State {
         self.file_rx = None;
         self.file_request_chat = None;
         self.file_request = self.file_request.wrapping_add(1);
-        self.file_open = Some(FileOpen::File(code_ui::FilePane::new("Open a file", "")));
+        code_ui::reset_for_file(self);
+        self.file_open = Some(FileOpen::File(code_ui::FilePane::pending("Open a file")));
+        // The Files browser lands in Go to file, as the web's viewer with no file does.
+        code_ui::show_search_field(self);
         self.files_request = self.files_request.wrapping_add(1);
         let seq = self.files_request;
         let Some(session) = self.session.as_ref() else {
@@ -1502,7 +1503,7 @@ impl State {
         let (tx, rx) = std::sync::mpsc::channel();
         self.files_rx = Some(rx);
         std::thread::spawn(move || {
-            let files = client.project_files(&workspace, "").ok().and_then(|v| v.get("files")?.as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).take(500).collect()));
+            let files = client.project_file_list(&workspace, "").ok().map(|list| list.files.into_iter().take(500).collect());
             let _ = tx.send((seq, files));
         });
     }
@@ -3126,8 +3127,19 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(rx) = &s.file_rx {
         if let Ok(read) = rx.try_recv() {
             if read.seq == s.file_request && read.chat == s.file_request_chat {
-                s.file_open = Some(FileOpen::File(read.file));
-                s.file_truncated = read.truncated;
+                match read.result {
+                    Ok(view) => {
+                        s.file_truncated = view.truncated;
+                        let path = view.path.clone();
+                        s.file_open = Some(FileOpen::File(code_ui::FilePane::from_view(view)));
+                        code_ui::file_loaded(s, &path);
+                    }
+                    Err(error) => {
+                        if let Some(FileOpen::File(file)) = s.file_open.as_mut() {
+                            file.fail(error);
+                        }
+                    }
+                }
             }
             s.file_rx = None;
             changed = true;
@@ -3136,6 +3148,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_millis(16));
         }
     }
+    changed |= code_ui::poll_viewer(s, tx);
 
     if let Some(rx) = &s.term_rx {
         match rx.try_recv() {
@@ -3688,6 +3701,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // The picture viewer owns Escape and the arrows while it is up (the web's lightbox keydown).
     if image_store::viewer_key(s, &key.key) { return true; }
+    if key.key == Key::Escape && s.file_viewer.search_open {
+        code_ui::close_search(s);
+        return true;
+    }
     match key.key {
         Key::Function(9) => {
             s.spike_open = !s.spike_open;
@@ -3707,6 +3724,10 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         _ => {
+            if key.is_command('p') {
+                code_ui::open_search(s);
+                return true;
+            }
             if key.is_command('k') {
                 if s.palette_open { palette_ui::close(s) } else { palette_ui::open(s) }
                 return true;
@@ -4640,6 +4661,13 @@ fn main() {
                 s.load_fixture("showcase");
                 s.open_file("src/theme.rs", include_str!("theme.rs"));
             }),
+            ("file-goto", code_ui::scene_goto),
+            ("file-goto-base16", |s| { code_ui::scene_goto(s); base16_ocean(s); }),
+            ("file-long-path", code_ui::scene_long_path),
+            ("file-unknown", code_ui::scene_unknown),
+            ("file-preview", code_ui::scene_preview),
+            ("file-image", code_ui::scene_image),
+            ("file-binary", code_ui::scene_binary),
             ("review", |s| {
                 s.review_scene();
                 s.open_review();

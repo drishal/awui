@@ -1,8 +1,11 @@
 //! Source and diff rendering behind one adapter: only this module names OpenCode code-view types.
 //! Awui keeps its own requests, model, chrome, icons and design tokens. No OpenCode source is vendored.
 
-use rune::{Color, El, Transition, col, el, row, text};
+use std::rc::Rc;
+
+use rune::{Align, Color, El, ScrollSpec, Side, Span, TextStyle, TextEdit, Transition, col, el, row, text};
 use rune_kit::diff::{DiffMode, FileDiff};
+use rune_kit::TextInput;
 
 use crate::model::{DiffKind, DiffRow, FileChange};
 use crate::theme::{self, Theme, srgb_mix};
@@ -12,16 +15,36 @@ use crate::State;
 pub(crate) struct FilePane {
     doc: opencode_code_view::CodeDocState,
     path: String,
+    view: Option<awui_client::FileView>,
+    failed: bool,
 }
 
 impl FilePane {
+    /// A fixture or demo source: the file view the server would have answered for it.
     pub(crate) fn new(path: impl Into<String>, source: &str) -> FilePane {
         let path = path.into();
-        let doc = opencode_code_view::CodeDocState::new(&path, source);
-        FilePane { doc, path }
+        let lines = if source.is_empty() { 0 } else { source.split('\n').count() as u64 - u64::from(source.ends_with('\n')) };
+        let view = awui_client::FileView { path: path.clone(), size: source.len() as u64, text: Some(source.to_string()), binary: false, truncated: false, lines };
+        FilePane::from_view(view)
+    }
+
+    /// The pane while its confined read is still in flight, or an empty "Open a file" browser.
+    pub(crate) fn pending(path: impl Into<String>) -> FilePane {
+        let path = path.into();
+        let doc = opencode_code_view::CodeDocState::new(&path, "");
+        FilePane { doc, path, view: None, failed: false }
+    }
+
+    pub(crate) fn from_view(view: awui_client::FileView) -> FilePane {
+        let source = if view.binary { "" } else { view.text.as_deref().unwrap_or("") };
+        let doc = opencode_code_view::CodeDocState::new(&view.path, source);
+        let path = view.path.clone();
+        FilePane { doc, path, view: Some(view), failed: false }
     }
 
     pub(crate) fn fail(&mut self, error: String) {
+        self.failed = true;
+        self.view = None;
         self.doc.set_failed("Could not open this file".to_string(), error);
     }
 
@@ -29,17 +52,368 @@ impl FilePane {
         &self.path
     }
 
-    fn metadata(&self) -> String {
-        let lines = self.doc.line_count();
-        let language = match self.path.rsplit('.').next() {
-            Some("rs") => "Rust",
-            Some("ts") => "TypeScript",
-            Some("tsx") => "TypeScript/React",
-            Some(_) => "Source",
-            None => "Plain text",
-        };
-        format!("{language} · {lines} lines · {} B", self.doc.size_bytes())
+    pub(crate) fn view(&self) -> Option<&awui_client::FileView> {
+        self.view.as_ref()
     }
+
+    pub(crate) fn wrap(&self) -> bool { self.doc.wrap() }
+
+    pub(crate) fn set_wrap(&mut self, wrap: bool) { self.doc.set_wrap(wrap); }
+}
+
+/// The language the highlighter itself recognizes for a path (`opencode_code_view::lang_for_path`
+/// is the one recognition table), mapped to the header's mark and full name. A language outside
+/// this short presentation map draws the generic file mark and its extension instead.
+fn language_mark(path: &str) -> Option<(&'static str, &'static str)> {
+    let language = opencode_code_view::lang_for_path(path)?;
+    Some(match language {
+        "markdown" | "mdx" => ("MD", "Markdown"),
+        "rust" => ("RS", "Rust"),
+        "typescript" => ("TS", "TypeScript"),
+        "tsx" => ("TS", "TypeScript React"),
+        "javascript" => ("JS", "JavaScript"),
+        "jsx" => ("JS", "JavaScript React"),
+        "python" => ("PY", "Python"),
+        "json" | "jsonc" | "jsonl" | "json5" => ("{}", "JSON"),
+        "css" | "scss" | "sass" | "less" => ("CSS", "CSS"),
+        "zsh" | "bash" | "shell" => ("SH", "Shell"),
+        "html" | "angular-html" => ("HTML", "HTML"),
+        "go" => ("GO", "Go"),
+        "nix" => ("NIX", "Nix"),
+        "yaml" | "yml" => ("YAML", "YAML"),
+        "c" => ("C", "C"),
+        "cpp" | "objective-cpp" => ("C++", "C++"),
+        "csharp" => ("C#", "C#"),
+        "java" => ("JAVA", "Java"),
+        "kotlin" | "kts" => ("KT", "Kotlin"),
+        "swift" => ("SWIFT", "Swift"),
+        "ruby" => ("RB", "Ruby"),
+        "php" => ("PHP", "PHP"),
+        "sql" => ("SQL", "SQL"),
+        "lua" => ("LUA", "Lua"),
+        "zig" => ("ZIG", "Zig"),
+        "xml" => ("XML", "XML"),
+        "vue" => ("VUE", "Vue"),
+        "svelte" => ("SVE", "Svelte"),
+        "dart" => ("DART", "Dart"),
+        "scala" => ("SC", "Scala"),
+        "r" => ("R", "R"),
+        "perl" => ("PL", "Perl"),
+        "clojure" => ("CLJ", "Clojure"),
+        "elixir" => ("EX", "Elixir"),
+        "erlang" => ("ERL", "Erlang"),
+        "haskell" => ("HS", "Haskell"),
+        "ocaml" => ("ML", "OCaml"),
+        "lisp" => ("LISP", "Lisp"),
+        "scheme" => ("SCM", "Scheme"),
+        "makefile" => ("MK", "Makefile"),
+        "dockerfile" => ("DK", "Dockerfile"),
+        "diff" => ("DIFF", "Diff"),
+        "graphql" => ("GQL", "GraphQL"),
+        "protobuf" => ("PB", "Protobuf"),
+        "powershell" => ("PS", "PowerShell"),
+        _ => return None,
+    })
+}
+
+/// The path's extension with its dot, lowercased, for the file the highlighter does not name by a mark.
+fn extension_of(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let (_, extension) = name.rsplit_once('.')?;
+    (!extension.is_empty()).then(|| format!(".{}", extension.to_ascii_lowercase()))
+}
+
+/// The leading mark in the header: a 20 px monogram tile for a recognized language, or the generic
+/// file glyph with the extension in muted mono. Its tooltip and accessible name carry the full name.
+fn leading_mark(s: &State, path: &str) -> El {
+    let t = &s.theme;
+    if let Some((mark, name)) = language_mark(path) {
+        let font = if mark.chars().count() > 3 { TextStyle::new(8.0, 700.0).lh(10.0).mono() } else { theme::monogram() };
+        return el().key("file-language").size(20.0, 20.0).radius(5.0).fill(t.surface_2).center().role("img").label(name).help(name)
+            .child(text(mark).font(font).color(t.muted).a11y_hidden());
+    }
+    let extension = extension_of(path);
+    let name = match &extension {
+        Some(extension) => format!("Plain text file, {extension}"),
+        None => "Plain text file".to_string(),
+    };
+    let mut mark = el().key("file-language").gap(5.0).center_y().role("img").label(name.clone()).help(name)
+        .child(el().key("file-language-tile").size(20.0, 20.0).radius(5.0).fill(t.surface_2).center().child(icon("glyph", icons::FILE, 12.0, t.muted)));
+    if let Some(extension) = extension {
+        mark = mark.child(text(extension.clone()).key("file-extension").font(TextStyle::new(10.0, 500.0).lh(14.0).mono()).color(t.muted).a11y_hidden());
+    }
+    mark
+}
+
+/// What the file viewer's header keeps beyond the open file: Go to file search, the Code/Preview
+/// toggle, and the bounded media fetch for an image preview.
+pub(crate) struct ViewerState {
+    pub(crate) goto: TextEdit,
+    goto_focused: bool,
+    /// The Search icon's field is open: inline in the header on a desk, a full-width row on a phone.
+    pub(crate) search_open: bool,
+    pub(crate) found: Vec<String>,
+    pub(crate) active: usize,
+    /// The result listbox under the field.
+    pub(crate) open: bool,
+    pub(crate) preview: bool,
+    pub(crate) media: Option<crate::image_store::Picture>,
+    pub(crate) media_path: Option<String>,
+    pub(crate) media_error: Option<String>,
+    /// The last icon-only copy: its button key, the frame time, and whether the clipboard accepted it.
+    pub(crate) copy: Option<(String, f64, bool)>,
+    requested: String,
+    due: Option<f64>,
+    seq: u64,
+    rx: Option<std::sync::mpsc::Receiver<(u64, Result<Vec<String>, String>)>>,
+    media_seq: u64,
+    media_rx: Option<std::sync::mpsc::Receiver<(u64, Result<crate::image_store::Picture, String>)>>,
+}
+
+impl Default for ViewerState {
+    fn default() -> Self {
+        ViewerState {
+            goto: TextEdit::new(""),
+            goto_focused: false,
+            search_open: false,
+            found: Vec::new(),
+            active: 0,
+            open: false,
+            preview: false,
+            media: None,
+            media_path: None,
+            media_error: None,
+            copy: None,
+            requested: String::new(),
+            due: None,
+            seq: 0,
+            rx: None,
+            media_seq: 0,
+            media_rx: None,
+        }
+    }
+}
+
+impl ViewerState {
+    /// Forget the previous file's preview, image bytes and search when another file opens or the pane closes.
+    pub(crate) fn reset_for_file(&mut self) {
+        self.preview = false;
+        self.media = None;
+        self.media_path = None;
+        self.media_error = None;
+        self.media_seq = self.media_seq.wrapping_add(1);
+        self.media_rx = None;
+        self.copy = None;
+        self.reset_search();
+    }
+
+    pub(crate) fn reset_search(&mut self) {
+        self.goto = TextEdit::new("");
+        self.goto_focused = false;
+        self.search_open = false;
+        self.found.clear();
+        self.active = 0;
+        self.open = false;
+        self.requested.clear();
+        self.due = None;
+        self.seq = self.seq.wrapping_add(1);
+        self.rx = None;
+    }
+}
+
+/// Show the Search icon's field and focus it. Opening it from no viewer first opens the file browser.
+pub(crate) fn open_search(s: &mut State) {
+    if !matches!(s.file_open, Some(crate::FileOpen::File(_))) {
+        s.open_file_list();
+    }
+    show_search_field(s);
+}
+
+/// The field alone, for an opener that already chose the pane (the Files browser lands in search).
+pub(crate) fn show_search_field(s: &mut State) {
+    s.file_viewer.search_open = true;
+    s.file_viewer.goto.focused = true;
+    s.file_viewer.goto_focused = true;
+}
+
+pub(crate) fn close_search(s: &mut State) {
+    s.file_viewer.reset_search();
+}
+
+fn toggle_search(s: &mut State) {
+    if s.file_viewer.search_open { close_search(s); } else { open_search(s); }
+}
+
+/// On a file that offers source, its wrap choice follows the device's one `codeWrap` preference.
+pub(crate) fn apply_wrap_pref(s: &mut State) {
+    let wrap = s.prefs.flag("codeWrap");
+    if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
+        file.set_wrap(wrap);
+    }
+}
+
+/// The pane's search, preview and media start fresh for every newly opened file.
+pub(crate) fn reset_for_file(s: &mut State) {
+    s.file_viewer.reset_for_file();
+}
+
+/// A search query changed: debounce the `/files?q=` read by 90 ms, as the web's GoToFile does.
+fn edit_goto(s: &mut State) {
+    let query = s.file_viewer.goto.text.trim().to_string();
+    s.file_viewer.search_open = true;
+    s.file_viewer.active = 0;
+    s.file_viewer.seq = s.file_viewer.seq.wrapping_add(1);
+    s.file_viewer.rx = None;
+    if query.is_empty() {
+        s.file_viewer.found.clear();
+        s.file_viewer.open = false;
+        s.file_viewer.requested.clear();
+        s.file_viewer.due = None;
+    } else {
+        s.file_viewer.open = true;
+        s.file_viewer.due = Some(s.now + 0.09);
+    }
+}
+
+fn step_goto(s: &mut State, step: i64, tx: &mut rune::Tx) -> bool {
+    if s.file_viewer.found.is_empty() {
+        return false;
+    }
+    let last = s.file_viewer.found.len() - 1;
+    let next = (s.file_viewer.active as i64 + step).clamp(0, last as i64) as usize;
+    s.file_viewer.active = next;
+    tx.scroll_into_view_in("file-goto-scroll", format!("file-goto-option-{next}"));
+    true
+}
+
+/// Pick one Go to file result and open exactly that project-relative path.
+pub(crate) fn pick_goto(s: &mut State, index: usize) {
+    let Some(path) = s.file_viewer.found.get(index).cloned() else { return };
+    s.file_viewer.reset_search();
+    s.read_file(&path);
+}
+
+/// Keys while the Go to file field has focus: arrows move the active row, Enter opens it, Escape clears the list.
+pub(crate) fn viewer_key(s: &mut State, key: &rune::Key, tx: &mut rune::Tx) -> bool {
+    match key {
+        rune::Key::Down => step_goto(s, 1, tx),
+        rune::Key::Up => step_goto(s, -1, tx),
+        rune::Key::Enter => {
+            if s.file_viewer.found.is_empty() {
+                return false;
+            }
+            let index = s.file_viewer.active.min(s.file_viewer.found.len() - 1);
+            pick_goto(s, index);
+            true
+        }
+        rune::Key::Escape => {
+            if !s.file_viewer.search_open {
+                return false;
+            }
+            s.file_viewer.reset_search();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A file's confined read landed: start its bounded image fetch when its extension names a raster preview kind.
+pub(crate) fn file_loaded(s: &mut State, path: &str) {
+    apply_wrap_pref(s);
+    s.file_viewer.preview = false;
+    s.file_viewer.media = None;
+    s.file_viewer.media_path = None;
+    s.file_viewer.media_error = None;
+    s.file_viewer.media_seq = s.file_viewer.media_seq.wrapping_add(1);
+    s.file_viewer.media_rx = None;
+    if !matches!(awui_view::preview::preview_kind(path), Some(awui_view::preview::PreviewKind::Image)) {
+        return;
+    }
+    let Some((client, workspace)) = s.session.as_ref().and_then(|session| session.file_client()) else { return };
+    let path_owned = path.to_string();
+    let seq = s.file_viewer.media_seq;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.file_viewer.media_path = Some(path_owned.clone());
+    s.file_viewer.media_rx = Some(rx);
+    std::thread::spawn(move || {
+        let result = client.project_media(&workspace, &path_owned).map_err(|error| error.to_string()).and_then(|bytes| crate::image_store::decode(&bytes));
+        let _ = tx.send((seq, result));
+    });
+}
+
+/// How long a viewer copy button shows its check or failure before returning to its own glyph.
+const VIEWER_COPY_HOLD_S: f64 = 1.2;
+
+/// Fold the viewer's search and image workers into state, and start a debounced search when due.
+pub(crate) fn poll_viewer(s: &mut State, tx: &mut rune::Tx) -> bool {
+    let mut changed = false;
+    if let Some(rx) = &s.file_viewer.rx {
+        match rx.try_recv() {
+            Ok((seq, result)) if seq == s.file_viewer.seq => {
+                s.file_viewer.found = result.unwrap_or_default().into_iter().take(12).collect();
+                s.file_viewer.active = 0;
+                s.file_viewer.open = !s.file_viewer.goto.text.trim().is_empty();
+                s.file_viewer.rx = None;
+                changed = true;
+            }
+            Ok(_) => { s.file_viewer.rx = None; }
+            Err(_) => { tx.wake_after(std::time::Duration::from_millis(16)); }
+        }
+    }
+    if let Some(rx) = &s.file_viewer.media_rx {
+        match rx.try_recv() {
+            Ok((seq, result)) if seq == s.file_viewer.media_seq => {
+                s.file_viewer.media_rx = None;
+                match result {
+                    Ok(picture) => { s.file_viewer.media = Some(picture); s.file_viewer.media_error = None; }
+                    Err(error) => { s.file_viewer.media = None; s.file_viewer.media_error = Some(error); }
+                }
+                changed = true;
+            }
+            Ok(_) => { s.file_viewer.media_rx = None; }
+            Err(_) => { tx.wake_after(std::time::Duration::from_millis(16)); }
+        }
+    }
+    if let Some((_, at, _)) = &s.file_viewer.copy {
+        if s.now - *at >= VIEWER_COPY_HOLD_S {
+            s.file_viewer.copy = None;
+            changed = true;
+        } else {
+            tx.wake_after(std::time::Duration::from_millis(25));
+        }
+    }
+    if s.file_viewer.rx.is_none() {
+        if let Some(due) = s.file_viewer.due {
+            if s.now >= due {
+                s.file_viewer.due = None;
+                let query = s.file_viewer.goto.text.trim().to_string();
+                if !query.is_empty() && query != s.file_viewer.requested {
+                    s.file_viewer.requested = query.clone();
+                    let seq = s.file_viewer.seq;
+                    if let Some((client, workspace)) = s.session.as_ref().and_then(|session| session.file_client()) {
+                        let (worker, rx) = std::sync::mpsc::channel();
+                        s.file_viewer.rx = Some(rx);
+                        std::thread::spawn(move || {
+                            let result = client.project_file_list(&workspace, &query).map(|list| list.files).map_err(|error| error.to_string());
+                            let _ = worker.send((seq, result));
+                        });
+                        tx.wake_after(std::time::Duration::from_millis(16));
+                    } else {
+                        // A fixture with no server filters the listing it already knows.
+                        let lowered = query.to_lowercase();
+                        let known = s.project_files.clone().unwrap_or_default();
+                        s.file_viewer.found = known.into_iter().filter(|path| path.to_lowercase().contains(&lowered)).take(12).collect();
+                        s.file_viewer.active = 0;
+                        s.file_viewer.open = !s.file_viewer.found.is_empty();
+                        changed = true;
+                    }
+                }
+            } else {
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+        }
+    }
+    changed
 }
 
 pub(crate) struct ReviewFile {
@@ -460,12 +834,22 @@ pub(crate) fn frame(t: &Theme, body: El) -> El {
     frame_kind(t, "side", body)
 }
 
+/// A document pane on a narrow window takes the whole window: a 420 px column beside a 390 px
+/// phone would sit past the right edge, clipping the viewer's own header controls.
+fn document_width() -> f32 {
+    if crate::ui::narrow() { root_width() } else { pane_width_kind("document") }
+}
+
+fn slot_width(kind: &str) -> f32 {
+    if kind == "document" { document_width() } else { pane_width_kind(kind) }
+}
+
 /// The slot is exactly the pane kind's width, with an 8 px well around a 12 px card (a work card, not a modal);
 /// the body inside takes the card's inner width, which is the slot less the well and the hairline.
 pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
     el()
         .key("file-slot")
-        .w(pane_width_kind(kind))
+        .w(slot_width(kind))
         .h_full()
         .padding(8.0)
         .fill(t.bg)
@@ -487,13 +871,13 @@ pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
 }
 
 /// The viewer occupies the same work slot as the context panel, with a centred 12px card inside.
-pub(crate) fn panel(s: &State) -> El {
-    let width = pane_width_kind(slot_kind(s)) - 18.0;
+pub(crate) fn panel(s: &State, layer: &mut Vec<El>) -> El {
+    let width = slot_width(slot_kind(s)) - 18.0;
     match s.file_open {
         Some(crate::FileOpen::Review) => review_panel(s, width),
         Some(crate::FileOpen::Github) => crate::github_ui::panel(s, width),
         Some(crate::FileOpen::Terminal) => crate::terminal_ui::panel(s, width),
-        _ => file_panel(s, width),
+        _ => file_panel(s, width, layer),
     }
 }
 
@@ -504,11 +888,269 @@ fn head(t: &Theme, title: &str, file: bool) -> El {
         .child(icon_button("close-file", icons::X, "Close file viewer", t.muted, t).on_press(|s: &mut State| s.close_file()))
 }
 
-pub(crate) fn file_panel(s: &State, width: f32) -> El {
+/// Fit a path into a header column by dropping its start, never its file name: `…/src/main.rs`.
+/// The mono face makes a character budget honest; a cut is prefixed with one ellipsis.
+fn fitted_path(path: &str, budget: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= budget || budget < 2 {
+        return if chars.len() <= budget { path.to_string() } else { "…".to_string() };
+    }
+    let keep = budget - 1;
+    format!("…{}", chars[chars.len() - keep..].iter().collect::<String>())
+}
+
+/// The viewer's path: the muted directory then the bold file name, left-truncated by a character budget.
+fn title_text(t: &Theme, path: &str, available: f32) -> El {
+    let budget = ((available / 8.4).floor() as usize).max(8);
+    let shown = fitted_path(path, budget);
+    let cut = shown.rfind('/').map_or(0, |at| at + 1);
+    let spans: Rc<[Span]> = Rc::from(vec![
+        Span::new(0, cut).color(t.muted).weight(500.0),
+        Span::new(cut, shown.len()).color(t.text).weight(600.0),
+    ]);
+    El::rich_shared(shown, spans)
+        .key("file-title-text")
+        .label(path)
+        .help(path)
+        .font(TextStyle::new(14.0, 500.0).lh(20.0).mono())
+        .align(Align::Start)
+        .truncate()
+        .grow(1.0)
+        .min_w(0.0)
+}
+
+/// The Go to file field: a 32 px pill with a 13 px search mark, inline in the header on a desk.
+fn search_box(s: &State) -> El {
     let t = &s.theme;
-    let pal = palette(t);
-    let body = opencode_code_view::CodeViewer::<State>::new("file-code", |s| match s.file_open.as_ref() { Some(crate::FileOpen::File(f)) => &f.doc, _ => panic!("file is mounted") }, |s| match s.file_open.as_mut() { Some(crate::FileOpen::File(f)) => &mut f.doc, _ => panic!("file is mounted") }).build(s, &pal);
-    let head = head(t, s.file_open.as_ref().map(|f| match f { crate::FileOpen::File(file) => file.path(), _ => "Open a file" }).unwrap_or("Open a file"), true);
+    let field = TextInput::new(&s.file_viewer.goto)
+        .label("Go to file")
+        .plain()
+        .width(None)
+        .height(30.0)
+        .text_style(TextStyle::new(13.0, 400.0).lh(18.0))
+        .placeholder("Go to file…")
+        .leading(el().child(icon("file-goto-mark", icons::SEARCH, 13.0, t.muted)))
+        .on_edit(|s: &mut State| &mut s.file_viewer.goto)
+        .on_change(|s: &mut State, _tx: &mut rune::Tx| edit_goto(s))
+        .on_key(|s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| viewer_key(s, &key.key, tx))
+        .on_focus_change(|s: &mut State, focused, _tx: &mut rune::Tx| s.file_viewer.goto_focused = focused)
+        .build(&s.kit)
+        .key("file-goto-input");
+    let border = if s.file_viewer.goto_focused { srgb_mix(t.hairline_strong(), t.accent, 0.55) } else { t.hairline_strong() };
+    row().key("file-goto-box").w_full().h(32.0).radius(8.0).border(1.0, border).fill(t.bg)
+        .child(el().grow(1.0).min_w(0.0).child(field))
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, theme::LEAVE)
+}
+
+/// The result listbox under the search field (`.viewer-goto-list`), anchored in the window layer so
+/// the pane's rounded clip never cuts it.
+fn goto_menu(s: &State) -> Option<El> {
+    if !s.file_viewer.search_open || !s.file_viewer.open || s.file_viewer.found.is_empty() { return None; }
+    let t = &s.theme;
+    let active = s.file_viewer.active.min(s.file_viewer.found.len() - 1);
+    let mut rows = col().key("file-goto-scroll").w_full().max_h(312.0).scroll(ScrollSpec { stick_bottom: false });
+    for (i, path) in s.file_viewer.found.iter().take(12).enumerate() {
+        let cut = path.rfind('/').map_or(0, |at| at + 1);
+        let (dir, name) = (&path[..cut], &path[cut..]);
+        rows = rows.child(row().key(format!("file-goto-option-{i}")).w_full().min_h(30.0).px(8.0).py(5.0).gap(7.0).radius(8.0).center_y()
+            .role("option").label(format!("Open {path}")).a11y_selected(i == active).focusable(false)
+            .fill(if i == active { t.hover() } else { Color::TRANSPARENT }).hover(t.hover())
+            .on_press(move |s: &mut State| pick_goto(s, i))
+            .child(icon("file", icons::FILE, 12.0, t.muted))
+            .child(text(name.to_string()).font(TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).shrink())
+            .child(text(dir.to_string()).font(theme::mono_small_plain()).color(t.muted).truncate().grow(1.0).min_w(0.0)));
+    }
+    Some(col().key("file-goto-list").role("listbox").label("Files")
+        .anchored("file-goto-box".to_string(), Side::Bottom, Align::End, 6.0)
+        .w(360.0).padding(4.0).radius(10.0).fill(t.card()).border(1.0, t.hairline_strong()).shadow(16.0, 28.0, t.bg.alpha(0.55))
+        .on_escape(|s: &mut State, _tx: &mut rune::Tx| close_search(s))
+        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .child(rows))
+}
+
+/// A viewer copy action with the header's 1.2 s check: the pressed button alone swaps COPY for CHECK,
+/// then returns. Its tooltip keeps the action's words while its accessible name reports the result.
+fn viewer_copy_icon(s: &State, key: &str, glyph: crate::icons::Glyph, label: &str, content: String) -> El {
+    let t = &s.theme;
+    let feedback = s.file_viewer.copy.as_ref().filter(|(pressed, at, _)| pressed == key && s.now - *at < VIEWER_COPY_HOLD_S).map(|(_, _, ok)| *ok);
+    let shown = match feedback { Some(true) => "Copied", Some(false) => "Copy failed", None => label };
+    let ink = if feedback == Some(false) { t.danger } else { t.muted };
+    let glyph = if feedback == Some(false) { icons::X } else if feedback == Some(true) { icons::CHECK } else { glyph };
+    let pressed_key = key.to_string();
+    let mut button = row().key(key.to_string()).role("button").label(shown).focusable(true).size(28.0, 28.0).radius(8.0).center_y()
+        .hover(t.hover()).help(label)
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let content = content.clone();
+            let pressed_key = pressed_key.clone();
+            tx.copy_then(content, move |s: &mut State, result, _tx: &mut rune::Tx| s.file_viewer.copy = Some((pressed_key.clone(), s.now, result.is_ok())));
+        })
+        .child(icon("glyph", glyph, 16.0, ink));
+    if feedback.is_some() {
+        button = button.transition(Transition::scale(0.85).combined(Transition::opacity())).transition_motion(theme::ENTER, theme::LEAVE);
+    }
+    button
+}
+
+/// The header's right edge: Search, Copy path (when a file names one), Close.
+fn header_actions(s: &State, path: Option<&str>) -> El {
+    let t = &s.theme;
+    let search_open = s.file_viewer.search_open;
+    let mut actions = row().key("file-head-actions").gap(4.0).center_y()
+        .child(icon_button("file-goto-toggle", icons::SEARCH, "Go to file", t.muted, t).checked(search_open).help("Go to file").on_press(toggle_search));
+    if let Some(path) = path {
+        actions = actions.child(viewer_copy_icon(s, "file-copy-path", icons::COPY, "Copy path", path.to_string()));
+    }
+    actions.child(icon_button("close-file", icons::X, "Close", t.muted, t).help("Close file viewer").on_press(|s: &mut State| s.close_file()))
+}
+
+/// Wrap long source lines, or scroll them sideways; one device preference shared with code blocks.
+fn wrap_button(s: &State, on: bool) -> El {
+    let t = &s.theme;
+    let label = if on { "Scroll long lines sideways" } else { "Wrap long lines" };
+    icon_button("file-wrap", icons::EXPAND, label, t.muted, t).checked(on).help(label).on_press(|s: &mut State| {
+        let on = match &s.file_open { Some(crate::FileOpen::File(file)) => file.wrap(), _ => false };
+        if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
+            file.set_wrap(!on);
+        }
+        s.prefs.set_flag("codeWrap", !on);
+    })
+}
+
+fn toggle_button(t: &Theme, key: &str, label: &str, selected: bool, set: impl Fn(&mut State) + 'static) -> El {
+    let mut button = row().key(key).role("button").label(label).focusable(true).checked(selected)
+        .h(28.0).px(10.0).radius(14.0).center_y()
+        .fill(if selected { t.surface } else { Color::TRANSPARENT })
+        .hover(if selected { t.surface } else { t.hover() })
+        .on_press(move |s: &mut State| set(s))
+        .child(text(label).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(if selected { t.text } else { t.muted }));
+    if selected { button = button.shadow(1.0, 2.0, Color::p3(0.0, 0.0, 0.0).alpha(0.18)); }
+    button
+}
+
+fn preview_toggle(s: &State, preview: bool) -> El {
+    let t = &s.theme;
+    row().key("file-view-toggle").role("group").label("View").h(32.0).padding(2.0).gap(2.0).radius(16.0).fill(t.hover())
+        .child(toggle_button(t, "file-code-toggle", "Code", !preview, |s: &mut State| s.file_viewer.preview = false))
+        .child(toggle_button(t, "file-preview-toggle", "Preview", preview, |s: &mut State| s.file_viewer.preview = true))
+}
+
+/// The second row: Code / Preview at the left; the facts and Code view's actions at the right.
+fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, rendered_preview: bool) -> El {
+    let t = &s.theme;
+    let kind = awui_view::preview::preview_kind(&view.path);
+    let has_preview = matches!(kind, Some(awui_view::preview::PreviewKind::Markdown | awui_view::preview::PreviewKind::Html));
+    let code_view = !rendered_preview;
+    let code_actions = code_view && !view.binary && view.text.is_some();
+    let facts = awui_view::file_facts::file_facts(view.lines, view.size);
+    let mut left = row().key("file-view-mode").gap(8.0).center_y();
+    if has_preview {
+        left = left.child(preview_toggle(s, rendered_preview));
+    }
+    let mut right = row().key("file-view-actions").gap(4.0).center_y()
+        .child(text(facts.compact.clone()).key("file-facts").role("text").label(facts.spoken.clone()).help(facts.spoken).font(TextStyle::new(11.5, 500.0).lh(16.0).mono()).color(t.muted));
+    if code_actions {
+        right = right.child(wrap_button(s, file.wrap()));
+        right = right.child(viewer_copy_icon(s, "file-copy-code", icons::COPY, "Copy code", view.text.clone().unwrap_or_default()));
+    }
+    row().key("file-toolbar").w_full().h(40.0).px(12.0).gap(8.0).center_y().child(left).child(el().grow(1.0)).child(right)
+}
+
+/// The viewer header: one never-wrapping row of [mark][path][Search, Copy path, Close], the Search
+/// field inline on a desk or on its own full-width row on a phone, then the one-row toolbar and hairline.
+fn file_header(s: &State, width: f32, layer: &mut Vec<El>) -> El {
+    let t = &s.theme;
+    let path = match &s.file_open { Some(crate::FileOpen::File(file)) => file.path(), _ => "Open a file" };
+    let has_path = path != "Open a file";
+    let mark = leading_mark(s, path);
+    let mark_width = if language_mark(path).is_some() { 20.0 } else { 25.0 + extension_of(path).map_or(0.0, |extension| extension.chars().count() as f32 * 6.0) };
+    let action_count = if has_path { 3.0 } else { 2.0 };
+    let actions_width = action_count * 28.0 + (action_count - 1.0) * 4.0;
+    let title_width = (width - 24.0 - mark_width - 16.0 - actions_width).max(40.0);
+    let title = title_text(t, path, title_width);
+    let actions = header_actions(s, has_path.then_some(path));
+    let phone = crate::ui::narrow();
+    let search_open = s.file_viewer.search_open;
+    let mut head = col().key("file-head").w_full();
+    if search_open && !phone {
+        head = head.child(
+            row().key("file-head-row").w_full().h(48.0).px(12.0).gap(8.0).center_y()
+                .child(mark)
+                .child(el().grow(1.0).min_w(0.0).child(search_box(s)))
+                .child(actions),
+        );
+    } else {
+        head = head.child(
+            row().key("file-head-row").w_full().h(48.0).px(12.0).gap(8.0).center_y()
+                .child(mark)
+                .child(title)
+                .child(actions),
+        );
+    }
+    if search_open && phone {
+        head = head.child(row().key("file-search-row").w_full().px(12.0).pb(8.0).child(search_box(s)));
+    }
+    if let Some(crate::FileOpen::File(file)) = s.file_open.as_ref() {
+        if let Some(view) = file.view() {
+            let kind = awui_view::preview::preview_kind(&view.path);
+            let rendered_preview = s.file_viewer.preview && !view.binary && view.text.is_some()
+                && matches!(kind, Some(awui_view::preview::PreviewKind::Markdown | awui_view::preview::PreviewKind::Html));
+            head = head.child(file_toolbar(s, file, view, rendered_preview));
+        }
+    }
+    head = head.child(hairline(t));
+    if let Some(menu) = goto_menu(s) { layer.push(menu); }
+    head
+}
+
+fn source_viewer(s: &State, pal: &opencode_ui::palette::Pal) -> El {
+    opencode_code_view::CodeViewer::<State>::new("file-code", |s| match s.file_open.as_ref() { Some(crate::FileOpen::File(f)) => &f.doc, _ => panic!("file is mounted") }, |s| match s.file_open.as_mut() { Some(crate::FileOpen::File(f)) => &mut f.doc, _ => panic!("file is mounted") }).build(s, pal)
+}
+
+fn binary_message(t: &Theme, view: &awui_client::FileView) -> El {
+    col().key("file-binary").w_full().grow(1.0).min_h(0.0).px(22.0).py(28.0)
+        .child(text(format!("A binary file ({}): nothing to show as text.", awui_view::file_facts::bytes_words(view.size))).key("file-binary-message").font(theme::small()).color(t.muted).wrap())
+}
+
+fn image_view(s: &State, view: &awui_client::FileView, width: f32) -> El {
+    let t = &s.theme;
+    let mut area = col().key("file-image").w_full().grow(1.0).min_h(0.0).fill(t.code_bg()).scroll(ScrollSpec { stick_bottom: false });
+    if let Some(picture) = s.file_viewer.media.as_ref().filter(|_| s.file_viewer.media_path.as_deref() == Some(view.path.as_str())) {
+        let max_w = (width - 44.0).max(120.0).min(600.0);
+        let root_h = rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0);
+        let max_h = (root_h * 0.72).max(120.0);
+        let scale = (max_w / picture.width.max(1) as f32).min(max_h / picture.height.max(1) as f32).min(1.0);
+        let (w, h) = ((picture.width as f32 * scale).max(1.0), (picture.height as f32 * scale).max(1.0));
+        return area.child(col().key("file-image-wrap").w_full().px(22.0).pt(18.0).pb(48.0).items_center()
+            .child(el().key("file-image-picture").w(w).h(h).radius(8.0).clip_rounded(8.0).pixels_fit(&picture.pixels, rune::SurfaceFit::Fill).shadow(4.0, 16.0, t.bg.alpha(0.25))));
+    }
+    if let Some(error) = &s.file_viewer.media_error {
+        return area.child(col().key("file-media-error").w_full().px(22.0).py(28.0).child(text(error.clone()).font(theme::small()).color(t.danger).wrap()));
+    }
+    area.child(col().key("file-image-loading").w_full().px(22.0).py(28.0).child(text("Opening…").font(theme::small()).color(t.muted)))
+}
+
+fn markdown_preview(s: &State, view: &awui_client::FileView) -> El {
+    let t = &s.theme;
+    let text = view.text.as_deref().unwrap_or("");
+    col().key("file-preview-markdown").w_full().grow(1.0).min_h(0.0).fill(t.surface).scroll(ScrollSpec { stick_bottom: false })
+        .child(col().key("file-preview-prose").w_full().max_w(860.0).px(22.0).pt(18.0).pb(48.0)
+            .child(crate::ui::markdown_part(s, 2048, 0, text, false, None)))
+}
+
+fn html_preview(s: &State, view: &awui_client::FileView) -> El {
+    let t = &s.theme;
+    let source = view.text.as_deref().unwrap_or("");
+    col().key("file-preview-html").w_full().grow(1.0).min_h(0.0).fill(t.surface).scroll(ScrollSpec { stick_bottom: false })
+        .child(col().key("file-preview-html-body").w_full().max_w(860.0).px(22.0).pt(18.0).pb(48.0).gap(10.0)
+            .child(text("HTML preview is source-only in the native client: scripts and remote content never run.").key("file-html-note").font(theme::small()).color(t.muted).wrap())
+            .child(text(source.to_string()).key("file-html-source").font(theme::mono()).color(t.text_2).wrap()))
+}
+
+pub(crate) fn file_panel(s: &State, width: f32, layer: &mut Vec<El>) -> El {
+    let t = &s.theme;
+    let head = file_header(s, width, layer);
     if let Some(files) = &s.project_files {
         let mut list = col().key("project-files").w_full().grow(1.0).min_h(0.0).px(12.0).py(8.0)
             .scroll(rune::ScrollSpec { stick_bottom: false });
@@ -516,7 +1158,7 @@ pub(crate) fn file_panel(s: &State, width: f32) -> El {
             list = list.child(text("No project files to open.").font(theme::small()).color(t.muted));
         }
         for (i, path) in files.iter().take(500).enumerate() {
-            list = list.child(row().key(format!("project-file-{i}")).w_full().h(38.0).px(10.0).gap(9.0).radius(8.0).center_y()
+            list = list.child(row().key(format!("project-file-{i}")).w_full().h(38.0).px(12.0).gap(9.0).radius(8.0).center_y()
                 .role("button").label(format!("Open {path}")).focusable(true).hover(t.hover())
                 .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
                     let path = s.project_files.as_ref().and_then(|f| f.get(i)).cloned().unwrap_or_default();
@@ -525,23 +1167,106 @@ pub(crate) fn file_panel(s: &State, width: f32) -> El {
                 .child(icon("file", icons::FILE, 15.0, t.muted))
                 .child(text(path.clone()).font(theme::mono_target()).color(t.text).truncate()));
         }
-        return frame_kind(t, "document", col().key("file-browser").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(list));
+        return frame_kind(t, "document", col().key("file-browser").w(width).h_full().min_w(0.0).child(head).child(list));
     }
-    let meta = match s.file_open.as_ref() {
-        Some(crate::FileOpen::File(file)) => text(file.metadata()).key("source-meta").font(theme::label()).color(t.muted),
-        _ => text("").key("source-meta"),
+    let Some(crate::FileOpen::File(file)) = s.file_open.as_ref() else {
+        return frame_kind(t, "document", col().key("file-body").w(width).h_full().min_w(0.0).child(head));
     };
-    let body_with_metadata = col().key("file-viewport").grow(1.0).min_h(0.0)
-        .child(row().key("meta-band").w_full().h(32.0).px(14.0).center_y().child(meta))
-        .child(hairline(t))
-        .child(body);
-    let body_with_metadata = if s.file_truncated {
-        body_with_metadata.child(text("Only the first part of this file is shown.").key("file-cut").font(theme::label()).color(t.muted).px(14.0).py(10.0))
+    let mut root = col().key("file-body").w(width).h_full().min_w(0.0).child(head);
+    let Some(view) = file.view() else {
+        let body = if file.failed {
+            source_viewer(s, &palette(t))
+        } else {
+            col().key("file-loading").w_full().grow(1.0).min_h(0.0).px(22.0).py(28.0).child(text("Opening…").font(theme::small()).color(t.muted))
+        };
+        return frame_kind(t, "document", root.child(body));
+    };
+    let kind = awui_view::preview::preview_kind(&view.path);
+    let rendered_preview = s.file_viewer.preview && !view.binary && view.text.is_some()
+        && matches!(kind, Some(awui_view::preview::PreviewKind::Markdown | awui_view::preview::PreviewKind::Html));
+    let body = if kind == Some(awui_view::preview::PreviewKind::Image) {
+        image_view(s, view, width)
+    } else if rendered_preview {
+        match kind {
+            Some(awui_view::preview::PreviewKind::Markdown) => markdown_preview(s, view),
+            Some(awui_view::preview::PreviewKind::Html) => html_preview(s, view),
+            _ => source_viewer(s, &palette(t)),
+        }
+    } else if view.binary {
+        binary_message(t, view)
     } else {
-        body_with_metadata
+        source_viewer(s, &palette(t))
     };
-    frame_kind(t, "document", col().key("file-body").w(width).h_full().min_w(0.0)
-        .child(head).child(hairline(t)).child(body_with_metadata))
+    root = root.child(col().key("file-viewport").w_full().grow(1.0).min_h(0.0).child(body));
+    if s.file_truncated {
+        root = root.child(row().key("file-cut-row").w_full().px(12.0).py(10.0)
+            .child(text(format!("The rest of the file ({} in all) is not shown.", awui_view::file_facts::bytes_words(view.size))).key("file-cut").font(theme::small()).color(t.muted).wrap()));
+    }
+    frame_kind(t, "document", root)
+}
+
+/// The Go to file scene: a markdown file open with the search box and its 12-result listbox drawn.
+pub(crate) fn scene_goto(s: &mut State) {
+    s.load_fixture("showcase");
+    s.open_file("docs/theme-guide.md", "# Theme guide\n\nThe viewer reads a project's own files and bounds every read.\n\n## Preview\n\n- Markdown renders as prose\n- Code stays highlighted\n");
+    show_search_field(s);
+    s.file_viewer.goto = TextEdit::new("theme");
+    s.file_viewer.open = true;
+    s.file_viewer.found = vec!["docs/theme-guide.md".into(), "src/theme.rs".into(), "crates/awui-rune/src/theme.rs".into()];
+    s.file_viewer.active = 0;
+}
+
+/// A long path on a phone: the header must keep the file name and let the directory truncate from the left.
+pub(crate) fn scene_long_path(s: &mut State) {
+    s.load_fixture("showcase");
+    s.open_file("crates/awui-rune/src/appearance_ui.rs", "//! Appearance tokens for the file viewer.\n");
+}
+
+/// A file the highlighter names no mark for: the generic glyph and its `.toml` extension.
+pub(crate) fn scene_unknown(s: &mut State) {
+    s.load_fixture("showcase");
+    s.open_file("Cargo.toml", "[package]\nname = \"awui\"\nversion = \"0.0.1\"\n");
+}
+
+/// The Markdown Preview toggle on, showing prose instead of source.
+pub(crate) fn scene_preview(s: &mut State) {
+    s.load_fixture("showcase");
+    s.open_file("docs/theme-guide.md", "## Theme guide\n\nThe **viewer** reads a project's own files.\n\n- Markdown renders as prose\n- Code stays coloured\n\n```rust\nfn main() {}\n```\n");
+    s.file_viewer.preview = true;
+}
+
+fn scene_picture(width: u32, height: u32) -> crate::image_store::Picture {
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let t = x as f32 / width as f32;
+            let u = y as f32 / height as f32;
+            rgba.extend_from_slice(&[(42.0 + 150.0 * t) as u8, (92.0 + 80.0 * u) as u8, (188.0 - 40.0 * t) as u8, 255]);
+        }
+    }
+    crate::image_store::Picture::rgba(width, height, rgba)
+}
+
+/// The image preview: a raster file's metadata and its decoded picture from the confined media route.
+pub(crate) fn scene_image(s: &mut State) {
+    s.load_fixture("showcase");
+    let view = awui_client::FileView { path: "assets/guide-banner.png".into(), size: 24_860, text: None, binary: true, truncated: false, lines: 0 };
+    reset_for_file(s);
+    s.file_truncated = false;
+    s.file_open = Some(crate::FileOpen::File(FilePane::from_view(view)));
+    s.ctx_open = false;
+    s.file_viewer.media = Some(scene_picture(480, 260));
+    s.file_viewer.media_path = Some("assets/guide-banner.png".into());
+}
+
+/// The binary-file message: metadata and the web's "nothing to show as text" line.
+pub(crate) fn scene_binary(s: &mut State) {
+    s.load_fixture("showcase");
+    let view = awui_client::FileView { path: "assets/model.gguf".into(), size: 12_345_678, text: None, binary: true, truncated: false, lines: 0 };
+    reset_for_file(s);
+    s.file_truncated = false;
+    s.file_open = Some(crate::FileOpen::File(FilePane::from_view(view)));
+    s.ctx_open = false;
 }
 
 use rune_kit::diff::FileStatus;
