@@ -693,7 +693,9 @@ pub(crate) fn harness_label(s: &State) -> &str {
 /// A just-created chat uses its returned project's name before the next session listing finds its row.
 fn breadcrumb_project(s: &State, t: &Theme) -> El {
     let name = s.session.as_ref().and_then(|session| session.value.get("workspace")?.get("name")?.as_str()).unwrap_or("awui");
-    text(name).font(theme::small()).color(t.muted)
+    // Every crumb word truncates (the title fix alone left the project, status and harness
+    // name at full min-width, overflowing under the Review chip at phone widths).
+    text(name).font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink()
 }
 
 /// The header's expand button when the folded sidebar has no rail (`App.tsx`: `collapsed && !railed`).
@@ -752,9 +754,9 @@ fn chat_header(s: &State) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(mark)
-                .child(text(status).font(theme::label()).color(if state == RunState::Idle { t.muted } else { dot })),
+                .child(text(status).font(theme::label()).color(if state == RunState::Idle { t.muted } else { dot }).truncate().min_w(0.0).shrink()),
         )
-        .child(text(harness_label(s)).font(theme::label()).color(t.muted));
+        .child(text(harness_label(s)).font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink());
 
     let review = row()
         .key("review-chip")

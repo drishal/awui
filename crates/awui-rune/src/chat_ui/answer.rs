@@ -92,12 +92,16 @@ fn turn_end_retry(s: &State, t: &Turn) -> bool {
 fn opinion_card(s: &State, opinion: &awui_api::SecondOpinion) -> El {
     let th = &s.theme;
     let chat_id = opinion.chat_id.clone();
-    let mut inner = col().key(format!("second-opinion-body-{}", opinion.id)).grow(1.0).px(10.0).py(8.0).gap(6.0);
+    // min_w(0)+shrink: the column may take less than its head row's content width, so the
+    // route truncates inside the card instead of pushing Open chat past the border at 390px.
+    let mut inner = col().key(format!("second-opinion-body-{}", opinion.id)).grow(1.0).min_w(0.0).shrink().px(10.0).py(8.0).gap(6.0);
     inner = inner.child(
         row().key(format!("second-opinion-head-{}", opinion.id)).w_full().gap(6.0).center_y()
             .child(icon("second-opinion-mark", icons::SPARK, 13.0, th.link))
-            .child(text("Second opinion").font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(th.text))
-            .child(text(format!("{} → {}", crate::second_opinion_ui::harness_name(s, &opinion.from), crate::second_opinion_ui::harness_name(s, &opinion.to))).font(theme::small()).color(th.muted))
+            .child(text("Second opinion").font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(th.text).truncate().min_w(0.0).shrink())
+            // The route shrinks before Open chat loses its inset: a long harness pair ellipsizes
+            // here rather than pushing the button onto the card's right border (390px).
+            .child(text(format!("{} → {}", crate::second_opinion_ui::harness_name(s, &opinion.from), crate::second_opinion_ui::harness_name(s, &opinion.to))).font(theme::small()).color(th.muted).truncate().min_w(0.0).shrink())
             .child(el().grow(1.0))
             .child(
                 el().key(format!("open-opinion-{}", opinion.id)).role("button").label("Open chat").focusable(true).h(24.0).px(8.0).radius(6.0).center().hover(th.hover())

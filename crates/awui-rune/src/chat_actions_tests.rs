@@ -55,8 +55,50 @@ fn has(rt: &Runtime<State>, key: &str) -> bool {
     rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
 }
 
+fn rect_right(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map_or(-1.0, |e| e.rect[0] + e.rect[2])
+}
+
+fn rect_left(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map_or(f32::INFINITY, |e| e.rect[0])
+}
+
+#[test]
+fn the_opinion_cards_open_chat_keeps_its_inset_at_phone_and_desktop_widths() {
+    for (width, height) in [(390.0, 800.0), (1280.0, 800.0)] {
+        let mut rt = runtime_with_snapshot_size(json!({"supportsHandoff": true}), (width, height));
+        settle(&mut rt, 10);
+        rt.update(|s, _tx| {
+            s.opinions = vec![awui_api::SecondOpinion { id: "op1".into(), turn: 1, from: "fake".into(), to: "claude".into(), chat_id: "op-chat".into(), ask: "Was that right?".into(), report: Some("Mostly yes.".into()), ..Default::default() }];
+            s.opinions_version = s.opinions_version.wrapping_add(1);
+        });
+        settle(&mut rt, 20);
+        let card_right = rect_right(&rt, "second-opinion-op1");
+        let button_right = rect_right(&rt, "open-opinion-op1");
+        assert!(card_right > 0.0 && button_right > 0.0, "at {width}px the card and its Open chat draw");
+        assert!(card_right - button_right >= 9.5, "at {width}px Open chat keeps the card's right inset (gap {}px)", card_right - button_right);
+    }
+}
+
+#[test]
+fn the_header_crumb_never_reaches_the_review_chip_at_phone_widths() {
+    for width in [390.0f32, 500.0] {
+        let mut rt = runtime_with_snapshot_size(json!({}), (width, 800.0));
+        rt.update(|s, _tx| s.tabs = vec!["A very long session title that keeps going and going".into()]);
+        settle(&mut rt, 20);
+        let crumb_right = rect_right(&rt, "breadcrumb");
+        let review_left = rect_left(&rt, "review-chip");
+        assert!(crumb_right > 0.0 && review_left.is_finite(), "at {width}px the crumb and Review chip draw");
+        assert!(crumb_right <= review_left + 0.5, "at {width}px the crumb ends at {crumb_right} before Review starts at {review_left}");
+    }
+}
+
 /// A runtime whose web turns are folded from a recorded snapshot, as a live chat's are.
 fn runtime_with_snapshot(capabilities: serde_json::Value) -> Runtime<State> {
+    runtime_with_snapshot_size(capabilities, (1280.0, 800.0))
+}
+
+fn runtime_with_snapshot_size(capabilities: serde_json::Value, size: (f32, f32)) -> Runtime<State> {
     let snapshot = json!({
         "sessionId": "fake:chat-actions", "chatId": "chat-actions", "harnessId": "fake", "status": "idle",
         "title": "chat actions", "capabilities": capabilities,
@@ -76,7 +118,7 @@ fn runtime_with_snapshot(capabilities: serde_json::Value) -> Runtime<State> {
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-actions", snapshot));
     crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
     crate::FROM_END.with(|end| end.set(0.0));
-    Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0))
+    Runtime::new(s, crate::view, size, rune::Env::new(true, 1.0))
 }
 
 #[test]
