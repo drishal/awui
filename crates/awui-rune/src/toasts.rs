@@ -9,8 +9,11 @@
 //! it to the app clock (seconds) and Rune's kinds; `stack` draws it, on the spring for arriving and fanning, quick and
 //! unsprung for leaving.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use awui_view::toast_stack::{self as model, ToastInput, ToastKind};
-use rune::{Align, El, Side, Transition, col, el, row, text};
+use rune::{Align, Anim, Drag, El, Phase, Side, Transition, col, el, row, text};
 
 use crate::feed::{Row, RowState};
 use crate::icons;
@@ -70,6 +73,8 @@ pub enum Kind {
     Ok,
     Warn,
     Danger,
+    /// A mark change's undo card (`showToast` in App.tsx): the web's 8 s life.
+    Undo,
     Plain,
 }
 
@@ -79,6 +84,7 @@ impl Kind {
             Kind::Ok => Some(ToastKind::Ok),
             Kind::Warn => Some(ToastKind::Warn),
             Kind::Danger => Some(ToastKind::Danger),
+            Kind::Undo => Some(ToastKind::Undo),
             Kind::Plain => None,
         }
     }
@@ -89,13 +95,26 @@ impl Kind {
     }
 }
 
+/// An action's callback (`Toast.action.run`): kept beside the serializable stack, keyed by the
+/// toast's id, and taken out when it runs or the card goes.
+pub type Action = Arc<dyn Fn(&mut State) + Send + Sync>;
+
 pub type Toast = model::Toast;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Stack {
     pub toasts: Vec<Toast>,
     /// The pointer is on the stack: it is fanned out and its timers hold.
     pub fanned: bool,
+    /// The "+N" button pinned the stack open (the touch way to fan it, as the web's): fanned
+    /// and holding even with no pointer on it, until pressed again or the stack empties.
+    pub pinned: bool,
+    /// Whether the timers are currently held (pointer or pin), so hold/release run once.
+    held: bool,
+    /// Action callbacks by toast id; the model carries only the label across its boundary.
+    actions: HashMap<String, Action>,
+    /// The card being swiped sideways, and how far it has travelled (px, signed).
+    pub swipe: Option<(String, f32)>,
     counter: u64,
 }
 
@@ -108,14 +127,41 @@ impl Stack {
     /// Add a notice in front. One with the same key merges into the card there: it moves to the front and counts up.
     pub fn push(&mut self, key: &str, text: &str, kind: Kind, now: f64) {
         let input = ToastInput { key: key.to_string(), text: text.to_string(), session_id: None, action: None, ms: kind.life_ms(), kind: kind.model() };
-        self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.fanned, &mut self.counter);
+        self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.held, &mut self.counter);
+    }
+
+    /// Add a notice carrying an action button ("Undo" for a mark change): the label crosses into
+    /// the model, the callback stays here beside it, keyed by the card's id.
+    pub fn push_with_action(&mut self, key: &str, text: &str, label: &str, now: f64, action: impl Fn(&mut State) + Send + Sync + 'static) {
+        let input = ToastInput {
+            key: key.to_string(),
+            text: text.to_string(),
+            session_id: None,
+            action: Some(model::ToastAction { label: label.to_string() }),
+            ms: Kind::Undo.life_ms(),
+            kind: Some(ToastKind::Undo),
+        };
+        self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.held, &mut self.counter);
+        if let Some(front) = self.toasts.first() {
+            self.actions.insert(front.id.clone(), Arc::new(action));
+        }
+    }
+
+    /// Take a card's action callback out (to run it without borrowing the stack), if it has one.
+    pub fn take_action(&mut self, id: &str) -> Option<Action> {
+        self.actions.remove(id)
+    }
+
+    /// The front card carrying an action, for Ctrl+Z (the web's `undoToast`): the newest undo wins.
+    pub fn undo_front_id(&self) -> Option<String> {
+        self.toasts.iter().find(|t| t.action.is_some() && t.leaving.is_none()).map(|t| t.id.clone())
     }
 
     /// A background chat's arrival keeps its session id, so a press opens that chat instead of a new tab:
     /// the merge key is the stable session id, not its changeable title (`toast-stack.ts` merges on it).
     pub fn push_session(&mut self, session_id: &str, text: &str, kind: Kind, now: f64) {
         let input = ToastInput { key: session_id.to_string(), text: text.to_string(), session_id: Some(session_id.to_string()), action: None, ms: kind.life_ms(), kind: kind.model() };
-        self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.fanned, &mut self.counter);
+        self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.held, &mut self.counter);
     }
 
     /// Dismiss one: it sinks from its slot and the cards behind move up into its place.
@@ -123,9 +169,30 @@ impl Stack {
         self.toasts = model::dismiss_toast(&self.toasts, id, ms(now));
     }
 
+    /// The stack stands fanned (and its timers hold) while the pointer is on it or the "+N"
+    /// button has pinned it open (`ToastStack.tsx`'s `open`).
+    pub fn is_open(&self) -> bool {
+        self.fanned || self.pinned
+    }
+
     /// Hold or release the timers as the pointer enters or leaves; a released card resumes with the time it had left.
     pub fn hold(&mut self, held: bool, now: f64) {
         self.fanned = held;
+        self.refresh_hold(now);
+    }
+
+    /// Pin or unpin the fan from the "+N" button; the timers hold while it stands.
+    pub fn set_pinned(&mut self, pinned: bool, now: f64) {
+        self.pinned = pinned;
+        self.refresh_hold(now);
+    }
+
+    fn refresh_hold(&mut self, now: f64) {
+        let held = self.is_open();
+        if held == self.held {
+            return;
+        }
+        self.held = held;
         self.toasts = if held { model::hold_toasts(&self.toasts, ms(now)) } else { model::release_toasts(&self.toasts, ms(now)) };
     }
 
@@ -133,7 +200,21 @@ impl Stack {
     pub fn sweep(&mut self, now: f64) -> bool {
         let before = self.toasts.len();
         self.toasts = model::sweep_toasts(&self.toasts, ms(now));
+        if self.toasts.is_empty() {
+            self.pinned = false;
+            self.fanned = false;
+            self.held = false;
+        }
+        self.actions.retain(|id, _| self.toasts.iter().any(|t| &t.id == id));
         before != self.toasts.len()
+    }
+
+    /// How far the card `id` is swiped sideways right now (0 when it is not the one being dragged).
+    pub fn swipe_dx(&self, id: &str) -> f32 {
+        match &self.swipe {
+            Some((swiped, dx)) if swiped == id => *dx,
+            _ => 0.0,
+        }
     }
 
     /// The next moment a deadline falls (app clock), for the frame loop to wake at.
@@ -146,6 +227,19 @@ impl Stack {
     }
 }
 
+/// Run the standing Undo toast, if one stands (Mod+Z, the web's `undo` shortcut): its callback
+/// runs, its card sinks, and the key is consumed. Shared by the global key handler and the
+/// composer's, where a focused editor would otherwise take Ctrl+Z as a text undo.
+pub fn run_front_undo(s: &mut State) -> bool {
+    let Some(id) = s.toasts.undo_front_id() else { return false };
+    if let Some(run) = s.toasts.take_action(&id) {
+        run(s);
+    }
+    let now = s.now;
+    s.toasts.dismiss(&id, now);
+    true
+}
+
 fn rule(t: &Theme, kind: Option<ToastKind>) -> rune::Color {
     match kind {
         Some(ToastKind::Ok) => t.ok,
@@ -155,7 +249,33 @@ fn rule(t: &Theme, kind: Option<ToastKind>) -> rune::Color {
     }
 }
 
-fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32) -> El {
+/// One card's sideways swipe (`ToastCard`'s touch drag): the card follows the pointer while
+/// it travels mostly sideways, and letting go past the web's threshold dismisses it, else it
+/// springs back. Rune's drag carries no pointer kind, so a deliberate mouse drag swipes too
+/// (the web reserves this for touch, where there is no hover to fan the stack either).
+fn swipe_drag(id: String) -> impl Fn(&mut State, &mut Drag, &mut rune::Tx) + 'static {
+    move |s: &mut State, d: &mut Drag, tx: &mut rune::Tx| match d.phase {
+        Phase::Down => {
+            s.toasts.swipe = Some((id.clone(), 0.0));
+        }
+        Phase::Move => {
+            if d.dx.abs() > d.dy.abs() {
+                s.toasts.swipe = Some((id.clone(), d.dx));
+            }
+            tx.animated();
+        }
+        Phase::Up => {
+            let (dx, dy) = (d.dx as f64, d.dy as f64);
+            s.toasts.swipe = None;
+            if !d.cancelled() && model::toast_swipe(dx, dy) {
+                let now = s.now;
+                s.toasts.dismiss(&id, now);
+            }
+        }
+    }
+}
+
+fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32) -> El {
     let s = slot as f32;
     let (y, scale, mut opacity) = if fanned { (s * (CARD_H + GAP), 1.0, 1.0) } else { (s * 7.0, 1.0 - s * 0.05, 1.0 - s * 0.35) };
     // A dismissed card sinks 10 px from its slot and fades (toasts.css's `[data-leaving]`), quick and never sprung,
@@ -182,10 +302,12 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32) -> El {
         .border(1.0, t.hairline())
         .shadow(4.0, 10.0, t.bg.alpha(0.35))
         .origin(0.5, 1.0)
-        .offset(0.0, y)
+        .offset(dx, y)
         .scale(scale)
         .opacity(opacity)
-        .offset_motion(if leaving { theme::LEAVE } else { theme::SPRING_ANIM })
+        // While swiped the card follows the pointer at once; released short, the spring below
+        // carries it back; dismissed, it sinks out quick and never sprung.
+        .offset_motion(if leaving { theme::LEAVE.into() } else if dx != 0.0 { Anim::INSTANT } else { theme::SPRING_ANIM.into() })
         .scale_motion(theme::SPRING_ANIM)
         .opacity_motion(if leaving { theme::LEAVE } else { theme::ENTER })
         .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
@@ -203,9 +325,40 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32) -> El {
         .opacity(if slot == 0 || fanned { 1.0 } else { 0.0 })
         .opacity_motion(theme::ENTER)
         .child(text(toast.text.clone()).font(theme::small()).color(t.text).truncate().grow(1.0));
-    if toast.count > 1.0 {
+    // The repeat count hides while the card carries an action (ToastCard's rule): the button
+    // is the card's one ask then.
+    if toast.count > 1.0 && toast.action.is_none() {
         words = words.child(text(format!("×{}", toast.count)).font(theme::label()).color(t.muted));
     }
+    // The action button ("Undo" with its Ctrl+Z hint, as the web draws it): runs the callback
+    // behind the label, then sinks the card like any dismissal.
+    let action_button = toast.action.as_ref().map(|action| {
+        let aid = id.clone();
+        row()
+            .key(format!("toast-action-{id}"))
+            .role("button")
+            .label(format!("{} Ctrl+Z", action.label))
+            .focusable(true)
+            .h(28.0)
+            .px(9.0)
+            .gap(6.0)
+            .radius(8.0)
+            .center_y()
+            .hover(t.hover())
+            .on_press(move |s: &mut State| {
+                if let Some(run) = s.toasts.take_action(&aid) {
+                    run(s);
+                }
+                let now = s.now;
+                s.toasts.dismiss(&aid, now);
+            })
+            .child(text(action.label.clone()).font(theme::label()).color(t.text))
+            .child(text("Ctrl+Z").font(theme::label()).color(t.muted))
+    });
+    // Two drag handlers (the card and its open-session row) are made before the close button's
+    // press closure takes the id.
+    let outer_drag = swipe_drag(id.clone());
+    let inner_drag = swipe_drag(id.clone());
     let close = icon_button(format!("toast-close-{id}"), icons::X, "Dismiss", t.muted, t);
     let close = if leaving {
         close
@@ -217,7 +370,12 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32) -> El {
     };
     // A background row's toast opens its own session: no second writer and no new tab for a chat that is
     // already live (its sidebar row already knows how to open it, and one Session stays the writer).
-    let body = words.child(close);
+    let mut body = words;
+    if let Some(button) = action_button {
+        body = body.child(button);
+    }
+    let body = body.child(close);
+    let c = c.on_drag(outer_drag);
     let Some(open_session) = toast.session_id.clone() else { return c.child(body) };
     let dismiss_id = open_session.clone();
     let click = row()
@@ -229,6 +387,7 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32) -> El {
         .min_w(0.0)
         .h(CARD_H)
         .center_y()
+        .on_drag(inner_drag)
         .on_press(move |s: &mut State| {
             let now = s.now;
             s.toasts.dismiss(&dismiss_id, now);
@@ -245,7 +404,7 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     if layout.cards.is_empty() {
         return;
     }
-    let fanned = s.toasts.fanned;
+    let fanned = s.toasts.is_open();
     let sigma = s.blur_sigma();
     let live = layout.cards.iter().filter(|c| c.toast.leaving.is_none()).count().max(1);
     let h = if fanned { live as f32 * (CARD_H + GAP) - GAP } else { CARD_H + 14.0 };
@@ -262,15 +421,35 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     let mut order: Vec<&model::Card> = layout.cards.iter().collect();
     order.sort_by_key(|c| (std::cmp::Reverse(c.slot), c.toast.leaving.is_none()));
     for c in order {
-        cards = cards.child(card(t, &c.toast, c.slot, fanned, sigma));
+        let dx = s.toasts.swipe_dx(&c.toast.id);
+        cards = cards.child(card(t, &c.toast, c.slot, fanned, sigma, dx));
     }
     layer.push(cards);
     if layout.hidden > 0 {
+        // The "+N" overflow is a button (the web's `.toast-more`): pressing it pins the stack
+        // fanned open, which is the touch way to reach the cards behind the front one.
+        let pinned = s.toasts.pinned;
         layer.push(
-            col()
+            row()
                 .key("toast-more")
+                .role("button")
+                .label(format!("{} more notices", layout.hidden))
+                .focusable(true)
+                .expanded(pinned)
                 .anchored("toast-stack".to_string(), Side::Bottom, Align::End, 4.0)
-                .child(text(format!("+{} more", layout.hidden)).font(theme::label()).color(t.muted)),
+                .h(24.0)
+                .px(8.0)
+                .radius(12.0)
+                .center_y()
+                .fill(t.dock().alpha(0.92))
+                .border(1.0, t.hairline())
+                .hover(t.raised())
+                .on_press(move |s: &mut State| {
+                    let now = s.now;
+                    let pinned = !s.toasts.pinned;
+                    s.toasts.set_pinned(pinned, now);
+                })
+                .child(text(format!("+{}", layout.hidden)).font(theme::label()).color(t.muted)),
         );
     }
 }
@@ -365,6 +544,39 @@ mod tests {
         apply_arrivals(&mut stack, &before, &next, Some("live-open"), 1.0);
         assert!(stack.toasts.iter().all(|t| t.key != "open"), "the open chat already draws its own waiting card");
         assert_eq!(stack.toasts.iter().find(|t| t.key == "bg").map(|t| t.text.as_str()), Some("Chat bg finished"));
+    }
+
+    #[test]
+    fn an_action_stands_behind_its_label_until_taken() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ran = Arc::new(AtomicBool::new(false));
+        let flagged = ran.clone();
+        let mut s = Stack::default();
+        s.push_with_action("undo", "Pinned “Demo”", "Undo", 0.0, move |_state| flagged.store(true, Ordering::SeqCst));
+        assert_eq!(s.toasts[0].action.as_ref().map(|a| a.label.as_str()), Some("Undo"));
+        assert_eq!(s.toasts[0].kind, Some(ToastKind::Undo));
+        assert!(s.undo_front_id().is_some());
+        let run = s.take_action(&s.toasts[0].id.clone()).expect("the callback stands beside the card");
+        let mut state = State::new();
+        run(&mut state);
+        assert!(ran.load(Ordering::SeqCst), "the taken callback runs");
+        assert!(s.take_action("toast-1").is_none(), "a taken action does not run twice");
+        assert!(s.sweep(100.0), "the expired card goes");
+        assert!(s.actions.is_empty(), "no callback outlives its card");
+    }
+
+    #[test]
+    fn a_pinned_stack_holds_its_timers_until_unpinned() {
+        let mut s = Stack::default();
+        s.push("a", "A", Kind::Plain, 0.0);
+        s.set_pinned(true, 1.0);
+        assert!(s.is_open());
+        assert!(!s.sweep(100.0), "pinned cards never expire");
+        s.set_pinned(false, 100.0);
+        assert!(!s.is_open());
+        assert!(!s.sweep(106.9), "seven seconds were left when it was pinned");
+        assert!(s.sweep(107.1));
+        assert!(!s.pinned, "an emptied stack unpins itself, as the web's does");
     }
 
     #[test]

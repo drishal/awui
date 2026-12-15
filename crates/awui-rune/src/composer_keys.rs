@@ -29,6 +29,11 @@ pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Ctrl/Logo+Alt+Enter sends and opens a new chat (the web's submit-then-new-chat chord),
     // only while nothing runs; a refused or empty send stays in this chat.
     let primary = ev.mods.ctrl || ev.mods.cmd;
+    // Mod+Z with an Undo toast standing is the mark undo, not a text undo (the web's global
+    // shortcut outranks the textarea's while its card shows).
+    if ev.is_command('z') && crate::toasts::run_front_undo(s) {
+        return true;
+    }
     if primary && ev.mods.alt && matches!(ev.key, Key::Enter) {
         // Consumed in every state: while a run goes the chord does nothing (the web's !busy
         // guard), and falling through would let the editor submit instead.
