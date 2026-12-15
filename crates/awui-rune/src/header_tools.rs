@@ -1,0 +1,243 @@
+//! Web `HeaderTools.tsx`: the chat header's icon row in the person's stored order (`header-order.ts`).
+//! The shared `awui-view::header_order` model owns the order and the drag geometry (slot, clamp, shift);
+//! this module owns the native row: which tools show in this chat, the pointer drag with its latest
+//! travel, the step-aside offset, the lifted face, Alt+Shift+Arrow and per-device persistence.
+//!
+//! Each icon is one focusable button keyed `head-tool-<name>` (as `HeaderTools.tsx` wraps its button in
+//! `.head-tool`). Its layout place in the row moves when the order changes; `.offset` carries the drag's
+//! sideways move and the step-aside of the icons it passes. A dragged icon must record the latest
+//! pointer travel on every Move; holding the Down value leaves the lift at 0 and drops nothing.
+
+use std::sync::Arc;
+
+use awui_view::header_order::{self, HeaderTool, ToolRect};
+use rune::{Anim, Color, Drag, El, KeyEvent, Phase, row};
+
+use crate::{State, icons, theme, ui};
+
+/// How far the pointer travels before the icon lifts (the web's 5 px).
+const LIFT_PX: f32 = 5.0;
+/// The row's icon gap (`header.css`'s `.head-group` gap: 4px).
+const TOOL_GAP: f32 = 4.0;
+/// Icon button side (Rune's 28 px `icon_button` scale).
+const TOOL_SIZE: f32 = 28.0;
+/// The web's `SPLIT_QUERY`: the chat-beside tool appears from this window width.
+const SPLIT_MIN_W: f32 = 1180.0;
+
+/// A pointer gesture on the icon at `from`, in the shown order when it began.
+#[derive(Clone)]
+pub(crate) struct HeaderDrag {
+    /// The icons on screen when the drag began, in their order.
+    pub shown: Vec<HeaderTool>,
+    /// The dragged icon's index in `shown`.
+    pub from: usize,
+    /// Clamped pointer travel since Down: where the lifted icon sits.
+    pub dx: f32,
+    /// Raw pointer travel since Down (latest Move). Drives the 5 px lift and is never frozen at Down.
+    pub pointer_dx: f32,
+    /// The slot the icon would drop into now.
+    pub to: usize,
+    /// Whether the pointer travelled past the lift threshold.
+    pub active: bool,
+    /// Each shown icon's box when the drag began.
+    pub rects: Vec<ToolRect>,
+}
+
+fn name(tool: HeaderTool) -> &'static str {
+    match tool {
+        HeaderTool::Document => "document",
+        HeaderTool::Terminal => "terminal",
+        HeaderTool::Github => "github",
+        HeaderTool::Context => "context",
+        HeaderTool::Split => "split",
+        HeaderTool::Commands => "commands",
+        HeaderTool::Menu => "menu",
+    }
+}
+
+/// Whether the chat-beside tool fits this window (`SPLIT_QUERY`, 1180 px).
+fn split_fits() -> bool {
+    rune::memo::layout_with("root", |rect| rect[2]).unwrap_or(1280.0) >= SPLIT_MIN_W
+}
+
+/// The tools this chat shows, in the stored order. The web hides an icon that does not apply: project
+/// tools need a workspace, the context panel and chat-beside need a chat, chat-beside also needs a wide
+/// window, and a narrow header folds its tools into the More menu (which keeps `menu`). A hidden icon
+/// still keeps its slot in the stored order through `move_shown`.
+fn shown_tools(s: &State) -> Vec<HeaderTool> {
+    let narrow = ui::header_narrow();
+    let session = s.session.is_some();
+    let workspace = s.session.as_ref().is_some_and(|session| session.file_client().is_some());
+    header_order::read_header_order(s.prefs.value("headerOrder"))
+        .into_iter()
+        .filter(|tool| match tool {
+            HeaderTool::Document | HeaderTool::Terminal | HeaderTool::Github => workspace && !narrow,
+            HeaderTool::Context => session && !narrow,
+            HeaderTool::Split => session && !narrow && split_fits(),
+            HeaderTool::Commands => !narrow,
+            HeaderTool::Menu => true,
+        })
+        .collect()
+}
+
+/// The layout boxes of the shown icons, read while the view builds (layout reads outside a build are
+/// not available to handlers). They are layout rects without the drag's offset, which is what the drag's
+/// slot geometry measures.
+fn tool_rects(shown: &[HeaderTool]) -> Vec<ToolRect> {
+    shown
+        .iter()
+        .map(|tool| {
+            rune::memo::layout_with(&format!("head-tool-{}", name(*tool)), |rect| ToolRect { left: rect[0] as f64, width: rect[2] as f64 })
+                .unwrap_or(ToolRect { left: 0.0, width: TOOL_SIZE as f64 })
+        })
+        .collect()
+}
+
+/// Write the moved order back into the whole order, keeping hidden icons in their slots. The default
+/// order is not stored (a fresh device reads its default), as the web saves `null` for it.
+fn commit(s: &mut State, from: usize, to: usize, shown: &[HeaderTool]) {
+    let order = header_order::read_header_order(s.prefs.value("headerOrder"));
+    let Some(next) = header_order::move_shown(&order, shown, from as f64, to as f64) else { return };
+    if header_order::same_order(&next, &header_order::HEADER_DEFAULT) {
+        s.prefs.remove("headerOrder");
+    } else {
+        let value = serde_json::to_value(&next).expect("known header tool ids serialize");
+        s.prefs.set_value("headerOrder", value);
+    }
+}
+
+fn action(tool: HeaderTool) -> fn(&mut State) {
+    match tool {
+        HeaderTool::Document => |s| s.toggle_file(),
+        HeaderTool::Terminal => |s| s.toggle_terminal(),
+        HeaderTool::Github => |s| s.toggle_github(),
+        HeaderTool::Context => |s| s.open_context(),
+        HeaderTool::Split => crate::open_beside,
+        HeaderTool::Commands => crate::palette_ui::open,
+        HeaderTool::Menu => |s| s.pop(3),
+    }
+}
+
+fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, Color) {
+    let t = &s.theme;
+    match tool {
+        HeaderTool::Document => ("Read a project document", icons::FILE, if matches!(s.file_open, Some(crate::FileOpen::File(_))) { t.accent } else { t.muted }),
+        HeaderTool::Terminal => ("Terminal", icons::TERMINAL, if matches!(s.file_open, Some(crate::FileOpen::Terminal)) { t.accent } else { t.muted }),
+        HeaderTool::Github => ("GitHub and pull requests", icons::BRANCH, if matches!(s.file_open, Some(crate::FileOpen::Github)) { t.accent } else { t.muted }),
+        HeaderTool::Context => (if s.ctx_open { "Collapse context panel" } else { "Active work" }, crate::context_ui::toggle_glyph(), if s.ctx_open { t.accent } else { t.muted }),
+        HeaderTool::Split => (if s.side.open { "Close the chat beside" } else { "Open a chat beside" }, icons::SPLIT, if s.side.open { t.accent } else { t.muted }),
+        HeaderTool::Commands => ("Commands", icons::SEARCH, t.muted),
+        HeaderTool::Menu => ("More", icons::MORE, if s.more_open { t.text } else { t.muted }),
+    }
+}
+
+fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect]>, index: usize, drag: Option<&HeaderDrag>) -> El {
+    let t = &s.theme;
+    let lifted = drag.is_some_and(|d| d.from == index);
+    let offset = match drag {
+        Some(d) if lifted => d.dx,
+        Some(d) => header_order::tool_shift(&d.rects, index as f64, d.from as f64, d.to as f64) as f32,
+        None => 0.0,
+    };
+    let (label, glyph, ink) = look(s, tool);
+    let press = action(tool);
+    let id = format!("head-tool-{}", name(tool));
+    let mut slot = row()
+        .key(id.clone())
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(TOOL_SIZE, TOOL_SIZE)
+        .radius(8.0)
+        .center()
+        .fill(if lifted { t.card() } else { Color::TRANSPARENT })
+        .hover(if lifted { t.card() } else { t.hover() })
+        .offset(offset, 0.0)
+        // The lifted icon follows the pointer at once; the icons it passes step aside on the web's
+        // 0.38 s spring curve, and every order change glides its slots on the same curve.
+        .offset_motion(if lifted { Anim::INSTANT } else { theme::SPRING_CURVE.into() })
+        .frame_motion(theme::SPRING_CURVE)
+        .motion(theme::SPRING)
+        .on_press(move |s: &mut State| press(s));
+    if lifted {
+        // The lifted face (`header.css` `.head-tool.is-lifted .icon-btn`): card, floating shadow, 1.06×,
+        // painted above the row's neighbours.
+        slot = slot.scale(1.06).shadow(6.0, 16.0, t.bg.alpha(0.55)).paint_order(2);
+    }
+    slot = slot.child(ui::icon("glyph", glyph, 16.0, ink));
+    if shown.len() > 1 {
+        let items: Arc<[HeaderTool]> = Arc::from(shown.to_vec());
+        let start_rects = rects.clone();
+        let key_items = items.clone();
+        let from = index;
+        let focus_id = id.clone();
+        slot = slot.on_drag(move |s: &mut State, d: &mut Drag, tx: &mut rune::Tx| match d.phase {
+            Phase::Down => {
+                s.header_drag = Some(HeaderDrag { shown: items.to_vec(), from, dx: 0.0, pointer_dx: 0.0, to: from, active: false, rects: start_rects.to_vec() });
+            }
+            Phase::Move => {
+                let Some(drag) = s.header_drag.as_mut().filter(|drag| drag.from == from && drag.shown.as_slice() == items.as_ref()) else { return };
+                drag.pointer_dx = d.dx;
+                let dx = header_order::clamp_tool_drag(&drag.rects, drag.from as f64, d.dx as f64);
+                drag.dx = dx as f32;
+                if drag.pointer_dx.abs() >= LIFT_PX {
+                    drag.active = true;
+                }
+                drag.to = header_order::tool_slot(&drag.rects, drag.from as f64, dx) as usize;
+                tx.animated();
+            }
+            Phase::Up => {
+                let Some(drag) = s.header_drag.take() else { return };
+                if !drag.active {
+                    // A press that never lifted is the button's click; its own motion stays.
+                    return;
+                }
+                if d.cancelled() || drag.from != from || drag.shown.as_slice() != items.as_ref() {
+                    // A cancelled or stale lift returns its icons to rest at once.
+                    tx.instant();
+                    return;
+                }
+                tx.animated();
+                commit(s, drag.from, drag.to, &drag.shown);
+            }
+        });
+        slot = slot.on_key(move |s: &mut State, key: &KeyEvent, tx: &mut rune::Tx| {
+            if key.key == rune::Key::Escape && s.header_drag.is_some() {
+                s.header_drag = None;
+                tx.instant();
+                tx.cancel_pointer();
+                return true;
+            }
+            if !key.mods.alt || !key.mods.shift || key.mods.ctrl || key.mods.cmd {
+                return false;
+            }
+            let step = match key.key {
+                rune::Key::Left => -1i32,
+                rune::Key::Right => 1,
+                _ => return false,
+            };
+            let to = from as i32 + step;
+            if to < 0 || to >= key_items.len() as i32 {
+                return false;
+            }
+            commit(s, from, to as usize, &key_items);
+            tx.focus(focus_id.clone(), true);
+            true
+        });
+    }
+    slot
+}
+
+/// The chat header's icon row (`HeaderTools.tsx`): each shown icon in its slot, the row's 4 px gap,
+/// and the drag's offsets. The tree order stays the stored order while dragging; the lifted icon
+/// paints above via its paint order rather than moving in the tree.
+pub(crate) fn tools(s: &State) -> El {
+    let items = shown_tools(s);
+    let drag = s.header_drag.as_ref().filter(|drag| drag.active && drag.shown == items);
+    let rects: Arc<[ToolRect]> = Arc::from(if items.len() > 1 { tool_rects(&items) } else { Vec::new() });
+    let mut row = row().key("head-tools").gap(TOOL_GAP).items_center();
+    for (index, tool) in items.iter().copied().enumerate() {
+        row = row.child(slot(s, tool, &items, &rects, index, drag));
+    }
+    row
+}

@@ -47,8 +47,11 @@ mod classic_sidebar;
 mod classic_sidebar_tests;
 #[cfg(test)]
 mod classic_identity_proof;
+#[cfg(test)]
+mod header_tools_tests;
 
 mod fixture;
+mod header_tools;
 mod menus_ui;
 mod palette_ui;
 mod browse_ui;
@@ -552,6 +555,8 @@ struct State {
     menu_open: bool,
     /// The header's "More" menu: the tools the toolbar folds into it when the chat column is narrow, and the app's own.
     more_open: bool,
+    /// A held pointer gesture on the header icon row; only its release commits `headerOrder`.
+    header_drag: Option<header_tools::HeaderDrag>,
     /// The folded sidebar rail's list of the sessions behind one of its counts (needs you, or working), while it is open.
     rail_peek: Option<feed::RowState>,
     /// The effort and permission popovers, each anchored to its chip (one open at a time).
@@ -812,6 +817,7 @@ impl State {
             flown: false,
             menu_open: false,
             more_open: false,
+            header_drag: None,
             rail_peek: None,
             effort_open: false,
             perm_open: false,
@@ -3966,6 +3972,20 @@ fn scene_restore(s: &mut State) {
     s.timeline.restore.turn = Some(2);
     s.timeline.restore.preview = Some(sample_files());
 }
+/// A recorded chat whose header shows the person's stored icon order (terminal moved before document).
+fn scene_header_order(s: &mut State) {
+    s.prefs = prefs::Prefs::memory();
+    let showcase = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json"));
+    s.load_record(showcase);
+    let mut record: serde_json::Value = serde_json::from_str(showcase).expect("recorded header scene");
+    record["workspace"] = serde_json::json!({"id": "ws", "name": "awui", "path": "/home/drishal/awui"});
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "header-order", record));
+    s.tabs = vec!["Review the header tools".into()];
+    s.active_tab = 0;
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    s.prefs.set_value("headerOrder", serde_json::json!(["terminal", "document", "github", "context", "split", "commands", "menu"]));
+}
 fn scene_handover(s: &mut State) {
     s.handover.pick = Some(awui_view::session_groups::ProjectSession { title: "Recorded terminal handover".into(), id: "fake/session".into(), ..Default::default() });
     s.handover.command = Some("pi --session '/workspace/project/session.jsonl'".into());
@@ -4575,6 +4595,7 @@ fn main() {
                     s.recall = Some(awui_view::prompt_history::Recall { index: 0, text: text.clone() });
                 }
             }),
+            ("header-order", scene_header_order),
             ("more", |s| s.more_open = true),
             ("more-narrow", |s| {
                 s.load_fixture("showcase");

@@ -1,0 +1,211 @@
+//! Runtime proofs for the chat header's icon row (`HeaderTools.tsx`): the shared stored order
+//! applied, midpoint drag with step-aside geometry, persistence across a rebuilt state, hidden
+//! icons keeping their whole-order slots, Up committing, Escape cancelling, keyboard reordering
+//! with focus, and reduced motion landing the row at once.
+use super::*;
+use awui_view::header_order::{self, HeaderTool};
+use rune::{Key, KeyEvent, Mods, Runtime};
+
+fn runtime(s: State, width: f32, height: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(s, crate::view, (width, height), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    for _ in 0..4 {
+        rt.frame(0.0);
+    }
+    rt
+}
+
+fn chat_state(prefs: prefs::Prefs, workspace: bool) -> State {
+    let mut s = State::new();
+    s.prefs = prefs;
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    let mut record = serde_json::json!({
+        "chatId": "header", "harnessId": "fake", "status": "idle", "title": "Layout",
+        "items": [], "pending": [], "capabilities": {}
+    });
+    if workspace {
+        record["workspace"] = serde_json::json!({"id": "ws", "name": "Demo", "path": "/ws"});
+    }
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "header", record));
+    s
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("missing element {key}"))
+}
+
+fn presented(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.presented(key).map(|(rect, _)| rect).unwrap_or_else(|| panic!("missing presented element {key}"))
+}
+
+fn centre(r: [f32; 4]) -> (f32, f32) {
+    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+}
+
+fn settle(rt: &mut Runtime<State>, frames: usize) {
+    for _ in 0..frames {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_drag_commits_the_new_order_saves_it_per_device_and_keeps_hidden_slots() {
+    let folder = std::env::temp_dir().join(format!("awui-header-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut rt = runtime(chat_state(prefs::Prefs::at(folder.join("prefs.json")), true), 1680.0, 900.0);
+    let doc = rect(&rt, "head-tool-document");
+    let term = rect(&rt, "head-tool-terminal");
+    assert!(doc[0] < term[0], "default order draws document before terminal");
+
+    // Press terminal, travel past document's middle, and hold the lift for a moment.
+    let (x, y) = centre(term);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 44.0, y);
+    rt.frame(1.0 / 60.0);
+    let drag = rt.state.header_drag.clone().expect("drag state exists after Down/Move");
+    assert!(drag.active, "the lift activates on pointer travel");
+    assert_eq!(drag.shown, [HeaderTool::Document, HeaderTool::Terminal, HeaderTool::Github, HeaderTool::Context, HeaderTool::Split, HeaderTool::Commands, HeaderTool::Menu]);
+    assert!((drag.dx + 32.0).abs() < 0.01, "clamped travel is one slot left: {}", drag.dx);
+    assert_eq!(drag.to, 0, "terminal is over the first slot");
+    assert_eq!(drag.from, 1);
+    settle(&mut rt, 24);
+    let lifted = centre(presented(&rt, "head-tool-terminal")).0;
+    assert!((lifted - (centre(term).0 - 32.0)).abs() < 0.8, "lifted terminal follows the pointer: {lifted} vs {}", centre(term).0 - 32.0);
+    let passed = centre(presented(&rt, "head-tool-document")).0;
+    assert!((passed - (centre(doc).0 + 32.0)).abs() < 0.8, "passed document stepped aside one slot: {passed} vs {}", centre(doc).0 + 32.0);
+    let pose = rt.presented_pose("head-tool-terminal").expect("lifted pose");
+    assert!(pose.scale() > 1.05, "lifted icon is 1.06x: {}", pose.scale());
+    assert!(!pose.shadows().is_empty(), "lifted icon carries the float shadow");
+
+    let drop_term = centre(presented(&rt, "head-tool-terminal")).0;
+    let drop_doc = centre(presented(&rt, "head-tool-document")).0;
+    rt.pointer_up(x - 44.0, y);
+    rt.frame(1.0 / 60.0);
+    assert!((centre(presented(&rt, "head-tool-terminal")).0 - drop_term).abs() < 1.5, "the lifted icon does not jump on release");
+    assert!((centre(presented(&rt, "head-tool-document")).0 - drop_doc).abs() < 1.5, "the stepped-aside icon does not jump on release");
+    settle(&mut rt, 24);
+    assert!(rt.state.header_drag.is_none());
+    assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::json!(["terminal", "document", "github", "context", "split", "commands", "menu"]));
+    assert!(!matches!(rt.state.file_open, Some(FileOpen::Terminal)), "the drag's release is not a click");
+    let land_term = rect(&rt, "head-tool-terminal");
+    let land_doc = rect(&rt, "head-tool-document");
+    assert!(land_term[0] < land_doc[0], "the new order is drawn");
+
+    // A rebuilt window reads the saved device order.
+    let saved = prefs::Prefs::at(folder.join("prefs.json"));
+    assert_eq!(saved.value("headerOrder"), &serde_json::json!(["terminal", "document", "github", "context", "split", "commands", "menu"]));
+    let rebuilt = runtime(chat_state(prefs::Prefs::at(folder.join("prefs.json")), true), 1280.0, 800.0);
+    assert_eq!(header_order::read_header_order(rebuilt.state.prefs.value("headerOrder"))[..2], [HeaderTool::Terminal, HeaderTool::Document]);
+    assert!(rect(&rebuilt, "head-tool-terminal")[0] < rect(&rebuilt, "head-tool-document")[0], "stored order applied at start");
+
+    // Alt+Shift+Right moves the focused icon back; the default order is not stored.
+    let mut rt = rebuilt;
+    rt.focus_by_role("button", "Terminal");
+    rt.key(KeyEvent { key: Key::Right, mods: Mods { alt: true, shift: true, ..Default::default() } });
+    settle(&mut rt, 36);
+    assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::Value::Null, "returning to the default clears the stored order");
+    let after_doc = rect(&rt, "head-tool-document");
+    let after_term = rect(&rt, "head-tool-terminal");
+    assert!(after_doc[0] < after_term[0], "keyboard move reorders the row: doc={after_doc:?} term={after_term:?}");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("head-tool-terminal") && e.focused), "keyboard reorder keeps icon focus");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn hidden_tools_keep_their_whole_order_slots_when_shown_ones_move() {
+    // At 1000 px the chat header is wide enough for its tools, but narrower than SPLIT_QUERY:
+    // split is hidden while the other six show.
+    let mut rt = runtime(chat_state(prefs::Prefs::memory(), true), 1000.0, 800.0);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("head-tool-split")), "split hidden below 1180");
+    let doc = rect(&rt, "head-tool-document");
+    let menu = rect(&rt, "head-tool-menu");
+    let (x, y) = centre(menu);
+    rt.pointer_down(x, y);
+    rt.pointer_move(doc[0] + doc[2] / 2.0 - 12.0, y);
+    rt.frame(1.0 / 60.0);
+    let drag = rt.state.header_drag.clone().expect("drag state");
+    assert_eq!(drag.to, 0);
+    assert_eq!(drag.shown, [HeaderTool::Document, HeaderTool::Terminal, HeaderTool::Github, HeaderTool::Context, HeaderTool::Commands, HeaderTool::Menu]);
+    rt.pointer_up(doc[0] + doc[2] / 2.0 - 12.0, y);
+    settle(&mut rt, 3);
+    assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::json!(["menu", "document", "terminal", "github", "split", "context", "commands"]), "hidden split kept index 4");
+
+    // Without a workspace the three project tools are hidden; moving context past menu leaves them in slots 0..2.
+    let mut rt = runtime(chat_state(prefs::Prefs::memory(), false), 1280.0, 800.0);
+    for key in ["head-tool-document", "head-tool-terminal", "head-tool-github"] {
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some(key)), "{key} hidden without a workspace");
+    }
+    let ctx = rect(&rt, "head-tool-context");
+    let menu = rect(&rt, "head-tool-menu");
+    let (x, y) = centre(ctx);
+    rt.pointer_down(x, y);
+    rt.pointer_move(menu[0] + menu[2] / 2.0 + 20.0, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.header_drag.as_ref().map(|drag| drag.to), Some(3), "context reaches the last shown slot");
+    rt.pointer_up(menu[0] + menu[2] / 2.0 + 20.0, y);
+    settle(&mut rt, 3);
+    assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::json!(["document", "terminal", "github", "split", "commands", "menu", "context"]));
+
+    // A plain click still runs the icon's action.
+    rt.click_by_role("button", "Active work");
+    assert!(rt.state.ctx_open, "click on the header icon still toggles the context panel");
+}
+
+#[test]
+fn escape_cancels_a_pointer_drag_without_saving() {
+    let mut rt = runtime(chat_state(prefs::Prefs::memory(), true), 1680.0, 900.0);
+    let term = rect(&rt, "head-tool-terminal");
+    let (x, y) = centre(term);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x - 40.0, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.header_drag.as_ref().is_some_and(|drag| drag.active));
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    settle(&mut rt, 2);
+    assert!(rt.state.header_drag.is_none(), "Escape releases the lift");
+    rt.pointer_up(x - 40.0, y);
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::Value::Null, "a cancelled drag saves nothing");
+    assert!(rect(&rt, "head-tool-document")[0] < rect(&rt, "head-tool-terminal")[0], "the row keeps its order");
+    assert!((presented(&rt, "head-tool-terminal")[0] - term[0]).abs() < 0.8, "the icon returns to its slot");
+}
+
+#[test]
+fn reduced_motion_lands_the_step_aside_and_drop_at_once() {
+    for reduced in [false, true] {
+        let mut s = chat_state(prefs::Prefs::memory(), true);
+        s.reduced = reduced;
+        let mut rt = runtime(s, 1680.0, 900.0);
+        if reduced {
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.0);
+        }
+        let doc = rect(&rt, "head-tool-document");
+        let term = rect(&rt, "head-tool-terminal");
+        let (x, y) = centre(term);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 44.0, y);
+        rt.frame(1.0 / 60.0);
+        let stepped = presented(&rt, "head-tool-document")[0];
+        if reduced {
+            assert!((stepped - (doc[0] + 32.0)).abs() < 0.2, "reduced motion lands the passed icon at once: {stepped} vs {}", doc[0] + 32.0);
+            let lifted = centre(presented(&rt, "head-tool-terminal")).0;
+            assert!((lifted - (centre(term).0 - 32.0)).abs() < 0.2, "reduced motion follows the pointer without springing: {lifted} vs {}", centre(term).0 - 32.0);
+        } else {
+            assert!(stepped > doc[0] + 0.2 && stepped < doc[0] + 31.8, "motion springs the passed icon: {stepped} vs {doc:?}");
+        }
+        rt.pointer_up(x - 44.0, y);
+        rt.frame(1.0 / 60.0);
+        let landed_doc = presented(&rt, "head-tool-document")[0];
+        let landed_term = presented(&rt, "head-tool-terminal")[0];
+        if reduced {
+            assert!((landed_doc - (doc[0] + 32.0)).abs() < 0.2, "reduced motion lands the new order at once: {landed_doc}");
+            assert!((landed_term - (term[0] - 32.0)).abs() < 0.2, "reduced motion drops without a glide: {landed_term}");
+        } else {
+            settle(&mut rt, 1);
+            assert!(rect(&rt, "head-tool-terminal")[0] < rect(&rt, "head-tool-document")[0]);
+        }
+        assert_eq!(rt.state.prefs.value("headerOrder")[0], "terminal");
+    }
+}
