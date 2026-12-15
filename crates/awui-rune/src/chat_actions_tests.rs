@@ -23,7 +23,7 @@ fn turn(id: &str, prompt: &str, answer: &str) -> Turn {
         running: false,
         answer_streaming: false,
         answer_error: None,
-        ending: None,
+        ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 

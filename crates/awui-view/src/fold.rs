@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde_json::{Map, Value};
 
 use crate::turns::{self, ChatItem, ChatStatus};
-use crate::model::{AgentRun, BackgroundJob, DiffKind, DiffRow, FileChange, JobKind, JobStatus, Kind, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
+use crate::model::{AgentRun, BackgroundJob, DiffKind, DiffRow, FileChange, JobKind, JobStatus, Kind, Notice, Plan, Process, Request, RequestKind, Status, Step, Todo, ToolCall, Turn};
 use awui_client::QueueState;
 
 const MAX_ITEMS: usize = 400;
@@ -42,6 +42,9 @@ pub struct Folded {
     pub source: Vec<turns::Turn>,
     /// The items `source` was built from, in order, for the readers that take the whole list (the job strip).
     pub items: Vec<ChatItem>,
+    /// The chat is compacting its context now: the web draws the live line at the thread's end
+    /// (`Conversation.tsx` `CompactionLive`), which no settled item says yet.
+    pub compacting: bool,
 }
 
 /// Fold one chat record. The server's item cap is repeated here so a direct caller gets the same
@@ -114,7 +117,7 @@ pub fn fold(snapshot: &Value) -> Folded {
         .map(pending_request)
         .collect();
     let title = snapshot.get("title").and_then(Value::as_str).map(|title| cut(title, MAX_TITLE)).unwrap_or_default();
-    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed }
+    Folded { turns, requests, todos, jobs, working, title, source, queue, items: typed, compacting: status == "compacting" }
 }
 
 /// The snapshot's items as the web groups them. Items are read one by one, so one the typed protocol does not know
@@ -151,6 +154,10 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
     // Thought/reply step ids derive from the item id, which a turn's assistant blocks can
     // share; occurrence suffixes keep each row's open state its own (see unique_thought_id).
     let mut thought_counts: HashMap<String, usize> = HashMap::new();
+    // Error and ambient notices leave the process for the turn's foot, as `turns.ts` splits them:
+    // errors under the answer, ambient ones after the changed files.
+    let mut errors: Vec<Notice> = Vec::new();
+    let mut after: Vec<Notice> = Vec::new();
     let mut files: Vec<FileChange> = Vec::new();
     let mut shared = BTreeSet::new();
     let mut totals = HashMap::new();
@@ -185,6 +192,16 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
                     } else {
                         list.push(Step::Reply { id: unique_thought_id(&mut thought_counts, format!("{}-reply", text_at(item, "id"))), text: bounded(string_at(item, "text"), MAX_THOUGHT), streaming: item.get("streaming").and_then(Value::as_bool).unwrap_or(false) });
                     }
+                }
+            }
+            "notice" => {
+                let notice = notice_of(item);
+                if item.get("ambient").and_then(Value::as_bool).unwrap_or(false) {
+                    after.push(notice);
+                } else if notice.level == "error" {
+                    errors.push(notice);
+                } else {
+                    list.push(Step::Notice(notice));
                 }
             }
             "request" => {
@@ -273,7 +290,42 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         answer_streaming,
         answer_error,
         ending: web.and_then(|turn| turn.ending.clone()),
+        errors,
+        after,
     }
+}
+
+/// One notice item, bounded like the thought text behind it.
+fn notice_of(item: &Value) -> Notice {
+    let action = item.get("action");
+    Notice {
+        id: text_at(item, "id").to_string(),
+        level: string_at(item, "level").to_string(),
+        text: bounded(string_at(item, "text"), MAX_THOUGHT),
+        title: item.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).map(|title| cut(title, MAX_TITLE).to_string()),
+        detail: item.get("detail").and_then(Value::as_str).filter(|detail| !detail.is_empty()).map(|detail| bounded(detail, MAX_THOUGHT)),
+        detail_markdown: item.get("detailFormat").and_then(Value::as_str) == Some("markdown"),
+        chat_id: item.get("chatId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string),
+        budget_bot: action.and_then(|action| action.get("botId")).and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string),
+        budget_room: action.and_then(|action| action.get("roomId")).and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string),
+    }
+}
+
+/// What the divider's second span says (`Conversation.tsx` `CompactionDivider`).
+pub const COMPACTION_DETAIL: &str = "A summary continues below";
+
+/// A successful compaction is a lasting boundary in the thread, not a disposable notice
+/// (`Conversation.tsx` `isCompactionNotice`): an info notice in the compaction wording.
+pub fn is_compaction_notice(notice: &Notice) -> bool {
+    notice.level == "info"
+        && (notice.text == "Compacted conversation"
+            || notice.text == "Compacted conversation automatically"
+            || notice.text == "Earlier conversation was compacted")
+}
+
+/// The divider's title: a kept summary's marker reads as the boundary it is.
+pub fn compaction_title(notice: &Notice) -> &str {
+    if notice.text.starts_with("Earlier") { "Earlier conversation compacted" } else { &notice.text }
 }
 
 /// The last assistant with visible text is the answer, including a reply-shaped message followed by
@@ -1161,6 +1213,64 @@ mod tests {
     }
 
     #[test]
+    fn notices_split_between_the_process_the_answer_foot_and_the_afterword() {
+        let folded = fold(&json!({
+            "status": "idle", "title": "notices",
+            "items": [
+                {"kind":"user","id":"u1","text":"go","at":1000},
+                {"kind":"notice","id":"n-info","level":"info","text":"Memory recalled","title":"Memory","detail":"the key was deploy-42","chatId":"chat-next"},
+                {"kind":"notice","id":"n-err","level":"error","text":"the stream dropped"},
+                {"kind":"tool","id":"t1","name":"read","category":"read","status":"done","args":"{}","paths":[],"output":"x","at":1100,"endedAt":1200},
+                {"kind":"assistant","id":"a1","text":"done","thinking":"","streaming":false,"at":1300,"endedAt":1400},
+                {"kind":"notice","id":"n-amb","level":"warning","text":"trust skipped","ambient":true,"at":2000}
+            ]}));
+        let turn = &folded.turns[0];
+        let steps = &turn.process.as_ref().expect("process").steps;
+        assert_eq!(steps.len(), 2, "only the info notice and the call stand in the process: {steps:?}");
+        match &steps[0] {
+            Step::Notice(notice) => {
+                assert_eq!((notice.id.as_str(), notice.title.as_deref(), notice.detail.as_deref(), notice.chat_id.as_deref(), notice.detail_markdown),
+                    ("n-info", Some("Memory"), Some("the key was deploy-42"), Some("chat-next"), false));
+            }
+            other => panic!("the extension notice is a step: {other:?}"),
+        }
+        assert_eq!(turn.errors.len(), 1);
+        assert_eq!((turn.errors[0].id.as_str(), turn.errors[0].level.as_str()), ("n-err", "error"));
+        assert_eq!(turn.after.len(), 1);
+        assert_eq!(turn.after[0].id, "n-amb");
+        assert!(!folded.compacting);
+    }
+
+    #[test]
+    fn a_compaction_notice_is_a_notice_step_the_divider_words_and_the_live_flag_is_the_status() {
+        let folded = fold(&json!({
+            "status": "compacting", "title": "compact",
+            "items": [
+                {"kind":"notice","id":"n-pre","level":"info","text":"Earlier conversation was compacted","at":100},
+                {"kind":"user","id":"u1","text":"go","at":1000},
+                {"kind":"notice","id":"n-auto","level":"info","text":"Compacted conversation automatically","at":1100,"action":{"kind":"raise-budget","botId":"bot-7"}},
+                {"kind":"notice","id":"n-warn","level":"warning","text":"Compacted conversation","at":1200},
+                {"kind":"assistant","id":"a1","text":"done","thinking":"","streaming":false,"at":1300,"endedAt":1400}
+            ]}));
+        assert!(folded.compacting, "the status alone says the live line");
+        // The preamble notice stands in its own turn's process, as the web draws it plain.
+        let preamble = &folded.turns[0];
+        let steps = &preamble.process.as_ref().expect("preamble process").steps;
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        let Step::Notice(kept) = &steps[0] else { panic!("a notice step: {:?}", steps[0]) };
+        assert!(is_compaction_notice(kept));
+        assert_eq!(compaction_title(kept), "Earlier conversation compacted");
+        let turn = &folded.turns[1];
+        let process = turn.process.as_ref().expect("process");
+        assert!(process.compacted(), "the automatic compaction marks the fold");
+        let notices: Vec<&Notice> = process.steps.iter().filter_map(|step| match step { Step::Notice(notice) => Some(notice), _ => None }).collect();
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0].budget_bot.as_deref(), Some("bot-7"));
+        assert_eq!(compaction_title(notices[0]), "Compacted conversation automatically");
+        assert!(!is_compaction_notice(notices[1]), "a warning is never the divider, whatever it says");
+    }
+
+    #[test]
     fn every_recorded_snapshot_folds_and_keeps_its_title() {
         let cases = [afterreply(), ask(), codemode(), edit(), imagecall(), interleaved(), longlog(), manycalls(), plain(), planned(), quiz(), showcase(), subagents(), testrun(), todo(), tool(), toolfail(), unfinished()];
         for (name, folded) in cases.iter().enumerate() {
@@ -1452,6 +1562,7 @@ mod tests {
             Step::Agents { .. } => "agents",
             Step::Waiting { .. } => "waiting",
             Step::Settled { .. } => "settled",
+            Step::Notice(_) => "notice",
         }).collect();
         assert_eq!(shapes, ["tool", "thought", "reply", "tool"], "the reply's own thought closes its stretch: {steps:?}");
         let after = &turn.work_after.as_ref().expect("work after").steps;

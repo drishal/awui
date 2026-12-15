@@ -14,6 +14,11 @@ use super::buttons::{Tone, button};
 /// The prompt's bubble, right-aligned, and under it the meta row: when it was sent and what you can
 /// do with it (retry, edit, copy, link). The actions sit on the quiet ink and brighten on hover.
 pub(super) fn prompt(s: &State, t: &Turn) -> El {
+    if t.prompt.is_empty() {
+        // A preamble has no prompt to bubble (`Conversation.tsx` `turn-preamble`): its row is
+        // empty, and its items stand plain below.
+        return el().w_full().h(0.0);
+    }
     let th = &s.theme;
     let branch = s.can_branch(t);
     let can_edit = branch && s.transcript.editing.is_none();

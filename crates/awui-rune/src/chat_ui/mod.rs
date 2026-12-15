@@ -22,6 +22,7 @@ use crate::transcript_rows;
 mod agents;
 mod answer;
 mod buttons;
+mod notice;
 mod process;
 mod prompt;
 mod request;
@@ -38,6 +39,7 @@ pub(crate) use tool::{copy_text_button, diff, output_actions, output_block, outp
 #[allow(unused_imports)] // `button_tx` is kept at its old `crate::chat_ui::*` path for callers
 pub use buttons::{Tone, button, button_tx, primary_tx};
 pub use request::request_card;
+pub(crate) use notice::compaction_live;
 
 /// The glyph and the hue a kind's row wears (`tool-card.css`, "Tool rows by category").
 fn kind_mark(kind: Kind, t: &Theme) -> (Glyph, Color) {
@@ -87,7 +89,9 @@ pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
         transcript_rows::Part::Plan => t.plan.as_ref().map_or_else(el, |plan| plan_card(s, t, plan)),
         transcript_rows::Part::Answer => answer(s, t),
         transcript_rows::Part::WorkAfter => t.work_after.as_ref().map_or_else(el, |p| process_card(s, t, p)),
+        transcript_rows::Part::Errors => notice::error_rows(s, t),
         transcript_rows::Part::Files => edit_summary(s, t),
+        transcript_rows::Part::After => notice::after_rows(s, t),
         transcript_rows::Part::Tail => el().key("transcript-tail").w_full().h(8.0),
     };
     // Find in chat paints this row's own words, inside the memo that builds them: `highlight_texts` never reaches a
@@ -114,8 +118,14 @@ fn turn(s: &State, t: &Turn) -> El {
     if let Some(p) = &t.work_after {
         body = body.child(process_card(s, t, p));
     }
+    if !t.errors.is_empty() {
+        body = body.child(notice::error_rows(s, t));
+    }
     if !t.files.is_empty() && !t.running {
         body = body.child(edit_summary(s, t));
+    }
+    if !t.after.is_empty() {
+        body = body.child(notice::after_rows(s, t));
     }
     // Find in chat: the turn that holds a match is ringed a little outside its box, the current one brightly and the others faintly.
     body = match crate::find_ui::wash(s, &t.id) {

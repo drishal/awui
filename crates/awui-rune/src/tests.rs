@@ -469,7 +469,7 @@ fn an_open_named_harness_and_edit_rows_use_server_identity_and_relative_paths() 
     s.open_row = Some(0);
     s.workspace_path = "/workspace/demo".into();
     s.turns = vec![crate::model::Turn {
-        id: "absolute".into(), prompt: "edit".into(), time: "".into(), answer: String::new(), plan: None, process: None, work_after: None, model_switch: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        id: "absolute".into(), prompt: "edit".into(), time: "".into(), answer: String::new(), plan: None, process: None, work_after: None, model_switch: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
         files: vec![crate::model::FileChange { dir: "/workspace/demo/src/".into(), name: "server.ts".into(), added: 1, removed: 0 }],
     }];
     s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
@@ -913,7 +913,7 @@ fn native_scroll_restores_a_saved_offset_once_on_the_real_transcript() {
     s.turns = (0..45).map(|index| crate::model::Turn {
         id: format!("turn-{index}"), prompt: format!("Inspect tab state {index}"), time: "now".into(),
         answer: "A native reader's own transcript reminder. ".repeat(40),
-        process: None, files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        process: None, files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
         work_after: None, model_switch: None,
     }).collect();
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "native-scroll", serde_json::json!({"sessionId":"fake:native-scroll","harnessId":"fake","status":"idle","items":[],"pending":[],"capabilities":{},"workspace":{"id":"ws","path":"/tmp/work","name":"ws"}})));
@@ -948,7 +948,7 @@ fn native_scroll_restores_a_saved_offset_once_on_the_real_transcript() {
 fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
     let mut s = State::new();
     s.turns = (0..4).map(|i| crate::model::Turn {
-        id: format!("u{i}"), prompt: format!("Question {i}"), time: "9:40".into(), answer: "Reply".into(), process: None, work_after: None, model_switch: None, files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        id: format!("u{i}"), prompt: format!("Question {i}"), time: "9:40".into(), answer: "Reply".into(), process: None, work_after: None, model_switch: None, files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }).collect();
     // Window points, as the live read gives them: the scroller sits at y 90, its 24 px top padding and 350 px
     // of scroll put turn 0 above the frame, and each turn is 240 px apart.
@@ -979,7 +979,7 @@ fn an_exact_tool_hit_has_its_own_fold_and_scroll_target() {
         id: "u1".into(), prompt: "look up the ticket".into(), time: "9:40".into(), answer: "Found it".into(),
         process: Some(Process { id: "p1".into(), label: "Worked".into(), steps: vec![Step::Tool(ToolCall::new("show-8", Kind::Mcp, "Asked tracker:", "triage ticket"))], live: false }),
         work_after: None, model_switch: None,
-        files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     };
     let hits = crate::find_exact::from_turn(&turn, "TRIAGE TICKET");
     assert_eq!(hits.len(), 1);

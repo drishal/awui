@@ -31,7 +31,7 @@ use crate::State;
 
 /// The complete parts a turn may own. `Tail` is scroll clearance, not transcript content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Part { Prompt, Process, Plan, Answer, WorkAfter, Files, Tail }
+pub(crate) enum Part { Prompt, Process, Plan, Answer, WorkAfter, Errors, Files, After, Tail }
 
 impl Part {
     /// The inside name the part's card draws under, unchanged from the eager column.
@@ -42,7 +42,9 @@ impl Part {
             Part::Plan => format!("plan-{}", turn.id),
             Part::Answer => format!("ans-{}", turn.id),
             Part::WorkAfter => turn.work_after.as_ref().map_or_else(|| format!("turn-work-after-{}", turn.id), |p| format!("proc-{}", p.id)),
+            Part::Errors => format!("errors-{}", turn.id),
             Part::Files => format!("files-{}", turn.id),
+            Part::After => format!("after-{}", turn.id),
             Part::Tail => "transcript-tail".into(),
         }
     }
@@ -142,7 +144,9 @@ pub(crate) fn part_at(turn: &Turn, index: usize) -> Option<Part> {
         (Part::Plan, turn.plan.is_some()),
         (Part::Answer, !turn.answer.is_empty()),
         (Part::WorkAfter, turn.work_after.is_some()),
+        (Part::Errors, !turn.errors.is_empty()),
         (Part::Files, !turn.files.is_empty() && !turn.running),
+        (Part::After, !turn.after.is_empty()),
     ] {
         if !yes { continue; }
         if at == index { return Some(part); }
@@ -157,7 +161,9 @@ pub(crate) fn part_count(turn: &Turn) -> usize {
         + usize::from(turn.plan.is_some())
         + usize::from(!turn.answer.is_empty())
         + usize::from(turn.work_after.is_some())
+        + usize::from(!turn.errors.is_empty())
         + usize::from(!turn.files.is_empty() && !turn.running)
+        + usize::from(!turn.after.is_empty())
         + 1
 }
 
@@ -175,7 +181,9 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
             let p = turn.work_after.as_ref();
             40.0 + p.map_or(0.0, |p| p.steps.len().min(12) as f32 * 33.0)
         }
+        Part::Errors => 20.0 + turn.errors.len().min(8) as f32 * 30.0,
         Part::Files => 38.0 + turn.files.len().min(8) as f32 * 33.0,
+        Part::After => 24.0 + turn.after.len().min(8) as f32 * 30.0,
         Part::Tail => 8.0,
     }
 }
@@ -209,9 +217,18 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
                 crate::model::Step::Agents { id, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("agents-{id}")), &mut hasher);
                 }
+                crate::model::Step::Notice(notice) => {
+                    std::hash::Hash::hash(&folds.contains(&format!("notice-{}", notice.id)), &mut hasher);
+                    std::hash::Hash::hash(&folds.contains(&format!("notice-off-{}", notice.id)), &mut hasher);
+                }
                 _ => {}
             }
         }
+    }
+    // The turn's foot notices open and dismiss like steps do.
+    for notice in turn.errors.iter().chain(&turn.after) {
+        std::hash::Hash::hash(&folds.contains(&format!("notice-{}", notice.id)), &mut hasher);
+        std::hash::Hash::hash(&folds.contains(&format!("notice-off-{}", notice.id)), &mut hasher);
     }
     std::hash::Hasher::finish(&hasher)
 }
@@ -239,7 +256,16 @@ pub(crate) fn element(s: &State) -> rune::El {
             |s: &State, i| {
                 let source = s.transcript_rows();
                 let Some((turn_index, part)) = source.row(i) else { return el() };
-                if part == Part::Tail { return el().key("transcript-tail").w_full().h(tail_h()); }
+                if part == Part::Tail {
+                    // While the harness compacts, the web's live line stands at the thread's end,
+                    // above the dock clearance the tail row reserves (`CompactionLive`).
+                    let tail = el().key("transcript-tail").w_full().h(tail_h());
+                    return if s.compacting {
+                        col().key("transcript-tail-wrap").w_full().child(crate::chat_ui::compaction_live(s)).child(tail)
+                    } else {
+                        tail
+                    };
+                }
                 let Some(turn) = source.turns.get(turn_index) else { return el() };
                 let version = source.row_version(turn_index, part);
                 let key = part.inner_key(turn);
@@ -281,6 +307,7 @@ pub(crate) fn long_history() -> Vec<Turn> {
             plan: None,
             files: Vec::new(),
             running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+                errors: Vec::new(), after: Vec::new(),
         })
         .collect()
 }
@@ -383,6 +410,7 @@ mod tests {
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
             work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+                errors: Vec::new(), after: Vec::new(),
         };
         let turns = vec![turn];
         let mut s = crate::State::new();
@@ -414,6 +442,7 @@ mod tests {
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
             work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+                errors: Vec::new(), after: Vec::new(),
         };
         let turns = vec![turn];
         let mut s = crate::State::new();
@@ -454,6 +483,7 @@ mod tests {
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps: vec![crate::model::Step::Tool(call)], live: false }),
             work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+                errors: Vec::new(), after: Vec::new(),
         };
         let turns = vec![turn];
         let mut s = crate::State::new();
@@ -501,6 +531,7 @@ mod tests {
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
             work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+                errors: Vec::new(), after: Vec::new(),
         };
         let turns = vec![turn];
         let mut s = crate::State::new();
@@ -555,6 +586,7 @@ mod tests {
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
             work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+                errors: Vec::new(), after: Vec::new(),
         };
         let turns = vec![turn];
         let mut s = crate::State::new();

@@ -233,6 +233,32 @@ pub enum Step {
     /// A request settled inside the run: the outcome in full ("Approved", "Denied", "Chose …"),
     /// the title's first line, and the whole ask with any denial reason when opened.
     Settled { id: String, text: String, kind_word: String, title: String, outcome: String, detail: String, approved: bool },
+    /// A harness notice inside the run (`Conversation.tsx` `NoticeRow`): an extension's disclosure
+    /// (a `detail` behind a `title`), a chat or budget link, or a plain line. Compaction notices
+    /// draw as the divider (`fold::compaction_title`); error and ambient notices never reach a
+    /// step — the fold puts those on the turn (`Turn::errors`, `Turn::after`), as `turns.ts` does.
+    Notice(Notice),
+}
+
+/// One notice item as the fold carries it (`protocol.ts` `NoticeItem`, bounded by the fold).
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub id: String,
+    /// `info`, `warning`, or `error`.
+    pub level: String,
+    pub text: String,
+    /// A label for an expandable notice (an extension's message), when a `detail` stands behind it.
+    pub title: Option<String>,
+    /// The full text behind the disclosure, when `text` only summarizes it.
+    pub detail: Option<String>,
+    /// The detail is the harness's Markdown, drawn as prose instead of verbatim.
+    pub detail_markdown: bool,
+    /// A chat this notice points at (where a handoff went), on a client that can open one.
+    pub chat_id: Option<String>,
+    /// The bot whose spend cap a `Raise budget` opens (`NoticeAction`), when it names one.
+    pub budget_bot: Option<String>,
+    /// The room whose spend cap a `Raise budget` opens, when it names one.
+    pub budget_room: Option<String>,
 }
 
 /// The run's card: "Worked for 1s · Used 8 tools".
@@ -264,6 +290,12 @@ impl Process {
                 _ => 0,
             })
             .sum()
+    }
+
+    /// The fold holds a successful compaction (`Conversation.tsx` `compacted`): its head wears
+    /// the small `Compacted` chip while it is shut, and the divider stands in the body when open.
+    pub fn compacted(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step, Step::Notice(notice) if crate::fold::is_compaction_notice(notice)))
     }
 
     pub fn failed(&self) -> usize {
@@ -340,6 +372,10 @@ pub struct Turn {
     pub answer_error: Option<String>,
     /// How the settled turn ended, as the web fold reads it; a live turn has none.
     pub ending: Option<crate::turns::TurnEnding>,
+    /// Error notices stay visible under the answer instead of inside the fold (`turns.ts` `errors`).
+    pub errors: Vec<Notice>,
+    /// Notices that arrived while the agent was idle, shown after the turn (`turns.ts` `after`).
+    pub after: Vec<Notice>,
 }
 
 /// What a request asks of the person.

@@ -115,6 +115,21 @@ pub fn process_with_links(process: &Process, open: &HashSet<String>, width: usiz
                     out.push((card_row(&fit(cells, "", inner), width, None), None));
                 }
             }
+            Step::Notice(notice) => {
+                // A notice inside the run as one grey line (its detail behind \u{2304} when open); a compaction reads as the divider's title.
+                let role = match notice.level.as_str() { "error" => Role::Danger, "warning" => Role::Warn, _ => Role::SurfaceMuted };
+                let label = if awui_view::fold::is_compaction_notice(notice) { awui_view::fold::compaction_title(notice).to_string() } else { notice.title.clone().unwrap_or_else(|| notice.text.clone()) };
+                out.push((card_row(&fit(vec![span(&format!("{branch} {label}"), role)], "", inner), width, None), None));
+                if open.contains(&notice.id) {
+                    if let Some(detail) = &notice.detail {
+                        for line in crate::markdown::linked_rows(detail, inner.saturating_sub(5), Role::SurfaceMuted, links) {
+                            let mut content = vec![span("   \u{2502} ", Role::SurfaceMuted)];
+                            content.extend(line);
+                            out.push((card_row(&fit(content, "", inner), width, None), None));
+                        }
+                    }
+                }
+            }
             Step::Waiting { text, .. } => out.push((card_row(&fit(vec![span(&format!("{branch} ◆ {text}"), Role::Warn)], "", inner), width, None), None)),
             Step::Settled { text, approved, .. } => out.push((card_row(&fit(vec![span(&format!("{branch} {} {text}", if *approved { "✓" } else { "·" }), if *approved { Role::Ok } else { Role::SurfaceMuted })], "", inner), width, None), None)),
         }
