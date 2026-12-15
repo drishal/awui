@@ -20,13 +20,19 @@ use crate::State;
 /// line, 6 px pad (the web's two 20 px lines at its phone sizes, on Rune's control heights).
 pub(crate) const TWO_LINE_H: f32 = 62.0;
 
-/// The connection the header reads off the live session's note: empty while the stream is live,
-/// "reconnecting in Ns" while it retries, an error string once it has given up.
+/// The connection the header and the status bar read off the live session: "Connecting" until
+/// the stream first connects, empty-note live while it holds, "reconnecting in Ns" while it
+/// retries, an error string once it has given up.
 pub(crate) fn conn_of(s: &State) -> Conn {
-    match s.session.as_ref().map(|session| session.note.as_str()) {
-        None | Some("") => Conn::Connected,
-        Some(note) if note.starts_with("reconnecting") => Conn::Reconnecting,
-        Some(_) => Conn::Disconnected,
+    let Some(session) = s.session.as_ref() else { return Conn::Connecting };
+    if session.live {
+        Conn::Connected
+    } else if session.note.starts_with("reconnecting") {
+        Conn::Reconnecting
+    } else if session.note.is_empty() {
+        Conn::Connecting
+    } else {
+        Conn::Disconnected
     }
 }
 

@@ -154,6 +154,70 @@ fn the_phone_header_is_two_lines_and_drops_only_the_memory_chip() {
     assert!(rect(&rt, "chat-agent-status").is_none(), "the agent line gives way under 1000px of header");
 }
 
+fn bar_word(rt: &Runtime<State>) -> Option<String> {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some("sb-connection")).and_then(|e| e.text.clone())
+}
+
+fn bar_state() -> State {
+    let mut s = identity_state();
+    s.appearance.show_status_bar = true;
+    s
+}
+
+#[test]
+fn the_status_bar_speaks_each_connection_state_plainly() {
+    // Connected, with the project's folder name (not its whole path) beside it.
+    let mut rt = runtime(bar_state(), 1280.0, 800.0);
+    settle(&mut rt, 8);
+    rt.update(|s, _tx| {
+        if let Some(session) = s.session.as_mut() {
+            session.live = true;
+            session.note.clear();
+        }
+    });
+    settle(&mut rt, 2);
+    assert_eq!(bar_word(&rt).as_deref(), Some("Connected"));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sb-workspace") && e.text.as_deref() == Some("demo")), "the bar names the folder, not the path");
+    // Still connecting: nothing has confirmed the stream yet.
+    rt.update(|s, _tx| {
+        if let Some(session) = s.session.as_mut() {
+            session.live = false;
+            session.note.clear();
+        }
+    });
+    settle(&mut rt, 2);
+    assert_eq!(bar_word(&rt).as_deref(), Some("Connecting"));
+    // Given up: Disconnected, said plainly (not dressed as reconnecting).
+    rt.update(|s, _tx| {
+        if let Some(session) = s.session.as_mut() {
+            session.live = false;
+            session.note = "connection refused".into();
+        }
+    });
+    settle(&mut rt, 2);
+    assert_eq!(bar_word(&rt).as_deref(), Some("Disconnected"));
+}
+
+#[test]
+fn the_status_bar_shows_the_room_instead_of_the_chat() {
+    let mut s = bar_state();
+    s.room_ui.view = true;
+    s.room_ui.state = Some(awui_view::room_state::RoomState {
+        room: serde_json::json!({"name": "Release room", "workspaceName": "awui", "members": []}),
+        active_turn: Some(serde_json::json!({"state": "running"})),
+        ..Default::default()
+    });
+    let mut rt = runtime(s, 1280.0, 800.0);
+    settle(&mut rt, 12);
+    assert_eq!(bar_word(&rt).as_deref(), Some("Connected"), "the room's stream is connected");
+    assert!(has_text(&rt, "Release room · Working"), "the bar names the room and its turn state");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sb-workspace") && e.text.as_deref() == Some("awui")), "the room's workspace stands in the folder's place");
+    // A failed room stream says Disconnected too.
+    rt.update(|s, _tx| s.room_ui.stream_failed = Some("gone".into()));
+    settle(&mut rt, 2);
+    assert_eq!(bar_word(&rt).as_deref(), Some("Disconnected"));
+}
+
 #[test]
 fn no_width_from_320_to_1280_overlaps_the_crumb_with_a_control_or_leaves_the_header() {
     for width in (320..=1280).step_by(40) {

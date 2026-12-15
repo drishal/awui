@@ -197,14 +197,50 @@ fn schemes(s: &State) -> El {
     cards
 }
 
+/// The thin app-wide bar (`StatusBar.tsx`): the connection's own word, then either the shown
+/// room's name and turn state with its workspace, or the open chat's project folder, and the
+/// server version at the right. A shown room takes the place of the chat's items, as the web's
+/// does; with nothing open the bar says so.
 pub fn status_bar(s: &State) -> Option<El> {
     if !s.appearance.show_status_bar { return None; }
     let t = &s.theme;
-    let connection = s.session.as_ref().map_or("No chat open", |session| if session.note.is_empty() { "Connected" } else { "Reconnecting" });
-    let folder = s.session.as_ref().and_then(|session| session.value.get("workspace")?.get("path")?.as_str()).and_then(|path| path.split(['/', '\\']).filter(|part| !part.is_empty()).next_back()).unwrap_or("awui");
-    Some(row().key("status-bar").role("status").label("Status").w_full().h(28.0).px(12.0).gap(12.0).center_y().fill(t.surface).child(
-        text(connection).font(theme::label()).color(if connection == "Connected" { t.ok } else { t.muted })
-    ).child(text(folder).font(theme::label()).color(t.muted)).child(el().grow(1.0)).child(text(format!("v{}", s.appearance.server_version)).font(theme::label()).color(t.muted)).child(el().w_full().absolute(0.0, 0.0).h(1.0).fill(t.hairline())))
+    let conn_item = |word: &str, tone: rune::Color| text(word.to_string()).key("sb-connection").font(theme::label()).color(tone);
+    let mut bar = row().key("status-bar").role("status").label("Status").w_full().h(28.0).px(12.0).gap(12.0).center_y().fill(t.surface);
+    let tone = |conn: awui_view::header_identity::Conn| match conn {
+        awui_view::header_identity::Conn::Connected => t.ok,
+        awui_view::header_identity::Conn::Disconnected => t.danger,
+        _ => t.muted,
+    };
+    if s.room_ui.view {
+        // The room's own stream: connected while it feeds, disconnected once it has failed or
+        // gone, still connecting before its first snapshot lands.
+        let conn = if s.room_ui.stream_failed.is_some() || s.room_ui.state.as_ref().is_some_and(|room| room.gone.is_some()) {
+            awui_view::header_identity::Conn::Disconnected
+        } else if s.room_ui.state.is_some() {
+            awui_view::header_identity::Conn::Connected
+        } else {
+            awui_view::header_identity::Conn::Connecting
+        };
+        bar = bar.child(conn_item(conn.bar_word(), tone(conn)));
+        if let Some(room) = s.room_ui.state.as_ref() {
+            let name = room.room.get("name").and_then(serde_json::Value::as_str).unwrap_or("Room");
+            let status = room.active_turn.as_ref().and_then(|turn| turn.get("state")).and_then(serde_json::Value::as_str).map_or_else(|| "Idle".to_string(), awui_view::header_identity::room_turn_word);
+            bar = bar.child(text(format!("{name} · {status}")).key("sb-room").font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink());
+            let workspace = room.room.get("workspaceName").and_then(serde_json::Value::as_str).unwrap_or("");
+            if !workspace.is_empty() {
+                bar = bar.child(text(workspace.to_string()).key("sb-workspace").font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink());
+            }
+        }
+    } else if s.session.is_some() {
+        let conn = crate::header_ui::conn_of(s);
+        bar = bar.child(conn_item(conn.bar_word(), tone(conn)));
+        let path = s.session.as_ref().and_then(|session| session.value.get("workspace")?.get("path")?.as_str()).unwrap_or("");
+        let folder = awui_view::header_identity::folder_name(path);
+        bar = bar.child(text(if folder.is_empty() { "awui" } else { folder }.to_string()).key("sb-workspace").font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink());
+    } else {
+        bar = bar.child(text("No chat open").font(theme::label()).color(t.muted));
+    }
+    Some(bar.child(el().grow(1.0)).child(text(format!("v{}", s.appearance.server_version)).font(theme::label()).color(t.muted)).child(el().w_full().absolute(0.0, 0.0).h(1.0).fill(t.hairline())))
 }
 
 pub fn ensure_library(s: &mut State) {

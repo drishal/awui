@@ -23,6 +23,9 @@ pub struct Session {
     pub value: Value,
     /// Why the stream is not live ("reconnecting in 2s"), for a notice; empty while it is.
     pub note: String,
+    /// Whether the stream has connected (a snapshot counts): the status bar's "Connecting"
+    /// until then, rather than a "Connected" nothing has confirmed yet.
+    pub live: bool,
     /// A fixture record (`recorded`), not a live open: its stream feeds nothing, so background
     /// reads a live chat makes on becoming visible (its second opinions) must not fire for it.
     recorded: bool,
@@ -41,7 +44,7 @@ impl Session {
     fn open_with_stream(base: &str, chat_id: &str, value: Value) -> Result<Session, String> {
         let client = Client::new(base).map_err(|e| e.to_string())?;
         let (rx, stop) = spawn_chat_stream(base, chat_id, None);
-        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: stop, value, note: String::new(), recorded: false })
+        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: stop, value, note: String::new(), live: false, recorded: false })
     }
 
     /// A new chat on the server's start harness in the first project: what the sidebar's plus does.
@@ -86,6 +89,7 @@ impl Session {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 StreamEvent::Snapshot { snapshot, .. } => {
+                    self.live = true;
                     changed |= apply_snapshot(&mut self.value, &snapshot);
                 }
                 StreamEvent::Event { event, .. } if matches!(&*event, ChatEvent::Other(other) if other.get("type").and_then(Value::as_str) == Some("computer_status")) => {
@@ -93,9 +97,9 @@ impl Session {
                     changed |= link_lost(&mut self.value, &other);
                 }
                 StreamEvent::Event { event, .. } => changed |= apply(&mut self.value, &event),
-                StreamEvent::Connected { .. } => self.note.clear(),
-                StreamEvent::Reconnecting { delay } => self.note = format!("reconnecting in {}s", delay.as_secs().max(1)),
-                StreamEvent::Error(e) => self.note = e.to_string(),
+                StreamEvent::Connected { .. } => { self.live = true; self.note.clear() }
+                StreamEvent::Reconnecting { delay } => { self.live = false; self.note = format!("reconnecting in {}s", delay.as_secs().max(1)) }
+                StreamEvent::Error(e) => { self.live = false; self.note = e.to_string() }
                 StreamEvent::Heartbeat | StreamEvent::Finished => {}
             }
         }
@@ -246,7 +250,7 @@ impl Session {
         let client = Client::new(base).expect("test client");
         // No live chat is meant to feed this fixture; the action server follows no SSE transport.
         let (rx, _stop) = spawn_chat_stream("http://127.0.0.1:9", chat_id, None);
-        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop, value, note: String::new(), recorded: true }
+        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop, value, note: String::new(), live: false, recorded: true }
     }
 
     /// Whether this session is a fixture record rather than a live open (see `recorded`).

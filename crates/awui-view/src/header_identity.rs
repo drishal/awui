@@ -20,6 +20,7 @@ use crate::session_groups::AgentStatusState;
 /// The stream's connection, as the header and the status bar read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Conn {
+    Connecting,
     Connected,
     Reconnecting,
     Disconnected,
@@ -29,11 +30,35 @@ impl Conn {
     /// The word the status bar gives each state (`StatusBar.tsx`'s `CONN_LABEL`).
     pub fn bar_word(self) -> &'static str {
         match self {
+            Conn::Connecting => "Connecting",
             Conn::Connected => "Connected",
             Conn::Reconnecting => "Reconnecting",
             Conn::Disconnected => "Disconnected",
         }
     }
+}
+
+/// The project's folder name (`StatusBar.tsx`'s `folderName`): the last segment of the path,
+/// the full path being the hover text in a bar this small.
+pub fn folder_name(path: &str) -> &str {
+    path.split(['/', '\\']).filter(|part| !part.is_empty()).next_back().unwrap_or(path)
+}
+
+/// An active room turn's label (`use-room-stream.ts`'s `TURN_STATUS_LABEL`), falling back to
+/// the wire word itself for a state the map does not name.
+pub fn room_turn_word(state: &str) -> String {
+    let word = match state {
+        "queued" => "Queued",
+        "running" => "Working",
+        "waiting_for_user" => "Waiting for you",
+        "stopping" => "Stopping",
+        "stopped" => "Stopped",
+        "done" => "Done",
+        "failed" => "Failed",
+        "interrupted" => "Interrupted by a restart",
+        other => return other.to_string(),
+    };
+    word.to_string()
 }
 
 /// A status fact's ink: the dot in the header, the word's colour in the bar.
@@ -60,7 +85,8 @@ pub fn status_word(raw_status: &str, conn: Conn, pending: usize) -> HeaderStatus
     match conn {
         Conn::Disconnected => return HeaderStatus { word: "Offline".into(), tone: Tone::Danger, asking_chip: false },
         Conn::Reconnecting => return HeaderStatus { word: "Reconnecting".into(), tone: Tone::Danger, asking_chip: false },
-        Conn::Connected => {}
+        // A stream still connecting has said nothing false yet: the snapshot's word stands.
+        Conn::Connecting | Conn::Connected => {}
     }
     if pending > 0 {
         return HeaderStatus { word: "Needs you".into(), tone: Tone::Warn, asking_chip: true };
@@ -246,6 +272,30 @@ mod tests {
         assert!(!f.show_harness && f.show_memory && f.lineage_max_ch == 20);
         // The first frame has no width and draws wide.
         assert!(facts(None, false).show_agent_status && facts(None, false).show_harness);
+    }
+
+    #[test]
+    fn the_status_bar_words_are_the_webs_four() {
+        assert_eq!(Conn::Connecting.bar_word(), "Connecting");
+        assert_eq!(Conn::Connected.bar_word(), "Connected");
+        assert_eq!(Conn::Reconnecting.bar_word(), "Reconnecting");
+        assert_eq!(Conn::Disconnected.bar_word(), "Disconnected");
+        // Connecting never masks the snapshot word in the header.
+        assert_eq!(status_word("running", Conn::Connecting, 0).word, "Working");
+        assert_eq!(status_word("running", Conn::Connecting, 1).word, "Needs you");
+    }
+
+    #[test]
+    fn folder_names_and_room_turns_read_as_the_web_reads_them() {
+        assert_eq!(folder_name("/home/drishal/awui"), "awui");
+        assert_eq!(folder_name("/home/drishal/awui/"), "awui");
+        assert_eq!(folder_name("C:\\work\\repo"), "repo");
+        assert_eq!(folder_name("awui"), "awui");
+        assert_eq!(folder_name(""), "");
+        assert_eq!(room_turn_word("running"), "Working");
+        assert_eq!(room_turn_word("waiting_for_user"), "Waiting for you");
+        assert_eq!(room_turn_word("interrupted"), "Interrupted by a restart");
+        assert_eq!(room_turn_word("paused-by-server"), "paused-by-server");
     }
 
     #[test]

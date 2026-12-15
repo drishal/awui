@@ -4600,6 +4600,8 @@ fn scene_header_identity(s: &mut State) {
     // Closed, so the same scene at a phone width draws the chat (and its second header line),
     // not the drawer over it.
     s.sidebar_pref = Some(false);
+    s.appearance.show_status_bar = true;
+    s.appearance.server_version = "0.0.3".into();
     let mut detail = awui_view::session_groups::ProjectSession::default();
     detail.bot = Some("atlas".into());
     detail.agent_status = Some(awui_view::session_groups::AgentStatusLine { state: awui_view::session_groups::AgentStatusState::Blocked, comment: "waiting on CI".into(), at: 1 });
@@ -5060,7 +5062,7 @@ fn main() {
             ("routines", |s| { crate::routines_ui::open(s); }),
             ("routines-motion", |s| crate::team_ui::open_sidebar(s)),
             ("routines-create", |s| { crate::team_ui::open_sidebar(s); crate::routines_ui::open(s); s.routines.creating = true; }),
-            ("room", |s| { crate::room_ui::open(s, "release"); }),
+            ("room", |s| { crate::room_ui::open(s, "release"); s.appearance.show_status_bar = true; s.appearance.server_version = "0.0.3".into(); }),
             ("room-mentions", |s| { crate::room_ui::open(s, "release"); s.room_ui.draft = rune::TextEdit::new("Ask @sc"); s.room_ui.draft.focused = true; }),
             ("room-editor", |s| { crate::room_ui::open(s,"release"); crate::room_ui::edit_room(s); }),
             ("room-members", |s| { crate::room_ui::open(s,"release"); s.room_ui.members_open=true; }),
