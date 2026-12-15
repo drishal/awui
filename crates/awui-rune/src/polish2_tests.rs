@@ -39,6 +39,35 @@ fn terminal_state() -> State {
 }
 
 #[test]
+fn no_tab_runs_under_the_overflow_chevron() {
+    // The web shrinks its tabs toward a 120 px floor and ellipsises the title inside the box; Rune
+    // drew fixed 220 px tabs into a scroll row, so the last visible tab was hard-clipped mid-word
+    // by the chevron slot (1280 px) and by the strip edge (390 px). Tabs now shrink to fit, and the
+    // ones past the floor move to the overflow menu whole instead of being cut in half.
+    for (width, height, all_six) in [(1280.0, 800.0, true), (390.0, 844.0, false)] {
+        let mut s = State::new();
+        s.prefs = prefs::Prefs::memory();
+        crate::scene_tabs(&mut s, false);
+        let mut rt = runtime(s, width, height);
+        settle(&mut rt);
+        let chevron = rect(&rt, "tab-overflow");
+        let mut drawn = 0;
+        for i in 0..6 {
+            if let Some(tab) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(format!("tab-{i}").as_str())).map(|e| e.rect) {
+                drawn += 1;
+                assert!(tab[0] + tab[2] <= chevron[0] + 0.5, "at {width} px tab-{i} ends at {} px, under the overflow chevron at {} px", tab[0] + tab[2], chevron[0]);
+            }
+        }
+        assert!(drawn >= 1, "at {width} px no tab is drawn");
+        if all_six {
+            assert_eq!(drawn, 6, "at {width} px every tab fits by shrinking, none drops to the menu");
+        }
+        // The active tab is always among the drawn, whole.
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("tab-0")), "at {width} px the active tab is not drawn");
+    }
+}
+
+#[test]
 fn markdown_table_cells_keep_their_inset_at_the_phone_width() {
     // The web scrolls a wide table inside its column (`.md-table` overflow-x); Rune truncates the
     // cell text inside the cell's 10 px insets. The long first column used to size the row, pushing
