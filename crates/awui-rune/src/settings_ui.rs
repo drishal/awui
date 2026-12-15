@@ -694,7 +694,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 );
             }
             notify_control = notify_control.child(switch(s, "notify", "Notifications"));
-            rows.push(setting_row(t, "notify".into(), "Notifications", notify_status(notify_on), notify_control, false));
+            rows.push(toggle_row(t, "notify".into(), "Notifications", notify_status(notify_on), notify_control, false));
             rows.extend(
                 DEVICE
                     .iter()
