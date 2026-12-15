@@ -54,6 +54,8 @@ mod fixture;
 mod header_tools;
 #[cfg(test)]
 mod layout_rail_tests;
+#[cfg(test)]
+mod chips_fit_tests;
 mod menus_ui;
 mod palette_ui;
 mod browse_ui;
