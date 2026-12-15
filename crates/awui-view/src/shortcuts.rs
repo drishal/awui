@@ -16,6 +16,7 @@ pub const SHORTCUTS: &[ShortcutGroup] = &[
         Shortcut { id: "shortcuts", keys: &["?", "Mod+/"], label: "These shortcuts" },
         Shortcut { id: "history-search", keys: &["Mod+Shift+H"], label: "Browse sessions and search every chat" },
         Shortcut { id: "search", keys: &["Mod+Shift+F"], label: "Search in project" },
+        Shortcut { id: "goto-file", keys: &["Mod+P"], label: "Go to file in the file viewer" },
         Shortcut { id: "find", keys: &["Mod+F"], label: "Find in this chat" },
         Shortcut { id: "back", keys: &["Mod+["], label: "Back to the previous chat" },
         Shortcut { id: "forward", keys: &["Mod+]"], label: "Forward to the next chat" },
