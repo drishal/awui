@@ -9,6 +9,7 @@ use crate::ui::{hairline, icon, icons};
 use crate::State;
 
 use super::agents::agents_block;
+use super::notice::{compaction_chip, notice_row};
 use super::request::{settled_row, waiting_row};
 use super::thought::thought_row;
 use super::tool::tool_row;
@@ -16,6 +17,15 @@ use super::tool::tool_row;
 /// The run's card: one head ("Worked for 1s · Used 8 tools"), a chevron that turns with the body's
 /// spring, and when open one row per call, edge to edge, divided by hairlines.
 pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
+    if t.prompt.is_empty() {
+        // A preamble (what stands before any prompt: startup notices, or what a compaction kept)
+        // draws its items plain, no fold and no head (`Conversation.tsx` `turn-preamble`).
+        let mut plain = col().key(format!("proc-{}", p.id)).w_full().growth(GrowthSpec::default());
+        for (i, step) in p.steps.iter().enumerate() {
+            plain = plain.child(step_row(s, t, p, i, step));
+        }
+        return plain;
+    }
     // A turn whose agent wrote back between calls draws in stretches (`SegmentedWork`): each
     // stretch of work folds, then the reply after it, then the next stretch. Without a reply the
     // one fold below is the whole run, exactly as before.
@@ -141,6 +151,9 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         // A later settled stretch carries no duration word, and no dot before its counts either.
         let words = format!("Used {} {}", count, if count == 1 { "tool" } else { "tools" });
         head = head.child(text(if label.is_empty() { words } else { format!("·  {words}") }).key("count").font(theme::small()).color(th.muted));
+    }
+    if p.compacted() {
+        head = head.child(compaction_chip(s));
     }
     head = head.child(el().key("spacer").grow(1.0));
     if p.live && segment.map_or(true, |n| n >= split_segments(&p.steps, p.live).len() - 1) {
@@ -376,5 +389,6 @@ fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
         // fold (it cannot today) still reads as a reply, never as a thought.
         Step::Reply { id, text, streaming } => interim_reply(s, id, text, *streaming),
         Step::Text { id, text } => process_text(s, id, text),
+        Step::Notice(notice) => notice_row(s, notice, true),
     }
 }

@@ -43,6 +43,8 @@ mod chat_thought_tests;
 mod chat_interim_tests;
 #[cfg(test)]
 mod chat_request_tests;
+#[cfg(test)]
+mod chat_notice_tests;
 mod settings_rest_tests;
 mod appearance_tests;
 mod appearance_scene;
@@ -371,6 +373,9 @@ struct State {
     todos: Vec<Todo>,
     /// A run is going: the composer offers Steer, Follow-up and Stop.
     working: bool,
+    /// The chat is compacting its context: the thread's end wears the live line until the
+    /// divider item lands (`Conversation.tsx` `CompactionLive`).
+    compacting: bool,
     /// Background notices, newest in front.
     toasts: toasts::Stack,
     /// The open chats the tab strip names: the server's sessions when live, the demo's own
@@ -757,6 +762,7 @@ impl State {
             queue_edit: None,
             todos: Vec::new(),
             working: false,
+            compacting: false,
             toasts: toasts::Stack::default(),
             session: None,
             base: None,
@@ -1660,7 +1666,7 @@ impl State {
     /// A demo alone uses the old local animation; no server transcript is fabricated in a live chat.
     fn promote_demo_queue(&mut self, next: &awui_api::QueueState) {
         let Some(removed) = self.queued.iter().find(|q| !next.steering.contains(&q.text) && !next.follow_up.contains(&q.text)).cloned() else { return };
-        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, work_after: None, model_switch: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None });
+        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, work_after: None, model_switch: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new() });
     }
 
     /// Preserve the outgoing tab's stream before changing the foreground view.
@@ -2416,6 +2422,7 @@ impl State {
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
+        self.compacting = folded.compacting;
         // The queue changes on its own event too, so the redraw must not wait for a snapshot.
         self.queue = folded.queue;
         self.queued = queue_ui::rows(&self.queue);
@@ -2732,6 +2739,7 @@ impl State {
         self.requests = folded.requests;
         self.todos = folded.todos;
         self.working = folded.working;
+        self.compacting = folded.compacting;
         self.player.no_stream = true;
     }
 
@@ -4172,6 +4180,50 @@ flowchart LR
   B -->|no| D[Continue]
 ```";
 
+/// The notices still (CHAT-01b): a preamble compaction divider, an extension's opened detail
+/// beside its call, an error under the answer, an ambient notice after the turn; with `live`,
+/// a chat compacting now, its live line at the thread's end.
+fn scene_chat_notices(s: &mut State, light: bool, live: bool) {
+    s.player.no_stream = true;
+    let snapshot = if live {
+        r#"{
+        "chatId":"chat-compacting","sessionId":"fake:chat-compacting","harnessId":"fake","status":"compacting","title":"Transcript rows",
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"capabilities":{},
+        "items":[
+            {"kind":"user","id":"u1","text":"Summarise the long thread","at":1000},
+            {"kind":"tool","id":"t1","name":"read","category":"read","status":"done","args":"{}","paths":["src/cache.ts"],"output":"export const key = 42;","at":1200,"endedAt":1800},
+            {"kind":"assistant","id":"a1","text":"The thread is long; compacting it now before I continue.","thinking":"","streaming":false,"at":1800,"endedAt":2400}
+        ],"pending":[]}"#
+    } else {
+        r#"{
+        "chatId":"chat-notices","sessionId":"fake:chat-notices","harnessId":"fake","status":"idle","title":"Transcript rows",
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"capabilities":{},"modelOptions":[{"key":"sonnet-5","id":"sonnet-5","name":"Sonnet 5"}],
+        "items":[
+            {"kind":"notice","id":"n-pre","level":"info","text":"Earlier conversation was compacted","at":100},
+            {"kind":"user","id":"u1","text":"Read the cache and recall what changed","at":1000},
+            {"kind":"notice","id":"n-mem","level":"info","text":"Memory recalled","title":"Memory","detail":"The cache key changed in deploy-42: it now includes the deploy id, so a restart no longer replays stale entries.","at":1100},
+            {"kind":"tool","id":"t1","name":"read","category":"read","status":"done","args":"{}","paths":["src/cache.ts"],"output":"export const key = 42;","at":1200,"endedAt":1800},
+            {"kind":"notice","id":"n-auto","level":"info","text":"Compacted conversation automatically","at":1900},
+            {"kind":"notice","id":"n-cap","level":"warning","text":"the context was capped at 200k tokens","at":1950},
+            {"kind":"notice","id":"n-err","level":"error","text":"the stream dropped once and reconnected","at":2000},
+            {"kind":"assistant","id":"a1","text":"Read it.\n\nThe key now includes the deploy id.","thinking":"","streaming":false,"model":"sonnet-5","at":2100,"endedAt":2600},
+            {"kind":"notice","id":"n-amb","level":"warning","text":"trust check skipped for this folder","ambient":true,"at":4000}
+        ],"pending":[]}"#
+    };
+    s.load_record(snapshot);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-notices", serde_json::from_str(snapshot).unwrap_or_else(|_| serde_json::json!({}))));
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake")];
+    for key in ["proc-process-u1-1", "notice-n-mem"] {
+        s.open.insert(key.to_string());
+    }
+    if light {
+        s.theme = theme::Theme::light();
+    } else {
+        s.theme = theme::Theme::dark();
+    }
+    s.kit = kit_for(&s.theme);
+}
+
 fn scene_markdown_answer(s: &mut State, light: bool, answer: &str) {
     s.player.no_stream = true;
     s.prefs = prefs::Prefs::memory();
@@ -4667,6 +4719,11 @@ fn main() {
             ("chat-items-light", |s| scene_chat_items(s, true)),
             ("chat-items-top", |s| { scene_chat_items(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-items-top-light", |s| { scene_chat_items(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
+            ("chat-notices", |s| scene_chat_notices(s, false, false)),
+            ("chat-notices-light", |s| scene_chat_notices(s, true, false)),
+            ("chat-notices-top", |s| { scene_chat_notices(s, false, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
+            ("chat-compacting", |s| scene_chat_notices(s, false, true)),
+            ("chat-compacting-light", |s| scene_chat_notices(s, true, true)),
             ("chat-actions", |s| scene_chat_actions(s, false)),
             ("chat-actions-top", |s| { scene_chat_actions(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-actions-top-light", |s| { scene_chat_actions(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),

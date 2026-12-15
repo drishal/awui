@@ -90,7 +90,7 @@ pub fn showcase() -> Turn {
             FileChange { dir: "notes/".into(), name: "todo.md".into(), added: 4, removed: 0 },
         ],
         plan: None,
-        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 
@@ -110,7 +110,7 @@ pub fn running() -> Turn {
         answer: String::new(),
         files: Vec::new(),
         plan: None,
-        running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 
@@ -129,7 +129,7 @@ pub fn failed() -> Turn {
         answer: "The build is clean, but one stream test fails: the resume test sees a gap it should replay as a snapshot.\n".into(),
         files: Vec::new(),
         plan: None,
-        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 
@@ -144,7 +144,7 @@ pub fn plain() -> Turn {
         answer: "It sets how hard the model thinks before it answers. Five stops, from **none** to **max**; the bead settles on a stop with a small wobble, and the liquid track fills to it.\n".into(),
         files: Vec::new(),
         plan: None,
-        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 
@@ -193,7 +193,7 @@ pub fn agents() -> Turn {
         answer: "Echo: subagents\n\n- line 1 with **markdown**\n".into(),
         files: Vec::new(),
         plan: None,
-        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 
@@ -214,7 +214,7 @@ pub fn planned() -> Turn {
                 .map(|x| x.to_string())
                 .collect(),
         }),
-        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 
@@ -230,7 +230,7 @@ pub fn rich() -> Turn {
         answer: "## How a resume works\n\nA session with **no live chat** is opened through `POST /api/chats/resume`; see the [security notes](https://example.com) for what that checks.\n\n1. Look the session up by id\n2. Start the harness\n3. Replay its transcript\n\n```rust\nlet chat = client.resume_chat(&harness, &workspace, &session)?;\nprintln!(\"{chat}\");\n```\n\n| Harness | Resume |\n|---|---|\n| pi | rewind-to |\n| claude | session file |\n".into(),
         files: Vec::new(),
         plan: None,
-        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
+        running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 

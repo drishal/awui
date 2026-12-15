@@ -1,0 +1,160 @@
+//! Runtime proof for CHAT-01b slice 1: notices and compaction. An extension's detail opens from
+//! its label, a plain notice dismisses in this view only, errors stand under the answer, ambient
+//! notices after it, a compaction is the divider (and the chip on its shut fold), and a chat
+//! compacting now wears the live line at the thread's end. Driven through the real fold from a
+//! recorded snapshot, drawn in a `Runtime`.
+
+use rune::Runtime;
+use serde_json::json;
+
+use crate::State;
+
+fn runtime_with_snapshot(snapshot: serde_json::Value) -> Runtime<State> {
+    let folded = awui_view::fold::fold(&snapshot);
+    let mut s = State::new();
+    s.player.no_stream = true;
+    s.ledger.merge(&mut s.turns_drawn, &folded.turns);
+    s.compacting = folded.compacting;
+    s.working = folded.working;
+    s.turns = folded.turns;
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-notices", json!({
+        "sessionId": "fake:chat-notices", "chatId": "chat-notices", "harnessId": "fake", "status": "idle",
+        "title": "notices", "items": [], "pending": [], "capabilities": {},
+        "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+    })));
+    crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
+    crate::FROM_END.with(|end| end.set(0.0));
+    Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0))
+}
+
+fn settle(rt: &mut Runtime<State>, frames: usize) {
+    for _ in 0..frames {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect)
+}
+
+fn has_text(rt: &Runtime<State>, text: &str) -> bool {
+    rt.elements().iter().any(|e| e.text.as_deref() == Some(text))
+}
+
+fn snapshot() -> serde_json::Value {
+    json!({"items":[
+        {"id":"n-pre","kind":"notice","level":"info","text":"Earlier conversation was compacted","at":100u64},
+        {"id":"u1","kind":"user","text":"read it and recall","at":1000u64},
+        {"id":"n-mem","kind":"notice","level":"info","text":"Memory recalled","title":"Memory","detail":"the cache key was deploy-42","at":1100u64},
+        {"id":"t1","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["a.ts"],"at":1200u64,"endedAt":1500u64},
+        {"id":"n-err","kind":"notice","level":"error","text":"the stream dropped once","at":1600u64},
+        {"id":"a1","kind":"assistant","text":"Read it.\n\nThe key was deploy-42.","thinking":"","streaming":false,"at":1700u64,"endedAt":2000u64},
+        {"id":"n-amb","kind":"notice","level":"warning","text":"trust check skipped","ambient":true,"at":3000u64}
+    ],"status":"idle","title":"notices","workspace":{"path":"/workspace/demo"}})
+}
+
+#[test]
+fn the_preamble_compaction_is_the_divider_and_never_a_dismissible_row() {
+    let mut rt = runtime_with_snapshot(snapshot());
+    settle(&mut rt, 12);
+    let divider = rect(&rt, "compaction-n-pre").expect("the preamble compaction draws as the divider, no fold to open");
+    assert!(divider[3] > 20.0, "the marker has its bound and hairlines: {}", divider[3]);
+    assert!(has_text(&rt, "Earlier conversation compacted"), "its title is the boundary's, not the kept marker's text");
+    assert!(has_text(&rt, "A summary continues below"));
+    let answer = rect(&rt, "ans-u1").expect("the answer draws below");
+    assert!(divider[1] + divider[3] <= answer[1] + 1.0, "the divider stands over the turn it bounds");
+    assert!(
+        rt.elements().iter().filter(|e| e.label.as_deref() == Some("Dismiss notice")).count() == 2,
+        "dismiss belongs to the plain foot notices only (error + ambient), never the divider or a disclosure"
+    );
+}
+
+#[test]
+fn an_extension_notice_opens_its_detail_from_its_label() {
+    let mut rt = runtime_with_snapshot(snapshot());
+    settle(&mut rt, 12);
+    rt.click_by_role("button", "Worked for 2s, used 1 tool");
+    settle(&mut rt, 20);
+    assert!(has_text(&rt, "Memory"), "the disclosure shows only its label while shut");
+    assert!(!has_text(&rt, "the cache key was deploy-42"), "and not its detail");
+    rt.click_by_role("button", "Memory");
+    settle(&mut rt, 20);
+    assert!(has_text(&rt, "the cache key was deploy-42"), "opening it unfolds the full text");
+    rt.click_by_role("button", "Memory");
+    settle(&mut rt, 20);
+    assert!(!has_text(&rt, "the cache key was deploy-42"), "and folds it away again");
+}
+
+#[test]
+fn errors_stand_under_the_answer_and_ambient_notices_after_the_turn() {
+    let mut rt = runtime_with_snapshot(snapshot());
+    settle(&mut rt, 12);
+    let answer = rect(&rt, "ans-u1").expect("the answer draws");
+    let errors = rect(&rt, "errors-u1").expect("the error notices draw as their own row");
+    assert!(errors[1] >= answer[1] + answer[3] - 1.0, "errors follow the answer (answer bottom {} vs errors top {})", answer[1] + answer[3], errors[1]);
+    assert!(has_text(&rt, "the stream dropped once"));
+    let after = rect(&rt, "after-u1").expect("the ambient notices draw after the turn");
+    assert!(after[1] >= errors[1] + errors[3] - 1.0, "ambient notices come last (errors bottom {} vs after top {})", errors[1] + errors[3], after[1]);
+    assert!(has_text(&rt, "trust check skipped"));
+    // The error is not inside the fold: opening it shows the call and the memory notice, no error text in the card.
+    rt.click_by_role("button", "Worked for 2s, used 1 tool");
+    settle(&mut rt, 20);
+    let card = rect(&rt, "proc-process-u1-1").expect("the fold draws");
+    let err_top = rt.elements().iter().find(|e| e.text.as_deref() == Some("the stream dropped once")).expect("the error text draws").rect[1];
+    assert!(err_top >= card[1] + card[3] - 1.0, "the error stands below the fold, not inside it (card bottom {} vs error top {})", card[1] + card[3], err_top);
+}
+
+#[test]
+fn a_plain_notice_dismisses_in_this_view_and_a_compaction_marks_its_shut_fold() {
+    let snapshot = json!({"items":[
+        {"id":"u1","kind":"user","text":"go","at":1000u64},
+        {"id":"n-auto","kind":"notice","level":"info","text":"Compacted conversation automatically","at":1100u64},
+        {"id":"n-cap","kind":"notice","level":"info","text":"the context was capped at 200k","at":1200u64},
+        {"id":"t1","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["a.ts"],"at":1300u64,"endedAt":1600u64},
+        {"id":"a1","kind":"assistant","text":"done","thinking":"","streaming":false,"at":1700u64,"endedAt":2000u64}
+    ],"status":"idle","title":"compact","workspace":{"path":"/workspace/demo"}});
+    let mut rt = runtime_with_snapshot(snapshot);
+    settle(&mut rt, 12);
+    assert!(rect(&rt, "compact-chip").is_some(), "a shut fold holding a compaction says so in its head");
+    assert!(rect(&rt, "compaction-n-auto").is_none(), "the divider itself waits for the open fold");
+    rt.click_by_role("button", "Worked for 1s, used 1 tool");
+    settle(&mut rt, 20);
+    assert!(rect(&rt, "compaction-n-auto").is_some(), "opening the fold shows the divider in place");
+    assert!(has_text(&rt, "the context was capped at 200k"), "the plain notice stands beside it");
+    rt.click("notice-dismiss");
+    settle(&mut rt, 30);
+    assert!(!has_text(&rt, "the context was capped at 200k"), "dismissed in this view");
+    assert!(rect(&rt, "compaction-n-auto").is_some(), "the divider is not dismissible");
+}
+
+#[test]
+fn a_chat_compacting_now_wears_the_live_line_at_the_threads_end() {
+    let snapshot = json!({"items":[
+        {"id":"u1","kind":"user","text":"go","at":1000u64},
+        {"id":"a1","kind":"assistant","text":"done","thinking":"","streaming":false,"at":1100u64,"endedAt":1400u64}
+    ],"status":"compacting","title":"live","workspace":{"path":"/workspace/demo"}});
+    let mut rt = runtime_with_snapshot(snapshot);
+    settle(&mut rt, 12);
+    assert!(rect(&rt, "compaction-live").is_some(), "the live line draws at the end");
+    assert!(has_text(&rt, "Compacting context…"));
+    let answer = rect(&rt, "ans-u1").expect("the answer draws");
+    let live = rect(&rt, "compaction-live").unwrap();
+    assert!(live[1] >= answer[1] + answer[3] - 1.0, "it stands after the last turn (answer bottom {} vs live top {})", answer[1] + answer[3], live[1]);
+}
+
+#[test]
+fn a_notice_carries_its_chat_and_budget_links() {
+    let snapshot = json!({"items":[
+        {"id":"u1","kind":"user","text":"go","at":1000u64},
+        {"id":"n-hand","kind":"notice","level":"info","text":"Handed off to a fresh chat","chatId":"chat-next","at":1100u64},
+        {"id":"n-bud","kind":"notice","level":"error","text":"the bot hit its spend cap","action":{"kind":"raise-budget","botId":"bot-7"},"at":1200u64},
+        {"id":"a1","kind":"assistant","text":"done","thinking":"","streaming":false,"at":1300u64,"endedAt":1600u64}
+    ],"status":"idle","title":"links","workspace":{"path":"/workspace/demo"}});
+    let mut rt = runtime_with_snapshot(snapshot);
+    settle(&mut rt, 12);
+    rt.click("proc-process-u1-0-head");
+    settle(&mut rt, 20);
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Open the chat this one continued in")), "the chat link is offered by its web name");
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Raise budget: open the editor at its spend caps")), "the budget link is offered by its web name (the error notice stands under the answer)");
+    assert!(has_text(&rt, "Open") && has_text(&rt, "Raise budget"));
+}

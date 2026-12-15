@@ -71,7 +71,7 @@ fn turn_with_thoughts() -> Turn {
         running: false,
         answer_streaming: false,
         answer_error: None,
-        ending: None,
+        ending: None, errors: Vec::new(), after: Vec::new(),
     }
 }
 
