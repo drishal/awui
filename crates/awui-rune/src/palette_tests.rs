@@ -17,6 +17,7 @@ fn record() -> serde_json::Value {
 
 fn chat_state() -> State {
     let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
     s.base = Some("http://127.0.0.1:1".into());
