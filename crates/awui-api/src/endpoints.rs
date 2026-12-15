@@ -357,6 +357,15 @@ pub fn race_member_diff(id: &str, chat_id: &str, path: &str) -> Req {
 /// A chat's second opinions, each with a bounded report when the other agent replied.
 pub fn second_opinions(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/second-opinion", path_segment(chat_id))) }
 
+/// Ask another harness about one turn: the turn goes to it as an ordinary chat's first prompt.
+/// An empty question is left out, as the web leaves it, so the server's default question stands.
+pub fn second_opinion(chat_id: &str, turn: u64, harness: &str, ask: &str) -> Result<Req, ApiError> {
+    let mut body = json!({"turn":turn,"harness":harness});
+    let ask = ask.trim();
+    if !ask.is_empty() { body["ask"] = Value::String(ask.to_string()); }
+    Req::json(Method::Post, format!("/api/chats/{}/second-opinion", path_segment(chat_id)), &body)
+}
+
 /// One owning chat's stored page, captured as the server's own PNG (`html-render/:renderId/preview`).
 pub fn render_preview(chat_id: &str, render_id: &str, theme: &Value) -> Result<Req, ApiError> {
     Req::json(Method::Post, format!("/api/chats/{}/html-render/{}/preview", path_segment(chat_id), path_segment(render_id)), &json!({"theme":theme,"appearance":theme.get("appearance").and_then(Value::as_str).unwrap_or("dark")}))
@@ -592,6 +601,16 @@ mod tests {
     #[test]
     fn second_opinions_read_the_escaped_chats_opinion_route() {
         assert_get_without_body(&second_opinions("chat/one?#"), "/api/chats/chat%2Fone%3F%23/second-opinion");
+    }
+
+    #[test]
+    fn asking_a_second_opinion_posts_the_turn_and_harness_and_omits_an_empty_question() {
+        let asked = second_opinion("chat/one?#", 3, "claude", "  ").expect("request");
+        assert_eq!(asked.method, Method::Post);
+        assert_eq!(asked.path, "/api/chats/chat%2Fone%3F%23/second-opinion");
+        assert_eq!(asked.body.as_deref(), Some(r#"{"turn":3,"harness":"claude"}"#));
+        let with_ask = second_opinion("chat", 3, "claude", " and? ").expect("request");
+        assert_eq!(with_ask.body.as_deref(), Some(r#"{"turn":3,"harness":"claude","ask":"and?"}"#));
     }
 
     #[test]

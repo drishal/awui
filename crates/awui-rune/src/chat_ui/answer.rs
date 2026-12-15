@@ -48,6 +48,13 @@ pub(super) fn answer(s: &State, t: &Turn) -> El {
                 .child(ghost_icon(format!("ax-{}", t.id), icons::MORE, "More actions for this reply", th).on_press({ let id = t.id.clone(); move |s: &mut State| s.turn_menu = Some((false, id.clone())) })),
         );
     }
+    // The turn's second opinions, one card each under the answer (`SecondOpinionCard`): awui's
+    // own records of what was asked of another harness, matched by the web turn's ordinal.
+    if let Some(through) = s.source.iter().find(|web| web.id == t.id).map(|web| web.through as u64) {
+        for opinion in s.opinions.iter().filter(|opinion| opinion.turn == through) {
+            col_ = col_.child(opinion_card(s, opinion));
+        }
+    }
     if turn_end_retry(s, t) {
         let id = t.id.clone();
         col_ = col_.child(
@@ -75,6 +82,41 @@ fn turn_end_retry(s: &State, t: &Turn) -> bool {
         && matches!(t.ending, Some(awui_view::turns::TurnEnding::Error { .. }))
         && s.turn_retry_sent.as_deref() != Some(t.id.as_str())
         && s.limit_stop().is_none()
+}
+
+/// One second opinion's record (`SecondOpinionCard.tsx`): a quiet card with a link rule on its
+/// left, the from → to route, the question, and the reply's opening words — or the wait for them.
+/// The whole reply lives in its own chat; Open chat goes there.
+fn opinion_card(s: &State, opinion: &awui_api::SecondOpinion) -> El {
+    let th = &s.theme;
+    let chat_id = opinion.chat_id.clone();
+    let mut inner = col().key(format!("second-opinion-body-{}", opinion.id)).grow(1.0).px(10.0).py(8.0).gap(6.0);
+    inner = inner.child(
+        row().key(format!("second-opinion-head-{}", opinion.id)).w_full().gap(6.0).center_y()
+            .child(icon("second-opinion-mark", icons::SPARK, 13.0, th.link))
+            .child(text("Second opinion").font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(th.text))
+            .child(text(format!("{} → {}", crate::second_opinion_ui::harness_name(s, &opinion.from), crate::second_opinion_ui::harness_name(s, &opinion.to))).font(theme::small()).color(th.muted))
+            .child(el().grow(1.0))
+            .child(
+                el().key(format!("open-opinion-{}", opinion.id)).role("button").label("Open chat").focusable(true).h(24.0).px(8.0).radius(6.0).center().hover(th.hover())
+                    .on_press(move |s: &mut State| s.open_work_chat(&chat_id))
+                    .child(text("Open chat").font(theme::small()).color(th.link)),
+            ),
+    );
+    if !opinion.ask.is_empty() {
+        inner = inner.child(text(opinion.ask.as_str()).key(format!("second-opinion-ask-{}", opinion.id)).font(theme::small()).color(th.text).wrap());
+    }
+    match opinion.report.as_deref() {
+        Some(report) if !report.is_empty() => {
+            inner = inner.child(text(report).key(format!("second-opinion-report-{}", opinion.id)).font(theme::small()).color(th.text_2).wrap());
+        }
+        _ => {
+            inner = inner.child(text("Waiting for its reply…").key(format!("second-opinion-waiting-{}", opinion.id)).font(theme::small()).color(th.muted));
+        }
+    }
+    row().key(format!("second-opinion-{}", opinion.id)).w_full().radius(10.0).clip_rounded(10.0).fill(th.card()).border(1.0, th.hairline())
+        .child(el().w(2.0).fill(th.link))
+        .child(inner)
 }
 
 /// The plan the agent proposed: a labelled card with the title large, the steps numbered, and the two

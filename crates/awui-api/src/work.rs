@@ -405,6 +405,17 @@ pub struct SecondOpinions {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// A second opinion just asked for: the record, and the chat it runs in (the web's
+/// `SecondOpinionResult`, `protocol.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SecondOpinionResult {
+    pub opinion: SecondOpinion,
+    pub snapshot: Option<ChatSnapshot>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// The diff-line pin. Its text and hash belong to the line as it was when commented.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -476,6 +487,7 @@ mod tests {
             "work-side-chats.json" => include_str!("../tests/fixtures/work-side-chats.json"),
             "work-races.json" => include_str!("../tests/fixtures/work-races.json"),
             "work-opinions.json" => include_str!("../tests/fixtures/work-opinions.json"),
+            "work-opinion-result.json" => include_str!("../tests/fixtures/work-opinion-result.json"),
             "work-review-threads.json" => include_str!("../tests/fixtures/work-review-threads.json"),
             _ => panic!("unknown fixture {name}"),
         };
@@ -505,6 +517,9 @@ mod tests {
 
         let opinions: SecondOpinions = serde_json::from_value(fixture("work-opinions.json")).unwrap();
         assert_eq!(opinions.opinions[0].ask, "Was that right?");
+        let asked: SecondOpinionResult = serde_json::from_value(fixture("work-opinion-result.json")).unwrap();
+        assert_eq!(asked.opinion.to, "fake-b");
+        assert_eq!(asked.snapshot.expect("the chat it runs in").chat_id, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
         assert_eq!(opinions.opinions[0].extra["futureOpinionField"], json!({"kept":true}));
         assert_eq!(opinions.extra["futureEnvelopeField"], 42);
 

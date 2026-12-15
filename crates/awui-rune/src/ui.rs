@@ -309,6 +309,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if let Some(face) = crate::restore_notice::notice(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::turn_actions::menu(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::side_ui::question(s, cx.window_size()) { frame = frame.child(face); }
+    if let Some(face) = crate::second_opinion_ui::dialog(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::timeline_ui::timing_dialog(s, cx.window_size()) {
         frame = frame.child(face);
     }

@@ -5,7 +5,7 @@ use awui_api::{
     self as api, ApiError, Bootstrap, ChatConfig, ChatSnapshot, GithubCheck, GithubChecks, GithubPrResponse, GithubStatus,
     CompareRequest, CompareResponse, DelegatedTask, Health, InteractionAnswer, PrCreateRequest, PrCreateResult, PrDraft, PrDraftRequest, PrRepairRequest, PrSnapshot,
     PrStack, PrStackCreateRequest, PrStackCreated, PrStackMergeRequest, PrStackMerged, PrTourGuide, PrWatch, PrWatchRequest, PullRequestRef, Race,
-    RaceCleanupRequest, RaceCleanupResult, RaceMemberDiff, RaceWinnerRequest, RaceWinnerResult, Response, ResumeOptions, ReviewThread, SecondOpinion,
+    RaceCleanupRequest, RaceCleanupResult, RaceMemberDiff, RaceWinnerRequest, RaceWinnerResult, Response, ResumeOptions, ReviewThread, SecondOpinion, SecondOpinionResult,
     ServerTheme, SessionsOverview, SideChat, Workspace,
 ResumeCommand,
 
@@ -474,6 +474,14 @@ impl Client {
     /// Read one member's change to a file against the race's fork point, bounded by the server.
     pub fn race_member_diff(&self, id: &str, chat_id: &str, path: &str) -> Result<RaceMemberDiff, ClientError> {
         self.decode(self.execute(api::endpoints::race_member_diff(id, chat_id, path), None))
+    }
+
+    /// Ask another harness about one turn; the answer comes back as the record and its chat.
+    pub fn ask_second_opinion(&self, chat_id: &str, turn: u64, harness: &str, ask: &str) -> Result<SecondOpinionResult, ClientError> {
+        let ask = ask.trim();
+        let body = serde_json::json!({"turn":turn,"harness":harness,"ask":ask});
+        let key = self.idempotency_key("POST", &format!("/api/chats/{chat_id}/second-opinion"), &body)?;
+        self.decode(self.execute_at_with_body(api::endpoints::second_opinion(chat_id, turn, harness, ask)?, &self.inner.base, Some(&key), &body))
     }
 
     /// Read the chat's second opinions and the bounded reply each currently reports.
@@ -1561,6 +1569,43 @@ mod tests {
         assert_eq!(client.second_opinions("chat/one?#").expect("opinions")[0].to, "fake-b");
         assert_eq!(client.review_threads("chat/one?#").expect("review threads")[0].anchor.line, Some(12));
         receive.join().expect("all five GET requests checked");
+    }
+
+    #[test]
+    fn asking_a_second_opinion_posts_the_turn_harness_and_question_and_decodes_the_record() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().expect("request");
+            let mut data = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).expect("request bytes");
+                assert!(n > 0, "request ended before its headers");
+                data.extend_from_slice(&chunk[..n]);
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") { break end + 4; }
+            };
+            let head = String::from_utf8_lossy(&data[..header_end]).to_string();
+            assert!(head.starts_with("POST /api/chats/chat-one/second-opinion "), "the opinion route: {head}");
+            let len: usize = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().expect("length"))).expect("content length");
+            while data.len() < header_end + len {
+                let n = socket.read(&mut chunk).expect("body bytes");
+                assert!(n > 0, "request ended before its body");
+                data.extend_from_slice(&chunk[..n]);
+            }
+            let body: serde_json::Value = serde_json::from_slice(&data[header_end..header_end + len]).expect("json body");
+            assert_eq!(body, serde_json::json!({"turn":2,"harness":"claude","ask":"and?"}));
+            socket.write_all(b"HTTP/1.1 201 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n").expect("response");
+            socket.write_all(include_str!("../../awui-api/tests/fixtures/work-opinion-result.json").as_bytes()).expect("fixture");
+        });
+        let client = Client::new(format!("http://{addr}")).expect("test client");
+        let asked = client.ask_second_opinion("chat-one", 2, "claude", " and? ").expect("opinion");
+        assert_eq!(asked.opinion.to, "fake-b");
+        assert_eq!(asked.snapshot.expect("its chat").chat_id, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        receive.join().expect("the one POST checked");
     }
 
     #[test]
