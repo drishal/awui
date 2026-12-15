@@ -62,8 +62,23 @@ impl SideState {
 }
 
 pub(crate) fn pick(s: &mut State, i: usize) {
-    let Some(main) = s.session.as_ref() else { return };
     let Some(session) = sessions(s).get(i).cloned() else { return };
+    open_session(s, &session);
+}
+
+/// Open one named session beside the main chat (the row menu's "Open beside", the web's `beside(s)`):
+/// the pane opens on it directly, without the picker's search list in between.
+pub(crate) fn open_beside_session(s: &mut State, session: &awui_view::session_groups::ProjectSession) {
+    if s.session.is_none() { return; }
+    s.side.open = true;
+    s.close_file();
+    s.ctx_open = false;
+    open_session(s, session);
+}
+
+fn open_session(s: &mut State, session: &awui_view::session_groups::ProjectSession) {
+    let Some(main) = s.session.as_ref() else { return };
+    let session = session.clone();
     s.ops.bump(crate::r2::Destination::Side);
     let expected = s.ops.expected[crate::r2::Destination::Side as usize];
     s.side.opening = Some(session.title.clone());
