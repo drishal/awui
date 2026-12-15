@@ -188,12 +188,21 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
     if description.is_none() && !chips.is_empty() {
         terminal = terminal.child(row().key("term-meta").w_full().justify_end().child(arg_chips_row(s, &chips)));
     }
-    terminal = terminal.child(row().key("command-row").w_full().items_start().gap(8.0)
+    let mut command_row = row().key("command-row").w_full().items_start().gap(8.0)
         .child(text("$").key("term-prompt").font(theme::mono_small_plain()).color(th.ok))
-        .child(text(command.to_string()).key("command-line").font(theme::mono()).color(th.text).wrap().grow(1.0).min_w(0.0)));
-    if !item.output.is_empty() {
+        .child(text(command.to_string()).key("command-line").font(theme::mono()).color(th.text).wrap().grow(1.0).min_w(0.0));
+    if item.output.is_empty() {
+        terminal = terminal.child(command_row);
+    } else {
         let (wrap, tail) = crate::chat_ui::output_wrap(th, &item.output, highlight);
-        terminal = terminal.child(crate::chat_ui::output_actions(s, c, &item.output, tail)).child(wrap);
+        // Copy and the full-output sheet pin into the terminal's top-right corner, level with
+        // the command's first line (below the chips row when there is one), reserving no band;
+        // the command line ends clear of them.
+        let actions_w = if tail { 68.0 } else { 32.0 };
+        command_row = command_row.pr(actions_w + 8.0);
+        let chips_h = if description.is_none() && !chips.is_empty() { 20.5 + 7.0 } else { 0.0 };
+        terminal = terminal.child(command_row).child(wrap)
+            .child(crate::chat_ui::output_actions(s, c, &item.output, tail).pin(None, Some(8.0 + chips_h), Some(10.0), None));
     }
     if c.status == Status::Running {
         terminal = terminal.child(row().key("term-cursor-row").child(crate::chat_ui::term_cursor(s)));

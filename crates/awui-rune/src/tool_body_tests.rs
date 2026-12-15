@@ -67,10 +67,26 @@ fn running_test_command_shows_its_meter_and_cursor() {
     assert_eq!(cursor.rect[2], 7.0);
     assert_eq!(cursor.fill, rt.state.theme.text_2);
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Running…")), "the cursor says it is running");
+    // No blank bands: the meter sits flush under the head (2 px top padding, nothing reserved
+    // between), and the output's first line starts at the box's own 8 px top padding — the
+    // copy action rides in the corner instead of reserving a row above the lines.
+    let head = by_key(&elements, "call-t3-head");
+    let meter = by_key(&elements, "test-meter");
+    assert!(meter.rect[1] - (head.rect[1] + head.rect[3]) <= 3.0, "no band between head and meter: {}", meter.rect[1] - (head.rect[1] + head.rect[3]));
+    let block = by_key(&elements, "output-block");
+    let first = by_key(&elements, "out-head-0");
+    assert!(first.rect[1] - block.rect[1] <= 9.0, "first line at the box padding: {}", first.rect[1] - block.rect[1]);
+    let actions = by_key(&elements, "output-actions");
+    assert_eq!(actions.rect[1], first.rect[1], "the copy action shares the first line's band");
+    assert!((actions.rect[0] + actions.rect[2] - (block.rect[0] + block.rect[2]) + 10.0).abs() <= 1.5, "the copy action sits 10 px inside the box's right edge");
 }
 
 /// The recorded showcase chat, opened on the named calls (the source-backed body path).
 fn record_runtime(open: &[&str]) -> Runtime<State> {
+    record_runtime_sized(open, 1280.0)
+}
+
+fn record_runtime_sized(open: &[&str], width: f32) -> Runtime<State> {
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
@@ -87,7 +103,7 @@ fn record_runtime(open: &[&str]) -> Runtime<State> {
         }
     }
     // A tall window: the recorded turn's rows all sit inside the viewport, clickable.
-    Runtime::new(s, crate::view, (1280.0, 1800.0), rune::Env::new(true, 1.0))
+    Runtime::new(s, crate::view, (width, 1800.0), rune::Env::new(true, 1.0))
 }
 
 #[test]
@@ -129,6 +145,10 @@ fn web_url_is_a_link_and_the_command_body_shows_its_chip() {
     assert_eq!(prompt.text_color, Some(rt.state.theme.ok));
     assert_eq!(by_key(&elements, "command-line").text.as_deref(), Some("npm test -- --run tool-diff"));
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Arguments")), "the chips replaced the argument rows");
+    // The terminal's output starts one gap below the command line: no actions band between.
+    let command = by_key(&elements, "command-line");
+    let first = by_key(&elements, "out-head-0");
+    assert!(first.rect[1] - (command.rect[1] + command.rect[3]) <= 9.0, "output follows the command line: {}", first.rect[1] - (command.rect[1] + command.rect[3]));
 }
 
 #[test]
@@ -169,4 +189,24 @@ fn failed_test_lines_take_danger_ink_and_plain_lines_do_not() {
     assert_eq!(summary.text_color, Some(rt.state.theme.text_2));
     assert!(!elements.iter().any(|e| e.key.as_deref() == Some("term-cursor")), "a settled call has no cursor");
     assert!(!elements.iter().any(|e| e.key.as_deref() == Some("test-meter-track")), "a settled call has no meter");
+}
+
+#[test]
+fn at_phone_width_the_sentence_keeps_its_line_and_the_fact_drops_below() {
+    let mut rt = record_runtime_sized(&["show-4"], 390.0);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    // One text element carries the whole sentence (it ellipsises once, never word by word)…
+    let sentence = by_text(&elements, "Searched for listen\\( in src");
+    assert!(sentence.rect[2] >= 150.0, "the label keeps a wide first line: {}", sentence.rect[2]);
+    // …and the fact gives way below it, right-aligned on the head's 12 px inset.
+    let fact = by_text(&elements, "2 results in 2 files");
+    assert!(fact.rect[1] > sentence.rect[1] + sentence.rect[3], "the fact sits under the sentence");
+    let head = by_key(&elements, "call-show-4-head");
+    let right_inset = head.rect[0] + head.rect[2] - (fact.rect[0] + fact.rect[2]);
+    assert!((right_inset - 12.0).abs() <= 1.5, "the fact hugs the head's right inset: {right_inset}");
+    // The command row's sentence likewise keeps its full first line at this width.
+    let ran = by_text(&elements, "Ran npm test -- --run tool-diff");
+    assert!(ran.rect[2] >= 150.0, "the command label is not crushed by 5 passed: {}", ran.rect[2]);
 }
