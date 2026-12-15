@@ -2968,6 +2968,8 @@ fn open_beside(s: &mut State) {
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    // The web saves the draft on every change, so a quit needs no capture to keep it.
+    crate::composer_ui::save_draft_now(s);
     s.take_operations(tx);
     s.maybe_load_opinions();
     // A scene may name one control below the fold to bring into view for its still.
