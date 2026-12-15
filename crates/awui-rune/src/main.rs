@@ -45,6 +45,8 @@ mod chat_interim_tests;
 mod chat_request_tests;
 #[cfg(test)]
 mod chat_notice_tests;
+#[cfg(test)]
+mod chat_process_tests;
 mod settings_rest_tests;
 mod appearance_tests;
 mod appearance_scene;
@@ -4224,6 +4226,56 @@ fn scene_chat_notices(s: &mut State, light: bool, live: bool) {
     s.kit = kit_for(&s.theme);
 }
 
+/// The process-fold still (CHAT-01b): one call as its own card beside a two-call fold's head,
+/// a live fold wording its phase with its stack kept; then the waiting head, and a live fold
+/// shut by hand onto its thought pill.
+fn scene_chat_process(s: &mut State, light: bool, variant: u8) {
+    s.player.no_stream = true;
+    let tool = |id: &str, name: &str, category: &str, status: &str, at: u64, ended: Option<u64>, path: &str, output: &str| -> String {
+        let ended = ended.map_or_else(String::new, |e| format!(",\"endedAt\":{e}"));
+        format!(r#"{{"kind":"tool","id":"{id}","name":"{name}","category":"{category}","status":"{status}","args":"{{}}","paths":["{path}"],"summary":"{path}","toolKind":"{category}","truncated":false,"output":"{output}","at":{at}{ended}}}"#)
+    };
+    let items = match variant {
+        1 => format!("{},{},{},{}",
+            r#"{"kind":"user","id":"u1","text":"Read both files","at":1000}"#,
+            tool("t1", "read", "read", "done", 1100, Some(1400), "a.ts", "alpha"),
+            tool("t2", "read", "read", "done", 1500, Some(1800), "b.ts", "beta"),
+            r#"{"kind":"request","id":"r1","at":1900,"request":{"id":"r1","kind":"confirm","title":"Allow reading the cache","message":"The agent wants to read src/cache.ts."}}"#),
+        2 => format!("{},{},{},{}",
+            r#"{"kind":"user","id":"u1","text":"Read both files","at":1000}"#,
+            tool("t1", "read", "read", "done", 1100, Some(1400), "a.ts", "alpha"),
+            tool("t2", "read", "read", "done", 1500, Some(1800), "b.ts", "beta"),
+            r#"{"kind":"assistant","id":"a1","text":"","thinking":"Considering the cache key. It changed in deploy-42, so a restart must not replay stale entries.","streaming":true,"at":1900}"#),
+        _ => format!("{},{},{},{},{},{},{},{},{}",
+            r#"{"kind":"user","id":"u1","text":"Read the cache","at":1000}"#,
+            tool("t1", "read", "read", "done", 1100, Some(1400), "src/cache.ts", "export const key = 42;"),
+            r#"{"kind":"assistant","id":"a1","text":"One file read.","thinking":"","streaming":false,"at":1500,"endedAt":1800}"#,
+            r#"{"kind":"user","id":"u2","text":"And the other two?","at":10000}"#,
+            tool("t2", "read", "read", "done", 10100, Some(10400), "src/net.ts", "export function bind() {}"),
+            tool("t3", "bash", "command", "done", 10500, Some(10900), "", "ok"),
+            r#"{"kind":"assistant","id":"a2","text":"Both read.","thinking":"","streaming":false,"at":11000,"endedAt":11400}"#,
+            r#"{"kind":"user","id":"u3","text":"Now the network file","at":20000}"#,
+            tool("t4", "read", "read", "running", 20100, None, "src/net.ts", ""),),
+    };
+    let snapshot = format!(r#"{{
+        "chatId":"chat-process","sessionId":"fake:chat-process","harnessId":"fake","status":"running","title":"Transcript rows",
+        "workspace":{{"id":"ws","path":"/workspace/demo","name":"demo"}},"capabilities":{{}},
+        "items":[{items}],"pending":[]}}"#);
+    s.load_record(&snapshot);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-process", serde_json::from_str(&snapshot).unwrap_or_else(|_| serde_json::json!({}))));
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake")];
+    if variant == 2 {
+        // The reader shut the live fold: its `-shut` marker stands in for that click.
+        s.open.insert("proc-process-u1-0-shut".to_string());
+    }
+    if light {
+        s.theme = theme::Theme::light();
+    } else {
+        s.theme = theme::Theme::dark();
+    }
+    s.kit = kit_for(&s.theme);
+}
+
 fn scene_markdown_answer(s: &mut State, light: bool, answer: &str) {
     s.player.no_stream = true;
     s.prefs = prefs::Prefs::memory();
@@ -4724,6 +4776,11 @@ fn main() {
             ("chat-notices-top", |s| { scene_chat_notices(s, false, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-compacting", |s| scene_chat_notices(s, false, true)),
             ("chat-compacting-light", |s| scene_chat_notices(s, true, true)),
+            ("chat-process", |s| scene_chat_process(s, false, 0)),
+            ("chat-process-top", |s| { scene_chat_process(s, false, 0); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
+            ("chat-process-light", |s| scene_chat_process(s, true, 0)),
+            ("chat-process-waiting", |s| scene_chat_process(s, false, 1)),
+            ("chat-process-pill", |s| scene_chat_process(s, false, 2)),
             ("chat-actions", |s| scene_chat_actions(s, false)),
             ("chat-actions-top", |s| { scene_chat_actions(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
             ("chat-actions-top-light", |s| { scene_chat_actions(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
