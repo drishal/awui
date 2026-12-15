@@ -58,6 +58,16 @@ impl FilePane {
 
     pub(crate) fn wrap(&self) -> bool { self.doc.wrap() }
 
+    /// Scroll `line` into view inside the code viewer and mark it (its line-number selection).
+    pub(crate) fn reveal_line(&mut self, line: u32, tx: &mut rune::Tx) {
+        self.doc.scroll_to_line("file-code-scroll", line, true, tx);
+    }
+
+    /// The marked line range, ordered: the line-number press or drag on the source.
+    pub(crate) fn selection_range(&self) -> Option<(u32, u32)> {
+        self.doc.selection().map(|sel| sel.ordered())
+    }
+
     pub(crate) fn set_wrap(&mut self, wrap: bool) { self.doc.set_wrap(wrap); }
 }
 
@@ -157,6 +167,8 @@ pub(crate) struct ViewerState {
     /// The result listbox under the field.
     pub(crate) open: bool,
     pub(crate) preview: bool,
+    /// A line an opener asked to reveal and mark once this file's read lands (`read_file_at`).
+    pub(crate) pending_line: Option<u32>,
     pub(crate) media: Option<crate::image_store::Picture>,
     pub(crate) media_path: Option<String>,
     pub(crate) media_error: Option<String>,
@@ -180,6 +192,7 @@ impl Default for ViewerState {
             active: 0,
             open: false,
             preview: false,
+            pending_line: None,
             media: None,
             media_path: None,
             media_error: None,
@@ -198,6 +211,7 @@ impl ViewerState {
     /// Forget the previous file's preview, image bytes and search when another file opens or the pane closes.
     pub(crate) fn reset_for_file(&mut self) {
         self.preview = false;
+        self.pending_line = None;
         self.media = None;
         self.media_path = None;
         self.media_error = None;
@@ -360,6 +374,15 @@ const VIEWER_COPY_HOLD_S: f64 = 1.2;
 /// Fold the viewer's search and image workers into state, and start a debounced search when due.
 pub(crate) fn poll_viewer(s: &mut State, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
+    if let Some(line) = s.file_viewer.pending_line {
+        if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
+            if file.view().is_some() {
+                file.reveal_line(line, tx);
+                s.file_viewer.pending_line = None;
+                changed = true;
+            }
+        }
+    }
     if let Some(rx) = &s.file_viewer.rx {
         match rx.try_recv() {
             Ok((seq, result)) if seq == s.file_viewer.seq => {
