@@ -1,0 +1,198 @@
+//! Runtime proof for the Active work panel's parity slice (gap row 27): web default folds and
+//! their persistence through prefs, the one-time attention auto-open, the lineage row, Open
+//! agent run, Jump to the request, the delegated tokens row, and the folded rail's foot pie
+//! and unfolding buttons. Memory prefs only; never the real prefs file.
+
+use rune::Runtime;
+
+use crate::State;
+
+fn by_key<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"))
+}
+
+fn drawn(elements: &[rune::ElementInfo], key: &str) -> bool {
+    elements.iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+/// Drawn and not on its way out: a folding card's body stays mounted through its exit
+/// animation, so "folded" means no live body element.
+fn body_open(elements: &[rune::ElementInfo], key: &str) -> bool {
+    elements.iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn texts(elements: &[rune::ElementInfo]) -> Vec<&str> {
+    elements.iter().filter_map(|e| e.text.as_deref()).collect()
+}
+
+/// A chat with one delegated agent run (scout) in one call.
+fn agent_record(status: &str) -> String {
+    serde_json::json!({
+        "items": [
+            {"kind":"user","id":"u1","text":"delegate","at":1796703001000_u64},
+            {"kind":"tool","id":"call-1","name":"task","category":"agent","args":"{\"task\":\"find entry\"}","status":"done","output":"done","truncated":false,"summary":"Ran 1 agent","paths":[],"at":1796703001100_u64,"endedAt":1796703002300_u64,
+             "subagents":{"runs":[{"id":"r1","agent":"scout","task":"find the entry point","status":status,"durationMs":1200}]}},
+            {"kind":"assistant","id":"a1","text":"Echo","streaming":false,"at":1796703002400_u64},
+        ],
+        "pending": [], "status": "idle", "title": "delegated",
+    }).to_string()
+}
+
+fn panel(mut s: State) -> Runtime<State> {
+    s.ctx_open = true;
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt
+}
+
+fn state_with(record: &str) -> State {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_record(record);
+    s
+}
+
+fn sync(rt: &mut Runtime<State>) {
+    rt.update(|s, _| crate::context_ui::sync_autopen(s));
+    rt.frame(0.0);
+    rt.frame(0.0);
+}
+
+#[test]
+fn agents_start_folded_and_a_saved_fold_opens_them() {
+    let mut rt = panel(state_with(&agent_record("done")));
+    assert!(drawn(&rt.elements(), "ctx-agents-head"), "the agents card stands");
+    assert!(!drawn(&rt.elements(), "ctx-agents-body"), "agents start folded (web DEFAULT_OPEN)");
+
+    let mut saved = state_with(&agent_record("done"));
+    saved.prefs.set_value("context.folds", serde_json::json!({"agents": true}));
+    let mut rt = panel(saved);
+    assert!(drawn(&rt.elements(), "ctx-agents-body"), "a saved open fold wins over the default");
+}
+
+#[test]
+fn a_running_agent_opens_the_agents_card_once_and_a_saved_close_blocks_it() {
+    let mut rt = panel(state_with(&agent_record("running")));
+    assert!(!body_open(&rt.elements(), "ctx-agents-body"), "folded before the attention sync");
+    sync(&mut rt);
+    assert!(body_open(&rt.elements(), "ctx-agents-body"), "live work auto-opens the card once");
+    // The person's fold then holds, and is saved whole.
+    rt.click("ctx-agents-head");
+    rt.frame(0.0);
+    assert!(!body_open(&rt.elements(), "ctx-agents-body"), "the person's fold closes it");
+    assert_eq!(rt.state.prefs.value("context.folds")["agents"], serde_json::Value::Bool(false), "the fold is persisted");
+    sync(&mut rt);
+    assert!(!body_open(&rt.elements(), "ctx-agents-body"), "auto-open does not undo the person's fold");
+
+    let mut blocked = state_with(&agent_record("running"));
+    blocked.prefs.set_value("context.folds", serde_json::json!({"agents": false}));
+    let mut rt = panel(blocked);
+    sync(&mut rt);
+    assert!(!body_open(&rt.elements(), "ctx-agents-body"), "a saved explicit close blocks the auto-open");
+}
+
+#[test]
+fn the_lineage_row_and_run_rows_share_the_cards_left_edge() {
+    let mut record: serde_json::Value = serde_json::from_str(&agent_record("done")).unwrap();
+    record["lineage"] = serde_json::json!({"kind": "delegate", "taskId": "t1", "parentChatId": "parent-1", "parentTitle": "Fix the queue", "depth": 2});
+    let mut s = state_with(&record.to_string());
+    // load_record folds items but does not carry lineage; the live session value holds it.
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "kid-1", record));
+    s.prefs.set_value("context.folds", serde_json::json!({"agents": true}));
+    let mut rt = panel(s);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(texts(&elements).contains(&"Delegated from Fix the queue"), "the lineage row names the parent");
+    assert!(texts(&elements).contains(&"Depth 2"), "the lineage row carries the depth");
+    let lineage = by_key(&elements, "agent-lineage");
+    assert_eq!(lineage.role, "button");
+    assert_eq!(lineage.label.as_deref(), Some("Open parent"));
+    let run = by_key(&elements, "agent-0");
+    assert_eq!(run.label.as_deref(), Some("Open scout run"), "the run row carries its Open press");
+    assert!((lineage.rect[0] - run.rect[0]).abs() <= 0.5, "lineage and run rows share their left edge: {:?} vs {:?}", lineage.rect, run.rect);
+    let card = by_key(&elements, "ctx-agents").rect;
+    assert!(lineage.rect[0] >= card[0] + 3.0 && lineage.rect[0] + lineage.rect[2] <= card[0] + card[2] - 3.0, "rows inset inside the card: {:?} in {:?}", lineage.rect, card);
+
+    // Open agent run opens the transcript call behind the run.
+    rt.click("agent-0");
+    rt.frame(0.0);
+    assert!(rt.state.is_open("call-call-1"), "the run's call opens in the transcript");
+    // Open parent on a record with no server is a safe no-op, never a fabricated chat.
+    rt.click("agent-lineage");
+    rt.frame(0.0);
+}
+
+#[test]
+fn jump_to_the_request_is_a_working_button() {
+    let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json"));
+    let mut rt = panel(state_with(record));
+    let elements = rt.elements();
+    assert!(drawn(&elements, "ctx-questions-body"), "questions start open (web DEFAULT_OPEN)");
+    let jump = by_key(&elements, "jump");
+    assert_eq!(jump.role, "button");
+    assert_eq!(jump.label.as_deref(), Some("Jump to the request"));
+    let request_key = elements.iter().find_map(|e| e.key.as_deref().filter(|key| key.starts_with("request-") && !key.contains("-head") && !key.contains("-body") && !key.contains("-subject") && !key.contains("-chev"))).expect("the request card stands in the transcript").to_string();
+    rt.click("jump");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(drawn(&rt.elements(), &request_key), "the request is still there after the jump");
+}
+
+fn context_state() -> State {
+    let mut s = state_with(&agent_record("done"));
+    let usage = |input: f64, cached: f64, output: f64| serde_json::json!({"turns":1,"steps":2,"input":input,"cachedInput":cached,"cacheWrite":0,"output":output,"cost":null,"llmMs":null,"ttftMs":null,"tokensPerSecond":null});
+    let value = serde_json::json!({
+        "status":"idle",
+        "context":{"window":200000,"tokens":100000,"percent":50},
+        "delegated":[
+            {"id":"t1","parentChatId":"p","childChatId":"child-1","title":"child","harnessId":"omp","state":"result_available","outcome":"done","result":{"finalText":"ok","error":null,"usage":usage(12000.0,3000.0,5000.0)}},
+            {"id":"t2","parentChatId":"p","childChatId":"child-2","title":"running","harnessId":"omp","state":"working","outcome":null,"result":null},
+        ],
+    });
+    s.context_data = Some(crate::context_details::ContextData::from_value(&value, "", 0.0));
+    s
+}
+
+#[test]
+fn the_usage_card_carries_the_delegated_tokens_and_the_rail_foot_pie() {
+    let mut rt = panel(context_state());
+    let elements = rt.elements();
+    assert!(drawn(&elements, "ctx-usage-body"), "usage starts open (web DEFAULT_OPEN memory)");
+    assert!(texts(&elements).contains(&"Delegated work tokens"), "the delegated tokens row stands");
+    let words = texts(&elements);
+    assert!(words.iter().any(|text| text.contains("20k tokens across 1 child with reported usage · 3.0k cached input")), "its meta counts only the completed reported child: {words:?}");
+    assert!(words.iter().any(|text| text.contains("Actual completed child-session totals")), "its caveat note stands");
+    let row = by_key(&elements, "delegated-tokens");
+    assert_eq!(row.label.as_deref(), Some("Open delegated child usage"));
+    let card = by_key(&elements, "ctx-usage").rect;
+    assert!(row.rect[0] >= card[0] + 3.0 && row.rect[0] + row.rect[2] <= card[0] + card[2] - 3.0, "the row insets inside its card: {:?} in {:?}", row.rect, card);
+    rt.click("delegated-tokens");
+    rt.frame(0.0);
+
+    // Folded rail: the foot pie opens the context dialog; the races button unfolds its card.
+    let mut s = context_state();
+    s.work = crate::context_ui::sample_work();
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let rail_elements = rt.elements();
+    let foot = by_key(&rail_elements, "rail-usage");
+    assert!(foot.label.as_deref().unwrap_or("").starts_with("Context used: 50%"), "the foot pie names the share: {:?}", foot.label);
+    rt.click("rail-usage");
+    rt.frame(0.0);
+    assert!(rt.state.context_details_open, "the foot pie opens the context dialog");
+
+    let mut s = context_state();
+    s.work = crate::context_ui::sample_work();
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.click("rail-races");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.state.ctx_open, "the races rail button opens the panel");
+    assert!(drawn(&rt.elements(), "ctx-races-body"), "and unfolds the races card");
+    assert_eq!(rt.state.prefs.value("context.folds")["races"], serde_json::Value::Bool(true), "the unfold is saved");
+}
+

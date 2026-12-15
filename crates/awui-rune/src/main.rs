@@ -103,6 +103,8 @@ mod pane_fixes_tests;
 mod status_stack_tests;
 #[cfg(test)]
 mod timing_tests;
+#[cfg(test)]
+mod context_panel_tests;
 
 mod fixture;
 mod diff_ui;
@@ -659,6 +661,15 @@ struct State {
     context_data: Option<context_details::ContextData>,
     /// Whether the context/usage/timing modal is open.
     context_details_open: bool,
+    /// The Active work cards' open state for this window (`context-panel.ts`): the web's
+    /// defaults laid over the saved `context.folds`, mutated by a person's toggles and by the
+    /// one-time attention auto-open. `ctx_seen` is which cards have existed while this window
+    /// lived; `ctx_saved0` is the fold map as loaded, whose explicit `false` blocks that
+    /// auto-open for good, exactly as the web's load-time snapshot does.
+    ctx_cards: std::collections::BTreeMap<String, bool>,
+    ctx_seen: std::collections::BTreeMap<String, bool>,
+    ctx_saved0: std::collections::BTreeMap<String, bool>,
+    ctx_init: bool,
     /// The effort slider's liquid engine.
     effort: effort::LiquidState,
     effort_dragging: bool,
@@ -940,6 +951,10 @@ impl State {
             context_at: 0.0,
             context_data: None,
             context_details_open: false,
+            ctx_cards: std::collections::BTreeMap::new(),
+            ctx_seen: std::collections::BTreeMap::new(),
+            ctx_saved0: std::collections::BTreeMap::new(),
+            ctx_init: false,
             effort,
             effort_dragging: false,
             effort_last_stop: 2,
@@ -3115,6 +3130,7 @@ fn open_beside(s: &mut State) {
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The web saves the draft on every change, so a quit needs no capture to keep it.
     crate::composer_ui::save_draft_now(s);
+    crate::context_ui::sync_autopen(s);
     s.take_operations(tx);
     s.maybe_load_opinions();
     // A scene may name one control below the fold to bring into view for its still.
@@ -4096,6 +4112,26 @@ fn scene_timing(s: &mut State) {
 fn scene_timing_light(s: &mut State) {
     scene_timing(s);
     s.theme = theme::Theme::light();
+    s.kit = kit_for(&s.theme);
+}
+
+/// The Active work panel with everything on it: a delegated child's lineage over its agent runs,
+/// a waiting question, and a context report whose child sessions carry usage. The rail variant
+/// folds the panel so the foot pie shows.
+fn scene_context_panel(s: &mut State, light: bool) {
+    let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json"));
+    // One enriched record carries everything the panel derives (poll re-folds the session value):
+    // the lineage, a waiting request, and a context report whose child session carries usage.
+    let mut value: serde_json::Value = serde_json::from_str(record).expect("fixture JSON");
+    value["lineage"] = serde_json::json!({"kind": "delegate", "taskId": "t1", "parentChatId": "parent-1", "parentTitle": "Fix the queue", "depth": 2});
+    value["pending"] = serde_json::json!([{"id":"r1","kind":"confirm","title":"Allow tool: read","message":"The fake agent wants to read README.md"}]);
+    value["context"] = serde_json::json!({"window":200000,"tokens":122000,"percent":61});
+    value["delegated"] = serde_json::json!([{"id":"t1","parentChatId":"parent-1","childChatId":"child-1","title":"scout the repo","harnessId":"omp","state":"result_available","outcome":"done","result":{"finalText":"ok","error":null,"usage":{"turns":1,"steps":2,"input":12000,"cachedInput":3000,"cacheWrite":0,"output":5000,"cost":null,"llmMs":null,"ttftMs":null,"tokensPerSecond":null}}}]);
+    s.load_record(&value.to_string());
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "kid-1", value));
+    s.prefs.set_value("context.folds", serde_json::json!({"agents": true}));
+    s.ctx_open = true;
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
     s.kit = kit_for(&s.theme);
 }
 
@@ -5876,6 +5912,9 @@ fn main() {
                 s.ctx_open = true;
             }),
             // The panel with something to say: agents, a request, and enough prompts for the chapters card.
+            ("context-panel", |s| scene_context_panel(s, false)),
+            ("context-panel-light", |s| scene_context_panel(s, true)),
+            ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
             ("context-pi-codemode", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi-native-codemode.json")));
                 s.ctx_open = true;

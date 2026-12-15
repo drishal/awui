@@ -5,8 +5,10 @@
 //! One card is a 32 px head (name, an attention dot, a count, a chevron that turns on the spring) over rows
 //! that unfurl; a row is a 24 px icon column, a 12.5 title with its 11.5 second line, and a status at the end.
 //! Cards sit 6 px apart on the well: `--inset-well` is the dark scheme's card and the light scheme's grey
-//! page, and a card's face lifts one step off it (`--dock-face` dark, `--surface` light). Folds are per card
-//! and remembered for the window's life, like the web's `context.folds`.
+//! page, and a card's face lifts one step off it (`--dock-face` dark, `--surface` light). Folds follow the
+//! web's `context.folds`: chapters, side chats, questions and usage start open (`DEFAULT_OPEN`), a saved
+//! fold wins over the default, a group that first appears with live work opens once unless the saved fold
+//! was an explicit close, and every toggle is written back whole through prefs.
 
 use awui_view::chapters::{Chapter, ChapterMark};
 use rune::{Color, El, GrowthSpec, ScrollSpec, TextStyle, Transition, col, el, row, text};
@@ -16,6 +18,139 @@ use crate::model::Step;
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
 use crate::State;
+
+/// The web's section order and which start open (`ContextPanel.tsx`'s `DEFAULT_OPEN`): usage
+/// rides the id `memory`, as the web names it.
+const CONTEXT_DEFAULTS: [(&str, bool); 10] = [
+    ("chapters", true), ("agents", false), ("tasks", false), ("jobs", false), ("sideChats", true),
+    ("questions", true), ("races", false), ("opinions", false), ("review", false), ("memory", true),
+];
+
+/// The saved folds (`context.folds` in prefs), validated like the web's `validatedFolds`.
+fn saved_context_folds(s: &State) -> std::collections::BTreeMap<String, bool> {
+    let raw = s.prefs.value("context.folds").as_object().cloned().unwrap_or_default();
+    let as_values: std::collections::BTreeMap<String, serde_json::Value> = raw.into_iter().collect();
+    awui_view::context_panel::validated_folds(&as_values)
+}
+
+fn default_open(id: &str) -> bool {
+    CONTEXT_DEFAULTS.iter().find(|(known, _)| *known == id).map(|(_, open)| *open).unwrap_or(true)
+}
+
+fn init_context_cards(s: &mut State) {
+    if s.ctx_init { return; }
+    s.ctx_init = true;
+    s.ctx_saved0 = saved_context_folds(s);
+    for (id, open) in CONTEXT_DEFAULTS {
+        s.ctx_cards.insert(id.to_string(), s.ctx_saved0.get(id).copied().unwrap_or(open));
+    }
+    for (id, open) in &s.ctx_saved0 {
+        s.ctx_cards.entry(id.clone()).or_insert(*open);
+    }
+}
+
+/// Whether a card stands open: the window's fold map once synced, else the saved fold over the default.
+fn context_card_open(s: &State, id: &str) -> bool {
+    if let Some(open) = s.ctx_cards.get(id) { return *open; }
+    saved_context_folds(s).get(id).copied().unwrap_or_else(|| default_open(id))
+}
+
+/// Flip one card and save the whole map, as the web's `toggle` saves `context.folds` whole.
+pub(crate) fn toggle_context_card(s: &mut State, id: &str) {
+    init_context_cards(s);
+    let next = !context_card_open(s, id);
+    s.ctx_cards.insert(id.to_string(), next);
+    let saved: serde_json::Map<String, serde_json::Value> = s.ctx_cards.iter().map(|(known, open)| (known.clone(), serde_json::Value::Bool(*open))).collect();
+    s.prefs.set_value("context.folds", serde_json::Value::Object(saved));
+}
+
+/// Open one card when it is folded (the rail buttons' unfold, as the web's `if (!open[id]) toggle(id)`).
+fn unfold_context_card(s: &mut State, id: &str) {
+    if !context_card_open(s, id) { toggle_context_card(s, id); }
+}
+
+/// Whether each section exists and holds live work, in the web's hasLive terms: a running or
+/// queued agent, task or job, a waiting side chat or question; chapters and races never
+/// auto-open, and usage always stands open by default anyway.
+fn section_facts(s: &State) -> Vec<(&'static str, bool, bool)> {
+    use awui_view::model::JobStatus;
+    use awui_view::work::StatusTone;
+    let runs = agent_rows(s);
+    let jobs = if s.chat_items.is_empty() { awui_view::model::background_jobs(&s.turns) } else { s.background_jobs.clone() };
+    let jobs_live = if s.chat_items.is_empty() {
+        jobs.iter().any(|job| job.status == JobStatus::Running)
+    } else {
+        let entries = awui_view::context_panel::job_entries(&s.chat_items);
+        let turns = awui_view::context_panel::turns_of_items(&s.chat_items);
+        entries.iter().any(|job| job.status == "running" || (job.status == "failed" && awui_view::context_panel::job_in_latest_turn(job, &turns)))
+    };
+    let section_live = |id: &str| s.work.section(id).is_some_and(|section| section.attention || section.rows.iter().any(|row| row.readout.tone == StatusTone::Failed));
+    CONTEXT_DEFAULTS.iter().map(|(id, _)| {
+        let (exists, live) = match *id {
+            "chapters" => (chapters(s).len() >= 3, false),
+            "agents" => (!runs.is_empty() || lineage_of(s).is_some(), runs.iter().any(|run| matches!(run.tone.as_str(), "working" | "waiting"))),
+            "tasks" => (s.work.section("tasks").is_some(), section_live("tasks")),
+            "jobs" => (!jobs.is_empty(), jobs_live),
+            "sideChats" => (s.work.section("sideChats").is_some(), section_live("sideChats")),
+            "questions" => (!s.requests.is_empty(), !s.requests.is_empty()),
+            "races" => (s.work.section("races").is_some(), false),
+            "opinions" => (s.work.section("opinions").is_some(), false),
+            "review" => (s.work.section("review").is_some(), false),
+            "memory" => (crate::context_details::data(s).is_some(), true),
+            _ => (false, false),
+        };
+        (*id, exists, live)
+    }).collect()
+}
+
+/// The web's appearance effect, run from `poll`: a group that was not there while this window
+/// lived and now appears with live work opens once, unless the fold loaded at start was an
+/// explicit close. A person's later fold is saved, so it holds.
+pub(crate) fn sync_autopen(s: &mut State) {
+    if s.session.is_none() && s.source.is_empty() && s.turns.is_empty() && s.chat_items.is_empty() { return; }
+    init_context_cards(s);
+    for (id, exists, live) in section_facts(s) {
+        let seen = s.ctx_seen.get(id).copied().unwrap_or(false);
+        if exists && !seen && live && !context_card_open(s, id) && s.ctx_saved0.get(id) != Some(&false) {
+            s.ctx_cards.insert(id.to_string(), true);
+        }
+        s.ctx_seen.insert(id.to_string(), exists);
+    }
+}
+
+/// The chat's delegation lineage, as the header chip reads it (`session.value["lineage"]`).
+fn lineage_of(s: &State) -> Option<awui_view::session_groups::ChatLineage> {
+    serde_json::from_value(s.session.as_ref()?.value.get("lineage")?.clone()).ok()
+}
+
+/// Scroll the conversation to the first waiting request, without answering it (`onQuestions`).
+/// Transcript cards key by their item id, not the request id, so the item carrying the request
+/// gives the key; a demo waiting step keys by the request id itself.
+pub(crate) fn jump_to_request(s: &State, tx: &mut rune::Tx) {
+    let Some(request) = s.requests.first() else { return };
+    let item = s.chat_items.iter().find_map(|item| match item {
+        awui_view::turns::ChatItem::Request(item) if item.request.id == request.id => Some(item.id.clone()),
+        _ => None,
+    });
+    let target = item.unwrap_or_else(|| request.id.clone());
+    tx.scroll_key_to(format!("request-{target}"), 0.0);
+}
+
+/// Open the transcript call behind an agent run and scroll to it (`onSubagents`): the call's own
+/// fold and its turn's process fold open, so the run row lands on a mounted card.
+fn open_agent_run(s: &mut State, tool_id: &str, tx: &mut rune::Tx) {
+    s.open.insert(format!("call-{tool_id}"));
+    let holds = |process: &crate::model::Process| process.steps.iter().any(|step| match step {
+        Step::Tool(call) => call.id == tool_id,
+        Step::Agents { id, .. } => id == tool_id,
+        _ => false,
+    });
+    for turn in &s.turns {
+        if turn.process.as_ref().is_some_and(holds) { s.open.insert(format!("proc-{}", turn.process.as_ref().unwrap().id)); }
+        if turn.work_after.as_ref().is_some_and(holds) { s.open.insert(format!("proc-{}", turn.work_after.as_ref().unwrap().id)); }
+    }
+    tx.scroll_key_to(format!("call-{tool_id}"), 0.0);
+}
 
 /// The expanded panel's width (`clamp(240px, 20vw, 280px)`: 280 on a 1280 window).
 pub const PANEL_W: f32 = 280.0;
@@ -47,11 +182,7 @@ pub fn toggle_glyph() -> Glyph {
     icons::PANEL_RIGHT
 }
 
-/// A card's fold key in `State::open`. A card is open unless its key is present (`DEFAULT_OPEN` in the web: chapters,
-/// questions and usage start open, and so do these), so a fold is a mark rather than the default.
-fn folded(s: &State, id: &str) -> bool {
-    s.is_open(&format!("ctx-folded-{id}"))
-}
+
 
 /// The genuine prompt turns as chapters, by the ported `chapters.ts`: true ordinals, the web's label, and its mark
 /// (waiting on you, or how the last turn stopped). A demo scene has no record, so its drawn turns stand in.
@@ -73,11 +204,17 @@ fn chapters(s: &State) -> Vec<Chapter> {
 }
 
 /// A delegated run as its row says it: the label (else the agent), the agent and what it is doing, and its status readout.
+#[derive(Clone)]
 struct AgentRow {
     title: String,
     meta: String,
     tone: String,
     word: String,
+    /// The run's agent name, for its Open press's label.
+    agent: String,
+    /// The transcript call that carries the run, when the record knows it (a demo scene's drawn
+    /// steps have none, so their rows stay plain text).
+    tool_id: Option<String>,
 }
 
 impl AgentRow {
@@ -95,7 +232,7 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
             let readout = run_readout(&run.status);
             let title = if run.label.is_empty() { run.agent.clone() } else { run.label.clone() };
             let meta = format!("Agent · {}{}", run.agent, run.activity.as_ref().map(|activity| format!(" · {activity}")).unwrap_or_default());
-            AgentRow { title, meta, tone: readout.tone, word: readout.word }
+            AgentRow { title, meta, tone: readout.tone, word: readout.word, agent: run.agent.clone(), tool_id: Some(run.tool_id.clone()) }
         }).collect();
     }
     let mut rows = Vec::new();
@@ -108,6 +245,8 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
                     meta: format!("Agent · {}{}", r.name, if r.meta.is_empty() { String::new() } else { format!(" · {}", r.meta) }),
                     tone: if r.done { "done".into() } else { "working".into() },
                     word: if r.done { "Done".into() } else { "Working".into() },
+                    agent: r.name.clone(),
+                    tool_id: None,
                 }));
             }
         }
@@ -122,9 +261,11 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
     let agents = agent_rows(s);
     let asking = s.requests.len();
     let jobs = if s.chat_items.is_empty() { awui_view::model::background_jobs(&s.turns) } else { s.background_jobs.clone() };
-    // The server's delegated-task card supersedes the transcript-derived one when it has rows (it knows the child chats).
+    // The server's delegated-task card supersedes the transcript-derived runs when it has rows
+    // (it knows the child chats); the lineage row still stands, as the web's agents group does.
+    let lineage = lineage_of(s);
     let agents = if s.work.section("tasks").is_some() { Vec::new() } else { agents };
-    let idle = agents.is_empty() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();
+    let idle = agents.is_empty() && lineage.is_none() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();
 
     let mut cards = col().key("context-cards").w_full().gap(6.0).growth(GrowthSpec::default());
     // The chat's computer leads the panel once a computer is linked (owner decision 5): which one, and whether it is up.
@@ -143,14 +284,14 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
     if idle {
         cards = cards.child(idle_card(t));
     }
-    if !agents.is_empty() {
-        cards = cards.child(agents_card(s, &agents));
+    if !agents.is_empty() || lineage.is_some() {
+        cards = cards.child(agents_card(s, &agents, lineage.as_ref()));
     }
     if !jobs.is_empty() {
         cards = cards.child(jobs_card(s, &jobs));
     }
     if asking > 0 {
-        cards = cards.child(questions_card(s, asking));
+        cards = cards.child(questions_card(s, asking, sheet));
     }
     for section in &s.work.sections {
         cards = cards.child(work_card(s, section));
@@ -259,10 +400,11 @@ fn computer_card(s: &State) -> Option<El> {
 }
 
 /// A card: the face, the hairline, a 12 px radius clipped; its head, and the rows when it is open.
-fn card(s: &State, id: &str, label: &str, count: Option<usize>, attention: Option<Color>, rows: El) -> El {
+/// `fold_id` is the web's section id its fold is stored under (the usage card folds as `memory`).
+fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, attention: Option<Color>, rows: El) -> El {
     let t = &s.theme;
-    let open = !folded(s, id);
-    let key = id.to_string();
+    let open = context_card_open(s, fold_id);
+    let key = fold_id.to_string();
     let mut head = row()
         .key(format!("ctx-{id}-head"))
         .w_full()
@@ -275,7 +417,7 @@ fn card(s: &State, id: &str, label: &str, count: Option<usize>, attention: Optio
         .expanded(open)
         .focusable(true)
         .hover(t.hover())
-        .on_press(move |s: &mut State| s.toggle(&format!("ctx-folded-{key}")))
+        .on_press(move |s: &mut State| toggle_context_card(s, &key))
         .child(text(label.to_string()).font(theme::heading()).color(t.text_2).truncate().grow(1.0));
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
@@ -405,18 +547,39 @@ fn chapters_card(s: &State, chapters: &[Chapter], sheet: bool) -> El {
             .hover(t.hover());
         rows = rows.child(row);
     }
-    card(s, "chapters", "Chapters", Some(chapters.len()), None, rows)
+    card(s, "chapters", "chapters", "Chapters", Some(chapters.len()), None, rows)
 }
 
-fn agents_card(s: &State, agents: &[AgentRow]) -> El {
+fn agents_card(s: &State, agents: &[AgentRow], lineage: Option<&awui_view::session_groups::ChatLineage>) -> El {
     let t = &s.theme;
     let mut rows = list();
+    // The lineage row leads, as the web's: who delegated this chat, at what depth, and the way
+    // back to the parent. Its chevron is the press; the row is the button.
+    if let Some(lineage) = lineage {
+        let title = format!("Delegated from {}", lineage.parent_title.as_deref().filter(|title| !title.is_empty()).unwrap_or("another chat"));
+        let meta = format!("Depth {}", lineage.depth);
+        let parent = lineage.parent_chat_id.clone();
+        rows = rows.child(context_row("agent-lineage".into(), icon("g", icons::FORK, 13.0, t.muted), &title, Some(&meta), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t)
+            .role("button")
+            .label("Open parent")
+            .focusable(true)
+            .hover(t.hover())
+            .on_press(move |s: &mut State| s.open_work_chat(&parent)));
+    }
     let shown = &agents[agents.len().saturating_sub(8)..];
     for (i, a) in shown.iter().enumerate() {
-        rows = rows.child(context_row(format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &a.title, Some(&a.meta), Some(readout(&a.tone, &a.word, t)), false, t));
+        let mut row = context_row(format!("agent-{i}"), icon("g", icons::AGENTS, 13.0, t.muted), &a.title, Some(&a.meta), Some(readout(&a.tone, &a.word, t)), false, t);
+        // "Open {agent} run": the call behind the run opens in the transcript.
+        if let Some(tool_id) = &a.tool_id {
+            let tool_id = tool_id.clone();
+            row = row.role("button").label(format!("Open {} run", a.agent)).focusable(true).hover(t.hover())
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| open_agent_run(s, &tool_id, tx));
+        }
+        rows = rows.child(row);
     }
     // The web's agents group never calls for attention: a run that needs the person raises its own request.
-    card(s, "agents", "Agents and lineage", Some(agents.len()), None, rows)
+    // Its count is the runs' count; a lineage on its own carries none.
+    card(s, "agents", "agents", "Agents and lineage", (!agents.is_empty()).then_some(agents.len()), None, rows)
 }
 
 /// Background jobs the agent left running: the command or task, how long it has gone or took,
@@ -483,8 +646,15 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
         }
         rows = rows.child(entry);
     }
+    // Attention follows the web: a running job, or a failed one from the latest turn (an old
+    // failure outlives its turn and stops being news).
     let running = jobs.iter().any(|j| j.status == JobStatus::Running);
-    card(s, "jobs", "Background jobs", Some(jobs.len()), running.then_some(t.accent), rows)
+    let failed_latest = !s.chat_items.is_empty() && {
+        let entries = awui_view::context_panel::job_entries(&s.chat_items);
+        let turns = awui_view::context_panel::turns_of_items(&s.chat_items);
+        entries.iter().any(|job| job.status == "failed" && awui_view::context_panel::job_in_latest_turn(job, &turns))
+    };
+    card(s, "jobs", "jobs", "Background jobs", Some(jobs.len()), (running || failed_latest).then_some(t.accent), rows)
 }
 
 /// One server-backed section (delegated tasks, side chats, comparisons, second opinions, review comments), drawn like the
@@ -529,7 +699,7 @@ fn work_card(s: &State, section: &awui_view::work::WorkSection) -> El {
     if section.count > section.rows.len() {
         rows = rows.child(text(format!("{} more", section.count - section.rows.len())).font(row_meta()).color(t.muted).px(6.0).py(4.0));
     }
-    card(s, section.id, section.label, Some(section.count), section.attention.then_some(t.accent), rows)
+    card(s, section.id, &section.id, section.label, Some(section.count), section.attention.then_some(t.accent), rows)
 }
 
 /// Recorded responses for the headless `work` scene: the same fixtures the data layer's tests read.
@@ -543,7 +713,7 @@ pub(crate) fn sample_work() -> awui_view::work::WorkView {
     awui_view::work::WorkView::from_responses(&tasks.tasks, &sides.side_chats, &races.races, "ws-alpha", &opinions.opinions, &threads.threads)
 }
 
-fn questions_card(s: &State, count: usize) -> El {
+fn questions_card(s: &State, count: usize, sheet: bool) -> El {
     let t = &s.theme;
     let body = col()
         .w_full()
@@ -572,10 +742,16 @@ fn questions_card(s: &State, count: usize) -> El {
                 .label("Jump to the request")
                 .focusable(true)
                 .hover(t.hover())
+                // Scroll the conversation to the waiting request, never answering it; a phone
+                // sheet closes first so the transcript it reveals is not behind the scrim.
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    if sheet { s.open_context(); }
+                    jump_to_request(s, tx);
+                })
                 .child(text("Jump to the request").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.warn))
                 .child(icon("go", icons::CHEVRON_RIGHT, 12.0, t.warn)),
         );
-    card(s, "questions", "Questions and permissions", Some(count), Some(t.warn), body)
+    card(s, "questions", "questions", "Questions and permissions", Some(count), Some(t.warn), body)
 }
 
 /// The panel with nothing running says so once, in words, in a card of its own.
@@ -596,16 +772,31 @@ fn idle_card(t: &Theme) -> El {
 fn usage_card(s: &State) -> El {
     let t = &s.theme;
     let Some(data) = crate::context_details::data(s) else {
-        return card(s, "usage", "Context and usage", None, None, list().child(context_row("usage-unreported".into(), el().w(24.0), "Context unreported", None, None, false, t)));
+        return card(s, "usage", "memory", "Context and usage", None, None, list().child(context_row("usage-unreported".into(), el().w(24.0), "Context unreported", None, None, false, t)));
     };
-    let rows = list().child(
+    let mut rows = list();
+    // The delegated children's own totals, kept apart from this chat's window (`ContextPanel.tsx`):
+    // only completed children that reported usage count, and the first one's chat opens from here.
+    if let Some(report) = &data.delegates {
+        let meta = format!("{} tokens across {} {} with reported usage · {} cached input",
+            awui_view::context_panel::token_count(Some(report.tokens)), report.children as u64,
+            if report.children == 1.0 { "child" } else { "children" }, awui_view::context_panel::token_count(Some(report.cached_input)));
+        let mut row = context_row("delegated-tokens".into(), icon("g", icons::AGENTS, 13.0, t.muted), "Delegated work tokens", Some(&meta), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t);
+        if let Some(child) = report.child_session_ids.first() {
+            let child = child.clone();
+            row = row.role("button").label("Open delegated child usage").focusable(true).hover(t.hover())
+                .on_press(move |s: &mut State| s.open_work_chat(&child));
+        }
+        rows = rows.child(row).child(text("Actual completed child-session totals, separate from the parent's window and session usage. Running or unreported child work is excluded.").font(row_meta()).color(t.muted).wrap().px(6.0).py(2.0));
+    }
+    rows = rows.child(
         context_row("usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t)
             .role("button")
             .label("Open context and timings")
             .focusable(true)
             .on_press(|s: &mut State| s.context_details_open = true),
     );
-    card(s, "usage", "Context and usage", None, (data.percent() >= awui_view::context_tone::CONTEXT_WARN_PERCENT).then_some(t.warn), rows)
+    card(s, "usage", "memory", "Context and usage", None, (data.percent() >= awui_view::context_tone::CONTEXT_WARN_PERCENT).then_some(t.warn), rows)
 }
 
 /// The folded panel: a 40 px rail with the fold control, a jump to the chapters, one to the work, one to the
@@ -616,14 +807,35 @@ pub fn rail(s: &State) -> El {
     let waiting = agent_rows(s).iter().filter(|a| a.active()).count() + s.requests.len() + crate::composer_ui::panel_status_count(s);
     let mut buttons = col().key("context-rails").gap(4.0).items_center();
     if chapters.len() >= 3 {
-        buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State| s.open_context()));
+        // The web's rail chapters button opens the panel on its own list: unfold that card first.
+        buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State, _tx: &mut rune::Tx| {
+            unfold_context_card(s, "chapters");
+            s.open_context();
+        }));
     }
     buttons = buttons
-        .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State| s.open_context()))
-        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", s.work.race_count, false, t, |s: &mut State| {
-            // As the web's: with no race in this project, the Races room's list; otherwise the panel, where they are rows.
-            if s.work.section("races").is_some() { s.open_context() } else { s.open_race(None) }
+        // As the web's: with a question waiting, the rail button jumps to it; otherwise it opens the panel.
+        .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State, tx: &mut rune::Tx| {
+            if s.requests.is_empty() { s.open_context() } else { jump_to_request(s, tx) }
+        }))
+        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", s.work.race_count, false, t, |s: &mut State, _tx: &mut rune::Tx| {
+            // As the web's: with no race in this project, the Races room's list; otherwise the panel on its unfolded races card.
+            if s.work.section("races").is_some() { unfold_context_card(s, "races"); s.open_context() } else { s.open_race(None) }
         }));
+    // The rail foot: the context pie in a button, as the web's, when the harness reports a window.
+    let foot = crate::context_details::for_current(s).map(|data| {
+        el()
+            .key("rail-usage")
+            .role("button")
+            .label(data.label())
+            .focusable(true)
+            .size(36.0, 36.0)
+            .radius(8.0)
+            .hover(t.hover())
+            .center()
+            .on_press(|s: &mut State| s.context_details_open = true)
+            .child(crate::context_details::pie(&data, t, 28.0))
+    });
     row()
         .key("context-rail")
         .w(40.0)
@@ -638,13 +850,15 @@ pub fn rail(s: &State) -> El {
                 .pt(10.0)
                 .gap(6.0)
                 .child(icon_button("expand-context", toggle_glyph(), "Expand context panel", t.muted, t).size(34.0, 34.0).on_press(|s: &mut State| s.open_context()))
-                .child(buttons),
+                .child(buttons)
+                .child(el().grow(1.0))
+                .child(foot.unwrap_or_else(|| el().size(0.0, 0.0))),
         )
 }
 
 /// One rail button: a 16 px glyph in a 34 px square, and a badge at its corner when something is counted
 /// (position badges are the muted face, attention badges the accent; "9+" past nine).
-fn rail_button(key: &str, glyph: Glyph, label: &str, badge: usize, position: bool, t: &Theme, on_press: impl Fn(&mut State) + 'static) -> El {
+fn rail_button(key: &str, glyph: Glyph, label: &str, badge: usize, position: bool, t: &Theme, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
     let mut b = el()
         .key(key.to_string())
         .role("button")
