@@ -91,6 +91,8 @@ mod todo_plan_tests;
 mod agents_tests;
 #[cfg(test)]
 mod job_tests;
+#[cfg(test)]
+mod status_stack_tests;
 
 mod fixture;
 mod diff_ui;
@@ -5409,6 +5411,11 @@ fn main() {
                 s.prompts.editor = rune::TextEdit::new("Review {{file}} and list its risks for {{what}}");
                 base16_ocean(s);
             }),
+            ("status-todos", |s| crate::composer_ui::scene_todos(s, true)),
+            ("status-todos-phone", |s| { crate::composer_ui::scene_todos(s, true); s.status_place = awui_api::StatusPlace::Composer; s.open.insert("background".to_string()); s.open.insert("todos".to_string()); }),
+            ("status-todos-idle", |s| crate::composer_ui::scene_todos(s, false)),
+            ("status-todos-light", |s| { crate::composer_ui::scene_todos(s, true); s.set_scheme(true); }),
+            ("status-todos-base16", |s| { crate::composer_ui::scene_todos(s, true); base16_ocean(s); }),
             ("rendered-page", |s| crate::render_ui::scene(s, false)),
             ("rendered-page-shot", |s| crate::render_ui::scene(s, true)),
             ("rendered-page-light", |s| { crate::render_ui::scene(s, true); s.set_scheme(true); }),

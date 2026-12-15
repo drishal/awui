@@ -332,7 +332,11 @@ pub struct Plan {
 /// One line of the agent's checklist.
 #[derive(Clone, Debug)]
 pub struct Todo {
+    /// The phase the harness grouped it under, when it groups at all (`TodoItem.phase`).
+    pub phase: Option<String>,
     pub text: String,
+    /// The harness's own status word (`in_progress`, `completed`, …), unmapped.
+    pub status: String,
     pub done: bool,
 }
 
