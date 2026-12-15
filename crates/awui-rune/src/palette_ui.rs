@@ -290,13 +290,24 @@ pub(crate) fn keycap(label: &str, t: &Theme) -> El {
         .child(text(label.to_string()).font(TextStyle::new(11.0, 500.0).lh(16.0)).color(t.muted))
 }
 
-fn option(s: &State, pos: usize, i: usize, chosen: bool) -> El {
+fn option(s: &State, pos: usize, i: usize, chosen: bool, stacked: bool) -> El {
     let t = &s.theme;
     let it = &ITEMS[i];
     let mut keys = row().gap(3.0).center_y();
     for k in it.keys {
         keys = keys.child(keycap(k, t));
     }
+    // The title has priority over its hint: the hint truncates first (its shrink factor is the
+    // larger one), and at phone widths it drops under the title on its own line instead of
+    // taking the title's width beside it. Either way each text truncates as one piece, and the
+    // title cuts only when it alone has no room (the web's label-over-description stack).
+    let title = text(it.label).font(TextStyle::new(14.0, 400.0).lh(20.0)).color(t.text).truncate();
+    let hint = text(it.detail).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate().shrink_by(20.0);
+    let words = if stacked {
+        col().grow(1.0).min_w(0.0).gap(1.0).child(title.w_full()).child(hint.w_full())
+    } else {
+        row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(title).child(hint)
+    };
     let mut r = row()
         .key(format!("option-{}", it.label))
         .w_full()
@@ -311,15 +322,7 @@ fn option(s: &State, pos: usize, i: usize, chosen: bool) -> El {
         .hover(t.hover())
         .on_press(move |s: &mut State| run(s, pos))
         .child(icon("g", it.glyph, 16.0, if chosen { t.text_2 } else { t.muted }))
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(it.label).font(TextStyle::new(14.0, 400.0).lh(20.0)).color(t.text).truncate())
-                .child(text(it.detail).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate()),
-        )
+        .child(words)
         .child(keys);
     if chosen {
         r = r.fill(t.active());
@@ -373,7 +376,7 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
             list = list.child(section_head(section, t, last.is_none()));
             last = Some(section);
         }
-        list = list.child(option(s, pos, i, pos == sel));
+        list = list.child(option(s, pos, i, pos == sel, window.0 <= 480.0));
     }
     let sessions = session_matches(s);
     if !sessions.is_empty() {

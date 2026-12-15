@@ -144,6 +144,16 @@ fn the_phone_header_is_two_lines_and_drops_only_the_memory_chip() {
     let title = rect(&rt, "header-title").expect("the title takes the first line");
     let line2 = rect(&rt, "breadcrumb").expect("the crumb and facts share the second line");
     assert!(title[1] + title[3] <= line2[1] + 0.5, "the title line sits above the facts line");
+    // The second line starts under the title (where the web's crumb sits in its title block),
+    // not under the header's edge or its lead buttons: the crumb row's own box still starts at
+    // the header's padding, so its first word is what must align with the title.
+    let crumb_word = rt
+        .elements()
+        .iter()
+        .find(|e| e.text.as_deref() == Some("demo-workspace") && e.path.contains("breadcrumb"))
+        .map(|e| e.rect)
+        .expect("the project word draws on line 2");
+    assert!((crumb_word[0] - title[0]).abs() < 0.6, "line 2 aligns under the title: crumb word {crumb_word:?} title {title:?}");
     // Whole words on the second line: project, state, harness — none cut to a stub.
     assert!(has_text(&rt, "demo-workspace"), "the project draws whole on the second line");
     assert!(has_text(&rt, "Compacting"), "the state word draws whole");
