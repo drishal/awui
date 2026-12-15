@@ -18,6 +18,10 @@ fn fixture(native: &str) -> Session {
 }
 
 fn runtime(reduced: bool) -> Runtime<State> {
+    runtime_sized(reduced, 1680.0, 900.0)
+}
+
+fn runtime_sized(reduced: bool, width: f32, height: f32) -> Runtime<State> {
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();
     s.sidebar_pref = Some(true);
@@ -33,7 +37,7 @@ fn runtime(reduced: bool) -> Runtime<State> {
         s.adopt_native_session(fixture(native));
     }
     s.activate_tab(0);
-    let mut rt = Runtime::new(s, crate::view, (1680.0, 900.0), rune::Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, crate::view, (width, height), rune::Env::new(true, 1.0));
     rt.poll = Some(crate::poll);
     if reduced {
         rt.set_system_reduced_motion(true);
@@ -161,4 +165,46 @@ fn reduced_motion_lands_both_flights_at_once() {
     let bubble_y = layout_y(&rt, &bubble_key);
     assert!(down.iter().all(|y| (y - landed_dock_y).abs() < 1.0), "no travelling frame under reduced motion (card down): {down:?}");
     assert!((presented_y(&rt, &bubble_key) - bubble_y).abs() < 2.0, "the prompt is in its bubble at once under reduced motion");
+}
+
+fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("missing element {key}"))
+}
+
+#[test]
+fn the_start_controls_share_one_row_when_the_card_fits_them() {
+    // At 1280 the whole set (attach, harness, model, permission, folder) fits one row beside Send:
+    // the web's bar never wraps while it fits. The set measures ~503 px, so it wraps only once the
+    // card falls under ~591 px (its 88 px send reserve included) — well under any desktop width.
+    let mut rt = runtime_sized(false, 1280.0, 800.0);
+    rt.click("tab-new-button");
+    settle(&mut rt, 40);
+    let attach = rect_of(&rt, "start-attach");
+    let model = rect_of(&rt, "start-model");
+    let folder = rect_of(&rt, "start-folder");
+    let send = rect_of(&rt, "composer-send");
+    let controls = rect_of(&rt, "start-controls");
+    assert!((folder[1] - attach[1]).abs() < 1.0, "the folder chip shares the first row at 1280: folder {folder:?} attach {attach:?}");
+    assert!((model[1] - attach[1]).abs() < 1.0, "the model chip shares the first row at 1280: model {model:?}");
+    assert!(controls[3] <= 40.0, "the controls are one row tall, not two: {controls:?}");
+    let send_cy = send[1] + send[3] / 2.0;
+    let folder_cy = folder[1] + folder[3] / 2.0;
+    assert!((send_cy - folder_cy).abs() < 20.0, "Send sits on the same row band as the chips: send {send:?} folder {folder:?}");
+}
+
+#[test]
+fn the_wrapped_start_controls_align_on_one_left_edge_at_phone_width() {
+    // At 390 the set cannot fit, so it wraps — and every wrapped row starts where the first row
+    // starts (the web's bar, left-aligned), never indented under a chip from the row above.
+    let mut rt = runtime_sized(false, 390.0, 800.0);
+    rt.state.show_start();
+    settle(&mut rt, 40);
+    let attach = rect_of(&rt, "start-attach");
+    let model = rect_of(&rt, "start-model");
+    let permission = rect_of(&rt, "start-permission");
+    let folder = rect_of(&rt, "start-folder");
+    assert!(model[1] > attach[1] + 20.0, "the model chip wrapped below the first row at 390: model {model:?} attach {attach:?}");
+    assert!((model[0] - attach[0]).abs() < 1.0, "the wrapped row shares the first row's left edge: model {model:?} attach {attach:?}");
+    assert!((permission[0] - attach[0]).abs() < 1.0, "the next wrapped row shares the same left edge: permission {permission:?}");
+    assert!((folder[1] - permission[1]).abs() < 1.0, "the folder chip rides the last row beside permission: folder {folder:?} permission {permission:?}");
 }
