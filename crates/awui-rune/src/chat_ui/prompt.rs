@@ -40,14 +40,46 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
     let (images, image_count) = crate::image_store::prompt_images(s, &t.id);
     let mut stack = col().w_full().gap(4.0);
     if let Some(thumbs) = crate::image_store::thumbs(s, &t.id, &images, chat_col(s), crate::image_store::Place::Prompt) { stack = stack.child(thumbs); }
-    if let Some(edit) = s.transcript.editing.as_ref().filter(|edit| edit.id == t.id) {
+    let stack = if let Some(edit) = s.transcript.editing.as_ref().filter(|edit| edit.id == t.id) {
         stack = stack.child(bubble).child(prompt_editor(s, edit));
         if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(row().w_full().justify_end().child(count)); }
-        return stack;
+        stack
+    } else {
+        stack = stack.child(bubble);
+        if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(row().w_full().justify_end().child(count)); }
+        stack.child(meta)
+    };
+    // The model changed with this turn: the separator stands over its prompt, inside the prompt's
+    // own row, so the virtual and eager columns draw it in the same place.
+    match &t.model_switch {
+        Some(model) => col().key(format!("prompt-part-{}", t.id)).w_full().child(model_switch_row(s, model)).child(stack),
+        None => stack,
     }
-    stack = stack.child(bubble);
-    if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(row().w_full().justify_end().child(count)); }
-    stack.child(meta)
+}
+
+/// Where the model changes between turns: a hairline, the new model's configured name, a hairline
+/// (`.model-switch`: 12px muted, ellipsised whole, 18px over and 2px under).
+fn model_switch_row(s: &State, model: &str) -> El {
+    let th = &s.theme;
+    let choices: Vec<awui_view::turns::ModelChoice> = s.model_options.iter().map(|(id, label, _)| awui_view::turns::ModelChoice {
+        key: id.clone(),
+        id: id.clone(),
+        name: if label.is_empty() { id.clone() } else { label.clone() },
+        extra: Default::default(),
+    }).collect();
+    let name = awui_view::turns::model_name(model, &choices);
+    row()
+        .key("model-switch")
+        .role("separator")
+        .label(format!("Switched to {name}"))
+        .w_full()
+        .mt(18.0)
+        .mb(2.0)
+        .gap(10.0)
+        .center_y()
+        .child(el().key("model-switch-rule-before").h(1.0).grow(1.0).fill(th.hairline()))
+        .child(text(format!("Switched to {name}")).font(theme::subline()).color(th.muted).truncate().min_w(0.0))
+        .child(el().key("model-switch-rule-after").h(1.0).grow(1.0).fill(th.hairline()))
 }
 
 /// The prompt's bubble as the web draws it (`Conversation.tsx` PromptBubble): an emoji-only

@@ -66,6 +66,7 @@ pub fn fold(snapshot: &Value) -> Folded {
     }
 
     let (source, whole, typed) = web_turns(snapshot, items);
+    let switches: HashMap<String, String> = turns::model_switches(&source).0.into_iter().collect();
     let workspace = snapshot.get("workspace").and_then(|w| w.get("path")).and_then(Value::as_str).unwrap_or("");
     // Both folds split at each prompt, so the web's turn at an index is this group's. An item the typed protocol
     // refuses would leave the two out of step (a missing answer, a shifted group), so then every group keeps its own rules.
@@ -87,7 +88,8 @@ pub fn fold(snapshot: &Value) -> Folded {
             let running = web.map_or(working && at + 1 == groups.len(), |turn| turn.live);
             // One id for both shapes, so a match or a chapter found in the web's turn names the drawn one.
             let id = web.map_or(id, |turn| turn.id.clone());
-            fold_turn(id, group, at, running, web, &mut todos, &mut jobs, workspace)
+            let model_switch = switches.get(&id).cloned();
+            fold_turn(id, group, at, running, web, model_switch, &mut todos, &mut jobs, workspace)
         })
         .collect::<Vec<_>>();
 
@@ -126,7 +128,7 @@ fn web_turns(snapshot: &Value, items: &[Value]) -> (Vec<turns::Turn>, bool, Vec<
     (turns::build_turns(typed.clone(), status, snapshot.get("runStartedAt").and_then(Value::as_f64)), whole, typed)
 }
 
-fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, todos: &mut Vec<Todo>, jobs: &mut Vec<BackgroundJob>, workspace: &str) -> Turn {
+fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Option<&turns::Turn>, model_switch: Option<String>, todos: &mut Vec<Todo>, jobs: &mut Vec<BackgroundJob>, workspace: &str) -> Turn {
     let prompt_at = group.iter().position(|item| kind_of(item) == "user");
     let prompt = prompt_at.and_then(|at| group.get(at));
     let rest = prompt_at.map_or(group, |at| &group[at + 1..]);
@@ -240,6 +242,7 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         time: prompt.map(clock).unwrap_or_default(),
         process,
         work_after,
+        model_switch,
         answer,
         files: files.into_iter().map(|mut file| {
             if shared.contains(&format!("{}{}", file.dir, file.name)) {
@@ -1416,6 +1419,22 @@ mod tests {
         let after = &turn.work_after.as_ref().expect("work after").steps;
         assert_eq!(after.len(), 1, "the read after the answer folds below it: {after:?}");
         assert!(matches!(&after[0], Step::Tool(_)));
+    }
+
+    #[test]
+    fn a_turn_whose_model_differs_from_the_last_named_one_carries_the_switch() {
+        let folded = fold(&json!({"items":[
+            {"id":"u1","kind":"user","text":"first"},
+            {"id":"a1","kind":"assistant","text":"one","thinking":"","streaming":false,"model":"sonnet"},
+            {"id":"u2","kind":"user","text":"second"},
+            {"id":"a2","kind":"assistant","text":"two","thinking":"","streaming":false,"model":"opus"},
+            {"id":"u3","kind":"user","text":"third"},
+            {"id":"a3","kind":"assistant","text":"three","thinking":"","streaming":false},
+            {"id":"u4","kind":"user","text":"fourth"},
+            {"id":"a4","kind":"assistant","text":"four","thinking":"","streaming":false,"model":"opus"}
+        ],"status":"idle","title":""}));
+        let switches: Vec<Option<&str>> = folded.turns.iter().map(|turn| turn.model_switch.as_deref()).collect();
+        assert_eq!(switches, [None, Some("opus"), None, None], "the first naming, the unnamed turn and the same model again carry no separator");
     }
 
     #[test]

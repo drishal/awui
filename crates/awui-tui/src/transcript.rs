@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn the_answer_marker_does_not_clip_a_wide_markdown_document() {
-        let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, work_after: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None };
+        let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, work_after: None, model_switch: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None };
         let text = visible(&turn(&source, &HashSet::new(), 32, None, crate::icons::Set::Unicode).rows);
         assert!(text.contains("● Heading"), "{text}");
         assert!(text.lines().all(|line| crate::text::width(line) <= 32), "{text}");
@@ -301,7 +301,7 @@ mod tests {
                     Step::Tool(ToolCall::new("command", Kind::Command, "Couldn't run", "make build").error("compiler unavailable")),
                 ],
             }),
-            work_after: None,
+            work_after: None, model_switch: None,
         };
         let open = HashSet::from(["process".to_string()]);
         let rows = turn(&source, &open, 120, None, crate::icons::Set::Unicode).rows;

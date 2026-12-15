@@ -323,6 +323,8 @@ pub struct Turn {
     /// The work after the answer, folded below it (`turns.ts` `workAfter`); `None` when the agent
     /// called nothing after writing its reply.
     pub work_after: Option<Process>,
+    /// The model this turn switched to, when it differs from the last turn's (`Switched to …`).
+    pub model_switch: Option<String>,
     /// The answer as Markdown; it streams in, so it can be unfinished.
     pub answer: String,
     pub files: Vec<FileChange>,
