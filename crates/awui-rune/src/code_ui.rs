@@ -1009,7 +1009,7 @@ fn header_actions(s: &State, path: Option<&str>) -> El {
 fn wrap_button(s: &State, on: bool) -> El {
     let t = &s.theme;
     let label = if on { "Scroll long lines sideways" } else { "Wrap long lines" };
-    icon_button("file-wrap", icons::EXPAND, label, t.muted, t).checked(on).help(label).on_press(|s: &mut State| {
+    icon_button("file-wrap", icons::WRAP, label, t.muted, t).checked(on).help(label).on_press(|s: &mut State| {
         let on = match &s.file_open { Some(crate::FileOpen::File(file)) => file.wrap(), _ => false };
         if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
             file.set_wrap(!on);
