@@ -39,6 +39,31 @@ fn terminal_state() -> State {
 }
 
 #[test]
+fn markdown_table_cells_keep_their_inset_at_the_phone_width() {
+    // The web scrolls a wide table inside its column (`.md-table` overflow-x); Rune truncates the
+    // cell text inside the cell's 10 px insets. The long first column used to size the row, pushing
+    // the last column's text flush past the table's right border at 390 px.
+    let mut s = State::new();
+    crate::scene_markdown(&mut s, false);
+    let mut rt = runtime(s, 390.0, 844.0);
+    settle(&mut rt);
+    let table = rt.elements().into_iter().find(|e| (e.key.as_deref().unwrap_or("")).starts_with("table-"))
+        .map(|e| e.rect).expect("the markdown table");
+    for want in ["read the two booleans", "every frame", "arm the settle timer", "after a scroll"] {
+        let cell = text_rect(&rt, want);
+        assert!(cell[0] >= table[0] + 9.0, "{want:?} starts at {} px, inside the table's left inset", cell[0] - table[0]);
+        assert!(cell[0] + cell[2] <= table[0] + table[2] - 9.0, "{want:?} ends {} px from the table's right border, past its inset", table[0] + table[2] - (cell[0] + cell[2]));
+    }
+    // At desk width the same table fits whole: no cell is cut.
+    let mut wide = State::new();
+    crate::scene_markdown(&mut wide, false);
+    let mut rt = runtime(wide, 1280.0, 800.0);
+    settle(&mut rt);
+    let cut = rt.elements().into_iter().filter(|e| e.text.is_some() && e.text_cut).map(|e| e.text.unwrap_or_default()).collect::<Vec<_>>();
+    assert!(!cut.contains(&"read the two booleans".to_string()), "at 1280 px the long cell still truncates: {cut:?}");
+}
+
+#[test]
 fn the_terminal_pane_takes_the_phone_width() {
     // At 390 px the web's terminal is a full-width sheet over the chat; Rune's slot took its
     // 320 px floor beside a squeezed chat sliver. The pane now takes the window, as the document
