@@ -4510,13 +4510,33 @@ fn main() {
                 for id in ["show-3", "show-7", "show-8"] { s.open.insert(format!("call-{id}")); }
             }),
             ("code-block-run", |s| {
-                s.turns = vec![crate::model::Turn {
-                    id: "code".into(), prompt: "Try this command".into(), time: "9:40 am".into(), answer: "```bash\nprintf 'code block proof'\n```\n".into(), plan: None, process: None, running: false, answer_streaming: false, files: Vec::new()
-                }];
-                s.prefs = prefs::Prefs::memory();
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
+                s.turns[0].prompt = "Try this command".into();
+                s.turns[0].answer = "```bash\nprintf 'code block proof'\n```\n".into();
+                s.turns[0].plan = None;
+                s.turns[0].process = None;
+                s.turns[0].running = false;
+                s.turns[0].answer_streaming = false;
+                s.turns[0].files.clear();
+                s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
                 s.prefs.set_flag("codeWrap", true);
-                s.session = Some(session::Session::recorded("http://127.0.0.1:9", "code-fixture", serde_json::json!({"chatId":"code-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{}})));
                 s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "printf 'code block proof'".into(), result: Some(serde_json::json!({"exitCode":0,"output":"code block proof\n","timedOut":false,"truncated":false,"durationMs":4})), ..Default::default() });
+                s.scene_into = Some(("transcript".into(), format!("ans-{}", s.turns[0].id)));
+            }),
+            ("code-block-run-light", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
+                s.turns[0].prompt = "Try this command".into();
+                s.turns[0].answer = "```bash\nprintf 'code block proof'\n```\n".into();
+                s.turns[0].plan = None;
+                s.turns[0].process = None;
+                s.turns[0].running = false;
+                s.turns[0].answer_streaming = false;
+                s.turns[0].files.clear();
+                s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+                s.prefs.set_flag("codeWrap", true);
+                s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "printf 'code block proof'".into(), result: Some(serde_json::json!({"exitCode":0,"output":"code block proof\n","timedOut":false,"truncated":false,"durationMs":4})), ..Default::default() });
+                s.scene_into = Some(("transcript".into(), format!("ans-{}", s.turns[0].id)));
+                s.set_scheme(true);
             }),
             ("plan-implement", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
@@ -4683,6 +4703,11 @@ fn main() {
             ("file", |s| {
                 s.load_fixture("showcase");
                 s.open_file("src/theme.rs", include_str!("theme.rs"));
+            }),
+            ("file-light", |s| {
+                s.load_fixture("showcase");
+                s.open_file("src/theme.rs", include_str!("theme.rs"));
+                s.set_scheme(true);
             }),
             ("file-goto", code_ui::scene_goto),
             ("file-goto-base16", |s| { code_ui::scene_goto(s); base16_ocean(s); }),
