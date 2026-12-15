@@ -39,6 +39,29 @@ fn terminal_state() -> State {
 }
 
 #[test]
+fn the_approval_status_reads_whole_when_queued_at_the_phone_width() {
+    // With two more approvals queued, the strip's status was the only shrinkable text and cut to
+    // "Waiting for app…" at 390 px. The status now never shrinks; the queue count gives way first,
+    // and Stop stays inside the card either way.
+    let mut s = State::new();
+    s.prefs = prefs::Prefs::memory();
+    s.load_fixture("ask");
+    for (id, title) in [("q2", "Allow tool: write"), ("q3", "Allow tool: bash")] {
+        let mut next = crate::fixture::approval();
+        next.id = id.into();
+        next.title = title.into();
+        s.requests.push(next);
+    }
+    let mut rt = runtime(s, 390.0, 844.0);
+    settle(&mut rt);
+    let status = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Waiting for approval")).expect("the approval status");
+    assert!(!status.text_cut, "the status is cut at 390 px ({} px wide)", status.rect[2]);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("req-more")), "the queue count fragments at 390 px instead of stepping aside");
+    let (card, stop) = (rect(&rt, "req-q1"), rect(&rt, "req-stop"));
+    assert!(stop[0] + stop[2] <= card[0] + card[2] - 12.0, "Stop ends at {} px, past the card's {} px right inset", stop[0] + stop[2], card[0] + card[2] - 12.0);
+}
+
+#[test]
 fn the_second_opinion_title_reads_whole_at_the_phone_width() {
     // Title and route both shrank alike, cutting "Second opinion" to "Second opi…" at 390 px while
     // the route kept half its width. The route gives way first now (the web wraps it under the title).

@@ -108,7 +108,11 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
             .font(TextStyleHelper::strip())
             .color(th.warn)
             .truncate()
-            .min_w(0.0),
+            .min_w(0.0)
+            // An approval's status words never give way: at phone widths the queue count below
+            // hides instead, so "Waiting for approval" reads whole rather than "Waiting for app…".
+            // A question's longer status (with its step chip) still truncates gracefully.
+            .shrink_by(if matches!(r.kind, RequestKind::Approval) { 0.0 } else { 1.0 }),
         )
         .children(split.step.as_ref().map(|step| {
             // `.approval-chip`: a quiet pill on the hover wash.
@@ -119,9 +123,13 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
     // The queue count (`2 more`) takes the free space before Stop (`.approval-more`); with none queued,
     // the space still stands where Stop would otherwise sit against the wait.
     head = head.child(el().grow(1.0));
-    if let Some(more) = awui_view::approval::more_label(pending) {
+    // Below 330 px of strip the count cannot sit beside the status whole (the web overflows there);
+    // Rune leaves it out rather than fragmenting it to "2…" — the sheets behind the card already
+    // show the queue. The strip's own measured width (last frame) decides.
+    let strip_w = rune::memo::layout_with("req-strip", |r| r[2]).unwrap_or(0.0);
+    if let Some(more) = awui_view::approval::more_label(pending).filter(|_| strip_w == 0.0 || strip_w >= 330.0) {
         head = head
-            .child(text(more).key("req-more").font(rune::TextStyle::new(12.0, 500.0).lh(16.0)).color(th.muted))
+            .child(text(more).key("req-more").font(rune::TextStyle::new(12.0, 500.0).lh(16.0)).color(th.muted).truncate().min_w(0.0))
             .child(el().w(8.0));
     }
     head = head.child(
