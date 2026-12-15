@@ -163,7 +163,10 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         });
     }
     if !label.is_empty() {
-        head = head.child(text(label).key("label").font(theme::heading()).color(th.text));
+        // The label is the head's one shrinking text (`process-label` ellipsises on the web):
+        // the counts, the Compacted chip and the chevron keep their widths, and the chevron
+        // stays pinned at the head's right inset however long the label runs.
+        head = head.child(text(label).key("label").font(theme::heading()).color(th.text).truncate().min_w(0.0).shrink());
     }
     if count > 0 {
         // A later settled stretch carries no duration word, and no dot before its counts either.

@@ -10,6 +10,10 @@ use serde_json::json;
 use crate::State;
 
 fn runtime_with_snapshot(snapshot: serde_json::Value) -> Runtime<State> {
+    runtime_with_snapshot_at(snapshot, 1280.0)
+}
+
+fn runtime_with_snapshot_at(snapshot: serde_json::Value, width: f32) -> Runtime<State> {
     let folded = awui_view::fold::fold(&snapshot);
     let mut s = State::new();
     s.player.no_stream = true;
@@ -24,7 +28,7 @@ fn runtime_with_snapshot(snapshot: serde_json::Value) -> Runtime<State> {
     })));
     crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
     crate::FROM_END.with(|end| end.set(0.0));
-    Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0))
+    Runtime::new(s, crate::view, (width, 800.0), rune::Env::new(true, 1.0))
 }
 
 fn settle(rt: &mut Runtime<State>, frames: usize) {
@@ -140,6 +144,55 @@ fn a_chat_compacting_now_wears_the_live_line_at_the_threads_end() {
     let answer = rect(&rt, "ans-u1").expect("the answer draws");
     let live = rect(&rt, "compaction-live").unwrap();
     assert!(live[1] >= answer[1] + answer[3] - 1.0, "it stands after the last turn (answer bottom {} vs live top {})", answer[1] + answer[3], live[1]);
+}
+
+#[test]
+fn the_compacted_chip_never_pushes_the_chevron_out_of_the_heads_inset() {
+    // The head holds label, counts, the Compacted chip and the chevron in one row: at a phone
+    // width the label gives way (it ellipsises) so the chevron keeps the right inset.
+    let snapshot = json!({"items":[
+        {"id":"u1","kind":"user","text":"go","at":1000u64},
+        {"id":"n-auto","kind":"notice","level":"info","text":"Compacted conversation automatically","at":1100u64},
+        {"id":"n-cap","kind":"notice","level":"warning","text":"the context was capped at 200k","at":1200u64},
+        {"id":"t1","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["a.ts"],"at":1300u64,"endedAt":1600u64},
+        {"id":"a1","kind":"assistant","text":"done","thinking":"","streaming":false,"at":1700u64,"endedAt":2000u64}
+    ],"status":"idle","title":"compact","workspace":{"path":"/workspace/demo"}});
+    for width in [390.0, 1280.0] {
+        let mut rt = runtime_with_snapshot_at(snapshot.clone(), width);
+        settle(&mut rt, 12);
+        let head = rect(&rt, "proc-process-u1-0-head").expect("the fold head draws");
+        let chev = rect(&rt, "proc-process-u1-0-chev").expect("the chevron draws inside the head");
+        assert!(
+            chev[0] + chev[2] <= head[0] + head[2] - 12.0 + 1.0,
+            "at {width}px the chevron's right edge ({}) keeps the 12px inset (head right minus 12 is {})",
+            chev[0] + chev[2], head[0] + head[2] - 12.0
+        );
+        // The plain notice's dismiss keeps the same inset from the card's right edge at 390.
+        rt.click("proc-process-u1-0-head");
+        settle(&mut rt, 20);
+        let card = rect(&rt, "proc-process-u1-0").expect("the card draws");
+        let dismiss = rect(&rt, "notice-dismiss").expect("the plain notice's dismiss draws");
+        assert!(
+            dismiss[0] + dismiss[2] <= card[0] + card[2] - 12.0 + 1.0,
+            "at {width}px the dismiss's right edge ({}) keeps the card's 12px inset (card right {})",
+            dismiss[0] + dismiss[2], card[0] + card[2] - 12.0
+        );
+    }
+}
+
+#[test]
+fn an_open_detail_body_clears_the_rule_below_it() {
+    let mut rt = runtime_with_snapshot(snapshot());
+    settle(&mut rt, 12);
+    rt.update(|s, _tx| {
+        s.open.insert("proc-process-u1-1".to_string());
+        s.open.insert("notice-n-mem".to_string());
+    });
+    settle(&mut rt, 20);
+    let body = rect(&rt, "notice-n-mem-body-scroll").expect("the opened detail draws");
+    let text = rt.elements().iter().find(|e| e.text.as_deref() == Some("the cache key was deploy-42")).expect("the detail text draws").rect;
+    let air = (body[1] + body[3]) - (text[1] + text[3]);
+    assert!(air >= 6.0, "the detail's words clear the body's bottom by the drow-body's 8px (air {air})");
 }
 
 #[test]
