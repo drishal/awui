@@ -736,9 +736,14 @@ fn chat_header(s: &State) -> El {
         .gap(7.0)
         .center_y()
         .min_w(0.0)
+        .shrink()
         .child(breadcrumb_project(s, t))
         .child(text("/").font(theme::small()).color(t.faint()))
-        .child(text(title).font(theme::row_title()).color(t.text).truncate())
+        // The title ellipsizes: `min_w(0)` + `shrink` (the composer's truncating texts'
+        // pattern) let the crumb shrink it, so a long title cannot push the header tools
+        // past the header's right edge, over the context rail, where two buttons would
+        // share one press point and either could take it.
+        .child(text(title).font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink())
         .children(crate::remote_ui::header_chip(s))
         .child(
             row()
