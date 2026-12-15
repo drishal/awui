@@ -469,15 +469,25 @@ fn switch(s: &State, key: &str, label: &str) -> El {
 /// A choice as joined pills: the chosen one on the raised face. One pill persists under the labels and its offset springs
 /// to the chosen slot (the web's `glide()` on `--spring-indicator`); slots share one width, sized to the longest label, so
 /// the offset is known without measuring. Reduce Motion lands it in place.
+/// Fill the row on a narrow Settings sheet. The known available width makes the sliding pill
+/// and all of its touch slots agree, while the ordinary side-by-side controls keep their sized form.
+pub(crate) fn segmented_width(t: &Theme, key: &str, options: &[&str], chosen: usize, width: Option<f32>, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    segmented_enabled_width(t, key, options, chosen, width, true, on_pick)
+}
 pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    segmented_enabled(t, key, options, chosen, true, on_pick)
+    segmented_enabled_width(t, key, options, chosen, None, true, on_pick)
 }
 
 /// A segmented choice that can be read-only (a server setting the environment or a limited session owns):
 /// it keeps its selected pill and dims, and takes no press or focus, as the web's disabled control does.
 pub(crate) fn segmented_enabled(t: &Theme, key: &str, options: &[&str], chosen: usize, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    segmented_enabled_width(t, key, options, chosen, None, enabled, on_pick)
+}
+
+pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], chosen: usize, width: Option<f32>, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     let longest = options.iter().map(|o| o.chars().count()).max().unwrap_or(0) as f32;
     let slot = (longest * 7.4 + 24.0).ceil();
+    let slot = width.map_or(slot, |width| (((width - 4.0) / options.len().max(1) as f32) / 4.0).floor() * 4.0);
     let at = chosen.min(options.len().saturating_sub(1)) as f32;
     let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(0.0).radius(10.0).fill(t.hover());
     group = group.child(

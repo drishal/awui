@@ -28,6 +28,17 @@ pub fn scale_text(style: TextStyle, factor: f32) -> TextStyle {
     let factor = if factor.is_finite() { factor.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) } else { 1.0 };
     TextStyle { size: style.size * factor, line_height: style.line_height * factor, ..style }
 }
+
+/// Appearance has full-width choice controls. Desktop keeps label and control beside one another;
+/// a narrow Settings sheet uses the same stacked form as the web, so no label is squeezed to a word column.
+fn setting_row(s: &State, key: String, label: &str, hint: &str, control: impl Fn(f32) -> El) -> crate::settings_ui::SettingRow {
+    if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::settings_ui::stack_row(&s.theme, key, label, hint, control(f32::INFINITY), false)
+    } else {
+        crate::settings_ui::setting_row(&s.theme, key, label, hint, control(SELECT_W), false)
+    }
+}
+
 /// The kit Markdown renderer has fixed type sizes; derive its three text profiles for this chat.
 /// Normal UI type continues to use the unscaled kit, so menus never grow with conversation text.
 pub fn markdown_style(s: &State) -> rune_kit::MarkdownStyle {
@@ -90,7 +101,7 @@ fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
     Select::options("theme-picker", &options)
         .current_label(Some(current))
         .label("Theme")
-        .width(SELECT_W)
+        .width(if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) { f32::INFINITY } else { SELECT_W })
         .open_state(&s.appearance.theme_select, |s: &mut State| &mut s.appearance.theme_select)
         .on_choose(|s, choice, _| {
             if let Some(option) = theme_options(s).into_iter().find(|option| option.key == choice) {
@@ -115,7 +126,7 @@ fn scale_control(s: &State) -> El {
         .keyboard_step(0.01)
         .label("Chat text size")
         .hide_label()
-        .width(SELECT_W)
+        .width(f32::INFINITY)
         .value_text(format!("{}%", (value * 100.0).round()))
         .on_change(|s: &mut State, value, _done| crate::settings_ui::edit(s, |draft| draft.values.text_scale = Some(f64::from(value))))
         .build(&s.kit);
@@ -123,7 +134,7 @@ fn scale_control(s: &State) -> El {
 }
 
 fn segmented_row(s: &State, key: &str, label: &str, hint: String, options: &[&str], chosen: usize, set: impl Fn(&mut crate::State, usize) + Clone + 'static) -> crate::settings_ui::SettingRow {
-    crate::settings_ui::setting_row(&s.theme, key.into(), label, &hint, crate::settings_ui::segmented(&s.theme, key, options, chosen, set), false)
+    setting_row(s, key.into(), label, &hint, |width| crate::settings_ui::segmented_width(&s.theme, key, options, chosen, width.is_finite().then_some(width), set.clone()))
 }
 
 pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
@@ -141,9 +152,9 @@ pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
         _ => "A run's calls grouped as one card, with a mark per call and an opened call's output under it.",
     };
     vec![
-        crate::settings_ui::setting_row(t, "theme".into(), "Theme", &theme_hint, theme_row(s, &mut Vec::new()), false),
+        setting_row(s, "theme".into(), "Theme", &theme_hint, |_| theme_row(s, &mut Vec::new())),
         crate::settings_ui::stack_row(t, "schemes".into(), "Schemes", "base16 and base24 themes, kept in ~/.config/awui/themes. Choosing one makes the theme base16.", schemes(s), false),
-        crate::settings_ui::setting_row(t, "text-size".into(), "Chat text size", "The conversation and the composer; menus keep their size.", scale_control(s), false),
+        setting_row(s, "text-size".into(), "Chat text size", "The conversation and the composer; menus keep their size.", |_| scale_control(s)),
         segmented_row(s, "width", "Chat width", match values.chat_width { Some(ChatWidth::Wide) => "A 1400px column, for wide code and tables.".into(), Some(ChatWidth::Full) => "The whole pane, edge to edge.".into(), _ => "A 960px column, easy to read.".into() }, &["Comfortable", "Wide", "Full"], match values.chat_width { Some(ChatWidth::Wide) => 1, Some(ChatWidth::Full) => 2, _ => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.chat_width = (i > 0).then(|| [ChatWidth::Wide, ChatWidth::Full][i - 1].clone()))),
         segmented_row(s, "density", "Density", if matches!(values.density, Some(Density::Compact)) { "Tighter rows and gaps, with a mouse (touch keeps the larger sizes)." } else { "Room to breathe between rows." }.into(), &["Comfortable", "Compact"], usize::from(matches!(values.density, Some(Density::Compact))), |s, i| crate::settings_ui::edit(s, |draft| draft.values.density = (i == 1).then_some(Density::Compact))),
         crate::settings_ui::setting_row(t, "motion".into(), "Reduce motion", "Springs and folds become short fades. Also follows the system setting.", crate::controls::switch(s, "switch-reduce-motion".into(), s.reduced, "Reduce motion", |s: &mut State| s.reduced = !s.reduced), false),
