@@ -275,6 +275,10 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::instances_ui::overlay(s, &mut layer);
         crate::remote_ui::presence_menu(s, &mut layer);
     }
+    // The theme editor ports to the body on the web, over Settings: it layers last of the settings faces.
+    if let Some(face) = crate::theme_editor::dialog(s, cx.window_size()) {
+        frame = frame.child(face);
+    }
     if s.usage.open {
         frame = frame.child(crate::usage_ui::dialog(s, cx.window_size()));
     }

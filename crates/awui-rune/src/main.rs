@@ -170,6 +170,9 @@ mod theme;
 mod theme_menu;
 #[cfg(test)]
 mod theme_menu_tests;
+mod theme_editor;
+#[cfg(test)]
+mod theme_editor_tests;
 mod toasts;
 mod ui;
 mod term;
@@ -5191,6 +5194,8 @@ fn main() {
             ("theme-menu-base16", |s| theme_menu::scene_menu(s, false, true)),
             ("theme-library-actions", |s| theme_menu::scene_library(s, false)),
             ("theme-library-actions-light", |s| theme_menu::scene_library(s, true)),
+            ("theme-editor", |s| theme_editor::scene_editor(s, false)),
+            ("theme-editor-light", |s| theme_editor::scene_editor(s, true)),
             ("appearance-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("density-1".into()); }),
             ("appearance-base16", |s| appearance_scene::scene(s, false, true)),
             ("appearance-zen", |s| {

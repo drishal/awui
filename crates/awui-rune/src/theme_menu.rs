@@ -9,9 +9,10 @@
 //! "Manage themes…" opens Settings at Appearance.
 //!
 //! The library writes act on the server's files at once, like the web's: Upload reads a
-//! `.yml` through the file picker and POSTs its text, Duplicate POSTs a built copy,
-//! Export fetches the file and writes it through a save dialog, and Delete answers the
-//! YAML its Undo toast POSTs back under the same id. The theme in use cannot be deleted.
+//! `.yml` through the file picker and POSTs its text, New, Duplicate and Edit open the
+//! theme editor (`theme_editor.rs`), Export fetches the file and writes it through a save
+//! dialog, and Delete answers the YAML its Undo toast POSTs back under the same id. The
+//! theme in use cannot be deleted.
 use awui_client::{ThemeChoice, ThemeList};
 use rune::{Align, Color, El, ScrollSpec, Side, Transition, col, el, row, text};
 
@@ -445,6 +446,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.appearance.theme_save_rx = None,
         }
     }
+    changed |= crate::theme_editor::poll(s, tx);
     changed |= poll_lib(s, tx);
     changed
 }
@@ -497,20 +499,6 @@ fn upload_yaml(s: &mut State, yaml: String, id: Option<String>) -> bool {
         } else {
             Ok(LibReply::Created { verb: "Added".into(), name: made.name, list: refreshed(&client)? })
         }
-    })
-}
-
-/// Duplicate: a built copy under "<name> copy", as the web's editor save sends it.
-fn duplicate(s: &mut State, entry: &awui_client::ThemeEntry) -> bool {
-    let scheme = awui_client::ThemeSchemeInput {
-        name: format!("{} copy", entry.name),
-        variant: entry.polarity,
-        palette: entry.palette.clone(),
-        fonts: awui_client::ThemeFonts { sans: entry.fonts.sans.clone(), mono: entry.fonts.mono.clone() },
-    };
-    run_lib(s, move |client| {
-        let made = client.create_theme_scheme(&scheme, None).map_err(|error| error.to_string())?;
-        Ok(LibReply::Created { verb: "Made".into(), name: made.name, list: refreshed(&client)? })
     })
 }
 
@@ -787,10 +775,25 @@ pub fn library(s: &State) -> El {
         if !crate::ui::narrow() {
             row_el = row_el.child(text(note).font(theme::label()).color(if broken { t.danger } else { t.muted }));
         }
-        // Write actions (ThemeLibrary): Duplicate and Export on every usable theme,
-        // Delete only on an editable library file, never on the theme in use.
+        // Write actions (ThemeLibrary), in the web's order: Edit on an editable library file,
+        // Duplicate and Export on every usable theme, Delete only on an editable file, never
+        // on the theme in use. New, Duplicate and Edit open the theme editor.
         let entry = entry.clone();
         let mut actions = row().key("scheme-actions").gap(2.0).center_y();
+        // Every row reserves all four action slots, filled or empty, so the buttons line up in
+        // the same columns on rows that carry only some of them, and a broken row keeps its
+        // Delete in the Delete column.
+        if !entry.read_only && entry.id.is_some() && !broken {
+            let ed = entry.clone();
+            actions = actions.child(
+                icon_button(format!("scheme-edit-{}", entry.id.clone().unwrap_or_default()), ui_icons::EDIT, &format!("Edit {}", entry.name), t.muted, t)
+                    .size(26.0, 26.0)
+                    .disabled(!can_write || busy)
+                    .on_press(move |s: &mut State| crate::theme_editor::open_edit(s, &ed)),
+            );
+        } else {
+            actions = actions.child(el().size(26.0, 26.0));
+        }
         if !broken {
             let dup = entry.clone();
             actions = actions.child(
@@ -798,7 +801,7 @@ pub fn library(s: &State) -> El {
                     .size(26.0, 26.0)
                     .disabled(!can_write || busy || full)
                     .on_press(move |s: &mut State| {
-                        duplicate(s, &dup);
+                        crate::theme_editor::open_duplicate(s, &dup);
                     }),
             );
             let exp = entry.clone();
@@ -808,11 +811,7 @@ pub fn library(s: &State) -> El {
                     .disabled(busy)
                     .on_press(move |s: &mut State| export(s, &exp)),
             );
-        }
-        // Every row reserves all three action slots, filled or empty, so Duplicate and Export line
-        // up in the same columns on rows that carry no Delete (theme.yml, read-only schemes) and a
-        // broken row keeps its Delete in the Delete column.
-        if broken {
+        } else {
             actions = actions.child(el().size(26.0, 26.0)).child(el().size(26.0, 26.0));
         }
         if !entry.read_only && entry.id.is_some() {
@@ -843,6 +842,12 @@ pub fn library(s: &State) -> El {
         s.appearance.theme_upload_wanted = true;
     });
     bar = bar.child(upload.build(&s.kit).key("scheme-upload"));
+    // New theme opens the editor on the starter scheme (ThemeLibrary's bar), after Upload.
+    let mut new_theme = rune_kit::Button::new("New theme").variant(rune_kit::ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small);
+    if !can_write || busy || full {
+        new_theme = new_theme.disabled(true);
+    }
+    bar = bar.child(new_theme.on_press(|s: &mut State| crate::theme_editor::open_new(s)).build(&s.kit).key("scheme-new-theme"));
     out = out.child(bar);
     if !list.writable {
         out = out.child(text("This server has no config folder, so it keeps no themes.").font(theme::small()).color(t.muted).wrap());
