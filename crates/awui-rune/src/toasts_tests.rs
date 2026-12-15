@@ -139,17 +139,27 @@ fn a_sideways_swipe_dismisses_and_a_short_or_vertical_one_springs_back() {
 
 #[test]
 fn the_stack_hangs_inside_the_chat_pane_at_phone_and_desk_widths() {
-    for width in [390.0, 1280.0] {
-        let mut rt = runtime(width, 800.0);
-        rt.update(|s, _tx| s.toasts.push("bg", "Background chat finished", Kind::Ok, 0.0));
-        settle(&mut rt, 12);
-        let stack = rect_of(&rt, "toast-stack");
-        let centre = rect_of(&rt, "centre");
-        let expected_w = 360.0f32.min((centre[2] - 24.0).max(0.0));
-        assert!((stack[2] - expected_w).abs() < 1.0, "w={width}: stack width {} vs pane-capped {expected_w} (pane {})", stack[2], centre[2]);
-        assert!((stack[0] + stack[2] - (centre[0] + centre[2] - 12.0)).abs() < 1.5, "w={width}: right edge inside the pane by the 12px inset: stack {stack:?} centre {centre:?}");
-        assert!(stack[0] >= centre[0] + 11.0, "w={width}: left edge inside the pane too: stack {stack:?} centre {centre:?}");
-    }
+    // Desk width: off the pane's right edge, 12 px inside it, below the header.
+    let mut rt = runtime(1280.0, 800.0);
+    rt.update(|s, _tx| s.toasts.push("bg", "Background chat finished", Kind::Ok, 0.0));
+    settle(&mut rt, 12);
+    let stack = rect_of(&rt, "toast-stack");
+    let centre = rect_of(&rt, "centre");
+    let expected_w = 360.0f32.min((centre[2] - 24.0).max(0.0));
+    assert!((stack[2] - expected_w).abs() < 1.0, "stack width {} vs pane-capped {expected_w} (pane {})", stack[2], centre[2]);
+    assert!((stack[0] + stack[2] - (centre[0] + centre[2] - 12.0)).abs() < 1.5, "right edge inside the pane by the 12px inset: stack {stack:?} centre {centre:?}");
+    assert!(stack[0] >= centre[0] + 11.0, "left edge inside the pane too: stack {stack:?} centre {centre:?}");
+    // Phone width: centred in the pane, docked above the composer (`toasts.css` at 819 px and under).
+    let mut rt = runtime(390.0, 800.0);
+    rt.update(|s, _tx| s.toasts.push("bg", "Background chat finished", Kind::Ok, 0.0));
+    settle(&mut rt, 12);
+    let stack = rect_of(&rt, "toast-stack");
+    let centre = rect_of(&rt, "centre");
+    let dock = rect_of(&rt, "dock");
+    let expected_w = 420.0f32.min((centre[2] - 32.0).max(0.0));
+    assert!((stack[2] - expected_w).abs() < 1.0, "phone stack width {} vs {expected_w} (pane {})", stack[2], centre[2]);
+    assert!((stack[0] + stack[2] / 2.0 - (centre[0] + centre[2] / 2.0)).abs() < 1.5, "phone stack centred in the pane: stack {stack:?} centre {centre:?}");
+    assert!(stack[1] + stack[3] <= dock[1] - 7.0, "phone stack docks above the composer: stack {stack:?} dock {dock:?}");
 }
 
 #[test]

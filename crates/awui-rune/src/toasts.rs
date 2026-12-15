@@ -36,9 +36,35 @@ pub fn row_arrival(before: Option<RowState>, now: RowState) -> Option<Arrival> {
     }
 }
 
+/// What an arrival's card says about its chat (`notice-name.ts`): a unique title stands alone; a
+/// shared title carries the project and age which distinguish it, before the verb. With no overview
+/// (tests, an invented listing) the plain title and verb stand, as they did before.
+fn notice_for(row: &Row, overview: Option<&awui_view::session_groups::SessionsOverview>, verb: &str) -> String {
+    let Some(overview) = overview else {
+        let title = if row.title.is_empty() { "A chat".to_string() } else { row.title.clone() };
+        return format!("{title} {verb}");
+    };
+    let Some(session) = overview.sessions.iter().find(|s| s.id == row.id) else {
+        let title = if row.title.is_empty() { "A chat".to_string() } else { row.title.clone() };
+        return format!("{title} {verb}");
+    };
+    let day = session
+        .updated_at
+        .as_deref()
+        .and_then(|at| at.get(..10))
+        .map(|d| {
+            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            let mut p = d.split('-');
+            let m = p.nth(1).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1);
+            format!("{} {}", MONTHS[(m - 1).clamp(0, 11)], d.rsplit('-').next().unwrap_or(d))
+        })
+        .unwrap_or_default();
+    awui_view::notice_name::notice_text(session, verb, &overview.sessions, &overview.workspaces, crate::wall_ms(), &day)
+}
+
 /// Feed one listing refresh: every background row whose state changed into a need or a finish becomes
 /// a session-keyed toast. `open_chat` is the currently opened live chat (already painted on screen).
-pub fn apply_arrivals(stack: &mut Stack, before: &[Row], rows: &[Row], open_chat: Option<&str>, now: f64) {
+pub fn apply_arrivals(stack: &mut Stack, before: &[Row], rows: &[Row], open_chat: Option<&str>, now: f64, overview: Option<&awui_view::session_groups::SessionsOverview>) {
     if before.is_empty() {
         // The first listing establishes a baseline: everything in it is old, not an arrival.
         return;
@@ -53,11 +79,11 @@ pub fn apply_arrivals(stack: &mut Stack, before: &[Row], rows: &[Row], open_chat
         }
         let previous = before.iter().find(|o| o.id == row.id).map(|o| o.state);
         let Some(arrival) = row_arrival(previous, row.state) else { continue };
-        let title = if row.title.is_empty() { "A chat".to_string() } else { row.title.clone() };
-        let (text, kind) = match arrival {
-            Arrival::Asking => (format!("{title} needs you"), Kind::Warn),
-            Arrival::Finished => (format!("{title} finished"), Kind::Ok),
+        let (verb, kind) = match arrival {
+            Arrival::Asking => ("needs you", Kind::Warn),
+            Arrival::Finished => ("finished", Kind::Ok),
         };
+        let text = notice_for(row, overview, verb);
         stack.push_session(&row.id, &text, kind, now);
     }
 }
@@ -412,13 +438,26 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     // form only stands in until the first layout has measured the pane.
     let pane = rune::memo::layout_with("centre", |r| (r[0], r[2]));
     let top = rune::memo::layout_with("chat-header", |r| r[1] + r[3]);
-    let width = match pane { Some((_, pw)) => WIDTH.min((pw - 24.0).max(0.0)), None => WIDTH };
+    // A phone keeps the centred stack docked above the composer (`toasts.css` at 819 px and under),
+    // where a right-hand column would sit over the chat's own text; wider, it hangs off the pane's
+    // right edge below the header, left of the context rail beside it.
+    let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
+    let phone = root_w < 820.0;
+    let width = match pane {
+        Some((_, pw)) if phone => 420.0f32.min((pw - 32.0).max(0.0)),
+        Some((_, pw)) => WIDTH.min((pw - 24.0).max(0.0)),
+        None => WIDTH,
+    };
     let fanned = s.toasts.is_open();
     let sigma = s.blur_sigma();
     let live = layout.cards.iter().filter(|c| c.toast.leaving.is_none()).count().max(1);
     let h = if fanned { live as f32 * (CARD_H + GAP) - GAP } else { CARD_H + 14.0 };
     let mut cards = el().key("toast-stack");
     cards = match (pane, top) {
+        (Some((px, pw)), _) if phone => {
+            let dock_top = rune::memo::layout_with("dock", |r| r[1]).unwrap_or(0.0);
+            cards.absolute(px + ((pw - width) / 2.0).max(16.0), (dock_top - 8.0 - h).max(8.0))
+        }
         (Some((px, pw)), Some(top)) => cards.absolute((px + pw - 12.0 - width).max(px + 12.0), top + 8.0),
         _ => cards.anchored("chat-header".to_string(), Side::Bottom, Align::End, 8.0),
     };
@@ -519,17 +558,17 @@ mod tests {
     #[test]
     fn a_first_listing_never_toasts_and_a_repeat_merges_on_the_session() {
         let mut stack = Stack::default();
-        apply_arrivals(&mut stack, &[], &[listing("a", RowState::Done)], None, 0.0);
+        apply_arrivals(&mut stack, &[], &[listing("a", RowState::Done)], None, 0.0, None);
         assert!(stack.toasts.is_empty(), "the baseline is not an arrival");
         let before = vec![listing("a", RowState::Working), listing("b", RowState::Working)];
-        apply_arrivals(&mut stack, &before, &[listing("a", RowState::Done), listing("b", RowState::Asking)], None, 1.0);
+        apply_arrivals(&mut stack, &before, &[listing("a", RowState::Done), listing("b", RowState::Asking)], None, 1.0, None);
         assert_eq!(stack.toasts.len(), 2);
         assert_eq!(stack.toasts[0].key, "b");
         assert_eq!(stack.toasts[0].text, "Chat b needs you");
         assert_eq!(stack.toasts[1].text, "Chat a finished");
         assert_eq!(stack.toasts[0].session_id.as_deref(), Some("b"));
         // The same session asking again merges into its one card, not a second row for the same chat.
-        apply_arrivals(&mut stack, &[listing("a", RowState::Done), listing("b", RowState::Working)], &[listing("a", RowState::Done), listing("b", RowState::Asking)], None, 2.0);
+        apply_arrivals(&mut stack, &[listing("a", RowState::Done), listing("b", RowState::Working)], &[listing("a", RowState::Done), listing("b", RowState::Asking)], None, 2.0, None);
         let b = stack.toasts.iter().filter(|t| t.key == "b").count();
         assert_eq!(b, 1);
         assert!(stack.toasts.iter().find(|t| t.key == "b").unwrap().count >= 2.0);
@@ -552,7 +591,7 @@ mod tests {
         let mut stack = Stack::default();
         // Seed the baseline so this refresh is a real transition, not the first listing.
         stack.push_session("seed", "old", Kind::Plain, 0.0);
-        apply_arrivals(&mut stack, &before, &next, Some("live-open"), 1.0);
+        apply_arrivals(&mut stack, &before, &next, Some("live-open"), 1.0, None);
         assert!(stack.toasts.iter().all(|t| t.key != "open"), "the open chat already draws its own waiting card");
         assert_eq!(stack.toasts.iter().find(|t| t.key == "bg").map(|t| t.text.as_str()), Some("Chat bg finished"));
     }
@@ -591,11 +630,34 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_title_carries_its_project_before_the_verb() {
+        use awui_view::session_groups::{ProjectSession, SessionsOverview};
+        let session = |id: &str, ws: &str| ProjectSession { id: id.into(), harness_id: "fake".into(), title: "ask please".into(), workspace_id: ws.into(), ..Default::default() };
+        let overview = SessionsOverview {
+            workspaces: vec![serde_json::from_value(serde_json::json!({"id":"ws-demo","path":"/tmp/demo","name":"demo"})).unwrap()],
+            sessions: vec![session("a", "ws-demo"), session("b", "ws-other")],
+            ..Default::default()
+        };
+        let mut stack = Stack::default();
+        stack.push_session("seed", "old", Kind::Plain, 0.0);
+        apply_arrivals(
+            &mut stack,
+            &[listing("a", RowState::Working)],
+            &[listing("a", RowState::Asking)],
+            None,
+            1.0,
+            Some(&overview),
+        );
+        let said = stack.toasts.iter().find(|t| t.key == "a").expect("the arrival toasts");
+        assert_eq!(said.text, "“ask please” · demo — needs you", "the shared title is disambiguated by project, as notice-name.ts words it");
+    }
+
+    #[test]
     fn unchanged_rows_and_new_rows_say_nothing() {
         let before = vec![listing("a", RowState::Idle)];
         let mut stack = Stack::default();
         stack.push_session("seed", "old", Kind::Plain, 0.0);
-        apply_arrivals(&mut stack, &before, &[listing("a", RowState::Idle), listing("brand-new", RowState::Asking)], None, 1.0);
+        apply_arrivals(&mut stack, &before, &[listing("a", RowState::Idle), listing("brand-new", RowState::Asking)], None, 1.0, None);
         assert!(stack.toasts.iter().all(|t| t.key == "seed"), "no history is rewritten into arrivals");
     }
 }

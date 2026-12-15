@@ -138,7 +138,7 @@ fn heatmap(s: &State, by_day: &[Value]) -> Option<El> {
     let active = s.usage.heat_active.unwrap_or(map.cells.len() - 1).min(map.cells.len() - 1);
     let count = map.cells.len() as i64;
     // A sparse heatmap (under five weeks) stretches its cells to the dialog's width, as the web's does.
-    let cell = if map.weeks < 5 && map.weeks > 0 {
+    let cell_w = if map.weeks < 5 && map.weeks > 0 {
         let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(900.0);
         let inner = (dialog_width(root_w) - 48.0).max(120.0);
         ((inner - (map.weeks as f32 - 1.0) * 3.0) / map.weeks as f32).clamp(14.0, 44.0)
@@ -160,7 +160,7 @@ fn heatmap(s: &State, by_day: &[Value]) -> Option<El> {
     let mut month_row = row().key("usage-heat-months").w_full().h(16.0).gap(3.0);
     let mut placed = 0f32;
     for m in &months {
-        let at = m.col as f32 * (cell + 3.0);
+        let at = m.col as f32 * (cell_w + 3.0);
         if at > placed {
             month_row = month_row.child(el().w(at - placed));
             placed = at;
@@ -184,7 +184,7 @@ fn heatmap(s: &State, by_day: &[Value]) -> Option<El> {
                         .role("gridcell")
                         .label(label)
                         .focusable(true)
-                        .size(cell, 14.0)
+                        .size(cell_w, 14.0)
                         .radius(3.0)
                         .fill(heat_color(t, cell.level))
                         .on_press(move |s: &mut State| s.usage.heat_active = Some(index))
@@ -205,7 +205,7 @@ fn heatmap(s: &State, by_day: &[Value]) -> Option<El> {
                     row_els = row_els.child(el);
                 }
                 None => {
-                    row_els = row_els.child(el().key(format!("heat-empty-{r}-{c}")).size(cell, 14.0));
+                    row_els = row_els.child(el().key(format!("heat-empty-{r}-{c}")).size(cell_w, 14.0));
                 }
             }
         }
