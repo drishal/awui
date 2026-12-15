@@ -108,9 +108,11 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
         layer.push(m);
     }
     if s.more_open {
+        // The start screen keeps its own More button; a chat header's More is the last icon slot.
+        let anchor = if s.session.is_none() && s.opening.is_none() && s.turns.is_empty() { "more" } else { "head-tool-menu" };
         let mut m = col()
             .key("more-menu")
-            .anchored("more".to_string(), Side::Bottom, Align::End, 6.0)
+            .anchored(anchor.to_string(), Side::Bottom, Align::End, 6.0)
             .w(240.0)
             .padding(6.0)
             .gap(2.0)
@@ -123,10 +125,11 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
         if crate::ui::header_narrow() {
             m = m
-                .child(tool_item(t, "more-files", icons::FILE, "Files", |s| s.toggle_file()))
+                .child(tool_item(t, "more-files", icons::FILE, "Read a project document", |s| s.toggle_file()))
                 .child(tool_item(t, "more-terminal", icons::TERMINAL, "Terminal", |s| s.toggle_terminal()))
-                .child(tool_item(t, "more-github", icons::BRANCH, "Pull request", |s| s.toggle_github()))
-                .child(tool_item(t, "more-find", icons::SEARCH, "Find in chat", |s| crate::find_ui::open(s)))
+                .child(tool_item(t, "more-github", icons::BRANCH, "GitHub and pull requests", |s| s.toggle_github()))
+                .child(tool_item(t, "more-context", icons::SIDEBAR, if s.ctx_open { "Collapse context panel" } else { "Active work" }, |s| s.open_context()))
+                .child(tool_item(t, "more-commands", icons::SEARCH, "Commands", crate::palette_ui::open))
                 .child(el().key("more-rule").w_full().h(1.0).my(4.0).fill(t.hairline()));
         }
         if s.session.as_ref().is_some_and(|session| session.value["sessionId"].is_string()) {

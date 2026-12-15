@@ -701,19 +701,7 @@ fn chat_header(s: &State) -> El {
         .child(icon("review-glyph", icons::EDIT, 13.0, t.accent))
         .child(text("Review").font(theme::label()).color(t.accent))
         .child(text(format!("{}", s.turns.iter().map(|t| t.files.len()).sum::<usize>())).font(theme::label()).color(t.accent.alpha(0.8)));
-    let tools: Vec<El> = if header_narrow() {
-        Vec::new()
-    } else {
-        vec![
-            icon_button("file-timeline", icons::CLOCK, "File timeline", t.muted, t).on_press(|s: &mut State| s.open_file_timeline(false)),
-            icon_button("handoff", icons::SWAP, "Hand off", t.muted, t).on_press(|s: &mut State| s.open_handoff_menu()),
-            icon_button("open-beside", icons::SPLIT, "Open a chat beside", if s.side.open { t.accent } else { t.muted }, t).on_press(crate::open_beside),
-            icon_button("files", icons::FILE, "Files", t.muted, t).on_press(|s: &mut State| s.toggle_file()),
-            icon_button("terminal", icons::TERMINAL, "Terminal", t.muted, t).on_press(|s: &mut State| s.toggle_terminal()),
-            icon_button("git", icons::BRANCH, "GitHub", t.muted, t).on_press(|s: &mut State| s.toggle_github()),
-            icon_button("find", icons::SEARCH, "Find in chat", t.muted, t).on_press(|s: &mut State| crate::find_ui::open(s)),
-        ]
-    };
+    let tools = crate::header_tools::tools(s);
     row()
         .key("chat-header")
         .w_full()
@@ -729,8 +717,7 @@ fn chat_header(s: &State) -> El {
         .child(crumb)
         .child(el().grow(1.0))
         .child(review)
-        .children(tools)
-        .child(icon_button("more", icons::MORE, "More", if s.more_open { t.text } else { t.muted }, t).on_press(|s: &mut State| s.pop(3)))
+        .child(tools)
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }
 
