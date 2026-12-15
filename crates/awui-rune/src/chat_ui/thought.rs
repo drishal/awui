@@ -73,6 +73,7 @@ pub(super) fn thought_row(s: &State, id: &str, body: &str, took: Option<&str>, s
             .w_full()
             .pl(34.0)
             .pr(12.0)
+            .pb(8.0)
             .max_h(360.0)
             .scroll(rune::ScrollSpec { stick_bottom: streaming })
             .child(crate::ui::markdown_part_styled(

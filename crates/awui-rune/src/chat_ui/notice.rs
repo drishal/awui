@@ -237,11 +237,13 @@ fn detail_row(s: &State, notice: &Notice, detail: &str, in_fold: bool) -> El {
     let id = notice.id.clone();
     let body_key = key.clone();
     r = r.child(fold_body(s, &body_key, open, Some((34.0, 12.0, 10.0)), move || {
+        // `.drow-body`'s 8px under the words: an open detail never sits on the rule below it.
         let mut body = col()
             .key(format!("{key}-body-scroll"))
             .w_full()
             .pl(34.0)
             .pr(12.0)
+            .pb(8.0)
             .max_h(360.0)
             .scroll(rune::ScrollSpec { stick_bottom: false });
         if markdown {

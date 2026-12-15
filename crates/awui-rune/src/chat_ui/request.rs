@@ -45,6 +45,7 @@ fn request_row(s: &State, id: &str, label: String, lead: El, title: String, ink:
             .w_full()
             .pl(34.0)
             .pr(12.0)
+            .pb(8.0)
             .max_h(360.0)
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .child(text(detail).font(theme::mono()).color(th.text_2).wrap())
