@@ -17,6 +17,7 @@ mod picker_ui;
 mod queue_ui;
 mod mention_ui;
 mod prompt_ui;
+mod attachment_drafts;
 mod context_ui;
 #[cfg(test)]
 mod tests;
@@ -593,6 +594,8 @@ struct State {
     worktree: worktree_ui::WorktreeState,
     /// The saved prompts' manager (`prompt_ui.rs`), over the composer's `#` menu.
     prompts: prompt_ui::PromptState,
+    /// Per-chat staged attachments remembered across tab switches (`attachment_drafts.rs`).
+    attachment_drafts: attachment_drafts::AttachmentDrafts,
     worktree_rx: Option<std::sync::mpsc::Receiver<worktree_ui::Reply>>,
     /// The open model/agent picker (composer or start screen), and its background answers.
     picker: Option<picker_ui::PickerState>,
@@ -840,6 +843,7 @@ impl State {
             folder_rx: None,
             worktree: worktree_ui::WorktreeState::default(),
             prompts: prompt_ui::PromptState::default(),
+            attachment_drafts: attachment_drafts::AttachmentDrafts::default(),
             worktree_rx: None,
             picker: None,
             model_prefs: Default::default(),
@@ -1618,6 +1622,9 @@ impl State {
         let draft_key = self.tab_lifecycle.state.tabs.get(self.tab_lifecycle.active_index())
             .filter(|tab| tab.session_id.is_none() && tab.chat_id.is_none() && tab.room_id.is_none())
             .map(|tab| tab.key.clone());
+        // The outgoing chat's staged attachments stay with it (in memory only, as the web's
+        // draft images and pastes do); capture before the session changes hands.
+        self.attachment_drafts.capture(&native, &self.composer.images, &self.composer.refs, &self.composer.pastes);
         self.tab_lifecycle.capture(session, &self.draft.text);
         if let Some(draft_key) = draft_key {
             if let Some(index) = self.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == draft_key) {
@@ -1632,6 +1639,10 @@ impl State {
         if native.is_empty() || self.memento_session.as_deref() == Some(native) { return; }
         self.open = self.prefs.tab_folds(native).into_iter().collect();
         self.draft.text = self.tab_lifecycle.take_draft(native).unwrap_or_default();
+        let (images, refs, pastes) = self.attachment_drafts.restore(native);
+        self.composer.images = images;
+        self.composer.refs = refs;
+        self.composer.pastes = pastes;
         self.pending_scroll = self.prefs.tab_scroll(native).map(|offset| (native.to_string(), offset));
         self.scrolled_up = self.pending_scroll.is_some();
         self.memento_session = Some(native.to_string());
@@ -2452,6 +2463,7 @@ impl State {
             self.prefs.set_tab_draft(&native, None);
             self.prefs.set_tab_scroll(&native, None);
             self.prefs.set_tab_folds(&native, &[]);
+            self.attachment_drafts.forget(&native);
             if self.memento_session.as_deref() == Some(native.as_str()) { self.memento_session = None; }
         }
         self.sync_tab_projection();
