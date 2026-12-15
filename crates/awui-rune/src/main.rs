@@ -22,6 +22,8 @@ mod tests;
 #[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
+mod polish_settings_tests;
+#[cfg(test)]
 mod agents_runtime_tests;
 mod settings_rest_tests;
 mod appearance_tests;
@@ -4005,6 +4007,9 @@ fn main() {
             ("browse", |s| scene_session_nav(s, "browse")),
             ("classic-harness", scene_classic_harness),
             ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
+            ("appearance-lower-dark", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
+            ("appearance-lower-light", |s| { appearance_scene::scene(s, true, false); s.scene_scroll = Some("status-1".into()); }),
+            ("appearance-lower-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-light", |s| appearance_scene::scene(s, true, false)),
             ("appearance-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("density-1".into()); }),
             ("appearance-base16", |s| appearance_scene::scene(s, false, true)),
@@ -4728,6 +4733,19 @@ fn main() {
                 }
                 s.settings.reseed();
             }),
+            ("settings-agents-lower", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 4;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.set_harness_enabled("grok", false);
+                    d.move_harness(2, 1);
+                    d.harness_check_minutes = "15".into();
+                }
+                s.settings.reseed();
+                s.scene_scroll = Some("agent-check-every".into());
+            }),
             ("settings-acp", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
@@ -4913,6 +4931,13 @@ fn main() {
                     ];
                 }
             }),
+            ("settings-layout", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = settings_ui::section_at("layout");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+            }),
             ("settings-search", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
@@ -4930,6 +4955,16 @@ fn main() {
                 s.settings.add.base = Some("codex".into());
                 s.settings.add.name = rune::TextEdit::new("Codex (home)");
                 s.settings.add.folder = rune::TextEdit::new("~/.codex-home");
+            }),
+            ("settings-instances-lower", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.section = 4;
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.instances = crate::instances_ui::seed(&[awui_client::HarnessInstanceSettings { id: "claude-work".into(), of: "claude".into(), name: "Claude (work)".into(), ..Default::default() }]);
+                s.settings.reseed();
+                s.settings.add.base = Some("codex".into());
+                s.scene_scroll = Some("instance-add".into());
             }),
             ("settings-network", |s| {
                 s.load_fixture("showcase");

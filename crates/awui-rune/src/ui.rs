@@ -207,6 +207,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         }
         crate::computers_ui::menus(s, &mut layer);
         crate::appearance_ui::overlay(s, &mut layer);
+        crate::instances_ui::overlay(s, &mut layer);
         crate::remote_ui::presence_menu(s, &mut layer);
     }
     if s.usage.open {

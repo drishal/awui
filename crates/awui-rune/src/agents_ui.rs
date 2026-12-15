@@ -202,6 +202,10 @@ fn check_minutes_row(s: &State, editable: bool, last: bool) -> settings_ui::Sett
         .build(&s.kit)
         .key("agent-check-minutes");
     let control = row().gap(6.0).center_y().child(input).child(text("minutes").font(theme::small()).color(t.muted));
+    let hint = "Every so many minutes in the background. 0 is never: a page still asks when it loads.";
+    if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+        return settings_ui::stack_row(t, "agent-check-every".into(), "Check the agents", hint, control, last);
+    }
     let line = row()
         .w_full()
         .min_h(ROW_H)
@@ -209,9 +213,9 @@ fn check_minutes_row(s: &State, editable: bool, last: bool) -> settings_ui::Sett
         .py(10.0)
         .gap(16.0)
         .center_y()
-        .child(settings_ui::row_text(t, "Check the agents", "Every so many minutes in the background. 0 is never: a page still asks when it loads.").grow(1.0).min_w(0.0))
+        .child(settings_ui::row_text(t, "Check the agents", hint).grow(1.0).min_w(0.0))
         .child(control);
-    settings_ui::SettingRow::new("Check the agents", "Every so many minutes in the background. 0 is never: a page still asks when it loads.", settings_ui::ruled(t, "agent-check-every".into(), line, last))
+    settings_ui::SettingRow::new("Check the agents", hint, settings_ui::ruled(t, "agent-check-every".into(), line, last))
 }
 
 /// "Use the default order", under the list and only while the saved order differs from the server's.
