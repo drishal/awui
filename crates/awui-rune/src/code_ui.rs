@@ -995,7 +995,7 @@ fn goto_menu(s: &State) -> Option<El> {
     for (i, path) in s.file_viewer.found.iter().take(12).enumerate() {
         let cut = path.rfind('/').map_or(0, |at| at + 1);
         let (dir, name) = (&path[..cut], &path[cut..]);
-        rows = rows.child(row().key(format!("file-goto-option-{i}")).w_full().min_h(30.0).px(8.0).py(5.0).gap(7.0).radius(8.0).center_y()
+        rows = rows.child(row().key(format!("file-goto-option-{i}")).w_full().min_h(30.0).px(12.0).py(5.0).gap(7.0).radius(8.0).center_y()
             .role("option").label(format!("Open {path}")).a11y_selected(i == active).focusable(false)
             .fill(if i == active { t.hover() } else { Color::TRANSPARENT }).hover(t.hover())
             .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| { if inside { s.file_viewer.active = i; } })
@@ -1004,9 +1004,17 @@ fn goto_menu(s: &State) -> Option<El> {
             .child(text(name.to_string()).font(TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).shrink())
             .child(text(dir.to_string()).font(theme::mono_small_plain()).color(t.muted).truncate().grow(1.0).min_w(0.0)));
     }
+    // Anchored to the field's left edge and no wider than the pane minus its 12px insets:
+    // the web's right-anchored 360px list overhangs a narrow pane over the chat header.
+    let pane = rune::memo::layout_with("file-pane", |r| r);
+    let field = rune::memo::layout_with("file-goto-box", |r| r);
+    let width = match (pane, field) {
+        (Some([px, _, pw, _]), Some([bx, _, _, _])) => 360.0_f32.min((px + pw - 12.0 - bx).max(160.0)),
+        _ => 360.0,
+    };
     Some(col().key("file-goto-list").role("listbox").label("Files")
-        .anchored("file-goto-box".to_string(), Side::Bottom, Align::End, 6.0)
-        .w(360.0).padding(4.0).radius(10.0).fill(t.card()).border(1.0, t.hairline_strong()).shadow(16.0, 28.0, t.bg.alpha(0.55))
+        .anchored("file-goto-box".to_string(), Side::Bottom, Align::Start, 6.0)
+        .w(width).pt(4.0).pb(4.0).radius(10.0).clip_rounded(10.0).fill(t.card()).border(1.0, t.hairline_strong()).shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close_search(s))
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
