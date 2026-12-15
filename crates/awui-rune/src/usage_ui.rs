@@ -149,11 +149,12 @@ fn heatmap(s: &State, by_day: &[Value]) -> Option<El> {
     let head = row()
         .key("usage-heat-head")
         .w_full()
+        .gap(12.0)
         .center_y()
         .child(section_title(t, "Activity"))
         .child(el().grow(1.0))
         .child(
-            crate::settings_ui::segmented_fit(t, "usage-heat-metric", &["Tokens", "Cost"], s.usage.heat_cost as usize, |s, i| {
+            crate::settings_ui::segmented(t, "usage-heat-metric", &["Tokens", "Cost"], s.usage.heat_cost as usize, |s, i| {
                 s.usage.heat_cost = i == 1;
             }),
         );
@@ -504,23 +505,45 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
     let w = dialog_width(window.0);
     let h = (window.1 - 64.0).clamp(320.0, 760.0);
-    let head = row()
-        .key("usage-head")
-        .w_full()
-        .min_h(56.0)
-        .flex_wrap()
-        .px(20.0)
-        .gap(12.0)
-        .center_y()
-        .child(text("Usage").font(theme::title()).color(t.text))
-        .child(el().grow(1.0))
-        .child(crate::settings_ui::segmented(t, "usage-range", &["7 days", "30 days", "90 days"], s.usage.range.min(2), |s, i| s.set_usage_range(i)))
-        .child(
-            icon_button("usage-refresh", icons::REFRESH, "Refresh usage", t.muted, t)
-                .label("Refresh usage · Refresh plan limits and usage")
-                .on_press(|s: &mut State| s.refresh_usage()),
-        )
-        .child(icon_button("usage-close", icons::X, "Close usage", t.muted, t).on_press(|s: &mut State| s.usage.open = false));
+    let refresh = icon_button("usage-refresh", icons::REFRESH, "Refresh usage", t.muted, t)
+        .label("Refresh usage · Refresh plan limits and usage")
+        .on_press(|s: &mut State| s.refresh_usage());
+    let close = icon_button("usage-close", icons::X, "Close usage", t.muted, t).on_press(|s: &mut State| s.usage.open = false);
+    let range = crate::settings_ui::segmented(t, "usage-range", &["7 days", "30 days", "90 days"], s.usage.range.min(2), |s, i| s.set_usage_range(i));
+    // At phone widths the range takes its own row under the title row, so Refresh and Close stay
+    // right-aligned beside the title instead of wrapping down the left edge.
+    let head = if w < 560.0 {
+        col()
+            .key("usage-head")
+            .w_full()
+            .child(
+                row()
+                    .key("usage-title-row")
+                    .w_full()
+                    .h(52.0)
+                    .px(20.0)
+                    .gap(12.0)
+                    .center_y()
+                    .child(text("Usage").font(theme::title()).color(t.text))
+                    .child(el().grow(1.0))
+                    .child(refresh)
+                    .child(close),
+            )
+            .child(row().key("usage-range-row").w_full().px(20.0).pb(12.0).justify_end().child(range))
+    } else {
+        row()
+            .key("usage-head")
+            .w_full()
+            .h(56.0)
+            .px(20.0)
+            .gap(12.0)
+            .center_y()
+            .child(text("Usage").font(theme::title()).color(t.text))
+            .child(el().grow(1.0))
+            .child(range)
+            .child(refresh)
+            .child(close)
+    };
     let room = col()
         .key("usage-room")
         .w(w)

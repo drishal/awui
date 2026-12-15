@@ -443,10 +443,13 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     // right edge below the header, left of the context rail beside it.
     let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
     let phone = root_w < 820.0;
-    let width = match pane {
-        Some((_, pw)) if phone => 420.0f32.min((pw - 32.0).max(0.0)),
-        Some((_, pw)) => WIDTH.min((pw - 24.0).max(0.0)),
-        None => WIDTH,
+    // At phone widths the stack takes the composer card's own edges, so the two columns line up.
+    let composer = if phone { rune::memo::layout_with("composer-card", |r| (r[0], r[2])) } else { None };
+    let width = match (pane, composer) {
+        (Some((_, pw)), Some((_, cw))) if phone => cw.min((pw - 24.0).max(0.0)),
+        (Some((_, pw)), None) if phone => 420.0f32.min((pw - 32.0).max(0.0)),
+        (Some((_, pw)), _) => WIDTH.min((pw - 24.0).max(0.0)),
+        (None, _) => WIDTH,
     };
     let fanned = s.toasts.is_open();
     let sigma = s.blur_sigma();
@@ -456,7 +459,8 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     cards = match (pane, top) {
         (Some((px, pw)), _) if phone => {
             let dock_top = rune::memo::layout_with("dock", |r| r[1]).unwrap_or(0.0);
-            cards.absolute(px + ((pw - width) / 2.0).max(16.0), (dock_top - 8.0 - h).max(8.0))
+            let x = composer.map(|(cx, _)| cx).unwrap_or(px + ((pw - width) / 2.0).max(16.0));
+            cards.absolute(x, (dock_top - 8.0 - h).max(8.0))
         }
         (Some((px, pw)), Some(top)) => cards.absolute((px + pw - 12.0 - width).max(px + 12.0), top + 8.0),
         _ => cards.anchored("chat-header".to_string(), Side::Bottom, Align::End, 8.0),
