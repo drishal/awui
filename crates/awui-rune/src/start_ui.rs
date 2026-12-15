@@ -6,7 +6,7 @@
 use rune::{Color, El, LineCap, Shape, TextEdit, TextStyle, Transition, col, el, row, text};
 use crate::State;
 use crate::theme::{self, Theme};
-use crate::ui::{icon, icons, pill};
+use crate::ui::{icon, icon_button, icons, pill};
 use awui_view::start_screen::{HarnessOf, HarnessScope, StartSetup, start_heading, start_send_blocked};
 
 /// One offered agent, reduced to what the shared start-screen decisions read.
@@ -16,7 +16,30 @@ pub fn harness_of(harness: &awui_client::HarnessStatus) -> HarnessOf {
 
 /// The whole start decision is a pure call into the shared `start_screen` module, never duplicated here.
 pub fn setup(s: &State) -> StartSetup {
-    StartSetup { harnesses: s.start.harnesses.iter().map(harness_of).collect(), harness_id: Some(s.start.harness.clone()).filter(|h| !h.is_empty()), workspace_name: s.start.workspace.as_ref().filter(|_| s.start_project_scoped()).map(|w| w.name.clone()), draft: s.draft.text.clone(), images: 0.0, busy: s.start.busy }
+    // The staged images go with the first prompt; the shared rule then lets an image-only send through.
+    StartSetup { harnesses: s.start.harnesses.iter().map(harness_of).collect(), harness_id: Some(s.start.harness.clone()).filter(|h| !h.is_empty()), workspace_name: s.start.workspace.as_ref().filter(|_| s.start_project_scoped()).map(|w| w.name.clone()), draft: s.draft.text.clone(), images: s.composer.images.len() as f64, busy: s.start.busy }
+}
+
+/// The first message's text: the draft trimmed, or, with only images staged, the sentence the web's start
+/// screen sends ("Look at the attached image."). Image tokens are not prose, as in a chat's send; the message
+/// route requires text, so a send is never empty.
+pub fn first_prompt(draft: &str, refs: &[awui_view::draft_chips::ImageRefRange], images: usize) -> String {
+    let prose = crate::composer_send::image_only_text(draft, refs);
+    if prose.trim().is_empty() && images > 0 { "Look at the attached image.".to_string() } else { draft.trim().to_string() }
+}
+
+/// Drop images on the start card: the web's StartScreen attaches the dropped image files and ignores anything
+/// else (there is no chat yet to reference a project path in).
+pub fn drop_start_files(s: &mut State, paths: &[std::path::PathBuf]) {
+    for path in paths {
+        let is_image = path.extension().and_then(|e| e.to_str()).map(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")).unwrap_or(false);
+        if !is_image { continue; }
+        match std::fs::read(path) {
+            Ok(bytes) => crate::composer_images::add_image_file(s, path.file_name().and_then(|n| n.to_str()).unwrap_or("image.png"), &bytes),
+            Err(error) => s.composer.error = Some(format!("Could not read {}: {error}", path.display())),
+        }
+    }
+    s.composer.dragging = false;
 }
 
 
@@ -359,7 +382,11 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let mut controls = row().key("start-controls").gap(4.0).grow(1.0).min_w(0.0).max_w((width - 88.0).max(160.0)).items_start().flex_wrap();
     // Where the chat starts leads the row once any computer is linked (G7): this computer or a linked one.
     controls = controls.children(crate::remote_ui::target_chip(s));
-
+    // The web's start bar leads with the same Attach-images button a chat's composer has, and refuses it at
+    // the per-message cap.
+    controls = controls.child(icon_button("start-attach", icons::IMAGE, "Attach images", t.muted, t)
+        .opacity(if s.composer.images.len() >= crate::composer_send::MAX_IMAGES { 0.45 } else { 1.0 })
+        .on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
     if !s.start.catalog.agents.is_empty() {
         controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
     }
@@ -371,12 +398,16 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
         controls = controls.child(start_choice(s, "permission", s.start_permission_label(), "permission", t.text));
     }
     if s.start_project_scoped() { controls = controls.child(folder_chip(s)); }
-    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(8.0).px(16.0).pt(14.0).pb(10.0).radius(20.0).fill(t.dock()).border(1.0, if s.draft.focused { t.accent.alpha(0.32) } else { t.hairline() }).shadow(10.0, 30.0, t.bg.alpha(0.50)).child(input).child(row().w_full().min_h(40.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)).child(menus(s, layer));
+    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(8.0).px(16.0).pt(14.0).pb(10.0).radius(20.0).fill(t.dock()).border(1.0, if s.draft.focused { t.accent.alpha(0.32) } else { t.hairline() }).shadow(10.0, 30.0, t.bg.alpha(0.50)).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside).child(input).child(row().w_full().min_h(40.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)).child(menus(s, layer));
     if let Some(chips) = crate::composer_images::composer_chips(s) {
         card = card.child(chips);
     }
     if let Some(error) = &s.start.error { card = card.child(text(error.clone()).font(theme::label()).color(t.danger).wrap()); }
     if let Some(error) = crate::composer_images::error_line(s) { card = card.child(error); }
+    // The web's drop target covers the card in the accent's words while files are over it.
+    if s.composer.dragging {
+        card = card.child(el().key("start-drop").absolute(0.0, 0.0).w_full().h_full().radius(20.0).center().fill(t.card().alpha(0.88)).child(text("Drop images to attach them").font(theme::small()).color(t.accent)));
+    }
     card
 }
 
@@ -672,7 +703,8 @@ impl State {
             awui_view::start_screen::StartAction::PickFolder => { crate::workspace_ui::open(self); return; }
             awui_view::start_screen::StartAction::Send => {}
         }
-        let draft = self.draft.text.trim().to_string();
+        // An image-only first message says what to do with it, as the web's start screen sends it.
+        let draft = first_prompt(&self.draft.text, &self.composer.refs, self.composer.images.len());
         if crate::remote_ui::target(self).is_some() {
             let Some(id) = self.remote.target.clone() else { return };
             if self.remote.last_loaded.as_deref() != Some(id.as_str()) {
@@ -982,6 +1014,51 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.start.harness, "claude", "choosing a row picks that harness");
         assert!(rt.state.start.menu.is_none(), "the menu closes on the pick");
+    }
+
+    #[test]
+    fn an_image_alone_lets_the_start_send_and_says_what_to_do_with_it() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.draft = TextEdit::new("   ");
+        crate::composer_images::add_image_from_bytes(&mut s, "image/png", b"png-bytes", Some(4.0), Some(2.0));
+        assert_eq!(setup(&s).images, 1.0, "the shared rule reads the staged images");
+        assert_eq!(awui_view::start_screen::start_action(&setup(&s)), awui_view::start_screen::StartAction::Send, "an image-only first message is allowed");
+        assert_eq!(first_prompt(&s.draft.text, &s.composer.refs, s.composer.images.len()), "Look at the attached image.", "an image's token is not prose");
+        s.draft = TextEdit::new(" Read this ");
+        assert_eq!(first_prompt(&s.draft.text, &s.composer.refs, 1), "Read this", "a draft keeps its own words");
+        assert_eq!(first_prompt("  ", &[], 0), "", "nothing is invented without an image");
+    }
+
+    #[test]
+    fn the_start_bar_attaches_images_and_an_os_drop_takes_only_image_files() {
+        let mut s = State::new();
+        scene(&mut s);
+        let mut rt = start_runtime(s);
+        rt.frame(0.0);
+        let attach = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-attach")).expect("the attach button is drawn");
+        assert_eq!(attach.label.as_deref(), Some("Attach images"));
+        assert_eq!((attach.rect[2], attach.rect[3]), (28.0, 28.0), "it is the composer's own icon button");
+        rt.settle_all();
+        rt.frame(0.0);
+        let send_opacity = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-send")).expect("the send button").opacity;
+        assert!(send_opacity(&rt) < 0.5, "an empty start cannot send");
+
+        rt.update(|s, _| crate::composer_images::add_image_from_bytes(s, "image/png", b"png-bytes", Some(4.0), Some(2.0)));
+        rt.frame(0.0);
+        assert_eq!(start_send_blocked(&setup(&rt.state)), None, "an image alone sends, as the web's start screen allows ({} staged, draft {:?})", rt.state.composer.images.len(), rt.state.draft.text);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("image-chip-1")), "the chip sits above the bar");
+
+        let dir = std::env::temp_dir().join(format!("awui-start-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("shot.png");
+        std::fs::write(&image, b"png-bytes").unwrap();
+        let note = dir.join("notes.txt");
+        std::fs::write(&note, b"hi").unwrap();
+        rt.update(|s, _| drop_start_files(s, &[note.clone(), image.clone()]));
+        rt.frame(0.0);
+        assert_eq!(rt.state.composer.images.len(), 2, "only the dropped image attached; a text file is not a start-screen attachment");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
