@@ -113,6 +113,10 @@ fn the_lineage_row_and_run_rows_share_the_cards_left_edge() {
     assert!((lineage.rect[0] - run.rect[0]).abs() <= 0.5, "lineage and run rows share their left edge: {:?} vs {:?}", lineage.rect, run.rect);
     let card = by_key(&elements, "ctx-agents").rect;
     assert!(lineage.rect[0] >= card[0] + 3.0 && lineage.rect[0] + lineage.rect[2] <= card[0] + card[2] - 3.0, "rows inset inside the card: {:?} in {:?}", lineage.rect, card);
+    // The row-end chevron centres on the whole row, not on its first line.
+    let chevron = elements.iter().find(|e| e.key.as_deref() == Some("go")).expect("the lineage chevron stands");
+    let (row_centre, chevron_centre) = (lineage.rect[1] + lineage.rect[3] / 2.0, chevron.rect[1] + chevron.rect[3] / 2.0);
+    assert!((row_centre - chevron_centre).abs() <= 2.5, "chevron centred on its row: row {row_centre} chevron {chevron_centre}");
 
     // Open agent run opens the transcript call behind the run.
     rt.click("agent-0");
@@ -167,6 +171,14 @@ fn the_usage_card_carries_the_delegated_tokens_and_the_rail_foot_pie() {
     assert_eq!(row.label.as_deref(), Some("Open delegated child usage"));
     let card = by_key(&elements, "ctx-usage").rect;
     assert!(row.rect[0] >= card[0] + 3.0 && row.rect[0] + row.rect[2] <= card[0] + card[2] - 3.0, "the row insets inside its card: {:?} in {:?}", row.rect, card);
+    // Both chevron rows centre their chevron on the row, not on the first line.
+    for row_key in ["delegated-tokens", "usage"] {
+        // The composer's ring shares the "usage" key; the panel row is the one inside this card.
+        let r = elements.iter().find(|e| e.key.as_deref() == Some(row_key) && e.rect[0] >= card[0]).unwrap_or_else(|| panic!("{row_key} stands in the card")).rect;
+        let chevron = elements.iter().find(|e| e.key.as_deref() == Some("go") && e.rect[1] + e.rect[3] / 2.0 >= r[1] && e.rect[1] + e.rect[3] / 2.0 <= r[1] + r[3]).unwrap_or_else(|| panic!("a chevron stands in {row_key}"));
+        let (row_centre, chevron_centre) = (r[1] + r[3] / 2.0, chevron.rect[1] + chevron.rect[3] / 2.0);
+        assert!((row_centre - chevron_centre).abs() <= 2.5, "{row_key} chevron centred: row {row_centre} chevron {chevron_centre}");
+    }
     rt.click("delegated-tokens");
     rt.frame(0.0);
 
@@ -195,4 +207,5 @@ fn the_usage_card_carries_the_delegated_tokens_and_the_rail_foot_pie() {
     assert!(drawn(&rt.elements(), "ctx-races-body"), "and unfolds the races card");
     assert_eq!(rt.state.prefs.value("context.folds")["races"], serde_json::Value::Bool(true), "the unfold is saved");
 }
+
 

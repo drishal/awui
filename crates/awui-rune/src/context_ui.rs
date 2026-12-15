@@ -496,6 +496,12 @@ fn context_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Op
 /// A status at a row's end: a 5 px dot and a word, nudged to share the first line.
 /// A status readout as the web's `.context-status` draws it by tone: working in the accent, waiting amber, failed red,
 /// and done or quiet in the muted voice, done keeping only its dot green (a finished row is not news).
+/// A row-end chevron centred on the row's full height. The status readouts share the first
+/// line by design; a chevron that only points onward belongs to the whole row.
+fn chevron_aside(t: &Theme) -> El {
+    el().h_full().center().child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))
+}
+
 fn readout(tone: &str, word: &str, t: &Theme) -> El {
     let (ink, dot) = match tone {
         "working" => (t.accent, t.accent),
@@ -559,7 +565,7 @@ fn agents_card(s: &State, agents: &[AgentRow], lineage: Option<&awui_view::sessi
         let title = format!("Delegated from {}", lineage.parent_title.as_deref().filter(|title| !title.is_empty()).unwrap_or("another chat"));
         let meta = format!("Depth {}", lineage.depth);
         let parent = lineage.parent_chat_id.clone();
-        rows = rows.child(context_row("agent-lineage".into(), icon("g", icons::FORK, 13.0, t.muted), &title, Some(&meta), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t)
+        rows = rows.child(context_row("agent-lineage".into(), icon("g", icons::FORK, 13.0, t.muted), &title, Some(&meta), Some(chevron_aside(t)), false, t)
             .role("button")
             .label("Open parent")
             .focusable(true)
@@ -781,7 +787,7 @@ fn usage_card(s: &State) -> El {
         let meta = format!("{} tokens across {} {} with reported usage · {} cached input",
             awui_view::context_panel::token_count(Some(report.tokens)), report.children as u64,
             if report.children == 1.0 { "child" } else { "children" }, awui_view::context_panel::token_count(Some(report.cached_input)));
-        let mut row = context_row("delegated-tokens".into(), icon("g", icons::AGENTS, 13.0, t.muted), "Delegated work tokens", Some(&meta), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t);
+        let mut row = context_row("delegated-tokens".into(), icon("g", icons::AGENTS, 13.0, t.muted), "Delegated work tokens", Some(&meta), Some(chevron_aside(t)), false, t);
         if let Some(child) = report.child_session_ids.first() {
             let child = child.clone();
             row = row.role("button").label("Open delegated child usage").focusable(true).hover(t.hover())
@@ -790,7 +796,7 @@ fn usage_card(s: &State) -> El {
         rows = rows.child(row).child(text("Actual completed child-session totals, separate from the parent's window and session usage. Running or unreported child work is excluded.").font(row_meta()).color(t.muted).wrap().px(6.0).py(2.0));
     }
     rows = rows.child(
-        context_row("usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(el().mt(-1.0).child(icon("go", icons::CHEVRON_RIGHT, 13.0, t.muted))), false, t)
+        context_row("usage".into(), crate::context_details::pie(data, t, 24.0), "Context used", Some(&data.meta()), Some(chevron_aside(t)), false, t)
             .role("button")
             .label("Open context and timings")
             .focusable(true)

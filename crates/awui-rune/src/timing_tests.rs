@@ -108,6 +108,16 @@ fn the_context_dialog_draws_the_latest_turns_full_waterfall() {
     assert!((axis[0] - track[0]).abs() <= 0.5 && (axis[2] - track[2]).abs() <= 0.5, "axis over the tracks: {axis:?} vs {track:?}");
     let bar = by_key(&elements, "ctx-timing-bar-2").rect;
     assert!(bar[0] >= track[0] - 0.5 && bar[0] + bar[2] <= track[0] + track[2] + 0.5, "slowest bar inside its track: {bar:?} in {track:?}");
+    // Desktop width keeps the same right inset on the waterfall's rightmost marks.
+    let inner_right = section[0] + section[2] - 11.0;
+    for key in ["ctx-timing-tick-3", "ctx-timing-grid-0-3", "ctx-timing-grid-2-3"] {
+        let r = by_key(&elements, key).rect;
+        assert!(r[0] + r[2] <= inner_right, "{key} inside the card's right inset at desktop width: right {} vs {inner_right}", r[0] + r[2]);
+    }
+    for word in ["1.5 s", "773 ms"] {
+        let value = elements.iter().find(|e| e.text.as_deref() == Some(word)).unwrap_or_else(|| panic!("{word} is drawn"));
+        assert!(value.rect[0] + value.rect[2] <= inner_right, "{word} inside the card's right inset at desktop width: {:?} vs {inner_right}", value.rect);
+    }
     // The arrows step here too.
     rt.update(|_, tx| tx.focus("ctx-timing-2", true));
     rt.frame(0.0);
@@ -164,4 +174,16 @@ fn the_context_waterfall_fits_its_card_at_phone_width() {
     let axis = by_key(&elements, "ctx-timing-axis-track").rect;
     let track = by_key(&elements, "ctx-timing-track-0").rect;
     assert!((axis[0] - track[0]).abs() <= 0.5 && (axis[2] - track[2]).abs() <= 0.5, "axis over the phone tracks: {axis:?} vs {track:?}");
+    // The waterfall's rightmost marks keep the card's 12 px inset too: the last tick label,
+    // the last gridline and the duration values ("1.5 s", "773 ms") end inside it, on the
+    // same right edge the Session rows' values end on.
+    let inner_right = section[0] + section[2] - 11.0;
+    for key in ["ctx-timing-tick-3", "ctx-timing-grid-0-3", "ctx-timing-grid-2-3", "ctx-timing-bar-2"] {
+        let r = by_key(&elements, key).rect;
+        assert!(r[0] + r[2] <= inner_right, "{key} inside the card's right inset: right {} vs {inner_right} in {section:?}", r[0] + r[2]);
+    }
+    for word in ["1.5 s", "773 ms", "15 ms"] {
+        let value = elements.iter().find(|e| e.text.as_deref() == Some(word)).unwrap_or_else(|| panic!("{word} is drawn"));
+        assert!(value.rect[0] + value.rect[2] <= inner_right, "{word} inside the card's right inset: {:?} vs {inner_right}", value.rect);
+    }
 }
