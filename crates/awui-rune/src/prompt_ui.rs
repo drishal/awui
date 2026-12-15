@@ -276,7 +276,9 @@ fn preview(s: &State) -> El {
         let mut at = 0;
         for blank in prompt_blanks::blanks(line) {
             if blank.start > at {
-                row_el = row_el.child(text(awui_view::strings::utf16_slice(line, at, blank.start)).font(theme::small()).color(t.text).wrap().grow(1.0).min_w(0.0));
+                // A run before a chip keeps its natural width, so the chips sit inside the
+                // sentence instead of being spread by every run growing alike.
+                row_el = row_el.child(text(awui_view::strings::utf16_slice(line, at, blank.start)).font(theme::small()).color(t.text).wrap().min_w(0.0));
             }
             let label = if blank.label.is_empty() { "…".to_string() } else { blank.label.clone() };
             row_el = row_el.child(
@@ -351,7 +353,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 s.prompts.editor = TextEdit::new("");
                 s.prompts.error = None;
                 s.prompts.confirm_delete = false;
-            })));
+            })))
+        .child(list);
 
     let blank_count = prompt_blanks::blanks(&s.prompts.editor.text).len();
     let name_now = s.prompts.name.text.trim().to_string();
@@ -373,25 +376,30 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     if let Some(error) = &s.prompts.error {
         form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());
     }
+    let narrow = window.0 < 640.0;
     let mut actions = row().key("prompts-actions").w_full().gap(8.0).center_y();
-    if let Some(id) = &s.prompts.selected {
-        let _ = id;
+    if s.prompts.selected.is_some() {
         let label = if s.prompts.confirm_delete {
             "Confirm delete".to_string()
         } else {
             format!("Delete the prompt \"{}\"", if name_now.is_empty() { "prompt" } else { &name_now })
         };
-        actions = actions.child(
-            Button::new(label)
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .disabled(s.prompts.busy.is_some())
-                .on_press(|s: &mut State| {
-                    if s.prompts.confirm_delete { delete(s); } else { s.prompts.confirm_delete = true; }
-                })
-                .build(&s.kit)
-                .key("prompt-delete"),
-        );
+        let delete_button = Button::new(label)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .disabled(s.prompts.busy.is_some())
+            .on_press(|s: &mut State| {
+                if s.prompts.confirm_delete { delete(s); } else { s.prompts.confirm_delete = true; }
+            })
+            .build(&s.kit)
+            .key("prompt-delete");
+        // At phone width the three actions cannot share one row: Delete gets its own line
+        // above them, left-aligned as the web's margin-right:auto places it.
+        if narrow {
+            form = form.child(row().key("prompts-delete-row").w_full().child(delete_button));
+        } else {
+            actions = actions.child(delete_button);
+        }
     }
     let draft_text = s.prompts.editor.text.clone();
     actions = actions

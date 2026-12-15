@@ -4519,6 +4519,42 @@ fn main() {
                 s.mention.commands = Some(awui_view::commands::app_command_catalogue());
                 s.mention.files = Some(vec!["src/main.rs".into(), "src/web/Composer.tsx".into(), "crates/awui-rune/src/main.rs".into()]);
             }),
+            ("composer-mentions-base16", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.draft = rune::TextEdit::new("#re");
+                s.draft.focused = true;
+                s.mention.prompts = Some(vec![
+                    awui_view::prompt_blanks::SavedPrompt { id: "review".into(), name: "review".into(), text: "Review {{file}} and list its risks\nwith one-line fixes".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "release".into(), name: "release-notes".into(), text: "Write release notes for {{version}}".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "tidy".into(), name: "tidy".into(), text: "Tidy the imports".into(), updated_at: 0.0 },
+                ]);
+                base16_ocean(s);
+            }),
+            ("saved-prompts", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.prompts.list = Some(vec![
+                    awui_view::prompt_blanks::SavedPrompt { id: "review".into(), name: "review".into(), text: "Review {{file}} and list its risks for {{what}}".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "release".into(), name: "release-notes".into(), text: "Write release notes for {{version}}".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "tidy".into(), name: "tidy".into(), text: "Tidy the imports".into(), updated_at: 0.0 },
+                ]);
+                s.prompts.open = true;
+                s.prompts.selected = Some("review".into());
+                s.prompts.name = rune::TextEdit::new("review");
+                s.prompts.editor = rune::TextEdit::new("Review {{file}} and list its risks for {{what}}");
+            }),
+            ("saved-prompts-base16", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.prompts.list = Some(vec![
+                    awui_view::prompt_blanks::SavedPrompt { id: "review".into(), name: "review".into(), text: "Review {{file}} and list its risks for {{what}}".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "release".into(), name: "release-notes".into(), text: "Write release notes for {{version}}".into(), updated_at: 0.0 },
+                    awui_view::prompt_blanks::SavedPrompt { id: "tidy".into(), name: "tidy".into(), text: "Tidy the imports".into(), updated_at: 0.0 },
+                ]);
+                s.prompts.open = true;
+                s.prompts.selected = Some("review".into());
+                s.prompts.name = rune::TextEdit::new("review");
+                s.prompts.editor = rune::TextEdit::new("Review {{file}} and list its risks for {{what}}");
+                base16_ocean(s);
+            }),
             ("composer-slash", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.draft = rune::TextEdit::new("/");
