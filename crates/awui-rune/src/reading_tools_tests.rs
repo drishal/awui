@@ -43,8 +43,8 @@ fn runtime_with(turns: Vec<Turn>, size: (f32, f32)) -> Runtime<State> {
     s.turns = turns;
     s.session = Some(session());
     // The transcript's scroll statics belong to the process: a still left by another test must not move this one.
-    crate::TRANSCRIPT_OFFSET_Y.store(0, Ordering::Relaxed);
-    crate::FROM_END.store(0, Ordering::Relaxed);
+    crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
+    crate::FROM_END.with(|end| end.set(0.0));
     Runtime::new(s, crate::view, size, rune::Env::new(true, 1.0))
 }
 

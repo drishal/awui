@@ -939,8 +939,8 @@ fn native_scroll_restores_a_saved_offset_once_on_the_real_transcript() {
         if rt.state.pending_scroll.is_some() || rt.frame(1.0 / 60.0) { } else { break; }
     }
     assert_eq!(rt.scroll_offset_f64("transcript").map(|offset| offset.1), Some(260.0), "the actual viewport reaches its own later reading range rather than the previous 180px");
-    TRANSCRIPT_OFFSET_Y.store(0, Ordering::Relaxed);
-    crate::FROM_END.store(0, Ordering::Relaxed);
+    TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
+    crate::FROM_END.with(|end| end.set(0.0));
 }
 
 #[test]
@@ -1076,7 +1076,7 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
         s.open = [format!("fold-{index}")].into_iter().collect();
         s.scrolled_up = true;
         crate::note_viewport_native(Some(native_id));
-        TRANSCRIPT_OFFSET_Y.store((320.0 + index as f32 * 80.0).to_bits(), Ordering::Relaxed);
+        TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(320.0 + index as f32 * 80.0));
     }
     for (index, (native_id, _, harness, workspace)) in cases.into_iter().enumerate() {
         s.open_row(index);
@@ -1103,7 +1103,7 @@ fn cached_two_provider_tabs_each_keep_their_mementos_and_readers() {
     assert_eq!(s.tab_lifecycle.state.tabs[reopened].session_id.as_deref(), Some("fake-b:two"));
     assert_eq!(s.tab_lifecycle.state.tabs[reopened].harness_id, "fake-b");
     assert_eq!(s.tab_lifecycle.state.tabs[reopened].workspace_path, "/tmp/two");
-    TRANSCRIPT_OFFSET_Y.store(0, Ordering::Relaxed);
+    TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
 }
 
 #[test]
