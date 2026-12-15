@@ -23,7 +23,9 @@ pub const PROJECT_KEY: &str = "sidebarFocusProject";
 pub enum Reply {
     Search { scope: Scope, seq: u64, result: Result<awui_api::ChatSearch, String> },
     ProjectSearch { seq: u64, result: Result<awui_api::ProjectSearch, String> },
-    Marks { seq: u64, ids: Vec<String>, result: Result<std::collections::BTreeMap<String, SessionMarkState>, String> },
+    /// `undo` is each session's mark state from before the change (the web's `before`, restored
+    /// with `replace`); `toast` is the change's notice text, present only on a fresh mark call.
+    Marks { seq: u64, ids: Vec<String>, undo: Vec<(String, SessionMarkChange)>, toast: Option<String>, result: Result<std::collections::BTreeMap<String, SessionMarkState>, String> },
     Order { seq: u64, key: String, result: Result<Vec<String>, String> },
     Preview { key: String, result: Result<Option<awui_view::session_preview::SessionPreview>, String> },
     Resume { session: String, result: Result<String, String> },
@@ -406,6 +408,45 @@ fn change_for(session: &ProjectSession, kind: &str) -> SessionMarkChange {
     change
 }
 
+/// A session's mark state from before a change, as the web's undo restores it (`markSessionAs`'s
+/// `before`): only the marks that stand are named, and `replace` makes the rest fall away.
+fn undo_change_for(session: &ProjectSession) -> SessionMarkChange {
+    SessionMarkChange {
+        pinned: session.pinned.filter(|value| *value),
+        archived: session.archived.filter(|value| *value),
+        settled: session.settled.filter(|value| *value),
+        snoozed_until: session.snoozed_until.map(Some),
+        replace: Some(true),
+        ..Default::default()
+    }
+}
+
+/// A mark change's toast text (`markToast` in App.tsx): the change's word and the session's
+/// name in quotes, the name cut past forty characters.
+fn mark_text(change: &SessionMarkChange, title: &str) -> String {
+    let name: String = if title.chars().count() > 40 {
+        format!("{}…", title.chars().take(39).collect::<String>())
+    } else {
+        title.to_string()
+    };
+    let quoted = format!("“{name}”");
+    if let Some(pinned) = change.pinned {
+        format!("{} {quoted}", if pinned { "Pinned" } else { "Unpinned" })
+    } else if let Some(archived) = change.archived {
+        format!("{} {quoted}", if archived { "Archived" } else { "Unarchived" })
+    } else if let Some(settled) = change.settled {
+        format!("{} {quoted}", if settled { "Settled" } else { "Unsettled" })
+    } else if let Some(Some(until)) = change.snoozed_until {
+        format!("Snoozed {quoted} until {}", awui_view::session_groups::wake_label(until as f64, wall_ms(), local_offset_ms()))
+    } else {
+        format!("Woke {quoted}")
+    }
+}
+
+fn bulk_text(count: usize) -> String {
+    format!("{count} {} updated", if count == 1 { "session" } else { "sessions" })
+}
+
 pub fn mark(s: &mut State, ids: Vec<String>, kind: &str) {
     if ids.is_empty() || s.nav.busy_ids.iter().any(|id| ids.contains(id)) { return; }
     let Some(base) = s.base.clone() else { s.nav.row_menu = None; return; };
@@ -417,6 +458,16 @@ pub fn mark(s: &mut State, ids: Vec<String>, kind: &str) {
         "unread" => SessionMarkChange { unread: Some(true), ..Default::default() },
         _ => change_for(&first, kind),
     } };
+    // What an Undo would restore, and the words its card carries, decided before the change lands.
+    let (undo, toast) = if ids.len() == 1 {
+        (vec![(ids[0].clone(), undo_change_for(&first))], Some(mark_text(&change, &first.title)))
+    } else {
+        let undo: Vec<(String, SessionMarkChange)> = ids
+            .iter()
+            .filter_map(|id| s.sessions.sessions.iter().find(|session| &session.id == id).map(|session| (id.clone(), undo_change_for(session))))
+            .collect();
+        (undo, Some(bulk_text(ids.len())))
+    };
     s.nav.marks_seq = s.nav.marks_seq.wrapping_add(1);
     let seq = s.nav.marks_seq;
     s.nav.busy_ids.extend(ids.iter().cloned());
@@ -426,7 +477,7 @@ pub fn mark(s: &mut State, ids: Vec<String>, kind: &str) {
         let reply = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| if ids.len() == 1 {
             client.set_session_marks(&ids[0], &change).map(|mark| std::collections::BTreeMap::from([(ids[0].clone(), mark)])).map_err(|error| error.to_string())
         } else { client.bulk_session_marks(&ids, &change).map_err(|error| error.to_string()) });
-        let _ = tx.send(Reply::Marks { seq, ids, result: reply });
+        let _ = tx.send(Reply::Marks { seq, ids, undo, toast, result: reply });
     });
 }
 
@@ -435,6 +486,15 @@ pub fn bulk_mark_read(s: &mut State) {
     if ids.is_empty() || s.nav.busy_ids.iter().any(|id| ids.contains(id)) { return; }
     let Some(base) = s.base.clone() else { return; };
     let ids = ids;
+    // Marking read is a mark change too: its Undo puts the unread ones back.
+    let undo: Vec<(String, SessionMarkChange)> = ids
+        .iter()
+        .filter_map(|id| {
+            let session = s.sessions.sessions.iter().find(|session| &session.id == id)?;
+            session.unread.filter(|value| *value).map(|_| (id.clone(), SessionMarkChange { unread: Some(true), replace: Some(true), ..Default::default() }))
+        })
+        .collect();
+    let toast = Some(bulk_text(ids.len()));
     s.nav.marks_seq = s.nav.marks_seq.wrapping_add(1);
     let seq = s.nav.marks_seq;
     s.nav.busy_ids.extend(ids.iter().cloned());
@@ -443,7 +503,7 @@ pub fn bulk_mark_read(s: &mut State) {
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.bulk_session_marks(&ids, &SessionMarkChange { unread: Some(false), ..Default::default() }).map_err(|error| error.to_string()));
-        let _ = tx.send(Reply::Marks { seq, ids, result });
+        let _ = tx.send(Reply::Marks { seq, ids, undo, toast, result });
     });
 }
 
@@ -557,7 +617,7 @@ pub fn apply(s: &mut State, reply: Reply) {
             match result { Ok(answer) => { s.nav.matches = answer.matches; s.nav.truncated = answer.truncated; s.nav.error = None; }, Err(error) => s.nav.error = Some(error) }
             s.nav.answered_seq = seq;
         }
-        Reply::Marks { seq, ids, result } => {
+        Reply::Marks { seq, ids, undo, toast, result } => {
             if seq != s.nav.marks_seq { return; }
             match result {
                 Ok(marks) => {
@@ -569,6 +629,35 @@ pub fn apply(s: &mut State, reply: Reply) {
                     unified_sidebar::note_marks(s, &ids);
                     rebuild(s);
                     s.nav.error = None;
+                    // The change's Undo stands only while its card does (the web's showToast):
+                    // pressing it puts each session's marks back as they were, one call each.
+                    if let Some(text) = &toast {
+                        if !undo.is_empty() {
+                            let base = s.base.clone();
+                            let restore = undo.clone();
+                            let text = text.clone();
+                            let now = s.now;
+                            s.toasts.push_with_action("undo", &text, "Undo", now, move |s: &mut State| {
+                                let Some(base) = base.clone() else { return };
+                                let restore = restore.clone();
+                                let ids: Vec<String> = restore.iter().map(|(id, _)| id.clone()).collect();
+                                s.nav.marks_seq = s.nav.marks_seq.wrapping_add(1);
+                                let seq = s.nav.marks_seq;
+                                s.nav.busy_ids.extend(ids.iter().cloned());
+                                let tx = s.nav_reply_tx.clone();
+                                std::thread::spawn(move || {
+                                    let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| {
+                                        let mut marks = std::collections::BTreeMap::new();
+                                        for (id, change) in &restore {
+                                            marks.insert(id.clone(), client.set_session_marks(id, change).map_err(|error| error.to_string())?);
+                                        }
+                                        Ok(marks)
+                                    });
+                                    let _ = tx.send(Reply::Marks { seq, ids, undo: Vec::new(), toast: None, result });
+                                });
+                            });
+                        }
+                    }
                 }
                 Err(error) => {
                     s.nav.error = Some(format!("Session change refused: {error}"));
@@ -655,13 +744,60 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_change_restores_only_the_marks_that_stood() {
+        let session = ProjectSession { pinned: Some(true), archived: Some(false), settled: Some(true), snoozed_until: Some(42), ..Default::default() };
+        let undo = undo_change_for(&session);
+        assert_eq!(undo.pinned, Some(true));
+        assert_eq!(undo.archived, None, "an unarchived mark is restored by replace, not named");
+        assert_eq!(undo.settled, Some(true));
+        assert_eq!(undo.snoozed_until, Some(Some(42)));
+        assert_eq!(undo.replace, Some(true));
+        let bare = undo_change_for(&ProjectSession::default());
+        assert_eq!(bare, SessionMarkChange { replace: Some(true), ..Default::default() });
+    }
+
+    #[test]
+    fn mark_text_reads_as_the_web_reads_it() {
+        let pinned = SessionMarkChange { pinned: Some(true), ..Default::default() };
+        assert_eq!(mark_text(&pinned, "Demo chat"), "Pinned “Demo chat”");
+        let unarchived = SessionMarkChange { archived: Some(false), ..Default::default() };
+        assert_eq!(mark_text(&unarchived, "Demo chat"), "Unarchived “Demo chat”");
+        let long = "x".repeat(50);
+        assert!(mark_text(&pinned, &long).starts_with(&format!("Pinned “{}…", "x".repeat(39))), "long names cut at forty");
+        let woke = SessionMarkChange { snoozed_until: Some(None), ..Default::default() };
+        assert_eq!(mark_text(&woke, "Demo chat"), "Woke “Demo chat”");
+        let snoozed = SessionMarkChange { snoozed_until: Some(Some(1_700_000_000_000)), ..Default::default() };
+        assert!(mark_text(&snoozed, "Demo chat").starts_with("Snoozed “Demo chat” until "), "a snooze names its wake");
+        assert_eq!(bulk_text(1), "1 session updated");
+        assert_eq!(bulk_text(3), "3 sessions updated");
+    }
+
+    #[test]
+    fn a_confirmed_mark_call_raises_its_undo_card() {
+        let mut s = state();
+        let session = ProjectSession { id: "one".into(), harness_id: "fake".into(), workspace_id: "w".into(), title: "Demo".into(), ..Default::default() };
+        s.sessions.sessions.push(session.clone());
+        let seq = s.nav.marks_seq;
+        let mut marks = std::collections::BTreeMap::new();
+        marks.insert("one".to_string(), SessionMarkState { pinned: Some(true), ..Default::default() });
+        apply(&mut s, Reply::Marks { seq, ids: vec!["one".into()], undo: vec![("one".into(), undo_change_for(&session))], toast: Some(mark_text(&SessionMarkChange { pinned: Some(true), ..Default::default() }, "Demo")), result: Ok(marks) });
+        assert_eq!(s.sessions.sessions[0].pinned, Some(true), "the confirmed mark lands");
+        assert_eq!(s.toasts.toasts.len(), 1, "the change raises one card");
+        assert_eq!(s.toasts.toasts[0].text, "Pinned “Demo”");
+        assert_eq!(s.toasts.toasts[0].action.as_ref().map(|a| a.label.as_str()), Some("Undo"));
+        let id = s.toasts.toasts[0].id.clone();
+        let run = s.toasts.take_action(&id).expect("the undo stands behind its card");
+        run(&mut s); // no base in this fixture: the restore call itself stands down quietly
+    }
+
+    #[test]
     fn a_refused_mark_does_not_change_the_listing() {
         let mut s = state();
         let original = ProjectSession { id: "one".into(), harness_id: "fake".into(), workspace_id: "w".into(), title: "keep".into(), ..Default::default() };
         s.sessions.sessions.push(original);
         s.nav.busy_ids.insert("one".into());
         let seq = s.nav.marks_seq;
-        apply(&mut s, Reply::Marks { seq, ids: vec!["one".into()], result: Err("refused".into()) });
+        apply(&mut s, Reply::Marks { seq, ids: vec!["one".into()], undo: Vec::new(), toast: None, result: Err("refused".into()) });
         assert_eq!(s.sessions.sessions[0].pinned, None);
         assert!(s.nav.busy_ids.is_empty());
         assert!(s.nav.error.is_some());

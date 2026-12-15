@@ -70,6 +70,8 @@ mod header_tools_tests;
 #[cfg(test)]
 mod header_identity_tests;
 #[cfg(test)]
+mod toasts_tests;
+#[cfg(test)]
 mod request_keys_tests;
 #[cfg(test)]
 mod file_viewer_tests;
@@ -3837,6 +3839,11 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             if s.palette_open && palette_ui::key(s, &key.key) {
                 return true;
             }
+            // Mod+Z runs the standing Undo toast while its card shows (the web's undo-mark);
+            // with none standing, the key falls through to the editor's own text undo.
+            if key.is_command('z') && crate::toasts::run_front_undo(s) {
+                return true;
+            }
             if key.is_command('f') && !key.mods.shift {
                 find_ui::open(s);
                 return true;
@@ -5614,6 +5621,16 @@ fn main() {
             }),
             ("toast-focused", |s| {
                 s.load_fixture("ask");
+            }),
+            // An undo card in front of a pinned-open overflow: the fan, the count button, and
+            // the "+N" that pins it are the picture.
+            ("toast-undo", |s| {
+                s.load_fixture("showcase");
+                for i in 0..4 {
+                    s.toasts.push(&format!("bg-{i}"), "Background chat finished", toasts::Kind::Ok, 0.0);
+                }
+                s.toasts.push_with_action("undo", "Pinned “Fix the queue”", "Undo", 0.0, |_s| {});
+                s.toasts.set_pinned(true, 0.0);
             }),
             ("notice-approval", |s| {
                 s.load_fixture("ask");
