@@ -245,7 +245,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     } else if s.side.open {
         crate::side_ui::panel(s)
     } else if s.file_open.is_some() {
-        crate::code_ui::panel(s)
+        crate::code_ui::panel(s, &mut layer)
     } else if s.ctx_open {
         crate::context_ui::panel_at(s, window_w, false)
     } else {
