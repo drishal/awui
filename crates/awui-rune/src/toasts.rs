@@ -275,7 +275,7 @@ fn swipe_drag(id: String) -> impl Fn(&mut State, &mut Drag, &mut rune::Tx) + 'st
     }
 }
 
-fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32) -> El {
+fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32, width: f32) -> El {
     let s = slot as f32;
     let (y, scale, mut opacity) = if fanned { (s * (CARD_H + GAP), 1.0, 1.0) } else { (s * 7.0, 1.0 - s * 0.05, 1.0 - s * 0.35) };
     // A dismissed card sinks 10 px from its slot and fades (toasts.css's `[data-leaving]`), quick and never sprung,
@@ -289,7 +289,7 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32
     let c = row()
         .key(format!("toast-{id}"))
         .absolute(0.0, 0.0)
-        .w(WIDTH)
+        .w(width)
         .h(CARD_H)
         .pl(14.0)
         .pr(6.0)
@@ -397,21 +397,32 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32
     c.child(click)
 }
 
-/// The stack, pushed onto the overlay layer and hung off the right edge below the header.
+/// The stack, pushed onto the overlay layer and hung off the chat pane's right edge, 12 px inside
+/// it, below the header. The pane is the column the header spans (the rail beside it is not the
+/// chat's), and the stack never widens past it minus that inset on both sides: at phone widths a
+/// fixed 360 px card spanned past the pane over the rail.
 pub fn stack(s: &State, layer: &mut Vec<El>) {
     let t = &s.theme;
     let layout = model::layout_toasts(&s.toasts.toasts);
     if layout.cards.is_empty() {
         return;
     }
+    // Measured placement (the jump button's idiom): the anchored gap is spacing from the anchor,
+    // not an inset, so the stack is put at the pane's right edge minus 12 px by hand; the anchored
+    // form only stands in until the first layout has measured the pane.
+    let pane = rune::memo::layout_with("centre", |r| (r[0], r[2]));
+    let top = rune::memo::layout_with("chat-header", |r| r[1] + r[3]);
+    let width = match pane { Some((_, pw)) => WIDTH.min((pw - 24.0).max(0.0)), None => WIDTH };
     let fanned = s.toasts.is_open();
     let sigma = s.blur_sigma();
     let live = layout.cards.iter().filter(|c| c.toast.leaving.is_none()).count().max(1);
     let h = if fanned { live as f32 * (CARD_H + GAP) - GAP } else { CARD_H + 14.0 };
-    let mut cards = el()
-        .key("toast-stack")
-        .anchored("chat-header".to_string(), Side::Bottom, Align::End, 8.0)
-        .w(WIDTH)
+    let mut cards = el().key("toast-stack");
+    cards = match (pane, top) {
+        (Some((px, pw)), Some(top)) => cards.absolute((px + pw - 12.0 - width).max(px + 12.0), top + 8.0),
+        _ => cards.anchored("chat-header".to_string(), Side::Bottom, Align::End, 8.0),
+    };
+    let mut cards = cards.w(width)
         .h(h)
         .on_hover_change(|s: &mut State, on: bool, _tx: &mut rune::Tx| {
             let now = s.now;
@@ -422,7 +433,7 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     order.sort_by_key(|c| (std::cmp::Reverse(c.slot), c.toast.leaving.is_none()));
     for c in order {
         let dx = s.toasts.swipe_dx(&c.toast.id);
-        cards = cards.child(card(t, &c.toast, c.slot, fanned, sigma, dx));
+        cards = cards.child(card(t, &c.toast, c.slot, fanned, sigma, dx, width));
     }
     layer.push(cards);
     if layout.hidden > 0 {

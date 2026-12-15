@@ -41,6 +41,10 @@ fn centre(rt: &Runtime<State>, key: &str) -> (f32, f32) {
     (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
 }
 
+fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("missing element {key}"))
+}
+
 fn leaving(rt: &Runtime<State>, id: &str) -> bool {
     rt.state.toasts.toasts.iter().any(|t| t.id == id && t.leaving.is_some())
 }
@@ -131,6 +135,21 @@ fn a_sideways_swipe_dismisses_and_a_short_or_vertical_one_springs_back() {
     rt.pointer_up(x + 10.0, y + 90.0);
     settle(&mut rt, 4);
     assert!(!leaving(&rt, &id), "a vertical drag keeps the card");
+}
+
+#[test]
+fn the_stack_hangs_inside_the_chat_pane_at_phone_and_desk_widths() {
+    for width in [390.0, 1280.0] {
+        let mut rt = runtime(width, 800.0);
+        rt.update(|s, _tx| s.toasts.push("bg", "Background chat finished", Kind::Ok, 0.0));
+        settle(&mut rt, 12);
+        let stack = rect_of(&rt, "toast-stack");
+        let centre = rect_of(&rt, "centre");
+        let expected_w = 360.0f32.min((centre[2] - 24.0).max(0.0));
+        assert!((stack[2] - expected_w).abs() < 1.0, "w={width}: stack width {} vs pane-capped {expected_w} (pane {})", stack[2], centre[2]);
+        assert!((stack[0] + stack[2] - (centre[0] + centre[2] - 12.0)).abs() < 1.5, "w={width}: right edge inside the pane by the 12px inset: stack {stack:?} centre {centre:?}");
+        assert!(stack[0] >= centre[0] + 11.0, "w={width}: left edge inside the pane too: stack {stack:?} centre {centre:?}");
+    }
 }
 
 #[test]
