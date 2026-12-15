@@ -128,7 +128,6 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
                 .child(tool_item(t, "more-files", icons::FILE, "Read a project document", |s| s.toggle_file()))
                 .child(tool_item(t, "more-terminal", icons::TERMINAL, "Terminal", |s| s.toggle_terminal()))
                 .child(tool_item(t, "more-github", icons::BRANCH, "GitHub and pull requests", |s| s.toggle_github()))
-                .child(tool_item(t, "more-context", icons::SIDEBAR, if s.ctx_open { "Collapse context panel" } else { "Active work" }, |s| s.open_context()))
                 .child(tool_item(t, "more-commands", icons::SEARCH, "Commands", crate::palette_ui::open))
                 .child(el().key("more-rule").w_full().h(1.0).my(4.0).fill(t.hairline()));
         }

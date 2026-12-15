@@ -3972,7 +3972,7 @@ fn scene_restore(s: &mut State) {
     s.timeline.restore.turn = Some(2);
     s.timeline.restore.preview = Some(sample_files());
 }
-/// A recorded chat whose header shows the person's stored icon order (terminal moved before document).
+/// A recorded chat with a workspace, so the header draws its default icon row beside the web's.
 fn scene_header_order(s: &mut State) {
     s.prefs = prefs::Prefs::memory();
     let showcase = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json"));
@@ -3984,7 +3984,17 @@ fn scene_header_order(s: &mut State) {
     s.active_tab = 0;
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
+}
+/// The same chat with terminal moved before document in the stored order.
+fn scene_header_order_stored(s: &mut State) {
+    scene_header_order(s);
     s.prefs.set_value("headerOrder", serde_json::json!(["terminal", "document", "github", "context", "split", "commands", "menu"]));
+}
+/// The same chat in a phone-width window with the drawer closed, so the narrow header is the subject.
+fn scene_header_order_phone(s: &mut State) {
+    scene_header_order(s);
+    s.tabs = vec!["Tabs".into()];
+    s.sidebar_pref = Some(false);
 }
 fn scene_handover(s: &mut State) {
     s.handover.pick = Some(awui_view::session_groups::ProjectSession { title: "Recorded terminal handover".into(), id: "fake/session".into(), ..Default::default() });
@@ -4596,6 +4606,8 @@ fn main() {
                 }
             }),
             ("header-order", scene_header_order),
+            ("header-order-stored", scene_header_order_stored),
+            ("header-order-phone", scene_header_order_phone),
             ("more", |s| s.more_open = true),
             ("more-narrow", |s| {
                 s.load_fixture("showcase");
