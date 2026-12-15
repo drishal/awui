@@ -752,6 +752,49 @@ pub fn model_name<'a>(model: &'a str, models: &'a [ModelChoice]) -> &'a str {
     models.iter().find(|m| m.key == model || m.id == model).map_or(model, |m| m.name.as_str())
 }
 
+/// A text's first line with content, trimmed at the edges (`Conversation.tsx` `firstLine`).
+pub fn first_line(text: &str) -> &str {
+    text.trim().lines().find(|line| !line.trim().is_empty()).unwrap_or("")
+}
+
+/// What a waiting request is about, in the row above the card saying the whole of it
+/// (`Conversation.tsx` `requestSubject`): "read" rather than "Allow tool: read".
+pub fn request_subject(title: &str) -> String {
+    let line = first_line(title);
+    for lead in ["allow", "approve", "confirm"] {
+        // The verb stands alone (a following space), then an optional "tool:" may go with it.
+        let Some(rest) = line.get(..lead.len()).filter(|head| head.eq_ignore_ascii_case(lead)).map(|_| &line[lead.len()..]) else { continue };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        // `(?:tool:?\s*)?`: a tool word, its optional colon and following spaces all go.
+        let mut subject = rest.trim_start();
+        if subject.get(..4).is_some_and(|head| head.eq_ignore_ascii_case("tool")) {
+            subject = subject[4..].strip_prefix(':').unwrap_or(&subject[4..]).trim_start();
+        }
+        let subject = subject.trim();
+        return if subject.is_empty() { line.to_string() } else { subject.to_string() };
+    }
+    line.to_string()
+}
+
+/// A request row's title word (`Conversation.tsx` `RequestRow`): a form names itself, a confirm or
+/// an Approve/Deny pair is an approval, and everything else is a question.
+pub fn request_kind_word(kind: &str, options: Option<&[String]>) -> String {
+    if kind == "form" {
+        return "Form".to_string();
+    }
+    if kind == "confirm" || options.is_some_and(|options| options.iter().any(|option| option == "Approve")) {
+        return "Approval".to_string();
+    }
+    "Question".to_string()
+}
+
+/// Whether a settled outcome refuses or abandons the request (`RequestRow`'s warn tone and cross).
+pub fn request_outcome_warn(outcome: &str) -> bool {
+    outcome.contains("Denied") || outcome.contains("Cancelled") || outcome.contains("Dismissed")
+}
+
 /// A letter or number, in any alphabet, distinguishes text from a stray punctuation row.
 pub fn says_something(text: &str) -> bool {
     text.chars().any(|c| c.is_alphabetic() || c.is_numeric())
@@ -1089,6 +1132,26 @@ mod tests {
         assert_eq!(model_name("opus", &models), "Opus 5.5");
         assert_eq!(model_name("anthropic/opus", &models), "Opus 5.5");
         assert_eq!(model_name("gpt-x", &models), "gpt-x");
+    }
+
+    #[test]
+    fn request_rows_name_their_subject_kind_and_warn_outcome_as_the_web_does() {
+        assert_eq!(first_line("\n  padded line  \nsecond"), "padded line  ", "the web trims the text, not the line");
+        assert_eq!(request_subject("Allow tool: read README.md"), "read README.md");
+        assert_eq!(request_subject("Approve running the tests?"), "running the tests?");
+        assert_eq!(request_subject("CONFIRM: wipe the cache"), "CONFIRM: wipe the cache", "the colon holds the verb, as the web's pattern has no colon there");
+        assert_eq!(request_subject("Allow"), "Allow", "nothing left after the verb keeps the line");
+        assert_eq!(request_subject("\n\nDelete the cache?\nBecause"), "Delete the cache?");
+        assert_eq!(request_kind_word("form", None), "Form");
+        assert_eq!(request_kind_word("confirm", None), "Approval");
+        assert_eq!(request_kind_word("select", Some(&["Approve".to_string(), "Deny".to_string()])), "Approval");
+        assert_eq!(request_kind_word("select", Some(&["Yes".to_string()])), "Question");
+        assert_eq!(request_kind_word("input", None), "Question");
+        assert!(request_outcome_warn("Denied"));
+        assert!(request_outcome_warn("Dismissed"));
+        assert!(request_outcome_warn("Cancelled by the harness"));
+        assert!(!request_outcome_warn("Approved"));
+        assert!(!request_outcome_warn("Chose “Yes”"));
     }
 
     #[test]

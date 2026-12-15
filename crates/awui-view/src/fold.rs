@@ -190,12 +190,29 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
             "request" => {
                 // A request without an outcome is still waiting: the dock card shows it, the run has nothing to say yet.
                 if let Some(request) = item.get("request").filter(|_| item.get("outcome").is_none_or(Value::is_null)) {
-                    let what = if string_at(request, "kind") == "confirm" || request.get("options").is_none() { "Approval" } else { "Question" };
-                    let detail = Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("");
-                    list.push(Step::Waiting { id: text_at(item, "id").to_string(), text: format!("{what} · {detail}") });
+                    let kind_word = request_kind_word(request);
+                    let subject_line = turns::request_subject(request_title(request));
+                    list.push(Step::Waiting {
+                        id: text_at(item, "id").to_string(),
+                        text: format!("{kind_word} · {subject_line}"),
+                        kind_word,
+                        subject: subject_line,
+                        detail: bounded(&request_detail(request, None), MAX_THOUGHT),
+                    });
                 } else if let Some(request) = item.get("request") {
-                    let approved = item.get("outcome").and_then(Value::as_str).map(|outcome| outcome.to_ascii_lowercase().contains("approv")).unwrap_or(false);
-                    list.push(Step::Settled { id: text_at(item, "id").to_string(), text: format!("{}: {}", if approved { "Approved" } else { "Answered" }, Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("")), approved });
+                    let outcome = item.get("outcome").and_then(Value::as_str).unwrap_or("");
+                    let approved = outcome.to_ascii_lowercase().contains("approv");
+                    let title = turns::first_line(request_title(request)).to_string();
+                    let denial = item.get("denialReason").and_then(Value::as_str).filter(|reason| !reason.is_empty());
+                    list.push(Step::Settled {
+                        id: text_at(item, "id").to_string(),
+                        text: format!("{title} → {outcome}"),
+                        kind_word: request_kind_word(request),
+                        title,
+                        outcome: outcome.to_string(),
+                        detail: bounded(&request_detail(request, denial), MAX_THOUGHT),
+                        approved,
+                    });
                 }
             }
             _ => {}
@@ -934,6 +951,27 @@ fn pending_request(request: &Value) -> Request {
         prefill,
         placeholder: request.get("placeholder").and_then(Value::as_str).unwrap_or("").to_string(),
     }
+}
+
+fn request_title(request: &Value) -> &str {
+    request.get("title").and_then(Value::as_str).unwrap_or("")
+}
+
+fn request_kind_word(request: &Value) -> String {
+    let options: Vec<String> = request.get("options").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    turns::request_kind_word(string_at(request, "kind"), Some(&options))
+}
+
+/// The opened request row's whole ask (`RequestRow`'s `<pre>`): the title, the message, and the
+/// denial reason when there was one, each kept only when present.
+fn request_detail(request: &Value, denial: Option<&str>) -> String {
+    let reason = denial.map(|denial| format!("Denial reason: {denial}"));
+    [Some(request_title(request)), request.get("message").and_then(Value::as_str), reason.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn subject(request: &Value) -> &str {

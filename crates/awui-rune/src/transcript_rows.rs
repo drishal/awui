@@ -201,6 +201,9 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
                 crate::model::Step::Thought { id, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("thought-{id}")), &mut hasher);
                 }
+                crate::model::Step::Waiting { id, .. } | crate::model::Step::Settled { id, .. } => {
+                    std::hash::Hash::hash(&folds.contains(&format!("request-{id}")), &mut hasher);
+                }
                 crate::model::Step::Agents { id, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("agents-{id}")), &mut hasher);
                 }

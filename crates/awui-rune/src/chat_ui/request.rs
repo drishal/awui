@@ -9,11 +9,18 @@ use crate::ui::{chat_col, icon, icons, window_width};
 use crate::State;
 
 use super::buttons::{Tone, button};
+use super::process::{chevron, fold_body};
 
-pub(super) fn waiting_row(s: &State, id: &str, body: &str) -> El {
+/// A request row's head and opened body (`Conversation.tsx` `RequestRow`, a `DisclosureRow`): the
+/// kind word, the summary line, the chevron, and underneath the whole ask as the web's `<pre>`
+/// draws it, capped and scrolling inside like a thought's body.
+fn request_row(s: &State, id: &str, label: String, lead: El, title: String, ink: rune::Color, summary: El, detail: &str) -> El {
     let th = &s.theme;
-    row()
-        .key(format!("waiting-{id}"))
+    let key = format!("request-{id}");
+    let open = s.is_open(&key);
+    let toggle_key = key.clone();
+    let mut head = row()
+        .key(format!("{key}-head"))
         .w_full()
         .min_h(appearance_ui::tool_row_height(s))
         .pl(10.0)
@@ -21,24 +28,56 @@ pub(super) fn waiting_row(s: &State, id: &str, body: &str) -> El {
         .py(5.0)
         .gap(10.0)
         .center_y()
-        .child(el().w(14.0).h(14.0).center().child(el().size(7.0, 7.0).radius(3.5).fill(th.warn).looping(crate::pulse())))
-        .child(text(body).font(theme::small()).color(th.text_2).truncate())
+        .role("button")
+        .label(label)
+        .expanded(open)
+        .focusable(true)
+        .hover(th.hover())
+        .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); })
+        .child(lead)
+        .child(text(title).font(rune::TextStyle::new(13.0, 500.0).lh(19.5).mono()).color(ink));
+    head = head.child(summary).child(chevron(format!("{key}-chev"), open, th, true));
+    let mut r = col().key(key.clone()).w_full().child(head);
+    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    r = r.child(fold_body(s, &key, open, Some((34.0, 12.0, 10.0)), || {
+        col()
+            .key(format!("{key}-body-scroll"))
+            .w_full()
+            .pl(34.0)
+            .pr(12.0)
+            .max_h(360.0)
+            .scroll(rune::ScrollSpec { stick_bottom: false })
+            .child(text(detail).font(theme::mono()).color(th.text_2).wrap())
+    }));
+    r
 }
 
-pub(super) fn settled_row(s: &State, id: &str, body: &str, approved: bool, _i: usize) -> El {
+pub(super) fn waiting_row(s: &State, id: &str, kind_word: &str, subject: &str, detail: &str) -> El {
     let th = &s.theme;
-    let ink = if approved { th.ok } else { th.danger };
-    row()
-        .key(format!("settled-{id}"))
-        .w_full()
-        .min_h(33.0)
-        .pl(10.0)
-        .pr(12.0)
-        .py(5.0)
-        .gap(10.0)
-        .center_y()
-        .child(el().w(14.0).h(14.0).child(icon("lead", if approved { icons::CHECK } else { icons::X }, 14.0, ink)))
-        .child(text(body).font(theme::small()).color(th.text_2).truncate())
+    // A still dot, not a pulse: the card above the composer is the state that moves; a spinner here
+    // would say a run goes while the run waits on a person (`.request-wait-dot`).
+    let lead = el().w(14.0).h(14.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(th.warn));
+    let mut summary = row().key(format!("request-subject-{id}")).grow(1.0).min_w(0.0).center_y();
+    if !subject.is_empty() {
+        summary = row().key(format!("request-subject-{id}")).grow(1.0).min_w(0.0).gap(10.0).center_y()
+            .child(text("·").font(theme::small()).color(th.muted))
+            .child(text(subject).font(theme::small()).color(th.text_2).truncate().min_w(0.0).grow(1.0));
+    }
+    request_row(s, id, format!("{kind_word} · {subject}"), lead, kind_word.to_string(), th.text_2, summary, detail)
+}
+
+pub(super) fn settled_row(s: &State, id: &str, kind_word: &str, title: &str, outcome: &str, detail: &str) -> El {
+    let th = &s.theme;
+    // A refusal or abandonment wears the warn tone over the whole head and an X; every other
+    // outcome is a check in the head's ink (`RequestRow`'s tone rule).
+    let warn = awui_view::turns::request_outcome_warn(outcome);
+    let ink = if warn { th.warn } else { th.text_2 };
+    let lead = el().w(14.0).h(14.0).child(icon("lead", if warn { icons::X } else { icons::CHECK }, 14.0, ink));
+    let summary = row().key(format!("request-summary-{id}")).grow(1.0).min_w(0.0).gap(10.0).center_y()
+        .child(text("·").font(theme::small()).color(if warn { ink } else { th.muted }))
+        .child(text(title).font(theme::small()).color(ink).truncate().min_w(0.0).grow(1.0))
+        .child(text(format!("→ {outcome}")).font(rune::TextStyle::new(13.0, 600.0).lh(19.5)).color(ink).truncate().min_w(0.0));
+    request_row(s, id, format!("{kind_word} · {title} → {outcome}"), lead, kind_word.to_string(), ink, summary, detail)
 }
 
 /// The request card that stands above the composer: a still status line (the amber dot, "Waiting for

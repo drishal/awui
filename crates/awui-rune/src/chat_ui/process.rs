@@ -366,8 +366,8 @@ fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
         Step::Tool(call) => tool_row(s, t, p, call),
         Step::Thought { id, text: body, took, streaming } => thought_row(s, id, body, took.as_deref(), *streaming),
         Step::Agents { id, title, runs, .. } => agents_block(s, id, title, runs),
-        Step::Waiting { id, text: body } => waiting_row(s, id, body),
-        Step::Settled { id, text: body, approved } => settled_row(s, id, body, *approved, i),
+        Step::Waiting { id, kind_word, subject, detail, .. } => waiting_row(s, id, kind_word, subject, detail),
+        Step::Settled { id, kind_word, title, outcome, detail, .. } => settled_row(s, id, kind_word, title, outcome, detail),
         // A reply is drawn by the segmented card between its stretches; one reaching a single
         // fold (it cannot today) still reads as a reply, never as a thought.
         Step::Reply { id, text, streaming } => interim_reply(s, id, text, *streaming),

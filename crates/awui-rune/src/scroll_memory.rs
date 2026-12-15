@@ -193,8 +193,8 @@ fn same_process(a: Option<&crate::model::Process>, b: Option<&crate::model::Proc
                 && a.steps.iter().zip(&b.steps).all(|(a, b)| match (a, b) {
                     (crate::model::Step::Tool(a), crate::model::Step::Tool(b)) => same_tool(a, b),
                     (crate::model::Step::Thought { id: ai, text: at, took: ak, streaming: as_ }, crate::model::Step::Thought { id: bi, text: bt, took: bk, streaming: bs }) => ai == bi && at == bt && ak == bk && as_ == bs,
-                    (crate::model::Step::Waiting { id: ai, text: at }, crate::model::Step::Waiting { id: bi, text: bt }) => ai == bi && at == bt,
-                    (crate::model::Step::Settled { id: ai, text: at, approved: aa }, crate::model::Step::Settled { id: bi, text: bt, approved: ba }) => ai == bi && at == bt && aa == ba,
+                    (crate::model::Step::Waiting { id: ai, kind_word: ak, subject: asu, detail: ad, .. }, crate::model::Step::Waiting { id: bi, kind_word: bk, subject: bsu, detail: bd, .. }) => ai == bi && ak == bk && asu == bsu && ad == bd,
+                    (crate::model::Step::Settled { id: ai, text: _atx, kind_word: ak, title: at, outcome: ao, detail: ad, approved: aa }, crate::model::Step::Settled { id: bi, text: _btx, kind_word: bk, title: bt, outcome: bo, detail: bd, approved: ba }) => ai == bi && ak == bk && at == bt && ao == bo && ad == bd && aa == ba,
                     (crate::model::Step::Agents { id: ai, title: at, runs: ar, jobs: aj }, crate::model::Step::Agents { id: bi, title: bt, runs: br, jobs: bj }) => ai == bi && at == bt && aj == bj && same_agents(ar, br),
                     (crate::model::Step::Reply { id: ai, text: at, streaming: as_ }, crate::model::Step::Reply { id: bi, text: bt, streaming: bs }) => ai == bi && at == bt && as_ == bs,
                     (crate::model::Step::Text { id: ai, text: at }, crate::model::Step::Text { id: bi, text: bt }) => ai == bi && at == bt,

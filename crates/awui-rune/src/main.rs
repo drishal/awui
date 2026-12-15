@@ -41,6 +41,8 @@ mod chat_actions_tests;
 mod chat_thought_tests;
 #[cfg(test)]
 mod chat_interim_tests;
+#[cfg(test)]
+mod chat_request_tests;
 mod settings_rest_tests;
 mod appearance_tests;
 mod appearance_scene;
