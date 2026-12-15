@@ -139,6 +139,7 @@ pub fn step_text(s: &State, step: &ChainStep) -> String {
 
 /// A still of the paused chain in the status stack, for the parity pictures.
 pub fn scene(s: &mut State) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-1", serde_json::json!({
         "chatId": "chat-1", "harnessId": "fake", "status": "running", "title": "live",
         "items": [], "pending": [], "capabilities": {}, "config": {},
@@ -153,7 +154,7 @@ pub fn scene(s: &mut State) {
         "id": "claude", "displayName": "Claude Code", "available": true,
         "capabilities": {}, "accent": "#d97757"
     })).expect("a harness status")];
-    s.apply_session();
+    // No apply_session: the fixture's turns stay drawn under the dock, as a live chat's would.
     s.working = true;
     s.draft = rune::TextEdit::new("and one more thing after that");
     s.draft.focused = true;

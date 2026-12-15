@@ -188,7 +188,7 @@ pub fn button(s: &State) -> El {
         wrap = wrap.child(
             el()
                 .key("stash-count")
-                .absolute(15.0, -2.0)
+                .absolute(15.0, 1.0)
                 .min_w(14.0)
                 .h(14.0)
                 .px(3.0)
@@ -218,7 +218,7 @@ fn action_row(t: &Theme, key: &str, glyph: Glyph, label: &str, note: &str, enabl
         .child(icon("glyph", glyph, 14.0, t.muted))
         .child(text(label.to_string()).font(theme::body_medium_13()).color(if enabled { t.text } else { t.muted }).truncate().min_w(0.0).shrink());
     if enabled {
-        r = r.hover(t.hover()).grow(0.0).on_press(on_press);
+        r = r.hover(t.hover()).on_press(on_press);
     }
     if !note.is_empty() {
         r = r.child(el().grow(1.0)).child(text(note.to_string()).font(theme::label()).color(t.muted));
@@ -303,6 +303,22 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
                 .child(drop_btn),
         );
     }
+    // The anchored overlay sizes to its first rows and clips the rest (measured on the live
+    // tree: a 106px menu over 178px of rows), so the menu carries its rows' height whole:
+    // 6px padding top and bottom, a 2px gap between rows, 36px actions, 44px entries
+    // (two text lines in 5px padding), 30px for the empty and more rows.
+    let entry_rows = all.len().min(SHOWN);
+    let mut rows_h = 36.0 + 36.0 + 44.0 * entry_rows as f32;
+    let mut row_count = 2 + entry_rows;
+    if all.is_empty() {
+        rows_h += 30.0;
+        row_count += 1;
+    }
+    if all.len() > SHOWN {
+        rows_h += 30.0;
+        row_count += 1;
+    }
+    m = m.h(12.0 + rows_h + 2.0 * (row_count - 1) as f32);
     if all.len() > SHOWN {
         m = m.child(
             row()
@@ -343,6 +359,8 @@ pub fn scene_note(s: &mut State) {
 }
 
 fn seed(s: &mut State) {
+    // A still must not write the device's own prefs file.
+    s.prefs = crate::prefs::Prefs::memory();
     s.prefs.set_stashed(&[
         StashEntry {
             id: "s1".into(),
