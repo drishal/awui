@@ -4263,6 +4263,8 @@ fn main() {
             ("r1-start-picker", |s| { start_ui::scene(s); workspace_ui::open(s); }),
             ("r1-start-picker-hidden", |s| { start_ui::scene(s); workspace_ui::open(s); s.folders.show_hidden = true; }),
             ("r1-start-menu", |s| { start_ui::scene(s); s.open_model_picker(""); }),
+            ("r1-start-harness-menu", |s| { start_ui::scene(s); s.start.menu = Some("agent".into()); }),
+            ("r1-start-harness-menu-base16", |s| { start_ui::scene(s); base16_ocean(s); s.start.menu = Some("agent".into()); }),
             ("r1-start-base16", |s| { start_ui::scene(s); base16_ocean(s); }),
             ("r1-start-menu-base16", |s| { start_ui::scene(s); s.open_model_picker(""); base16_ocean(s); }),
             ("r1-start-images", |s| { start_ui::scene(s); start_ui::scene_images(s); }),
