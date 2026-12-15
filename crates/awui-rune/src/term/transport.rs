@@ -328,6 +328,8 @@ pub(crate) mod tests {
                 for incoming in listener.incoming() {
                     let Ok(mut socket) = incoming else { break; };
                     let request = read_request(&mut socket);
+                    // A reattach the client abandons before it writes anything (the handle is dropped mid-connect) is an empty read, not a request.
+                    if request.trim().is_empty() { continue; }
                     let method = request.split_whitespace().next().unwrap().to_string();
                     let path = request.split_whitespace().nth(1).unwrap().to_string();
                     let body = String::from_utf8_lossy(request.split_once("\r\n\r\n").map(|(_, body)| body.as_bytes()).unwrap_or_default()).into_owned();

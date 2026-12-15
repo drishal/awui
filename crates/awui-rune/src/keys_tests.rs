@@ -150,9 +150,12 @@ fn alt_up_moves_a_focused_session_in_its_hand_order_through_the_real_route() {
     assert_eq!(sent["harnessId"], "fake");
     assert_eq!(sent["workspaceId"], "ws");
     assert_eq!(sent["ids"], serde_json::json!(["b", "a", "c"]), "Beta moved above Alpha");
-    for _ in 0..60 {
+    // The reply lands on a worker thread, so wait in real time (up to 5 s), not in frames that finish in microseconds.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
         rt.frame(1.0 / 60.0);
         if rt.state.sessions.orders.contains_key("fake:ws") { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(rt.state.sessions.orders.get("fake:ws").map(|ids| ids.as_slice()), Some(["b".to_string(), "a".to_string(), "c".to_string()].as_slice()), "the server's order stands");
     server.join().unwrap();
