@@ -204,9 +204,10 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
         .child(mark(t, status));
     if titled {
         head = head.child(text(title.clone()).key("job-title").font(rune::TextStyle::new(13.0, 500.0).lh(19.5)).color(t.text).truncate().grow(1.0).min_w(0.0));
-    } else {
-        head = head.child(el().key("job-title-spacer").grow(1.0));
     }
+    // Untitled, the tally/headline itself opens the head's text column: it starts where the
+    // command and widget start (mark slot + gap past the card's left padding), with the check
+    // in that gutter, as the web's head does; a spacer after it keeps the chip at the right inset.
     if let Some(index) = counted {
         if let Some(JobBlock::Stat { items }) = blocks.get(index) {
             let mut tally = row().key("job-tally").gap(6.0).center_y();
@@ -230,6 +231,9 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
             headline = headline.child(text(label.clone()).key("job-headline-label").font(theme::label()).color(t.muted));
         }
         head = head.child(headline);
+    }
+    if !titled {
+        head = head.child(el().key("job-head-spacer").grow(1.0));
     }
     if !flat {
         head = head.child(

@@ -54,6 +54,15 @@ fn run_row_expands_to_brief_answer_model_and_transcript() {
     assert!(any_text(&elements, "Find where the server starts listening.").is_some(), "the full brief is drawn");
     assert!(any_text(&elements, "listen(port, host)").is_some(), "the answer is drawn");
     assert_eq!(by_key(&elements, "run-model").text.as_deref(), Some("fake/echo"));
+    // The opened body's labels sit on the agent chip's column, and the head's facts
+    // end on the brief box's right edge (both on the row's 12 px right inset).
+    let chip = by_key(&elements, "run-agent");
+    let label = by_key(&elements, "run-brief-label");
+    assert!((label.rect[0] - chip.rect[0]).abs() <= 1.5, "brief label starts on the chip column: label {} chip {}", label.rect[0], chip.rect[0]);
+    let meta = by_key(&elements, "run-meta");
+    let brief = by_key(&elements, "run-brief");
+    let chev = by_key(&elements, "run-fake-subagents-0-chev");
+    assert!(((meta.rect[0] + meta.rect[2]) - (brief.rect[0] + brief.rect[2] - chev.rect[2] - 8.0)).abs() <= 2.0, "facts end one chevron slot inside the brief box's right edge");
     let button = by_key(&elements, "btn-run-0-transcript");
     assert_eq!(button.label.as_deref(), Some("Open transcript"));
 
@@ -170,6 +179,11 @@ fn at_phone_width_the_done_count_and_facts_drop_under_their_rows() {
     let task = by_key(&elements, "run-task");
     let facts = by_key(&elements, "run-facts-line");
     assert!(facts.rect[1] >= task.rect[1] + task.rect[3] - 1.0, "the run facts sit under the task at 390");
+    // The facts start on the chip/brief column, not right-aligned under the chevron.
+    let facts_text = by_key(&elements, "run-meta");
+    let chip = by_key(&elements, "run-agent");
+    assert!((facts_text.rect[0] - chip.rect[0]).abs() <= 1.5, "facts start on the chip column: facts {} chip {}", facts_text.rect[0], chip.rect[0]);
+    assert!(facts_text.rect[0] + facts_text.rect[2] <= 390.0 - 12.0 + 1.5, "facts ellipsise inside the right inset");
     // Nothing runs past the phone width.
     for element in &elements {
         assert!(element.rect[0] + element.rect[2] <= 392.0, "no overflow past 390: {:?} {:?}", element.key, element.rect);

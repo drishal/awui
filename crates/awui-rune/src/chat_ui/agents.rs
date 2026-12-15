@@ -205,8 +205,10 @@ pub(super) fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) 
                 .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle); });
             let mut run_row = col().key(format!("run-{i}")).w_full().pl(10.0).pr(12.0).hover(th.hover()).child(head);
             if phone && !facts.is_empty() {
-                run_row = run_row.child(row().key("run-facts-line").w_full().justify_end().pb(5.0)
-                    .child(text(facts).key("run-meta").font(theme::mono_small()).color(th.muted)));
+                // Under the task, starting on the chip/brief column (the row's 24 px past its
+                // own inset, where the opened body sits) and ellipsising inside the right inset.
+                run_row = run_row.child(row().key("run-facts-line").w_full().pl(24.0).pb(5.0)
+                    .child(text(facts).key("run-meta").font(theme::mono_small()).color(th.muted).truncate().grow(1.0).min_w(0.0)));
             }
             // The second line only when the link is not plain, under the name chip (past the glyph's 14 px and the 10 px gap).
             if let Some(line) = run.computer.as_ref().and_then(|(name, link)| awui_view::computers::run_line(name, *link)) {

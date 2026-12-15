@@ -82,6 +82,7 @@ fn a_wait_shows_its_job_flat_in_its_body() {
     assert!(!any_key(&elements, "job-id"), "a flat card hides its id chip");
     assert!(!any_key(&elements, "job-meter-track"), "a flat card repeats no bar");
     assert!(!any_key(&elements, "job-command"), "a flat card shows no command line");
+    assert_eq!(by_key(&elements, "job-time").text.as_deref(), Some("4s"), "the flat head keeps its clock");
     assert!(!any_key(&elements, "job-widget"), "a flat card shows no widget");
     // The wait's own output is not repeated under its jobs.
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Job bg_1 completed")), "the body is the jobs, not the output echo");
@@ -90,6 +91,8 @@ fn a_wait_shows_its_job_flat_in_its_body() {
 #[test]
 fn the_context_job_row_opens_the_full_card() {
     let mut s = state();
+    // Close the wait in the thread: its flat card would stand in for these keys.
+    s.open.remove("call-call-wait");
     s.ctx_open = true;
     s.open.insert("ctx-job-bg_1".to_string());
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1800.0), rune::Env::new(true, 1.0));
@@ -102,7 +105,19 @@ fn the_context_job_row_opens_the_full_card() {
     // Full: id chip, command under the title, clock from its stated duration.
     assert!(any_key(&elements, "job-id"), "the full card shows its id");
     assert_eq!(by_key(&elements, "job-command-label").text.as_deref(), Some("npm run test:e2e:fast"));
-    assert_eq!(by_key(&elements, "job-time").text.as_deref(), Some("4s"));
+    assert!(!any_key(&elements, "job-time"), "the panel row above already carries the duration");
+    // One text column: mark in the gutter, then tally, command and meter on the same left edge,
+    // and the id chip inside the card's right inset.
+    let tally = by_key(&elements, "job-tally");
+    let command_row = by_key(&elements, "job-command");
+    let meter = by_key(&elements, "job-meter-track");
+    // The web's 22 px progress column: head text, command line and meter all start there
+    // (the command's own "$" glyph sits inside its 22 px, before its label).
+    assert!((tally.rect[0] - meter.rect[0]).abs() <= 1.5, "tally starts on the meter column: tally {} meter {}", tally.rect[0], meter.rect[0]);
+    assert!((tally.rect[0] - (command_row.rect[0] + 22.0)).abs() <= 1.5, "tally starts on the command column: tally {} command {}", tally.rect[0], command_row.rect[0] + 22.0);
+    let chip = by_key(&elements, "job-id");
+    let card = by_key(&elements, "job-card");
+    assert!(chip.rect[0] + chip.rect[2] <= card.rect[0] + card.rect[2] - 11.0, "id chip inside the right inset: chip right {} card right {}", chip.rect[0] + chip.rect[2], card.rect[0] + card.rect[2]);
     // Counted: the tally says the counts once — no stat pills, no stage sentence under it.
     assert!(any_key(&elements, "job-tally"), "the tally is in the head");
     assert!(!any_key(&elements, "job-stat-0"), "the counted stat pills are not drawn again");
@@ -125,15 +140,15 @@ fn the_context_job_row_opens_the_full_card() {
     assert_eq!(by_key(&elements, "job-cell-0").fill, rt.state.theme.ok);
     assert!(any_key(&elements, "job-cell-11"), "all twelve cells draw");
     // The widget sits on the card's 22 px progress column, its labels aligned with the command.
-    let command = by_key(&elements, "job-command");
     let widget = by_key(&elements, "job-widget");
-    assert!((widget.rect[0] - command.rect[0]).abs() <= 1.0, "widget and command share their column");
-    assert!(widget.rect[1] >= command.rect[1] + command.rect[3] - 1.0, "the widget follows the command");
+    assert!((widget.rect[0] - command_row.rect[0]).abs() <= 1.0, "widget and command share their column");
+    assert!(widget.rect[1] >= command_row.rect[1] + command_row.rect[3] - 1.0, "the widget follows the command");
 }
 
 #[test]
 fn a_full_card_keeps_its_columns_at_phone_width() {
     let mut s = state();
+    s.open.remove("call-call-wait");
     s.ctx_open = true;
     s.open.insert("ctx-job-bg_1".to_string());
     let mut rt = Runtime::new(s, crate::view, (390.0, 1800.0), rune::Env::new(true, 1.0));
@@ -145,8 +160,14 @@ fn a_full_card_keeps_its_columns_at_phone_width() {
         assert!(element.rect[0] + element.rect[2] <= 392.0, "no job element overflows 390: {:?} {:?}", element.key, element.rect);
         assert!(element.rect[0] >= 0.0, "no job element starts off-screen: {:?} {:?}", element.key, element.rect);
     }
-    // The title ellipsises as one text rather than pushing the tally out.
-    let title = by_key(&elements, "job-title");
+    // The same one text column at 390: tally, command and meter share their left edge,
+    // and the id chip stays inside the card's right inset.
     let tally = by_key(&elements, "job-tally");
-    assert!(title.rect[0] + title.rect[2] <= tally.rect[0] + 1.0, "title ends before the tally");
+    let command_row = by_key(&elements, "job-command");
+    let meter = by_key(&elements, "job-meter-track");
+    assert!((tally.rect[0] - meter.rect[0]).abs() <= 1.5, "tally starts on the meter column at 390: tally {} meter {}", tally.rect[0], meter.rect[0]);
+    assert!((tally.rect[0] - (command_row.rect[0] + 22.0)).abs() <= 1.5, "tally starts on the command column at 390");
+    let chip = by_key(&elements, "job-id");
+    let card = by_key(&elements, "job-card");
+    assert!(chip.rect[0] + chip.rect[2] <= card.rect[0] + card.rect[2] - 11.0, "id chip inside the right inset at 390");
 }
