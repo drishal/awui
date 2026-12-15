@@ -2,30 +2,8 @@
 //! for, whether this exact version is trusted, and the one button that runs its setup command. An untrusted file
 //! never offers to run anything, and a changed file asks again. Reading and trusting the file stay server-side.
 
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-
-/// The pure settings of `awui.yml` that the picker reads (`ProjectConfigStatus.config`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProjectConfigSettings {
-    pub base: Option<String>,
-    pub shared: Option<Vec<String>>,
-    pub setup: Option<String>,
-    pub skills: Option<BTreeMap<String, String>>,
-}
-
-/// A project's checked-in config status (`ProjectConfigStatus`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectConfigStatus {
-    pub file: String,
-    pub hash: String,
-    pub trusted: bool,
-    pub config: ProjectConfigSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
-}
+/// The file's status and settings as the server sends them, shared with the wire contract (one definition).
+pub use awui_api::worktree::{ProjectConfigSettings, ProjectConfigStatus};
 
 /// What the file asks for, in one line; null when it asks for nothing awui can act on (`projectConfigWants`).
 pub fn project_config_wants(status: &ProjectConfigStatus) -> Option<String> {

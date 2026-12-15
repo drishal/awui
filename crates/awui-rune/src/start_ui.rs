@@ -75,6 +75,16 @@ pub fn scene(s: &mut State) {
     s.start.permission = s.start.catalog.default_permission_mode.clone();
 }
 
+/// Two attached images on the start composer: the chips, the image tags in the draft, and a live Send.
+pub fn scene_images(s: &mut State) {
+    scene(s);
+    let mut draft = TextEdit::new("Compare these two screenshots");
+    draft.set_caret(draft.text.len());
+    s.draft = draft;
+    crate::composer_images::add_image_from_bytes(s, "image/png", b"png-bytes", Some(4.0), Some(2.0));
+    crate::composer_images::add_image_from_bytes(s, "image/jpeg", b"jpeg-bytes", Some(8.0), Some(6.0));
+}
+
 /// A fresh screen with the folder missing: it stands out instead of quietly sending nowhere.
 pub fn folderless(s: &mut State) {
     scene(s);

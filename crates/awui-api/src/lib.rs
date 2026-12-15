@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod endpoints;
+pub mod worktree;
 pub mod invite;
 pub mod computers;
 pub mod mcp_inventory;

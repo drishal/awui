@@ -244,6 +244,42 @@ impl Client {
         self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))
     }
 
+    /// The project's managed Git checkouts; only folders that still exist are listed.
+    pub fn worktrees(&self, workspace_id: &str) -> Result<Vec<api::worktree::WorktreeInfo>, ClientError> {
+        Ok(self.decode::<api::worktree::WorktreeList>(self.execute(api::worktree::worktrees(workspace_id), None))?.worktrees)
+    }
+
+    /// Create one managed checkout. The key is stable for one name-and-base attempt, so a retried press cannot
+    /// create a second tree.
+    pub fn create_worktree(&self, workspace_id: &str, name: &str, base: &str, setup: bool, key: Option<&str>) -> Result<api::worktree::WorktreeCreated, ClientError> {
+        self.decode(self.execute(api::worktree::create_worktree(workspace_id, name, base, setup)?, key))
+    }
+
+    /// Run the project's trusted `awui.yml` setup command in one of its own checkouts.
+    pub fn setup_worktree(&self, workspace_id: &str, tree_id: &str) -> Result<api::worktree::RunResult, ClientError> {
+        self.decode(self.execute(api::worktree::setup_worktree(workspace_id, tree_id)?, None))
+    }
+
+    /// Remove one managed checkout; the server refuses a dirty tree and says why.
+    pub fn prune_worktree(&self, workspace_id: &str, tree_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::worktree::prune_worktree(workspace_id, tree_id), None))
+    }
+
+    /// Check out an existing pull request's head into a new managed tree, looked up by number server-side.
+    pub fn checkout_pr(&self, workspace_id: &str, pr: u32, name: &str) -> Result<api::worktree::WorktreeCreated, ClientError> {
+        self.decode(self.execute(api::worktree::checkout_pr(workspace_id, pr, name)?, None))
+    }
+
+    /// The project's checked-in `awui.yml` status, or `None` when it has none.
+    pub fn project_config(&self, workspace_id: &str) -> Result<Option<api::worktree::ProjectConfigStatus>, ClientError> {
+        Ok(self.decode::<api::worktree::ProjectConfigReply>(self.execute(api::worktree::project_config(workspace_id), None))?.config)
+    }
+
+    /// Trust one exact version of the project's `awui.yml`, named by the hash the picker was shown.
+    pub fn trust_project_config(&self, workspace_id: &str, hash: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::worktree::trust_project_config(workspace_id, hash)?, None))
+    }
+
     /// A chat's harness-provided slash commands; merging with awui's own is the client's view model.
     pub fn chat_commands(&self, chat_id: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::chat_commands(chat_id), None))
