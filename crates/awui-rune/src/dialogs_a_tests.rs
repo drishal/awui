@@ -185,6 +185,195 @@ fn pair_phone_open_reads_the_bootstrap_pairing_urls() {
     drop(server);
 }
 
+/// A loopback stand-in for the marks and limits routes: records every POST (path, body) and answers a
+/// full limit window resetting two hours from the read.
+fn marks_server() -> (String, std::sync::mpsc::Receiver<(String, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+    std::thread::spawn(move || {
+        loop {
+            let Ok((mut socket, _)) = listener.accept() else { return };
+            let request = crate::tests::request(&mut socket);
+            let mut parts = request.splitn(2, "\r\n\r\n");
+            let head = parts.next().unwrap_or_default().to_string();
+            let body = parts.next().unwrap_or_default().to_string();
+            let path = head.split_whitespace().nth(1).unwrap_or_default().to_string();
+            let reply = if path == "/api/sessions/marks/bulk" {
+                let _ = tx.send((path.clone(), body.clone()));
+                let ids: Vec<String> = serde_json::from_str::<serde_json::Value>(&body).ok()
+                    .and_then(|v| v.get("ids").and_then(|ids| ids.as_array()).map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect()))
+                    .unwrap_or_default();
+                serde_json::to_string(&ids.iter().map(|id| (id.clone(), serde_json::json!({}))).collect::<std::collections::BTreeMap<_, _>>()).unwrap()
+            } else if path == "/api/sessions/marks" {
+                let _ = tx.send((path.clone(), body.clone()));
+                "{}".into()
+            } else if path == "/api/limits" {
+                let reset = crate::wall_ms() + 7_200_000.0;
+                serde_json::json!({"accounts":[{"id":"acc","source":"claude","provider":"claude","limited":true,"at":reset,"windows":[{"label":"7 days","used":0.995,"resetsAt":reset}]}],"errors":[]}).to_string()
+            } else {
+                "{}".into()
+            };
+            let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes());
+        }
+    });
+    (base, rx)
+}
+
+fn listed_state(base: String) -> State {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    s.base = Some(base);
+    s.nav.harness = "fake".into();
+    s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/tmp/demo".into(), name: "demo".into(), direnv: None }];
+    let at = |id: &str, title: &str, time: &str| awui_view::session_groups::ProjectSession {
+        id: id.into(), harness_id: "fake".into(), workspace_id: "ws".into(), title: title.into(), updated_at: Some(time.into()), ..Default::default()
+    };
+    s.sessions.sessions = vec![at("a", "Alpha", "2026-12-13T10:00:00Z"), at("b", "Beta", "2026-12-13T09:00:00Z"), at("c", "Gamma", "2026-12-13T08:00:00Z")];
+    s.apply_listing(&s.sessions.clone());
+    s
+}
+
+fn open_row_menu(rt: &mut Runtime<State>, title: &str) {
+    let index = rt.state.rows.iter().position(|row| row.title == title).unwrap_or_else(|| panic!("no row {title}"));
+    rt.update(|s, _tx| s.nav.row_menu = Some(index));
+    settle(rt, 6);
+}
+
+fn next_request(rx: &std::sync::mpsc::Receiver<(String, String)>) -> (String, serde_json::Value) {
+    let (path, body) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("a marks request arrived");
+    (path, serde_json::from_str(&body).expect("the request body is JSON"))
+}
+
+#[test]
+fn snooze_preset_sends_the_hour_through_the_marks_route() {
+    let (base, rx) = marks_server();
+    let mut rt = runtime(listed_state(base));
+    open_row_menu(&mut rt, "Beta");
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Snooze")), "the Snooze disclosure draws");
+    assert!(rt.elements().iter().all(|e| e.label.as_deref() != Some("Snooze for a day")), "the old one-day toggle is gone");
+    let before = crate::wall_ms();
+    let disclosure = by_label(&rt, "Snooze");
+    click(&mut rt, &disclosure);
+    for label in ["For an hour", "Until tomorrow", "Until next week", "Until a time…"] {
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some(label)), "the fold draws {label}");
+    }
+    let preset = by_label(&rt, "For an hour");
+    click(&mut rt, &preset);
+    let (path, sent) = next_request(&rx);
+    assert_eq!(path, "/api/sessions/marks");
+    assert_eq!(sent["sessionId"], "b");
+    let until = sent["snoozedUntil"].as_i64().expect("snoozedUntil set");
+    assert!((until as f64 - before - 3_600_000.0).abs() < 10_000.0, "snoozed an hour out: {until} from {before}");
+    assert!(rt.state.nav.row_menu.is_none(), "the menu closes on the pick");
+}
+
+#[test]
+fn snooze_until_the_limit_resets_sends_the_reset_plus_twenty_seconds() {
+    let (base, rx) = marks_server();
+    let mut rt = runtime(listed_state(base));
+    open_row_menu(&mut rt, "Beta");
+    let before = crate::wall_ms();
+    let disclosure = by_label(&rt, "Snooze");
+    click(&mut rt, &disclosure);
+    // The limits read lands behind the fold; wait for its row.
+    let mut row = None;
+    for _ in 0..80 {
+        settle(&mut rt, 2);
+        if let Some(el) = rt.elements().iter().find(|e| e.label.as_deref() == Some("Until the limit resets")).cloned() { row = Some(el); break; }
+    }
+    let row = row.expect("the limit-reset row draws once /api/limits answers");
+    click(&mut rt, &row);
+    let (_path, sent) = next_request(&rx);
+    let until = sent["snoozedUntil"].as_i64().expect("snoozedUntil set");
+    let expected = before + 7_200_000.0 + 20_000.0;
+    assert!((until as f64 - expected).abs() < 15_000.0, "until the reset plus 20 s: {until} vs {expected}");
+}
+
+#[test]
+fn wake_now_is_the_inverse_of_snoozing() {
+    let (base, rx) = marks_server();
+    let mut s = listed_state(base);
+    s.prefs.set_flag("inboxSnoozedOpen", true);
+    s.prefs.set_flag("classicSnoozed", true);
+    s.sessions.sessions.iter_mut().find(|session| session.id == "b").unwrap().snoozed_until = Some((crate::wall_ms() + 3_600_000.0) as i64);
+    s.apply_listing(&s.sessions.clone());
+    let mut rt = runtime(s);
+    open_row_menu(&mut rt, "Beta");
+    assert!(rt.elements().iter().all(|e| e.label.as_deref() != Some("Snooze")), "a snoozed row shows no fold");
+    let wake = by_label(&rt, "Wake now");
+    click(&mut rt, &wake);
+    let (path, sent) = next_request(&rx);
+    assert_eq!(path, "/api/sessions/marks");
+    assert_eq!(sent["sessionId"], "b");
+    assert!(sent["snoozedUntil"].is_null(), "wake clears snoozedUntil: {sent}");
+}
+
+#[test]
+fn custom_snooze_dialog_refuses_the_past_and_sends_a_future_time() {
+    let (base, rx) = marks_server();
+    let mut rt = runtime(listed_state(base));
+    open_row_menu(&mut rt, "Beta");
+    let disclosure = by_label(&rt, "Snooze");
+    click(&mut rt, &disclosure);
+    let custom = by_label(&rt, "Until a time…");
+    click(&mut rt, &custom);
+    assert_eq!(rt.state.nav.snooze_dialog.as_deref(), Some("b"), "the dialog opens for Beta");
+    let _ = by_key(&rt, "snooze-until-room");
+    // Geometry: label, field and hint share the body's left edge; buttons share one height at the right.
+    let room = by_key(&rt, "snooze-until-room");
+    let label = by_text(&rt, "Wake it at");
+    let field = by_key(&rt, "snooze-input");
+    assert!((label.rect[0] - field.rect[0]).abs() < 1.0, "label and field share a left edge ({} vs {})", label.rect[0], field.rect[0]);
+    assert!(field.rect[0] >= room.rect[0] + 12.0 && field.rect[0] + field.rect[2] <= room.rect[0] + room.rect[2] - 12.0 + 0.5, "the field clears the card insets: {:?}", field.rect);
+    // A past time refuses in place and sends nothing.
+    rt.update(|s, _tx| s.nav.snooze_value = TextEdit::new("2020-01-01T09:00"));
+    settle(&mut rt, 3);
+    let go = by_key(&rt, "snooze-go");
+    click(&mut rt, &go);
+    assert_eq!(rt.state.nav.snooze_error.as_deref(), Some("Pick a time in the future"), "the past refuses in the dialog's words");
+    assert!(rt.state.nav.snooze_dialog.is_some(), "the dialog stays open on the refusal");
+    assert!(rx.try_recv().is_err(), "nothing was sent for the past time");
+    // A future time goes through the marks route at that instant.
+    rt.update(|s, _tx| s.nav.snooze_value = TextEdit::new("2999-01-01T09:00"));
+    settle(&mut rt, 3);
+    let go = by_key(&rt, "snooze-go");
+    click(&mut rt, &go);
+    let (path, sent) = next_request(&rx);
+    assert_eq!(path, "/api/sessions/marks");
+    let expected = awui_view::session_groups::snooze_input_at("2999-01-01T09:00", crate::wall_ms(), crate::local_offset_ms()).unwrap();
+    assert_eq!(sent["snoozedUntil"].as_i64(), Some(expected), "the picked instant is sent");
+    assert!(rt.state.nav.snooze_dialog.is_none(), "the dialog closes on the pick");
+}
+
+#[test]
+fn bulk_bar_pins_and_snoozes_an_hour_through_the_bulk_route() {
+    let (base, rx) = marks_server();
+    let mut s = listed_state(base);
+    s.nav.selecting = true;
+    s.nav.selection = ["a".to_string(), "b".to_string()].into_iter().collect();
+    let mut rt = runtime(s);
+    let pin = by_label(&rt, "Pin");
+    let before = crate::wall_ms();
+    click(&mut rt, &pin);
+    let (path, sent) = next_request(&rx);
+    assert_eq!(path, "/api/sessions/marks/bulk");
+    assert_eq!(sent["pinned"], true, "bulk Pin sets pinned: {sent}");
+    let ids: Vec<&str> = sent["ids"].as_array().unwrap().iter().filter_map(|i| i.as_str()).collect();
+    assert!(ids.contains(&"a") && ids.contains(&"b"), "both selected sessions are marked: {ids:?}");
+    // Re-select and snooze an hour.
+    rt.update(|s, _tx| { s.nav.selecting = true; s.nav.selection = ["a".to_string(), "b".to_string()].into_iter().collect(); });
+    settle(&mut rt, 4);
+    let snooze = by_label(&rt, "Snooze an hour");
+    click(&mut rt, &snooze);
+    let (path, sent) = next_request(&rx);
+    assert_eq!(path, "/api/sessions/marks/bulk");
+    let until = sent["snoozedUntil"].as_i64().expect("snoozedUntil set");
+    assert!((until as f64 - before - 3_600_000.0).abs() < 15_000.0, "bulk snooze is one hour: {until}");
+}
+
 #[test]
 fn bootstrap_pairing_field_parses_and_defaults() {
     let boot: awui_api::Bootstrap = serde_json::from_str(r#"{"version":"1","build":"b","auth":{"mode":"local","username":null,"remoteEnabled":false},"pairing":{"urls":["http://x:4783"]}}"#).unwrap();

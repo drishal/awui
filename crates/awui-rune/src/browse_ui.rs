@@ -93,7 +93,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
         ("new-tab", "Open in new tab", icons::NEW_TAB),
         ("pin", if pinned { "Unpin" } else { "Pin" }, icons::PIN),
         ("settle", if settled { "Unsettle" } else { "Settle" }, icons::CHECK),
-        ("snooze", if snoozed { "Wake" } else { "Snooze for a day" }, icons::CLOCK),
+        ("snooze", if snoozed { "Wake now" } else { "Snooze" }, icons::CLOCK),
         ("unread", if unread { "Mark read" } else { "Mark unread" }, icons::EYE),
         ("archive", if archived { "Unarchive" } else { "Archive" }, icons::ARCHIVE),
         ("up", "Move up", icons::ARROW_UP),
@@ -101,21 +101,51 @@ pub fn row_actions(s: &State, index: usize) -> El {
         ("resume", "Copy resume command", icons::COPY),
         ("select", "Select sessions", icons::CHECK_SQUARE),
     ];
+    // The snooze fold rides under its row (the web's `Snooze` disclosure): presets, the limit reset
+    // once read, and the custom dialog's "Until a time…". A snoozed row trades the fold for Wake now.
+    let snooze_fold_open = !snoozed && s.nav.snooze_open_for.as_deref() == Some(session.id.as_str());
     for (action, name, glyph) in actions {
         let index_of = index;
         let id = entry.id.clone();
         let owned_session = session.clone();
-        list = list.child(row().key(format!("row-{action}-{index}")).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { t.card() }).role("menuitem").label(if busy { format!("{name}; waiting for server") } else { name.to_string() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
+        let mut menu_row = row().key(format!("row-{action}-{index}")).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { t.card() }).role("menuitem").label(if busy { format!("{name}; waiting for server") } else { name.to_string() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
             if s.nav.busy_ids.contains(&id) { return; }
             match action {
                 "new-tab" => { s.nav.row_menu = None; session_nav::retain_tab(s, &owned_session); s.open_row(index_of); }
                 "resume" => session_nav::resume(s, index_of),
                 "select" => { s.nav.row_menu = None; s.nav.selecting = true; s.nav.selection.insert(id.clone()); },
+                "snooze" if snoozed => session_nav::wake(s, &id),
+                "snooze" => {
+                    if s.nav.snooze_open_for.as_deref() == Some(id.as_str()) { s.nav.snooze_open_for = None; }
+                    else { session_nav::fetch_snooze_limit(s); s.nav.snooze_open_for = Some(id.clone()); }
+                }
                 "up" => session_nav::order(s, index_of, true),
                 "down" => session_nav::order(s, index_of, false),
                 _ => session_nav::mark(s, vec![id.clone()], action),
             }
-        }).child(icon("action-mark", glyph, 14.0, t.muted)).child(text(if busy { format!("{name}…") } else { name.to_string() }).font(theme::small()).color(t.text)));
+        }).child(icon("action-mark", glyph, 14.0, t.muted)).child(text(if busy { format!("{name}…") } else { name.to_string() }).font(theme::small()).color(t.text));
+        if action == "snooze" && !snoozed {
+            menu_row = menu_row.child(el().grow(1.0)).child(icon("snooze-chevron", if snooze_fold_open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, t.muted));
+        }
+        list = list.child(menu_row);
+        if action == "snooze" && snooze_fold_open {
+            let mut choices: Vec<(String, Option<i64>)> = Vec::new();
+            if let Some(reset) = s.nav.snooze_reset { choices.push(("Until the limit resets".into(), Some(reset + 20_000))); }
+            for option in awui_view::session_groups::snooze_options(crate::wall_ms(), crate::local_offset_ms()) {
+                choices.push((option.label, Some(option.until)));
+            }
+            choices.push(("Until a time…".into(), None));
+            for (choice_index, (label, until)) in choices.into_iter().enumerate() {
+                let id = entry.id.clone();
+                list = list.child(row().key(format!("row-snooze-choice-{choice_index}-{index}")).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { t.card() }).role("menuitem").label(if busy { format!("{label}; waiting for server") } else { label.clone() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
+                    if s.nav.busy_ids.contains(&id) { return; }
+                    match until {
+                        Some(at) => session_nav::snooze_until(s, &id, at),
+                        None => session_nav::open_snooze_until(s, &id),
+                    }
+                }).child(el().size(14.0, 14.0)).child(text(label).font(theme::small()).color(t.text)));
+            }
+        }
     }
     rune_kit::popover::anchored(&s.kit, list, &format!("session-menu-anchor-{index}"), rune_kit::Placement::RightStart, 8.0)
 }
@@ -156,6 +186,7 @@ pub fn bulk_bar(s: &State) -> Option<El> {
     let action = |key: &'static str, name: &'static str, press: fn(&mut State)| row().key(key).h(28.0).px(10.0).radius(14.0).center_y().role("button").label(name).focusable(true).fill(t.hover()).hover(t.active()).motion(theme::SPRING).on_press(press).child(text(name).font(theme::label()).color(t.text));
     Some(row().key("session-bulk-bar").w_full().h(44.0).px(12.0).gap(4.0).center_y().radius(12.0).role("toolbar").label(format!("{count} sessions selected")).fill(t.surface_2).child(text(format!("{count} selected")).font(theme::label()).color(t.text).grow(1.0))
         .child(action("bulk-read", "Read", |s| session_nav::bulk_mark_read(s)))
-        .child(action("bulk-snooze", "Snooze", |s| session_nav::mark_selected(s, "snooze")))
+        .child(action("bulk-pin", "Pin", |s| session_nav::mark_selected(s, "pin")))
+        .child(action("bulk-snooze", "Snooze an hour", |s| session_nav::mark_selected(s, "snooze-hour")))
         .child(action("bulk-archive", "Archive", |s| session_nav::mark_selected(s, "archive"))))
 }

@@ -285,6 +285,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if let Some(face) = crate::pair_phone_ui::dialog(s, cx.window_size()) {
         frame = frame.child(face);
     }
+    if let Some(face) = crate::snooze_ui::dialog(s, cx.window_size()) {
+        frame = frame.child(face);
+    }
     if let Some(details) = crate::context_details::dialog_ui(s, cx.window_size()) { frame = frame.child(details); }
     if s.folders.open {
         frame = frame.child(crate::workspace_ui::dialog(s, cx.window_size()));
