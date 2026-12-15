@@ -377,6 +377,13 @@ pub fn render_preview(chat_id: &str, render_id: &str, theme: &Value) -> Result<R
     Req::json(Method::Post, format!("/api/chats/{}/html-render/{}/preview", path_segment(chat_id), path_segment(render_id)), &json!({"theme":theme,"appearance":theme.get("appearance").and_then(Value::as_str).unwrap_or("dark")}))
 }
 
+/// Pin one of this chat's rendered pages to a bot or room (`POST /api/pages`, `pinPageSchema`).
+/// The server opens the existing page when the render is already a version of it.
+pub fn pin_page(owner_kind: &str, owner_id: &str, chat_id: &str, render_id: &str) -> Result<Req, ApiError> {
+    if !matches!(owner_kind, "bot" | "room") { return Err(ApiError::Decode("unknown page owner".into())); }
+    Req::json(Method::Post, "/api/pages".to_string(), &json!({"owner":{"kind":owner_kind,"id":owner_id},"chatId":chat_id,"renderId":render_id}))
+}
+
 /// A chat's pinned review comments.
 pub fn review_threads(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/review-threads", path_segment(chat_id))) }
 /// Pin a comment at a changed line detected by the shared review rules.
