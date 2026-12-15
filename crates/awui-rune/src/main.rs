@@ -416,6 +416,8 @@ struct State {
     sidebar_collapsed: bool,
     /// A deliberate narrow reopen lasts only until the next window-media transition.
     opened_while_narrow: bool,
+    /// The phone drawer (`drawerOpen` in App.tsx): never persisted, closed by default.
+    drawer_open: bool,
     /// The last window-media auto-fold state, to reset `opened_while_narrow` on a breakpoint crossing.
     sidebar_auto_range: Option<bool>,
     /// Expanded sidebar width, saved per browser after an intentional resize (`None` uses the 292 px default).
@@ -741,6 +743,7 @@ impl State {
             sidebar_pref: None,
             sidebar_collapsed: false,
             opened_while_narrow: false,
+            drawer_open: false,
             sidebar_auto_range: None,
             sidebar_width: None,
             done_limit: unified_sidebar::DONE_PAGE,
@@ -4943,6 +4946,38 @@ fn main() {
             ("rail", |s| {
                 s.load_fixture("rich");
                 s.sidebar_pref = Some(false);
+            }),
+            ("layout-rail", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.prefs = prefs::Prefs::memory();
+                s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
+                s.inbox = inbox::inbox(&s.sessions, wall_ms());
+                s.rows = s.inbox.rows.clone();
+                s.sidebar_pref = None;
+                s.sidebar_collapsed = false;
+                s.sidebar_width = None;
+                s.opened_while_narrow = false;
+                s.sidebar_anim = None;
+                s.autocollapse = true;
+            }),
+            ("layout-work", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.prefs = prefs::Prefs::memory();
+                s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
+                s.inbox = inbox::inbox(&s.sessions, wall_ms());
+                s.rows = s.inbox.rows.clone();
+                s.sidebar_pref = Some(true);
+                s.ctx_open = true;
+                s.work = context_ui::sample_work();
+            }),
+            ("layout-terminal", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.prefs = prefs::Prefs::memory();
+                s.sessions = inbox::demo_overview(&crate::feed::inbox(12), wall_ms());
+                s.inbox = inbox::inbox(&s.sessions, wall_ms());
+                s.rows = s.inbox.rows.clone();
+                s.sidebar_pref = Some(true);
+                s.open_terminal();
             }),
             ("sheet", |s| {
                 s.load_fixture("rich");

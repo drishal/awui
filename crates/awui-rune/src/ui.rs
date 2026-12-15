@@ -68,8 +68,8 @@ pub(crate) fn set_window_width(width: f32) {
 /// Whether the sidebar is on screen now: a scene's override, else the web's saved choice and auto-fold range.
 pub(crate) fn sidebar_shown_at(s: &State, window_w: f32) -> bool {
     if let Some(pref) = s.sidebar_pref { return pref; }
-    // Phones keep the drawer's own default; the web's auto-fold range begins at 820 px.
-    if window_w < NARROW_W { return !s.autocollapse; }
+    // A phone's sidebar is a drawer opened by the header's menu button (never the auto-fold setting).
+    if window_w < NARROW_W { return s.drawer_open; }
     let (auto_range, _) = awui_view::sidebar_layout::responsive_sidebar_widths(window_w as f64);
     !s.sidebar_collapsed && !(auto_range && s.autocollapse && !s.opened_while_narrow)
 }
@@ -383,7 +383,7 @@ fn sidebar_sheet(s: &State, shown: bool, window_w: f32) -> El {
                 .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
                 .transition(Transition::opacity())
                 .transition_motion(theme::ENTER, theme::LEAVE)
-                .on_press(|s: &mut State| s.sidebar_pref = Some(false)),
+                .on_press(|s: &mut State, tx: &mut rune::Tx| { s.drawer_open = false; s.sidebar_pref = None; tx.return_focus("drawer-open", true); }),
         );
     }
     layer.child(sheet)
@@ -703,11 +703,17 @@ fn expand_button(s: &State, t: &Theme) -> Option<El> {
     crate::ui::header_expand(s).then(|| icon_button("header-expand-sidebar", icons::SIDEBAR, "Expand sidebar", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx)))
 }
 
+/// A phone's drawer opener (`App.tsx`: `.drawer-open`, under 820 px only).
+fn drawer_button(s: &State, t: &Theme) -> Option<El> {
+    crate::ui::narrow().then(|| icon_button("drawer-open", icons::MENU, "Open menu", t.muted, t).on_press(|s: &mut State| s.drawer_open = true))
+}
+
 /// The breadcrumb header: the project, the session's name, its state and the toolbar.
 fn chat_header(s: &State) -> El {
     let t = &s.theme;
     if s.session.is_none() && s.opening.is_none() && s.turns.is_empty() {
         let mut head = row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y();
+        if let Some(button) = drawer_button(s, t) { head = head.child(button); }
         if let Some(button) = expand_button(s, t) { head = head.child(button); }
         return head.child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
     }
@@ -777,6 +783,7 @@ fn chat_header(s: &State) -> El {
         // streaming cap (measured in folds_settle_on_the_webs_clock) — a node identity parity
         // quirk upstream, worked around here until it is fixed there.
         .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)));
+    if let Some(button) = drawer_button(s, t) { head = head.child(button); }
     if let Some(button) = expand_button(s, t) { head = head.child(button); }
     head.child(crumb)
         .child(el().grow(1.0))

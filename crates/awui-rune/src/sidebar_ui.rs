@@ -97,7 +97,11 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .child(if s.team.sidebar { team_back(s) } else { agent_chip(s) })
         .child(el().grow(1.0))
         .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
-        .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse sidebar", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx)));
+        .child(if crate::ui::narrow() {
+            icon_button("drawer-close", icons::X, "Close menu", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| { s.drawer_open = false; s.sidebar_pref = None; tx.return_focus("drawer-open", true); })
+        } else {
+            icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse sidebar", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx))
+        });
 
     // Unified sessions (Settings → This device) replaces the grouped navigation with the one
 

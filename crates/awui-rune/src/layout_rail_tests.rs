@@ -173,6 +173,23 @@ fn sidebar_drag_persists_per_device_and_keyboard_resets() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+#[test]
+fn phone_drawer_opens_from_the_header_and_closes_back() {
+    let mut rt = runtime(sidebar_state(prefs::Prefs::memory()), 390.0, 844.0);
+    frame(&mut rt, 3);
+    assert!(!has_key(&rt, "sidebar-head"), "a phone starts with its drawer closed");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("drawer-open") && e.label.as_deref() == Some("Open menu") && !e.exiting), "the header keeps the menu button");
+    rt.click_by_role("button", "Open menu");
+    frame(&mut rt, 3);
+    assert!(has_key(&rt, "sidebar-head"), "Open menu shows the drawer");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("drawer-close") && e.label.as_deref() == Some("Close menu") && !e.exiting), "the phone head offers Close menu");
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("collapse-sidebar") && !e.exiting), "no desktop collapse button on a phone");
+    rt.click_by_role("button", "Close menu");
+    frame(&mut rt, 3);
+    assert!(!has_key(&rt, "sidebar-head"), "Close menu hides the drawer");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("drawer-open") && !e.exiting));
+}
+
 fn pane_state(prefs: prefs::Prefs, kind: &str) -> State {
     let mut s = State::new();
     s.prefs = prefs;
