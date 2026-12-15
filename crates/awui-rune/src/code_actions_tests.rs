@@ -18,6 +18,9 @@ fn state() -> State {
         process: None,
         running: false,
         answer_streaming: false,
+        prompt_source: None,
+        answer_error: None,
+        ending: None,
         files: Vec::new(),
     }];
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:9", "code-fixture", serde_json::json!({"chatId":"code-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{}})));
