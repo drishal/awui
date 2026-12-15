@@ -101,6 +101,8 @@ mod git_ui_tests;
 mod pane_fixes_tests;
 #[cfg(test)]
 mod status_stack_tests;
+#[cfg(test)]
+mod timing_tests;
 
 mod fixture;
 mod diff_ui;
@@ -4085,7 +4087,16 @@ fn scene_timing(s: &mut State) {
     s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
     s.timeline.open = true;
     if let Some(index) = s.source.iter().position(|turn| !turn.process.is_empty()) { s.timeline.turn = Some(index); }
+    s.theme = theme::Theme::dark();
+    s.kit = kit_for(&s.theme);
     rune::scene_hover("timing-0");
+}
+
+/// The timing dialog in the light scheme (the `timing-light` still; the phone stills reuse it narrow).
+fn scene_timing_light(s: &mut State) {
+    scene_timing(s);
+    s.theme = theme::Theme::light();
+    s.kit = kit_for(&s.theme);
 }
 
 /// The recorded chat the picture scenes draw: a prompt naming three server-held pictures (and a
@@ -5276,6 +5287,8 @@ fn main() {
             ("room-members", |s| { crate::room_ui::open(s,"release"); s.room_ui.members_open=true; }),
             ("r2-side", scene_side),
             ("r2-timing", scene_timing),
+            ("timing-0", scene_timing),
+            ("timing-light", scene_timing_light),
             ("image-transcript", |s| scene_images(s, false, false)),
             ("image-missing", |s| scene_images(s, true, false)),
             ("image-missing-base16", |s| { scene_images(s, true, false); scene_base16_theme(s); }),
