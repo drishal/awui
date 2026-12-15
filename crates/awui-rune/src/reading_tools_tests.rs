@@ -62,6 +62,31 @@ fn labels(rt: &Runtime<State>) -> Vec<String> {
     rt.elements().into_iter().filter_map(|e| e.label).collect()
 }
 
+/// Whether two window-point boxes overlap at all.
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// The drawn rectangle of the highlight keyed `key` inside the transcript, in window points: the union of its line
+/// boxes, read after layout through Rune's own highlight query. `None` when no mounted text paints it.
+fn highlight_rect(rt: &mut Runtime<State>, key: &str) -> Option<[f32; 4]> {
+    let slot: std::rc::Rc<std::cell::RefCell<Option<[f32; 4]>>> = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let sink = slot.clone();
+    rt.update(move |_s, tx| {
+        tx.read_highlights_after_layout("transcript", [key.to_string()], move |_s: &mut State, batch, tx| {
+            let lines = batch.highlights.first().and_then(|hl| hl.as_ref()).map(|hl| batch.window_lines(hl)).unwrap_or_default();
+            *sink.borrow_mut() = lines.into_iter().reduce(|a, b| {
+                let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+                let (right, bottom) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+                [x, y, right - x, bottom - y]
+            });
+            tx.live_only();
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    *slot.borrow()
+}
+
 #[test]
 fn find_paints_the_prompts_words_and_reveals_the_answers_own_row() {
     let turns = vec![
@@ -219,5 +244,73 @@ fn a_narrow_window_drops_the_rail_and_the_chapters_sheet_jumps() {
     assert!(rt.scroll_offset_f64("transcript").map(|offset| offset.1).unwrap_or(0.0) > 200.0, "the pick scrolls the transcript");
 }
 
+#[test]
+fn a_stepped_hit_never_sits_under_the_find_card() {
+    let turns = vec![
+        turn("u0", "Find the needle in this first ask", "No match in the reply."),
+        turn("u1", "Second ask", "Only the needle hides here."),
+        turn("u2", "Third ask", "Plain reply."),
+        turn("u3", "Fourth ask", "Another plain reply."),
+        turn("u4", "Fifth ask", "Still plain."),
+        turn("u5", "Last ask", "The needle ends the thread."),
+    ];
+    let mut rt = runtime_with(turns, (1280.0, 800.0));
+    settle(&mut rt, 30);
+    rt.update(|s, _tx| {
+        find_ui::open(s);
+        s.find.text = TextEdit::new("needle");
+    });
+    settle(&mut rt, 6);
+    assert_eq!(find_ui::hits(&rt.state), ["u0", "u1", "u5"], "a prompt, a middle answer and the last answer");
 
+    fn check(rt: &mut Runtime<State>, what: &str) {
+        let key = match rt.state.find_hit.as_ref().expect("a current hit") {
+            Target::Prompt { turn_id } => format!("find-hit-turn-{turn_id}-0"),
+            Target::Answer { turn_id } => format!("find-ans-{turn_id}-0"),
+            other => other.key(),
+        };
+        let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("find-card")).expect("the find card draws").rect;
+        let view = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("transcript")).expect("the transcript draws").rect;
+        let rect = highlight_rect(rt, &key).unwrap_or_else(|| panic!("{what}: the highlight {key} paints a rectangle"));
+        assert!(!overlaps(rect, card), "{what}: the current hit {rect:?} sits under the find card {card:?}");
+        assert!(rect[1] >= view[1] && rect[1] + rect[3] <= view[1] + view[3], "{what}: the current hit {rect:?} is outside the transcript {view:?}");
+    }
 
+    // Enter lands on the first hit, in the opening prompt at the very top of the chat: the transcript's top inset
+    // holds the card, so even this one clears it without scrolling past zero.
+    rt.update(|s, tx| find_ui::step(s, 1, tx));
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.find_hit, Some(Target::Prompt { turn_id: "u0".into() }));
+    check(&mut rt, "the first hit (Enter)");
+
+    // Next: the middle answer, below the fold before the step.
+    rt.update(|s, tx| find_ui::step(s, 1, tx));
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.find_hit, Some(Target::Answer { turn_id: "u1".into() }));
+    check(&mut rt, "the middle answer");
+
+    // Next: the last hit, in the last turn's answer.
+    rt.update(|s, tx| find_ui::step(s, 1, tx));
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.find_hit, Some(Target::Answer { turn_id: "u5".into() }));
+    check(&mut rt, "the last hit");
+
+    // Previous: back to the middle answer, now stepping upward.
+    rt.update(|s, tx| find_ui::step(s, -1, tx));
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.find_hit, Some(Target::Answer { turn_id: "u1".into() }));
+    check(&mut rt, "the previous hit");
+
+    // Next wraps past the last answer to the first hit, and Previous from the first wraps back to the last.
+    rt.update(|s, tx| find_ui::step(s, 1, tx));
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.find_hit, Some(Target::Answer { turn_id: "u5".into() }));
+    rt.update(|s, tx| find_ui::step(s, 1, tx));
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.find_hit, Some(Target::Prompt { turn_id: "u0".into() }));
+    check(&mut rt, "the first hit by wrapping forwards");
+    rt.update(|s, tx| find_ui::step(s, -1, tx));
+    settle(&mut rt, 10);
+    assert_eq!(rt.state.find_hit, Some(Target::Answer { turn_id: "u5".into() }));
+    check(&mut rt, "the last hit by wrapping backwards");
+}

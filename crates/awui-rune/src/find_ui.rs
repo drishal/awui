@@ -21,6 +21,14 @@ use crate::theme;
 use crate::ui::{icon, icon_button, icons};
 use crate::State;
 
+/// The find card's inset from the stage's top, its height, and the gap a row keeps below it. The card floats over
+/// the transcript's top, so a hit revealed at the very top edge would sit under it: `CLEARANCE` is the top margin a
+/// step lands the hit on (the web's `view.top + 48` band, here the card's own bottom plus a row gap), and the
+/// transcript keeps the same inset at its top while the bar is open so even the first row clears the card at scroll 0.
+const CARD_TOP: f32 = 10.0;
+const CARD_H: f32 = 40.0;
+pub const CLEARANCE: f32 = CARD_TOP + CARD_H + 8.0;
+
 /// What the bar keeps: whether it is open, the query, and which occurrence is current.
 pub struct FindState {
     pub open: bool,
@@ -96,19 +104,28 @@ pub fn mark(s: &State, row: El, key: &str) -> El {
     })
 }
 
+/// How find marks a Markdown body: whether it holds the occurrence being stepped (the stronger ink), and the key
+/// its highlights take (`{key}-{block}`), so a step or a test can name the very glyphs that matched.
+#[derive(Clone, Copy)]
+pub struct Marks<'a> {
+    pub current: bool,
+    pub key: &'a str,
+}
+
 /// The marks a Markdown body takes while find is open, or `None` when the bar is closed or the source holds no match.
 /// The kit's own finder maps the query onto the *drawn* words (emphasis marks, backticks and link syntax are gone by
-/// then), so an answer's marks land on the glyphs the parse drew, not on the source's punctuation. `current` picks the
-/// stronger ink for the body that holds the occurrence being stepped; the ranges go into the Markdown builder, whose
-/// cache is keyed on them, so a keystroke re-renders exactly the bodies it marks.
-pub fn markdown(s: &State, source: &str, current: bool) -> Option<Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>> {
+/// then), so an answer's marks land on the glyphs the parse drew, not on the source's punctuation. The ranges go into
+/// the Markdown builder, whose cache is keyed on them, so a keystroke re-renders exactly the bodies it marks.
+pub fn markdown(s: &State, source: &str, marks: Marks<'_>) -> Option<Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>> {
     let query = s.find.text.text.trim();
     if !s.find.open || query.is_empty() { return None; }
-    let (back, ink) = if current { (s.theme.warn.alpha(0.70), Some(s.theme.bg)) } else { (s.theme.warn.alpha(0.30), None) };
-    let mut highlight = rune_kit::Highlight::new().bg(back).radius(2.0);
-    if let Some(ink) = ink { highlight = highlight.color(ink); }
+    let (back, ink) = if marks.current { (s.theme.warn.alpha(0.70), Some(s.theme.bg)) } else { (s.theme.warn.alpha(0.30), None) };
     let blocks = rune_kit::markdown::find(source, query, rune_kit::markdown::Case::Insensitive);
-    (!blocks.is_empty()).then(|| blocks.into_iter().map(|ranges| (ranges, highlight.clone())).collect())
+    (!blocks.is_empty()).then(|| blocks.into_iter().enumerate().map(|(block, ranges)| {
+        let mut highlight = rune_kit::Highlight::new().bg(back).radius(2.0).key(format!("{}-{block}", marks.key));
+        if let Some(ink) = ink { highlight = highlight.color(ink); }
+        (ranges, highlight)
+    }).collect())
 }
 
 /// Whether this turn's answer draws the occurrence being stepped: the row `ans-{id}` is what find reveals.
@@ -192,7 +209,9 @@ pub fn step(s: &mut State, dir: i32, tx: &mut rune::Tx) {
     if let Some(hit) = &mut hit {
         if let Some(turn) = s.turns.iter().find(|turn| turn.id == turn_id) { crate::find_exact::bind_process(hit, turn); }
         for key in crate::find_exact::open_keys(hit) { s.open.insert(key); }
-        tx.scroll_into_view_in("transcript", crate::find_exact::scroll_key(hit));
+        // Land the hit's own row at the clearance, not at the viewport's top edge: `scroll_into_view` stops at the
+        // first pixel of the row, which is where the find card floats. Instant, as the web's find scroll is.
+        tx.scroll_key_to(crate::find_exact::scroll_key(hit), CLEARANCE);
     }
     s.find_hit = hit;
 }
@@ -238,7 +257,7 @@ pub fn bar(s: &State) -> Option<El> {
         .key("find-input");
     let card = row()
         .key("find-card")
-        .h(40.0)
+        .h(CARD_H)
         .pl(12.0)
         .pr(6.0)
         .gap(6.0)
@@ -257,7 +276,7 @@ pub fn bar(s: &State) -> Option<El> {
         .child(icon_button("find-next", icons::CHEVRON_DOWN, "Next match", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| step(s, 1, tx)))
         .child(icon_button("find-close", icons::X, "Close find", t.muted, t).on_press(|s: &mut State| close(s)));
     // Top right of the stage, clear of the transcript's own scrollbar.
-    Some(col().key("find-wrap").absolute(0.0, 10.0).w_full().items_end().pr(26.0).child(card))
+    Some(col().key("find-wrap").absolute(0.0, CARD_TOP).w_full().items_end().pr(26.0).child(card))
 }
 
 #[cfg(test)]
