@@ -87,6 +87,36 @@ fn at_phone_width_the_label_stacks_over_a_full_width_track() {
 }
 
 #[test]
+fn the_context_dialog_draws_the_latest_turns_full_waterfall() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    crate::context_details::scene(&mut s, Some(93.0), false, false, true);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1400.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    // The full waterfall, not the old one-line summary.
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("ctx-timing-axis-track")), "the context dialog draws the timing axis");
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("ctx-timing-slowest-2")), "the slowest call is badged in the context dialog too");
+    assert!(!elements.iter().filter_map(|e| e.text.as_deref()).any(|text| text.starts_with("Latest turn:")), "no one-line Latest turn summary remains");
+    // Its columns align like the timing dialog's, inside the section card's 12 px inset.
+    let section = by_key(&elements, "context-section-timing").rect;
+    let body = by_key(&elements, "ctx-timing-body").rect;
+    assert!(body[0] >= section[0] + 11.0 && body[0] + body[2] <= section[0] + section[2] - 11.0, "waterfall inset inside its card: {body:?} in {section:?}");
+    let axis = by_key(&elements, "ctx-timing-axis-track").rect;
+    let track = by_key(&elements, "ctx-timing-track-2").rect;
+    assert!((axis[0] - track[0]).abs() <= 0.5 && (axis[2] - track[2]).abs() <= 0.5, "axis over the tracks: {axis:?} vs {track:?}");
+    let bar = by_key(&elements, "ctx-timing-bar-2").rect;
+    assert!(bar[0] >= track[0] - 0.5 && bar[0] + bar[2] <= track[0] + track[2] + 0.5, "slowest bar inside its track: {bar:?} in {track:?}");
+    // The arrows step here too.
+    rt.update(|_, tx| tx.focus("ctx-timing-2", true));
+    rt.frame(0.0);
+    rt.key(key(Key::Down));
+    rt.frame(0.0);
+    assert_eq!(focused_key(&rt).as_deref(), Some("ctx-timing-3"), "ArrowDown steps in the context dialog");
+}
+
+#[test]
 fn the_arrows_step_between_rows_and_home_and_end_jump() {
     let mut s = state();
     s.timeline.timing_hover = None;
@@ -113,4 +143,25 @@ fn the_arrows_step_between_rows_and_home_and_end_jump() {
     rt.frame(0.0);
     assert_eq!(focused_key(&rt).as_deref(), Some("timing-0"), "Home jumps to the first row");
     assert_eq!(rt.state.timeline.timing_hover, Some(0));
+}
+
+#[test]
+fn the_context_waterfall_fits_its_card_at_phone_width() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    crate::context_details::scene(&mut s, Some(93.0), false, false, true);
+    let mut rt = Runtime::new(s, crate::view, (390.0, 1200.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let section = by_key(&elements, "context-section-timing").rect;
+    // The card's 12 px inset on both sides: nothing of the waterfall crosses it (a fixed-width
+    // track sized from the dialog width alone ran 14 px past the content box at 390 px).
+    for key in ["ctx-timing-body", "ctx-timing-axis-track", "ctx-timing-track-0", "ctx-timing-track-2", "ctx-timing-bar-2"] {
+        let r = by_key(&elements, key).rect;
+        assert!(r[0] >= section[0] + 11.0 && r[0] + r[2] <= section[0] + section[2] - 11.0, "{key} inside the card inset: {r:?} in {section:?}");
+    }
+    let axis = by_key(&elements, "ctx-timing-axis-track").rect;
+    let track = by_key(&elements, "ctx-timing-track-0").rect;
+    assert!((axis[0] - track[0]).abs() <= 0.5 && (axis[2] - track[2]).abs() <= 0.5, "axis over the phone tracks: {axis:?} vs {track:?}");
 }

@@ -169,17 +169,17 @@ fn usage_sections(data: &ContextData, t: &Theme) -> Vec<El> {
 }
 fn duration(ms:f64)->String {if ms<1000.0 {format!("{ms}ms")} else {format!("{:.1}s",ms/1000.0)}}
 
-fn latest_timing(s:&State,t:&Theme)->El {
-    let mut words=text("No times reported for this chat yet.").key("usage-timing-empty").font(theme::small()).color(t.muted).wrap();
-    if let Some(turn)=s.source.last() {
-        let start=turn.started_at;
-        let end=turn.ended_at;
-        if let (Some(start),Some(end))=(start,end) {words=text(format!("Latest turn: {} from prompt to settle.",awui_view::fold::duration(end-start))).font(theme::small()).color(t.muted).wrap();}
-    }
-    section(t,"timing","Latest turn",col().child(words))
+fn latest_timing(s:&State,t:&Theme,width:f32)->El {
+    // The web's Latest turn section is the full TimingView waterfall of the newest turn
+    // (`ContextRing.tsx`), its axis and slowest badge included; with no turn yet it says so.
+    let content=match s.source.last() {
+        Some(turn)=>crate::timeline_ui::timing_view(s,turn,width,"ctx-timing",true),
+        None=>col().child(text("No times reported for this chat yet.").key("usage-timing-empty").font(theme::small()).color(t.muted).wrap()),
+    };
+    section(t,"timing","Latest turn",content)
 }
 
-pub fn body(s:&State)->El {
+pub fn body(s:&State,width:f32)->El {
     let mut body=col().key("context-details-body").w_full().px(20.0).py(16.0).gap(12.0);
     if let Some(data)=for_current(s) {
         body=body.child(context_section(&data,s));
@@ -187,12 +187,16 @@ pub fn body(s:&State)->El {
     }else{
         body=body.child(text("The harness has not reported a context percentage.").font(theme::small()).color(s.theme.muted).wrap());
     }
-    body.child(latest_timing(s,&s.theme))
+    // The timing section's own card insets its rows by 12 px on each side (plus its border),
+    // inside this body's 20 px and the shell's 16 px: the waterfall's columns get what is left
+    // of the dialog width, or its track runs past the card's right border at phone width.
+    body.child(latest_timing(s,&s.theme,(width-82.0).max(64.0)))
 }
 
 pub fn dialog_ui(s:&State,window:(f32,f32))->Option<El> {
     if !s.context_details_open {return None}
-    Some(dialog::shell(s,"context-details","Context, usage, and timing",(window.0 - 24.0).min(560.0).max(280.0),window,|s|s.context_details_open=false,body(s)))
+    let width=(window.0 - 24.0).min(560.0).max(280.0);
+    Some(dialog::shell(s,"context-details","Context, usage, and timing",width,window,|s|s.context_details_open=false,body(s,width)))
 }
 
 pub fn scene(s:&mut State,percent:Option<f64>,draft:bool,compacting:bool,flight:bool) {

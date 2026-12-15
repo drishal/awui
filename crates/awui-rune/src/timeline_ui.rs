@@ -59,7 +59,7 @@ pub fn timing_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let turn = if s.timeline.side { &s.side.source } else { &s.source }.get(at)?;
     let t = &s.theme;
     let width = (window.0 - 24.0).min(560.0).max(280.0);
-    Some(dialog::shell(s, "timing", "Timing", width, window, close_timeline, timing_view(s, turn, width - 40.0, "timing")))
+    Some(dialog::shell(s, "timing", "Timing", width, window, close_timeline, timing_view(s, turn, width - 40.0, "timing", false)))
 }
 
 pub fn file_dialog(s: &State, window: (f32, f32)) -> Option<El> {
@@ -133,8 +133,10 @@ pub(crate) fn turn_hover(turn: &awui_view::turns::Turn) -> Option<String> {
 /// track, duration), the slowest call badged in words and not colour alone (`timing.css`).
 /// Rows are tab stops; the arrows step between them and Home/End jump (the web's `onKey`), and
 /// the focused or hovered row's full name shows above the axis. `prefix` keys every element, so
-/// the timing dialog (`timing`) and the context dialog (`ctx-timing`) never share a key.
-pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, prefix: &str) -> El {
+/// the timing dialog (`timing`) and the context dialog (`ctx-timing`) never share a key. A
+/// standalone dialog pads its own body 20/16; `bare` drops that padding (and the width already
+/// nets it out) when a section card supplies the inset instead.
+pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, prefix: &str, bare: bool) -> El {
     let t = &s.theme;
     let mut tools = serde_json::Map::new();
     for item in turn.process.iter().chain(&turn.work_after) {
@@ -143,7 +145,8 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
         tools.insert(tool.id.clone(), serde_json::json!({"label":sentence.text,"chip":awui_view::tool_kinds::tool_kind(tool)}));
     }
     let waterfall = awui_view::waterfall::turn_waterfall(turn, &Value::Object(tools), s.now * 1000.0);
-    let mut body = col().key(format!("{prefix}-body")).w_full().px(20.0).py(16.0).gap(6.0);
+    let mut body = col().key(format!("{prefix}-body")).w_full().gap(6.0);
+    if !bare { body = body.px(20.0).py(16.0); }
     if waterfall.rows.is_empty() {
         return body.child(note(t, "The harness did not report times for this turn."));
     }
@@ -156,11 +159,11 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     }
     // The web's columns (`timing.css`): a 36% label, the track, a 64 px duration, 12 px gaps.
     // Rows carry no gap of their own, so the axis row mirrors the same three widths to align.
-    // `width` is the dialog width less the shell's own inset; the body's 20 px padding on each
-    // side leaves `width - 40` for the three columns and their two 12 px gaps. Under 420 px the
-    // web stacks the label over the track (`timing.css` under 640 px), so the bars keep their
-    // width and the tick labels, spread over the whole track, never collide.
-    let inner = (width - 40.0).max(64.0);
+    // `width` already nets out every padding outside the columns (the shell's, and this body's
+    // own 20 px sides when not bare), leaving the three columns and their two 12 px gaps. Under
+    // 420 px the web stacks the label over the track (`timing.css` under 640 px), so the bars
+    // keep their width and the tick labels, spread over the whole track, never collide.
+    let inner = if bare { width } else { width - 40.0 }.max(64.0);
     let stacked = inner < 420.0;
     let labels = if stacked { inner - 72.0 } else { (inner * 0.36).clamp(120.0, 240.0) };
     let track = if stacked { inner } else { (inner - labels - 64.0 - 24.0).max(64.0) };
