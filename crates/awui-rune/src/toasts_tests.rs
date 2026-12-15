@@ -12,6 +12,7 @@ use crate::State;
 
 fn runtime(width: f32, height: f32) -> Runtime<State> {
     let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
     let record = serde_json::json!({

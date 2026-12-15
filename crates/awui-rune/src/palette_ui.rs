@@ -433,6 +433,8 @@ mod tests {
     #[test]
     fn rows_wait_for_their_moment() {
         let mut s = State::new();
+        // Memory prefs: set_value saves, and the real file is the developer's own.
+        s.prefs = crate::prefs::Prefs::memory();
         s.tabs.clear();
         let labels = |s: &State| matches(s, "").iter().map(|&i| ITEMS[i].label).collect::<Vec<_>>();
         // Idle, no undo standing, no tabs, default header order: those rows are not drawn.

@@ -44,6 +44,7 @@ fn inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
 /// delegating parent, an agent status line, three devices, and a compaction in flight.
 fn identity_state() -> State {
     let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
     let record = serde_json::json!({
