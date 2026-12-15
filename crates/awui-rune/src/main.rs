@@ -368,6 +368,9 @@ struct State {
     fixture_steer: bool,
     /// A scene's one-shot scroll into view (a row below the Settings fold brought into its still), drained by poll.
     scene_scroll: Option<String>,
+    /// A scene's one-shot scroll into view in another container (the transcript's picture row, for a
+    /// still that must show what the composer's stick-to-end would otherwise leave above the fold).
+    scene_into: Option<(String, String)>,
     /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
     player: feed::Player,
     /// The tool card's body is open.
@@ -688,6 +691,7 @@ impl State {
             recall: None,
             fixture_steer: false,
             scene_scroll: None,
+            scene_into: None,
             mention: Default::default(),
             mention_seed: String::new(),
             player: feed::Player::new(),
@@ -2825,6 +2829,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(key) = s.scene_scroll.take() {
         tx.scroll_into_view_in("settings-pane", key);
     }
+    if let Some((container, key)) = s.scene_into.take() {
+        tx.scroll_into_view_in(container, key);
+    }
     if let Some((_, _, at)) = s.sidebar_anim {
         if millis_now().saturating_sub(at) >= 180 { s.sidebar_anim = None; } else { tx.wake_after(std::time::Duration::from_millis(16)); }
     }
@@ -3736,6 +3743,81 @@ fn scene_timing(s: &mut State) {
     if let Some(index) = s.source.iter().position(|turn| !turn.process.is_empty()) { s.timeline.turn = Some(index); }
     rune::scene_hover("timing-0");
 }
+
+/// The recorded chat the picture scenes draw: a prompt naming three server-held pictures (and a
+/// fourth the server keeps out of the list), a call whose result carried two, and the answer.
+const SCENE_IMAGE_CHAT: &str = r#"{
+  "chatId": "chat-images", "harnessId": "fake", "status": "idle", "title": "Pictures",
+  "items": [
+    {"kind":"user","id":"u1","text":"look at these screenshots","at":1766000000000.0,
+     "images":[{"id":"pic-a","mimeType":"image/png"},{"id":"pic-b","mimeType":"image/png"},{"id":"pic-c","mimeType":"image/png"}],
+     "imageCount":4.0},
+    {"kind":"tool","id":"t1","name":"read","args":"{\"path\":\"shot.png\"}","status":"done","output":"Read image file shot.png","truncated":false,"category":"read","summary":"","paths":[],"at":1766000001000.0,
+     "images":[{"id":"pic-b","mimeType":"image/png"},{"id":"gone","mimeType":"image/png"}]},
+    {"kind":"assistant","id":"a1","text":"The first picture is the settings panel and the second is the session list.","thinking":"","streaming":false,"at":1766000002000.0,"endedAt":1766000003000.0}
+  ],
+  "pending": [], "config": {}, "capabilities": {}, "workspace": {"id":"ws","path":"/home/drishal/awui","name":"awui"}
+}"#;
+
+/// One generated raster for a scene: a flat panel with a header band, four text lines and an
+/// accent column. The pixels are drawn here, not fetched: a still has no server, and the picture
+/// store's real decode and draw paths are what the scene shows.
+fn scene_picture(width: u32, height: u32, seed: u32) -> image_store::Picture {
+    let accents: [[u8; 3]; 3] = [[74, 144, 226], [232, 144, 72], [96, 186, 128]];
+    let accent = accents[seed as usize % accents.len()];
+    let (bg, panel, line) = ([236, 239, 244], [250, 251, 253], [176, 186, 202]);
+    let (w, h) = (width as f32, height as f32);
+    let mut rgba = vec![0_u8; (width as usize) * (height as usize) * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let (fx, fy) = (x as f32, y as f32);
+            let mut color = bg;
+            if fx > w * 0.05 && fx < w * 0.95 && fy > h * 0.08 && fy < h * 0.92 { color = panel; }
+            if fy > h * 0.08 && fy < h * 0.22 && fx > w * 0.05 && fx < w * 0.95 { color = accent; }
+            let row = (fy - h * 0.30) / (h * 0.13);
+            if row >= 0.0 && row < 4.0 && row.fract() < 0.42 && fx > w * 0.11 && fx < w * (0.52 + 0.09 * (seed % 3) as f32) { color = line; }
+            if fx > w * 0.72 && fx < w * 0.89 && fy > h * 0.30 && fy < h * 0.84 { color = accent; }
+            let at = ((y as usize) * (width as usize) + (x as usize)) * 4;
+            rgba[at] = color[0];
+            rgba[at + 1] = color[1];
+            rgba[at + 2] = color[2];
+            rgba[at + 3] = 255;
+        }
+    }
+    image_store::Picture::rgba(width, height, rgba)
+}
+
+/// The transcript with pictures: the prompt's numbered thumbnails, the opened call's own result
+/// pictures, and the count line. `missing` leaves one prompt picture out, which is what the web
+/// draws after a 404: no broken tile, and "+1 more" for what the server no longer lists. `viewer`
+/// opens the full-size lightbox over the pictures that remain.
+fn scene_images(s: &mut State, missing: bool, viewer: bool) {
+    // The still names its scheme: `--light` for the light proof, dark otherwise, never the machine's own pref.
+    let light = std::env::args().any(|arg| arg == "--light");
+    s.set_scheme(light);
+    s.load_record(SCENE_IMAGE_CHAT);
+    s.messages.clear();
+    s.player.no_stream = true;
+    s.scene_into = Some(("transcript".into(), "turn-u1".into()));
+    s.images.admit(&image_store::key("pic-a"), scene_picture(640, 400, 0));
+    s.images.admit(&image_store::key("pic-b"), scene_picture(320, 320, 1));
+    if !missing { s.images.admit(&image_store::key("pic-c"), scene_picture(480, 300, 2)); }
+    s.open.insert("proc-process-u1-0".into());
+    s.open.insert("call-t1".into());
+    if viewer {
+        s.image_viewer = Some(image_store::Viewer { keys: vec![image_store::key("pic-a"), image_store::key("pic-b")], index: 0, refocus: false });
+    }
+}
+
+/// The Base16 Ocean scheme the `*-base16` scenes draw with (the same vars `sidebar-unified-base16`).
+fn scene_base16_theme(s: &mut State) {
+    s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {
+        source: "library".into(), name: Some("Base16 Ocean".into()), polarity: Some("dark".into()),
+        vars: [("bg", "#2b303b"), ("surface", "#343d46"), ("surface-2", "#4f5b66"), ("text", "#eff1f5"), ("text-2", "#c0c5ce"), ("muted-text", "#a7adba"), ("accent", "#8fa1b3"), ("accent-fg", "#0f1115"), ("warn", "#ebcb8b"), ("danger", "#bf616a"), ("ok", "#a3be8c"), ("info", "#96b5b4"), ("thinking", "#b48ead"), ("orange", "#d08770")].into_iter().map(|(k, v)| (format!("--{k}"), v.into())).collect(),
+    });
+    s.kit = kit_for(&s.theme);
+    s.chat_kit = s.kit.clone();
+}
 /// A chat that lives on Laptop, open beside a sidebar whose rows name their computers (the sample's Laptop online, Lab
 /// offline, the rest here on Desk): what the `remote-*` scenes start from. `online`, `reconnecting` and `read_only` set
 /// the link the banner reads.
@@ -4190,6 +4272,12 @@ fn main() {
             ("room-members", |s| { crate::room_ui::open(s,"release"); s.room_ui.members_open=true; }),
             ("r2-side", scene_side),
             ("r2-timing", scene_timing),
+            ("image-transcript", |s| scene_images(s, false, false)),
+            ("image-missing", |s| scene_images(s, true, false)),
+            ("image-missing-base16", |s| { scene_images(s, true, false); scene_base16_theme(s); }),
+            ("image-viewer", |s| scene_images(s, true, true)),
+            ("image-transcript-base16", |s| { scene_images(s, false, false); scene_base16_theme(s); }),
+            ("image-viewer-base16", |s| { scene_images(s, true, true); scene_base16_theme(s); }),
             ("answer-hover", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 rune::scene_hover("answer-actions");
