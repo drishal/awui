@@ -50,6 +50,22 @@ fn settle(rt: &mut rune::Runtime<State>, what: &str, mut done: impl FnMut(&State
     panic!("state never settled ({what}): list={:?} busy={:?} selected={:?} error={:?} name={:?} editor={:?} confirm={}", p.list.as_ref().map(Vec::len), p.busy, p.selected, p.error, p.name.text, p.editor.text, p.confirm_delete);
 }
 
+fn recorded_session(chat: &str, native: &str) -> session::Session {
+    session::Session::recorded("http://127.0.0.1:1", chat, serde_json::json!({
+        "chatId": chat, "sessionId": native, "harnessId": "fake", "status": "idle", "title": "live",
+        "items": [], "pending": [], "capabilities": {}, "config": {},
+        "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+    }))
+}
+
+fn demo_image(id: f64) -> awui_view::images::PendingImage {
+    awui_view::images::PendingImage { id, mime_type: awui_view::images::ImageMimeType::Png, data: "AAAA".into(), width: None, height: None }
+}
+
+fn parked(id: &str) -> crate::composer_send::ParkedPaste {
+    crate::composer_send::ParkedPaste { id: id.into(), path: format!("/tmp/{id}"), bytes: 1024, lines: 12 }
+}
+
 fn key(rt: &mut rune::Runtime<State>, key: rune::Key) {
     rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
 }
@@ -222,4 +238,52 @@ fn manager_saves_and_deletes_through_the_real_prompt_routes() {
     let posted: serde_json::Value = serde_json::from_str(seen[1].split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap();
     assert_eq!(posted, serde_json::json!({"name":"review","text":"Review {{file}}"}), "the save body is exactly name and text");
     assert!(seen[3].starts_with("DELETE /api/prompts/srv-1 "), "delete used the server id: {}", seen[3].lines().next().unwrap_or_default());
+}
+
+#[test]
+fn drafts_and_attachments_survive_tab_switch_and_text_survives_a_rebuilt_state() {
+    // Tab switch: each chat's own text, images, refs and parked pastes come back with it.
+    let dir = std::env::temp_dir().join(format!("awui-rune-composer-drafts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prefs_path = dir.join("prefs.json");
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::at(prefs_path.clone());
+    s.session = Some(recorded_session("chat-a", "fake:a"));
+    s.apply_session();
+    s.draft = rune::TextEdit::new("draft A \u{1f600}");
+    s.composer.images = vec![demo_image(1.0)];
+    s.composer.refs = vec![awui_view::draft_chips::ImageRefRange { id: 1, start: 7, length: 10 }];
+    s.composer.pastes = vec![parked("paste-a")];
+    s.capture_tab_session();
+
+    s.session = Some(recorded_session("chat-b", "fake:b"));
+    s.apply_session();
+    s.restore_tab_mementos("fake:b");
+    assert_eq!(s.draft.text, "", "B starts empty");
+    assert!(s.composer.images.is_empty() && s.composer.pastes.is_empty(), "B inherits none of A's attachments");
+    s.draft = rune::TextEdit::new("draft B");
+    s.composer.pastes = vec![parked("paste-b")];
+    s.capture_tab_session();
+
+    s.session = Some(recorded_session("chat-a2", "fake:a"));
+    s.apply_session();
+    s.restore_tab_mementos("fake:a");
+    assert_eq!(s.draft.text, "draft A \u{1f600}");
+    assert_eq!(s.composer.images.iter().map(|image| image.id).collect::<Vec<_>>(), vec![1.0], "A's image came back");
+    assert_eq!(s.composer.refs.len(), 1);
+    assert_eq!(s.composer.pastes.iter().map(|paste| paste.id.as_str()).collect::<Vec<_>>(), vec!["paste-a"], "A's parked paste came back, undeleted");
+
+    // Restart: a rebuilt State over the same prefs file brings the text draft back by session
+    // id. Images and pastes do not survive a reload, on the web either (draft-images.ts).
+    drop(s);
+    let mut rebuilt = State::new();
+    rebuilt.prefs = crate::prefs::Prefs::at(prefs_path.clone());
+    let saved = awui_view::tabs::load_tabs(rebuilt.prefs.value("tabs"));
+    assert!(saved.tabs.iter().any(|tab| tab.session_id.as_deref() == Some("fake:a")), "the saved tabs kept A's native identity");
+    rebuilt.tab_lifecycle.restore(saved, &[], "http://127.0.0.1:1", &rebuilt.prefs);
+    rebuilt.session = Some(recorded_session("chat-a3", "fake:a"));
+    rebuilt.restore_tab_mementos("fake:a");
+    assert_eq!(rebuilt.draft.text, "draft A \u{1f600}", "the text draft survives the rebuild");
+    assert!(rebuilt.composer.images.is_empty() && rebuilt.composer.pastes.is_empty(), "attachments are in-memory only, as on the web");
+    let _ = std::fs::remove_dir_all(&dir);
 }
