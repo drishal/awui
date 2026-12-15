@@ -190,8 +190,10 @@ Beyond the agent's own tools, awui gives some chats two families of its own: `re
 (publish a page into the chat) and the orchestration tools (`delegate_task`, `task_status`,
 `task_cancel`, `thread_send`, `thread_read`, `thread_wait`, `list_profiles`). Neither is
 defined twice: the tool catalogue is `src/server/orchestration/tools.ts` (orchestration) and
-the extension/MCP pair in `extensions/` (render). A child reaches them by the transport its
-harness has:
+`src/shared/render-tools.ts` (render). The render catalogue is served at `GET /api/render/tools`
+and every Pi/omp extension or MCP bridge call forwards to `POST /api/render/call`, where the
+server validates the shared schemas, stores the page and builds the marker line; the files in
+`extensions/` only forward calls. A child reaches them by the transport its harness has:
 
 | Transport | Harnesses | What awui adds to the spawn |
 |---|---|---|
@@ -226,8 +228,10 @@ only the tools — the chat runs on, and the server says why once, without a tok
 
 Those six names are the only per-chat values a child gets (the render pair, the orchestration
 pair, and `AWUI_RENDER_TOOLS_FILE` / `AWUI_ORCH_TOOLS_FILE`, the catalogue paths the Pi/omp
-extensions read synchronously at load): every adapter strips them from an env it inherits and
-applies its own raw `toolEnv`
+extensions read synchronously at load). The server writes `<state>/render/tools.json` before
+the spawn and passes its path as `AWUI_RENDER_TOOLS_FILE`; `AWUI_RENDER_URL` is the `/api/render`
+base the extension and MCP bridge append `/call` and `/tools` to. Every adapter strips them
+from an env it inherits and applies its own raw `toolEnv`
 (`applyPerChatToolEnv` in `platform-win.ts`), and `spawnHarness` repeats the rule on both
 platforms, so a server started from a shell that carries another chat's token never hands it to
 a child and a `.envrc` cannot add one.
