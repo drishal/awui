@@ -809,6 +809,12 @@ pub fn library(s: &State) -> El {
                     .on_press(move |s: &mut State| export(s, &exp)),
             );
         }
+        // Every row reserves all three action slots, filled or empty, so Duplicate and Export line
+        // up in the same columns on rows that carry no Delete (theme.yml, read-only schemes) and a
+        // broken row keeps its Delete in the Delete column.
+        if broken {
+            actions = actions.child(el().size(26.0, 26.0)).child(el().size(26.0, 26.0));
+        }
         if !entry.read_only && entry.id.is_some() {
             let used = in_use(s, &entry);
             let del = entry.clone();
@@ -821,6 +827,8 @@ pub fn library(s: &State) -> El {
             actions = actions.child(button.on_press(move |s: &mut State| {
                 delete(s, &del);
             }));
+        } else {
+            actions = actions.child(el().size(26.0, 26.0));
         }
         row_el = row_el.child(actions);
         out = out.child(row_el);
