@@ -113,6 +113,24 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         }
         return out;
     }
+    // A read names its file over its text; a search's sentence already named its pattern;
+    // a fetch or web search names its address over its result (each `ToolBody.tsx` branch).
+    if item.category == "read" {
+        if let Some(path) = item.paths.first() {
+            return read_body(s, item, path);
+        }
+    }
+    if item.category == "search" && string_arg(&args(item), &["pattern", "query", "glob", "regex", "q"]).is_some() {
+        return section_body(s, item, None);
+    }
+    if item.category == "web" {
+        let item_args = args(item);
+        let url = string_arg(&item_args, &["url", "uri", "href"]);
+        let query = if url.is_none() { string_arg(&item_args, &["query", "q", "search"]) } else { None };
+        if url.is_some() || query.is_some() {
+            return web_body(s, item, url, query);
+        }
+    }
     let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
     out = out.child(generic_input(s, item));
     if c.status == Status::Failed && !c.error.is_empty() {
@@ -200,6 +218,64 @@ fn arg_chips_row(s: &State, chips: &[awui_view::tool_body_words::ArgChip]) -> El
     row_
 }
 
+/// A body whose only extra over its output is an optional head row (a search keeps just the output:
+/// its sentence already named the pattern and the place).
+fn section_body(s: &State, item: &ToolItem, head: Option<El>) -> El {
+    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
+    if let Some(head) = head {
+        out = out.child(head);
+    }
+    out.child(output_section(s, item, ""))
+}
+
+/// A read: the file's link and its line range over the file's text. The link opens the project
+/// file in the viewer (the web's `FileLink`); a path outside the project stays plain text.
+fn read_body(s: &State, item: &ToolItem, raw_path: &str) -> El {
+    let th = &s.theme;
+    let rel = awui_view::words::relative_path(raw_path, &s.workspace_path).into_owned();
+    let range = awui_view::tool_body_words::line_range(&args(item));
+    let mut head = row().key("read-head").w_full().gap(8.0).center_y();
+    if awui_view::tool_body_words::file_linkable(&rel) {
+        let label = format!("Open {rel}{}", range.as_deref().map_or_else(String::new, |range| format!(", {range}")));
+        let open_path = rel.clone();
+        head = head.child(text(rel).key("file-link").role("button").label(label).focusable(true).font(theme::mono_small_plain()).color(th.text_2).truncate().grow(1.0).min_w(0.0).hover(th.hover())
+            .on_press(move |st: &mut State| st.read_file(&open_path)));
+    } else {
+        head = head.child(text(rel).key("file-plain").font(theme::mono_small_plain()).color(th.text_2).truncate().grow(1.0).min_w(0.0));
+    }
+    if let Some(range) = range {
+        head = head.child(text(range).key("read-range").font(theme::label()).color(th.muted));
+    }
+    section_body(s, item, Some(head))
+}
+
+/// A fetch or web search: its address as a link (only an http(s) address opens) or its query
+/// as plain prose, over its result.
+fn web_body(s: &State, item: &ToolItem, url: Option<String>, query: Option<String>) -> El {
+    let th = &s.theme;
+    let is_url = url.as_deref().is_some_and(|url| url.starts_with("http://") || url.starts_with("https://"));
+    let title = url.clone().or(query);
+    let glyph = if url.is_some() { icons::GLOBE } else { icons::SEARCH };
+    let mut head = row().key("web-head").w_full().gap(8.0).items_start()
+        .child(icon("web-icon", glyph, 13.0, th.muted));
+    match title {
+        Some(title) if is_url => {
+            let open_url = title.clone();
+            head = head.child(text(title).key("web-link").role("button").label(format!("Open {open_url}")).focusable(true).font(theme::mono_small_plain()).color(th.link).truncate().grow(1.0).min_w(0.0).hover(th.hover())
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+                    if let Err(error) = tx.open_url(&open_url) {
+                        st.toasts.push("open-url", &format!("Could not open the page: {error}"), crate::toasts::Kind::Danger, st.now);
+                    }
+                }));
+        }
+        Some(title) => {
+            head = head.child(text(title).key("web-title").font(theme::small()).color(th.text_2).wrap().grow(1.0).min_w(0.0));
+        }
+        None => {}
+    }
+    section_body(s, item, Some(head))
+}
+
 fn error_block(s: &State, error: &str) -> El {
     text(error.to_string()).key("call-error").font(theme::mono_small_plain()).color(s.theme.danger).wrap()
 }
@@ -209,9 +285,15 @@ fn output_section(s: &State, item: &ToolItem, label: &str) -> El {
         if item.status == "running" { return text("Running…").font(theme::small()).color(s.theme.muted); }
         return crate::chat_ui::output_block_with_action(s, &ToolCall::new(item.id.as_str(), Kind::Other, "", ""), "");
     }
-    if item.status != "error" && !item.truncated {
+    // Only search, web and the generic fall-through draw JSON output as a tree; a read's
+    // file text and a command's terminal stay plain (`json_output_tree`, the web's branches).
+    if item.status != "error" && !item.truncated && awui_view::tool_body_words::json_output_tree(&item.category) {
         if let Some(value) = parse_json_container(&item.output) {
-            return col().w_full().gap(4.0).child(text(label.to_string()).font(theme::label()).color(s.theme.muted)).child(json_tree(s, format!("output-{}", item.id), &value, &item.output, "Output as JSON"));
+            let mut section = col().w_full().gap(4.0);
+            if !label.is_empty() {
+                section = section.child(text(label.to_string()).font(theme::label()).color(s.theme.muted));
+            }
+            return section.child(json_tree(s, format!("output-{}", item.id), &value, &item.output, "Output as JSON"));
         }
     }
     // A failed test run's FAIL and × lines take the danger ink, as the web's Output colours them.
