@@ -227,10 +227,12 @@ pub enum Step {
     /// Prose inside the work after the answer: grey process text at thought size, not a reply
     /// (`Conversation.tsx` `process-text`).
     Text { id: String, text: String },
-    /// A request still waiting on the person: an amber dot and what it asks ("Approval · read").
-    Waiting { id: String, text: String },
-    /// A request that was settled inside the run ("Approved: read README.md").
-    Settled { id: String, text: String, approved: bool },
+    /// A request still waiting on the person (`Conversation.tsx` `RequestRow`): a still amber dot,
+    /// its kind word, the subject the card above says in full, and the whole ask when opened.
+    Waiting { id: String, text: String, kind_word: String, subject: String, detail: String },
+    /// A request settled inside the run: the outcome in full ("Approved", "Denied", "Chose …"),
+    /// the title's first line, and the whole ask with any denial reason when opened.
+    Settled { id: String, text: String, kind_word: String, title: String, outcome: String, detail: String, approved: bool },
 }
 
 /// The run's card: "Worked for 1s · Used 8 tools".
