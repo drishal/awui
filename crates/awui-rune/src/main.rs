@@ -18,6 +18,7 @@ mod queue_ui;
 mod mention_ui;
 mod prompt_ui;
 mod attachment_drafts;
+mod stash_ui;
 mod context_ui;
 mod agent_transcript_ui;
 mod job_ui;
@@ -5290,6 +5291,9 @@ fn main() {
                 s.prompts.editor = rune::TextEdit::new("Review {{file}} and list its risks for {{what}}");
                 base16_ocean(s);
             }),
+            ("composer-stash", |s| crate::stash_ui::scene(s)),
+            ("composer-stash-base16", |s| { crate::stash_ui::scene(s); base16_ocean(s); }),
+            ("composer-stash-note", |s| crate::stash_ui::scene_note(s)),
             ("composer-slash", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.draft = rune::TextEdit::new("/");

@@ -584,8 +584,10 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     }
     // The screenshot capture is not wired on the native host yet, so its button stays hidden rather than
     // inert (the parity audit's rule: no Attach affordance that nothing answers).
-    if tier == 0 {
-        bar = bar.child(ui::icon_button("stash", icons::DOWNLOAD, "Stash this draft", t.muted, t));
+    // The stash button shows at the widest tier, and at every narrower one while it holds drafts
+    // (the web's phone rule: nothing parked is ever out of reach).
+    if tier == 0 || !s.prefs.stashed().is_empty() {
+        bar = bar.child(crate::stash_ui::button(s));
     }
     if !narrow { bar = bar.child(el().w(8.0)); }
     bar = bar.child(chip_group(s, tier));
@@ -637,6 +639,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let mut actions = row().key("composer-actions").gap(6.0).center_y();
     layer.push(actions);
     let menu_anchor = crate::menus_ui::menus(s, layer);
+    crate::stash_ui::menu(s, layer);
 
     let mut card = col()
         .key("composer-card")
@@ -671,6 +674,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     }
     if let Some(error) = crate::composer_images::error_line(s) {
         card = card.child(error);
+    }
+    if let Some(note) = crate::stash_ui::note_line(s) {
+        card = card.child(note);
     }
     card
 }

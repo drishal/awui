@@ -14,9 +14,20 @@ use awui_view::prompt_history::{RecallStep, recall_step};
 use crate::State;
 
 /// Handle one key event on the composer. False lets the editor's own handling run.
-pub fn composer_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Alt+S parks the draft (`stash_ui`): the web matches the physical S key, so the base letter
+    // counts beside the typed one (Option+S types ß on macOS, where the base letter is still s).
+    if ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd {
+        let base = tx.key_base().map_or(false, |c| c.eq_ignore_ascii_case(&'s'));
+        let typed = matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("s"));
+        if base || typed {
+            crate::stash_ui::stash_now(s);
+            return true;
+        }
+        return false;
+    }
     // Ctrl/Logo+anything is the harness/global budget, never a composer edit.
-    if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
+    if ev.mods.ctrl || ev.mods.cmd {
         return false;
     }
     match &ev.key {

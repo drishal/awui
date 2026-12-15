@@ -70,6 +70,12 @@ pub struct ComposerSend {
     /// True while a drop is over the composer: draws the dashed frame and the drop hint.
     pub dragging: bool,
     pub drag_hint: String,
+    /// The stash menu is up (`stash_ui.rs`); the entries themselves live in prefs, as in browser storage.
+    pub stash_open: bool,
+    /// The "Stashed" note and when it showed (State.now seconds); the web clears it after 2.5 s.
+    pub stash_note: Option<(String, f64)>,
+    /// The stash id counter (`stash.ts`'s module counter), kept here so ids stay unique per window.
+    pub stash_counter: u64,
 }
 
 /// What the user asked the harness to do with this prompt, mirroring `SendMode`.
