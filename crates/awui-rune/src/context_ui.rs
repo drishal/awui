@@ -176,13 +176,16 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .child(col().key("context-pad").w_full().px(10.0).pt(9.0).pb(20.0).child(cards));
 
-    row()
+    let mut panel = row()
         .key("context-panel")
-        .w(placement_width(window_width, window_width < 820.0))
+        .w(if sheet { window_width } else { crate::code_ui::pane_width_kind("context") })
         .h_full()
         .fill(well(t))
+        .on_layout_tx(move |s: &mut State, [_, _, width, _], _tx| { if !sheet { crate::code_ui::record_drawn(s, "context", width); } })
         .transition(Transition::opacity())
-        .transition_motion(theme::ENTER, theme::LEAVE)
+        .transition_motion(theme::ENTER, theme::LEAVE);
+    if !sheet { panel = panel.child(crate::code_ui::resizer(t, "context")); }
+    panel
         .child(el().w(1.0).h_full().fill(t.hairline()))
         .child(col().key("context-col").grow(1.0).min_w(0.0).h_full().child(head).child(scroller))
 }

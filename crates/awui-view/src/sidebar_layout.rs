@@ -29,6 +29,33 @@ pub fn sidebar_key(key: &str, width: f64, window_width: f64, shift: bool) -> Opt
 /// A default-sized drag is stored as zero/unset; the native host chooses its storage key.
 pub fn stored_sidebar_width(width: f64) -> Option<f64> { (width != SIDEBAR_DEFAULT).then_some(width) }
 
+/// Below this width (and above the phone drawer's 820 px) the sidebar folds away by itself.
+pub const AUTO_COLLAPSE_BELOW: f64 = 1200.0;
+pub const PHONE_BELOW: f64 = 820.0;
+/// From this width a folded sidebar leaves its 44 px rail; narrower, it hides completely.
+pub const RAIL_MIN: f64 = 1100.0;
+
+/// The two media queries web `useSidebarLayout` subscribes to: (auto-fold range, rail shown).
+pub fn responsive_sidebar_widths(window_width: f64) -> (bool, bool) {
+    (PHONE_BELOW <= window_width && window_width < AUTO_COLLAPSE_BELOW, window_width >= RAIL_MIN)
+}
+
+#[cfg(test)]
+mod responsive_tests {
+    use super::*;
+
+    #[test]
+    fn breakpoints_leave_a_rail_in_the_whole_auto_fold_range() {
+        assert_eq!(responsive_sidebar_widths(1000.0), (true, false));
+        assert_eq!(responsive_sidebar_widths(1099.0), (true, false));
+        assert_eq!(responsive_sidebar_widths(1100.0), (true, true));
+        assert_eq!(responsive_sidebar_widths(1199.0), (true, true));
+        assert_eq!(responsive_sidebar_widths(1200.0), (false, true));
+        assert_eq!(responsive_sidebar_widths(1280.0), (false, true));
+        assert_eq!(responsive_sidebar_widths(390.0), (false, false));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

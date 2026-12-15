@@ -52,6 +52,8 @@ mod header_tools_tests;
 
 mod fixture;
 mod header_tools;
+#[cfg(test)]
+mod layout_rail_tests;
 mod menus_ui;
 mod palette_ui;
 mod browse_ui;
@@ -408,8 +410,14 @@ struct State {
     work_links: WorkLinks,
     /// The review comments view or the existing file-diff view; exactly one owns the slot.
     view_comments: bool,
-    /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
+    /// A scripted scene's visual override; ordinary layout decisions use the web's saved/manual state below.
     sidebar_pref: Option<bool>,
+    /// Web `sidebarCollapsed`: a manual hide stays across widths and process restarts.
+    sidebar_collapsed: bool,
+    /// A deliberate narrow reopen lasts only until the next window-media transition.
+    opened_while_narrow: bool,
+    /// The last window-media auto-fold state, to reset `opened_while_narrow` on a breakpoint crossing.
+    sidebar_auto_range: Option<bool>,
     /// Expanded sidebar width, saved per browser after an intentional resize (`None` uses the 292 px default).
     /// Done-page size in the unified inbox, starting with the web's first twelve completed sessions.
     pub done_limit: usize,
@@ -514,6 +522,9 @@ struct State {
     usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
+    /// Measured main chat width and per-pane slot widths from the last layout, for handler bounds.
+    main_width_for_panes: f32,
+    pane_drawn: [f32; 5],
     review_pane: code_ui::ReviewPane,
     file_rx: Option<std::sync::mpsc::Receiver<FileRead>>,
     file_request: u64,
@@ -728,6 +739,9 @@ impl State {
             work_links: WorkLinks::default(),
             view_comments: true,
             sidebar_pref: None,
+            sidebar_collapsed: false,
+            opened_while_narrow: false,
+            sidebar_auto_range: None,
             sidebar_width: None,
             done_limit: unified_sidebar::DONE_PAGE,
             sidebar_anim: None,
@@ -784,6 +798,8 @@ impl State {
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
             side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
             file_open: None,
+            main_width_for_panes: 0.0,
+            pane_drawn: [0.0; 5],
             review_pane: code_ui::ReviewPane::default(),
             file_rx: None,
             file_request_chat: None,
@@ -2691,28 +2707,29 @@ impl State {
         (millis_now() as f64 - at as f64) / 1000.0
     }
 
-    /// Show or hide the sidebar: inline in a wide window, a sheet over the chat in a narrow one.
-    fn toggle_sidebar(&mut self) {
-        let shown = ui::sidebar_shown(self);
-        self.set_sidebar_shown(!shown);
+    /// Show or hide the sidebar with web `collapseSidebar` semantics (manual choice, narrow reopen, focus).
+    fn toggle_sidebar(&mut self, tx: &mut Tx) {
+        let window_w = ui::window_width();
+        let shown = ui::sidebar_shown_at(self, window_w);
+        let (narrow, _) = awui_view::sidebar_layout::responsive_sidebar_widths(window_w as f64);
+        ui::choose_sidebar(self, shown, !shown && narrow, tx);
     }
 
-    /// Set the sidebar's shown choice, tweening its width on the web's 180 ms clock when the
-    /// presented width actually changes (a settled toggle, a scene seed, or the narrow sheet
-    /// resting at its target never starts one).
-    /// A deliberate width change persists when a drag or keyboard action settles.
+    /// Set the sidebar's shown width, tweening on the web's 180 ms clock when the presented width
+    /// actually changes. A deliberate width change persists when a drag or keyboard action settles;
+    /// the default 292 px is stored as unset, as the web's `commitSidebarWidth` does.
     fn set_sidebar_width(&mut self, width: Option<f32>, settle: bool) {
-        self.sidebar_width = width;
+        let stored = width.and_then(|width| awui_view::sidebar_layout::stored_sidebar_width(width as f64)).map(|width| width as f32);
+        self.sidebar_width = if settle { stored } else { width };
         self.sidebar_anim = None;
-        if settle { self.prefs.set_number("sidebarWidth", width.map(f64::from)); }
+        if settle { self.prefs.set_number("sidebarWidth", stored.map(f64::from)); }
     }
 
-    fn set_sidebar_shown(&mut self, shown: bool) {
-        let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
-        let from = ui::sidebar_width_now(self, window_w);
-        self.sidebar_pref = Some(shown);
-        let to = ui::sidebar_target(self, shown, window_w);
-        self.sidebar_anim = if (from - to).abs() > 0.5 { Some((from, to, millis_now())) } else { None };
+    /// Restore this device's saved sidebar/pane state from the prefs file (open at start).
+    fn restore_device_prefs(&mut self) {
+        code_ui::restore_pane_width(&self.prefs);
+        self.sidebar_width = self.prefs.number("sidebarWidth").map(|width| width as f32);
+        self.sidebar_collapsed = self.prefs.flag("sidebarCollapsed");
     }
 
     /// Fold or unfold one of the sidebar's groups.
@@ -3714,7 +3731,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             if key.is_command('b') {
-                s.toggle_sidebar();
+                s.toggle_sidebar(tx);
                 return true;
             }
             if key.is_command(',') {
@@ -5380,8 +5397,7 @@ fn start_state() -> State {
     unified_sidebar::projects_from_prefs(&mut s);
     unified_sidebar::refresh_places(&mut s, 0.0);
     s.nav.search_at = f64::INFINITY;
-    code_ui::restore_pane_width(&s.prefs);
-    s.sidebar_width = s.prefs.number("sidebarWidth").map(|width| width as f32);
+    s.restore_device_prefs();
     s.player.no_stream = NO_STREAM.load(Ordering::Relaxed);
     s.reduced = REDUCED.load(Ordering::Relaxed);
     // The first view backed by a real server: the sidebar's rows come from `--live`, and a
