@@ -523,7 +523,9 @@ fn screen_view(s: &State, grid: &Grid) -> El {
 fn tab_strip(s: &State) -> El {
     let t = &s.theme;
     let tm = &s.term;
-    let mut row_ = row().key("term-tabs").label("Open terminals").w_full().h(TABS_H - 1.0).center_y();
+    // Inset 6 px so the first tab's word lands on the head mark's left edge (the head's 18 px inset
+    // less the segment's own 12 px): the strip's first text and the header icon share one edge.
+    let mut row_ = row().key("term-tabs").label("Open terminals").w_full().h(TABS_H - 1.0).pl(6.0).center_y();
     for tab in &tm.tabs {
         let active = tm.active_tab().is_some_and(|a| a.key == tab.key);
         let key = tab.key.clone();
