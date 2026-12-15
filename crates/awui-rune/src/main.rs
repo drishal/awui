@@ -98,6 +98,7 @@ mod ui;
 mod term;
 mod start_ui;
 mod workspace_ui;
+mod worktree_ui;
 
 mod side_ui;
 mod dialog;
@@ -585,6 +586,9 @@ struct State {
     start_rx: Option<std::sync::mpsc::Receiver<start_ui::StartReply>>,
     folders: workspace_ui::FolderState,
     folder_rx: Option<std::sync::mpsc::Receiver<workspace_ui::FolderReply>>,
+    /// The worktree picker over the chosen project, and its one worker channel.
+    worktree: worktree_ui::WorktreeState,
+    worktree_rx: Option<std::sync::mpsc::Receiver<worktree_ui::Reply>>,
     /// The open model/agent picker (composer or start screen), and its background answers.
     picker: Option<picker_ui::PickerState>,
     /// The server-side model prefs (config.yml `models:`), by harness id, saved through the picker.
@@ -829,6 +833,8 @@ impl State {
 
             folders: workspace_ui::FolderState::default(),
             folder_rx: None,
+            worktree: worktree_ui::WorktreeState::default(),
+            worktree_rx: None,
             picker: None,
             model_prefs: Default::default(),
             prefs_rx: None,
@@ -2891,6 +2897,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.folder_rx = None;
         for reply in folders { changed |= workspace_ui::receive(s, reply); }
     } else if s.folder_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    let trees: Vec<worktree_ui::Reply> = s.worktree_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    if !trees.is_empty() {
+        s.worktree_rx = None;
+        for reply in trees { changed |= worktree_ui::receive(s, reply); }
+    } else if s.worktree_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     s.request_data();
     if !s.form_rx.is_empty() || s.request_drafts.folded.is_some() { tx.wake_after(Duration::from_millis(50)); changed = true; }
@@ -3940,6 +3951,15 @@ fn scene_handover(s: &mut State) {
     s.handover.command = Some("pi --session '/workspace/project/session.jsonl'".into());
     s.handover.held = true;
 }
+/// The stills' base16 scheme (Base16 Ocean), the same palette the other base16 scenes use.
+fn base16_ocean(s: &mut State) {
+    s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {
+        source:"library".into(), name:Some("Base16 Ocean".into()), polarity:Some("dark".into()),
+        vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect(),
+    });
+    s.kit = kit_for(&s.theme);
+}
+
 /// One session in each unified category, for stills with every fold and base16 scheme.
 fn scene_unified(s: &mut State, _which: &str, done_open: bool, snoozed_open: bool) {
     // A named still never inherits or saves this device's real sidebar state.
@@ -4243,6 +4263,13 @@ fn main() {
             ("r1-start-picker", |s| { start_ui::scene(s); workspace_ui::open(s); }),
             ("r1-start-picker-hidden", |s| { start_ui::scene(s); workspace_ui::open(s); s.folders.show_hidden = true; }),
             ("r1-start-menu", |s| { start_ui::scene(s); s.open_model_picker(""); }),
+            ("r1-start-base16", |s| { start_ui::scene(s); base16_ocean(s); }),
+            ("r1-start-menu-base16", |s| { start_ui::scene(s); s.open_model_picker(""); base16_ocean(s); }),
+            ("r1-start-images", |s| { start_ui::scene(s); start_ui::scene_images(s); }),
+            ("r1-start-images-base16", |s| { start_ui::scene(s); start_ui::scene_images(s); base16_ocean(s); }),
+            ("r1-worktrees", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; }),
+            ("r1-worktrees-base16", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; base16_ocean(s); }),
+            ("r1-worktrees-trusted", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; if let Some(config) = &mut s.worktree.config { config.trusted = true; } s.worktree.run_setup = true; s.worktree.setup_result = Some(awui_api::worktree::RunResult { exit_code: Some(0), output: "added 120 packages in 4s".into(), truncated: false, timed_out: false, duration_ms: 4200.0 }); }),
             ("model-picker", picker_ui::scene_model_picker),
             ("model-picker-search", picker_ui::scene_model_search),
             ("agent-picker", picker_ui::scene_agent_picker),

@@ -174,6 +174,12 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     if let Some(error) = &s.folders.error {
         body = body.child(text(error.clone()).key("workspace-error").font(theme::small()).color(t.danger).wrap());
     }
+    // The web's "Worktrees" shortcut: a chosen project's isolated checkouts, created or reopened from here.
+    if s.start.workspace.is_some() {
+        body = body.child(row().key("workspace-worktrees").w_full().gap(8.0).center_y()
+            .child(action(s, "workspace-worktrees-open", "Worktrees", false, |s| crate::worktree_ui::open(s)))
+            .child(text("Create or reopen an isolated checkout.").font(theme::small()).color(t.muted)));
+    }
     if !s.folders.recent.is_empty() {
         let mut recent = col().key("workspace-recent").w_full().gap(1.0).padding(4.0).border(1.0, t.hairline()).radius(10.0);
         for (at, path) in s.folders.recent.iter().take(8).enumerate() {

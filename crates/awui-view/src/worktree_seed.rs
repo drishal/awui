@@ -2,32 +2,11 @@
 //! seeded with, read from the create response's WorktreeSeedReport. Pure; the picker raises it as a toast,
 //! and nothing is said when the include file seeded none.
 
-use serde::{Deserialize, Serialize};
+/// The create response's own report and its skipped rows, shared with the wire contract (one definition).
+pub use awui_api::worktree::{SeedSkip, WorktreeSeedReport};
 
-/// What a new managed worktree was seeded with (`src/shared/protocol.ts`'s `WorktreeSeedReport`); the
-/// create response's `seeded` field, as the create route spells it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct WorktreeSeedReport {
-    /// Gitignored files and small folders copied into the new tree.
-    pub copied: Vec<String>,
-    /// Large gitignored folders symlinked into the new tree.
-    pub linked: Vec<String>,
-    /// Entries the file listed that were not seeded, each with why.
-    pub skipped: Vec<SeedSkip>,
-    /// Skipped entries past the report's cap that are not listed.
-    pub more: f64,
-}
 /// How many entries the line names before it counts the rest (`MAX_NAMED`).
 pub const MAX_NAMED: usize = 6;
-
-/// A skipped entry with its reason (`WorktreeSeedReport.skipped`'s row).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeedSkip {
-    pub path: String,
-    pub reason: String,
-}
 
 /// A short seeded summary, or `None` when nothing was copied, linked, or skipped (`worktreeSeedSummary`).
 pub fn worktree_seed_summary(report: &WorktreeSeedReport) -> Option<String> {
