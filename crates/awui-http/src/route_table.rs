@@ -970,6 +970,18 @@ pub static ROUTES: &[Route] = &[
         local_only: false,
     },
     Route {
+        method: "POST",
+        path: "/api/render/call",
+        body: true,
+        local_only: false,
+    },
+    Route {
+        method: "GET",
+        path: "/api/render/tools",
+        body: false,
+        local_only: false,
+    },
+    Route {
         method: "GET",
         path: "/api/rooms",
         body: false,

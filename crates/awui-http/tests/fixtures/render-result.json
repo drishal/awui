@@ -1,0 +1,20 @@
+{
+  "chatId": "chat-1",
+  "page": {
+    "id": "0123456789abcdef0123456789abcdef",
+    "title": "My Page",
+    "height": 2000
+  },
+  "outcome": {
+    "ok": true,
+    "text": "Rendered \"My Page\" into the chat. The page is above; do not describe or restate it in your reply.\nawui-html-render: {\"id\":\"0123456789abcdef0123456789abcdef\",\"title\":\"My Page\",\"height\":2000}",
+    "data": {
+      "htmlRender": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "title": "My Page",
+        "height": 2000
+      },
+      "url": "/api/chats/chat-1/html-render/0123456789abcdef0123456789abcdef"
+    }
+  }
+}
