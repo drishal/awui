@@ -110,7 +110,7 @@ fn first_choice_index(r: &Request, choices: &[String]) -> usize {
         options: Some(choices.to_vec()),
         extra: serde_json::Map::from_iter([("optionDetails".into(), serde_json::json!(r.details))]),
     };
-    awui_view::questions::choices_of(&request).iter().position(|c| c.recommended).unwrap_or(0)
+    awui_view::questions::first_choice(&awui_view::questions::choices_of(&request))
 }
 
 /// The typed value the submit button sends; secrets never route through the transcript once sent.
