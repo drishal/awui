@@ -26,8 +26,23 @@ pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    // Ctrl/Logo+anything is the harness/global budget, never a composer edit.
-    if ev.mods.ctrl || ev.mods.cmd {
+    // Ctrl/Logo+Alt+Enter sends and opens a new chat (the web's submit-then-new-chat chord),
+    // only while nothing runs; a refused or empty send stays in this chat.
+    let primary = ev.mods.ctrl || ev.mods.cmd;
+    if primary && ev.mods.alt && matches!(ev.key, Key::Enter) {
+        // Consumed in every state: while a run goes the chord does nothing (the web's !busy
+        // guard), and falling through would let the editor submit instead.
+        if !s.working && !s.compacting {
+            let before = s.draft.text.clone();
+            s.send_mode(crate::composer_send::SendMode::Normal, tx);
+            if s.session.is_some() && !before.trim().is_empty() && s.draft.text.trim().is_empty() {
+                s.show_start();
+            }
+        }
+        return true;
+    }
+    // Ctrl/Logo+anything else is the harness/global budget, never a composer edit.
+    if primary {
         return false;
     }
     match &ev.key {
