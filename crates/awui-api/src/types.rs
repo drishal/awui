@@ -299,6 +299,14 @@ pub struct HarnessStatus {
     #[serde(default)]
     pub icon: Option<String>,
 }
+/// The sign-in URLs another device signs in at (bootstrap's `pairing`). Empty while other devices are off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapPairing {
+    #[serde(default)]
+    pub urls: Vec<String>,
+}
+
 /// Authentication state, never credentials. This is the only auth data bootstrap carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -329,6 +337,8 @@ pub struct Bootstrap {
     pub model_prefs: BTreeMap<String, Value>,
     #[serde(default)]
     pub limits: Value,
+    #[serde(default)]
+    pub pairing: BootstrapPairing,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

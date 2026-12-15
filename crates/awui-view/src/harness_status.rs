@@ -55,7 +55,7 @@ mod tests {
             version: "1".into(), build: "b".into(),
             auth: BootstrapAuth { mode: "local".into(), username: None, remote_enabled: false },
             harnesses, roots: vec![], home: "/home".into(), grants: None, start_harness: None,
-            model_prefs: BTreeMap::new(), limits: serde_json::json!({"maxMessageChars":10}), extra: BTreeMap::new(),
+            model_prefs: BTreeMap::new(), limits: serde_json::json!({"maxMessageChars":10}), pairing: Default::default(), extra: BTreeMap::new(),
         }
     }
 
