@@ -12,6 +12,7 @@ use rune::{Color, El, Transition, col, el, row, text};
 use serde_json::Value;
 
 use crate::model::{Kind, Status, ToolCall};
+use crate::ui::{icon, icons};
 use crate::theme;
 use crate::State;
 
@@ -80,7 +81,9 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         }
     }
     let Some(item) = call_item(s, t, c) else {
-        return crate::chat_ui::output_block_with_action(s, c, &c.output);
+        // No typed record (a fixture): the model's own fact carries a failed test run.
+        let highlight = matches!(c.kind, Kind::Command | Kind::Test) && (c.status == Status::Failed || c.fact.contains("failed"));
+        return crate::chat_ui::output_block_styled(s, c, &c.output, highlight);
     };
     // A published page is body content, not a synthesized success tale under raw tool JSON.
     // The real owning chat ID, not the harness-native session id, scopes the server's page route.
@@ -147,30 +150,54 @@ fn generic_input(s: &State, item: &ToolItem) -> El {
 
 fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
     let th = &s.theme;
-    let extras = argument_rows(&args(item), &["command", "cmd", "script", "code", "description"]);
-    let description = string_arg(&args(item), &["description"]);
-    let mut terminal = col().key("command").w_full().radius(8.0).clip_rounded(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(7.0);
-    if let Some(description) = description {
-        terminal = terminal.child(text(description).font(theme::small()).color(th.text_2).wrap());
+    let item_args = args(item);
+    let extras: serde_json::Map<String, Value> = item_args.iter().filter(|(key, _)| !["command", "cmd", "script", "code", "description"].contains(&key.as_str())).map(|(key, value)| (key.clone(), value.clone())).collect();
+    let chips = awui_view::tool_body_words::arg_chips(&extras, &[]);
+    let description = string_arg(&item_args, &["description"]);
+    // A failed test run's FAIL and × lines take the danger ink, as the web's Output colours them.
+    let highlight = item.category == "command" && awui_view::output_facts::tool_facts(item).failed == Some(true);
+    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
+    // The description is the head's prose with the chips beside it; neither belongs in the terminal.
+    // Without a description the chips float at the terminal's top right (the web's `.term-meta`).
+    if let Some(description) = description.as_deref() {
+        let mut head = row().key("command-head").w_full().gap(8.0).items_start()
+            .child(icon("command-icon", icons::TERMINAL, 13.0, th.muted))
+            .child(text(description.to_string()).key("command-description").font(theme::small()).color(th.text_2).wrap().grow(1.0).min_w(0.0));
+        if !chips.is_empty() { head = head.child(arg_chips_row(s, &chips)); }
+        out = out.child(head);
     }
-    if !extras.is_empty() { terminal = terminal.child(text_rows(s, Some("Arguments"), extras)); }
-    terminal = terminal.child(row().w_full().items_start().gap(8.0)
-        .child(text("$").font(theme::mono_small_plain()).color(th.muted))
-        .child(text(command.to_string()).key("command-line").font(theme::mono()).color(th.text).wrap()));
+    let mut terminal = col().key("command").w_full().radius(8.0).clip_rounded(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(7.0);
+    if description.is_none() && !chips.is_empty() {
+        terminal = terminal.child(row().key("term-meta").w_full().justify_end().child(arg_chips_row(s, &chips)));
+    }
+    terminal = terminal.child(row().key("command-row").w_full().items_start().gap(8.0)
+        .child(text("$").key("term-prompt").font(theme::mono_small_plain()).color(th.ok))
+        .child(text(command.to_string()).key("command-line").font(theme::mono()).color(th.text).wrap().grow(1.0).min_w(0.0)));
     if !item.output.is_empty() {
-        terminal = terminal.child(crate::chat_ui::output_block_with_action(s, c, &item.output));
+        let (wrap, tail) = crate::chat_ui::output_wrap(th, &item.output, highlight);
+        terminal = terminal.child(crate::chat_ui::output_actions(s, c, &item.output, tail)).child(wrap);
+    }
+    if c.status == Status::Running {
+        terminal = terminal.child(row().key("term-cursor-row").child(crate::chat_ui::term_cursor(s)));
     }
     if c.status == Status::Failed && !c.error.is_empty() {
         terminal = terminal.child(error_block(s, &c.error));
     }
-    if c.status == Status::Running {
-        terminal = terminal.child(text("Running…").font(theme::small()).color(th.muted));
-    }
     if item.truncated {
         terminal = terminal.child(text("Output truncated").font(theme::label()).color(th.muted));
     }
-    col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0)
-        .child(terminal)
+    out.child(terminal)
+}
+
+/// A command's remaining arguments as quiet chips (`ArgChips`): a hover title carries the full value.
+fn arg_chips_row(s: &State, chips: &[awui_view::tool_body_words::ArgChip]) -> El {
+    let th = &s.theme;
+    let mut row_ = row().key("arg-chips").gap(6.0).center_y();
+    for chip in chips {
+        row_ = row_.child(el().key(format!("chip-{}", chip.label)).radius(8.0).fill(th.surface_2).px(7.0).py(2.0).help(chip.title.clone())
+            .child(text(chip.label.clone()).font(theme::mono_small()).color(th.muted).truncate()));
+    }
+    row_
 }
 
 fn error_block(s: &State, error: &str) -> El {
@@ -187,7 +214,9 @@ fn output_section(s: &State, item: &ToolItem, label: &str) -> El {
             return col().w_full().gap(4.0).child(text(label.to_string()).font(theme::label()).color(s.theme.muted)).child(json_tree(s, format!("output-{}", item.id), &value, &item.output, "Output as JSON"));
         }
     }
-    crate::chat_ui::output_block_with_action(s, &ToolCall::new(item.id.as_str(), Kind::Other, "", ""), &item.output)
+    // A failed test run's FAIL and × lines take the danger ink, as the web's Output colours them.
+    let highlight = item.category == "command" && awui_view::output_facts::tool_facts(item).failed == Some(true);
+    crate::chat_ui::output_block_styled(s, &ToolCall::new(item.id.as_str(), Kind::Other, "", ""), &item.output, highlight)
 }
 
 /// JSON rows and their folds share the same `json_tree::flatten_json` as the web tree.

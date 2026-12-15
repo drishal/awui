@@ -1,0 +1,89 @@
+//! Runtime proof for CHAT-06a's command body: a running test command draws its
+//! meter under the row (count, failed stretch, current test) and the terminal's
+//! blinking cursor in its body; a failed run colours only its FAIL/× lines.
+
+use rune::Runtime;
+
+use crate::State;
+
+fn runtime(turn: crate::model::Turn) -> Runtime<State> {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.open.insert("proc-p1".to_string());
+    s.player.no_stream = true;
+    // No poll hook: nothing re-folds over these turns.
+    s.turns = vec![turn];
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+    Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0))
+}
+
+fn by_key<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"))
+}
+
+fn by_text<'a>(elements: &'a [rune::ElementInfo], text: &str) -> &'a rune::ElementInfo {
+    elements.iter().find(|e| e.text.as_deref() == Some(text)).unwrap_or_else(|| panic!("\"{text}\" is drawn"))
+}
+
+fn set_output(turn: &mut crate::model::Turn, call_id: &str, output: &str) {
+    if let Some(process) = &mut turn.process {
+        for step in &mut process.steps {
+            if let crate::model::Step::Tool(call) = step {
+                if call.id == call_id {
+                    call.output = output.to_string();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn running_test_command_shows_its_meter_and_cursor() {
+    let mut turn = crate::fixture::running();
+    set_output(&mut turn, "t3", "Running 12 tests using 2 workers\n[3/12] [p] › a.spec.ts › pays (1.2s)\n × 4 [p] › a.spec.ts › breaks\n");
+    let mut rt = runtime(turn);
+    rt.state.open.insert("call-t3".to_string());
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    // The meter sits under the row: done over announced, one failure, the test running now.
+    let track = by_key(&elements, "test-meter-track");
+    assert_eq!(track.role, "progressbar");
+    assert_eq!(track.label.as_deref(), Some("Tests: 4 of 12 tests, 1 failed"));
+    assert_eq!(by_key(&elements, "test-meter-done").text.as_deref(), Some("4"));
+    assert_eq!(by_key(&elements, "test-meter-failed").text.as_deref(), None, "the failed row carries no text itself");
+    let failed_word = by_text(&elements, "1 failed");
+    assert_eq!(failed_word.text_color, Some(rt.state.theme.danger));
+    let now = by_key(&elements, "test-meter-now");
+    assert_eq!(now.text.as_deref(), Some("[p] › a.spec.ts › breaks"));
+    // The fill ends where the failures begin: passed share, then the red stretch, then the rest.
+    let fill = by_key(&elements, "test-meter-fill");
+    let fail = by_key(&elements, "test-meter-fail");
+    assert!(fill.rect[0] < fail.rect[0], "the red stretch follows the fill");
+    assert!(fail.rect[2] > 0.0 && fail.rect[2] < track.rect[2], "the failed stretch is part of the track");
+    assert_eq!(fail.fill, rt.state.theme.danger);
+    // The body's cursor is the web's 7 px block in the quiet ink, and no "Running…" word remains.
+    let cursor = by_key(&elements, "term-cursor");
+    assert_eq!(cursor.rect[2], 7.0);
+    assert_eq!(cursor.fill, rt.state.theme.text_2);
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Running…")), "the cursor says it is running");
+}
+
+#[test]
+fn failed_test_lines_take_danger_ink_and_plain_lines_do_not() {
+    let mut turn = crate::fixture::failed();
+    set_output(&mut turn, "t2", " FAIL tests/tool-diff.test.ts > adds numbers\n × flaky thing\n      Tests  2 failed | 3 passed (5)\n");
+    let mut rt = runtime(turn);
+    rt.state.open.insert("call-t2".to_string());
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let danger = by_text(&elements, " FAIL tests/tool-diff.test.ts > adds numbers");
+    assert_eq!(danger.text_color, Some(rt.state.theme.danger));
+    let cross = by_text(&elements, " × flaky thing");
+    assert_eq!(cross.text_color, Some(rt.state.theme.danger));
+    let summary = by_text(&elements, "      Tests  2 failed | 3 passed (5)");
+    assert_eq!(summary.text_color, Some(rt.state.theme.text_2));
+    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("term-cursor")), "a settled call has no cursor");
+    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("test-meter-track")), "a settled call has no meter");
+}

@@ -3,7 +3,7 @@
 use rune::{Color, El, GrowthSpec, Transition, col, el, row, text};
 
 use crate::appearance_ui;
-use crate::model::{DiffKind, DiffRow, Process, Status, ToolCall, Turn};
+use crate::model::{DiffKind, DiffRow, Kind, Process, Status, ToolCall, Turn};
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
@@ -94,9 +94,51 @@ pub(super) fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
         // The harness rule: 2 px down the row's left edge, the one place a live call is marked twice.
         r = r.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(appearance_ui::tool_row_height(s)).fill(th.accent));
     }
+    // A running test command that announced its total shows how far it has got under its row (web `TestMeter`).
+    if c.status == Status::Running && matches!(c.kind, Kind::Command | Kind::Test) {
+        if let Some(progress) = awui_view::output_facts::test_progress(&c.output) {
+            r = r.child(test_meter(s, &progress));
+        }
+    }
     r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     r = r.child(fold_body(s, &key, open, None, || crate::tool_body::body(s, t, c)));
     r
+}
+
+/// A running test command's progress under its row (web `TestMeter.tsx`, `tool-card.css`): the count of
+/// done over announced, the failures as their own red stretch at the end of the fill, and the test running now.
+fn test_meter(s: &State, progress: &awui_view::output_facts::TestProgress) -> El {
+    let th = &s.theme;
+    let total = progress.total;
+    let done = progress.done.min(total);
+    let share = if total > 0.0 { (done / total) as f32 } else { 0.0 };
+    let fail_share = if total > 0.0 { (progress.failed.min(done) / total) as f32 } else { 0.0 };
+    let number = |n: f64| awui_view::words::js_number_to_string(n);
+    let words = format!("{} of {} tests{}", number(done), number(total), if progress.failed > 0.0 { format!(", {} failed", number(progress.failed)) } else { String::new() });
+    let mut meter = col().key("test-meter").w_full().gap(5.0).pl(40.0).pr(14.0).pt(2.0).pb(9.0);
+    let mut top = row().key("test-meter-top").w_full().gap(10.0).center_y()
+        .child(row().key("test-meter-count").gap(2.0).center_y()
+            .child(text(number(done)).key("test-meter-done").font(theme::heading()).color(th.text))
+            .child(text(format!("/{} tests", number(total))).font(theme::small()).color(th.muted)))
+        .child(el().grow(1.0));
+    if progress.failed > 0.0 {
+        top = top.child(row().key("test-meter-failed").gap(4.0).center_y()
+            .child(el().key("test-dot").size(4.0, 4.0).radius(2.0).fill(th.danger))
+            .child(text(format!("{} failed", number(progress.failed))).font(theme::small()).color(th.danger)));
+    }
+    meter = meter.child(top);
+    // The fill is the passed share; what failed sits at its end, so the bar reads green, then red, then the rest.
+    let mut track = row().key("test-meter-track").role("progressbar").label(format!("Tests: {words}")).w_full().h(6.0).radius(3.0).clip_rounded(3.0).fill(th.hover())
+        .child(el().key("test-meter-fill").h(6.0).grow((share - fail_share).max(0.0)).fill(th.ok));
+    if fail_share > 0.0 {
+        track = track.child(el().key("test-meter-fail").h(6.0).grow(fail_share).fill(th.danger));
+    }
+    track = track.child(el().key("test-meter-rest").h(6.0).grow((1.0 - share).max(0.0)));
+    meter = meter.child(track);
+    if let Some(current) = progress.current.as_deref() {
+        meter = meter.child(text(current.to_string()).key("test-meter-now").label(format!("Running now: {current}")).font(theme::mono_small_plain()).color(th.muted).truncate().grow(1.0).min_w(0.0));
+    }
+    meter
 }
 
 /// A row's number on the right. A diff's "+3 −2" is two colours; every other fact is one quiet string.
@@ -164,36 +206,75 @@ pub(crate) fn copy_text_button(s: &State, key: String, label: &str, done: &str, 
 
 /// Head and tail plus a sheet opener and Copy. An output of forty lines already fits completely.
 pub(crate) fn output_block_with_action(s: &State, c: &ToolCall, out: &str) -> El {
+    output_block_styled(s, c, out, false)
+}
+
+/// The same box with a failed test run's `FAIL`/`×` lines in the danger ink (the web `Output` colours them),
+/// and a running command's blinking cursor after its output, as the web's terminal draws it.
+pub(crate) fn output_block_styled(s: &State, c: &ToolCall, out: &str, highlight_failures: bool) -> El {
     let t = &s.theme;
+    let running_command = c.status == Status::Running && matches!(c.kind, Kind::Command | Kind::Test);
+    if out.is_empty() {
+        let mut block = col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).child(text("No output yet").font(theme::small()).color(t.muted));
+        if running_command {
+            block = block.child(row().key("term-cursor-row").pt(4.0).child(term_cursor(s)));
+        }
+        return block;
+    }
+    let (wrap, tail) = output_wrap(t, out, highlight_failures);
+    // Copy and the full-output sheet sit at the box's top right as icon buttons, so the
+    // output itself keeps the whole width and the box reads compact.
+    let mut block = col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(6.0)
+        .child(output_actions(s, c, out, tail)).child(wrap);
+    if running_command {
+        block = block.child(row().key("term-cursor-row").pt(2.0).child(term_cursor(s)));
+    }
+    block
+}
+
+/// The copy and full-output actions over an output, at its top right.
+pub(crate) fn output_actions(s: &State, c: &ToolCall, out: &str, tail: bool) -> El {
+    let t = &s.theme;
+    let mut head = row().key("output-actions").w_full().gap(4.0).center_y().child(el().grow(1.0));
+    head = head.child(copy_icon(s, format!("output-copy-{}", c.id), icons::COPY, "Copy output", "Copied", out.to_string()));
+    if tail {
+        let oid = c.id.clone();
+        head = head.child(crate::ui::icon_button(format!("output-open-{oid}"), icons::EXPAND, "Show full output", t.muted, t).on_press(move |s: &mut State| s.output_full = Some(oid.clone())));
+    }
+    head
+}
+
+/// Head and tail lines with the omitted count between them; the second value says whether lines were omitted.
+pub(crate) fn output_wrap(t: &Theme, out: &str, highlight_failures: bool) -> (El, bool) {
     let mut wrap = col().key("output-wrap").w_full().gap(1.0);
     let lines = out.lines().count();
     let head = lines.min(20);
     let tail = lines.saturating_sub(head + 20);
     for (i, line) in out.lines().take(head).enumerate() {
-        wrap = wrap.child(output_line(t, &format!("out-head-{i}"), line));
+        wrap = wrap.child(output_line(t, &format!("out-head-{i}"), line, highlight_failures));
     }
     if tail > 0 {
         wrap = wrap.child(text(format!("… {tail} lines omitted in this row")).key("output-cut").font(theme::label()).color(t.muted));
         for (i, line) in out.lines().skip(lines - 20).enumerate() {
-            wrap = wrap.child(output_line(t, &format!("out-tail-{i}"), line));
+            wrap = wrap.child(output_line(t, &format!("out-tail-{i}"), line, highlight_failures));
         }
     }
-    if out.is_empty() {
-        return col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).child(text("No output yet").font(theme::small()).color(t.muted));
-    }
-    // Copy and the full-output sheet sit at the box's top right as icon buttons, so the
-    // output itself keeps the whole width and the box reads compact.
-    let mut head = row().key("output-actions").w_full().gap(4.0).center_y().child(el().grow(1.0));
-    head = head.child(copy_icon(s, format!("output-copy-{}", c.id), icons::COPY, "Copy output", "Copied", out.to_string()));
-    if tail > 0 {
-        let oid = c.id.clone();
-        head = head.child(crate::ui::icon_button(format!("output-open-{oid}"), icons::EXPAND, "Show full output", t.muted, t).on_press(move |s: &mut State| s.output_full = Some(oid.clone())));
-    }
-    col().key("output-block").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(6.0).child(head).child(wrap)
+    (wrap, tail > 0)
 }
 
-fn output_line(t: &Theme, key: &str, line: &str) -> El {
-    text(if line.is_empty() { " " } else { line }).key(key.to_string()).font(theme::mono_small_plain()).color(t.text_2).wrap()
+/// The running command's blinking block (the web's `.term-cursor`: 7 px wide, a 1.05 s blink).
+/// Reduced motion keeps it solid.
+pub(crate) fn term_cursor(s: &State) -> El {
+    let mut cursor = el().key("term-cursor").w(7.0).h(14.0).fill(s.theme.text_2);
+    if !s.reduced {
+        cursor = cursor.looping(rune::LoopSpec::opacity(1.05, 0.0, 1.0, 0.0));
+    }
+    cursor
+}
+
+fn output_line(t: &Theme, key: &str, line: &str, highlight_failures: bool) -> El {
+    let ink = if highlight_failures && awui_view::output_facts::test_failure_line(line) { t.danger } else { t.text_2 };
+    text(if line.is_empty() { " " } else { line }).key(key.to_string()).font(theme::mono_small_plain()).color(ink).wrap()
 }
 
 #[allow(dead_code)]
