@@ -56,8 +56,22 @@ fn text_rows(s: &State, label: Option<&str>, rows: Vec<(String, String)>) -> El 
     out
 }
 
-/// The expanded process row, in the call body's original left inset and rounded face.
+/// The expanded process row, in the call body's original left inset and rounded face. A call whose
+/// result carried pictures draws them first, the same numbered thumbnails a prompt's images get
+/// and opening the same viewer (`tool-images` in the web's ToolRow).
 pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
+    let thumbs = call_item(s, t, c).and_then(|item| {
+        let images = crate::image_store::tool_images(item);
+        crate::image_store::thumbs(s, &format!("call-{}", item.id), &images, crate::ui::chat_col(s))
+    });
+    let inner = body_inner(s, t, c);
+    match thumbs {
+        Some(thumbs) => col().key("body-with-images").w_full().gap(8.0).child(thumbs).child(inner),
+        None => inner,
+    }
+}
+
+fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     if c.kind == Kind::Script {
         if let Some(item) = call_item(s, t, c) {
             return script_body(s, item);

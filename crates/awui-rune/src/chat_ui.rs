@@ -142,10 +142,19 @@ fn prompt(s: &State, t: &Turn) -> El {
         .children(can_edit.then(|| ghost_icon(format!("edit-{}", t.id), icons::EDIT, "Edit", th).on_press({ let t = t.clone(); move |s: &mut State| s.start_prompt_edit(&t) })))
         .child(copy_icon(s, format!("copy-{}", t.id), icons::COPY, "Copy message", "Copied", t.prompt.clone()))
         .child(copy_icon(s, format!("link-{}", t.id), icons::LINK, "Copy prompt link", "Link copied", s.copy_prompt_link(t)));
+    // The prompt's own pictures, numbered, above the bubble they came with; the count line says
+    // how many the server no longer lists, exactly as the web's `bubble-images` does.
+    let (images, image_count) = crate::image_store::prompt_images(s, &t.id);
+    let mut stack = col().w_full().gap(4.0);
+    if let Some(thumbs) = crate::image_store::thumbs(s, &t.id, &images, chat_col(s)) { stack = stack.child(thumbs); }
     if let Some(edit) = s.transcript.editing.as_ref().filter(|edit| edit.id == t.id) {
-        return col().w_full().gap(4.0).child(bubble).child(prompt_editor(s, edit));
+        stack = stack.child(bubble).child(prompt_editor(s, edit));
+        if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(count); }
+        return stack;
     }
-    col().w_full().gap(2.0).child(bubble).child(meta)
+    stack = stack.child(bubble);
+    if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(count); }
+    stack.child(meta)
 }
 
 /// A 32 px ghost button with a 16 px mark (`.ghost-icon`: 8 px radius, a hover wash).

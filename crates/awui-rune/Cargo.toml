@@ -14,6 +14,10 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "b3adba15d0eb32dd6
 rune-motion = { git = "https://github.com/anomalyco/rune", rev = "b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7" }
 # Decodes the harness marks (small embedded PNGs) into the alpha masks the session rows tint; already in Rune's own tree.
 png = "0.18"
+# The transcript's and composer's pictures: PNG, JPEG, GIF and WebP decode inside `image_store`.
+# Rune's own decoder sits behind its live `ImageCache`, so the same `image` build (already in this
+# tree through `rune-image`) is named directly with only the four formats a prompt may carry.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
 opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "28da73474fa21336526d27ddfec69bf81525ef45" }
 # One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.

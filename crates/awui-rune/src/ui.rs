@@ -246,6 +246,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(crate::shortcuts_ui::dialog(s, cx.window_size()));
     }
     if let Some(face) = crate::output_ui::dialog(s, cx.window_size()) { frame = frame.child(face); }
+    // The picture a thumbnail opened: a modal over everything but the palette, closing on Escape.
+    if let Some(face) = crate::image_store::viewer(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::restore_notice::notice(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::turn_actions::menu(s, cx.window_size()) { frame = frame.child(face); }
     if let Some(face) = crate::side_ui::question(s, cx.window_size()) { frame = frame.child(face); }
