@@ -37,6 +37,13 @@ pub struct RenderState {
     /// `(chat id, render id)` for the outstanding and most recently accepted capture. A new
     /// request supersedes the old one; no other chat's worker can replace this result.
     pub key: Option<(String, String)>,
+    /// The render whose pin menu stands open, if any (the web's `PageFrameMenu` disclosure).
+    pub pin_for: Option<String>,
+    /// A pin request is out; its menu rows wait rather than racing a second pin.
+    pub pin_busy: bool,
+    /// The last pin's confirmation, worded from the target it named (the web opens the page
+    /// dialog instead; the native client notes it in the frame's own row).
+    pub note: Option<String>,
 }
 
 /// One finished capture: real raster pixels, the page's own console, and the viewport it took.
@@ -52,7 +59,7 @@ pub struct Shot {
 
 impl Default for RenderState {
     fn default() -> Self {
-        RenderState { shot: None, busy: None, error: None, scratch: TextEdit::new(""), key: None }
+        RenderState { shot: None, busy: None, error: None, scratch: TextEdit::new(""), key: None, pin_for: None, pin_busy: false, note: None }
     }
 }
 
@@ -62,6 +69,8 @@ pub enum RenderReply {
     Captured(Result<CaptureRef, String>),
     /// The image bytes, decoded into real pixels on the worker.
     Image(Result<Shot, String>),
+    /// A pin's answer: the label it pinned to, or the server's refusal in its own words.
+    Pinned(Result<String, String>),
 }
 
 /// The capture answer's own shape, as `render_routes::preview` answers it.
@@ -99,6 +108,18 @@ impl RenderState {
                         self.shot = None;
                         self.error = Some(error);
                     }
+                }
+                true
+            }
+            RenderReply::Pinned(result) => {
+                self.pin_busy = false;
+                match result {
+                    Ok(label) => {
+                        self.error = None;
+                        self.pin_for = None;
+                        self.note = Some(format!("Pinned to {label}"));
+                    }
+                    Err(error) => self.error = Some(error),
                 }
                 true
             }
@@ -144,6 +165,8 @@ pub fn check_appearance(s: &mut State, render: &HtmlRenderRef) {
     let render_id = render.id.clone();
     s.render_ui.busy = Some("capture");
     s.render_ui.error = None;
+    s.render_ui.note = None;
+    s.render_ui.pin_for = None;
     s.render_ui.key = Some((session.chat_id.clone(), render.id.clone()));
     s.render_ui.shot = None;
     let key = s.render_ui.key.clone().expect("the capture key was just assigned");
@@ -158,6 +181,43 @@ pub fn check_appearance(s: &mut State, render: &HtmlRenderRef) {
                 Err(error) => RenderReply::Image(Err(error)),
             },
             Err(error) => RenderReply::Captured(Err(error)),
+        };
+        let _ = tx.send((key, reply));
+    });
+}
+
+/// Where this chat's pages may be pinned: its bot (from the overview row its native session
+/// names) first, then the bot's live rooms (`awui_view::rendered_page::pin_targets`). An ordinary
+/// chat, or a team list that has not loaded, has no targets and the frame draws no pin menu.
+pub fn pin_targets(s: &State) -> Vec<awui_view::rendered_page::PinTarget> {
+    let Some(session) = s.session.as_ref() else { return Vec::new() };
+    let native = session.value.get("sessionId").and_then(serde_json::Value::as_str).unwrap_or("");
+    let bot_id = s.sessions.sessions.iter().find(|row| row.id == native).and_then(|row| row.bot.as_deref());
+    let Some(bot_id) = bot_id else { return Vec::new() };
+    let Some(bots) = s.team.bots.as_ref() else { return Vec::new() };
+    let Some(bot) = bots.iter().find(|bot| bot.id == bot_id) else { return Vec::new() };
+    awui_view::rendered_page::pin_targets(Some(bot), s.team.rooms.as_deref().unwrap_or(&[]))
+}
+
+/// Pin this chat's page to one bot or room target (`POST /api/pages`): one bounded call on a
+/// worker, folded by `receive` as `Pinned`. A capture already in flight keeps the receiver.
+pub fn pin_page(s: &mut State, chat_id: &str, render_id: &str, target: awui_view::rendered_page::PinTarget) {
+    if s.render_ui.pin_busy || s.render_ui.busy.is_some() || s.render_rx.is_some() { return; }
+    let Some(session) = s.session.as_ref() else {
+        s.render_ui.error = Some("Open a chat first: a page pins from its own chat.".into());
+        return;
+    };
+    let client = session.action_client().0;
+    let (chat_id, render_id, label) = (chat_id.to_string(), render_id.to_string(), target.label.clone());
+    s.render_ui.pin_busy = true;
+    s.render_ui.key = Some((chat_id.clone(), render_id.clone()));
+    let key = s.render_ui.key.clone().expect("the pin key was just assigned");
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.render_rx = Some(rx);
+    std::thread::spawn(move || {
+        let reply = match client.pin_page(target.kind, &target.id, &chat_id, &render_id) {
+            Ok(_) => RenderReply::Pinned(Ok(label)),
+            Err(error) => RenderReply::Pinned(Err(error.to_string())),
         };
         let _ = tx.send((key, reply));
     });
@@ -204,8 +264,11 @@ fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Pixels), String> {
 /// that finished earlier must not replace this page or leave it stuck in its busy state.
 pub fn receive_state(state: &mut RenderState, key: (&str, &str), reply: RenderReply) -> bool {
     if state.key.as_ref().is_none_or(|active| active.0 != key.0 || active.1 != key.1) { return false; }
+    // A failed capture forgets its page (the shot is gone with the error); a finished one keeps
+    // its key, so the card keeps drawing the shot it just took for that page.
+    let failed = matches!(&reply, RenderReply::Captured(Err(_)) | RenderReply::Image(Err(_)));
     let changed = state.apply(reply);
-    if state.busy.is_none() { state.key = None; }
+    if failed && state.busy.is_none() { state.key = None; }
     changed
 }
 
@@ -230,18 +293,27 @@ pub fn receive(s: &mut State) -> bool {
 
 // ---- the view ----
 
-/// The preview card in the transcript's tool body: the capture button, the shot as real pixels,
-/// the page's own console, and the open-in-browser path.
+/// The page frame in the transcript's tool body (`HtmlRenderFrame.tsx`'s block, native form): the
+/// tools row (Check appearance — Refresh once a shot exists — Pin page where the chat's bot gives
+/// it targets, then Open in browser), the web's bordered 12 px frame holding the captured raster
+/// at its own aspect, and the page's console under it. No live document stands in the frame: before
+/// a capture the frame is its measured height (capped, `rendered_page::empty_frame_height`) with
+/// the page's title centred in it.
 pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
     let t = &s.theme;
     let capture_action = PaneAction::Capture { chat_id: chat_id.to_string(), render_id: render.id.clone() };
     let current = s.render_ui.key.as_ref().is_some_and(|key| key.0 == chat_id && key.1 == render.id);
-    let busy = current && s.render_ui.busy == Some("capture");
+    let busy = current && s.render_ui.busy.is_some();
     let shot = if current { s.render_ui.shot.as_ref() } else { None };
-    let error = if current { s.render_ui.error.as_ref() } else { s.render_ui.busy.is_none().then_some(s.render_ui.error.as_ref()).flatten() };
+    let error = if current { s.render_ui.error.as_ref() } else { None };
+    let note = if current { s.render_ui.note.as_ref() } else { None };
+    let targets = pin_targets(s);
+    let pin_open = s.render_ui.pin_for.as_deref() == Some(render.id.as_str());
+    let title = awui_view::rendered_page::page_title(&render.title);
     let mut column = col().key(format!("render-preview-{}", render.id)).w_full().gap(8.0);
     let mut tools = row().key("render-preview-tools").w_full().gap(8.0).center_y();
-    let b = Button::new(if busy { "Checking appearance…" } else { "Check appearance" })
+    let capture_label = if busy { "Checking appearance…" } else if shot.is_some() { "Refresh" } else { "Check appearance" };
+    let b = Button::new(capture_label)
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
         .on_press(move |st: &mut State, tx: &mut rune::Tx| capture_action.clone().run(st, tx))
@@ -249,8 +321,26 @@ pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
         .key(format!("render-check-{}", render.id))
         .opacity(if s.render_ui.busy.is_some() { 0.45 } else { 1.0 });
     tools = tools.child(crate::ripple::on(b, &format!("render-check-{}", render.id), 8.0, t.text, 0.12));
+    if !targets.is_empty() {
+        let render_id = render.id.clone();
+        let pin = Button::new("Pin page")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(move |st: &mut State| {
+                st.render_ui.pin_for = if st.render_ui.pin_for.as_deref() == Some(render_id.as_str()) { None } else { Some(render_id.clone()) };
+            })
+            .build(&s.kit)
+            .key(format!("render-pin-{}", render.id))
+            .expanded(pin_open);
+        tools = tools.child(crate::ripple::on(pin, &format!("render-pin-{}", render.id), 8.0, t.text, 0.12));
+    }
     tools = tools.child(el().grow(1.0));
     if let Some(shot) = shot {
+        // The capture's dimensions are meta, not an action: on a phone column they give way
+        // first, so Refresh, Pin page and Open in browser keep their row.
+        if crate::ui::window_width() >= 500.0 {
+            tools = tools.child(text(format!("{} × {}", shot.width, shot.height)).font(theme::label()).color(t.muted));
+        }
         let base = s.session.as_ref().filter(|session| session.chat_id == chat_id).map(|session| session.base.trim_end_matches('/')).unwrap_or("");
         let open = PaneAction::Open { url: format!("{base}/api/images/{}", shot.image_id) };
         let b = Button::new("Open in browser")
@@ -260,29 +350,57 @@ pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
             .build(&s.kit)
             .key(format!("render-open-{}", render.id));
         tools = tools.child(crate::ripple::on(b, &format!("render-open-{}", render.id), 8.0, t.text, 0.12));
-        tools = tools.child(text(format!("{} × {}", shot.width, shot.height)).font(theme::label()).color(t.muted));
     }
     column = column.child(tools);
+    if pin_open && !targets.is_empty() {
+        // The pin menu stands in the frame's own column (the web's anchored `page-pin-menu` rows):
+        // one `Pin to <label>` row per target, on the menu rows' 36 px pitch.
+        let mut menu = col().key(format!("render-pin-menu-{}", render.id)).w_full().radius(12.0).clip_rounded(12.0).fill(t.card()).border(1.0, t.hairline()).py(6.0).role("menu").label(format!("Pin {title} to"));
+        for (i, target) in targets.iter().enumerate() {
+            let action = PaneAction::Pin { chat_id: chat_id.to_string(), render_id: render.id.clone(), target: target.clone() };
+            menu = menu.child(
+                row().key(format!("render-pin-to-{i}")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("menuitem").label(format!("Pin to {}", target.label)).focusable(true).hover(t.hover())
+                    .opacity(if s.render_ui.pin_busy { 0.45 } else { 1.0 })
+                    .on_press(move |st: &mut State, tx: &mut rune::Tx| action.clone().run(st, tx))
+                    .child(text(format!("Pin to {}", target.label)).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)),
+            );
+        }
+        column = column.child(menu);
+    }
     if let Some(error) = error {
         column = column.child(github_ui::notice(t, &format!("render-error-{}", render.id), error, t.danger));
-    } else if current && s.render_ui.busy.is_some() {
-        column = column.child(row().key("render-loading").gap(8.0).center_y().child(icon("render-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("Capturing the page…").font(theme::small()).color(t.muted)));
+    } else if let Some(note) = note {
+        column = column.child(text(note.clone()).key(format!("render-pin-note-{}", render.id)).role("status").font(theme::small()).color(t.muted));
     }
+    // The web's one frame box: bordered, 12 px radius, the page's measured height before a shot.
+    let frame_w = (crate::ui::chat_col(s) - 46.0).max(200.0) as f64;
+    let heights = render.heights.as_deref();
+    let frame = |inner: El| el().key(format!("render-frame-{}", render.id)).w_full().radius(12.0).clip_rounded(12.0).border(1.0, t.hairline()).fill(t.bg).child(inner);
     if let Some(shot) = shot {
-        // The captured page at its own aspect ratio, centred: a real raster, never a re-render.
-        column = column.child(
-            el().key(format!("render-shot-{}", render.id)).w_full().radius(8.0).clip_rounded(8.0).border(1.0, t.hairline())
+        // The captured page at its own aspect ratio: a real raster, never a re-render.
+        column = column.child(frame(
+            el().key(format!("render-shot-{}", render.id)).w_full().role("img").label(awui_view::rendered_page::preview_alt(&render.title))
                 .pixels_fit(&shot.pixels, SurfaceFit::Fit)
                 .transition(rune::Transition::opacity()),
-        );
+        ));
         if !shot.console.is_empty() {
             column = column.child(
-                col().key(format!("render-console-{}", render.id)).w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg()).px(10.0).py(8.0).gap(1.0)
+                col().key(format!("render-console-{}", render.id)).w_full().radius(12.0).clip_rounded(12.0).border(1.0, t.hairline()).fill(t.code_bg()).px(12.0).py(8.0).gap(1.0)
                     .children(shot.console.iter().enumerate().take(20).map(|(i, line)| {
                         text(line.clone()).key(format!("render-console-line-{i}")).font(theme::mono_small()).color(t.muted).wrap()
                     })),
             );
         }
+    } else {
+        let h = awui_view::rendered_page::empty_frame_height(render.height, heights, frame_w) as f32;
+        let inner = if busy {
+            el().key("render-frame-loading").w_full().h(h).center()
+                .child(row().key("render-loading").gap(8.0).center_y().child(icon("render-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("Capturing the page…").font(theme::small()).color(t.muted)))
+        } else {
+            el().key("render-frame-title").w_full().h(h).center()
+                .child(text(title.clone()).key("render-frame-title-text").font(theme::small()).color(t.muted).px(12.0).truncate())
+        };
+        column = column.child(frame(inner));
     }
     column
 }
@@ -291,6 +409,7 @@ pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneAction {
     Capture { chat_id: String, render_id: String },
+    Pin { chat_id: String, render_id: String, target: awui_view::rendered_page::PinTarget },
     Open { url: String },
 }
 
@@ -301,6 +420,7 @@ impl PaneAction {
                 let render = HtmlRenderRef { id: render_id, title: String::new(), height: 0.0, heights: None, extra: Default::default() };
                 check_appearance(s, &render);
             }
+            PaneAction::Pin { chat_id, render_id, target } => pin_page(s, &chat_id, &render_id, target),
             PaneAction::Open { url } => {
                 if let Err(error) = tx.open_url(&url) {
                     s.render_ui.error = Some(format!("Could not open the captured page: {error}"));
@@ -308,6 +428,46 @@ impl PaneAction {
             }
         }
     }
+}
+
+/// The still's page (`rendered-page` scenes): a bot chat whose page can be pinned, drawn through
+/// the real card. `shot` seeds the captured raster and its console; without it the empty frame
+/// stands at its measured height with the pin menu open.
+pub fn scene(s: &mut State, shot: bool) {
+    const RECORD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/scenes/rendered-page.json"));
+    s.load_record(RECORD);
+    // The session carries the same record: poll re-folds a session's value, so a thinner one
+    // would empty the transcript the still is meant to show.
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:4783/", "chat-a", serde_json::from_str(RECORD).expect("the scene record is JSON")));
+    s.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id: "fake:chat-a".into(), bot: Some("atlas".into()), ..Default::default() }];
+    s.team.bots = Some(vec![awui_view::session_groups::BotProfile { id: "atlas".into(), name: "Atlas".into(), ..Default::default() }]);
+    s.team.rooms = Some(vec![awui_view::dashboard::RoomSummary { id: "room-launch".into(), name: "Launch room".into(), bot_ids: vec!["atlas".into()], ..Default::default() }]);
+    let render = HtmlRenderRef { id: "0123456789abcdef0123456789abcdef".into(), title: "Quarterly chart".into(), height: 520.0, heights: Some(vec![[728.0, 520.0]]), extra: Default::default() };
+    s.render_ui.key = Some(("chat-a".into(), render.id.clone()));
+    s.render_ui.pin_for = Some(render.id.clone());
+    if shot {
+        let (w, h) = (640u32, 400u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        let bars = [(70u32, 150u32), (190, 220), (310, 120), (430, 260)];
+        for y in 0..h {
+            for x in 0..w {
+                let bar = bars.iter().any(|(bx, bh)| x >= *bx && x < bx + 80 && y >= 330 - *bh && y < 330);
+                let px = if y < 44 { [70, 60, 110, 255] } else if bar { [99, 170, 140, 255] } else if y == 330 { [90, 96, 108, 255] } else if y > 340 { [44, 48, 58, 255] } else { [30, 33, 42, 255] };
+                rgba.extend_from_slice(&px);
+            }
+        }
+        s.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(w, h, rgba), console: vec!["chart ready".into(), "rendered in 42 ms".into()], width: w, height: h, appearance: "dark", image_id: "img1".into() });
+    }
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "call-render-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-call-render-1".to_string());
+            }
+        }
+    }
+    s.scene_into = Some(("transcript".into(), "call-call-render-1".into()));
+    let _ = render;
 }
 
 #[cfg(test)]
@@ -400,6 +560,131 @@ mod tests {
         assert_eq!(shot.appearance, "dark");
         assert_eq!(state.error, None);
         assert_eq!(state.busy, None);
+    }
+
+    fn bot_state(base: &str) -> State {
+        let mut state = State::new();
+        state.session = Some(crate::session::Session::recorded(base, "chat-a", serde_json::json!({"chatId": "chat-a", "sessionId": "fake:chat-a"})));
+        state.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id: "fake:chat-a".into(), bot: Some("atlas".into()), ..Default::default() }];
+        state.team.bots = Some(vec![awui_view::session_groups::BotProfile { id: "atlas".into(), name: "Atlas".into(), ..Default::default() }]);
+        state.team.rooms = Some(vec![awui_view::dashboard::RoomSummary { id: "room-launch".into(), name: "Launch room".into(), bot_ids: vec!["atlas".into()], ..Default::default() }]);
+        state
+    }
+
+    fn page() -> HtmlRenderRef {
+        HtmlRenderRef { id: "page-a".into(), title: "Quarterly chart".into(), height: 520.0, heights: Some(vec![[728.0, 520.0]]), extra: Default::default() }
+    }
+
+    fn all_texts(runtime: &rune::Runtime<State>) -> Vec<String> {
+        runtime.elements().iter().filter_map(|e| e.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_finished_shot_stays_on_its_page_and_the_button_becomes_refresh() {
+        let mut state = RenderState::default();
+        state.key = Some(("chat-a".into(), "page-a".into()));
+        state.busy = Some("capture");
+        let pixels = Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
+        assert!(receive_state(&mut state, ("chat-a", "page-a"), RenderReply::Image(Ok(Shot { pixels, console: vec!["chart ready".into()], width: 1, height: 1, appearance: "dark", image_id: "img1".into() }))));
+        assert_eq!(state.key, Some(("chat-a".into(), "page-a".into())), "the shot's page keeps its key");
+        let mut full = bot_state("http://127.0.0.1:4783/");
+        full.render_ui = state;
+        let mut runtime = rune::Runtime::new(full, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &page()), (760.0, 560.0), rune::Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let texts = all_texts(&runtime);
+        assert!(texts.iter().any(|text| text == "Refresh"), "after a capture the button refreshes: {texts:?}");
+        assert!(texts.iter().any(|text| text == "chart ready"), "the console stands under the frame");
+        assert!(runtime.elements().iter().any(|e| e.key.as_deref() == Some("render-frame-page-a")));
+        assert!(runtime.elements().iter().any(|e| e.key.as_deref() == Some("render-shot-page-a")));
+    }
+
+    #[test]
+    fn the_empty_frame_stands_at_its_measured_height_with_the_title() {
+        let mut state = bot_state("http://127.0.0.1:4783/");
+        state.render_ui.key = Some(("chat-a".into(), "page-a".into()));
+        let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &page()), (760.0, 560.0), rune::Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let frame = runtime.elements().into_iter().find(|e| e.key.as_deref() == Some("render-frame-page-a")).expect("the frame is drawn");
+        // The measured height at the column width, capped for the empty frame (520 -> 320).
+        assert_eq!(frame.rect[3], 320.0, "the empty frame caps at the measured height's bound: {:?}", frame.rect);
+        assert!(all_texts(&runtime).iter().any(|text| text == "Quarterly chart"));
+        assert!(all_texts(&runtime).iter().any(|text| text == "Check appearance"));
+        assert!(all_texts(&runtime).iter().any(|text| text == "Pin page"), "a bot chat's frame offers the pin menu");
+    }
+
+    #[test]
+    fn an_ordinary_chat_has_no_pin_menu() {
+        let mut state = State::new();
+        state.session = Some(crate::session::Session::recorded("http://127.0.0.1:4783/", "chat-a", serde_json::json!({"chatId": "chat-a", "sessionId": "fake:chat-a"})));
+        state.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id: "fake:chat-a".into(), ..Default::default() }];
+        let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &page()), (760.0, 400.0), rune::Env::new(true, 1.0));
+        runtime.frame(0.0);
+        assert!(!all_texts(&runtime).iter().any(|text| text == "Pin page"));
+    }
+
+    #[test]
+    fn pinning_posts_the_pages_owner_to_the_server_and_notes_it() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let text = request(&mut socket);
+            assert!(text.starts_with("POST /api/pages "), "{text}");
+            let parsed: serde_json::Value = serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            assert_eq!(parsed, serde_json::json!({"owner": {"kind": "bot", "id": "atlas"}, "chatId": "chat-a", "renderId": "page-a"}));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        });
+        let state = bot_state(&base);
+        let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &page()), (760.0, 560.0), rune::Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.click("render-pin-page-a");
+        runtime.frame(1.0 / 60.0);
+        let texts = all_texts(&runtime);
+        assert!(texts.iter().any(|text| text == "Pin to Atlas"), "the menu names the bot: {texts:?}");
+        assert!(texts.iter().any(|text| text == "Pin to Launch room"), "then the bot's rooms: {texts:?}");
+        runtime.click("render-pin-to-0");
+        // Fold the reply in through `update`, so the runtime redraws what it changes.
+        for _ in 0..200 {
+            let mut done = false;
+            runtime.update(|s, _tx| done = receive(s));
+            if done { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.state.render_ui.note.as_deref(), Some("Pinned to Atlas"));
+        let texts = all_texts(&runtime);
+        assert!(texts.iter().any(|text| text == "Pinned to Atlas"), "the note stands under the tools: {texts:?}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_scene_record_folds_to_the_render_call() {
+        let mut state = State::new();
+        state.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/scenes/rendered-page.json")));
+        assert_eq!(state.turns.len(), 1, "one prompt, one turn");
+        let call = state.turns[0].process.as_ref().expect("a process").steps.iter().find_map(|step| match step { crate::model::Step::Tool(call) => Some(call.clone()), _ => None }).expect("the render call");
+        assert_eq!(call.id, "call-render-1");
+        let item = crate::tool_body::call_item(&state, &state.turns[0], &call).expect("the typed item");
+        let render = item.html_render.as_ref().expect("the page");
+        assert_eq!((render.id.as_str(), render.title.as_str()), ("0123456789abcdef0123456789abcdef", "Quarterly chart"));
+    }
+
+    #[test]
+    fn at_phone_width_every_tool_stays_inside_the_frame_row() {
+        let mut state = bot_state("http://127.0.0.1:4783/");
+        state.render_ui.key = Some(("chat-a".into(), "page-a".into()));
+        state.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 640, height: 400, appearance: "dark", image_id: "img1".into() });
+        crate::ui::set_window_width(390.0);
+        let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &page()), (390.0, 560.0), rune::Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let elements = runtime.elements();
+        let preview = elements.iter().find(|e| e.key.as_deref() == Some("render-preview-page-a")).expect("the card");
+        for key in ["render-check-page-a", "render-pin-page-a", "render-open-page-a"] {
+            let el = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"));
+            assert!(el.rect[0] >= preview.rect[0] && el.rect[0] + el.rect[2] <= preview.rect[0] + preview.rect[2] + 0.5, "{key} at {:?} leaves the card {:?}", el.rect, preview.rect);
+        }
+        assert!(!elements.iter().any(|e| e.text.as_deref() == Some("640 × 400")), "the dimensions give way at phone width");
     }
 
     #[test]

@@ -509,6 +509,10 @@ impl Client {
     pub fn render_preview(&self, chat_id: &str, render_id: &str, theme: &Value) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::render_preview(chat_id, render_id, theme)?, None))
     }
+    /// Pin one of this chat's rendered pages to a bot or room; the server answers the pinned page.
+    pub fn pin_page(&self, owner_kind: &str, owner_id: &str, chat_id: &str, render_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::pin_page(owner_kind, owner_id, chat_id, render_id)?, None))
+    }
     pub fn review_delete(&self, chat_id: &str, thread_id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::review_delete(chat_id, thread_id), None)) }
     pub fn review_reanchor(&self, chat_id: &str, moves: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::review_reanchor(chat_id, moves)?, None)) }
     pub fn review_send(&self, chat_id: &str, stale: &[String]) -> Result<awui_api::ReviewSendResult, ClientError> { self.decode(self.execute(api::endpoints::review_send(chat_id, stale)?, None)) }

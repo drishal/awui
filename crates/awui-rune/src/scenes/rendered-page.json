@@ -1,0 +1,42 @@
+{
+  "chatId": "chat-a",
+  "sessionId": "fake:chat-a",
+  "harnessId": "fake",
+  "status": "idle",
+  "title": "Quarterly work",
+  "items": [
+    {
+      "at": 1796703001634,
+      "id": "u1",
+      "kind": "user",
+      "text": "Draw the quarter as a chart page in the chat."
+    },
+    {
+      "args": "{\"title\":\"Quarterly chart\",\"html\":\"<h1>Quarter</h1>\"}",
+      "at": 1796703001635,
+      "category": "other",
+      "htmlRender": {
+        "height": 520,
+        "heights": [[728, 520]],
+        "id": "0123456789abcdef0123456789abcdef",
+        "title": "Quarterly chart"
+      },
+      "endedAt": 1796703001636,
+      "id": "call-render-1",
+      "kind": "tool",
+      "name": "render_html",
+      "output": "Rendered \"Quarterly chart\" into the chat.",
+      "paths": [],
+      "status": "done",
+      "truncated": false,
+      "summary": "Rendered \"Quarterly chart\" into the chat."
+    },
+    {
+      "at": 1796703001636,
+      "id": "a1",
+      "kind": "assistant",
+      "text": "The chart is above — check its appearance and it pins to Atlas from the frame menu."
+    }
+  ],
+  "pending": []
+}

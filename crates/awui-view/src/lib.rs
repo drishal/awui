@@ -65,6 +65,7 @@ pub mod plain_title;
 pub mod session_groups;
 pub mod json_tree;
 pub mod list_continue;
+pub mod rendered_page;
 pub mod todo_tree;
 pub mod stream_tail;
 pub mod script_output;

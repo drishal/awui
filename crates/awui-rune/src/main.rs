@@ -5409,6 +5409,10 @@ fn main() {
                 s.prompts.editor = rune::TextEdit::new("Review {{file}} and list its risks for {{what}}");
                 base16_ocean(s);
             }),
+            ("rendered-page", |s| crate::render_ui::scene(s, false)),
+            ("rendered-page-shot", |s| crate::render_ui::scene(s, true)),
+            ("rendered-page-light", |s| { crate::render_ui::scene(s, true); s.set_scheme(true); }),
+            ("rendered-page-base16", |s| { crate::render_ui::scene(s, true); base16_ocean(s); }),
             ("composer-stash", |s| crate::stash_ui::scene(s)),
             ("composer-stash-base16", |s| { crate::stash_ui::scene(s); base16_ocean(s); }),
             ("composer-stash-note", |s| crate::stash_ui::scene_note(s)),
