@@ -1,0 +1,266 @@
+//! The request card above the composer: approvals, questions, forms, and its waiting/settled process rows.
+
+use rune::{Color, El, Transition, col, el, row, text};
+
+use crate::appearance_ui;
+use crate::model::{Request, RequestKind};
+use crate::theme::{self, Theme};
+use crate::ui::{chat_col, icon, icons};
+use crate::State;
+
+use super::buttons::{Tone, button};
+
+pub(super) fn waiting_row(s: &State, id: &str, body: &str) -> El {
+    let th = &s.theme;
+    row()
+        .key(format!("waiting-{id}"))
+        .w_full()
+        .min_h(appearance_ui::tool_row_height(s))
+        .pl(10.0)
+        .pr(12.0)
+        .py(5.0)
+        .gap(10.0)
+        .center_y()
+        .child(el().w(14.0).h(14.0).center().child(el().size(7.0, 7.0).radius(3.5).fill(th.warn).looping(crate::pulse())))
+        .child(text(body).font(theme::small()).color(th.text_2).truncate())
+}
+
+pub(super) fn settled_row(s: &State, id: &str, body: &str, approved: bool, _i: usize) -> El {
+    let th = &s.theme;
+    let ink = if approved { th.ok } else { th.danger };
+    row()
+        .key(format!("settled-{id}"))
+        .w_full()
+        .min_h(33.0)
+        .pl(10.0)
+        .pr(12.0)
+        .py(5.0)
+        .gap(10.0)
+        .center_y()
+        .child(el().w(14.0).h(14.0).child(icon("lead", if approved { icons::CHECK } else { icons::X }, 14.0, ink)))
+        .child(text(body).font(theme::small()).color(th.text_2).truncate())
+}
+
+/// The request card that stands above the composer: a still status line (the amber dot, "Waiting for
+/// approval", the wait, Stop), the question in 16 px, what it is about in mono, and its answers. The
+/// card carries one slow light round its edge, the only thing left moving while a person is the
+/// bottleneck.
+pub fn request_card(s: &State, r: &Request) -> El {
+    let th = &s.theme;
+    let id = r.id.clone();
+    // A question's "(1/2)" rides in the status line as a chip ("1 of 2"), off the question itself.
+    let split = match r.kind {
+        RequestKind::Question { .. } | RequestKind::Text { .. } | RequestKind::Editor | RequestKind::Form => awui_view::questions::split_step(&r.title),
+        RequestKind::Approval => awui_view::questions::SplitStep { text: r.title.clone(), step: None },
+    };
+    let head = row()
+        .key("req-strip")
+        .w_full()
+        .min_h(22.0)
+        .gap(8.0)
+        .center_y()
+        .child(el().w(6.0).h(6.0).radius(3.0).fill(th.warn))
+        .child(
+            text(match r.kind {
+                RequestKind::Approval => "Waiting for approval",
+                RequestKind::Question { .. } | RequestKind::Text { .. } | RequestKind::Editor | RequestKind::Form => "Waiting for your answer",
+            })
+            .font(TextStyleHelper::strip())
+            .color(th.warn),
+        )
+        .children(split.step.as_ref().map(|step| {
+            // `.approval-chip`: a quiet pill on the hover wash.
+            row().key("req-step").px(7.0).py(1.0).radius(999.0).fill(th.hover())
+                .child(text(step.as_str()).font(rune::TextStyle::new(11.0, 600.0).lh(15.0)).color(th.text_2))
+        }))
+        .child(text(format!("{}s", r.waited)).font(theme::label()).color(th.muted))
+        .child(el().grow(1.0))
+        .child(
+            row()
+                .key("req-stop")
+                .role("button")
+                .label("Stop the run instead of answering")
+                .focusable(true)
+                .h(32.0)
+                .px(10.0)
+                .gap(6.0)
+                .radius(8.0)
+                .center_y()
+                .hover(th.danger.alpha(0.10))
+                .motion(theme::PRESS)
+                .on_press({ let id = r.id.clone(); move |s: &mut State| s.stop_request_run(&id) })
+                .child(icon("stop", icons::STOP, 12.0, th.danger.alpha(0.8)))
+                .child(text("Stop").font(theme::label()).color(th.danger.alpha(0.85))),
+        );
+
+    let mut body = col()
+        .w_full()
+        .px(14.0)
+        .pt(12.0)
+        .pb(10.0)
+        .gap(6.0)
+        .child(head)
+        .child(text(split.text.as_str()).font(theme::request_title()).color(th.text).wrap());
+    // What approving does, in one plain sentence under the headline (`.approval-consequence`); absent when the title
+    // does not name it, so a guess never stands in for the payload below.
+    if let (RequestKind::Approval, Some(said)) = (&r.kind, awui_view::approval_consequence::approval_consequence(r.title.lines().next().unwrap_or(""))) {
+        body = body.child(text(said).font(rune::TextStyle::new(12.5, 400.0).lh(18.0)).color(th.text_2).wrap());
+    }
+    if !r.detail.is_empty() {
+        body = body.child(text(r.detail.as_str()).font(theme::small()).color(th.muted).wrap());
+    }
+    if !r.subject.is_empty() {
+        body = body.child(
+            row()
+                .w_full()
+                .px(12.0)
+                .py(9.0)
+                .radius(8.0)
+                .fill(th.code_bg())
+                .child(text(r.subject.as_str()).font(theme::mono()).color(th.text_2).wrap()),
+        );
+    }
+    let actions = match &r.kind {
+        RequestKind::Approval => {
+            let (a, d) = (id.clone(), id.clone());
+            let reason_id = r.id.clone();
+            let reason_visible = s.request_drafts.reason_open.contains(&r.id);
+            let mut row_ = row()
+                .w_full()
+                .gap(8.0)
+                .pt(4.0)
+                .center_y();
+            // The note is an aside, not a field every approval asks for: the web keeps it one quiet word
+            // until someone writes one, so the card stays two decisions tall.
+            if !reason_visible {
+                row_ = row_.child(button(th, "reason", "Add reason…", Tone::Quiet, move |st: &mut State| { st.request_drafts.reason_open.insert(reason_id.clone()); }));
+            }
+            row_ = row_
+                .child(el().grow(1.0))
+                .child(button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| {
+                    let note = st.request_drafts.reasons.get(&d).map(|e| e.text.clone());
+                    let answer = match note {
+                        Some(note) if !note.trim().is_empty() => crate::session::Answer::DenyWithReason(note),
+                        _ => crate::session::Answer::Deny,
+                    };
+                    st.fold_answer_with(&d, crate::session::Answer::Deny);
+                    st.answer_request(&d, answer);
+                }))
+                .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| {
+                    st.fold_answer_with(&a, crate::session::Answer::Approve);
+                    st.answer_request(&a, crate::session::Answer::Approve);
+                }));
+            if reason_visible {
+                col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
+            } else {
+                row_
+            }
+        }
+        RequestKind::Text { .. } | RequestKind::Editor => crate::request_ui::input_body(s, r),
+        RequestKind::Form => crate::request_ui::form_body(s, r),
+        RequestKind::Question { choices } => {
+            let request = awui_view::turns::InteractionRequest {
+                id: r.id.clone(),
+                kind: "select".into(),
+                title: r.title.clone(),
+                options: Some(choices.clone()),
+                extra: serde_json::Map::from_iter([("optionDetails".into(), serde_json::json!(r.details))]),
+            };
+            // 1-9 pick an option while the card holds focus (the web's card `onKeyDown`); typing elsewhere is untouched.
+            let (key_id, options) = (id.clone(), choices.clone());
+            let mut list = col().key("choice-list").w_full().gap(4.0).pt(4.0).on_key(move |st: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                let rune::Key::Text(typed) = &k.key else { return false };
+                let Some(option) = typed.parse::<usize>().ok().filter(|n| (1..=9).contains(n)).and_then(|n| options.get(n - 1)) else { return false };
+                st.fold_answer_with(&key_id, crate::session::Answer::Choice(option.clone()));
+                st.answer_request(&key_id, crate::session::Answer::Choice(option.clone()));
+                true
+            });
+            for (i, c) in awui_view::questions::choices_of(&request).into_iter().enumerate() {
+                list = list.child(choice_row(th, &id, i, c));
+            }
+            // The card's foot: its key hints, then the way out of the question without an answer.
+            col().w_full().child(list).child(crate::request_ui::question_foot(s, r))
+        }
+    };
+    body = body.child(actions);
+
+    // The light: a conic gradient on an outer box, the card's own face on an inner one inset by the
+    // ring's 1 px, so only the edge shows it (`.approval-card::after` masked to its border).
+    let ring = std::f32::consts::TAU * ((s.now / 12.0) as f32).fract();
+    let stops = [
+        (0.0, th.warn.alpha(0.0)),
+        (0.06, th.warn.alpha(0.55)),
+        (0.095, th.warn),
+        (0.17, th.warn.alpha(0.0)),
+        (1.0, th.warn.alpha(0.0)),
+    ];
+    el()
+        .key(format!("req-{}", r.id))
+        .w_full()
+        .max_w(chat_col(s))
+        .radius(16.0)
+        .padding(1.0)
+        .fill(th.warn.alpha(0.40))
+        .conic_gradient([0.5, 0.5], if s.reduced { 0.0 } else { ring }, stops)
+        .shadow(12.0, 40.0, th.bg.alpha(0.55))
+        .child(el().w_full().radius(15.0).clip_rounded(15.0).fill(th.dock()).child(body))
+        .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+}
+
+/// One option as the web's `.choice` draws it: a numbered key tile (1-9 pick it), the label in 14/600 with a
+/// "Recommended" pill, and the option's description under it. The recommended row wears the accent's edge and wash
+/// so the eye lands there first; "Other (type your own)" reads quieter, since it asks for more rather than answering.
+fn choice_row(th: &Theme, request_id: &str, i: usize, c: awui_view::questions::Choice) -> El {
+    let ink = if c.recommended { th.accent } else { th.muted };
+    let key = el()
+        .size(20.0, 20.0)
+        .mt(1.0)
+        .radius(8.0)
+        .center()
+        .border(1.0, if c.recommended { th.accent } else { th.hairline_strong() })
+        .child(text(if i < 9 { format!("{}", i + 1) } else { String::new() }).font(rune::TextStyle::new(11.0, 600.0).lh(14.0).mono()).color(ink));
+    let mut label = row()
+        .gap(8.0)
+        .center_y()
+        .child(text(c.label.as_str()).font(rune::TextStyle::new(14.0, 600.0).lh(20.0)).color(if c.other { th.text_2 } else { th.text }).wrap());
+    if c.recommended {
+        label = label.child(
+            row().key("choice-tag").px(6.0).radius(999.0).fill(th.accent.alpha(0.16))
+                .child(text("Recommended").font(rune::TextStyle::new(11.0, 600.0).lh(16.0)).color(th.accent)),
+        );
+    }
+    let mut body = col().grow(1.0).gap(2.0).child(label);
+    if let Some(detail) = &c.detail {
+        body = body.child(text(detail.as_str()).font(rune::TextStyle::new(12.5, 400.0).lh(18.75)).color(th.muted).wrap());
+    }
+    let (id, value) = (request_id.to_string(), c.value.clone());
+    row()
+        .key(format!("choice-{i}"))
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(10.0)
+        .items_start()
+        .radius(10.0)
+        .role("button")
+        .label(if c.recommended { format!("{}, recommended", c.label) } else { c.label.clone() })
+        .focusable(true)
+        .border(1.0, if c.recommended { th.accent.alpha(0.40) } else { th.hairline() })
+        .fill(if c.recommended { th.accent.alpha(0.07) } else { Color::TRANSPARENT })
+        .hover(th.hover())
+        .motion(theme::PRESS)
+        .press_scale(0.99)
+        .on_press(move |st: &mut State| st.answer_request(&id, crate::session::Answer::Choice(value.clone())))
+        .child(key)
+        .child(body)
+}
+
+/// The status line's weight (12 / 600).
+struct TextStyleHelper;
+
+impl TextStyleHelper {
+    fn strip() -> rune::TextStyle {
+        rune::TextStyle::new(12.0, 600.0).lh(16.0)
+    }
+}
