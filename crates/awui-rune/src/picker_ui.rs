@@ -302,7 +302,66 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     if let Some(error) = &picker.prefs_error {
         menu = menu.child(el().key("model-prefs-error").px(14.0).py(7.0).child(text(error.clone()).font(theme::label()).color(t.danger).wrap()));
     }
+    // The level a new chat starts on, in this picker's own footer (ModelPicker.tsx's `.model-thinking`): the chosen
+    // model's own levels, not only the harness's list. Its first stop is the model's own default.
+    if picker.host == PickerHost::Start {
+        let stops = start_stops(s);
+        if stops.len() > 1 {
+            let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
+            let label = start_level_title(&s.start.thinking);
+            menu = menu.child(
+                col()
+                    .key("start-model-thinking")
+                    .role("group")
+                    .label("Thinking level")
+                    .w_full()
+                    .px(12.0)
+                    .pt(10.0)
+                    .pb(8.0)
+                    .gap(6.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline())
+                    .child(row().w_full().center_y().child(text("Effort").font(theme::small()).color(t.text)).child(el().grow(1.0)).child(text(label.clone()).font(theme::label()).color(t.muted)))
+                    .child(crate::ui::effort_track(s, stop, &label, set_start_thinking)),
+            );
+        }
+    }
     menu
+}
+
+/// The levels the start screen's picker footer offers: the chosen model's own when it lists them (omp's
+/// per-model efforts), else the harness's (`ModelPicker.tsx`'s `footerLevels`).
+pub(crate) fn start_footer_levels(s: &State) -> Vec<String> {
+    let key = s.start.model.clone().or_else(|| s.start.catalog.default_model.as_ref().map(|d| d.model.clone()));
+    let own = key.and_then(|key| s.start.catalog.models.iter().find(|m| m.key == key).map(|m| m.levels.clone())).filter(|levels| !levels.is_empty());
+    own.unwrap_or_else(|| s.start.catalog.thinking_levels.clone())
+}
+
+/// The footer's stops: no level at all (the model's own default) first, then its levels weakest first.
+pub(crate) fn start_stops(s: &State) -> Vec<String> {
+    std::iter::once(String::new()).chain(start_footer_levels(s)).collect()
+}
+
+/// A footer stop's words: no level at all is the model's own default (`startLevelTitle`).
+pub(crate) fn start_level_title(level: &str) -> String {
+    if level.is_empty() { "Model default".into() } else { level_title(level) }
+}
+
+/// Commit a footer stop as the start screen's own thinking level, on the shared slider's geometry.
+pub(crate) fn set_start_thinking(s: &mut State, stop: usize) {
+    let stops = start_stops(s);
+    s.start.effort_stop = stop.min(4);
+    s.effort_last_stop = s.start.effort_stop;
+    s.start.thinking = crate::ui::level_at(s.start.effort_stop, &stops);
+}
+
+/// Seat the shared slider's bead on the start screen's level when its picker opens.
+pub(crate) fn sync_start_footer_effort(s: &mut State) {
+    let stops = start_stops(s);
+    let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
+    s.start.effort_stop = stop;
+    s.effort.from = s.effort_last_stop;
+    s.effort.target = crate::EFFORT_STOPS[stop];
+    s.effort.armed = true;
 }
 
 /// The prefs-shaped list the compare order ranks (favorites marked, hidden apart, custom added).
@@ -581,6 +640,7 @@ impl State {
         self.draft.focused = false;
         if start { self.start.menu = None; }
         self.picker = Some(picker);
+        if start { sync_start_footer_effort(self); }
     }
 
     /// Open the agent listbox: no search field, the list takes the keys and the current role starts active.
