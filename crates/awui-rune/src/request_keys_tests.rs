@@ -6,7 +6,11 @@ use super::*;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 fn runtime(s: State) -> Runtime<State> {
-    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    runtime_at(s, 1280.0, 800.0)
+}
+
+fn runtime_at(s: State, width: f32, height: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(s, crate::view, (width, height), rune::Env::new(true, 1.0));
     rt.poll = Some(crate::poll);
     for _ in 0..4 {
         rt.frame(0.0);
@@ -39,6 +43,19 @@ fn focused_key(rt: &Runtime<State>) -> Option<String> {
 
 fn key(k: Key) -> KeyEvent {
     KeyEvent { key: k, mods: Mods::default() }
+}
+
+#[test]
+fn at_phone_width_the_decisions_and_subject_stay_inside_the_card() {
+    let rt = runtime_at(queued_state(), 390.0, 844.0);
+    let rect_of = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("missing {key}"));
+    let card = rect_of("req-q1");
+    let approve = rect_of("btn-approve");
+    assert!(approve[0] + approve[2] <= card[0] + card[2] - 12.0, "Approve ends inside the card's inset: approve={approve:?} card={card:?}");
+    // The subject line wraps inside its box instead of running out of the card's right edge.
+    let subject = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("The fake agent wants to read README.md")).unwrap_or_else(|| panic!("subject drawn"));
+    assert!(subject.rect[0] + subject.rect[2] <= card[0] + card[2] - 12.0, "subject stays inside the card: {:?}", subject.rect);
+    assert!(subject.rect[2] < 285.0, "subject wrapped to the box width: {:?}", subject.rect);
 }
 
 #[test]

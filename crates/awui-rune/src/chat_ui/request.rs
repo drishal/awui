@@ -5,7 +5,7 @@ use rune::{Color, El, Transition, col, el, row, text};
 use crate::appearance_ui;
 use crate::model::{Request, RequestKind};
 use crate::theme::{self, Theme};
-use crate::ui::{chat_col, icon, icons};
+use crate::ui::{chat_col, icon, icons, window_width};
 use crate::State;
 
 use super::buttons::{Tone, button};
@@ -126,7 +126,7 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
                 .py(9.0)
                 .radius(8.0)
                 .fill(th.code_bg())
-                .child(text(r.subject.as_str()).font(theme::mono()).color(th.text_2).wrap()),
+                .child(text(r.subject.as_str()).font(theme::mono()).color(th.text_2).wrap().grow(1.0).min_w(0.0)),
         );
     }
     let actions = match &r.kind {
@@ -141,30 +141,41 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
                 .center_y();
             // The note is an aside, not a field every approval asks for: the web keeps it one quiet word
             // until someone writes one, so the card stays two decisions tall.
-            if !reason_visible {
-                row_ = row_.child(button(th, "reason", "Add reason…", Tone::Quiet, move |st: &mut State| { st.request_drafts.reason_open.insert(reason_id.clone()); }));
-            }
-            row_ = row_
-                .child(el().grow(1.0))
-                .child(button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| {
-                    let note = st.request_drafts.reasons.get(&d).map(|e| e.text.clone());
-                    let answer = match note {
-                        Some(note) if !note.trim().is_empty() => crate::session::Answer::DenyWithReason(note),
-                        _ => crate::session::Answer::Deny,
-                    };
-                    st.fold_answer_with(&d, crate::session::Answer::Deny);
-                    st.answer_request(&d, answer);
-                }).on_key(decision_key(0)))
-                // Approve takes the focus when the card arrives (the web's `autoFocus`, moved there by
-                // `request_ui::focus_front`), so the first arrow press trades places with Deny.
-                .child(button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| {
-                    st.fold_answer_with(&a, crate::session::Answer::Approve);
-                    st.answer_request(&a, crate::session::Answer::Approve);
-                }).on_key(decision_key(1)));
-            if reason_visible {
-                col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
+            let reason_word = (!reason_visible).then(|| button(th, "reason", "Add reason…", Tone::Quiet, move |st: &mut State| { st.request_drafts.reason_open.insert(reason_id.clone()); }));
+            let deny = button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| {
+                let note = st.request_drafts.reasons.get(&d).map(|e| e.text.clone());
+                let answer = match note {
+                    Some(note) if !note.trim().is_empty() => crate::session::Answer::DenyWithReason(note),
+                    _ => crate::session::Answer::Deny,
+                };
+                st.fold_answer_with(&d, crate::session::Answer::Deny);
+                st.answer_request(&d, answer);
+            }).on_key(decision_key(0));
+            // Approve takes the focus when the card arrives (the web's `autoFocus`, moved there by
+            // `request_ui::focus_front`), so the first arrow press trades places with Deny.
+            let approve = button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| {
+                st.fold_answer_with(&a, crate::session::Answer::Approve);
+                st.answer_request(&a, crate::session::Answer::Approve);
+            }).on_key(decision_key(1));
+            // At a phone width the three words do not fit one line inside the card's inset (the web wraps
+            // the row there): the reason word takes its own line and the decisions stay right-aligned under it.
+            if window_width() < 560.0 {
+                if let Some(word) = reason_word {
+                    row_ = row_.child(word);
+                }
+                let decisions = row().w_full().gap(8.0).center_y().child(el().grow(1.0)).child(deny).child(approve);
+                let stacked = col().w_full().gap(8.0).child(row_).child(decisions);
+                if reason_visible { stacked.child(crate::request_ui::reason_field(s, r)) } else { stacked }
             } else {
-                row_
+                if let Some(word) = reason_word {
+                    row_ = row_.child(word);
+                }
+                row_ = row_.child(el().grow(1.0)).child(deny).child(approve);
+                if reason_visible {
+                    col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
+                } else {
+                    row_
+                }
             }
         }
         RequestKind::Text { .. } | RequestKind::Editor => crate::request_ui::input_body(s, r),
