@@ -233,6 +233,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.worktree.open {
         frame = frame.child(crate::worktree_ui::dialog(s, cx.window_size()));
     }
+    if let Some(face) = crate::prompt_ui::dialog(s, cx.window_size()) {
+        frame = frame.child(face);
+    }
     if s.compare.open {
         frame = frame.child(crate::compare_ui::dialog(s, cx.window_size()));
     }

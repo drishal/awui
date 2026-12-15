@@ -1,0 +1,225 @@
+//! Real-key proof for the composer's saved prompts: typing `#`, picking one, filling its
+//! `{{blanks}}` with Tab between them, and sending the exact text; and the manager dialog
+//! saving and deleting through the server's real `/api/prompts` routes on loopback.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc;
+
+use crate::*;
+use awui_view::prompt_blanks;
+
+fn read_request(socket: &mut std::net::TcpStream) -> String {
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut input = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let end = loop {
+        let count = socket.read(&mut chunk).expect("request bytes");
+        assert!(count > 0);
+        input.extend_from_slice(&chunk[..count]);
+        let Some(split) = input.windows(4).position(|window| window == b"\r\n\r\n").map(|at| at + 4) else { continue };
+        let len = String::from_utf8_lossy(&input[..split])
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().parse::<usize>().unwrap()))
+            .unwrap_or(0);
+        break split + len;
+    };
+    while input.len() < end {
+        let count = socket.read(&mut chunk).unwrap();
+        input.extend_from_slice(&chunk[..count]);
+    }
+    String::from_utf8(input[..end].to_vec()).unwrap()
+}
+
+const BOOTSTRAP: &str = r#"{"version":"0","build":"test","auth":{"mode":"local","username":null,"remoteEnabled":false},"harnesses":[],"roots":[],"home":"/tmp"}"#;
+
+fn respond(socket: &mut std::net::TcpStream, body: &str) {
+    socket
+        .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
+        .unwrap();
+}
+
+fn settle(rt: &mut rune::Runtime<State>, what: &str, mut done: impl FnMut(&State) -> bool) {
+    for _ in 0..300 {
+        rt.update(|s, tx| { crate::poll(s, 0.016, tx); });
+        rt.frame(0.016);
+        if done(&rt.state) { return; }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let p = &rt.state.prompts;
+    panic!("state never settled ({what}): list={:?} busy={:?} selected={:?} error={:?} name={:?} editor={:?} confirm={}", p.list.as_ref().map(Vec::len), p.busy, p.selected, p.error, p.name.text, p.editor.text, p.confirm_delete);
+}
+
+fn key(rt: &mut rune::Runtime<State>, key: rune::Key) {
+    rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+}
+
+#[test]
+fn hash_menu_pick_fills_blanks_by_tab_and_sends_the_exact_text() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut s = State::new();
+    s.session = Some(session::Session::recorded(&base, "chat-1", serde_json::json!({
+        "chatId":"chat-1", "harnessId":"fake", "status":"idle", "title":"live",
+        "items": [], "pending": [], "capabilities": {},
+        "config": {}, "workspace": {"id":"ws","path":"/workspace/demo","name":"demo"}
+    })));
+    s.apply_session();
+    s.mention.prompts = Some(vec![
+        prompt_blanks::SavedPrompt { id: "review".into(), name: "review".into(), text: "Review {{file}} and list its risks for {{what}}".into(), updated_at: 0.0 },
+        prompt_blanks::SavedPrompt { id: "tidy".into(), name: "tidy".into(), text: "Tidy the imports".into(), updated_at: 0.0 },
+    ]);
+    s.draft = rune::TextEdit::new("#re");
+    s.draft.focused = true;
+    s.draft.set_caret(s.draft.text.len());
+
+    let (sent_tx, sent_rx) = mpsc::channel::<String>();
+    let server = std::thread::spawn(move || {
+        loop {
+            let (mut socket, _) = listener.accept().unwrap();
+            let body = read_request(&mut socket);
+            if body.starts_with("POST /api/chats/chat-1/messages ") {
+                sent_tx.send(body).unwrap();
+                respond(&mut socket, r#"{"accepted":true}"#);
+                return;
+            }
+            respond(&mut socket, BOOTSTRAP);
+        }
+    });
+
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(
+        rt.elements().iter().any(|e| e.key.as_deref() == Some("mention-0") && e.label.as_deref() == Some("#review Review ‹file› and list its risks for ‹what›")),
+        "the # menu lists the matching prompt by name and gist: {:?}",
+        rt.elements().iter().filter_map(|e| e.label.clone()).collect::<Vec<_>>()
+    );
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("manage-saved-prompts")), "the menu offers Manage saved prompts…");
+
+    // Pick it: the draft is replaced and the first blank is selected to type over.
+    rt.click("mention-0");
+    rt.frame(0.0);
+    let text = "Review {{file}} and list its risks for {{what}}";
+    assert_eq!(rt.state.draft.text, text);
+    let first = prompt_blanks::blanks(text)[0].clone();
+    assert_eq!(
+        rt.state.draft.range(),
+        (awui_view::strings::utf16_to_byte(text, first.start), awui_view::strings::utf16_to_byte(text, first.end)),
+        "the first blank is selected"
+    );
+
+    // Fill both blanks, Tab moving between them, then send the exact text. The pick already
+    // proved its selection above; clicking back into the field is the kit's pointer focus, so
+    // the blank is reselected before typing over it.
+    rt.click("composer-input");
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        let t = s.draft.text.clone();
+        let b = prompt_blanks::blanks(&t)[0].clone();
+        s.draft.set_selection(awui_view::strings::utf16_to_byte(&t, b.start), awui_view::strings::utf16_to_byte(&t, b.end));
+    });
+    key(&mut rt, rune::Key::Text("src/main.rs".into()));
+    rt.frame(0.0);
+    key(&mut rt, rune::Key::Tab);
+    rt.frame(0.0);
+    let filled = "Review src/main.rs and list its risks for {{what}}";
+    assert_eq!(rt.state.draft.text, filled);
+    let remaining = prompt_blanks::blanks(filled)[0].clone();
+    assert_eq!(
+        rt.state.draft.range(),
+        (awui_view::strings::utf16_to_byte(filled, remaining.start), awui_view::strings::utf16_to_byte(filled, remaining.end)),
+        "Tab selected the second blank"
+    );
+    key(&mut rt, rune::Key::Text("the auth code".into()));
+    rt.frame(0.0);
+    let expected = "Review src/main.rs and list its risks for the auth code";
+    assert_eq!(rt.state.draft.text, expected);
+
+    key(&mut rt, rune::Key::Enter);
+    rt.frame(0.0);
+    let body = sent_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the send reached the server");
+    server.join().unwrap();
+    assert!(body.starts_with("POST /api/chats/chat-1/messages "), "{body}");
+    let sent: serde_json::Value = serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap();
+    assert_eq!(sent["text"], expected, "the server received the filled prompt exactly: {body}");
+    assert!(rt.state.draft.text.is_empty(), "a sent draft clears");
+}
+
+#[test]
+fn manager_saves_and_deletes_through_the_real_prompt_routes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut s = State::new();
+    s.session = Some(session::Session::recorded(&base, "chat-1", serde_json::json!({
+        "chatId":"chat-1", "harnessId":"fake", "status":"idle", "title":"live",
+        "items": [], "pending": [], "capabilities": {},
+        "config": {}, "workspace": {"id":"ws","path":"/workspace/demo","name":"demo"}
+    })));
+    s.apply_session();
+
+    let seed = r#"{"id":"seed-1","name":"tidy","text":"Tidy {{area}}","updatedAt":1}"#;
+    let saved = r#"{"id":"srv-1","name":"review","text":"Review {{file}}","updatedAt":2}"#;
+    let (seen_tx, seen_rx) = mpsc::channel::<String>();
+    let server = std::thread::spawn(move || {
+        let seed = seed.to_string();
+        let saved = saved.to_string();
+        let mut prompt_reads = 0;
+        let mut prompt_routes = 0;
+        loop {
+            let (mut socket, _) = listener.accept().unwrap();
+            let got = read_request(&mut socket);
+            let head = got.lines().next().unwrap_or_default().to_string();
+            if head.starts_with("GET /api/prompts") {
+                prompt_reads += 1;
+                prompt_routes += 1;
+                seen_tx.send(got).unwrap();
+                let body = if prompt_reads == 2 { format!(r#"{{"prompts":[{seed},{saved}]}}"#) } else { format!(r#"{{"prompts":[{seed}]}}"#) };
+                respond(&mut socket, &body);
+            } else if head.starts_with("POST /api/prompts") {
+                prompt_routes += 1;
+                seen_tx.send(got).unwrap();
+                respond(&mut socket, &saved);
+            } else if head.starts_with("DELETE /api/prompts/srv-1") {
+                prompt_routes += 1;
+                seen_tx.send(got).unwrap();
+                respond(&mut socket, r#"{"ok":true}"#);
+            } else {
+                respond(&mut socket, BOOTSTRAP);
+                continue;
+            }
+            if prompt_routes >= 5 { return; }
+        }
+    });
+
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.update(|s, _| prompt_ui::open(s, Some("Review {{file}}".into())));
+    settle(&mut rt, "initial list", |s| s.prompts.list.is_some());
+    assert_eq!(rt.state.prompts.editor.text, "Review {{file}}", "the draft seeds the new prompt");
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("saved-prompts-room")), "the manager dialog is drawn");
+
+    // Name the seeded draft and save it; the server's answer becomes the selection.
+    rt.click("prompt-name");
+    rt.frame(0.0);
+    key(&mut rt, rune::Key::Text("review".into()));
+    rt.frame(0.0);
+    assert_eq!(rt.state.prompts.name.text, "review");
+    rt.click("prompt-save");
+    settle(&mut rt, "save", |s| s.prompts.busy.is_none() && s.prompts.selected.as_deref() == Some("srv-1"));
+    assert_eq!(rt.state.prompts.list.as_ref().map(Vec::len), Some(2), "the canonical list came back");
+    assert_eq!(rt.state.mention.prompts.as_ref().map(Vec::len), Some(2), "the # menu cache kept step");
+
+    // Delete asks once in place, then deletes by the server id.
+    rt.click("prompt-delete");
+    assert!(rt.state.prompts.confirm_delete, "the first Delete asks to confirm");
+    rt.click("prompt-delete");
+    settle(&mut rt, "delete", |s| s.prompts.busy.is_none() && s.prompts.list.as_ref().is_some_and(|list| list.len() == 1));
+    assert_eq!(rt.state.prompts.selected.as_deref(), Some("seed-1"), "with the deleted prompt gone the first remaining one is picked, as the web picks it");
+    server.join().unwrap();
+
+    let seen: Vec<String> = seen_rx.try_iter().collect();
+    assert_eq!(seen.len(), 5, "list, save, list, delete, list: {seen:?}");
+    let posted: serde_json::Value = serde_json::from_str(seen[1].split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap();
+    assert_eq!(posted, serde_json::json!({"name":"review","text":"Review {{file}}"}), "the save body is exactly name and text");
+    assert!(seen[3].starts_with("DELETE /api/prompts/srv-1 "), "delete used the server id: {}", seen[3].lines().next().unwrap_or_default());
+}
