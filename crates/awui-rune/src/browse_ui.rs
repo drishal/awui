@@ -99,6 +99,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
         ("up", "Move up", icons::ARROW_UP),
         ("down", "Move down", icons::CHEVRON_DOWN),
         ("resume", "Copy resume command", icons::COPY),
+        ("select", "Select sessions", icons::CHECK_SQUARE),
     ];
     for (action, name, glyph) in actions {
         let index_of = index;
@@ -109,6 +110,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
             match action {
                 "new-tab" => { s.nav.row_menu = None; session_nav::retain_tab(s, &owned_session); s.open_row(index_of); }
                 "resume" => session_nav::resume(s, index_of),
+                "select" => { s.nav.row_menu = None; s.nav.selecting = true; s.nav.selection.insert(id.clone()); },
                 "up" => session_nav::order(s, index_of, true),
                 "down" => session_nav::order(s, index_of, false),
                 _ => session_nav::mark(s, vec![id.clone()], action),

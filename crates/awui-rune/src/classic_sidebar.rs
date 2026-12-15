@@ -1,6 +1,6 @@
 //! The classic sidebar's inline title search and active quick-filter chip.
 //! It uses the browser's own `GroupOptions.query`, never the cross-chat Browse sheet.
-use rune::{El, col, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::TextInput;
 use crate::{State, session_nav, theme};
 use crate::ui::{icon, icons};
@@ -21,10 +21,41 @@ pub fn search(s: &State) -> El {
             s.nav.query.focused = false;
             true
         }).build(&s.kit).key("sidebar-query");
+    let field = row().key("classic-query-field").w_full().h(36.0).pl(10.0).pr(4.0).gap(4.0).radius(10.0).center_y().fill(t.hover())
+        .child(icon("classic-query-glyph", icons::SEARCH, 14.0, t.muted))
+        .child(el().grow(1.0).min_w(0.0).pl(2.0).child(input))
+        .child(view_trigger(s))
+        .child(filter_button(s));
     col().key("classic-search").w_full().gap(4.0)
-        .child(row().key("classic-query-field").w_full().h(36.0).pl(10.0).gap(8.0).radius(10.0).center_y().fill(t.hover())
-            .child(icon("classic-query-glyph", icons::SEARCH, 14.0, t.muted)).child(input))
+        .child(field)
         .children(active_filter(s))
+}
+
+/// The view picker sits inside the search field as the web's `SidebarViewMenu` does.
+fn view_trigger(s: &State) -> El {
+    let t = &s.theme;
+    row()
+        .key("view-menu")
+        .h(28.0)
+        .px(6.0)
+        .gap(4.0)
+        .radius(8.0)
+        .center_y()
+        .role("button")
+        .label(format!("Sidebar view: {}", session_nav::view_name(s)))
+        .focusable(true)
+        .expanded(s.nav.view_menu)
+        .hover(t.active())
+        .on_press(|s: &mut State| s.nav.view_menu = !s.nav.view_menu)
+        .child(text(session_nav::view_name(s)).font(theme::body_medium_13()).color(t.text_2))
+        .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
+}
+
+/// The filter control is a glyph at the end of the same field (web `SidebarFilters`' `.filter-chip`).
+fn filter_button(s: &State) -> El {
+    let t = &s.theme;
+    crate::ui::icon_button("filter", icons::FILTER, "Filters", if s.nav.quick.is_some() || !s.nav.hide.is_empty() { t.accent } else { t.muted }, t)
+        .on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open)
 }
 
 fn active_filter(s: &State) -> Vec<El> {
