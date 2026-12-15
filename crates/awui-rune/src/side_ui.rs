@@ -232,7 +232,7 @@ fn view_turn(s: &State, turn: &awui_view::model::Turn, i: usize) -> El {
         }
     }
     if !turn.answer.is_empty() {
-        card = card.child(crate::ui::markdown_part(s, i, 250, &turn.answer, turn.running));
+        card = card.child(crate::ui::markdown_part(s, i, 250, &turn.answer, turn.running, false));
         let turn_id = turn.id.clone();
         let more = crate::ui::icon_button(format!("side-turn-more-{i}"), icons::MORE, "More actions for this reply", t.muted, t)
             .on_press(move |s: &mut State| s.turn_menu = Some((true, turn_id.clone())));

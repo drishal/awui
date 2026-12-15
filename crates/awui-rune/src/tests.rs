@@ -949,22 +949,26 @@ fn viewport_spy_and_sticky_follow_the_real_turn_geometry() {
     s.turns = (0..4).map(|i| crate::model::Turn {
         id: format!("u{i}"), prompt: format!("Question {i}"), time: "9:40".into(), answer: "Reply".into(), process: None, files: Vec::new(), plan: None, running: false, answer_streaming: false,
     }).collect();
+    // Window points, as the live read gives them: the scroller sits at y 90, its 24 px top padding and 350 px
+    // of scroll put turn 0 above the frame, and each turn is 240 px apart.
+    let top = |index: usize| 90.0 + 24.0 + index as f32 * 240.0 - 350.0;
     let layout = |key: &str| match key {
         "transcript" => Some([0.0, 90.0, 900.0, 720.0]),
-        key if key.starts_with("turn-") => {
-            let index = key.strip_prefix("turn-u")?.parse::<usize>().ok()?;
-            Some([0.0, (index as f32 * 240.0) + 200.0, 700.0, 200.0])
-        }
+        key if key.starts_with("turn-u") => Some([0.0, top(key.strip_prefix("turn-u")?.parse().ok()?), 700.0, 90.0]),
         _ => None,
     };
-    // The first two turns have crossed the reading offset now, so the later one is current.
-    assert_eq!(crate::transcript_nav::active_id_for_test(&s, 350.0, &layout).as_deref(), Some("u1"));
-    let sticky = |key: &str| {
-        let turn = key.strip_prefix("turn-u").or_else(|| key.strip_prefix("prompt-bubble-row-u"))?.parse::<usize>().ok()?;
-        Some([0.0, turn as f32 * 240.0 + 200.0, 700.0, if key.starts_with("prompt-bubble-") { 84.0 } else { 200.0 }])
+    // Turn 1's top has crossed the reading offset (90 + 80), turn 2's has not, so turn 1 is current.
+    assert_eq!(crate::transcript_nav::active_id_for_test(&s, &layout).as_deref(), Some("u1"));
+    let sticky = |key: &str| match key {
+        "transcript" => Some([0.0, 90.0, 900.0, 720.0]),
+        key if key.starts_with("turn-u") => Some([0.0, top(key.strip_prefix("turn-u")?.parse().ok()?), 700.0, 90.0]),
+        key if key.starts_with("prompt-bubble-row-u") => Some([0.0, top(key.strip_prefix("prompt-bubble-row-u")?.parse().ok()?), 700.0, 84.0]),
+        // Turn 0's answer is what keeps its box open: the prompt row alone ends long above the frame.
+        key if key.starts_with("ans-u") => Some([0.0, top(key.strip_prefix("ans-u")?.parse().ok()?) + 90.0, 700.0, 200.0]),
+        _ => None,
     };
-    // u0's bubble is above the view, its end is beyond the 32 px bar, and u1's bubble is still below it.
-    assert_eq!(crate::transcript_nav::sticky_for_test(&s, 350.0, &sticky), Some((0, "u0".into(), "Question 0".into())));
+    // Turn 0's bubble is above the view and its answer still reaches past the bar, so it stays named.
+    assert_eq!(crate::transcript_nav::sticky_for_test(&s, &sticky), Some((0, "u0".into(), "Question 0".into())));
 }
 
 #[test]
@@ -990,7 +994,8 @@ fn an_exact_tool_hit_has_its_own_fold_and_scroll_target() {
     s.apply_session();
     crate::find_ui::open(&mut s);
     s.find.text = rune::TextEdit::new("ticket");
-    crate::find_ui::step(&mut s, 0, &mut rune::Tx::default());
+    // The first Enter lands on the first occurrence: `at` starts unset, as the web's -1 does.
+    crate::find_ui::step(&mut s, 1, &mut rune::Tx::default());
     let turn_id = s.turns[0].id.clone();
     assert_eq!(s.find_hit, Some(crate::find_exact::Target::Prompt { turn_id: turn_id.clone() }), "the first occurrence is the prompt");
     crate::find_ui::step(&mut s, 1, &mut rune::Tx::default());

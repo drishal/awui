@@ -29,6 +29,8 @@ mod polish_sidebar_tests;
 mod polish_start_tests;
 #[cfg(test)]
 mod agents_runtime_tests;
+#[cfg(test)]
+mod reading_tools_tests;
 mod settings_rest_tests;
 mod appearance_tests;
 mod appearance_scene;
@@ -107,6 +109,7 @@ mod output_ui;
 mod code_ui_actions;
 mod transcript_nav;
 mod find_exact;
+mod reading_scene;
 mod restore_notice;
 mod transcript_rows;
 mod scroll_memory;
@@ -130,8 +133,9 @@ use crate::theme::Theme;
 static SCROLL_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// How far the transcript is from its end, in points (an `f32`'s bits): the scroll handler has no state, so it leaves this for the tick.
 static FROM_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The transcript's current vertical scroll offset in points, separate from the distance to its tail.
-/// `memo::window_layout_in` keeps laid-out content coordinates, so sticky navigation subtracts this.
+/// The transcript's current vertical scroll offset in points, separate from the distance to its tail: the tab restore
+/// reads it, while the reading tools take their geometry from `memo::window_layout*` (points after the scroll) and
+/// subtract nothing.
 pub(crate) static TRANSCRIPT_OFFSET_Y: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Which native transcript last reported a viewport position, not which tab is currently selected.
 static VIEWPORT_NATIVE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -2618,6 +2622,7 @@ impl State {
             starts: &self.ledger.starts,
             folds: &self.open,
             keys_version: self.ledger.keys_version(),
+            find: find_ui::version(self),
         }
     }
 
@@ -4631,6 +4636,19 @@ fn main() {
                 ripple::start_at("switch-Grok Build", 24.0, 10.0, 34.0, 20.0, -0.15);
                 ripple::start_at("switch-Pi", 8.0, 10.0, 34.0, 20.0, -0.30);
             }),
+            // CHAT-04 reading tools: find's exact marks, the rail's current and live states, the chapters card's marks,
+            // and the sticky prompt reading a turn whose answer is still on screen.
+            ("find-glyphs", reading_scene::find_glyphs),
+            ("find-glyphs-base16", reading_scene::find_glyphs_base16),
+            ("find-answer", reading_scene::find_answer),
+            ("chapters", reading_scene::chapters),
+            ("chapter-marks", reading_scene::chapter_marks),
+            ("sticky-answer", reading_scene::sticky_answer),
+            ("find-glyphs-light", |s| { reading_scene::find_glyphs(s); reading_scene::scheme(s, true); }),
+            ("find-answer-light", |s| { reading_scene::find_answer(s); reading_scene::scheme(s, true); }),
+            ("chapters-light", |s| { reading_scene::chapters(s); reading_scene::scheme(s, true); }),
+            ("chapter-marks-light", |s| { reading_scene::chapter_marks(s); reading_scene::scheme(s, true); }),
+            ("sticky-answer-light", |s| { reading_scene::sticky_answer(s); reading_scene::scheme(s, true); }),
             ("find-exact", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 find_ui::open(s);
