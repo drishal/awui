@@ -57,6 +57,12 @@ fn fence_ext(name: &str) -> Option<&'static str> {
     })
 }
 
+/// True for a fence tagged mermaid: any case, and the fence's own padding is not part of the
+/// word (`src/web/mermaid.ts`'s `isMermaidFence`).
+pub fn is_mermaid_fence(lang: Option<&str>) -> bool {
+    lang.is_some_and(|lang| lang.trim().eq_ignore_ascii_case("mermaid"))
+}
+
 /// The highlight.ts language for a fence's name, or null when it has none.
 pub fn highlight_language(lang: Option<&str>) -> Option<&'static str> {
     let name = crate::strings::trim_js(lang?).to_ascii_lowercase();
@@ -89,6 +95,12 @@ mod tests {
     fn cases_a_known_language_and_leaves_another_as_written() {
         for (fence, label) in [("typescript", "TypeScript"), ("TS", "TypeScript"), ("tsx", "TSX"), ("json", "JSON"), ("yml", "YAML"), ("c++", "C++"), ("py", "Python"), ("bash", "bash"), ("zsh", "zsh"), ("gleam", "gleam")] { assert_eq!(language_label(Some(fence)).as_deref(), Some(label)); }
         for fence in [None, Some(""), Some("  ")] { assert_eq!(language_label(fence), None); }
+    }
+
+    #[test]
+    fn spots_a_mermaid_fence_whatever_its_case_or_padding() {
+        for fence in [Some("mermaid"), Some("Mermaid"), Some("  MERMAID ")] { assert!(is_mermaid_fence(fence)); }
+        for fence in [None, Some(""), Some("mermaid2"), Some("js")] { assert!(!is_mermaid_fence(fence)); }
     }
 
     #[test]

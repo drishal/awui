@@ -1105,9 +1105,11 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
     for (k, block) in blocks.iter().enumerate() {
         body = body.child(match block {
             Block::Prose(source) => {
-                let mut page = Markdown::new(source.as_str())
-                    .selectable(true)
-                    .reveal(if streaming { 0.18 } else { 0.0 });
+                let mut page = crate::markdown_ui::configure(
+                    Markdown::new(source.as_str())
+                        .selectable(true)
+                        .reveal(if streaming { 0.18 } else { 0.0 }),
+                );
                 if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks)) { page = page.highlights(marks); }
                 page.render(&crate::appearance_ui::markdown_style(s)).key(format!("md-{i}-{j}-{k}"))
             }
@@ -1130,6 +1132,9 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
 /// A fenced block as awui draws it: a rounded dark panel, the language in its header and a line
 /// number beside every line.
 fn code_panel(s: &State, key: String, lang: &str, lines: &[String]) -> El {
+    if awui_view::code_blocks::is_mermaid_fence(Some(lang)) {
+        return crate::code_ui_actions::mermaid_panel(s, key, lines);
+    }
     let t = &s.theme;
     let mut panel = col()
         .key(key.clone())

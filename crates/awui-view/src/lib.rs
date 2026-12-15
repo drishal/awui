@@ -97,6 +97,7 @@ pub mod forecast;
 pub mod heatmap;
 pub mod chapters;
 pub mod code_blocks;
+pub mod markdown;
 pub mod cold_resume;
 
 pub mod paste_ranges;

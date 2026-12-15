@@ -57,6 +57,8 @@ mod request_keys_tests;
 mod file_viewer_tests;
 #[cfg(test)]
 mod code_actions_tests;
+#[cfg(test)]
+mod markdown_tests;
 
 mod fixture;
 mod header_tools;
@@ -130,6 +132,7 @@ mod prompt_actions;
 mod tool_body;
 mod output_ui;
 mod code_ui_actions;
+mod markdown_ui;
 mod transcript_nav;
 mod find_exact;
 mod reading_scene;
@@ -4080,6 +4083,61 @@ fn scene_chat_actions(s: &mut State, light: bool) {
     }
 }
 
+/// The assistant Markdown still: raw HTML as text, a lone tilde that does not strike, safe and
+/// unsafe links, a GFM table, a numbered TypeScript fence with a long line, a shell fence, and a
+/// Mermaid fence drawn as its source.
+const SCENE_MARKDOWN_ANSWER: &str = "\
+## Markdown edge cases
+
+Prose shows a lone tilde as written: growth of ~5% to ~10%, while ~~this part is gone~~ strikes. Raw HTML reads as its text: <script>alert(1)</script> and <the thought>.
+
+A [safe link](https://example.com/docs) opens; [unsafe](javascript:alert(1)) stays plain; [mail](mailto:help@example.com) opens the mail app.
+
+| Step | Cost | Where |
+| --- | --- | --- |
+| read the two booleans | 0.02 ms | every frame |
+| arm the settle timer | 600 ms | after a scroll |
+
+```typescript
+const v1 = 1;
+const v2 = 2;
+const v3 = 3;
+const v4 = 4;
+const v5 = 5;
+const v6 = 6;
+const longLine = \"this line is deliberately long so the code block scrolls sideways instead of truncating its text\";
+const v8 = 8;
+```
+
+```bash
+npm test
+```
+
+```mermaid
+flowchart LR
+  A[Prompt] --> B{Needs you?}
+  B -->|yes| C[Approve]
+  B -->|no| D[Continue]
+```";
+
+fn scene_markdown(s: &mut State, light: bool) {
+    s.player.no_stream = true;
+    s.prefs = prefs::Prefs::memory();
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "markdown-fixture", serde_json::json!({"chatId":"markdown-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{}})));
+    s.turns = vec![crate::model::Turn {
+        id: "md".into(), prompt: "Render these Markdown edge cases".into(), time: "9:40 am".into(),
+        answer: SCENE_MARKDOWN_ANSWER.into(), plan: None, process: None, running: false, answer_streaming: false,
+        prompt_source: None, answer_error: None, ending: None, files: Vec::new(),
+    }];
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+    s.scene_into = Some(("transcript".into(), "ans-md".into()));
+    if light {
+        s.theme = theme::Theme::light();
+        s.kit = kit_for(&s.theme);
+        s.chat_kit = s.kit.clone();
+    }
+}
+
 fn scene_classic_harness(s: &mut State) {
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
@@ -4603,6 +4661,10 @@ fn main() {
                 s.scene_into = Some(("transcript".into(), format!("ans-{}", s.turns[0].id)));
                 s.set_scheme(true);
             }),
+            ("markdown", |s| scene_markdown(s, false)),
+            ("markdown-light", |s| scene_markdown(s, true)),
+            ("markdown-wrapped", |s| { scene_markdown(s, false); s.prefs.set_flag("codeWrap", true); }),
+            ("markdown-wrapped-light", |s| { scene_markdown(s, true); s.prefs.set_flag("codeWrap", true); }),
             ("plan-implement", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
                 s.prefs = prefs::Prefs::memory();

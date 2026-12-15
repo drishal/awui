@@ -30,7 +30,41 @@ fn wrap_action(s: &State, key: &str) -> El {
 pub fn wrap(s: &State) -> bool { s.prefs.flag("codeWrap") }
 
 fn copy(s: &State, key: String, code: &str) -> El {
-    crate::chat_ui::copy_icon_h(s, key, icons::COPY, "Copy code", "Copied", code.strip_suffix('\n').unwrap_or(code).to_string(), 28.0)
+    copy_named(s, key, "Copy code", "Copied", code)
+}
+
+fn copy_named(s: &State, key: String, label: &str, done: &str, code: &str) -> El {
+    crate::chat_ui::copy_icon_h(s, key, icons::COPY, label, done, code.strip_suffix('\n').unwrap_or(code).to_string(), 28.0)
+}
+
+/// A Mermaid fence drawn as the web's non-rendered state: the Mermaid header with its Source
+/// label and Copy action over the plain source, scrolled sideways when a line is long. Rune has
+/// no diagram renderer yet, so the source is always what shows; no dead Source toggle is drawn.
+pub fn mermaid_panel(s: &State, key: String, lines: &[String]) -> El {
+    let th = &s.theme;
+    let code = lines.join("\n");
+    let font = crate::appearance_ui::scale_text(theme::mono(), s.appearance.text_scale);
+    let line_h = font.line_height;
+    let mut source = col().key(format!("mermaid-source-{key}")).px(12.0).py(10.0);
+    for (n, line) in lines.iter().enumerate() {
+        source = source.child(text(line.as_str()).key(format!("code-line-{n}")).font(font).color(th.text_2).nowrap().min_h(line_h));
+    }
+    col()
+        .key(key.clone())
+        .w_full()
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(th.code_bg())
+        .border(1.0, th.hairline())
+        .child(
+            row().key("code-head").w_full().h(30.0).px(12.0).gap(7.0).center_y()
+                .child(text("Mermaid").font(theme::mono_small()).color(th.muted))
+                .child(el().grow(1.0))
+                .child(text("Source").key("mermaid-source-label").font(theme::mono_small()).color(th.muted))
+                .child(copy_named(s, format!("code-copy-{key}"), "Copy mermaid source", "Copied", &code)),
+        )
+        .child(crate::ui::hairline(th))
+        .child(el().key(format!("code-scroll-{key}")).w_full().min_w(0.0).scroll_x().child(source))
 }
 
 pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) -> El {

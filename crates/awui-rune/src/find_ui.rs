@@ -120,7 +120,7 @@ pub fn markdown(s: &State, source: &str, marks: Marks<'_>) -> Option<Vec<(Vec<st
     let query = s.find.text.text.trim();
     if !s.find.open || query.is_empty() { return None; }
     let (back, ink) = if marks.current { (s.theme.warn.alpha(0.70), Some(s.theme.bg)) } else { (s.theme.warn.alpha(0.30), None) };
-    let blocks = rune_kit::markdown::find(source, query, rune_kit::markdown::Case::Insensitive);
+    let blocks = crate::markdown_ui::find(source, query);
     (!blocks.is_empty()).then(|| blocks.into_iter().enumerate().map(|(block, ranges)| {
         let mut highlight = rune_kit::Highlight::new().bg(back).radius(2.0).key(format!("{}-{block}", marks.key));
         if let Some(ink) = ink { highlight = highlight.color(ink); }
