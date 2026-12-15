@@ -80,6 +80,7 @@ pub mod tool_row;
 pub mod tool_kinds;
 pub mod job_progress;
 pub mod jobs;
+pub mod subagent_words;
 pub mod delegated_tasks;
 pub mod prompt_history;
 pub mod prompt_parts;

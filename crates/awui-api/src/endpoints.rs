@@ -101,6 +101,8 @@ pub fn resume_chat(harness_id: &str, workspace_id: &str, session_id: &str, optio
 pub fn get_chat(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}", path_segment(chat_id))) }
 /// The harness's slash commands for this chat, not the app-owned fixed list.
 pub fn chat_commands(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/commands", path_segment(chat_id))) }
+/// One delegated run's own transcript, read from the file its harness wrote.
+pub fn agent_transcript(chat_id: &str, tool_id: &str, run_id: &str) -> Req { Req::get(format!("/api/chats/{}/tools/{}/agents/{}", path_segment(chat_id), path_segment(tool_id), path_segment(run_id))) }
 /// One prepared image (already resized inside the caps), as the harness's provider accepts it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

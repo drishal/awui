@@ -19,6 +19,7 @@ mod mention_ui;
 mod prompt_ui;
 mod attachment_drafts;
 mod context_ui;
+mod agent_transcript_ui;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -75,6 +76,8 @@ mod tool_body_tests;
 mod diff_tests;
 #[cfg(test)]
 mod todo_plan_tests;
+#[cfg(test)]
+mod agents_tests;
 
 mod fixture;
 mod diff_ui;
@@ -551,6 +554,9 @@ struct State {
     /// server's image id (`image_store.rs`), and the full-size viewer it opens.
     images: image_store::Store,
     image_viewer: Option<image_store::Viewer>,
+    /// A delegated run's transcript sheet (`agent_transcript_ui.rs`): the open run and its read.
+    agent_panel: Option<agent_transcript_ui::Panel>,
+    agent_panel_rx: Option<agent_transcript_ui::Rx>,
     /// The chat whose pictures the store holds: a different chat clears it, as a new mount would.
     images_chat: Option<String>,
     /// When the transcript's pictures were last asked for (the walk is not per frame).
@@ -846,6 +852,8 @@ impl State {
             render_rx: None,
             images: image_store::Store::default(),
             image_viewer: None,
+            agent_panel: None,
+            agent_panel_rx: None,
             images_chat: None,
             images_sync_at: 0.0,
             term: terminal_ui::TermState::default(),
@@ -3031,6 +3039,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     } else if s.worktree_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     // The saved prompts' list read and save/delete answers land here (prompt_ui.rs).
     changed |= prompt_ui::poll(s, tx);
+    changed |= agent_transcript_ui::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     s.request_data();
     request_ui::focus_front(s, tx);
@@ -3781,6 +3790,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // The picture viewer owns Escape and the arrows while it is up (the web's lightbox keydown).
     if image_store::viewer_key(s, &key.key) { return true; }
+    if agent_transcript_ui::key(s, &key.key) { return true; }
     if key.key == Key::Escape && s.file_viewer.search_open {
         code_ui::close_search(s);
         return true;
@@ -4680,6 +4690,35 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     ui::view(s, cx)
 }
 
+/// CHAT-07a stills: the recorded delegation (`subagents`), its first run opened
+/// (`subagents-open`), or that run's transcript sheet (`subagents-panel`).
+fn scene_subagents(s: &mut State, light: bool, panel: bool) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            s.open.insert(format!("proc-{}", process.id));
+        }
+    }
+    s.open.insert("agents-fake-subagents".to_string());
+    s.open.insert("run-fake-subagents-0".to_string());
+    s.scene_into = Some(("transcript".into(), "agents-fake-subagents".into()));
+    if panel {
+        let items = serde_json::json!({"items":[
+            {"kind":"user","id":"u1","text":"Find where the server starts listening.\n\nReport the file and line."},
+            {"kind":"tool","id":"t1","name":"read","category":"read","args":"{\"path\":\"src/server.ts\"}","status":"done","output":"export function listen(port: number) {}","paths":["src/server.ts"]},
+            {"kind":"assistant","id":"a1","text":"`src/server.ts:13` calls `listen(port, host)`."},
+        ]});
+        s.agent_panel = Some(agent_transcript_ui::Panel {
+            chat_id: "scene-chat".into(), tool_id: "fake-subagents".into(), run_id: "0".into(),
+            title: "scout".into(), agent: "scout".into(), model: Some("fake/echo".into()),
+            status: awui_view::subagent_words::RunStatus::Done, facts: vec!["1 tool".into(), "2.3k tok".into()],
+            turns: awui_view::fold::fold(&items).turns, error: None, loading: false, fetched_at: 0.0,
+        });
+    }
+}
+
 fn scene_tabs(s: &mut State, overflow: bool) {
     let titles = ["Restore native tabs", "Keep the draft local", "Close just one viewer", "Compare the surfaces", "Verify both themes", "Inspect overflow"];
     for (index, title) in titles.into_iter().enumerate() {
@@ -4955,6 +4994,10 @@ fn main() {
             ("r2-target", scene_target),
             ("rec-toolfail", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/toolfail.json")))),
             ("rec-subagents", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")))),
+            ("subagents", |s| scene_subagents(s, false, false)),
+            ("subagents-light", |s| scene_subagents(s, true, false)),
+            ("subagents-panel", |s| scene_subagents(s, false, true)),
+            ("subagents-panel-light", |s| scene_subagents(s, true, true)),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),
             ("prompt-actions", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));

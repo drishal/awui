@@ -10,7 +10,7 @@
 //! round its edge.
 
 use crate::icons::Glyph;
-use rune::{Color, El, GrowthSpec, Transition, col, el};
+use rune::{Color, El, GrowthSpec, Transition, col, el, text};
 
 use crate::appearance_ui;
 use crate::model::{Kind, Turn};
@@ -136,6 +136,30 @@ fn turn(s: &State, t: &Turn) -> El {
     // The demo column builds one tree per turn, so one mark over it paints every part's words at once.
     let key = format!("turn-{}", t.id);
     crate::find_ui::mark(s, body, &key).transition(arrive()).transition_motion(theme::ENTER, theme::LEAVE)
+}
+
+/// One folded turn inside a delegated run's transcript sheet (`TranscriptPanel`): the prompt as
+/// the web's Brief box, then the same process card and answer the transcript draws.
+pub(crate) fn panel_turn(s: &State, t: &Turn, i: usize) -> El {
+    let th = &s.theme;
+    let mut body = col().key(format!("run-panel-turn-{i}")).w_full().gap(8.0);
+    if !t.prompt.is_empty() {
+        body = body.child(
+            col().key("run-panel-brief").w_full().px(12.0).py(10.0).gap(4.0).radius(12.0).fill(th.surface_2)
+                .child(text("BRIEF").key("run-panel-brief-label").font(theme::label()).color(th.muted))
+                .child(crate::ui::markdown_part(s, i, 250, &t.prompt, false, None)),
+        );
+    }
+    if let Some(p) = &t.process {
+        body = body.child(process_card(s, t, p));
+    }
+    if !t.answer.is_empty() {
+        body = body.child(crate::ui::markdown_part(s, i, 251, &t.answer, t.running, None));
+    }
+    if let Some(p) = &t.work_after {
+        body = body.child(process_card(s, t, p));
+    }
+    body
 }
 
 /// The unused-import guard for `Step` helpers the rows above reach by name.
