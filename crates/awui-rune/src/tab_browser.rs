@@ -15,12 +15,15 @@ pub(crate) struct Controls {
     /// keys in the order it began: a reorder from elsewhere makes the drag stale and it is dropped.
     pub drag: Option<TabDrag>,
     pub drag_keys: Vec<String>,
+    /// The tab under the pointer, for the unread dot's swap with its ✕ (hover reveals the close).
+    pub hover_tab: Option<usize>,
 }
 
 impl State {
     pub(crate) fn activate_tab(&mut self, index: usize) {
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
+        self.tab_lifecycle.clear_unread(index);
         let room = self.tab_lifecycle.state.tabs.get(index).and_then(|tab| tab.room_id.clone());
         if self.room_ui.view && room.is_none() {
             self.room_stream = None;
@@ -206,10 +209,10 @@ fn menu_item(key: &str, label: &str, s: &State, disabled: bool) -> El {
 fn all_tabs_menu(s: &State) -> El {
     let items = s.tab_lifecycle.state.tabs.iter().enumerate().map(|(index, tab)| {
         row().key(format!("overflow-tab-{}", tab.key)).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y()
-            .role("menuitem").label(format!("Open {}", tab.title)).focusable(true)
+            .role("menuitem").label(format!("Open {}", display_title(tab))).focusable(true)
             .hover(s.theme.active()).fill(if index == s.active_tab { s.theme.active() } else { s.theme.card() })
             .on_press(move |s: &mut State| s.activate_tab(index))
-            .child(text(tab.title.clone()).font(theme::small()).color(s.theme.text).truncate())
+            .child(text(display_title(tab)).font(theme::small()).color(s.theme.text).truncate())
     }).collect::<Vec<_>>();
     let mut menu = col().key("tab-overflow-menu").w(280.0).radius(12.0).px(12.0).py(8.0).gap(2.0)
         .fill(s.theme.dock()).border(1.0, s.theme.hairline_strong()).role("menu").label("All tabs")
@@ -223,6 +226,55 @@ fn all_tabs_menu(s: &State) -> El {
     rune_kit::popover::anchored(&s.kit, menu, "tab-overflow", rune_kit::Placement::RightStart, 8.0)
 }
 
+/// What a tab's live chat is doing, for its leading mark and the state word its name carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveMark { Asking, Working, Idle }
+
+fn live_mark(s: &State, index: usize, tab: &awui_view::tabs::Tab) -> LiveMark {
+    fn from_value(value: &serde_json::Value) -> LiveMark {
+        if value.get("pending").and_then(serde_json::Value::as_array).is_some_and(|p| !p.is_empty()) {
+            LiveMark::Asking
+        } else if matches!(value.get("status").and_then(serde_json::Value::as_str), Some("running" | "stopping" | "compacting")) {
+            LiveMark::Working
+        } else {
+            LiveMark::Idle
+        }
+    }
+    if index == s.active_tab {
+        if let Some(session) = &s.session { return from_value(&session.value); }
+    }
+    if let Some(native) = &tab.session_id {
+        if let Some(reader) = s.tab_lifecycle.reader(native) { return from_value(&reader.value); }
+    }
+    match s.tab_rows.get(index).and_then(|row| s.rows.get(*row)).map(|row| row.state) {
+        Some(crate::feed::RowState::Asking) => LiveMark::Asking,
+        Some(crate::feed::RowState::Working) => LiveMark::Working,
+        _ => LiveMark::Idle,
+    }
+}
+
+/// The words a tab's dot, ring or unread mark stands for, in its accessible name (`TabStrip`'s `stateWord`).
+fn state_word(mark: LiveMark, unread: bool) -> Option<&'static str> {
+    match mark {
+        LiveMark::Asking => Some("Needs you"),
+        LiveMark::Working => Some("Working"),
+        LiveMark::Idle if unread => Some("Finished while away"),
+        LiveMark::Idle => None,
+    }
+}
+
+/// A tab's title as plain words (the web's `plainTitle`): a harness-named session's Markdown
+/// markers read as noise on a tab. The stored title keeps its characters everywhere else.
+fn display_title(tab: &awui_view::tabs::Tab) -> String {
+    let plain = awui_view::plain_title::plain_title(&tab.title);
+    if plain.is_empty() { tab.title.clone() } else { plain }
+}
+
+/// A harness's hue for its tab dot and working ring, from the server's accent token; muted when unknown.
+fn harness_ink(s: &State, harness_id: &str) -> Color {
+    s.harnesses.iter().find(|h| h.id == harness_id).map_or(s.theme.muted, |h| crate::harness_mark::accent(&s.theme, &h.accent))
+}
+
 fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[TabRect]>, drag: Option<&TabDrag>) -> El {
     let t = &s.theme;
     let pinned = tab.pinned == Some(true);
@@ -230,9 +282,15 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
     let active = s.active_tab == index && (room || s.session.is_some() || s.opening.is_some() || s.is_draft_tab(index));
     let lifted = drag.is_some_and(|d| d.from == index);
     let offset = drag.map_or(0.0, |d| d.shift(index) as f32);
+    let mark = live_mark(s, index, tab);
+    let unread = tab.unread == Some(true);
+    let shown_title = display_title(tab);
+    let mut tab_label = shown_title.clone();
+    if let Some(word) = state_word(mark, unread) { tab_label.push_str(" · "); tab_label.push_str(word); }
+    if pinned { tab_label.push_str(", pinned"); }
     let mut body = row().key(format!("tab-{index}")).w(if pinned { 160.0 } else { 220.0 }).h(ui::TAB_H)
         .pl(12.0).pr(10.0).gap(7.0).center_y().role("tab")
-        .label(if pinned { format!("{}, pinned", tab.title) } else { tab.title.clone() })
+        .label(tab_label)
         .focusable(true).expanded(active)
         .fill(if lifted { t.card() } else if active { t.bg } else { Color::TRANSPARENT }).hover(t.hover())
         // The lifted tab follows the pointer at once; the tabs it passes step aside on the spring
@@ -243,6 +301,9 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
         .frame_motion(theme::SPRING_CURVE)
         .motion(theme::SPRING)
         .on_press(move |s: &mut State| s.activate_tab(index))
+        .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+            s.tab_controls.hover_tab = inside.then_some(index);
+        })
         .on_key(|s: &mut State, key: &KeyEvent, tx: &mut rune::Tx| {
             // Escape lets go of a drag without dropping it (the web strip's key handler).
             if key.key == rune::Key::Escape && s.tab_controls.drag.is_some() {
@@ -259,12 +320,24 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
         body = body.scale(1.02).shadow(6.0, 16.0, t.bg.alpha(0.55)).paint_order(2);
     }
     let mut surface = row().key(format!("tab-drag-{index}")).grow(1.0).min_w(0.0).gap(7.0).center_y();
-    surface = if room {
-        surface.child(icon("room-tab-mark", icons::ROOMS, 13.0, t.accent))
+    // One fixed slot for the leading mark, whatever state it shows: the title never moves when a run
+    // starts, stops, or asks (the web's `.session-tab-mark`).
+    let ink = harness_ink(s, &tab.harness_id);
+    let mark_el = if room {
+        icon("room-tab-mark", icons::ROOMS, 13.0, if active { t.accent } else { t.muted })
     } else {
-        surface.child(el().size(7.0, 7.0).radius(3.5).fill(if pinned { t.accent } else { t.muted.alpha(0.6) }))
+        match mark {
+            LiveMark::Asking => el().key(format!("tab-asking-{index}")).size(7.0, 7.0).radius(3.5).fill(t.warn),
+            LiveMark::Working => {
+                let mut ring = el().key(format!("tab-ring-{index}")).size(10.0, 10.0).radius(5.0).border(1.5, ink);
+                if !s.reduced { ring = ring.looping(crate::pulse()); }
+                ring
+            }
+            LiveMark::Idle => el().key(format!("tab-dot-{index}")).size(7.0, 7.0).radius(3.5).fill(ink),
+        }
     };
-    surface = surface.child(text(tab.title.clone()).font(theme::small()).color(if active || lifted { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
+    surface = surface.child(el().key(format!("tab-mark-slot-{index}")).size(13.0, 13.0).center().child(mark_el));
+    surface = surface.child(text(shown_title).font(theme::small()).color(if active || lifted { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
     // The drag rides on the tab body itself, with its press (the header row's pattern): a press that
     // lifts is the drag's, a press that does not is the tab's click. A press on the ✕ or the actions
     // chevron (pressable children) keeps its own press and never starts a drag, as on the web.
@@ -318,7 +391,12 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
         .child(icon("tab-actions-glyph", icons::CHEVRON_DOWN, 8.0, t.muted))
         .role("button").label("Tab actions").focusable(true)
         .on_press(move |s: &mut State| { s.tab_controls.action = Some(key.clone()); s.tab_controls.overflow = false; }));
-    if !pinned {
+    // A finished-while-away dot takes the ✕'s own place until the tab is hovered: the close slot is
+    // already reserved in every state, so the title never moves when the dot comes or goes.
+    if !pinned && unread && s.tab_controls.hover_tab != Some(index) {
+        body = body.child(el().key(format!("tab-unread-{index}")).size(28.0, 28.0).center().role("img").label("Finished while away")
+            .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent)));
+    } else if !pinned {
         let name = format!("Close {}", tab.title);
         body = body.child(icon_button(format!("tab-close-{index}"), icons::X, name.as_str(), t.muted, t)
             .on_press(move |s: &mut State| s.close_tab(index)));

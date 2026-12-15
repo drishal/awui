@@ -32,6 +32,23 @@ pub(crate) struct TabLifecycle {
 
 impl TabLifecycle {
     pub fn has_sessions(&self) -> bool { !self.readers.is_empty() }
+    /// The retained reader for a native session, when this client still holds its stream.
+    pub(crate) fn reader(&self, native: &str) -> Option<&Session> { self.readers.get(native) }
+    /// Mark background tabs whose runs just finished (the web's `markUnread`): the shown tab never wears one.
+    pub fn mark_finished(&mut self, finished_native: &[String]) {
+        if finished_native.is_empty() { return; }
+        let active = self.state.active;
+        for (i, tab) in self.state.tabs.iter_mut().enumerate() {
+            if i as i64 == active || tab.unread == Some(true) { continue; }
+            if tab.session_id.as_ref().is_some_and(|id| finished_native.contains(id)) || tab.chat_id.as_ref().is_some_and(|id| finished_native.contains(id)) {
+                tab.unread = Some(true);
+            }
+        }
+    }
+    /// Showing a tab takes its finished-while-away mark off (the web clears it on activation).
+    pub fn clear_unread(&mut self, index: usize) {
+        if let Some(tab) = self.state.tabs.get_mut(index) { tab.unread = None; }
+    }
     pub fn active_index(&self) -> usize { self.state.active.max(0) as usize }
     pub fn index_of(&self, native: &str) -> Option<usize> { self.state.tabs.iter().position(|tab| id(tab) == Some(native)) }
     pub fn current_id(&self) -> Option<String> { self.state.tabs.get(self.active_index()).and_then(id).map(ToOwned::to_owned) }

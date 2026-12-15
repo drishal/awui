@@ -174,7 +174,10 @@ mod restore_notice;
 mod transcript_rows;
 mod scroll_memory;
 mod tab_browser;
+#[cfg(test)]
 mod tab_drag_tests;
+#[cfg(test)]
+mod tab_marks_tests;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;
@@ -2541,6 +2544,13 @@ impl State {
         // arrives as a toast with its session id, so pressing it opens that chat. The currently open chat
         // is already on screen and a first listing establishes a baseline rather than a burst of arrivals.
         let open_chat_id = self.session.as_ref().map(|s| s.chat_id.clone());
+        // A background tab whose run just finished takes its unread dot (the web's markUnread),
+        // on the same Working-to-settled transition the dock's arrival card reads.
+        let finished = rows.iter().filter_map(|row| {
+            let prev = self.rows.iter().find(|o| o.id == row.id).map(|o| o.state);
+            toasts::row_arrival(prev, row.state).filter(|a| *a == toasts::Arrival::Finished).map(|_| row.id.clone())
+        }).collect::<Vec<_>>();
+        if !finished.is_empty() { self.tab_lifecycle.mark_finished(&finished); }
         toasts::apply_arrivals(&mut self.toasts, &self.rows, &rows, open_chat_id.as_deref(), self.now);
         if DESKTOP.load(Ordering::Relaxed) {
             let ids = |keep: &dyn Fn(&awui_view::session_groups::ProjectSession) -> bool| overview.sessions.iter().filter(|s| keep(s)).map(|s| s.id.clone()).collect::<Vec<_>>();
