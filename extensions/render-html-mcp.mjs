@@ -46,17 +46,35 @@ const TOOL = {
 const BROWSER_TOOL = {
   name: "browser_action",
   description:
-    "awui: take a small bounded action on a previously agent-rendered page in this chat. Allowed actions: snapshot (enumerate controls), click (non-link button only), fill (text input textarea or select), scroll (bounded distance), screenshot (returns an image resource), close (tear down in-memory tab). " +
-    "Pass the page's renderId (the id from the render_html result) and a bounded CSS selector. No URL, remote navigation, arbitrary JavaScript, cookies, storage profiles, new windows, or data exfiltration is supported: only stored HTML on a fixed render-origin is controllable. Use snapshot to learn controls before filling/clicking. Close inactive in-memory pages when done.",
+    "awui: take one bounded action on a page you rendered with render_html: snapshot (enumerate controls), click (a non-link button or local input), fill (text, textarea, editable or select), scroll, screenshot, or close. " +
+    "Pass the page's renderId (the 32-hex id from render_html, not a URL); click and fill require one precise CSS selector (≤512 chars), fill requires a value (≤4096 chars), and scroll requires an integer amount within ±10000 CSS pixels. " +
+    "A snapshot or screenshot may also carry the reader's current theme ({appearance: dark|light, variables}) for presentation only; click, fill, scroll and close must not pass theme. " +
+    "No arbitrary URL, remote navigation, JavaScript evaluation, popup window, cookie, storage profile or remote network is permitted: only stored HTML on a fixed render origin is controllable. Use snapshot to see the controls before clicking or filling, and close an inactive page when done.",
   inputSchema: {
     type: "object",
+    additionalProperties: false,
     required: ["renderId", "action"],
     properties: {
-      renderId: { type: "string", description: "The 32-hex page id returned by render_html (not a URL)." },
-      action: { type: "string", enum: ["snapshot", "click", "fill", "scroll", "screenshot", "close"], description: "The one bounded per-page action or lifecycle command" },
-      selector: { type: "string", description: "Bounded CSS selector (max 512 bytes) required for click/fill. Optional on snapshot to restrict listing." },
-      value: { type: "string", description: "For fill: text (up to 4096 chars) to assign to a text input or editable control." },
-      amount: { type: "number", description: "For scroll: signed integer CSS pixels within ±10000." },
+      renderId: { type: "string", pattern: "^[0-9a-f]{32}$", description: "The 32-hex page id returned by render_html (not a URL)." },
+      action: { type: "string", enum: ["snapshot", "click", "fill", "scroll", "screenshot", "close"], description: "The one bounded per-page action or lifecycle command." },
+      selector: { type: "string", minLength: 1, maxLength: 512, description: "One exact CSS control selector required for click/fill; optional on snapshot to restrict the listing." },
+      value: { type: "string", maxLength: 4096, description: "For fill: text to type, or the label of the select option to choose." },
+      amount: { type: "integer", minimum: -10000, maximum: 10000, description: "For scroll: signed integer offset in CSS pixels." },
+      theme: {
+        type: "object",
+        additionalProperties: false,
+        required: ["appearance", "variables"],
+        properties: {
+          appearance: { type: "string", enum: ["dark", "light"], description: "The reader's current page appearance." },
+          variables: {
+            type: "object",
+            propertyNames: { pattern: "^--(?:bg|surface|surface-2|border|text|text-2|muted|accent|accent-fg|accent-hover|link|danger|warn|ok|info|orange|thinking|font-sans|font-mono)$" },
+            additionalProperties: { type: "string", maxLength: 128 },
+            description: "Theme CSS variables to apply while presenting the snapshot or screenshot.",
+          },
+        },
+        description: "Optional current HtmlRenderTheme for snapshot and screenshot only; no executable CSS or JavaScript.",
+      },
     },
   },
 };
@@ -93,6 +111,39 @@ async function render(args) {
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 
+/** The bounded page action: the server's strict schema is the validator, and both transports shape results here. */
+async function browserAction(base, args) {
+  let response;
+  try {
+    response = await fetch(`${base}/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Awui-Render-Token": TOKEN },
+      body: JSON.stringify(args ?? {}),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (error) {
+    return { content: [text(`page action unavailable: ${error instanceof Error ? error.message : String(error)}`)], isError: true };
+  }
+  const raw = await response.text();
+  if (!response.ok) {
+    let description = raw.trim();
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.message === "string") description = parsed.message;
+      else if (typeof parsed?.error === "string") description = parsed.error;
+    } catch { /* a non-JSON refusal stays its trimmed text */ }
+    return { content: [text(`Page action refused (HTTP ${response.status})${description ? `: ${description}` : ""}`.slice(0, 400))], isError: true };
+  }
+  let message;
+  try {
+    message = JSON.parse(raw);
+  } catch {
+    return failure("page tool returned not a JSON result");
+  }
+  if (message === null || typeof message !== "object") return failure("page tool returned not a JSON result");
+  return { content: [text(JSON.stringify(message))] };
+}
+
 async function handle(message) {
   const { id, method, params } = message;
   // A notification (no id) needs no answer.
@@ -115,33 +166,7 @@ async function handle(message) {
   if (method === "tools/call") {
     if (!URL_ENV || !TOKEN || ![TOOL.name, BROWSER_TOOL.name].includes(params?.name)) return send({ id, error: { code: -32602, message: `Unknown tool: ${params?.name}` } });
     if (params.name === TOOL.name) return send({ id, result: await render(params.arguments ?? {}) });
-    const base = URL_ENV.replace(/\/$/, "");
-    try {
-      const args = params.arguments;
-      const bytes = {
-        renderId: typeof args?.renderId === "string" ? args.renderId : "",
-        action: typeof args?.action === "string" ? args.action : "",
-        ...(typeof args.selector === "string" ? { selector: args.selector } : {}),
-        ...(typeof args.value === "string" ? { value: args.value } : {}),
-        ...(args.theme && ["snapshot", "screenshot"].includes(args.action) ? { theme: args.theme } : {}),
-        ...(typeof args.amount === "number" ? { amount: args.amount } : {}),
-      };
-      const response = await fetch(`${base}/action`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Awui-Render-Token": TOKEN },
-        body: JSON.stringify(bytes),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-      const message = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const description = `Page action refused (HTTP ${response.status}): ${typeof message?.message === "string" ? message.message : JSON.stringify(message)}`;
-        return send({ id, result: failure(description.slice(0, 400)) });
-      }
-      if (message === null || typeof message !== "object") return send({ id, result: failure("page tool returned not a JSON result") });
-      return send({ id, result: { content: [text(JSON.stringify(message))] } });
-    } catch (error) {
-      return send({ id, result: { content: [text(`page action unavailable: ${error instanceof Error ? error.message : String(error)}`)], isError: true } });
-    }
+    return send({ id, result: await browserAction(URL_ENV.replace(/\/$/, ""), params.arguments) });
   }
   send({ id, error: { code: -32601, message: `Method not found: ${method}` } });
 }

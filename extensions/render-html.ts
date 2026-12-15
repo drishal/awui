@@ -58,7 +58,7 @@ const TIMEOUT_MS = 10_000;
 const RENDER_MARKER = "awui-html-render:";
 const THEME_VARS = "--bg --surface --surface-2 --border --text --text-2 --muted --accent --accent-hover --link --ok --danger --warn --info --orange --thinking --font-sans --font-mono";
 
-export function renderActionOps(url: string, token: string, args: { renderId: string; action: string; selector?: string; value?: string; amount?: number; theme?: { appearance: "dark" | "light"; variables: Record<string, string> } }): Promise<Response> {
+export function renderActionOps(url: string, token: string, args: Record<string, unknown>): Promise<Response> {
   return fetch(`${url.replace(/\/$/, "")}/action`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Awui-Render-Token": token },
@@ -134,43 +134,67 @@ export default function renderHtml(pi: Api): void {
     name: "browser_action",
     label: "awui · Page action",
     promptSnippet: "awui: take one bounded action (snapshot, click, fill, scroll, screenshot, close) on a page you rendered with render_html.",
-    description: "awui: use a bounded action on a known agent-rendered page: snapshot, click a non-link button/input, fill a text/textarea/select control, scroll, screenshot or close. renderId comes from render_html; this never permits arbitrary site URLs, a JavaScript evaluator, popup tabs, storage or remote network. Enumerate a selector, then click/fill the current page; do not treat this as a normal unrestricted web browser.",
+    description:
+      "awui: take one bounded action on a page you rendered with render_html: snapshot (enumerate controls), click (a non-link button or local input), fill (text, textarea, editable or select), scroll, screenshot, or close. " +
+      "Pass the page's renderId (the 32-hex id from render_html, not a URL); click and fill require one precise CSS selector (≤512 chars), fill requires a value (≤4096 chars), and scroll requires an integer amount within ±10000 CSS pixels. " +
+      "A snapshot or screenshot may also carry the reader's current theme ({appearance: dark|light, variables}) for presentation only; click, fill, scroll and close must not pass theme. " +
+      "No arbitrary URL, remote navigation, JavaScript evaluation, popup window, cookie, storage profile or remote network is permitted: only stored HTML on a fixed render origin is controllable. Use snapshot to see the controls before clicking or filling, and close an inactive page when done.",
     parameters: {
       type: "object",
+      additionalProperties: false,
       required: ["renderId", "action"],
       properties: {
-        renderId: { type: "string", description: "32-hex id from render_html (not a URL)" },
-        action: { type: "string", enum: ["snapshot", "click", "fill", "scroll", "screenshot", "close"] },
-        selector: { type: "string", description: "One exact CSS control selector, ≤512 chars" },
-        value: { type: "string", description: "For fill, text to type or option label to select (≤4096 chars)" },
-        amount: { type: "number", description: "For scroll, integer offset ±10000 CSS pixel" },
-        theme: { type: "object", description: "Optional current HtmlRenderTheme ({appearance:dark|light,variables}) for snapshot/screenshot presentation only; no executable CSS/JS." },
+        renderId: { type: "string", pattern: "^[0-9a-f]{32}$", description: "The 32-hex page id returned by render_html (not a URL)." },
+        action: { type: "string", enum: ["snapshot", "click", "fill", "scroll", "screenshot", "close"], description: "The one bounded per-page action or lifecycle command." },
+        selector: { type: "string", minLength: 1, maxLength: 512, description: "One exact CSS control selector required for click/fill; optional on snapshot to restrict the listing." },
+        value: { type: "string", maxLength: 4096, description: "For fill: text to type, or the label of the select option to choose." },
+        amount: { type: "integer", minimum: -10000, maximum: 10000, description: "For scroll: signed integer offset in CSS pixels." },
+        theme: {
+          type: "object",
+          additionalProperties: false,
+          required: ["appearance", "variables"],
+          properties: {
+            appearance: { type: "string", enum: ["dark", "light"], description: "The reader's current page appearance." },
+            variables: {
+              type: "object",
+              propertyNames: { pattern: "^--(?:bg|surface|surface-2|border|text|text-2|muted|accent|accent-fg|accent-hover|link|danger|warn|ok|info|orange|thinking|font-sans|font-mono)$" },
+              additionalProperties: { type: "string", maxLength: 128 },
+              description: "Theme CSS variables to apply while presenting the snapshot or screenshot.",
+            },
+          },
+          description: "Optional current HtmlRenderTheme for snapshot and screenshot only; no executable CSS or JavaScript.",
+        },
       },
     },
     async execute(_id, params) {
-      const args = params as unknown as { renderId: string; action: "snapshot" | "click" | "fill" | "scroll" | "screenshot" | "close"; selector?: string; value?: string; amount?: number; theme?: { appearance: "dark" | "light"; variables: Record<string, string> } };
-      if (typeof args.renderId !== "string" || /^[0-9a-f]{32}$/.test(args.renderId) === false) return { content: [text("renderId must be the 32-hex id from render_html, not a site URL")], details: {} };
-      if (args.action !== "close" && args.action !== "snapshot" && args.action !== "screenshot" && !["click", "fill", "scroll"].includes(args.action)) {
-        return { content: [text(`Unsupported browser action; use snapshot, click, fill, scroll, screenshot or close.`)], details: {} };
+      // The server's strict renderActionSchema is the one validator: forward the arguments as given so
+      // every transport refuses the same call the same way.
+      const args = (params ?? {}) as Record<string, unknown>;
+      let response: Response;
+      try {
+        response = await renderActionOps(url, token, args);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return { content: [text(`page action unavailable: ${reason}`)], details: {}, isError: true };
       }
-      if (args.action === "scroll" && (typeof args.amount !== "number" || !Number.isInteger(args.amount) || Math.abs(args.amount) > 10000)) {
-        return { content: [text("scroll amount must be an integer within +/-10000 CSS pixels")], details: {} };
+      const raw = await response.text();
+      if (!response.ok) {
+        let description = raw.trim();
+        try {
+          const parsed = JSON.parse(raw) as { message?: unknown; error?: unknown };
+          if (typeof parsed?.message === "string") description = parsed.message;
+          else if (typeof parsed?.error === "string") description = parsed.error;
+        } catch { /* a non-JSON refusal stays its trimmed text */ }
+        return { content: [text(`Page action refused (HTTP ${response.status})${description ? `: ${description}` : ""}`.slice(0, 400))], details: {}, isError: true };
       }
-      if (args.action !== "click" && args.action !== "fill" && args.action !== "scroll" && args.action !== "snapshot" && args.action !== "close" && args.action !== "screenshot") {
-        return { content: [text("A known bounded action is required")], details: {} };
+      let message: unknown;
+      try {
+        message = JSON.parse(raw);
+      } catch {
+        return { content: [text("page tool returned not a JSON result")], details: {}, isError: true };
       }
-      if (typeof args.selector === "string" && args.selector.length > 512 || typeof args.value === "string" && args.value.length > 4096) {
-        return { content: [text("Selector/value too large; keep them within the documented 512/4096 limits")], details: {} };
-      }
-      if (args.action === "fill" && (typeof args.selector !== "string" || args.selector.length < 1 || typeof args.value !== "string")) {
-        return { content: [text("fill needs one precise CSS selector and bounded input value")], details: {} };
-      }
-      if (args.action === "click" && (typeof args.selector !== "string" || args.selector.length < 1)) {
-        return { content: [text("click needs one precise button or local input selector")], details: {} };
-      }
-      const result = await renderActionOps(url, token, args);
-      const body = await result.text();
-      return { content: [text(body)], details: {}, isError: !result.ok };
+      if (message === null || typeof message !== "object") return { content: [text("page tool returned not a JSON result")], details: {}, isError: true };
+      return { content: [text(JSON.stringify(message))], details: {} };
     },
   });
 }
