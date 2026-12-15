@@ -433,12 +433,22 @@
   font-size: 12px;
 }
 
+/* Icon-only ghost (Wrap, Run, Copy, Add to message, Close): a 28 px square in the 30 px head,
+   the Rune code head's mark size; text pills keep `.code-action`'s own padding. */
+.code-action.is-icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
 .code-action:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
 }
 
 .code-action[aria-pressed="true"] {
+  background: var(--active);
   color: var(--accent);
 }
 

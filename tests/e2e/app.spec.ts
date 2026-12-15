@@ -917,7 +917,8 @@ test("a one-line shell block in an answer runs in the project and its output can
   await expectDraft(page.getByRole("textbox", { name: "Message" })).toMatch(/^```\n\$ echo hello from .*\nhello from alpha\n```\n\(exit 0\)\n\n$/);
 });
 
-test("a code block in an answer has a header with its language (none without one), line numbers on a long block, and a Wrap toggle", async ({ page }) => {
+test("a code block in an answer has a header with its language (none without one), line numbers on a long block, and a Wrap toggle", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await signInAndOpen(page);
   await newChat(page);
   const long = Array.from({ length: 8 }, (_, i) => `const v${i + 1} = ${i + 1};`).join("\n");
@@ -950,6 +951,14 @@ test("a code block in an answer has a header with its language (none without one
   await expect(typed).toHaveClass(/is-wrapped/);
   await expect(plain).toHaveClass(/is-wrapped/);
   expect(await page.evaluate(() => window.localStorage.getItem("awui.codeWrap"))).toBe("true");
+  // The header actions are icon-only ghosts by name: no visible words, and Copy swaps to its check.
+  await expect(wrap).toHaveText("");
+  const copy = typed.getByRole("button", { name: "Copy code" });
+  await expect(copy).toHaveText("");
+  await typed.hover();
+  await copy.click();
+  await expect(typed.getByRole("button", { name: "Copied" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("const v1 = 1;");
   await wrap.click();
   await expect(typed).not.toHaveClass(/is-wrapped/);
 });
@@ -1795,7 +1804,7 @@ async function slideFrom(page: Page, selector: string, then?: string): Promise<s
   return page.evaluate(async ([sel, next]) => {
     const el = document.querySelector(".session-list");
     // A slide already running (the folder opened moments ago) would be read instead.
-    el?.getAnimations().forEach((a) => a.cancel());
+    for (const a of el?.getAnimations() ?? []) a.cancel();
     (document.querySelector(sel as string) as HTMLElement | null)?.click();
     if (next) {
       // A menu opens on that click: the choice that moves the list is its first item.

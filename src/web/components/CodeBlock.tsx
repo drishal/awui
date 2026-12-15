@@ -13,7 +13,9 @@ import { highlightLines } from "../highlight.js";
 import { load, save } from "../storage.js";
 import { api, errorText } from "../api.js";
 import { addToDraft } from "../draft-bus.js";
-import { IconCopy, IconTerminal, IconX, Spinner } from "../icons.js";
+import { IconCopy, IconMessagePlus, IconPlay, IconWrap, IconX, Spinner } from "../icons.js";
+// The header's actions are icon-only ghosts (28 px, `.code-action.is-icon`): each keeps its name
+// and tooltip, Copy swaps to a check through CopyButton, and Wrap wears its pressed face.
 import { formatDuration } from "../turns.js";
 import { ChatIdContext } from "./Subagents.js";
 import { dotted } from "./Dot.js";
@@ -64,14 +66,14 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
         {label ? <span className="code-lang">{label}</span> : null}
         <div className="code-actions">
           {run ? (
-            <button type="button" className="code-action is-run" title={`Run in the project folder (${run.shell})`} disabled={state?.running} onClick={() => void start()}>
-              {state?.running ? <Spinner size={12} /> : <IconTerminal size={13} />} Run
+            <button type="button" className="code-action is-icon is-run" aria-label="Run" title={`Run in the project folder (${run.shell})`} disabled={state?.running} onClick={() => void start()}>
+              {state?.running ? <Spinner size={12} /> : <IconPlay size={13} />}
             </button>
           ) : null}
-          <button type="button" className="code-action" aria-pressed={wrap} title={wrap ? "Scroll long lines sideways" : "Wrap long lines"} onClick={() => setWrap(!wrap)}>
-            Wrap
+          <button type="button" className="code-action is-icon" aria-label="Wrap" aria-pressed={wrap} title={wrap ? "Scroll long lines sideways" : "Wrap long lines"} onClick={() => setWrap(!wrap)}>
+            <IconWrap size={13} />
           </button>
-          <CopyButton className="code-action" iconSize={13} label="Copy code" title="Copy code" icon={<IconCopy size={13} />} onCopy={() => navigator.clipboard?.writeText(code.replace(/\n$/, ""))} />
+          <CopyButton className="code-action is-icon" iconSize={13} label="Copy code" title="Copy code" icon={<IconCopy size={13} />} onCopy={() => navigator.clipboard?.writeText(code.replace(/\n$/, ""))} />
         </div>
       </div>
       {rows ? (
@@ -106,18 +108,19 @@ export function CodeBlock({ lang, code, children, allowRun, streaming = false }:
             ) : null}
             {result ? (
               <>
-                <CopyButton className="code-action" iconSize={13} label="Copy output" title="Copy output" icon={<IconCopy size={13} />} onCopy={() => navigator.clipboard?.writeText(result.output)} />
+                <CopyButton className="code-action is-icon" iconSize={13} label="Copy output" title="Copy output" icon={<IconCopy size={13} />} onCopy={() => navigator.clipboard?.writeText(result.output)} />
                 <button
                   type="button"
-                  className="code-action"
+                  className="code-action is-icon"
+                  aria-label="Add to message"
                   title="Add the command and its output to your message"
                   onClick={() => addToDraft(`\`\`\`\n$ ${run?.command}\n${result.output.replace(/\n$/, "")}\n\`\`\`\n(${status})\n\n`)}
                 >
-                  Add to message
+                  <IconMessagePlus size={13} />
                 </button>
               </>
             ) : null}
-            <button type="button" className="code-action" aria-label="Close output" onClick={() => setState(null)}>
+            <button type="button" className="code-action is-icon" aria-label="Close output" title="Close output" onClick={() => setState(null)}>
               <IconX size={12} />
             </button>
           </div>
