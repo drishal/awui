@@ -775,7 +775,7 @@ const START_EXAMPLES: [&str; 3] = [
 /// Pressing one fills the composer; nothing starts until the person sends it.
 fn start_screen(s: &State) -> El {
     let t = &s.theme;
-    let name = harness_label(s);
+    let name = s.start.harnesses.iter().find(|h| h.id == s.start.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| harness_label(s).to_string());
     let heading = if s.base.is_some() && name == "Awui" {
         "Ask anything".to_string()
     } else {

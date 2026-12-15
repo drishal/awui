@@ -26,6 +26,8 @@ mod polish_settings_tests;
 #[cfg(test)]
 mod polish_sidebar_tests;
 #[cfg(test)]
+mod polish_start_tests;
+#[cfg(test)]
 mod agents_runtime_tests;
 mod settings_rest_tests;
 mod appearance_tests;
@@ -3804,6 +3806,9 @@ fn scene_classic_harness(s: &mut State) {
     s.player.no_stream = true;
     s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "fake-b", "Fake B")];
     s.nav.harness = "fake-b".into();
+    // New chats start with the selected agent: the start surface follows the same choice the menu made.
+    s.start.harness = "fake-b".into();
+    s.start.harnesses = s.harnesses.clone();
     s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Needs);
     s.nav.harness_menu = true;
     s.sessions = inbox::demo_overview(&crate::feed::inbox(8), wall_ms());
