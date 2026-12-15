@@ -23,6 +23,9 @@ pub struct Session {
     pub value: Value,
     /// Why the stream is not live ("reconnecting in 2s"), for a notice; empty while it is.
     pub note: String,
+    /// A fixture record (`recorded`), not a live open: its stream feeds nothing, so background
+    /// reads a live chat makes on becoming visible (its second opinions) must not fire for it.
+    recorded: bool,
 }
 
 impl Session {
@@ -38,7 +41,7 @@ impl Session {
     fn open_with_stream(base: &str, chat_id: &str, value: Value) -> Result<Session, String> {
         let client = Client::new(base).map_err(|e| e.to_string())?;
         let (rx, stop) = spawn_chat_stream(base, chat_id, None);
-        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: stop, value, note: String::new() })
+        Ok(Session { base: base.to_string(), chat_id: chat_id.to_string(), client, rx, _stop: stop, value, note: String::new(), recorded: false })
     }
 
     /// A new chat on the server's start harness in the first project: what the sidebar's plus does.
@@ -243,8 +246,11 @@ impl Session {
         let client = Client::new(base).expect("test client");
         // No live chat is meant to feed this fixture; the action server follows no SSE transport.
         let (rx, _stop) = spawn_chat_stream("http://127.0.0.1:9", chat_id, None);
-        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop, value, note: String::new() }
+        Session { base: base.into(), chat_id: chat_id.into(), client, rx, _stop, value, note: String::new(), recorded: true }
     }
+
+    /// Whether this session is a fixture record rather than a live open (see `recorded`).
+    pub fn is_recorded(&self) -> bool { self.recorded }
 
     /// A bounded action client without copying the stream or its receiver onto another thread.
     #[doc(hidden)]
