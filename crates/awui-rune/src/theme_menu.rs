@@ -270,10 +270,10 @@ pub fn menu(s: &State) -> El {
     let builtins = list.iter().filter(|option| option.entry.is_none()).count();
     let narrow = crate::ui::narrow();
     let mut rows = col().key("theme-list").role("menu").label("Theme").focus_group().w_full().gap(2.0).on_key(|s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| menu_key(s, key, tx));
-    rows = rows.child(text("Theme").font(theme::label()).color(t.muted).px(10.0).pt(6.0).pb(2.0));
+    rows = rows.child(text("Theme").font(theme::label()).color(t.muted).px(10.0).pt(8.0).pb(4.0));
     for (index, option) in list.iter().enumerate() {
         if index == builtins && builtins > 0 {
-            rows = rows.child(text("Schemes").font(theme::label()).color(t.muted).px(10.0).pt(6.0).pb(2.0));
+            rows = rows.child(text("Schemes").font(theme::label()).color(t.muted).px(10.0).pt(8.0).pb(4.0));
         }
         rows = rows.child(menu_row(s, option, index));
     }
@@ -308,7 +308,7 @@ pub fn menu(s: &State) -> El {
                 .label("Manage themes…")
                 .focusable(true)
                 .w_full()
-                .h(36.0)
+                .h(38.0)
                 .px(10.0)
                 .gap(8.0)
                 .radius(8.0)
@@ -334,12 +334,16 @@ fn view_entry_server_theme(entry: &awui_view::themes::ThemeEntry) -> awui_client
 pub fn swatch(s: &State, option: &awui_view::themes::ThemeOption) -> El {
     let t = &s.theme;
     let face = |theme: &Theme, width: f32, name: &str| -> El {
-        let chips = [theme.danger, theme.warn, theme.ok];
+        // A half-width face (System's split) keeps two chips and a shorter line, as the web's sm swatch
+        // drops what would be dust; nothing may clip at the face's edge.
+        let small = width < 30.0;
+        let chips: &[Color] = if small { &[theme.danger, theme.warn] } else { &[theme.danger, theme.warn, theme.ok] };
         let mut main = col().key("sw-main").grow(1.0).min_w(0.0).px(3.0).py(4.0).gap(3.0);
-        main = main.child(el().w(14.0).h(3.0).radius(1.5).fill(theme.text));
-        let mut chip_row = row().key("sw-chips").gap(2.0);
+        main = main.child(el().w(if small { 6.0 } else { 14.0 }).h(3.0).radius(1.5).fill(theme.text));
+        let mut chip_row = row().key("sw-chips").gap(if small { 1.0 } else { 2.0 });
         for colour in chips {
-            chip_row = chip_row.child(el().size(5.0, 5.0).radius(2.5).fill(colour));
+            let dot = if small { 4.0 } else { 5.0 };
+            chip_row = chip_row.child(el().size(dot, dot).radius(dot / 2.0).fill(*colour));
         }
         main = main.child(chip_row);
         row()
@@ -347,7 +351,7 @@ pub fn swatch(s: &State, option: &awui_view::themes::ThemeOption) -> El {
             .w(width)
             .h(20.0)
             .fill(theme.bg)
-            .child(col().key("sw-side").w(8.0).h_full().px(2.0).py(3.0).child(el().w(4.0).h(3.0).radius(1.0).fill(theme.accent)).fill(theme.surface))
+            .child(col().key("sw-side").w(if small { 5.0 } else { 8.0 }).h_full().px(2.0).py(3.0).child(el().w(if small { 1.0 } else { 4.0 }).h(3.0).radius(1.0).fill(theme.accent)).fill(theme.surface))
             .child(main)
     };
     let mut box_el = row().key("theme-swatch").size(30.0, 20.0).radius(4.0).border(1.0, t.hairline_strong()).clip_rounded(4.0).fill(t.surface);
@@ -664,6 +668,69 @@ fn in_use(s: &State, entry: &awui_client::ThemeEntry) -> bool {
     matches!(s.appearance.theme, Some(ThemeChoice::Base16 | ThemeChoice::Custom)) && s.appearance.theme_scheme.as_ref() == Some(id)
 }
 
+/// The offline library the scenes draw: theme.yml, the selected Ocean, an editable Nord, a broken file.
+fn scene_library_list(selected: Option<&str>) -> awui_client::ThemeList {
+    let entry = |id: Option<&str>, name: &str, bg: &str, read_only: bool, problem: Option<&str>| {
+        let mut value = serde_json::json!({
+            "id": id, "name": name, "polarity": "dark",
+            "palette": {"base00": bg, "base01": "#343d46", "base02": "#4f5b66", "base03": "#65737e", "base04": "#a7adba", "base05": "#c0c5ce", "base08": "#bf616a", "base09": "#d08770", "base0A": "#ebcb8b", "base0B": "#a3be8c", "base0C": "#96b5b4", "base0D": "#8fa1b3", "base0E": "#b48ead", "base0F": "#ab7967"},
+            "vars": {"--bg": bg, "--surface": "#343d46", "--surface-2": "#4f5b66", "--text": "#eff1f5", "--text-2": "#c0c5ce", "--muted-text": "#a7adba", "--accent": "#8fa1b3", "--accent-fg": "#0f1115", "--danger": "#bf616a", "--warn": "#ebcb8b", "--ok": "#a3be8c", "--info": "#96b5b4", "--thinking": "#b48ead"},
+            "themeColor": bg, "fonts": {}, "readOnly": read_only
+        });
+        if let Some(problem) = problem {
+            value["problem"] = serde_json::json!(problem);
+        }
+        value
+    };
+    serde_json::from_value(serde_json::json!({
+        "themes": [
+            entry(None, "Stylix", "#11111b", true, None),
+            entry(Some("ocean"), "Ocean", OCEAN_SCENE_BG, false, None),
+            entry(Some("nord"), "Nord", "#2e3440", false, None),
+            entry(Some("broken"), "Broken scheme", "#202020", false, Some("Cannot parse this file")),
+        ],
+        "selected": selected, "writable": true, "max": 64
+    }))
+    .expect("scene theme library")
+}
+
+const OCEAN_SCENE_BG: &str = "#2b303b";
+
+/// Scene: the theme menu open from the footer trigger, on the builtin or the Ocean page.
+pub fn scene_menu(s: &mut State, light: bool, base16: bool) {
+    crate::appearance_scene::scene(s, light, base16);
+    s.settings.open = false;
+    s.drawer_open = true;
+    s.appearance.library = Some(scene_library_list(base16.then_some("ocean")));
+    if !base16 {
+        s.appearance.theme_scheme = None;
+        s.appearance.server_theme = Default::default();
+        s.theme = crate::appearance_ui::resolve_theme(s.appearance.theme.as_ref(), None, light);
+        s.kit = crate::kit_for(&s.theme);
+        s.chat_kit = s.kit.with_text_scale(1.0);
+        if let Some(draft) = &mut s.settings.draft {
+            draft.values.theme_scheme = None;
+        }
+    }
+    let key = committed_key(s);
+    s.appearance.theme_menu_active = options(s).iter().position(|option| option.key == key).unwrap_or(0);
+    s.appearance.theme_menu_anchor = "themes".into();
+    s.appearance.theme_menu = true;
+}
+
+/// Scene: Appearance's schemes with their write actions, Ocean selected and in use.
+/// The light still stands on the Light page, with Ocean only chosen in the draft.
+pub fn scene_library(s: &mut State, light: bool) {
+    crate::appearance_scene::scene(s, light, !light);
+    if light {
+        if let Some(draft) = &mut s.settings.draft {
+            draft.values.theme = Some(ThemeChoice::Base16);
+            draft.values.theme_scheme = Some("ocean".into());
+        }
+    }
+    s.appearance.library = Some(scene_library_list(Some("ocean")));
+}
+
 /// Appearance's Schemes body: the library rows with their write actions and the Upload bar.
 /// (The web draws cards; Rune's scheme rows are the accepted list here, actions added at the right.)
 pub fn library(s: &State) -> El {
@@ -696,9 +763,10 @@ pub fn library(s: &State) -> El {
         };
         let mut swatches = row().key("scheme-chips").gap(3.0);
         if broken {
-            swatches = swatches.child(el().size(10.0, 16.0).radius(2.0).fill(t.surface_2));
+            // The broken swatch is the placeholder alone (web's hatched face), never its palette.
+            swatches = swatches.child(el().size(26.0, 16.0).radius(2.0).fill(t.surface_2));
         }
-        for colour in ["base08", "base0A", "base0B", "base0C", "base0D", "base0E"].iter().filter_map(|chip| entry.palette.get(*chip)).filter_map(|value| rune::color::hex(value)) {
+        for colour in ["base08", "base0A", "base0B", "base0C", "base0D", "base0E"].iter().filter_map(|chip| entry.palette.get(*chip)).filter_map(|value| rune::color::hex(value)).filter(|_| !broken) {
             swatches = swatches.child(el().size(10.0, 16.0).radius(2.0).fill(colour));
         }
         let id = entry.id.clone();
@@ -744,7 +812,7 @@ pub fn library(s: &State) -> El {
         if !entry.read_only && entry.id.is_some() {
             let used = in_use(s, &entry);
             let del = entry.clone();
-            let mut button = icon_button(format!("scheme-delete-{}", entry.id.clone().unwrap_or_default()), ui_icons::X, &format!("Delete {}", entry.name), t.muted, t)
+            let mut button = icon_button(format!("scheme-delete-{}", entry.id.clone().unwrap_or_default()), ui_icons::X, &format!("Delete {}", entry.name), if used { t.faint() } else { t.muted }, t)
                 .size(26.0, 26.0)
                 .disabled(!can_write || busy || used);
             if used {
