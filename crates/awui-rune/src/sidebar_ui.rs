@@ -220,10 +220,13 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
             s.nav.unified_focus = within && unified_sidebar::enabled(s) && !s.team.sidebar;
         })
 }
-/// The sidebar frame at the presented width. The key follows the rounded width so a width change
-/// lands its layout and text wrap at once (no layout spring fighting the pointer or the toggle tween).
+/// The sidebar frame at the presented width. The key is stable across a width change: keying it
+/// by the rounded width remounted the whole sidebar on every tween or drag frame, so focus (and
+/// the list's identity) died with the old mount the moment the width moved again. The frame's own
+/// box lands at once (`frame_motion` instant, as the resizer sibling already does), so no layout
+/// spring fights the pointer or the toggle tween, while rows inside keep their own motion.
 pub(crate) fn sidebar_with_resizer(s: &State, width: f32) -> El {
-    row().key(format!("sidebar-frame-{}", width.round())).w(width).h_full().child(sidebar_at(s, width))
+    row().key("sidebar-frame").frame_motion(rune::Anim::INSTANT).w(width).h_full().child(sidebar_at(s, width))
 }
 
 /// The handle on the sidebar's right edge, a sibling of the frame so keyboard focus survives a width change.
