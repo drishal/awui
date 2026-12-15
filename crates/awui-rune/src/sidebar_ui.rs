@@ -11,6 +11,7 @@ use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::inbox::{SECTIONS, Section};
 use crate::session_nav::ListItem;
+use crate::unified_sidebar;
 use crate::theme::{self, Theme};
 #[path = "sidebar_view_ui.rs"]
 mod views;
@@ -25,54 +26,7 @@ pub(crate) fn sidebar_max(window_w: f32) -> f32 { (window_w * 0.5).floor().max(2
 pub(crate) fn clamp_sidebar_width(width: f32, window_w: f32) -> f32 { width.clamp(236.0, sidebar_max(window_w)) }
 pub(crate) fn sidebar_width(s: &State, window_w: f32) -> f32 { s.sidebar_width.map_or(SIDEBAR_W, |width| clamp_sidebar_width(width, window_w)) }
 
-fn unified_head_tools(s: &State) -> El {
-    let t = &s.theme;
-    let count = { let sections = awui_view::unified_navigation::inbox_sections(&s.sessions.sessions, crate::wall_ms()); sections.pinned.len() + sections.needs.len() + sections.working.len() + sections.idle.len() };
-    row().key("unified-inbox-head").w_full().h(32.0).px(10.0).center_y()
-        .child(row().gap(6.0).center_y().child(text("Sessions").font(theme::heading()).color(t.text_2)).child(text(count.to_string()).font(theme::label()).color(t.muted)))
-        .child(el().grow(1.0))
-        .child(icon_button("unified-options", icons::MORE, "Session list options", t.muted, t).expanded(s.nav.unified_options).on_press(|s: &mut State| {
-            s.nav.unified_options = !s.nav.unified_options;
-        }))
-}
 
-fn unified_navigation(s: &State) -> El {
-    let t = &s.theme;
-    let action = |key: &str, glyph: crate::icons::Glyph, label: &str, on_press: fn(&mut State)| {
-        row().key(key).role("button").label(label).focusable(true).h(32.0).px(10.0).radius(8.0).center_y().hover(t.active()).on_press(on_press)
-            .child(icon("nav-glyph", glyph, 16.0, t.muted)).child(el().w(8.0)).child(text(label).font(theme::small()).color(t.text_2))
-    };
-    col().key("unified-nav").w_full().px(6.0).gap(1.0)
-        .child(action("unified-new", icons::PLUS, "New chat", |s| s.show_start()))
-        .child(action("unified-search", icons::SEARCH, "Search sessions", crate::browse_ui::open))
-        .child(action("unified-team", icons::AGENTS, "Team", |s| crate::team_ui::open_sidebar(s)))
-}
-
-fn unified_empty(s: &State) -> El {
-    let t = &s.theme;
-    col().key("unified-empty").w_full().px(16.0).py(12.0).gap(6.0)
-        .child(text("No active sessions").font(theme::heading()).color(t.text))
-        .child(text("Start a chat, or open an older one with Search sessions. A session stays here while you work in it, until you settle it.").font(theme::small()).color(t.text_2).wrap())
-        .child(crate::menus_ui::item(t, "unified-empty-search".into(), "Search sessions", "", false, crate::browse_ui::open))
-}
-
-pub(crate) fn unified_options_menu(s: &State) -> El {
-    let t = &s.theme;
-    let mut menu = crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 244.0).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
-    menu = menu.child(crate::menus_ui::item(t, "inbox-group".into(), "Group by project", "", grouped(s), |s| {
-        let on = !grouped(s);
-        s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(on));
-        s.nav.unified_options = false;
-    }));
-    menu = menu.child(crate::menus_ui::item(t, "inbox-select".into(), "Select sessions", "", false, |s| { s.nav.selecting = true; s.nav.unified_options = false; }));
-    menu = menu.child(crate::menus_ui::item(t, "inbox-refresh".into(), "Refresh", "", false, |s| { s.refresh_listing(); s.nav.unified_options = false; }));
-    menu = menu.child(crate::menus_ui::item(t, "inbox-classic".into(), "Classic sidebar", "", false, |s| {
-        s.prefs.set_value("unifiedSessions", serde_json::Value::Bool(false));
-        s.nav.unified_options = false;
-        crate::session_nav::choose_view(s, awui_view::sidebar_view::SidebarView::Recent);
-    }));
-    rune_kit::popover::anchored(&s.kit, menu, "unified-options", rune_kit::Placement::BottomEnd, 6.0)
-}
 
 const ROW_H: f32 = 56.0;
 const HEAD_H: f32 = 32.0;
@@ -137,7 +91,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .h(40.0)
         .gap(2.0)
         .center_y()
-        .child(agent_chip(s))
+        .child(if s.team.sidebar { team_back(s) } else { agent_chip(s) })
         .child(el().grow(1.0))
         .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
         .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse the sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()));
@@ -145,30 +99,8 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
     // Unified sessions (Settings → This device) replaces the grouped navigation with the one
 
     // inbox list: no view menu, since there is one view.
-    let unified = s.prefs.flag("unifiedSessions");
-    let mut search = if unified {
-        col().w_full().gap(4.0)
-            .child(row()
-                .key("search-sessions")
-                .w_full()
-                .h(36.0)
-                .pl(10.0)
-                .gap(8.0)
-                .radius(10.0)
-                .center_y()
-                .role("button")
-                .label("Search sessions")
-                .description("Browse titles and messages. Ctrl Shift F searches this project.")
-                .focusable(true)
-                .fill(t.hover())
-                .hover(t.active())
-                .motion(theme::SPRING)
-                .on_press(crate::browse_ui::open)
-                .child(icon("search-glyph", icons::SEARCH, 14.0, t.muted))
-                .child(text("Search sessions").font(theme::small()).color(t.muted)))
-    } else {
-        crate::classic_sidebar::search(s)
-    };
+    let unified = unified_sidebar::enabled(s);
+    let mut search = if unified { el() } else { crate::classic_sidebar::search(s) };
     if !unified {
         search = search.child(row().key("sidebar-tools").w_full().gap(4.0).center_y()
             .child(row()
@@ -190,9 +122,9 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
             .child(icon_button("filter", icons::FILTER, "Filters", if s.nav.quick.is_some() || !s.nav.hide.is_empty() { t.accent } else { t.muted }, t).on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open))
             .child(icon_button("select-sessions", icons::CHECK_SQUARE, if s.nav.selecting { "Finish selecting sessions" } else { "Select sessions for bulk actions" }, t.muted, t).on_press(|s: &mut State| { s.nav.selecting = !s.nav.selecting; if !s.nav.selecting { s.nav.selection.clear(); } })));
     }
-    let top = if unified { unified_navigation(s) } else { el() };
-    let heading = if unified { unified_head_tools(s) } else { el() };
-    let empty = if unified && s.rows.is_empty() { unified_empty(s) } else { el() };
+    let top = if unified { unified_sidebar::navigation(s) } else { el() };
+    let heading = if unified && !s.nav.selecting { unified_sidebar::head_tools(s) } else { el() };
+    let empty = if unified && s.rows.is_empty() { unified_sidebar::empty(s) } else { el() };
 
     // One virtual list holds the heads and the rows together, so a folded section keeps its head. It is one
     // roving focus group (`focus_group`): Tab lands on the list once and the arrows walk it, which is what keeps
@@ -283,8 +215,10 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .child(empty)
         .child(hairline(t))
         .child(footer)
+        .on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| {
+            s.nav.unified_focus = within && unified_sidebar::enabled(s) && !s.team.sidebar;
+        })
 }
-
 /// The outer frame places the separator beyond the padded column instead of consuming its inner inset.
 pub(crate) fn sidebar_with_resizer(s: &State, width: f32) -> El {
     let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
@@ -294,7 +228,7 @@ pub(crate) fn sidebar_with_resizer(s: &State, width: f32) -> El {
 /// The agent this window talks to, with the switcher's chevron: a mark and a name.
 fn agent_chip(s: &State) -> El {
     let t = &s.theme;
-    if s.prefs.flag("unifiedSessions") {
+    if unified_sidebar::enabled(s) {
         return row().key("agent-app").h(32.0).px(8.0).center_y().child(icon("agent-mark", icons::SPARK, 16.0, t.accent)).child(el().w(8.0)).child(text("awui").font(theme::title()).color(t.text));
     }
     let name = s.harnesses.iter().find(|h| h.id == s.nav.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| crate::inbox::harness_name(&s.nav.harness).to_string());
@@ -353,7 +287,7 @@ fn harnesses(s: &State) -> Vec<awui_client::HarnessStatus> {
 /// the end.
 /// Pressing it folds the section, by pointer or by Enter/Space while the roving group has the keyboard.
 /// One unified-list entry: a section head (foldable ones carry their open state) or a session row index.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UnifiedItem { Project(String, usize), Head(String, usize), DoneMore(usize), Session(usize) }
 
 /// The web's categories, all independently foldable and restored with the same client keys.
@@ -371,44 +305,22 @@ pub(crate) fn section_open(s: &State, key: &str) -> bool {
     s.prefs.value(key).as_bool().unwrap_or_else(|| !matches!(key, "inboxDoneOpen" | "inboxSnoozedOpen"))
 }
 
+
 pub(crate) fn unified_items(s: &State) -> Vec<UnifiedItem> {
-    let sections = awui_view::unified_navigation::inbox_sections(&s.sessions.sessions, crate::wall_ms());
-    let by_id: std::collections::HashMap<&str, usize> = s.rows.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
-    let index = |session: &awui_view::session_groups::ProjectSession| by_id.get(session.id.as_str()).copied();
-    if grouped(s) {
-        let mut out = Vec::new();
-        let top = sections.pinned.iter().chain(sections.needs.iter()).chain(sections.working.iter()).chain(sections.idle.iter()).chain(sections.done.iter().take(s.done_limit)).cloned().collect::<Vec<_>>();
-        for project in awui_view::unified_navigation::inbox_by_project(&top) {
-            let rows: Vec<usize> = project.sessions.iter().filter_map(index).collect();
-            if rows.is_empty() { continue; }
-            out.push(UnifiedItem::Project(project.workspace_id.clone(), rows.len()));
-            if !s.nav.project_folds.contains(&project.workspace_id) { out.extend(rows.into_iter().map(UnifiedItem::Session)); }
-        }
-        if section_open(s, "inboxDoneOpen") {
-            let sections_done = sections.done.iter().take(s.done_limit).filter_map(index).collect::<Vec<_>>();
-            out.extend(sections_done.into_iter().map(UnifiedItem::Session));
-        }
-        return out;
-    }
-    let separated = !sections.pinned.is_empty() || !sections.needs.is_empty() || !sections.working.is_empty() || !sections.done.is_empty();
-    let mut out = Vec::new();
-    for (key, sessions) in UNIFIED_FOLD_KEYS.into_iter().zip([&sections.pinned, &sections.needs, &sections.working, &sections.done, &sections.idle, &sections.snoozed]) {
-        let (pref, name) = key;
-        let rows: Vec<usize> = sessions.iter().filter_map(index).collect();
-        if rows.is_empty() { continue; }
-        if name == "Idle" && !separated { continue; }
-        out.push(UnifiedItem::Head(name.to_string(), rows.len()));
-        if !section_open(s, pref) { continue; }
-        if name == "Done" {
-            let remaining = rows.len().saturating_sub(s.done_limit).min(20);
-            out.extend(rows.into_iter().take(s.done_limit).map(UnifiedItem::Session));
-            if remaining > 0 { out.push(UnifiedItem::DoneMore(remaining)); }
-        } else { out.extend(rows.into_iter().map(UnifiedItem::Session)); }
-    }
-    out
+    unified_sidebar::projected_items(s)
 }
 
-pub(crate) fn grouped(s: &State) -> bool { s.prefs.value("inboxGrouped").as_bool().unwrap_or(false) }
+pub(crate) fn grouped(s: &State) -> bool { unified_sidebar::enabled(s) && unified_sidebar::grouped(s) }
+
+/// In Team the wordmark is a plain way back, not a harness menu.
+pub(crate) fn team_back(s: &State) -> El {
+    if !unified_sidebar::enabled(s) || !s.team.sidebar { return el(); }
+    row().key("unified-back").h(32.0).px(8.0).gap(7.0).center_y().radius(8.0)
+        .role("button").label("Back to sessions").focusable(true).hover(s.theme.hover()).motion(theme::SPRING)
+        .on_press(|s: &mut State| s.team.sidebar = false)
+        .child(icon("unified-back-glyph", icons::CHEVRON_LEFT, 14.0, s.theme.muted))
+        .child(text("Sessions").font(theme::body_medium_13()).color(s.theme.text_2))
+}
 
 fn unified_head(s: &State, name: &str, count: usize) -> El {
     let t = &s.theme;
@@ -427,20 +339,20 @@ fn unified_head(s: &State, name: &str, count: usize) -> El {
         .expanded(open)
         .focusable(true)
         .hover(t.active())
+        .child(icon("unified-section-glyph", crate::inbox::SECTIONS.iter().find(|section| section.label() == name).map_or(icons::DOT, |section| section.glyph()), 14.0, if name == "Needs you" { t.warn } else { t.muted }))
         .child(text(name.to_string()).font(theme::heading()).color(t.text_2))
+        .child(el()
+            .size(12.0, 12.0)
+            .rotate(if open { 90f32.to_radians() } else { 0.0 })
+            .motion(theme::SPRING)
+            .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)),
+        )
         .child(el().grow(1.0))
         .child(text(format!("{count}")).font(theme::label()).color(t.muted))
-        .child(
-            el()
-                .size(12.0, 12.0)
-                .rotate(if open { 90f32.to_radians() } else { 0.0 })
-                .motion(theme::SPRING)
-                .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())),
-        )
-        .on_press(move |s: &mut State| {
-            let next = !section_open(s, &pref);
-            s.prefs.set_flag(&pref, next);
-        })
+        .on_press(move |s: &mut State| unified_sidebar::fold(s, &pref))
+        .press_on_return()
+        .focus_fill(t.active())
+        .no_focus_ring()
 }
 
 /// The unified list in the classic list's own frame: one roving-focus virtual list of heads and rows.
@@ -461,7 +373,7 @@ fn unified_list(s: &State) -> El {
                     Some(UnifiedItem::Head(name, ..)) => format!("uhead-{name}").into(),
                     Some(UnifiedItem::Project(id, _)) => format!("uproject-{id}").into(),
                     Some(UnifiedItem::DoneMore(_)) => "unified-done-more".into(),
-                    Some(UnifiedItem::Session(row)) => format!("session-{row}").into(),
+                    Some(UnifiedItem::Session(row)) => s.rows.get(*row).map_or_else(|| format!("session-missing-{row}"), |session| format!("session-{}", session.id)).into(),
                     None => format!("none-{i}").into(),
                 },
                 |s: &State, i| match unified_items(s).get(i).cloned() {
@@ -482,20 +394,17 @@ fn unified_project(s: &State, id: &str, count: usize) -> El {
     let name = s.sessions.workspaces.iter().find(|w| w.id == id).map_or_else(|| id.to_string(), |w| w.name.clone());
     let fold_id = id.to_string();
     row().key(format!("uproject-{id}")).role("button").label(format!("{name}, {count} sessions")).w_full().h(HEAD_H).px(10.0).gap(7.0).center_y().expanded(open).focusable(true).hover(t.active())
-        .on_press(move |s: &mut State| {
-            if !s.nav.project_folds.remove(&fold_id) { s.nav.project_folds.insert(fold_id.clone()); }
-            let ids = s.nav.project_folds.iter().cloned().collect::<std::collections::BTreeSet<_>>();
-            s.prefs.set_value("inboxFolded", serde_json::json!(ids));
-        })
+        .on_press(move |s: &mut State| unified_sidebar::toggle_project(s, &fold_id))
+        .child(views::badge_sized(t, &name, 14.0, 3.5, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
         .child(text(name).font(theme::heading()).color(t.text_2))
+        .child(el().w(12.0).rotate(if open { 90f32.to_radians() } else { 0.0 }).motion(theme::SPRING).child(icon("unified-project-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)))
         .child(el().grow(1.0))
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
-        .child(el().w(12.0).rotate(if open { 90f32.to_radians() } else { 0.0 }).motion(theme::SPRING).child(icon("unified-project-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())))
 }
 
 fn done_more(s: &State, count: usize) -> El {
     row().key("unified-done-more").role("button").label(format!("Show {count} more done")).w_full().h(32.0).px(10.0).center_y().focusable(true)
-        .hover(s.theme.active()).on_press(|s: &mut State| s.done_limit = s.done_limit.saturating_add(20))
+        .hover(s.theme.active()).on_press(|s: &mut State| s.done_limit = s.done_limit.saturating_add(unified_sidebar::DONE_STEP))
         .child(text(format!("Show {count} more done")).font(theme::label()).color(s.theme.accent))
 }
 

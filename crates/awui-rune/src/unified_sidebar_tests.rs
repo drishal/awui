@@ -1,0 +1,290 @@
+//! Runtime proof for the unified inbox. Fixtures keep the classic-path assertions in the shared tests file.
+
+
+use super::*;
+fn prepare(s: &mut State) {
+    s.prefs.set_flag("unifiedNavigation", true);
+    s.start.busy = false;
+    s.start.pending = None;
+    s.working = false;
+    s.turns.clear();
+    s.session = None;
+    s.tab_lifecycle = Default::default();
+    s.tab_rows.clear();
+    s.opening = None;
+    s.apply_listing(&s.sessions.clone());
+    unified_sidebar::refresh_places(s, 1.0);
+}
+
+fn session(id: &str, kind: &str) -> awui_view::session_groups::ProjectSession {
+    let mut session = awui_view::session_groups::ProjectSession {
+        id: id.into(), harness_id: "fake".into(), workspace_id: "alpha".into(), title: format!("{kind} session {id}"), inbox: Some(true),
+        updated_at: Some("2026-12-13T12:00:00Z".into()), ..Default::default()
+    };
+    match kind {
+        "working" => session.status = Some(awui_client::ChatStatus::Running),
+        "needs" => session.asking = Some(true),
+        "done" => session.settled = Some(true),
+        "snoozed" => session.snoozed_until = Some(9_999_999_999_999),
+        _ => {}
+    }
+    session
+}
+
+fn state() -> State {
+    let mut s = State::new();
+    s.prefs = prefs::Prefs::memory();
+    s.sessions.sessions = vec![session("demo-0", "pinned"), session("demo-1", "needs"), session("demo-2", "working"), session("demo-3", "done"), session("demo-4", "idle"), session("demo-5", "snoozed")];
+    s.sessions.sessions[0].pinned = Some(true);
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "awui", "Awui")];
+    s.prefs.set_flag("unifiedNavigation", true);
+    prepare(&mut s);
+    s.session = None;
+    s.tab_lifecycle = Default::default();
+    s.working = false;
+    s.turns.clear();
+    s.apply_listing(&s.sessions.clone());
+    unified_sidebar::refresh_places(&mut s, 1.0);
+    assert!(s.prefs.flag("unifiedNavigation"), "fixture set the web preference");
+    s
+}
+
+fn shown(s: &State) -> Vec<String> {
+    sidebar_ui::unified_items(s).into_iter().filter_map(|item| match item {
+        sidebar_ui::UnifiedItem::Session(row) => Some(s.rows[row].title.clone()),
+        _ => None,
+    }).collect()
+}
+
+fn completed(s: &State) -> Vec<String> {
+    let ids = unified_sidebar::sections(s).done.into_iter().map(|session| session.id).collect::<std::collections::HashSet<_>>();
+    sidebar_ui::unified_items(s).into_iter().filter_map(|item| match item {
+        sidebar_ui::UnifiedItem::Session(row) if ids.contains(&s.rows[row].id) => Some(s.rows[row].title.clone()),
+        _ => None,
+    }).collect()
+}
+
+fn runtime(s: State) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    rt.state.prefs.set_flag("unifiedNavigation", true);
+    rt
+}
+
+fn heads(s: &State) -> Vec<String> {
+    sidebar_ui::unified_items(s).into_iter().filter_map(|item| match item {
+        sidebar_ui::UnifiedItem::Head(name, count) => Some(format!("{name} ({count})")),
+        _ => None,
+    }).collect()
+}
+
+fn path(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("awui-rune-unified-{label}-{}", std::process::id())).join("prefs.json")
+}
+
+#[test]
+fn each_header_uses_enter_and_space_and_the_folds_survive_a_rebuilt_state() {
+    let pref_file = path("/fold-input");
+    let mut s = state();
+    s.prefs = prefs::Prefs::at(pref_file.clone());
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
+    rt.state.prefs.set_flag("unifiedNavigation", true);
+    rt.frame(0.0);
+    assert_eq!(heads(&rt.state), ["Pinned (1)", "Needs you (1)", "Working (1)", "Done (1)", "Idle (1)", "Snoozed (1)"], "running={:?} session={:?} full={:?} places={:?}", unified_sidebar::sections(&rt.state).working.iter().map(|s| &s.id).collect::<Vec<_>>(), rt.state.session.as_ref().map(|session| (&session.chat_id, session.value.get("status"))), rt.state.sessions.sessions.iter().map(|s| (&s.id, &s.status, &s.asking, &s.settled, &s.pinned, &s.snoozed_until)).collect::<Vec<_>>(), rt.state.nav.unified_places);
+    for (pref, name) in sidebar_ui::UNIFIED_FOLD_KEYS {
+        assert_eq!(unified_sidebar::sections(&rt.state).working.len(), 1, "selector keeps the running session: {:#?}", rt.state.sessions.sessions.iter().map(|s| (&s.id, &s.status, &s.asking, &s.settled)).collect::<Vec<_>>());
+        let before = sidebar_ui::section_open(&rt.state, pref);
+        let count = heads(&rt.state).iter().find(|head| head.starts_with(&format!("{name} ("))).and_then(|head| head.strip_prefix(&format!("{name} ("))).and_then(|head| head.strip_suffix(')')).unwrap_or("0").to_string();
+        let label = format!("{name}, {count} sessions");
+        rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", format!("uhead-{name}")));
+        rt.frame(0.1);
+        assert!(unified_sidebar::enabled(&rt.state), "unified mode stays on: old={:?}, new={:?}", rt.state.prefs.value("unifiedSessions"), rt.state.prefs.value("unifiedNavigation"));
+        assert!(rt.elements().iter().any(|element| element.key.as_deref() == Some(format!("uhead-{name}").as_str()) && element.role == "button" && element.label.as_deref() == Some(label.as_str())), "mounted header: {:#?}", rt.elements().iter().filter(|element| element.key.as_deref().is_some_and(|key| key.contains("uhead") || key.starts_with("session"))).map(|element| (element.key.clone(), element.role.clone(), element.label.clone())).collect::<Vec<_>>());
+        rt.focus_by_role("button", &label);
+        rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(sidebar_ui::section_open(&rt.state, pref), !before, "{name}: Enter toggles its own fold");
+        rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", format!("uhead-{name}")));
+        rt.frame(0.2);
+        rt.focus_by_role("button", &label);
+        rt.key(KeyEvent { key: Key::Text(" ".into()), mods: rune::Mods::default() });
+        rt.frame(2.0 / 60.0);
+        assert_eq!(sidebar_ui::section_open(&rt.state, pref), before, "{name}: Space toggles it back");
+        rt.click_by_role("button", &label);
+        rt.frame(0.3);
+        assert_eq!(sidebar_ui::section_open(&rt.state, pref), !before, "{name}: pointer toggles it");
+        let reopened = prefs::Prefs::at(pref_file.clone());
+        assert_eq!(reopened.value(pref).as_bool(), Some(!before), "{name}: its key is written separately");
+        let mut rebuilt = state();
+        rebuilt.prefs = reopened;
+        unified_sidebar::projects_from_prefs(&mut rebuilt);
+        assert_eq!(sidebar_ui::section_open(&rebuilt, pref), !before, "{name}: default comes from the restored preference");
+    }
+    let _ = std::fs::remove_dir_all(pref_file.parent().unwrap_or(std::path::Path::new("/tmp")));
+}
+
+#[test]
+fn grouped_rows_include_done_and_paginated_done_uses_the_web_page_size() {
+    let mut s = State::new();
+    s.prefs = prefs::Prefs::memory();
+    s.sessions.sessions = (0..33).map(|i| awui_view::session_groups::ProjectSession {
+        id: format!("done-{i}"), harness_id: "fake".into(), workspace_id: if i % 2 == 0 { "alpha".into() } else { "beta".into() },
+        title: format!("Done {i}"), inbox: Some(true), settled: Some(true), updated_at: Some("2026-12-13T12:00:00Z".into()), ..Default::default()
+    }).collect();
+    s.sessions.sessions.insert(0, session("alpha-idle", "idle"));
+    prepare(&mut s);
+    assert_eq!(s.done_limit, 12);
+    s.prefs.set_flag("inboxGrouped", true);
+    assert!(sidebar_ui::unified_items(&s).iter().any(|item| matches!(item, sidebar_ui::UnifiedItem::Project(_, _))));
+    assert_eq!(completed(&s).len(), 33, "Done lives in its project in grouped mode");
+    assert_eq!(shown(&s).len(), 34, "both Done and the independent Idle row remain visible");
+    s.prefs.set_flag("inboxGrouped", false);
+    s.prefs.set_flag("inboxDoneOpen", true);
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(completed(&rt.state).len(), 12);
+    assert!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Done 0") || e.text.as_deref() == Some("Done 1")).count() >= 2, "first Done row titles visible: {:#?}", rt.elements().iter().filter_map(|e| e.text.clone()).filter(|text| text.starts_with("Done ")).collect::<Vec<_>>());
+    assert!(rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|text| text.starts_with("Done "))).count() >= 12, "all twelve Done rows are drawn, not only a count");
+    assert!(sidebar_ui::unified_items(&rt.state).iter().any(|item| matches!(item, sidebar_ui::UnifiedItem::DoneMore(20))));
+    rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", "unified-done-more".to_string()));
+    rt.frame(0.1);
+    rt.click("unified-done-more");
+    rt.frame(0.2);
+    assert_eq!(rt.state.done_limit, 32);
+    assert_eq!(completed(&rt.state).len(), 32);
+    rt.update(|s, _| { s.done_limit = 12; unified_sidebar::fold(s, "inboxDoneOpen"); });
+    rt.frame(0.3);
+    assert!(completed(&rt.state).is_empty(), "Done shuts independently");
+    assert_eq!(shown(&rt.state), ["idle session alpha-idle"], "Idle stays mounted");
+    rt.click_by_role("button", "Done, 12 sessions");
+    rt.frame(0.4);
+    rt.frame(0.45);
+    assert_eq!(completed(&rt.state).len(), 12, "opening Done restores its first page");
+}
+#[test]
+fn a_single_folded_project_persists_as_a_web_compatible_array() {
+    let pref_file = path("one-project");
+    let mut s = state();
+    s.prefs = prefs::Prefs::at(pref_file.clone());
+    s.prefs.set_flag("unifiedNavigation", true);
+    s.prefs.set_flag("inboxGrouped", true);
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", "uproject-alpha".to_string()));
+    rt.frame(0.1);
+    rt.click("uproject-alpha");
+    assert_eq!(rt.state.prefs.value("inboxFolded"), &serde_json::json!(["alpha"]));
+    let mut rebuilt = state();
+    rebuilt.prefs = prefs::Prefs::at(pref_file.clone());
+    unified_sidebar::projects_from_prefs(&mut rebuilt);
+    prepare(&mut rebuilt);
+    assert_eq!(rebuilt.nav.project_folds, std::collections::HashSet::from(["alpha".into()]));
+    assert!(!shown(&rebuilt).contains(&"idle session demo-4".into()), "restored fold hides its row");
+    let _ = std::fs::remove_file(pref_file);
+}
+
+#[test]
+fn external_marks_move_immediately_even_during_row_hover() {
+    let mut s = state();
+    s.nav.unified_hover_since = Some(1.0);
+    s.sessions.sessions[4].settled = Some(true);
+    s.apply_listing(&s.sessions.clone());
+    unified_sidebar::refresh_places(&mut s, 1.1);
+    assert!(heads(&s).contains(&"Done (2)".into()));
+    assert!(!heads(&s).iter().any(|head| head.starts_with("Idle (")), "moving the sole Idle row removes its head: {:?}", heads(&s));
+    assert!(s.nav.unified_places.iter().any(|(id, place)| id == "demo-4" && place == "done"));
+}
+
+
+#[test]
+fn unified_listing_rebuild_keeps_done_rows_outside_the_classic_quick_filter() {
+    let mut s = state();
+    s.prefs.set_flag("inboxGrouped", false);
+    s.prefs.set_flag("inboxDoneOpen", true);
+    s.nav.quick = Some(awui_view::sidebar_filter::QuickFilter::Running);
+    s.sessions.sessions.push(session("hop-on-a-bike", "done"));
+    s.apply_listing(&s.sessions.clone());
+    prepare(&mut s);
+    assert!(s.rows.iter().any(|row| row.id == "hop-on-a-bike" && row.state == crate::feed::RowState::Done));
+    assert!(completed(&s).contains(&"done session hop-on-a-bike".into()));
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|element| element.text.as_deref() == Some("done session hop-on-a-bike")), "a Done row outside the classic quick filter actually draws");
+}
+#[test]
+fn options_select_and_return_to_classic_and_team_has_a_back_button() {
+    let mut s = state();
+    s.sessions.sessions.first_mut().unwrap().bot = Some("atlas".into());
+    prepare(&mut s);
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("unified-inbox-head")), "Sessions header is mounted");
+    rt.click_by_role("button", "Session list options");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("inbox-group") && e.role == "menuitem"));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("inbox-refresh") && e.role == "menuitem"));
+    rt.click("inbox-group");
+    assert!(rt.state.prefs.flag("inboxGrouped"));
+    rt.update(|s, _| { crate::session_nav::items(s); });
+    rt.frame(0.1);
+    rt.click_by_role("button", "Session list options");
+    rt.click("inbox-select");
+    assert!(rt.state.nav.selecting);
+    rt.click_by_role("button", "Team");
+    assert!(rt.state.team.sidebar);
+    rt.frame(0.1);
+    rt.click_by_role("button", "Back to sessions");
+    assert!(!rt.state.team.sidebar);
+    rt.update(|s, _| { s.nav.selecting = false; s.nav.unified_options = true; });
+    rt.frame(0.1);
+    rt.click("inbox-classic");
+    assert!(!unified_sidebar::enabled(&rt.state));
+}
+
+#[test]
+fn purpose_built_empty_state_leads_back_to_session_browse() {
+    let mut s = state();
+    s.sessions.sessions.clear();
+    s.rows.clear();
+    unified_sidebar::refresh_places(&mut s, 1.0);
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("No active sessions")));
+    rt.click_by_role("button", "Search sessions");
+    assert!(rt.state.nav.browse);
+}
+
+#[test]
+fn a_row_glides_from_idle_to_working_and_reduced_motion_swaps_in_place() {
+    for reduced in [false, true] {
+        let mut s = state();
+        s.reduced = reduced;
+        let mut rt = runtime(s);
+        if reduced { rt.set_system_reduced_motion(true); }
+        rt.frame(0.0);
+        let before = rt.elements().iter().find(|element| element.label.as_deref().is_some_and(|label| label.starts_with("idle session demo-4"))).map(|element| element.rect).expect("idle row is mounted by accessible name");
+        rt.update(move |s, tx| {
+            s.sessions.sessions[4].status = Some(awui_client::ChatStatus::Running);
+            unified_sidebar::refresh_places(s, 1.0);
+            tx.animated();
+        });
+        rt.frame(1.0 / 60.0);
+        let after = rt.presented("session-demo-4").map(|(rect, _)| rect).expect("moving row by session id");
+        let actual = rt.elements().iter().find(|element| element.label.as_deref().is_some_and(|label| label.starts_with("idle session demo-4"))).map(|element| element.rect[1]).expect("row keeps its identity under Working");
+        if reduced {
+            assert_eq!(after[1], actual, "reduced motion draws at the destination immediately");
+        } else {
+            assert!((after[1] - before[1]).abs() < 9.0, "the spring starts at the old row: {before:?} -> {after:?}");
+            assert!(actual < before[1], "the new category is above Idle");
+        }
+        assert!(after[1] < before[1], "the row moves to Working");
+        rt.settle_all();
+        let landed = rt.presented("session-demo-4").map(|(rect, _)| rect).unwrap();
+        assert_eq!(landed[1], actual, "the spring lands at its Working layout position");
+    }
+}
+
+fn position_of(s: &State, id: &str) -> usize {
+    let row = sidebar_row(s, id);
+    sidebar_ui::unified_items(s).iter().position(|item| matches!(item, sidebar_ui::UnifiedItem::Session(index) if *index == row)).unwrap()
+}
+
+fn sidebar_row(s: &State, id: &str) -> usize { s.rows.iter().position(|row| row.id == id).unwrap() }

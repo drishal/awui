@@ -323,7 +323,7 @@ struct DeviceFlag(&'static str, &'static str, &'static str);
 
 const DEVICE: &[DeviceFlag] = &[
     DeviceFlag("notify", "Notifications", "When a run finishes, fails, or asks for an answer."),
-    DeviceFlag("unifiedSessions", "Unified sessions", "An experimental, per-device list of sessions across every harness. Restore the classic navigation at any time."),
+    DeviceFlag("unifiedNavigation", "Unified sessions", "An experimental, per-device list of sessions across every harness. Restore the classic navigation at any time."),
     DeviceFlag("chime", "Sound", "A chime when a chat finishes out of sight or asks for an answer."),
     DeviceFlag("keepAwake", "Keep the window awake", "Stop the display sleeping while a run is going."),
 ];

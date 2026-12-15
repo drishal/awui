@@ -24,6 +24,8 @@ mod agents_runtime_tests;
 mod settings_rest_tests;
 mod appearance_tests;
 mod appearance_scene;
+#[path = "unified_sidebar_tests.rs"]
+mod unified_sidebar_tests;
 mod context_details;
 mod effort;
 mod classic_sidebar;
@@ -70,6 +72,8 @@ mod review_threads_ui;
 mod render_ui;
 mod terminal_ui;
 mod sidebar_ui;
+#[path = "sidebar_unified.rs"]
+mod unified_sidebar;
 mod code_ui;
 mod inbox;
 mod prefs;
@@ -186,6 +190,12 @@ fn millis_now() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
+
+/// The same monotonic clock the player and synthetic frame use, in seconds.
+pub(crate) fn millis_now_seconds() -> f64 { millis_now() as f64 / 1000.0 }
+
+/// Keep held unified rows stable while a pointer or keyboard action is still in progress.
+
 
 /// The effort track's five stop centres, in points, for a 260 pt-wide curve.
 const EFFORT_STOPS: [f32; 5] = [8.0, 69.0, 130.0, 191.0, 252.0];
@@ -376,7 +386,7 @@ struct State {
     /// The person's choice for the sidebar: `None` follows the window (shown when wide, folded when narrow).
     sidebar_pref: Option<bool>,
     /// Expanded sidebar width, saved per browser after an intentional resize (`None` uses the 292 px default).
-    /// Done-page size in the unified inbox, starting with the web's first twenty completed sessions.
+    /// Done-page size in the unified inbox, starting with the web's first twelve completed sessions.
     pub done_limit: usize,
     pub sidebar_width: Option<f32>,
     /// The server settings this window has applied from its draft (loaded at boot and on save):
@@ -387,8 +397,6 @@ struct State {
     autocollapse: bool,
     /// The boot settings read has been kicked off (it lands through the same reply as the dialog's).
     settings_kicked: bool,
-    /// The unified sidebar's open folds (Settled, Snoozed), by section name.
-    unified_folds: std::collections::HashSet<String>,
     /// A sidebar width tween in flight (from, to, started ms): the web animates its grid column
     /// over 0.18 s with the content mounted throughout, so text renders every frame instead of
     /// the column popping in after a remeasure.
@@ -678,14 +686,13 @@ impl State {
             view_comments: true,
             sidebar_pref: None,
             sidebar_width: None,
-            done_limit: 20,
+            done_limit: unified_sidebar::DONE_PAGE,
             sidebar_anim: None,
             startup_error: None,
             font_system: false,
             chat_width_px: ui::CHAT_COL,
             autocollapse: true,
             settings_kicked: false,
-            unified_folds: std::collections::HashSet::new(),
             find: find_ui::FindState::default(),
             find_hit: None,
             scrolled_up: false,
@@ -2349,7 +2356,7 @@ impl State {
     /// again by id, so a list that reorders under the pointer never moves what is open.
     fn apply_listing(&mut self, overview: &awui_view::session_groups::SessionsOverview) {
         self.sessions = overview.clone();
-        let shown = session_nav::filtered(self);
+        let shown = if unified_sidebar::enabled(self) { overview.clone() } else { session_nav::filtered(self) };
         let listed = inbox::inbox(&shown, wall_ms());
         let rows = listed.rows.clone();
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
@@ -3560,6 +3567,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed = true;
         tx.wake_after(Duration::from_millis(16));
     }
+    if unified_sidebar::enabled(s) { unified_sidebar::refresh_places(s, t); }
 
     if s.overlay && t - s.stats_at > 0.2 {
         s.stats = frames::snapshot();
@@ -3806,6 +3814,29 @@ fn scene_handover(s: &mut State) {
     s.handover.command = Some("pi --session '/workspace/project/session.jsonl'".into());
     s.handover.held = true;
 }
+/// One session in each unified category, for stills with every fold and base16 scheme.
+fn scene_unified(s: &mut State, _which: &str, done_open: bool, snoozed_open: bool) {
+    // A named still never inherits or saves this device's real sidebar state.
+    s.prefs = prefs::Prefs::memory();
+        s.sessions.sessions = (0..6).map(|i| awui_view::session_groups::ProjectSession {
+            id: format!("visual-{i}"), harness_id: "fake".into(), workspace_id: if i % 2 == 0 { "alpha".into() } else { "beta".into() },
+            title: ["Review the sidebar", "Approve the parser fix", "Run the sidebar tests", "Document the release", "Read the notes", "Snooze the follow-up"][i].into(),
+            inbox: Some(true), snoozed_until: (i == 5).then(|| (crate::wall_ms() + 86_400_000.0) as i64), settled: matches!(i, 3).then_some(true),
+            asking: matches!(i, 1).then_some(true), status: matches!(i, 2).then_some(awui_client::ChatStatus::Running),
+            updated_at: Some("2026-12-13T12:00:00Z".into()), ..Default::default()
+        }).collect();
+        s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "awui", "Awui")];
+        s.tab_lifecycle = Default::default();
+        s.tab_rows.clear();
+        s.apply_listing(&s.sessions.clone());
+        s.prefs.set_flag("unifiedNavigation", true);
+        s.sidebar_pref = Some(true);
+        s.session = None;
+        s.opening = None;
+        unified_sidebar::refresh_places(s, 0.0);
+        s.prefs.set_flag("inboxDoneOpen", done_open);
+        s.prefs.set_flag("inboxSnoozedOpen", snoozed_open);
+}
 fn scene_session_nav(s: &mut State, scene: &str) {
     s.load_fixture("showcase");
     s.sessions = inbox::demo_overview(&crate::feed::inbox(300), wall_ms());
@@ -3973,10 +4004,7 @@ fn main() {
             ("classic-harness", scene_classic_harness),
             ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
             ("appearance-light", |s| appearance_scene::scene(s, true, false)),
-            ("appearance-phone", |s| {
-                appearance_scene::scene(s, false, false);
-                s.scene_scroll = Some("density-1".into());
-            }),
+            ("appearance-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("density-1".into()); }),
             ("appearance-base16", |s| appearance_scene::scene(s, false, true)),
             ("appearance-zen", |s| {
                 appearance_scene::scene(s, false, true);
@@ -3995,25 +4023,36 @@ fn main() {
                 s.appearance.text_scale = 1.22;
                 s.chat_kit = s.kit.with_text_scale(1.22);
             }),
-            ("sidebar-unified", |s| {
-                scene_session_nav(s, "sidebar-filters");
-                s.nav.filters_open = false;
-                s.prefs.set_flag("unifiedSessions", true);
-                s.nav.quick = None;
-                s.nav.harness = "fake-b".into();
-                for session in s.sessions.sessions.iter_mut().filter(|session| session.harness_id.starts_with("fake")) { session.harness_id = "fake-b".into(); }
-                s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "fake-b", "Fake B")];
+            ("sidebar-unified", |s| scene_unified(s, "", false, false)),
+            ("sidebar-unified-done", |s| scene_unified(s, "done", true, false)),
+            ("sidebar-unified-snoozed", |s| scene_unified(s, "snoozed", false, true)),
+            ("sidebar-unified-snoozed", |s| scene_unified(s, "snoozed", false, true)),
+            ("sidebar-unified-base16", |s| {
+                scene_unified(s, "base16", true, false);
+                s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {
+                    source:"library".into(), name:Some("Base16 Ocean".into()), polarity:Some("dark".into()),
+                    vars:[("bg","#2b303b"),("surface","#343d46"),("surface-2","#4f5b66"),("text","#eff1f5"),("text-2","#c0c5ce"),("muted-text","#a7adba"),("accent","#8fa1b3"),("accent-fg","#0f1115"),("warn","#ebcb8b"),("danger","#bf616a"),("ok","#a3be8c"),("info","#96b5b4"),("thinking","#b48ead"),("orange","#d08770")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect(),
+                });
+                s.kit = kit_for(&s.theme);
+            }),
+        ("sidebar-unified-light", |s| {
+            scene_unified(s, "light", false, false);
+            s.set_scheme(true);
+        }),
+            ("sidebar-unified-grouped", |s| {
+                scene_unified(s, "", false, false);
+                s.prefs.set_flag("inboxGrouped", true);
             }),
             ("sidebar-unified-options", |s| {
                 scene_session_nav(s, "sidebar-filters");
                 s.nav.filters_open = false;
-                s.prefs.set_flag("unifiedSessions", true);
+                s.prefs.set_flag("unifiedNavigation", true);
                 s.nav.unified_options = true;
                 s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(true));
             }),
             ("sidebar-unified-empty", |s| {
                 scene_session_nav(s, "sidebar-filters");
-                s.prefs.set_flag("unifiedSessions", true);
+                s.prefs.set_flag("unifiedNavigation", true);
                 s.rows.clear();
                 s.sessions.sessions.clear();
             }),
@@ -4024,7 +4063,7 @@ fn main() {
             ("sidebar-recent-tail", |s| {
                 scene_session_nav(s, "sidebar-filters");
                 s.nav.filters_open = false;
-                s.prefs.set_flag("unifiedSessions", false);
+                s.prefs.set_flag("unifiedNavigation", false);
                 s.nav.quick = None;
                 s.prefs.set_value("sidebarHide", serde_json::json!([]));
                 s.nav.hide.clear();
@@ -5036,16 +5075,13 @@ fn local_utc_offset() -> i64 {
 fn start_state() -> State {
     fold::UTC_OFFSET_SECS.store(local_utc_offset(), Ordering::Relaxed);
     let mut s = State::new();
-    for (key, _) in sidebar_ui::UNIFIED_FOLD_KEYS {
-        let open = s.prefs.value(key).as_bool().unwrap_or_else(|| !matches!(key, "inboxDoneOpen" | "inboxSnoozedOpen"));
-        s.prefs.set_value(key, serde_json::Value::Bool(open));
-    }
     s.nav.quick = awui_view::sidebar_filter::as_quick_filter(s.prefs.value(session_nav::FILTER_KEY));
     s.nav.hide = awui_view::sidebar_filter::as_hide_groups(s.prefs.value(session_nav::HIDE_KEY));
     s.folded[2] = !s.prefs.value("workingOpen").as_bool().unwrap_or(true);
     s.nav.view = awui_view::sidebar_view::read_sidebar_view(s.prefs.value(session_nav::VIEW_KEY).as_str().or_else(|| s.prefs.value("sidebarScope").as_str()));
     s.nav.project_focus = session_nav::saved_project(&s.prefs);
-    if let Some(ids) = s.prefs.value("inboxFolded").as_array() { s.nav.project_folds = ids.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect(); }
+    unified_sidebar::projects_from_prefs(&mut s);
+    unified_sidebar::refresh_places(&mut s, 0.0);
     s.nav.search_at = f64::INFINITY;
     code_ui::restore_pane_width(&s.prefs);
     s.sidebar_width = s.prefs.number("sidebarWidth").map(|width| width as f32);

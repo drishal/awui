@@ -4,6 +4,7 @@
 use rune::{Color, El, SurfaceFit, col, el, row, text};
 use crate::{State, theme};
 use crate::theme::srgb_mix;
+use crate::unified_sidebar;
 
 use crate::feed::{Row, RowState};
 use crate::ui::{icon, icons};
@@ -17,7 +18,7 @@ pub fn badge(t: &crate::theme::Theme, name: &str) -> El {
 }
 
 /// The project badge at another size: a session row's second line draws it at 12 (radius 3), under the avatar's own mark.
-fn badge_sized(t: &crate::theme::Theme, name: &str, size: f32, radius: f32, font: rune::TextStyle) -> El {
+pub(crate) fn badge_sized(t: &crate::theme::Theme, name: &str, size: f32, radius: f32, font: rune::TextStyle) -> El {
     let palette = [t.accent, t.ok, t.orange, t.info, t.thinking, t.danger, t.warn];
     let hash = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
     let hue = palette[(hash as usize) % palette.len()];
@@ -46,9 +47,10 @@ pub(crate) fn harness_hue(s: &State, id: &str) -> Color {
 /// a question as a still amber ring and wash. Selecting swaps the whole tile's content for the checkbox so no text moves.
 fn avatar(s: &State, r: &Row, index: usize) -> El {
     let t = &s.theme;
+    let quiet = r.state == RowState::Done || r.detail.as_ref().is_some_and(|session| session.snoozed_until.is_some_and(|at| at as f64 > crate::wall_ms()));
     let hue = harness_hue(s, &r.harness_id);
     let ink = srgb_mix(hue, t.text, 0.18);
-    let mut tile = el().key("avatar").size(28.0, 28.0).radius(8.0).center().fill(if r.state == RowState::Asking { t.warn.alpha(0.18) } else { hue.alpha(0.16) }).motion(theme::SPRING);
+    let mut tile = el().key("avatar").size(28.0, 28.0).radius(8.0).center().fill(if r.state == RowState::Asking { t.warn.alpha(0.18) } else { hue.alpha(0.16) }).motion(theme::SPRING).opacity(if quiet { 0.6 } else { 1.0 });
     if s.nav.selecting {
         return tile.child(selection_checkbox(s, index));
     }
@@ -83,6 +85,13 @@ fn status(s: &State, r: &Row) -> (String, El) {
     let t = &s.theme;
     let hue = harness_hue(s, &r.harness_id);
     let now = crate::wall_ms();
+    if let Some(wake) = r.detail.as_ref().and_then(|session| session.snoozed_until).filter(|at| *at as f64 > now) {
+        let words = awui_view::session_groups::wake_label(wake as f64, now, crate::local_offset_ms());
+        let end = row().key("status-end").gap(6.0).center_y()
+            .child(icon("wake-clock", icons::CLOCK, 11.0, t.muted))
+            .child(text(words.clone()).key("end").font(theme::meta()).color(t.muted));
+        return (format!("snoozed until {words}"), end);
+    }
     let detail = r.detail.as_ref();
     let working = detail.map(|session| awui_view::session_groups::is_working(session.status.as_ref())).unwrap_or(r.state == RowState::Working);
     let model = detail.map(|session| awui_view::session_state::row_state(session, &awui_view::session_state::RowStateOptions { working, show_harness:true, now:Some(now as i64), ..Default::default() }));
@@ -130,15 +139,18 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let t = &s.theme;
     let Some(r) = s.rows.get(index) else { return el() };
     let open = index == s.active_tab_row();
+    let unified = unified_sidebar::enabled(s) && !s.team.sidebar;
     let (status, end) = status(s, r);
     let hue = harness_hue(s, &r.harness_id);
+    let quiet = r.state == RowState::Done || r.detail.as_ref().is_some_and(|session| session.snoozed_until.is_some_and(|at| at as f64 > crate::wall_ms()));
     let marker_position = position;
     // The ⋯ is for the pointer: it fades in over a hovered or menu-open row and is out of the tab order while it is not drawn
     // (Shift+F10 on the row opens the same menu). It keeps its 28px (4px past the text, the row's 10px gap pulled in by 6), so a row never reflows on hover.
     let shown = s.nav.hover == Some(index) || s.nav.row_menu == Some(index);
     let project = r.subtitle.split(" · ").last().unwrap_or_default();
+    let row_tag = if unified_sidebar::grouped(s) { "" } else { project };
     let mut line = row()
-        .key(format!("session-{marker_position}"))
+        .key(if unified { format!("session-{}", r.id) } else { format!("session-{marker_position}") })
         .w_full()
         .h(row_height(s) - 2.0)
         .px(10.0)
@@ -157,7 +169,8 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         .motion(theme::SPRING)
         .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
             if inside { crate::session_nav::queue_preview(s, index); }
-            else if s.nav.hover == Some(index) { s.nav.hover = None; }
+            else { unified_sidebar::hover(s, None, crate::millis_now_seconds()); if s.nav.hover == Some(index) { s.nav.hover = None; } }
+        if unified && inside { unified_sidebar::hover(s, Some(index), crate::millis_now_seconds()); }
         })
         .on_key(move |s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
             if key.mods.shift && key.key == rune::Key::Function(10) { s.nav.row_menu = Some(index); true } else { false }
@@ -171,28 +184,35 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         .child(avatar(s, r, index))
         .child(if crate::appearance_ui::sidebar_compact(s) {
             row().grow(1.0).min_w(0.0).gap(6.0).center_y()
-                .child(text(r.title.as_str()).font(theme::row_title()).color(if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate().grow(1.0).min_w(0.0))
-                .child(text(project).font(theme::meta()).color(t.muted).truncate().max_w(56.0))
+                .child(text(r.title.as_str()).font(theme::row_title()).color(if quiet { t.muted } else if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate().grow(1.0).min_w(0.0))
+                .child(text(row_tag).font(theme::meta()).color(t.muted).truncate().max_w(56.0))
                 .child(end)
         } else {
             col().grow(1.0).min_w(0.0).gap(4.0).justify_center()
-                .child(text(r.title.as_str()).font(theme::row_title()).color(if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
+                .child(text(r.title.as_str()).font(theme::row_title()).color(if quiet { t.muted } else if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
                 .child(row().w_full().gap(6.0).center_y()
-                    .child(badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
-                    .child(text(r.subtitle.as_str()).font(theme::subline()).color(t.muted).truncate().grow(1.0).min_w(0.0))
+                    .child(if row_tag.is_empty() { el() } else { badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)) })
+                    .child(text(row_tag).font(theme::subline()).color(t.muted).truncate().grow(1.0).min_w(0.0))
                     .child(end))
         });
     if !s.nav.selecting {
-        line = line.child(el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).ml(-6.0).role("button").label("Session actions").focusable(shown).radius(8.0).hover(t.active()).motion(theme::SPRING).opacity(if shown { 1.0 } else { 0.0 }).center()
+        let mut menu = el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).role("button").label("Session actions").focusable(shown).radius(8.0).hover(t.active()).motion(theme::SPRING).opacity(if shown { 1.0 } else { 0.0 }).center()
             .child(icon(format!("session-menu-{index}"), icons::MORE, 16.0, t.muted))
-            .on_press(move |s: &mut State| s.nav.row_menu = Some(index)));
+            .on_press(move |s: &mut State| s.nav.row_menu = Some(index));
+        menu = if unified {
+            let row_w = rune::memo::layout_with(&format!("session-{}", r.id), |rect| rect[2]).unwrap_or(258.0);
+            menu.absolute((row_w - 38.0).max(0.0), (row_height(s) - 2.0 - 28.0) / 2.0)
+        } else {
+            menu.ml(-6.0)
+        };
+        line = line.child(menu);
     }
     if open {
         // The open row: a wash of its own harness's hue (the web's `--sidebar-active-wash`) and a free-standing 3 x 18 rule 3px in
         // from the edge, never a sliver cut by the corner radius.
         line = line.fill(srgb_mix(t.surface_2, hue, 0.12)).child(el().key("rule").absolute(3.0, (row_height(s) - 2.0 - 18.0) / 2.0).size(3.0, 18.0).radius(1.5).fill(srgb_mix(hue, t.text, 0.15)));
     }
-    let mut housing = col().key(format!("slot-{index}")).w_full().h(row_height(s)).child(line);
+    let housing = col().key(format!("slot-{index}")).w_full().h(row_height(s)).child(if unified { unified_sidebar::travelling(s, line, index) } else { line });
     housing
 }
 
