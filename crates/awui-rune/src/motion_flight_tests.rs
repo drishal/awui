@@ -208,3 +208,33 @@ fn the_wrapped_start_controls_align_on_one_left_edge_at_phone_width() {
     assert!((permission[0] - attach[0]).abs() < 1.0, "the next wrapped row shares the same left edge: permission {permission:?}");
     assert!((folder[1] - permission[1]).abs() < 1.0, "the folder chip rides the last row beside permission: folder {folder:?} permission {permission:?}");
 }
+
+#[test]
+fn the_start_choice_chips_truncate_inside_their_pills_at_narrow_widths() {
+    // A capped pill must ellipsise its label inside its own background, chevron included: at phone
+    // widths the model/permission labels are long, and a pill that paints past its fill leaves the
+    // chevron floating on the card. No chip may pass the controls' right edge (the card's inner
+    // width less Send and its gaps).
+    for width in [320.0, 390.0, 500.0] {
+        let mut rt = runtime_sized(false, width, 800.0);
+        rt.state.show_start();
+        // At the narrowest width the surface takes longer to settle into the start screen; 160 frames
+        // (2.6 s) is ample at every width and keeps the samples off the swap itself.
+        settle(&mut rt, 160);
+        let controls = rect_of(&rt, "start-controls");
+        let send = rect_of(&rt, "composer-send");
+        for chip_key in ["start-model", "start-permission"] {
+            let chip = rect_of(&rt, chip_key);
+            let chevron = rt.elements().into_iter()
+                .find(|e| e.key.as_deref() == Some("chevron") && e.path.contains(chip_key) && !e.exiting)
+                .map(|e| e.rect)
+                .unwrap_or_else(|| panic!("missing chevron in {chip_key} at {width}"));
+            assert!(chevron[0] >= chip[0] - 0.5 && chevron[0] + chevron[2] <= chip[0] + chip[2] + 0.5,
+                "the {chip_key} chevron sits inside its pill at {width}: chevron {chevron:?} chip {chip:?}");
+            assert!(chip[0] + chip[2] <= controls[0] + controls[2] + 0.5,
+                "the {chip_key} pill ends inside the controls at {width}: chip {chip:?} controls {controls:?}");
+            assert!(chip[0] + chip[2] <= send[0] - 4.0,
+                "the {chip_key} pill stops clear of Send at {width}: chip {chip:?} send {send:?}");
+        }
+    }
+}

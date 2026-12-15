@@ -184,7 +184,10 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
         crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), (!s.start.thinking.is_empty()).then_some(s.start.thinking.as_str()), "Default model"), s.start.loading)
     } else { label.clone() };
     let shown = if menu == "model" { &model_words } else { &label };
-    pill(format!("start-{key}"), shown, shown, true, open, &s.theme).max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 }).on_press(move |s: &mut State| {
+    // The cap never exceeds the controls row itself (the card width less Send and its gaps, floored
+    // like the row's own cap): at phone widths a fixed 170 would paint past the row's right edge.
+    let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
+    pill(format!("start-{key}"), shown, shown, true, open, &s.theme).max_w(if card_w < 640.0 { ((card_w - 88.0).max(160.0)).min(170.0) } else { 320.0 }).on_press(move |s: &mut State| {
         if menu_owned == "model" {
             if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
             return;
@@ -233,10 +236,10 @@ fn harness_chip(s: &State) -> El {
         .center_y()
         .fill(if open { theme::srgb_mix(t.active(), hue, 0.15) } else { t.hover() })
         .hover(theme::srgb_mix(t.active(), hue, 0.15))
-        .max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 })
+        .max_w({ let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0); if card_w < 640.0 { ((card_w - 88.0).max(160.0)).min(170.0) } else { 320.0 } })
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("agent")).then(|| "agent".into()); s.close_pops(); })
         .child(mark)
-        .child(text(name).font(theme::small()).color(t.text).truncate().max_w(200.0))
+        .child(text(name).font(theme::small()).color(t.text).truncate().min_w(0.0).max_w(200.0))
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
 }
 

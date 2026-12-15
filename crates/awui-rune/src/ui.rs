@@ -573,7 +573,9 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
         .center_y()
         .fill(if open { t.active() } else { t.hover() })
         .hover(t.active())
-        .child(text(value).font(theme::small()).color(t.text));
+        // The label truncates inside the pill (ellipsis before the chevron): a capped pill whose text
+        // cannot shrink paints its words and chevron past its own background.
+        .child(text(value).font(theme::small()).color(t.text).truncate().min_w(0.0));
     if chevron {
         chip = chip.child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
     }
