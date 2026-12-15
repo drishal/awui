@@ -38,6 +38,25 @@ pub fn approval_timeout_reason(request: &InteractionRequest) -> Option<String> {
     Some(format!("{DENIED_NO_ANSWER_PREFIX} {minutes} min"))
 }
 
+/// How many queued cards stand behind the front one (`ApprovalStack`'s `behind`): one sheet per waiting
+/// request, capped at two, so three or more pending still draw two sheets.
+pub fn queue_depth(pending: usize) -> usize {
+    pending.saturating_sub(1).min(2)
+}
+
+/// The status line's queue count (`{pending.length - 1} more`), absent while one request waits.
+pub fn more_label(pending: usize) -> Option<String> {
+    (pending > 1).then(|| format!("{} more", pending - 1))
+}
+
+/// The decision an arrow key lands on (`moveDecision`): every arrow advances one step with wrap, so
+/// the two decisions take turns under the finger; when neither holds focus the walk starts at the first
+/// (Deny), and fewer than two decisions walk nowhere.
+pub fn next_decision(current: Option<usize>, decisions: usize) -> Option<usize> {
+    if decisions < 2 { return None; }
+    Some(current.map_or(0, |at| (at + 1) % decisions))
+}
+
 /// Only the request's explicit Deny answer is a denial; cancellation and other answers are not.
 pub fn is_denial(request: &InteractionRequest, answer: &InteractionAnswer) -> bool {
     let Some(answers) = approval_answers(request) else { return false; };
@@ -85,6 +104,30 @@ mod tests {
         assert_eq!(answers.deny, InteractionAnswer::Select { value: "DENY".into() });
         assert!(is_denial(&request, &InteractionAnswer::Select { value: "DENY".into() }));
         assert!(!is_denial(&request, &InteractionAnswer::Select { value: "deny".into() }));
+    }
+
+    #[test]
+    fn queued_cards_show_at_most_two_sheets_and_count_the_rest() {
+        assert_eq!(queue_depth(0), 0);
+        assert_eq!(queue_depth(1), 0);
+        assert_eq!(queue_depth(2), 1);
+        assert_eq!(queue_depth(3), 2);
+        assert_eq!(queue_depth(9), 2);
+        assert_eq!(more_label(1), None);
+        assert_eq!(more_label(2).as_deref(), Some("1 more"));
+        assert_eq!(more_label(4).as_deref(), Some("3 more"));
+    }
+
+    #[test]
+    fn arrow_keys_walk_the_two_decisions_and_wrap() {
+        // Deny (0) and Approve (1) take turns whichever arrow moves, as the web's walk does.
+        assert_eq!(next_decision(Some(0), 2), Some(1));
+        assert_eq!(next_decision(Some(1), 2), Some(0));
+        // Focus elsewhere in the card starts the walk at the first decision.
+        assert_eq!(next_decision(None, 2), Some(0));
+        // One decision has nowhere to walk to.
+        assert_eq!(next_decision(Some(0), 1), None);
+        assert_eq!(next_decision(None, 0), None);
     }
 
     #[test]
