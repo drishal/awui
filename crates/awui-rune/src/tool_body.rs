@@ -271,8 +271,14 @@ fn read_body(s: &State, item: &ToolItem, raw_path: &str) -> El {
     if awui_view::tool_body_words::file_linkable(&rel) {
         let label = format!("Open {rel}{}", range.as_deref().map_or_else(String::new, |range| format!(", {range}")));
         let open_path = rel.clone();
-        head = head.child(text(rel).key("file-link").role("button").label(label).focusable(true).font(theme::mono_small_plain()).color(th.text_2).truncate().grow(1.0).min_w(0.0).hover(th.hover())
-            .on_press(move |st: &mut State| st.read_file(&open_path)));
+        // One anchor key per item, so resting this read's link never shows another read's card.
+        let anchor = format!("file-link-{}", item.id);
+        let hover_path = rel.clone();
+        let hover_anchor = anchor.clone();
+        let press_anchor = anchor.clone();
+        head = head.child(text(rel).key(anchor).role("button").label(label).focusable(true).font(theme::mono_small_plain()).color(th.text_2).truncate().grow(1.0).min_w(0.0).hover(th.hover())
+            .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut rune::Tx| crate::file_preview_ui::hover(st, &hover_anchor.clone(), &hover_path.clone(), inside))
+            .on_press(move |st: &mut State| { crate::file_preview_ui::hide(st, &press_anchor); st.read_file(&open_path); }));
     } else {
         head = head.child(text(rel).key("file-plain").font(theme::mono_small_plain()).color(th.text_2).truncate().grow(1.0).min_w(0.0));
     }

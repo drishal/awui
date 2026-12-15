@@ -112,12 +112,12 @@ fn read_link_names_its_range_and_opens_the_file_viewer() {
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
-    let link = by_key(&elements, "file-link");
+    let link = by_key(&elements, "file-link-show-5");
     assert_eq!(link.text.as_deref(), Some("src/net.ts"));
     assert_eq!(link.role, "button");
     assert_eq!(link.label.as_deref(), Some("Open src/net.ts, lines 1–20"));
     assert_eq!(by_key(&elements, "read-range").text.as_deref(), Some("lines 1–20"));
-    rt.click("file-link");
+    rt.click_by_role("button", "Open src/net.ts, lines 1–20");
     rt.frame(0.0);
     match rt.state.file_open.as_ref() {
         Some(crate::FileOpen::File(file)) => assert_eq!(file.path(), "src/net.ts"),
