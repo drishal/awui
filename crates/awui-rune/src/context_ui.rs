@@ -419,18 +419,35 @@ fn agents_card(s: &State, agents: &[AgentRow]) -> El {
     card(s, "agents", "Agents and lineage", Some(agents.len()), None, rows)
 }
 
-/// Background jobs the agent left running: the command or task, how long it has gone or took, and its state at the end.
+/// Background jobs the agent left running: the command or task, how long it has gone or took,
+/// and its state at the end. A row opens onto the job's full card (`JobCard.tsx`): its widget,
+/// or the test progress its output printed.
 fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
     use awui_view::model::{JobKind, JobStatus};
     let t = &s.theme;
+    // The whole job (widget included) rides the typed items; the folded model drops it.
+    let views: std::collections::HashMap<String, awui_view::jobs::JobView> = awui_view::jobs::chat_jobs(&s.chat_items).iter().map(|job| {
+        let view = awui_view::jobs::job_view(job);
+        (view.id.clone(), view)
+    }).collect();
+    // One row per job: the folded list repeats a job per call that reported it, so
+    // keep only its newest report (the web's `shownJobs` folds the same way).
+    let mut latest: Vec<&awui_view::model::BackgroundJob> = Vec::new();
+    for j in jobs.iter().rev() {
+        if !latest.iter().any(|seen| seen.id == j.id) {
+            latest.push(j);
+        }
+    }
+    latest.reverse();
     let mut rows = list();
-    for (i, j) in jobs.iter().take(8).enumerate() {
+    for (i, j) in latest.iter().take(8).enumerate() {
         let (tone, word) = match j.status {
             JobStatus::Running => ("working", "Running"),
             JobStatus::Done => ("done", "Done"),
             JobStatus::Failed => ("failed", "Failed"),
             JobStatus::Stopped => ("quiet", "Stopped"),
         };
+        let j: &awui_view::model::BackgroundJob = j;
         let title = j.title.as_deref().filter(|x| !x.is_empty()).unwrap_or(&j.label);
         let kind = if j.kind == JobKind::Task { "Task" } else { "Command" };
         let meta = match j.duration_ms {
@@ -438,7 +455,33 @@ fn jobs_card(s: &State, jobs: &[awui_view::model::BackgroundJob]) -> El {
             None => kind.to_string(),
         };
         let glyph = if j.kind == JobKind::Task { icons::AGENTS } else { icons::TERMINAL };
-        rows = rows.child(context_row(format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(readout(tone, word, t)), false, t));
+        let toggle = format!("ctx-job-{}", j.id);
+        let open = s.is_open(&toggle);
+        let label = format!("{title}, {word}");
+        let row = context_row(format!("job-{i}"), icon("g", glyph, 13.0, t.muted), title, Some(&meta), Some(readout(tone, word, t)), false, t)
+            .role("button")
+            .label(label)
+            .expanded(open)
+            .focusable(true)
+            .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle); });
+        let mut entry = col().key(format!("job-entry-{i}")).w_full().child(row);
+        if open {
+            let view = views.get(&j.id).cloned().unwrap_or_else(|| awui_view::jobs::JobView {
+                id: j.id.clone(),
+                kind: if j.kind == JobKind::Task { "task".into() } else { "shell".into() },
+                status: match j.status { JobStatus::Running => "running", JobStatus::Done => "done", JobStatus::Failed => "failed", JobStatus::Stopped => "stopped" }.into(),
+                label: j.label.clone(),
+                title: j.title.clone(),
+                started_at: j.started_at.map(|v| v as f64),
+                ended_at: j.ended_at.map(|v| v as f64),
+                duration_ms: j.duration_ms.map(|v| v as f64),
+                exit_code: j.exit_code,
+                output: j.output.clone(),
+                widget: None,
+            });
+            entry = entry.child(col().key("job-detail").w_full().px(6.0).pb(8.0).child(crate::job_ui::job_card_untitled(s, &view, crate::job_ui::Variant::Full)));
+        }
+        rows = rows.child(entry);
     }
     let running = jobs.iter().any(|j| j.status == JobStatus::Running);
     card(s, "jobs", "Background jobs", Some(jobs.len()), running.then_some(t.accent), rows)

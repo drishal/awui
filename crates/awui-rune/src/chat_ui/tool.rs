@@ -128,7 +128,12 @@ fn sentence_text(c: &ToolCall, th: &Theme, quiet: bool) -> El {
 
 /// A running test command's progress under its row (web `TestMeter.tsx`, `tool-card.css`): the count of
 /// done over announced, the failures as their own red stretch at the end of the fill, and the test running now.
-fn test_meter(s: &State, progress: &awui_view::output_facts::TestProgress) -> El {
+pub(crate) fn test_meter(s: &State, progress: &awui_view::output_facts::TestProgress) -> El {
+    test_meter_at(s, progress, (40.0, 14.0, 2.0, 9.0))
+}
+
+/// The web's `TestMeter` at a caller's insets (a tool row's, or a job card's 22 px column).
+pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestProgress, insets: (f32, f32, f32, f32)) -> El {
     let th = &s.theme;
     let total = progress.total;
     let done = progress.done.min(total);
@@ -136,7 +141,8 @@ fn test_meter(s: &State, progress: &awui_view::output_facts::TestProgress) -> El
     let fail_share = if total > 0.0 { (progress.failed.min(done) / total) as f32 } else { 0.0 };
     let number = |n: f64| awui_view::words::js_number_to_string(n);
     let words = format!("{} of {} tests{}", number(done), number(total), if progress.failed > 0.0 { format!(", {} failed", number(progress.failed)) } else { String::new() });
-    let mut meter = col().key("test-meter").w_full().gap(5.0).pl(40.0).pr(14.0).pt(2.0).pb(9.0);
+    let (left, right, top, bottom) = insets;
+    let mut meter = col().key("test-meter").w_full().gap(5.0).pl(left).pr(right).pt(top).pb(bottom);
     let mut top = row().key("test-meter-top").w_full().gap(10.0).center_y()
         .child(row().key("test-meter-count").gap(2.0).center_y()
             .child(text(number(done)).key("test-meter-done").font(theme::heading()).color(th.text))
