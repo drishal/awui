@@ -256,19 +256,23 @@ fn a_failed_connector_read_is_bounded_and_never_becomes_fake_inventory() {
     assert!(error.chars().count() < 600, "the page gets bounded error text, not an unbounded response");
 }
 #[test]
-fn the_collapsed_rail_has_a_working_theme_toggle() {
+fn the_collapsed_rail_theme_button_opens_the_theme_menu() {
     let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
     s.sidebar_pref = Some(false);
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("rail-theme") && e.label.as_deref() == Some("Theme: switch light or dark")));
-    let light = rt.state.settings.light;
-    let background = rt.state.theme.bg;
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("rail-theme") && e.label.as_deref() == Some("Theme: System")));
     rt.click("rail-theme");
-    assert_eq!(rt.state.settings.light, !light);
-    assert_eq!(rt.state.prefs.flag("lightTheme"), !light);
     rt.frame(0.0);
-    assert_ne!(rt.state.theme.bg, background);
+    assert!(rt.state.appearance.theme_menu);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("theme-menu")));
+    // Choosing paints at once (the save has no server here and says so instead of writing prefs).
+    rt.click_by_role("menuitemradio", "Light");
+    rt.frame(0.0);
+    assert_eq!(rt.state.appearance.theme, Some(awui_client::ThemeChoice::Light));
+    assert_eq!(rt.state.theme.bg, crate::theme::Theme::light().bg);
+    assert!(!rt.state.prefs.flag("lightTheme"));
 }
 
 #[test]
