@@ -94,6 +94,8 @@ mod job_tests;
 #[cfg(test)]
 mod git_ui_tests;
 #[cfg(test)]
+mod pane_fixes_tests;
+#[cfg(test)]
 mod status_stack_tests;
 
 mod fixture;
