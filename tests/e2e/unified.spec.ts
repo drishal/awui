@@ -208,8 +208,8 @@ test("a changed file opens in the viewer, coloured, its added lines marked, and 
   await expect(code.locator(".tk-keyword").first()).toHaveText("const");
   await expect(code.locator(".tk-comment")).toHaveText("// the app");
   await expect(viewer).toContainText("Changed in this chat");
-  await expect(viewer).toContainText("3L · 42B");
-  await expect(viewer.locator(".viewer-chip", { hasText: "3L · 42B" })).toHaveAttribute("title", "3 lines, 42 bytes");
+  await expect(viewer).toContainText("3L · 51B");
+  await expect(viewer.locator(".viewer-chip", { hasText: "3L · 51B" })).toHaveAttribute("title", "3 lines, 51 bytes");
   // A line's number marks it; Mention puts it into the message.
   await viewer.getByRole("button", { name: "Line 2", exact: true }).click();
   await viewer.getByRole("button", { name: "Mention line 2" }).click();
