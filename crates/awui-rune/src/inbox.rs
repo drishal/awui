@@ -273,7 +273,9 @@ mod tests {
             ..Default::default()
         };
         let inbox = inbox(&overview, 1_796_000_000_000.0);
-        assert_eq!(inbox.rows.len(), 4, "a local session never worked in here stays out of the inbox");
+        // Classic still needs the unworked row addressable, so it sits in `rows`; the unified sections must not list it.
+        assert_eq!(inbox.sections.iter().map(|section| section.len()).sum::<usize>(), 4, "a local session never worked in here stays out of the inbox");
+        assert!(inbox.rows.iter().any(|row| row.id == "e"), "but the classic list can still reach it");
         let titles = |section: usize| inbox.sections[section].iter().map(|&i| inbox.rows[i].title.clone()).collect::<Vec<_>>();
         assert_eq!(titles(1), ["Chat a"]);
         assert_eq!(titles(2), ["Chat b"]);
@@ -295,7 +297,7 @@ mod tests {
             ..Default::default()
         };
         let inbox = inbox(&overview, 1_796_000_000_000.0);
-        assert_eq!(inbox.rows.len(), 1);
+        assert_eq!(inbox.sections.iter().map(|section| section.len()).sum::<usize>(), 1, "only the remote row is in a unified section");
         assert_eq!(inbox.sections[5], [0], "the unworked remote row is Browse, not Needs you or Working");
         assert_eq!(inbox.rows[0].computer.as_ref().map(|computer| computer.name.as_str()), Some("Desk"));
         let row = row_of(&overview, &overview.sessions[0], RowState::Working, 1_796_000_000_000.0);
