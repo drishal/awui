@@ -148,7 +148,7 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
     let menu_owned = menu.to_string();
     let menu_key = menu_owned.clone();
     let model_words = if menu == "model" {
-        crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), None, "Default model"), s.start.loading)
+        crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), (!s.start.thinking.is_empty()).then_some(s.start.thinking.as_str()), "Default model"), s.start.loading)
     } else { label.clone() };
     let shown = if menu == "model" { &model_words } else { &label };
     pill(format!("start-{key}"), shown, shown, true, open, &s.theme).max_w(if rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0) < 640.0 { 170.0 } else { 320.0 }).on_press(move |s: &mut State| {
@@ -160,7 +160,6 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
             if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
             return;
         }
-        if menu_owned == "effort" && s.start.menu.as_deref() != Some("effort") { s.sync_start_effort(); }
         s.start.menu = if s.start.menu.as_deref() == Some(menu_owned.as_str()) { None } else { Some(menu_owned.clone()) };
         s.close_pops();
     }).on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
@@ -300,17 +299,6 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
         let pop = crate::picker_ui::popup(&s.theme, "start-role-menu", "start-role", 420.0).padding(6.0);
         layer.push(crate::picker_ui::agent_menu(s, &agents, current.as_deref(), true, pop));
     }
-    if s.start.menu.as_deref() == Some("effort") {
-        let t = &s.theme;
-        let label = s.start_effort_label();
-        let pop = crate::menus_ui::popup(t, "start-effort-menu", "start-effort", crate::ui::TRACK_W + 36.0).padding(12.0).gap(10.0).on_escape(|s: &mut State, _tx: &mut rune::Tx| { s.start.menu = None; s.draft.focused = true; })
-            .child(row().w_full().center_y().child(text("Effort").font(theme::heading()).color(t.text)).child(el().grow(1.0)).child(text(label.clone()).font(theme::label()).color(t.muted)))
-            .child(crate::ui::effort_track(s, s.start.effort_stop, &label, |s, stop| {
-                s.start.effort_stop = stop;
-                s.start.thinking = crate::ui::level_at(stop, &s.start.catalog.thinking_levels);
-            }));
-        layer.push(pop);
-    }
     let permission = s.start.catalog.permission_modes.iter().map(|mode| (mode.id.clone(), mode.label.clone(), mode.description.clone())).collect();
     if let Some(menu) = config_menu(s, "permission", "start-permission", permission, s.start.permission.as_deref().unwrap_or(""), permission_pick) { layer.push(menu); }
     if s.start.menu.as_deref() == Some("folder") {
@@ -378,9 +366,6 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     controls = controls.child(harness_chip(s));
     if s.start.harnesses.iter().find(|h| h.id == s.start.harness).is_some_and(|h| h.capabilities.supports_model_selection) && !s.start.catalog.models.is_empty() {
         controls = controls.child(start_choice(s, "model", s.start.model_name.clone(), "model", t.muted));
-    }
-    if !s.start.catalog.thinking_levels.is_empty() {
-        controls = controls.child(start_choice(s, "effort", s.start_effort_label(), "effort", t.text));
     }
     if !s.start.catalog.permission_modes.is_empty() {
         controls = controls.child(start_choice(s, "permission", s.start_permission_label(), "permission", t.text));
@@ -493,22 +478,6 @@ impl State {
         self.start.harnesses.iter().find(|h| h.id == self.start.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| if self.start.harness.is_empty() { "the agent".into() } else { self.start.harness.clone() })
     }
     pub(crate) fn start_read_only(&self) -> bool { self.start.harnesses.iter().find(|h| h.id == self.start.harness).is_some_and(|h| h.capabilities.read_only_harness) }
-    pub(crate) fn start_effort_label(&self) -> String { if self.start.thinking.is_empty() { "Default effort".into() } else { self.start.thinking.clone() } }
-
-    /// Point the shared slider at the start screen's own level, apart from a chat's stop.
-    pub(crate) fn sync_start_effort(&mut self) {
-        let stop = {
-            let levels = &self.start.catalog.thinking_levels;
-            let current = if self.start.thinking.is_empty() {
-                self.start.catalog.default_model.as_ref().and_then(|default| default.thinking_level.as_deref())
-            } else { Some(self.start.thinking.as_str()) };
-            crate::ui::stop_for_level(current, levels)
-        };
-        self.start.effort_stop = stop;
-        self.effort.from = self.effort_last_stop;
-        self.effort.target = crate::EFFORT_STOPS[stop];
-        self.effort.armed = true;
-    }
     pub(crate) fn start_permission_label(&self) -> String {
         let id = self.start.permission.as_deref().unwrap_or("");
         self.start.catalog.permission_modes.iter().find(|m| m.id == id).map(|m| m.label.clone()).unwrap_or_else(|| "Default permissions".into())
@@ -593,7 +562,9 @@ impl State {
         let default = catalog.default_model.as_ref().filter(|d| catalog.models.iter().any(|m| m.key == d.model));
         // A refreshed project may no longer support the previously offered options. Keep only real picks.
         self.start.model = self.start.model.take().filter(|picked| catalog.models.iter().any(|m| &m.key == picked));
-        if !catalog.thinking_levels.contains(&self.start.thinking) { self.start.thinking.clear(); }
+        // A model's own levels (omp's per-model efforts) are offered too, not only the harness's list.
+        let levels = self.start.model.as_ref().and_then(|picked| catalog.models.iter().find(|m| &m.key == picked).map(|m| m.levels.clone())).filter(|levels| !levels.is_empty()).unwrap_or_else(|| catalog.thinking_levels.clone());
+        if !levels.contains(&self.start.thinking) { self.start.thinking.clear(); }
         self.start.agent = self.start.agent.take().filter(|picked| catalog.agents.iter().any(|a| &a.id == picked));
         self.start.permission = self.start.permission.as_ref().filter(|picked| catalog.permission_modes.iter().any(|m| &m.id == *picked)).cloned().or_else(|| catalog.default_permission_mode.clone());
         let shown = self.start.model.as_ref().filter(|picked| catalog.models.iter().any(|m| &m.key == *picked)).or_else(|| default.map(|d| &d.model));
@@ -1052,21 +1023,32 @@ mod tests {
     }
 
     #[test]
-    fn the_start_effort_menu_is_the_shared_slider() {
+    fn the_model_picker_footer_offers_the_chosen_models_own_levels() {
         let mut s = State::new();
         scene(&mut s);
-        s.start.menu = Some("effort".into());
-        s.sync_start_effort();
-        let mut rt = rune::Runtime::new(s, |s, _cx| {
-            let mut layer = Vec::new();
-            let mut root = col().w_full().h_full().child(view(s, &mut layer));
-            for menu in layer { root = root.child(menu); }
-            root
-        }, (1200.0, 900.0), rune::Env::new(true, 1.0));
+        // The harness lists three levels; this model takes two of its own. The footer must use the model's.
+        s.start.catalog.thinking_levels = vec!["low".into(), "medium".into(), "high".into()];
+        s.start.catalog.models[0].levels = vec!["low".into(), "xhigh".into()];
+        // A short name keeps the level inside the chip's one-line cap, as the web's shortName does.
+        s.start.catalog.models[0].name = "Flash".into();
+        s.start.catalog.models[0].provider_name = None;
+        let mut rt = start_runtime(s);
         rt.frame(0.0);
-        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
-        assert!(keys.iter().any(|key| key == "start-effort-menu"), "the start effort popover exists");
-        assert!(keys.iter().any(|key| key == "effort-liquid"), "it is the chat's own slider");
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("start-effort")), "the start screen has no separate effort chip");
+        rt.click("start-model");
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("start-model-thinking")), "the level lives in the model picker's footer");
+        // The keyboard moves the shared slider one stop at a time, whatever the popover's visible width is.
+        rt.focus_by_role_in("start-model-thinking", "slider", "Effort");
+        rt.key(rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods::default() });
+        rt.key(rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods::default() });
+        rt.frame(0.0);
+        assert_eq!(rt.state.start.thinking, "xhigh", "the stop maps across the chosen model's own levels");
+        // The chip says the level beside the model, as the web's label does.
+        crate::picker_ui::close(&mut rt.state);
+        rt.frame(0.0);
+        let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-model")).expect("the model chip");
+        assert!(chip.label.as_deref().is_some_and(|label| label.contains("Extra high")), "the chip names the level: {:?}", chip.label);
     }
 
     #[test]
