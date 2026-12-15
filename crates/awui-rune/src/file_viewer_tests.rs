@@ -490,6 +490,31 @@ fn viewer_header_and_go_to_file_fit_a_390_px_window() {
 }
 
 #[test]
+fn the_go_to_file_listbox_stays_inside_the_pane_with_rows_on_the_fields_left() {
+    for size in [(1280.0, 800.0), (390.0, 844.0)] {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.load_fixture("showcase");
+        crate::code_ui::scene_goto(&mut s);
+        let mut rt = Runtime::new(s, crate::view, size, rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let pane = by_key(&elements, "file-pane").rect;
+        let field = by_key(&elements, "file-goto-box").rect;
+        let list = by_key(&elements, "file-goto-list").rect;
+        assert!(list[0] >= pane[0] + 11.5, "listbox left inside the pane inset at {size:?}: list {list:?} pane {pane:?}");
+        assert!(list[0] + list[2] <= pane[0] + pane[2] - 11.5, "listbox right inside the pane inset at {size:?}: list {list:?} pane {pane:?}");
+        assert!((list[0] - field[0]).abs() <= 0.5, "listbox anchored to the field's left at {size:?}: list {list:?} field {field:?}");
+        for i in 0..3 {
+            let row = by_key(&elements, &format!("file-goto-option-{i}")).rect;
+            assert!((row[0] - field[0]).abs() <= 0.5, "row {i} shares the field's left edge at {size:?}: row {row:?} field {field:?}");
+        }
+    }
+}
+
+#[test]
 fn a_long_path_keeps_its_file_name_when_the_header_truncates() {
     let source = "//! Appearance tokens for the file viewer.\n";
     let mut s = State::new();
