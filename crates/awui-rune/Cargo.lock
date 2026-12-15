@@ -549,6 +549,7 @@ dependencies = [
  "awui-harness",
  "awui-link",
  "awui-orchestrate",
+ "awui-view",
  "axum",
  "base64 0.22.1",
  "brotli",
