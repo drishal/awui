@@ -807,6 +807,16 @@ impl Client {
         self.decode(self.execute(api::endpoints::saved_prompts(), None))
     }
 
+    /// Save a new prompt or replace one by id; the answer is the saved prompt itself.
+    pub fn save_prompt(&self, body: &Value) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::save_prompt(body)?, None))
+    }
+
+    /// Delete one saved prompt by its server id.
+    pub fn delete_prompt(&self, id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::delete_prompt(id), None))
+    }
+
     /// Ask the harness to stop. This acknowledgement is not a settled status.
     pub fn stop(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::stop(chat_id)?, None))

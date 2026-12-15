@@ -145,6 +145,10 @@ pub fn delete_paste(chat_id: &str, paste_id: &str) -> Req {
 
 /// The device's saved prompts for the `#` menu (saved-prompts.ts on the server).
 pub fn saved_prompts() -> Req { Req::get("/api/prompts") }
+/// Save a new prompt, or replace the one `id` names (`{id?, name, text}`; the server validates).
+pub fn save_prompt(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/prompts", body) }
+/// Delete one saved prompt by its server id.
+pub fn delete_prompt(id: &str) -> Req { Req::delete(format!("/api/prompts/{}", path_segment(id))) }
 pub fn stop(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/abort", path_segment(chat_id)), &json!({})) }
 /// An explicit run mode reaches the same send route: ordinary prompts stay default normal sends.
 pub fn send_message_mode(chat_id: &str, text: &str, mode: &str) -> Result<Req, ApiError> {
@@ -634,6 +638,12 @@ mod tests {
         assert_eq!(create.path, "/api/chats/chat%2F1/pastes");
         assert_eq!(create.body.as_deref(), Some(r#"{"text":"big"}"#));
         assert_get_without_body(&saved_prompts(), "/api/prompts");
+        let save = save_prompt(&json!({"name":"review","text":"Review {{file}}"})).unwrap();
+        assert_eq!((save.method, save.path.as_str(), save.body.as_deref()), (Method::Post, "/api/prompts", Some(r#"{"name":"review","text":"Review {{file}}"}"#)));
+        let save_existing = save_prompt(&json!({"id":"p1","name":"review","text":"again"})).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&save_existing.body.unwrap()).unwrap(), json!({"id":"p1","name":"review","text":"again"}));
+        assert_eq!(delete_prompt("prompt/one").path, "/api/prompts/prompt%2Fone");
+        assert_eq!(delete_prompt("prompt/one").method, Method::Delete);
         assert_eq!(delete_paste("c", "paste_1").path, "/api/chats/c/pastes/paste_1");
         assert_eq!(delete_paste("c", "paste_1").method, Method::Delete);
     }
