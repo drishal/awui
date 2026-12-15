@@ -80,6 +80,8 @@ mod usage_ui;
 mod github_ui;
 mod review_threads_ui;
 mod render_ui;
+mod image_store;
+mod image_tests;
 mod terminal_ui;
 mod sidebar_ui;
 #[path = "sidebar_unified.rs"]
@@ -474,6 +476,14 @@ struct State {
     review_rx: Option<std::sync::mpsc::Receiver<review_threads_ui::ReviewReply>>,
     render_ui: render_ui::RenderState,
     render_rx: Option<std::sync::mpsc::Receiver<((String, String), render_ui::RenderReply)>>,
+    /// The transcripts' and composer's pictures: one bounded decode worker and cache keyed by the
+    /// server's image id (`image_store.rs`), and the full-size viewer it opens.
+    images: image_store::Store,
+    image_viewer: Option<image_store::Viewer>,
+    /// The chat whose pictures the store holds: a different chat clears it, as a new mount would.
+    images_chat: Option<String>,
+    /// When the transcript's pictures were last asked for (the walk is not per frame).
+    images_sync_at: f64,
     term: terminal_ui::TermState,
     term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
@@ -743,6 +753,10 @@ impl State {
             review_rx: None,
             render_ui: render_ui::RenderState::default(),
             render_rx: None,
+            images: image_store::Store::default(),
+            image_viewer: None,
+            images_chat: None,
+            images_sync_at: 0.0,
             term: terminal_ui::TermState::default(),
             term_rx: None,
             usage_rx: None,
@@ -2273,6 +2287,13 @@ impl State {
         if self.context_data.as_ref().is_some_and(|_| self.context_data.is_none()) { self.queue_serial = self.queue_serial.checked_add(1).unwrap_or(1); }
         if self.queue_edit.as_ref().is_some_and(|edit| !self.message_waits_for_edit(edit)) { self.move_lost_queue_draft_to_composer(); }
         let Some(session) = &self.session else { return };
+        // Another chat's pictures are a new mount: the store forgets them, and the viewer closes.
+        if self.images_chat.as_deref() != Some(session.chat_id.as_str()) {
+            self.images.clear();
+            self.image_viewer = None;
+            self.images_chat = Some(session.chat_id.clone());
+            self.images_sync_at = 0.0;
+        }
         let folded = fold::fold(&session.value);
         // The ledger compares the snapshot over the turns currently drawn: an appended turn
         // only gets new keys, a changed turn bumps its own revision, and a replaced or
@@ -2623,6 +2644,7 @@ impl State {
             folds: &self.open,
             keys_version: self.ledger.keys_version(),
             find: find_ui::version(self),
+            images_version: self.images.version(),
         }
     }
 
@@ -3104,6 +3126,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
+    // The pictures the transcript and the composer name: the workers' answers land here, and the
+    // store asks for what the open chat lists (at most four walks a second, plus right after a chat).
+    if image_store::tick(s) { changed = true; }
+    if s.images.any_loading() { tx.wake_after(Duration::from_millis(16)); }
     // The preview's worker: the capture's reference, then the image bytes, decoded on the worker.
     if render_ui::receive(s) { changed = true; }
     if s.render_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
@@ -3594,6 +3620,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    // The picture viewer owns Escape and the arrows while it is up (the web's lightbox keydown).
+    if image_store::viewer_key(s, &key.key) { return true; }
     match key.key {
         Key::Function(9) => {
             s.spike_open = !s.spike_open;

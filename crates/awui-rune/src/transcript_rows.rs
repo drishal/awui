@@ -62,6 +62,9 @@ pub struct TranscriptRows<'a> {
     /// The find bar's own epoch (`find_ui::version`): the query, its open state, and the current occurrence. A row
     /// paints its own matches, so this is the only part of find a mounted row's memo reads.
     pub find: u64,
+    /// The picture store's own epoch (`image_store::Store::version`): a prompt's or a call's
+    /// thumbnail appears when its decode lands, so a row that draws pictures reads it too.
+    pub images_version: u64,
 }
 
 impl<'a> TranscriptRows<'a> {
@@ -115,7 +118,7 @@ impl<'a> TranscriptRows<'a> {
         let fold_bits = fold_version(&self.folds, turn);
         let base = self.revisions.get(turn_index).copied().unwrap_or(0);
         // One hasher over independent words; wrapping keeps it cheap and total.
-        base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.find.rotate_left(11)
+        base ^ fold_bits.rotate_left(21) ^ self.keys_version.rotate_left(42) ^ self.find.rotate_left(11) ^ self.images_version.rotate_left(31)
     }
 }
 
@@ -274,7 +277,7 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 0, find: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 0, find: 0, images_version: 0 };
         assert_eq!(rows.row_count(), 5001, "five thousand parts plus the tail");
 
         // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
@@ -324,21 +327,21 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let mut revisions = vec![7u64; 3];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0, images_version: 0 };
         let before = rows.row_version(1, Part::Answer);
 
         // An unrelated turn's revision does not version this row.
         revisions[0] = 8;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0, images_version: 0 };
         assert_eq!(rows.row_version(1, Part::Answer), before);
 
         // This turn's revision does.
         revisions[1] = 9;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0, images_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
 
         // The chat's identity epoch versions every row.
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 4, find: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 4, find: 0, images_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
     }
 

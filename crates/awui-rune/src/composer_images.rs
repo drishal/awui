@@ -72,7 +72,13 @@ pub fn add_image_from_bytes(s: &mut State, mime: &str, bytes: &[u8], width: Opti
         return;
     }
     match composer_send::prepare_image(mime, bytes, width, height, &mut s.composer.ids) {
-        Ok(image) => insert_image(s, image),
+        Ok(image) => {
+            // The chip's own picture, decoded from the very bytes that go to the server: the
+            // composer shows what was attached, before any image exists under a server id.
+            let key = crate::image_store::pending_key(image.id);
+            s.images.request(&key, crate::image_store::Source::Bytes(bytes.to_vec()));
+            insert_image(s, image);
+        }
         Err(error) => s.composer.error = Some(error),
     }
 }
@@ -282,12 +288,11 @@ pub fn has_chips(s: &State) -> bool { !s.composer.images.is_empty() || !s.compos
 /// the same 26 px pill face as the queue chip (composer.css), with a hover × inside its own padding.
 pub fn composer_chips(s: &State) -> Option<El> {
     if !has_chips(s) { return None; }
-    let mut strip = row().key("composer-chips").w_full().gap(6.0).center_y().flex_wrap();
-    for image in &s.composer.images {
-        let id = image.id as i64;
-        let ordinal = s.composer.images.iter().position(|p| p.id as i64 == id).unwrap_or(0) + 1;
-        let label = awui_view::draft_chips::image_ref(ordinal);
-        strip = strip.child(chip_pill(s, format!("image-chip-{id}"), label, format!("Remove image #{ordinal}"), move |st: &mut State| remove_image(st, id)));
+    let mut strip = row().key("composer-chips").w_full().gap(8.0).center_y().flex_wrap();
+    let pending: Vec<String> = s.composer.images.iter().map(|image| crate::image_store::pending_key(image.id)).collect();
+    let shown: Vec<(usize, String)> = pending.iter().enumerate().filter(|(_, key)| s.images.picture(key).is_some()).map(|(at, key)| (at, key.clone())).collect();
+    for (at, image) in s.composer.images.iter().enumerate() {
+        strip = strip.child(composer_image_tile(s, image, &shown, at));
     }
     for paste in &s.composer.pastes {
         let id = paste.id.clone();
@@ -296,6 +301,56 @@ pub fn composer_chips(s: &State) -> Option<El> {
         strip = strip.child(chip_pill(s, format!("paste-chip-{id}"), label, "Remove this pasted file".to_string(), move |st: &mut State| drop_parked_paste(st, &remove_id)));
     }
     Some(strip)
+}
+
+/// The web's `.composer-image`: a 112 px tile, its `#N · size` label on the lower edge, and the ×
+/// in its top-right corner. Pressing the picture opens it full size over the composer, and a
+/// picture whose bytes could not be decoded keeps its tile (and its ×) but no face.
+fn composer_image_tile(s: &State, image: &awui_view::images::PendingImage, shown: &[(usize, String)], at: usize) -> El {
+    let t = &s.theme;
+    let id = image.id as i64;
+    let ordinal = at + 1;
+    let picture = s.images.picture(&crate::image_store::pending_key(image.id));
+    let mut face = rune::el().key(format!("image-chip-{id}-face")).role("button").label(format!("View image #{ordinal}")).focusable(true).w_full().h_full();
+    if let Some(picture) = picture {
+        face = face.pixels_fit(&picture.pixels, rune::SurfaceFit::Fill);
+    }
+    let keys: Vec<String> = shown.iter().map(|(_, key)| key.clone()).collect();
+    let position = shown.iter().position(|(index, _)| *index == at).unwrap_or(0);
+    face = face.on_press(move |s: &mut State| crate::image_store::open(s, keys.clone(), position));
+    let size = picture.map(|picture| format!("{}×{}", picture.width, picture.height))
+        .or_else(|| image.width.zip(image.height).map(|(w, h)| format!("{}×{}", awui_view::words::js_number_to_string(w), awui_view::words::js_number_to_string(h))));
+    let mut label = rune::el().key("image-label").pin(Some(6.0), None, None, Some(6.0)).gap(5.0).px(7.0).py(2.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.62))
+        .child(text(format!("#{ordinal}")).font(theme::mono_small()).color(rune::Color::WHITE));
+    if let Some(size) = size {
+        label = label.child(text(size).font(theme::mono_small()).color(rune::Color::WHITE.alpha(0.75)));
+    }
+    row()
+        .key(format!("image-chip-{id}"))
+        .w(112.0)
+        .h(112.0)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(t.bg)
+        .border(1.0, t.hairline_strong())
+        .child(face)
+        .child(label)
+        .child(
+            rune::el()
+                .key("remove")
+                .role("button")
+                .label(format!("Remove image #{ordinal}"))
+                .focusable(true)
+                .absolute(0.0, 0.0)
+                .pin(None, Some(6.0), Some(6.0), None)
+                .size(20.0, 20.0)
+                .radius(10.0)
+                .fill(rune::Color::BLACK.alpha(0.60))
+                .hover(t.danger.alpha(0.75))
+                .center()
+                .on_press(move |st: &mut State| remove_image(st, id))
+                .child(icon("x", icons::X, 11.0, rune::Color::WHITE)),
+        )
 }
 
 /// One removable chip: the label and a small × on the right. The × never sits over the pill's edge,

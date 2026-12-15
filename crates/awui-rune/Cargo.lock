@@ -625,6 +625,7 @@ dependencies = [
  "awui-desktop",
  "awui-link",
  "awui-view",
+ "image",
  "libghostty-vt",
  "opencode-code-view",
  "opencode-ui",
