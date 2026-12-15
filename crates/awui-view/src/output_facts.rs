@@ -658,6 +658,18 @@ fn js_string(value: &Value) -> String {
     match value { Value::String(value) => value.clone(), Value::Null => "".into(), Value::Bool(value) => value.to_string(), Value::Number(value) => value.to_string(), Value::Array(values) => values.iter().map(js_string).collect::<Vec<_>>().join(","), Value::Object(_) => "[object Object]".into() }
 }
 
+/// Whether one output line names a failed test, as the web's `Output` colours it
+/// (`/^\s*(?:FAIL\b|×\s)/` in `ToolBody.tsx`): a leading `FAIL` at a word boundary,
+/// or a leading `×` followed by whitespace.
+pub fn test_failure_line(line: &str) -> bool {
+    let rest = line.trim_start();
+    if let Some(after) = rest.strip_prefix("FAIL") {
+        let boundary = after.chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        if boundary { return true; }
+    }
+    rest.strip_prefix('×').is_some_and(|after| after.chars().next().is_some_and(char::is_whitespace))
+}
+
 /// A test run's progress while it runs: announced total, completed, failed, and the latest named test.
 pub fn test_progress(output: &str) -> Option<TestProgress> {
     #[derive(Default)]
@@ -809,6 +821,16 @@ mod tests {
         assert_eq!(tool_facts(&running).facts, Vec::<String>::new());
     }
     fn tool(name: &str, category: &str, output: &str) -> ToolItem { ToolItem { output: output.into(), ..ToolItem::new("t", name, category) } }
+    #[test]
+    fn marks_only_real_failure_lines() {
+        assert!(test_failure_line("FAIL tests/x.test.ts > adds"));
+        assert!(test_failure_line("  FAIL"));
+        assert!(test_failure_line("\t× flaky thing"));
+        assert!(!test_failure_line("FAILURE is not this"));
+        assert!(!test_failure_line("×"));
+        assert!(!test_failure_line("test x ... FAILED"));
+        assert!(!test_failure_line(""));
+    }
     #[test]
     fn reads_announced_test_progress() {
         let progress = test_progress("Running 2 tests using 2 workers\n[1/2] [p] › a.spec.ts › first\n ✓ 2 [p] › a.spec.ts › second (1.2s)").unwrap();

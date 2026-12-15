@@ -59,6 +59,8 @@ mod file_viewer_tests;
 mod code_actions_tests;
 #[cfg(test)]
 mod markdown_tests;
+#[cfg(test)]
+mod tool_body_tests;
 
 mod fixture;
 mod header_tools;
@@ -4175,6 +4177,38 @@ fn scene_markdown_mermaid(s: &mut State, light: bool) {
     scene_markdown_answer(s, light, SCENE_MARKDOWN_MERMAID);
 }
 
+/// CHAT-06a stills: a running test command (meter, cursor) and a failed run (FAIL/× ink), each in both themes.
+fn scene_command(s: &mut State, running: bool, light: bool) {
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    s.open.insert("proc-p1".to_string());
+    let set_output = |turns: &mut Vec<crate::model::Turn>, call_id: &str, output: &str| {
+        for turn in turns {
+            if let Some(process) = &mut turn.process {
+                for step in &mut process.steps {
+                    if let crate::model::Step::Tool(call) = step {
+                        if call.id == call_id {
+                            call.output = output.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if running {
+        s.load_fixture("running");
+        s.turns.retain(|turn| turn.id == "turn-running");
+        s.open.insert("call-t3".to_string());
+        s.scene_into = Some(("transcript".into(), "test-meter-now".into()));
+        set_output(&mut s.turns, "t3", "Running 12 tests using 2 workers\n[3/12] [p] › a.spec.ts › pays (1.2s)\n × 4 [p] › a.spec.ts › breaks\n");
+    } else {
+        s.load_fixture("failed");
+        s.open.insert("call-t2".to_string());
+        s.scene_into = Some(("transcript".into(), "call-t2".into()));
+        set_output(&mut s.turns, "t2", " FAIL tests/tool-diff.test.ts > adds numbers\n × flaky thing\n      Tests  2 failed | 3 passed (5)\n");
+    }
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+}
 
 fn scene_classic_harness(s: &mut State) {
     s.sidebar_pref = Some(true);
@@ -4921,6 +4955,11 @@ fn main() {
                 s.open.insert("call-t1".to_string());
                 s.open.insert("call-t3".to_string());
             }),
+            // CHAT-06a: a running test command — its meter under the row and the terminal cursor; a failed run under it.
+            ("command-running", |s| scene_command(s, true, false)),
+            ("command-running-light", |s| scene_command(s, true, true)),
+            ("command-failed", |s| scene_command(s, false, false)),
+            ("command-failed-light", |s| scene_command(s, false, true)),
             ("ask", |s| {
                 s.load_fixture("ask");
             }),
