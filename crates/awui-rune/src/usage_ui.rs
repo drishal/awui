@@ -559,13 +559,15 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
 pub fn sample() -> Value {
     let day = |i: u32, a: f64, b: f64, c: f64| {
         let total = a + b + c;
+        // Thirty days ending 2026-12-14, so the heatmap draws its five weeks at cell size.
+        let (month, dom) = if 15 + i <= 30 { (11, 15 + i) } else { (12, 15 + i - 30) };
         serde_json::json!({
-            "day": format!("2026-12-{:02}", i + 1),
+            "day": format!("2026-{month:02}-{dom:02}"),
             "totals": { "input": total * 0.55, "cachedInput": total * 0.35, "cacheWrite": 0.0, "output": total * 0.10, "cost": total / 1e6 * 3.0, "calls": 12, "unpriced": 0 },
             "tokensByHarness": { "claude": a, "pi": b, "opencode": c },
         })
     };
-    let days: Vec<Value> = (0..14).map(|i| day(i, 400_000.0 * f64::from(1 + i % 4), 150_000.0 * f64::from(1 + (i * 3) % 5), 90_000.0 * f64::from(i % 3))).collect();
+    let days: Vec<Value> = (0..30).map(|i| day(i, 400_000.0 * f64::from(1 + i % 4), 150_000.0 * f64::from(1 + (i * 3) % 5), 90_000.0 * f64::from(i % 3))).collect();
     serde_json::json!({
         "days": 30,
         "totals": { "input": 9_800_000.0, "cachedInput": 6_100_000.0, "cacheWrite": 0.0, "output": 1_200_000.0, "cost": 41.27, "calls": 612, "unpriced": 0, "sessions": 48 },
