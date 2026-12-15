@@ -7,12 +7,35 @@ pub fn menu(s: &State, window: (f32, f32)) -> Option<El> {
     let (side, id) = s.turn_menu.clone()?;
     let t = &s.theme;
     let mut body = col().key("turn-actions-menu").w_full().px(10.0).py(8.0).gap(4.0);
+    // The web's answer menu (`Conversation.tsx` Answer `more`): Timing, Ask about this turn,
+    // Second opinion, Fork from here, Undo file changes from here — plus Quote in message from
+    // the phone sheet, the one whole-reply quote a touch reader can make.
+    let quoting = id.clone();
+    body = body.child(action(t, "quote", icons::EDIT, "Quote in message", move |s: &mut State| {
+        let source = if side { &s.side.source } else { &s.source };
+        let text = source.iter().find(|turn| turn.id == quoting).and_then(|turn| turn.answer.as_ref()).map(|answer| answer.text.clone()).unwrap_or_default();
+        if !text.trim().is_empty() {
+            crate::prompt_ui::put_in_draft(s, &awui_view::prompt_parts::as_quote(&text));
+        }
+        s.turn_menu = None;
+    }));
     let timing_id = id.clone();
     body = body.child(action(t, "timing", icons::GAUGE, "Timing", move |s: &mut State| {
         let at = turn_index(s, side, &timing_id);
         s.show_turn_timing(side, at);
         s.turn_menu = None;
     }));
+    let through = {
+        let source = if side { &s.side.source } else { &s.source };
+        source.iter().find(|turn| turn.id == id).map_or(0, |turn| turn.through as u64)
+    };
+    let can_fork = through > 0 && (if side { s.side.session.as_ref() } else { s.session.as_ref() }).is_some_and(|session| session.capability("supportsFork"));
+    if can_fork {
+        body = body.child(action(t, "fork", icons::FORK, "Fork from here", move |s: &mut State| {
+            s.fork_turn(side, through);
+            s.turn_menu = None;
+        }));
+    }
     if !side {
         let asking = id.clone();
         let restoring = id.clone();
@@ -22,7 +45,7 @@ pub fn menu(s: &State, window: (f32, f32)) -> Option<El> {
             s.side_question.error = None;
             s.turn_menu = None;
         }));
-        body = body.child(action(t, "checkpoint", icons::UNDO, "Undo file changes from this turn", move |s: &mut State| {
+        body = body.child(action(t, "checkpoint", icons::UNDO, "Undo file changes from here", move |s: &mut State| {
             let ordinal = s.source.iter().find(|turn| turn.id == restoring).map_or(1, |turn| turn.through as u64);
             s.open_restore_for(ordinal);
             s.turn_menu = None;
@@ -37,5 +60,5 @@ fn turn_index(s: &State, side: bool, id: &str) -> usize {
 }
 fn action(t: &Theme, key: &str, glyph: crate::icons::Glyph, label: &str, on_press: impl Fn(&mut State) + Clone + 'static) -> El {
     row().key(key).w_full().h(40.0).px(10.0).gap(9.0).radius(8.0).center_y().role("button").label(label.to_string()).focusable(true).hover(t.hover())
-        .on_press(on_press).child(icon(key, glyph, 15.0, t.muted)).child(text(label.to_string()).font(theme::small()).color(t.text))
+        .on_press(on_press).child(icon(format!("{key}-mark"), glyph, 15.0, t.muted)).child(text(label.to_string()).font(theme::small()).color(t.text))
 }
