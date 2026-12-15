@@ -243,7 +243,7 @@ async function main(): Promise<void> {
   // on/off switch) come from config.yml, read again as it changes, so `enabled: false` leaves the
   // next child spawned with no tools at all and every call answering orch_off.
   const orchLimits = orchestrationSetting(config.configDir, settings?.config);
-  manager.orchestration = { baseUrl: `http://127.0.0.1:${config.port}`, enabled: () => orchLimits().enabled };
+  manager.orchestration = { baseUrl: `http://127.0.0.1:${config.port}`, enabled: () => orchLimits().enabled, catalogueFile: path.join(config.stateDir, "orchestration", "tools.json") };
   const terminals = new TerminalManager();
   const marks = await SessionMarks.open(config.stateDir);
   const agentStatuses = await AgentStatuses.open(path.join(config.stateDir, "agent-status.json"));

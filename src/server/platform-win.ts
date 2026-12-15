@@ -148,8 +148,8 @@ function harnessEnvOf(env: NodeJS.ProcessEnv | undefined): Readonly<Record<strin
   return env ? ((env as Record<symbol, unknown>)[HARNESS_ENV] as Record<string, string> | undefined) : undefined;
 }
 
-/** The four names awui mints per chat for its own tool extensions (render_html and orchestration). */
-export const PER_CHAT_ENV_KEYS = ["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL"] as const;
+/** The five names awui mints per chat for its own tool extensions: render_html, orchestration, and the catalogue path the extension reads at load. */
+export const PER_CHAT_ENV_KEYS = ["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_ORCH_TOOLS_FILE"] as const;
 
 /**
  * Applies one chat's own tool credentials to a child environment. `toolEnv` is the
@@ -175,7 +175,7 @@ export function applyPerChatToolEnv(env: NodeJS.ProcessEnv, toolEnv?: NodeJS.Pro
  * project's shell. Intentional per-chat additions (the render credentials) are
  * applied after it, never as a source of stale project variables. Every adapter must
  * first run applyPerChatToolEnv over its raw toolEnv, since by the time an env reaches
- * here it is already merged with the server's own; this site repeats the four-key rule
+ * here it is already merged with the server's own; this site repeats the per-chat-key rule
  * on both platforms so a `.envrc` or the server's shell can never add one.
  * On Windows a bare npm CLI (pi, claude) resolves to its `.cmd` shim and runs
  * through the command interpreter, since CreateProcess cannot execute a batch
@@ -205,7 +205,7 @@ export function spawnHarness(command: string, args: string[], opts: SpawnOptions
     opts = { ...opts, env };
   }
   if (IS_WINDOWS) {
-    // No direnv on Windows, so the caller's env is the only source; the same four names
+    // No direnv on Windows, so the caller's env is the only source; the same per-chat names
     // are taken from it and never inherited from the server's shell.
     opts = { ...opts, env: applyPerChatToolEnv({ ...process.env, ...(opts.env ?? {}) }, opts.env) };
     const [argv0, prefix] = resolveWin(command, args);
