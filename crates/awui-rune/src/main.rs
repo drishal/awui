@@ -5813,6 +5813,7 @@ fn main() {
             ("context-empty", |s| context_details::scene(s, None, false, false, true)),
             ("context-live", |s| context_details::scene(s, Some(42.0), false, false, false)),
             ("context-full", |s| context_details::scene(s, Some(93.0), false, false, true)),
+            ("context-full-dark", |s| { context_details::scene(s, Some(93.0), false, false, true); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("context-draft", |s| context_details::scene(s, Some(89.5), true, false, true)),
             ("context-compacting", |s| context_details::scene(s, Some(76.0), false, true, true)),
             ("context-base16", |s| {
