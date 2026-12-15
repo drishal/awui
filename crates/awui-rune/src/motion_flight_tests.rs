@@ -198,7 +198,8 @@ fn the_wrapped_start_controls_align_on_one_left_edge_at_phone_width() {
     // starts (the web's bar, left-aligned), never indented under a chip from the row above.
     let mut rt = runtime_sized(false, 390.0, 800.0);
     rt.state.show_start();
-    settle(&mut rt, 40);
+    // As in the truncation test below: at phone width the swap into the start screen needs far more than 40 frames to settle.
+    settle(&mut rt, 160);
     let attach = rect_of(&rt, "start-attach");
     let model = rect_of(&rt, "start-model");
     let permission = rect_of(&rt, "start-permission");
