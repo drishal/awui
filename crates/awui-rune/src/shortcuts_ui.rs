@@ -152,7 +152,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .key("keys-search")
         .w_full()
         .px(12.0)
-        .py(6.0)
+        .py(10.0)
         .gap(8.0)
         .center_y()
         .radius(8.0)
