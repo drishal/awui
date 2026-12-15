@@ -245,6 +245,10 @@ impl TabLifecycle {
     pub fn moved(&mut self, index: usize, direction: i32) {
         self.state = tab_order::move_tab(&self.state, index as i64, index as i64 + direction as i64);
     }
+    /// A drag's drop: the tab at `from` goes to `to`, kept inside its pinned or unpinned group by the shared model.
+    pub fn move_to(&mut self, from: usize, to: usize) {
+        self.state = tab_order::move_tab(&self.state, from as i64, to as i64);
+    }
     pub fn save(&self, prefs: &mut crate::prefs::Prefs) {
         prefs.set_value("tabs", tabs::save_tabs(&self.state));
         prefs.set_saved_tab(self.current_id().as_deref());

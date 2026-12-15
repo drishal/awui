@@ -174,6 +174,7 @@ mod restore_notice;
 mod transcript_rows;
 mod scroll_memory;
 mod tab_browser;
+mod tab_drag_tests;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;

@@ -83,6 +83,63 @@ pub fn slide_of(i: i64, from: i64, to: i64) -> i64 {
     if from < to && i > from && i <= to { -1 } else if to < from && i >= to && i < from { 1 } else { 0 }
 }
 
+/// How far the pointer travels before a press becomes a drag (the web strip's 5 px of slack, so a click stays a click).
+pub const DRAG_LIFT_PX: f64 = 5.0;
+
+/// One pointer drag on the tab strip, as `TabStrip.tsx` holds it: the tabs and their boxes when the
+/// press began, how far the pointer has taken the lifted tab (clamped inside its group), and the slot
+/// it would drop into. Pure: a host feeds it pointer travel and applies `shift` as offsets; dropping is
+/// `finish`, and letting go early (Escape, a cancelled pointer) is dropping the value without `finish`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabDrag {
+    /// The dragged tab's index when the press began.
+    pub from: usize,
+    /// Every tab's box when the press began, in strip order.
+    pub rects: Vec<TabRect>,
+    /// The dragged tab's width: how far the tabs it passes slide.
+    pub width: f64,
+    /// Raw pointer travel since the press (latest Move); drives the lift threshold.
+    pub pointer_dx: f64,
+    /// Clamped travel: where the lifted tab sits. Zero until the lift activates.
+    pub dx: f64,
+    /// The slot the tab would drop into now (its own index while not lifted).
+    pub to: usize,
+    /// Whether the pointer travelled past the lift threshold.
+    pub active: bool,
+}
+
+impl TabDrag {
+    /// Begin a press on tab `from`, over the boxes measured at press time; `None` when there is no such tab or box.
+    pub fn begin(rects: &[TabRect], tab_count: usize, from: usize) -> Option<TabDrag> {
+        if from >= tab_count { return None; }
+        let mine = rects.get(from)?;
+        Some(TabDrag { from, rects: rects.to_vec(), width: mine.width, pointer_dx: 0.0, dx: 0.0, to: from, active: false })
+    }
+
+    /// The pointer travelled `raw_dx` px from the press (signed, latest Move). Past the lift threshold
+    /// the lifted tab follows the clamped travel and `to` is the slot under its middle.
+    pub fn move_to(&mut self, tabs: &[Tab], raw_dx: f64) {
+        self.pointer_dx = raw_dx;
+        if !self.active && raw_dx.abs() < DRAG_LIFT_PX { return; }
+        self.active = true;
+        self.dx = clamp_drag(tabs, &self.rects, self.from as i64, raw_dx);
+        self.to = drop_slot(tabs, &self.rects, self.from as i64, self.dx).max(0) as usize;
+    }
+
+    /// How far tab `i` is offset right now: the lifted tab follows the pointer; the tabs it passes
+    /// slide one dragged width toward the gap (the web's `slideOf(i, from, to) * width`).
+    pub fn shift(&self, i: usize) -> f64 {
+        if !self.active { return 0.0; }
+        if i == self.from { self.dx } else { slide_of(i as i64, self.from as i64, self.to as i64) as f64 * self.width }
+    }
+
+    /// The drop: `(from, to)` to reorder by, when the drag lifted and would land elsewhere. A press that
+    /// never lifted is a click, and a lifted tab over its own slot changes nothing: both return `None`.
+    pub fn finish(&self) -> Option<(usize, usize)> {
+        if self.active && self.to != self.from { Some((self.from, self.to)) } else { None }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +192,44 @@ mod tests {
         let unequal = [TabRect { left: 0.0, width: 150.0 }, TabRect { left: 150.0, width: 330.0 }];
         assert_eq!(clamp_drag(&make_state("c d", 0).tabs, &unequal, 1, -240.0), -240.0);
         assert_eq!(drop_slot(&make_state("c d", 0).tabs, &unequal, 1, -240.0), 0);
+    }
+
+    #[test]
+    fn a_press_lifts_only_past_five_px_and_a_click_drops_nowhere() {
+        let state = make_state("a b c d", 0);
+        let mut drag = TabDrag::begin(&rects(), state.tabs.len(), 1).expect("a press on b");
+        drag.move_to(&state.tabs, 4.9);
+        assert!(!drag.active && drag.dx == 0.0 && drag.shift(1) == 0.0, "4.9 px is still a click");
+        assert_eq!(drag.finish(), None);
+        drag.move_to(&state.tabs, 5.0);
+        assert!(drag.active, "5 px lifts (the web's < 5 check)");
+        assert_eq!(drag.finish(), None, "lifted over its own slot drops nowhere");
+        assert_eq!(TabDrag::begin(&rects(), 4, 9), None, "no tab, no drag");
+        assert_eq!(TabDrag::begin(&rects()[..2], 4, 3), None, "no box, no drag");
+    }
+
+    #[test]
+    fn a_drag_clamps_to_its_group_slides_the_passed_tabs_and_finishes_at_the_slot() {
+        let state = make_state("a* b* c d", 2);
+        let rects = rects();
+        // d (index 3, unpinned group 2..4) dragged left past c's middle: lands at 2, c slides right by d's width.
+        let mut drag = TabDrag::begin(&rects, state.tabs.len(), 3).expect("a press on d");
+        drag.move_to(&state.tabs, -1000.0);
+        assert_eq!(drag.dx, -100.0, "clamped so its middle can reach c's edge, no further into the pins");
+        assert_eq!(drag.to, 2);
+        assert_eq!(drag.shift(3), -100.0, "the lifted tab follows the clamped pointer");
+        assert_eq!(drag.shift(2), 100.0, "c slides one dragged width toward the gap");
+        assert_eq!((drag.shift(0), drag.shift(1)), (0.0, 0.0), "the pinned group never moves");
+        assert_eq!(drag.finish(), Some((3, 2)));
+        // The web's tie at a group's far middle: a dragged right, its middle meets b's exactly at the
+        // clamp, and dropSlot's strict < keeps it home; dragged left, b does cross into a's slot.
+        let mut first = TabDrag::begin(&rects, state.tabs.len(), 0).expect("a press on a");
+        first.move_to(&state.tabs, 1000.0);
+        assert_eq!((first.dx, first.to, first.finish()), (60.0, 0, None));
+        let mut second = TabDrag::begin(&rects, state.tabs.len(), 1).expect("a press on b");
+        second.move_to(&state.tabs, -1000.0);
+        assert_eq!((second.dx, second.to, second.finish()), (-60.0, 0, Some((1, 0))));
+        assert_eq!((second.shift(0), second.shift(1)), (60.0, -60.0));
     }
 
     #[test]
