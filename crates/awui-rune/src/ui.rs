@@ -885,7 +885,9 @@ fn transcript(s: &State, reserve: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .px(20.0)
-        .pt(24.0)
+        // While the find bar floats over the top, the transcript keeps its clearance at the top so the first row
+        // does not open under the card (the web's 40 px thread inset holds its find bar).
+        .pt(if s.find.open { crate::find_ui::CLEARANCE } else { 24.0 })
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(viewport_scroll(s))
@@ -926,7 +928,7 @@ fn real_transcript(s: &State, _reserve: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .px(20.0)
-        .pt(24.0)
+        .pt(if s.find.open { crate::find_ui::CLEARANCE } else { 24.0 })
         // The dock clearance lives in the virtual list's tail row (transcript_rows::element):
         // padding here would not extend the list's scrollable height, and the last line
         // would still stay under the composer.
@@ -992,7 +994,11 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
     let mut body = col().key(format!("msg-{i}")).w_full().gap(12.0);
     for (j, part) in m.parts.iter().enumerate() {
         body = match part {
-            Part::Markdown(src) => body.child(markdown_part(s, i, j, src, streaming && j + 1 == m.parts.len(), crate::find_ui::wash(s, &format!("turn-{i}")) == 2)),
+            Part::Markdown(src) => {
+                let key = format!("find-turn-{i}");
+                let marks = crate::find_ui::Marks { current: crate::find_ui::wash(s, &format!("turn-{i}")) == 2, key: &key };
+                body.child(markdown_part(s, i, j, src, streaming && j + 1 == m.parts.len(), Some(marks)))
+            }
             Part::Diff(lines) => body.child(diff_block(s, lines)),
         };
     }
@@ -1017,10 +1023,11 @@ fn user_text(m: &Message) -> String {
 /// panel and a pipe table as a table. While the answer streams, the line still being typed is plain
 /// text under the last complete block, so an unfinished block never redraws the ones above it.
 ///
-/// `current` is find in chat's own flag: the body that holds the occurrence being stepped marks its words
-/// in the stronger ink. The marks ride on the Markdown builder, whose cache keys them, because a rendered
-/// document is a cached subtree that find's paint cannot reach from the row.
-pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, current: bool) -> El {
+/// `marks` is find in chat's own mark: the body that holds the occurrence being stepped draws its words in
+/// the stronger ink, and every body names its highlights so a step can reach them. The marks ride on the
+/// Markdown builder, whose cache keys them, because a rendered document is a cached subtree that find's paint
+/// cannot reach from the row.
+pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, marks: Option<crate::find_ui::Marks<'_>>) -> El {
     let t = &s.theme;
     let (blocks, tail) = feed::blocks(src, streaming);
     let mut body = col().w_full().gap(10.0);
@@ -1030,7 +1037,7 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
                 let mut page = Markdown::new(source.as_str())
                     .selectable(true)
                     .reveal(if streaming { 0.18 } else { 0.0 });
-                if let Some(marks) = crate::find_ui::markdown(s, source, current) { page = page.highlights(marks); }
+                if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks)) { page = page.highlights(marks); }
                 page.render(&crate::appearance_ui::markdown_style(s)).key(format!("md-{i}-{j}-{k}"))
             }
             Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
