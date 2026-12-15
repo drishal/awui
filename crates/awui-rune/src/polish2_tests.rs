@@ -39,6 +39,26 @@ fn terminal_state() -> State {
 }
 
 #[test]
+fn scheme_action_columns_line_up_across_rows() {
+    // Rows without a Delete (theme.yml, read-only) right-aligned their Duplicate/Export into the
+    // Delete column's place, so the icon columns stepped sideways between rows. Every row now
+    // reserves the three slots; the buttons that exist sit in the same columns on every row.
+    let mut s = State::new();
+    s.prefs = prefs::Prefs::memory();
+    crate::theme_menu::scene_library(&mut s, false);
+    let mut rt = runtime(s, 1280.0, 800.0);
+    settle(&mut rt);
+    for action in ["scheme-duplicate", "scheme-export"] {
+        let yml = rect(&rt, &format!("{action}-theme-yml"));
+        let ocean = rect(&rt, &format!("{action}-ocean"));
+        assert!((yml[0] - ocean[0]).abs() <= 0.5, "{action} starts at {} px on the theme.yml row and {} px on Ocean's", yml[0], ocean[0]);
+    }
+    let broken_del = rect(&rt, "scheme-delete-broken");
+    let ocean_del = rect(&rt, "scheme-delete-ocean");
+    assert!((broken_del[0] - ocean_del[0]).abs() <= 0.5, "Delete starts at {} px on the broken row and {} px on Ocean's", broken_del[0], ocean_del[0]);
+}
+
+#[test]
 fn no_tab_runs_under_the_overflow_chevron() {
     // The web shrinks its tabs toward a 120 px floor and ellipsises the title inside the box; Rune
     // drew fixed 220 px tabs into a scroll row, so the last visible tab was hard-clipped mid-word
