@@ -209,7 +209,7 @@ test("a changed file opens in the viewer, coloured, its added lines marked, and 
   await expect(code.locator(".tk-comment")).toHaveText("// the app");
   await expect(viewer).toContainText("Changed in this chat");
   await expect(viewer).toContainText("3L · 51B");
-  await expect(viewer.locator(".viewer-chip", { hasText: "3L · 51B" })).toHaveAttribute("title", "3 lines, 51 bytes");
+  await expect(viewer.locator(".viewer-facts", { hasText: "3L · 51B" })).toHaveAttribute("title", "3 lines, 51 bytes");
   // A line's number marks it; Mention puts it into the message.
   await viewer.getByRole("button", { name: "Line 2", exact: true }).click();
   await viewer.getByRole("button", { name: "Mention line 2" }).click();
@@ -472,6 +472,49 @@ test("Then queues a message on the server for after the run, and a stop pauses t
   await expect(page.getByTestId("chain")).toContainText("Paused: Stopped");
   await page.getByTestId("chain").getByRole("button", { name: "Resume" }).click();
   await expect(page.getByTestId("turn").last()).toContainText("not yet", { timeout: 20_000 });
+});
+
+test("the viewer's Search icon and Mod+P open the Go-to-file field, Esc closes it, and the toolbar acts", async ({ page, request }) => {
+  const root = process.env.AWUI_E2E_ROOT as string;
+  // Its own project folder: the suite shares the fixture ones.
+  const project = path.join(root, "viewer-files");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(path.join(project, "go.mod"), "module beta\n");
+  writeFileSync(path.join(project, "note.md"), "# Header\n\nbody\n");
+  const ws = (await (await request.post("/api/workspaces/open", { data: { path: project } })).json()) as { id: string };
+  const chat = (await (await request.post("/api/chats", { data: { harnessId: "fake", workspaceId: ws.id } })).json()) as { chatId: string };
+  await page.goto(`/#chat=${chat.chatId}`);
+
+  await openFile(page);
+  const bare = page.getByRole("dialog", { name: "Open a file" });
+  await bare.getByRole("searchbox", { name: "Go to file" }).fill("note");
+  await bare.getByRole("listbox", { name: "Files" }).getByRole("option").first().click();
+  const viewer = page.getByRole("dialog", { name: "File note.md" });
+  await expect(viewer).toBeVisible();
+  // Picking a file closes the field; the language mark names the language.
+  await expect(viewer.getByRole("searchbox", { name: "Go to file" })).toHaveCount(0);
+  await expect(viewer.getByRole("img", { name: "Markdown" })).toBeVisible();
+  // Toolbar: Wrap and Copy code are icon-only actions of the Code view.
+  const wrap = viewer.getByRole("button", { name: "Wrap" });
+  await expect(wrap).toBeVisible();
+  await expect(wrap).toHaveAttribute("aria-pressed", "false");
+  await wrap.click();
+  await expect(wrap).toHaveAttribute("aria-pressed", "true");
+  await expect(viewer.getByRole("button", { name: "Copy code" })).toBeVisible();
+  // Search opens the field; Escape (on an empty field) closes it; Mod+P opens it again.
+  viewer.getByRole("button", { name: "Search" }).click();
+  const field = viewer.getByRole("searchbox", { name: "Go to file" });
+  await expect(field).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+  await page.keyboard.press("Control+p");
+  await expect(viewer.getByRole("searchbox", { name: "Go to file" })).toBeVisible();
+  await viewer.getByRole("searchbox", { name: "Go to file" }).fill("go");
+  await viewer.getByRole("listbox", { name: "Files" }).getByRole("option").first().click();
+  const modFile = page.getByRole("dialog", { name: "File go.mod" });
+  await expect(modFile).toBeVisible();
+  // An extension no mark knows is spoken plainly, not guessed at.
+  await expect(modFile.getByRole("img", { name: "Plain text file, .mod" })).toBeVisible();
 });
 
 test("a Markdown file opens as source, then as the page it describes", async ({ page, request }) => {
