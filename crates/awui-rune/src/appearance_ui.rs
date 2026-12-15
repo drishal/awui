@@ -46,6 +46,8 @@ pub fn markdown_style(s: &State) -> rune_kit::MarkdownStyle {
     let heading = |size: f32, height: f32| TextStyle { size: scale_text(TextStyle::new(size, 400.0).lh(height), s.appearance.text_scale).size, weight: 600.0, line_height: height * s.appearance.text_scale, ..body };
     let code = TextStyle { size: 13.0 * s.appearance.text_scale, line_height: 20.0 * s.appearance.text_scale, ..s.chat_kit.ty.mono };
     rune_kit::MarkdownStyle::from_kit(&s.kit)
+        .link(s.theme.link)
+        .link_underline(s.theme.link)
         .body_font(body)
         .heading_font(1, heading(17.0, 24.0))
         .heading_font(2, heading(15.0, 24.0))
