@@ -1225,7 +1225,7 @@ fn code_line_el(t: &Theme, line: &str, tokens: Option<&[awui_view::highlight::To
 }
 
 /// The web's `.tk-*` token inks (`src/web/styles/file-viewer.css`), mixed from awui's tokens.
-fn syntax_ink(t: &Theme, kind: awui_view::highlight::TokenKind) -> Color {
+pub(crate) fn syntax_ink(t: &Theme, kind: awui_view::highlight::TokenKind) -> Color {
     use awui_view::highlight::TokenKind::*;
     match kind {
         Plain => t.text,

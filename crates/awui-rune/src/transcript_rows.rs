@@ -196,6 +196,8 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
             match step {
                 crate::model::Step::Tool(call) => {
                     std::hash::Hash::hash(&folds.contains(&format!("call-{}", call.id)), &mut hasher);
+                    // A diff body's 400-line fold (`diff_ui.rs`): opening it rebuilds the row.
+                    std::hash::Hash::hash(&folds.contains(&format!("diff-{}", call.id)), &mut hasher);
                     std::hash::Hash::hash(&call.has_body(), &mut hasher);
                 }
                 crate::model::Step::Thought { id, .. } => {
