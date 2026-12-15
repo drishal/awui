@@ -5296,6 +5296,8 @@ fn main() {
                 s.kit = kit_for(&s.theme);
             }),
             ("r1-start", start_ui::scene),
+            ("r1-start-light", |s| { start_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("r1-start-dark", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("r1-start-folderless", start_ui::folderless),
             ("r1-start-picker", |s| { start_ui::scene(s); workspace_ui::open(s); }),
             ("r1-start-picker-hidden", |s| { start_ui::scene(s); workspace_ui::open(s); s.folders.show_hidden = true; }),
