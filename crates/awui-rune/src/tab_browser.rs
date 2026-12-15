@@ -158,22 +158,64 @@ pub fn strip(s: &State) -> El {
     let t = &s.theme;
     let tabs = &s.tab_lifecycle.state.tabs;
     let available = rune::memo::layout_with("tab-strip-wrap", |r| r[2]).unwrap_or(0.0);
-    let required = tabs.iter().map(|tab| if tab.pinned == Some(true) { 160.0 } else { 220.0 }).sum::<f32>() + tabs.len().saturating_sub(1) as f32;
+    let desired: Vec<f32> = tabs.iter().map(|tab| if tab.pinned == Some(true) { 160.0 } else { 220.0 }).collect();
+    let separators = tabs.len().saturating_sub(1) as f32;
+    let required = desired.iter().sum::<f32>() + separators;
     let needs_overflow = available > 0.0 && (required > available || s.tab_lifecycle.has_closed_tab());
+    // The web shrinks its tabs together toward a 120 px floor and scrolls what is left; a tab the
+    // scrollport cuts in half hard-clipped its title mid-word at the chevron. Rune shrinks the same
+    // way, then draws only the whole tabs that fit (the window follows the active tab): the rest
+    // stay one press away in the overflow menu, and no label is ever cut by the strip's edge.
+    // The chevron (28) and the New tab button (28 in 8 px padding) reserve their widths first.
+    let tabs_avail = if available > 0.0 { (available - 44.0 - if needs_overflow { 28.0 } else { 0.0 }).max(0.0) } else { 0.0 };
+    let mut widths = desired.clone();
+    if tabs_avail > 0.0 {
+        let mut excess = widths.iter().sum::<f32>() + separators - tabs_avail;
+        while excess > 0.5 {
+            let reducible: Vec<usize> = widths.iter().enumerate().filter(|(_, w)| **w > 120.0).map(|(i, _)| i).collect();
+            if reducible.is_empty() { break; }
+            let share = excess / reducible.len() as f32;
+            let mut spent = 0.0;
+            for i in reducible {
+                let cut = share.min(widths[i] - 120.0);
+                widths[i] -= cut;
+                spent += cut;
+            }
+            if spent <= 0.0 { break; }
+            excess -= spent;
+        }
+    }
+    let visible: Vec<usize> = if tabs_avail <= 0.0 || widths.iter().sum::<f32>() + separators <= tabs_avail {
+        (0..tabs.len()).collect()
+    } else {
+        let mut count = 0usize;
+        let mut used = 0.0f32;
+        for (i, w) in widths.iter().enumerate() {
+            let next = used + w + if i + 1 < tabs.len() { 1.0 } else { 0.0 };
+            if next > tabs_avail && count > 0 { break; }
+            used = next;
+            count += 1;
+        }
+        let count = count.max(1).min(tabs.len());
+        let start = if s.active_tab >= count { s.active_tab + 1 - count } else { 0 };
+        let start = start.min(tabs.len().saturating_sub(count));
+        (start..start + count).collect()
+    };
     // Each tab's layout box (no drag offset), read while the view builds: the drag's slot geometry
     // measures these, as the header row's drag does. Unmeasured tabs fall back to their stacked widths.
     let mut fallback_left = 0.0;
-    let rects: Arc<[TabRect]> = Arc::from(tabs.iter().enumerate().map(|(index, tab)| {
-        let w = if tab.pinned == Some(true) { 160.0 } else { 220.0 };
+    let rects: Arc<[TabRect]> = Arc::from(tabs.iter().enumerate().map(|(index, _tab)| {
+        let w = widths[index];
         let rect = rune::memo::layout_with(&format!("tab-{index}"), |r| TabRect { left: r[0] as f64, width: r[2] as f64 }).unwrap_or(TabRect { left: fallback_left as f64, width: w as f64 });
         fallback_left += w + 1.0;
         rect
     }).collect::<Vec<_>>());
     let drag = s.tab_controls.drag.as_ref().filter(|drag| drag.active);
     let mut widgets = Vec::new();
-    for (index, tab) in tabs.iter().enumerate() {
-        if index > 0 { widgets.push(el().w(1.0).h(ui::TAB_H).fill(t.hairline())); }
-        widgets.push(tab_widget(s, index, tab, &rects, drag));
+    for (drawn, index) in visible.iter().enumerate() {
+        let tab = &tabs[*index];
+        if drawn > 0 { widgets.push(el().w(1.0).h(ui::TAB_H).fill(t.hairline())); }
+        widgets.push(tab_widget(s, *index, widths[*index], tab, &rects, drag));
     }
     let list = row().key("tab-list").h(ui::TAB_H).fill(t.surface).children(widgets);
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
@@ -322,7 +364,7 @@ fn harness_ink(s: &State, harness_id: &str) -> Color {
     s.harnesses.iter().find(|h| h.id == harness_id).map_or(s.theme.muted, |h| crate::harness_mark::accent(&s.theme, &h.accent))
 }
 
-fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[TabRect]>, drag: Option<&TabDrag>) -> El {
+fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, rects: &Arc<[TabRect]>, drag: Option<&TabDrag>) -> El {
     let t = &s.theme;
     let pinned = tab.pinned == Some(true);
     let room = tab.room_id.is_some();
@@ -335,7 +377,7 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
     let mut tab_label = shown_title.clone();
     if let Some(word) = state_word(mark, unread) { tab_label.push_str(" · "); tab_label.push_str(word); }
     if pinned { tab_label.push_str(", pinned"); }
-    let mut body = row().key(format!("tab-{index}")).w(if pinned { 160.0 } else { 220.0 }).h(ui::TAB_H)
+    let mut body = row().key(format!("tab-{index}")).w(width).h(ui::TAB_H)
         .pl(12.0).pr(10.0).gap(7.0).center_y().role("tab")
         .label(tab_label)
         .focusable(true).expanded(active)
