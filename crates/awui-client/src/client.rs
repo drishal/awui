@@ -685,6 +685,33 @@ impl Client {
         self.decode(self.execute(api::endpoints::themes(), None))
     }
 
+    /// Upload one `.yml` file's text (`ThemeLibrary`'s Upload; `id` restores a deleted theme under its id).
+    pub fn create_theme_yaml(&self, yaml: &str, id: Option<&str>) -> Result<api::ThemeEntry, ClientError> {
+        self.decode(self.execute(api::endpoints::theme_create_yaml(yaml, id)?, None))
+    }
+
+    /// Create a theme from a caller-built scheme (Duplicate's copy).
+    pub fn create_theme_scheme(&self, scheme: &api::ThemeSchemeInput, id: Option<&str>) -> Result<api::ThemeEntry, ClientError> {
+        self.decode(self.execute(api::endpoints::theme_create_scheme(scheme, id)?, None))
+    }
+
+    /// Replace one library theme's scheme; its id stays.
+    pub fn update_theme(&self, id: &str, scheme: &api::ThemeSchemeInput) -> Result<api::ThemeEntry, ClientError> {
+        self.decode(self.execute(api::endpoints::theme_update(id, scheme)?, None))
+    }
+
+    /// Delete one library theme; the answer carries its YAML so the caller can offer Undo.
+    pub fn delete_theme(&self, id: &str) -> Result<api::ThemeDeleted, ClientError> {
+        self.decode(self.execute(api::endpoints::theme_delete(id), None))
+    }
+
+    /// One library theme's normalized YAML, for Export's save dialog.
+    pub fn theme_file(&self, id: &str) -> Result<String, ClientError> {
+        let (status, body) = read_response(self.execute(api::endpoints::theme_file(id), None)?)?;
+        if !(200..300).contains(&status) { return Err(api::server_error(status, &body)); }
+        String::from_utf8(body).map_err(|_| ClientError::Decode("the theme file was not UTF-8".into()))
+    }
+
     /// The project's folder choices. The server confines every path; this client never walks a root.
     pub fn browse_workspaces(&self, path: Option<&str>) -> Result<api::BrowseResult, ClientError> {
         self.decode(self.execute(api::endpoints::browse_workspaces(path), None))
