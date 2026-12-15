@@ -1310,9 +1310,10 @@ fn table_block(s: &State, key: String, head: &[String], rows: &[Vec<String>]) ->
         header = header.child(
             row()
                 .grow(1.0)
+                .min_w(0.0)
                 .px(10.0)
                 .center_y()
-                .child(text(cell.to_uppercase()).font(TextStyle::new(11.0, 700.0)).color(t.muted)),
+                .child(text(cell.to_uppercase()).font(TextStyle::new(11.0, 700.0)).color(t.muted).truncate().min_w(0.0)),
         );
     }
     let mut table = col()
@@ -1327,12 +1328,16 @@ fn table_block(s: &State, key: String, head: &[String], rows: &[Vec<String>]) ->
     for (n, cells) in rows.iter().enumerate() {
         let mut line = row().key(format!("table-row-{n}")).w_full().h(32.0);
         for cell in cells {
+            // min_w(0) on the cell and its text: without it the row sizes to its longest cell and the
+            // last column's text runs flush past the table's right border at phone widths. The web
+            // scrolls a wide table sideways; Rune truncates inside the cell's 10 px insets instead.
             line = line.child(
                 row()
                     .grow(1.0)
+                    .min_w(0.0)
                     .px(10.0)
                     .center_y()
-                    .child(text(cell.as_str()).font(theme::small()).color(t.text_2).truncate()),
+                    .child(text(cell.as_str()).font(theme::small()).color(t.text_2).truncate().min_w(0.0)),
             );
         }
         table = table.child(line);
