@@ -158,12 +158,22 @@ fn member_card(s: &State, race: &Race, member: &RaceMember) -> El {
         let chat = member.chat_id.clone();
         head = head.child(button(s, &format!("race-pick-{}", member.chat_id), &format!("Pick {name}"), ButtonVariant::Outline, move |s| s.race_pick(&chat)).opacity(if r.busy { 0.45 } else { 1.0 }));
     }
-    let facts = row()
+    let mut facts = row()
         .w_full()
         .gap(10.0)
         .center_y()
-        .child(counts(t, member.added.unwrap_or(0), member.removed.unwrap_or(0)))
-        .child(text(member.branch.clone()).font(theme::mono_small()).color(t.muted).truncate().min_w(0.0).shrink());
+        .child(counts(t, member.added.unwrap_or(0), member.removed.unwrap_or(0)));
+    // The web's CodeBreakdown chip beside the counts: the changed lines split into the project's piles, and nothing
+    // when every line is one pile (breakdown_text's rule). The rules are config.yml's, read at boot like the web's.
+    if let Some(files) = member.files.as_deref() {
+        let piles: Vec<awui_view::breakdown::BreakdownFile> = files.iter().map(|f| awui_view::breakdown::BreakdownFile { path: f.path.clone(), added: f.added as f64, removed: f.removed as f64, binary: Some(f.binary) }).collect();
+        let rules = s.breakdown_rules.as_ref();
+        let tally = awui_view::breakdown::breakdown(&piles, rules);
+        if let Some(words) = awui_view::breakdown::breakdown_text(&tally) {
+            facts = facts.child(text(words).key(format!("race-breakdown-{}", member.chat_id)).font(theme::small()).color(t.text_2));
+        }
+    }
+    let facts = facts.child(text(member.branch.clone()).font(theme::mono_small()).color(t.muted).truncate().min_w(0.0).shrink());
     let mut body = col().w_full().px(14.0).py(12.0).gap(8.0).child(head).child(facts);
     if let Some(answer) = member.answer.as_deref().filter(|a| !a.is_empty()) {
         body = body.child(text(answer.to_string()).font(theme::small()).color(t.text_2).wrap());
@@ -376,7 +386,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     }
     head = head
         .child(text(if r.race.is_some() { "Comparison" } else { "Races" }).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0))
-        .child(icon_button("race-refresh", icons::REFRESH, "Refresh", t.muted, t).on_press(|s: &mut State| s.race_refresh()).opacity(if r.busy { 0.45 } else { 1.0 }))
+        // The web's manual Refresh (RacePanel's race-head in both views): a word, not only an icon, beside Close.
+        .child(button(s, "race-refresh", "Refresh", ButtonVariant::Ghost, |s: &mut State| s.race_refresh()).opacity(if r.busy { 0.45 } else { 1.0 }))
         .child(icon_button("race-close", icons::X, "Close races", t.muted, t).on_press(|s: &mut State| close(s)));
     let mut body = col().key("race-body").w_full().px(20.0).pb(20.0).gap(12.0);
     if let Some(error) = &r.error {
