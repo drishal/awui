@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use awui_view::turns::{ImageRef, ToolItem};
 use rune::{El, Pixels, SurfaceFit, Transition, col, el, row, text};
 
-use crate::theme::{self, Theme};
+use crate::theme;
 use crate::ui::{icon, icons};
 use crate::State;
 
@@ -282,18 +282,30 @@ pub fn prompt_images<'a>(s: &'a State, turn_id: &str) -> (Vec<ImageRef>, Option<
 
 /// The web's `.sent-images`: numbered tiles above the bubble, opening the viewer. A picture the
 /// server no longer holds is not drawn at all; with every one gone the strip is absent.
-pub fn thumbs(s: &State, scope: &str, images: &[ImageRef], max_w: f32) -> Option<El> {
+pub fn thumbs(s: &State, scope: &str, images: &[ImageRef], max_w: f32, place: Place) -> Option<El> {
     if images.is_empty() { return None; }
     let shown: Vec<usize> = (0..images.len()).filter(|index| s.images.picture(&key(&images[*index].id)).is_some()).collect();
     if shown.is_empty() { return None; }
-    let single = shown.len() == 1;
     let keys: Vec<String> = shown.iter().filter_map(|index| images.get(*index)).map(|image| key(&image.id)).collect();
-    let mut strip = row().key(format!("sent-images-{scope}")).w_full().gap(8.0).justify_end().flex_wrap();
+    // A prompt's pictures sit on the person's side (right); a call's result pictures sit at the
+    // body's left edge (`.tool-images .sent-images { justify-content: flex-start }`).
+    let mut strip = row().key(format!("sent-images-{scope}")).w_full().gap(8.0).flex_wrap();
+    strip = match place {
+        Place::Prompt => strip.justify_end(),
+        Place::Tool => strip.justify_start(),
+    };
     for (position, index) in shown.into_iter().enumerate() {
         let Some(image) = images.get(index) else { continue };
-        strip = strip.child(tile(s, format!("sent-image-{scope}-{index}"), index, image, single, max_w, keys.clone(), position));
+        strip = strip.child(tile(s, format!("sent-image-{scope}-{index}"), index, image, place, max_w, keys.clone(), position));
     }
     Some(strip)
+}
+
+/// Where a strip is drawn: above a prompt bubble, or inside a call's opened body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Prompt,
+    Tool,
 }
 
 /// "1 image", or "+2 more" when the prompt carried more than the server still lists
@@ -312,13 +324,25 @@ pub fn count_line(s: &State, scope: &str, images: &[ImageRef], image_count: Opti
 
 /// One numbered thumbnail with its `#N` and size on the lower edge; pressing it opens the viewer
 /// over the strip's pictures at this one.
-fn tile(s: &State, key: String, index: usize, image: &ImageRef, single: bool, max_w: f32, keys: Vec<String>, position: usize) -> El {
+fn tile(s: &State, key: String, index: usize, image: &ImageRef, place: Place, max_w: f32, keys: Vec<String>, position: usize) -> El {
     let t = &s.theme;
     let store_key = self_key(image);
-    let (w, h) = if single { (max_w.min(480.0), (max_w.min(480.0) * 0.62).min(260.0)) } else { (132.0, 100.0) };
-    let mut face = el().key(format!("{key}-face")).w_full().h_full().radius(12.0).clip_rounded(12.0);
-    if let Some(picture) = s.images.picture(&store_key) {
-        face = face.pixels_fit(&picture.pixels, SurfaceFit::Fill);
+    let picture = s.images.picture(&store_key);
+    // A prompt's one picture shows as the web's preview card: up to 480 px wide at its own aspect,
+    // no taller than 260 px; several are the 132 × 100 tiles. A call's result picture is always
+    // the 168 × 112 tile the tool body gives it.
+    let (w, h) = match place {
+        Place::Prompt if keys.len() == 1 => {
+            let w = max_w.min(480.0);
+            let aspect = picture.map(|picture| picture.height as f32 / picture.width.max(1) as f32).unwrap_or(0.62);
+            (w, (w * aspect).min(260.0))
+        }
+        Place::Prompt => (132.0, 100.0),
+        Place::Tool => (168.0, 112.0),
+    };
+    let mut face = el().key(format!("{key}-face")).w_full().h_full().radius(12.0).clip_rounded(12.0).cursor(rune::Cursor::ZoomIn);
+    if let Some(picture) = picture {
+        face = face.pixels_fit(&picture.pixels, SurfaceFit::Fill).hover_brightness(0.92).hover_scale(1.02);
     }
     el()
         .key(key.clone())
@@ -334,16 +358,17 @@ fn tile(s: &State, key: String, index: usize, image: &ImageRef, single: bool, ma
         .hover(t.hover())
         .on_press(move |s: &mut State| open(s, keys.clone(), position))
         .child(face)
-        .child(label_pill(s, format!("{key}-label"), &store_key, index, t))
+        .child(label_pill(s, format!("{key}-label"), &store_key, index))
 }
 
-/// The web's `.image-label`: `#N` and the pixel size in a dark pill on the picture's lower edge.
-fn label_pill(s: &State, key: String, store_key: &str, index: usize, t: &Theme) -> El {
+/// The web's `.image-label`: `#N` and the pixel size in a dark pill on the picture's lower edge,
+/// in white on the dark face in every theme.
+fn label_pill(s: &State, key: String, store_key: &str, index: usize) -> El {
     let mut pill = el().key(key).pin(Some(6.0), None, None, Some(6.0))
         .gap(5.0).px(7.0).py(2.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.62))
         .child(text(format!("#{}", index + 1)).font(theme::mono_small()).color(rune::Color::WHITE));
     if let Some(size) = s.images.picture(store_key).map(|picture| format!("{}×{}", picture.width, picture.height)) {
-        pill = pill.child(text(size).font(theme::mono_small()).color(t.muted));
+        pill = pill.child(text(size).font(theme::mono_small()).color(rune::Color::WHITE.alpha(0.75)));
     }
     pill
 }
@@ -416,18 +441,21 @@ pub fn viewer(s: &State, window: (f32, f32)) -> Option<El> {
     let store_key = viewer.keys.get(viewer.index)?;
     let picture = s.images.picture(store_key)?;
     let many = viewer.keys.len() > 1;
-    let (max_w, max_h) = ((window.0 - 140.0).max(120.0).min(window.0 - 24.0), (window.1 - 120.0).max(80.0));
+    // A phone has no room beside the picture (`@media (max-width: 640px)`): the width is the whole
+    // window less its margin, and the step buttons move to the bottom corners.
+    let phone = window.0 <= 640.0;
+    let (max_w, max_h) = if phone { ((window.0 - 24.0).max(120.0), (window.1 - 150.0).max(80.0)) } else { ((window.0 - 140.0).max(120.0).min(window.0 - 24.0), (window.1 - 120.0).max(80.0)) };
     let scale = (max_w / picture.width.max(1) as f32).min(max_h / picture.height.max(1) as f32).min(1.0);
     let (w, h) = ((picture.width as f32 * scale).max(1.0), (picture.height as f32 * scale).max(1.0));
     let mut stage = row().key("image-viewer-stage").w_full().gap(14.0).center();
-    if many {
+    if many && !phone {
         stage = stage.child(round_button("Previous image", icons::CHEVRON_LEFT, |s: &mut State| step(s, -1)));
     }
     stage = stage.child(el().key("image-viewer-picture").w(w).h(h).radius(12.0).clip_rounded(12.0).pixels_fit(&picture.pixels, SurfaceFit::Fill).border(1.0, rune::Color::WHITE.alpha(0.12)));
-    if many {
+    if many && !phone {
         stage = stage.child(round_button("Next image", icons::CHEVRON_RIGHT, |s: &mut State| step(s, 1)));
     }
-    let mut caption = row().key("image-viewer-caption").gap(10.0).px(12.0).py(5.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.45))
+    let mut caption = row().key("image-viewer-caption").gap(10.0).px(12.0).py(6.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.45))
         .child(text(format!("#{}", viewer.index + 1)).font(theme::mono_small()).color(rune::Color::WHITE));
     caption = caption.child(text(format!("{}×{}", picture.width, picture.height)).font(theme::mono_small()).color(rune::Color::WHITE.alpha(0.85)));
     if let Some(words) = count_words(viewer.index, viewer.keys.len()) {
@@ -441,6 +469,9 @@ pub fn viewer(s: &State, window: (f32, f32)) -> Option<El> {
             .role("dialog")
             .label(format!("Image #{}", viewer.index + 1))
             .fill(rune::Color::BLACK.alpha(0.78))
+            // The web blurs what is behind the lightbox as well (its 6 px `--glass-blur-overlay`),
+            // gated off while a run streams or a scroll settles like the composer's glass.
+            .backdrop_blur(s.blur_sigma())
             .modal(false, |s: &mut State| close(s))
             .on_press(|s: &mut State| close(s))
             .on_escape(|s: &mut State, _tx| close(s))
@@ -448,6 +479,8 @@ pub fn viewer(s: &State, window: (f32, f32)) -> Option<El> {
             .transition(Transition::opacity())
             .child(row().key("image-viewer-top").w_full().justify_end().px(14.0).pt(14.0).child(round_button("Close", icons::X, |s: &mut State| close(s)).autofocus()))
             .child(stage)
+            .children((many && phone).then(|| round_button("Previous image", icons::CHEVRON_LEFT, |s: &mut State| step(s, -1)).pin(Some(16.0), None, None, Some(18.0))))
+            .children((many && phone).then(|| round_button("Next image", icons::CHEVRON_RIGHT, |s: &mut State| step(s, 1)).pin(None, None, Some(16.0), Some(18.0))))
             .child(caption),
     )
 }

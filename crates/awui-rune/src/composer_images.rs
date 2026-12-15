@@ -311,9 +311,9 @@ fn composer_image_tile(s: &State, image: &awui_view::images::PendingImage, shown
     let id = image.id as i64;
     let ordinal = at + 1;
     let picture = s.images.picture(&crate::image_store::pending_key(image.id));
-    let mut face = rune::el().key(format!("image-chip-{id}-face")).role("button").label(format!("View image #{ordinal}")).focusable(true).w_full().h_full();
+    let mut face = rune::el().key(format!("image-chip-{id}-face")).role("button").label(format!("View image #{ordinal}")).focusable(true).w_full().h_full().cursor(rune::Cursor::ZoomIn);
     if let Some(picture) = picture {
-        face = face.pixels_fit(&picture.pixels, rune::SurfaceFit::Fill);
+        face = face.pixels_fit(&picture.pixels, rune::SurfaceFit::Fill).hover_brightness(0.90).hover_scale(1.04);
     }
     let keys: Vec<String> = shown.iter().map(|(_, key)| key.clone()).collect();
     let position = shown.iter().position(|(index, _)| *index == at).unwrap_or(0);
