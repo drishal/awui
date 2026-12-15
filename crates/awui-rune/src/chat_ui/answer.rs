@@ -23,8 +23,10 @@ pub(super) fn answer(s: &State, t: &Turn) -> El {
     // the danger line (`Conversation.tsx` Answer: `stopped-pill` / `answer-error`).
     if t.answer_error.as_deref() == Some("Stopped") {
         col_ = col_.child(
-            el().key(format!("stopped-{}", t.id)).role("text").label("Stopped").mt(4.0).px(7.0).h(18.0).radius(8.0).fill(th.hover()).center()
-                .child(text("Stopped").font(rune::TextStyle::new(11.0, 400.0).lh(18.0)).color(th.muted)),
+            row().key(format!("stopped-row-{}", t.id)).w_full().child(
+                el().key(format!("stopped-{}", t.id)).role("text").label("Stopped").mt(4.0).px(7.0).h(18.0).radius(8.0).fill(th.hover()).center()
+                    .child(text("Stopped").font(rune::TextStyle::new(11.0, 400.0).lh(18.0)).color(th.muted)),
+            ),
         );
     } else if let Some(error) = &t.answer_error {
         col_ = col_.child(text(error.as_str()).key(format!("answer-error-{}", t.id)).mt(6.0).font(rune::TextStyle::new(13.0, 400.0).lh(18.0)).color(th.danger).wrap());
