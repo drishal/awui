@@ -2,7 +2,7 @@
 //! Edits stay in the shared Settings draft until Save. Accepted values repaint the window,
 //! resize only conversation text, and feed the real sidebar, process, composer and density paths.
 use awui_client::{ChatWidth, Density, ServerTheme, SidebarStyle, StatusPlace, ThemeChoice, ToolStyle, UiFont};
-use rune::{El, TextStyle, col, el, row, text};
+use rune::{El, TextStyle, el, row, text};
 use rune_kit::{Select, SelectOption};
 use crate::{State, theme};
 
@@ -89,7 +89,7 @@ fn view_entries(list: &awui_client::ThemeList) -> Vec<awui_view::themes::ThemeEn
     }).collect()
 }
 
-fn theme_options(s: &State) -> Vec<awui_view::themes::ThemeOption> {
+pub(crate) fn theme_options(s: &State) -> Vec<awui_view::themes::ThemeOption> {
     awui_view::themes::theme_options(s.appearance.library.as_ref().map(view_entries).as_deref())
 }
 
@@ -168,34 +168,7 @@ pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
 }
 
 
-fn schemes(s: &State) -> El {
-    let chosen = selected_key(s);
-    let Some(list) = s.appearance.library.as_ref() else {
-        let message = s.appearance.library_error.clone().unwrap_or_else(|| "Reading schemes…".into());
-        return text(message).font(theme::small()).color(s.theme.muted).wrap();
-    };
-    if list.themes.is_empty() { return text("No schemes yet. The server's library is empty.").font(theme::small()).color(s.theme.muted); }
-    let mut cards = col().key("scheme-library").w_full().gap(6.0);
-    for entry in &list.themes {
-        let key = awui_view::themes::scheme_key(entry.id.as_deref());
-        let broken = entry.problem.is_some();
-        let selected = key == chosen;
-        let name = if entry.id.is_none() { format!("{} (theme.yml)", entry.name) } else { entry.name.clone() };
-        let note = if broken { "Cannot be used".to_string() } else if entry.id.is_none() { "theme.yml".to_string() } else if entry.read_only { format!("{:?} · read-only", entry.polarity).to_lowercase() } else { format!("{:?}", entry.polarity).to_lowercase() };
-        let mut swatches = row().gap(3.0);
-        for colour in ["base08", "base0A", "base0B", "base0C", "base0D", "base0E"].iter().filter_map(|key| entry.palette.get(*key)).filter_map(|value| rune::color::hex(value)) {
-            swatches = swatches.child(el().size(10.0, 16.0).radius(2.0).fill(colour));
-        }
-        let id = entry.id.clone();
-        let pick = row().key(format!("scheme-{key}")).role("radio").label(name.clone()).checked(selected).focusable(!broken).w_full().min_h(38.0).px(12.0).py(6.0).gap(12.0).center_y().radius(8.0).border(1.0, if selected { s.theme.accent } else { s.theme.hairline() }).fill(if selected { s.theme.active() } else { s.theme.card() }).hover(if broken { s.theme.card() } else { s.theme.hover() });
-        let pick = if broken { pick } else { pick.on_press(move |s: &mut State| crate::settings_ui::edit(s, |draft| { draft.values.theme = Some(ThemeChoice::Base16); draft.values.theme_scheme = id.clone(); })) };
-        cards = cards.child(pick
-            .child(swatches)
-            .child(text(name).font(theme::small()).color(if broken { s.theme.muted } else { s.theme.text }).truncate().grow(1.0).min_w(0.0))
-            .child(text(note).font(theme::label()).color(s.theme.muted)));
-    }
-    cards
-}
+fn schemes(s: &State) -> El { crate::theme_menu::library(s) }
 
 /// The thin app-wide bar (`StatusBar.tsx`): the connection's own word, then either the shown
 /// room's name and turn state with its workspace, or the open chat's project folder, and the
@@ -254,6 +227,7 @@ pub fn ensure_library(s: &mut State) {
 pub fn apply(s: &mut State, tx: &mut rune::Tx) {
     let Some(values) = s.settings.draft.as_ref().map(|draft| draft.values.clone()) else { return; };
     s.appearance.theme = values.theme.clone();
+    s.appearance.theme_scheme = values.theme_scheme.clone();
     s.appearance.text_scale = values.text_scale.unwrap_or(1.0) as f32;
     s.appearance.sidebar_style = values.sidebar_style.clone();
     s.appearance.tool_style = values.tool_style.clone();

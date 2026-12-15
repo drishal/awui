@@ -153,6 +153,9 @@ mod feed;
 mod frames;
 mod icons;
 mod theme;
+mod theme_menu;
+#[cfg(test)]
+mod theme_menu_tests;
 mod toasts;
 mod ui;
 mod term;
@@ -1840,6 +1843,7 @@ impl State {
     }
 
     fn close_pops(&mut self) {
+        crate::theme_menu::close_menu(self);
         self.nav.harness_menu = false;
         self.nav.view_menu = false;
         self.nav.unified_options = false;
@@ -1859,7 +1863,7 @@ impl State {
 
     /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
     fn any_pop(&self) -> bool {
-        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some()
+        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some() || self.appearance.theme_menu
             || self.nav.harness_menu
             || self.nav.view_menu
             || self.nav.unified_options
@@ -3574,6 +3578,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => s.appearance.library_rx = None,
         }
+    }
+    if crate::theme_menu::poll(s, tx) {
+        changed = true;
     }
     if let Some(rx) = &s.mcp_rx {
         match rx.try_recv() {
