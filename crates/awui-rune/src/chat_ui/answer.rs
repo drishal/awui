@@ -98,7 +98,9 @@ fn opinion_card(s: &State, opinion: &awui_api::SecondOpinion) -> El {
     inner = inner.child(
         row().key(format!("second-opinion-head-{}", opinion.id)).w_full().gap(6.0).center_y()
             .child(icon("second-opinion-mark", icons::SPARK, 13.0, th.link))
-            .child(text("Second opinion").font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(th.text).truncate().min_w(0.0).shrink())
+            // The title never shrinks (the web's head wraps the route under it instead): the route
+            // gives way first, so "Second opinion" reads whole at 390 px while the route ellipsises.
+            .child(text("Second opinion").font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(th.text).truncate().min_w(0.0).shrink_by(0.0))
             // The route shrinks before Open chat loses its inset: a long harness pair ellipsizes
             // here rather than pushing the button onto the card's right border (390px).
             .child(text(format!("{} → {}", crate::second_opinion_ui::harness_name(s, &opinion.from), crate::second_opinion_ui::harness_name(s, &opinion.to))).font(theme::small()).color(th.muted).truncate().min_w(0.0).shrink())
