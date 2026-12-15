@@ -4852,6 +4852,45 @@ fn scene_tabs(s: &mut State, overflow: bool) {
     s.player.no_stream = true;
 }
 
+/// The tab strip's live marks in one row (CHAT-10b): a shown running tab, a background run, an
+/// asking tab with a Markdown-named title, a finished-while-away tab, a long idle title that must
+/// ellipsise inside its tab, and a pinned tab at the left. Harness hues come from the server's
+/// accent tokens, as the real panes carry them.
+fn scene_tabs_live(s: &mut State) {
+    let harness = |id: &str, name: &str, accent: &str| serde_json::from_value(serde_json::json!({"id": id, "displayName": name, "available": true, "accent": accent, "reason": None::<String>, "capabilities": {}})).expect("known harness fixture");
+    s.harnesses = vec![harness("fake", "Fake", "link"), harness("claude", "Claude", "thinking"), harness("pi", "Pi", "orange")];
+    let mut mk = |index: usize, harness: &str, title: &str, status: &str, pending: serde_json::Value| {
+        let native = format!("{harness}:tab-{index}");
+        s.adopt_native_session(session::Session::recorded("http://127.0.0.1:9", &format!("scene-live-{index}"), serde_json::json!({
+            "chatId": format!("scene-live-{index}"), "sessionId": native, "harnessId": harness, "title": title, "status": status,
+            "workspace": {"id": "ws", "name": "awui", "path": "/home/drishal/awui"}, "config": {}, "capabilities": {}, "items": [], "pending": pending
+        })));
+    };
+    mk(0, "fake", "Restore native tabs", "running", serde_json::json!([]));
+    mk(1, "claude", "Fix the cache key", "running", serde_json::json!([]));
+    mk(2, "pi", "**Bold** fix the `loop` bug", "running", serde_json::json!([{"id": "r1", "kind": "confirm"}]));
+    mk(3, "fake", "Close just one viewer", "idle", serde_json::json!([]));
+    mk(4, "pi", "A very long session title that must ellipsise inside the tab", "idle", serde_json::json!([]));
+    mk(5, "fake", "Pinned notes", "idle", serde_json::json!([]));
+    s.tab_lifecycle.pin(5);
+    s.sync_tab_projection();
+    let finished = s.tab_lifecycle.index_of("fake:tab-3").expect("the finished tab");
+    s.tab_lifecycle.state.tabs[finished].unread = Some(true);
+    let shown = s.tab_lifecycle.index_of("fake:tab-0").expect("the shown tab");
+    s.activate_tab(shown);
+    s.player.no_stream = true;
+}
+
+/// The strip mid-drag (CHAT-10b): the second tab lifted 250 px toward the third, which steps aside.
+fn scene_tabs_drag(s: &mut State) {
+    scene_tabs(s, false);
+    let rects: Vec<awui_view::tab_order::TabRect> = (0..6).map(|i| awui_view::tab_order::TabRect { left: i as f64 * 221.0, width: 220.0 }).collect();
+    let mut drag = awui_view::tab_order::TabDrag::begin(&rects, s.tab_lifecycle.state.tabs.len(), 1).expect("the second tab lifts");
+    drag.move_to(&s.tab_lifecycle.state.tabs, 250.0);
+    s.tab_controls.drag_keys = s.tab_lifecycle.state.tabs.iter().map(|tab| tab.key.clone()).collect();
+    s.tab_controls.drag = Some(drag);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let no_stream = args.iter().any(|a| a == "--no-stream");
@@ -5076,6 +5115,8 @@ fn main() {
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("tabs", |st| scene_tabs(st, false)),
             ("tabs-overflow", |st| scene_tabs(st, true)),
+            ("tabs-live", scene_tabs_live),
+            ("tabs-drag", scene_tabs_drag),
             ("tabs-base16", |s| {
                 scene_tabs(s, false);
                 s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {

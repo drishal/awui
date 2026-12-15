@@ -17,6 +17,9 @@ pub(crate) struct Controls {
     pub drag_keys: Vec<String>,
     /// The tab under the pointer, for the unread dot's swap with its ✕ (hover reveals the close).
     pub hover_tab: Option<usize>,
+    /// When the last lifted drag ended (app clock): a press landing within 100 ms of it is that
+    /// release's trailing click, not a fresh one, and activates nothing (see the drag's Up).
+    pub drag_ended_at: Option<f64>,
 }
 
 /// The tab chords the web answers anywhere (`shortcuts.ts`): Ctrl+[ / Ctrl+] step between the
@@ -344,7 +347,6 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
         .offset_motion(if lifted { Anim::INSTANT } else { theme::SPRING_CURVE.into() })
         .frame_motion(theme::SPRING_CURVE)
         .motion(theme::SPRING)
-        .on_press(move |s: &mut State| s.activate_tab(index))
         .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
             s.tab_controls.hover_tab = inside.then_some(index);
         })
@@ -354,6 +356,9 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
             // staying on it; plain arrows and Home/End only move focus (wrapping); Enter or Space
             // opens it; Delete/Backspace closes it (a pinned tab stays), focus landing where it stood.
             if key.key == rune::Key::Escape && s.tab_controls.drag.is_some() {
+                if s.tab_controls.drag.as_ref().is_some_and(|drag| drag.active) {
+                    s.tab_controls.drag_ended_at = Some(s.now);
+                }
                 s.tab_controls.drag = None;
                 s.tab_controls.drag_keys.clear();
                 tx.instant();
@@ -413,10 +418,12 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
     };
     surface = surface.child(el().key(format!("tab-mark-slot-{index}")).size(13.0, 13.0).center().child(mark_el));
     surface = surface.child(text(shown_title).font(theme::small()).color(if active || lifted { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
-    // The drag rides on the tab body itself, with its press (the header row's pattern): a press that
-    // lifts is the drag's, a press that does not is the tab's click. A press on the ✕ or the actions
-    // chevron (pressable children) keeps its own press and never starts a drag, as on the web.
-    if s.tab_lifecycle.state.tabs.len() > 1 {
+    // The drag rides on the tab body itself: a press that lifts is the drag's, a press that does
+    // not is the tab's click, activated by the drag's own release below. Activating there, not in a
+    // press handler, is what keeps a drag's release from activating the tab that lands under the
+    // pointer after the drop (the web swallows that trailing click explicitly). A press on the ✕
+    // or the actions chevron (pressable children) keeps its own press and never starts a drag.
+    {
         let start_rects = rects.clone();
         let drag_keys: Vec<String> = s.tab_lifecycle.state.tabs.iter().map(|tab| tab.key.clone()).collect();
         let from = index;
@@ -437,15 +444,28 @@ fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[
                 let stale = s.tab_controls.drag_keys != drag_keys;
                 let Some(drag) = s.tab_controls.drag.take() else { return };
                 s.tab_controls.drag_keys.clear();
-                if !drag.active {
-                    // A press that never lifted is the tab's click; its own activation runs.
-                    return;
-                }
                 if d.cancelled() || stale || drag.from != from {
                     // A cancelled or stale lift returns its tabs to rest at once, unsaved.
-                    tx.instant();
+                    if drag.active {
+                        s.tab_controls.drag_ended_at = Some(s.now);
+                        tx.instant();
+                    }
                     return;
                 }
+                if !drag.active {
+                    // A press that never lifted is this tab's click — unless it lands within 100 ms
+                    // of a lifted drag's end: that is the release's trailing click (some dispatch
+                    // paths deliver it as a fresh press on whatever tab the drop put under the
+                    // pointer), and the web swallows it outright. A human's next click is slower.
+                    if s.tab_controls.drag_ended_at.is_some_and(|ended| s.now - ended < 0.1) {
+                        s.tab_controls.drag_ended_at = None;
+                        return;
+                    }
+                    // A press that never lifted is this tab's click.
+                    s.activate_tab(from);
+                    return;
+                }
+                s.tab_controls.drag_ended_at = Some(s.now);
                 tx.animated();
                 if let Some((from, to)) = drag.finish() {
                     let shown = s.tab_lifecycle.state.tabs.get(s.active_tab).map(|tab| tab.key.clone());

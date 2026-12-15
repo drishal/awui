@@ -92,6 +92,45 @@ fn a_drag_reorders_steps_aside_and_saves_without_activating() {
 }
 
 #[test]
+fn a_gradual_drag_release_is_not_a_click_either() {
+    // A pointer that travels in steps (a real hand, the scripted-drag runner) must end the same
+    // way a jumped one does: the drop reorders, and no activation follows the release.
+    let mut rt = runtime(false);
+    let b = rect(&rt, "tab-1");
+    let (x, y) = centre(b);
+    rt.pointer_down(x, y);
+    for step in 1..=10 {
+        rt.pointer_move(x + step as f32 * 25.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 250.0, y);
+    settle(&mut rt, 6);
+    assert_eq!(order(&rt), ["fake:a", "fake:c", "fake:b", "fake:d"], "the gradual drag still drops at c");
+    assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:a", "its release activates nothing");
+    // Past the trailing-click window (100 ms), the next real click activates as usual.
+    settle(&mut rt, 18);
+    rt.click("tab-3");
+    settle(&mut rt, 4);
+    assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:d", "a genuine click after the drag still lands");
+}
+
+#[test]
+fn a_slow_travel_drag_release_is_not_a_click_either() {
+    let mut rt = runtime(false);
+    let b = rect(&rt, "tab-1");
+    let (x, y) = centre(b);
+    rt.pointer_down(x, y);
+    for step in 1..=25 {
+        rt.pointer_move(x + step as f32 * 10.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 250.0, y);
+    settle(&mut rt, 6);
+    assert_eq!(order(&rt), ["fake:a", "fake:c", "fake:b", "fake:d"]);
+    assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:a", "a slow release activates nothing");
+}
+
+#[test]
 fn a_short_press_is_a_click_not_a_drag() {
     let mut rt = runtime(false);
     let c = rect(&rt, "tab-2");
