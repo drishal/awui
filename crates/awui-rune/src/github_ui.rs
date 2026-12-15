@@ -154,7 +154,7 @@ pub fn sample() -> (GithubStatus, GithubView) {
     let pr: PullRequestRef = serde_json::from_value(serde_json::json!({ "number": 412, "url": "https://github.com/drishal/awui/pull/412", "title": "Port the Rune panes", "state": "OPEN", "isDraft": false }))
         .expect("a sample pull request");
     let checks: Vec<awui_api::GithubCheck> = serde_json::from_value(serde_json::json!([
-        { "name": "typecheck", "state": "pass" }, { "name": "e2e (shard 3)", "state": "fail" }, { "name": "unit", "state": "pending" }
+        { "name": "typecheck", "state": "pass" }, { "name": "e2e (shard 3)", "state": "fail", "link": "https://github.com/drishal/awui/actions/runs/7" }, { "name": "unit", "state": "pending" }
     ]))
     .expect("sample checks");
     let view = GithubView::from_responses(&status, Some(&pr), &checks, true);
@@ -322,18 +322,37 @@ fn body(s: &State) -> El {
                 CheckState::Pending => t.warn,
                 CheckState::Skipped => t.muted,
             };
-            rows.push(
-                row()
-                    .key(format!("check-{i}"))
-                    .w_full()
-                    .h(32.0)
-                    .px(14.0)
-                    .gap(10.0)
-                    .center_y()
-                    .child(el().size(8.0, 8.0).radius(4.0).fill(ink))
-                    .child(text(c.name.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0))
-                    .child(text(c.detail.clone()).font(theme::label()).color(ink)),
-            );
+            let mut line = row()
+                .key(format!("check-{i}"))
+                .w_full()
+                .h(32.0)
+                .px(14.0)
+                .gap(10.0)
+                .center_y()
+                .child(el().size(8.0, 8.0).radius(4.0).fill(ink))
+                .child(text(c.name.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0))
+                .child(text(c.detail.clone()).font(theme::label()).color(ink));
+            // The web's per-check "View" link (GitHubPanel.tsx): only an http(s) page opens, as a web link does.
+            if let Some(link) = c.link.as_deref().filter(|link| link.starts_with("http://") || link.starts_with("https://")) {
+                let url = link.to_string();
+                line = line.child(
+                    text("View")
+                        .key(format!("check-view-{i}"))
+                        .role("button")
+                        .label(format!("View the {} check", c.name))
+                        .focusable(true)
+                        .font(theme::small())
+                        .color(t.link)
+                        .hover(t.hover())
+                        .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+                            if let Err(error) = tx.open_url(&url) {
+                                let now = st.now;
+                                st.toasts.push("open-link-failed", &format!("Could not open the link: {error}"), crate::toasts::Kind::Danger, now);
+                            }
+                        }),
+                );
+            }
+            rows.push(line);
         }
         rows.push(el().h(6.0));
         column = column.child(card(t, "github-checks", rows));

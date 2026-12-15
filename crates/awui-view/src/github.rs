@@ -30,6 +30,8 @@ pub struct CheckView {
     pub state: CheckState,
     /// The server's exact state word, not a substituted status. Unrecognized values remain drawable.
     pub detail: String,
+    /// The check run's page on the host (`gh`'s link), when the server reported one; the panel's per-check "View" link.
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +71,7 @@ impl GithubView {
                 // Unknown future words stay pending instead of being claimed as passes.
                 CheckState::Pending
             };
-            CheckView { name: check.name.clone(), state, detail }
+            CheckView { name: check.name.clone(), state, detail, link: check.link.clone().filter(|link| !link.is_empty()) }
         }).collect();
         // Only failures move; the relative order of every group is the server's own order.
         checks.sort_by_key(|check| check.state != CheckState::Fail);
@@ -156,7 +158,10 @@ mod tests {
         assert_eq!(view.summary, "2 passed, 2 failing");
         assert_eq!(view.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(), ["lint", "e2e", "tests", "docs", "beta"]);
         assert_eq!(view.checks[0].state, CheckState::Fail);
-        assert_eq!(view.checks[4], CheckView { name: "beta".into(), state: CheckState::Pass, detail: "SUCCESS".into() });
+        assert_eq!(view.checks[4], CheckView { name: "beta".into(), state: CheckState::Pass, detail: "SUCCESS".into(), link: None });
+        // The one check `gh` linked carries its page; the rest stay linkless.
+        assert_eq!(view.checks[2].link.as_deref(), Some("https://github.com/example/repo/actions/42"));
+        assert_eq!(view.checks[0].link, None);
         assert_eq!(view.pr.unwrap(), PrView { number: Some(42), title: "Audit".into(), state: "draft".into(), draft: true, url: "https://github.com/example/repo/pull/42".into() });
         assert_eq!((view.remote_ahead, view.remote_behind), (2, 1));
         assert!(view.can_push && view.can_create_pr);
@@ -190,7 +195,7 @@ mod tests {
         let status = GithubStatus { available: true, branch: Some("main".into()), remote_url: Some("https://github.com/example/repo".into()), ..Default::default() };
         let view = GithubView::from_responses(&status, None, &skipped.checks, true).with_remote_refusal("no_github_remote: no remote".into());
         assert_eq!(view.summary, "0 passed, 2 failing");
-        assert_eq!(view.checks[2], CheckView { name: "optional".into(), state: CheckState::Skipped, detail: "skipped".into() });
+        assert_eq!(view.checks[2], CheckView { name: "optional".into(), state: CheckState::Skipped, detail: "skipped".into(), link: None });
         assert_eq!(view.checks[1].detail, "START_UP_ERROR");
         assert!(view.can_push && !view.can_create_pr);
         assert_eq!(view.pr, None);
