@@ -14,28 +14,48 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-/// What a row does when it runs.
-#[derive(Clone, Copy)]
+/// What a row does when it runs. Every variant is wired to a real action; rows whose action
+/// only applies sometimes (Stop while idle, Undo with no undo standing) are filtered out of
+/// `matches` instead of drawing dead.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     NewChat,
-    ToggleContext,
     Stop,
-    Review,
-    Usage,
-    GitHub,
-    Terminal,
-    Settings,
-    Shortcuts,
-    Find,
     Rename,
+    ChatLink,
+    Compact,
+    Review,
+    Timeline,
+    Find,
+    Handoff,
+    CloseChat,
+    Beside,
+    Document,
+    Worktrees,
+    Terminal,
+    GitHub,
     /// One prompt run by several agents, each in its own worktree.
     Compare,
     Races,
-    Compact,
+    SearchProject,
+    BrowseSessions,
+    ChooseFolder,
+    SavedPrompts,
+    Routines,
+    NewRoom,
+    OpenTeam,
+    ToggleContext,
+    Usage,
+    HeaderReset,
+    Settings,
+    Shortcuts,
+    Reopen,
+    UndoMark,
+    PinTab,
+    Pair,
     /// Flip between the light and dark scheme.
     Scheme,
-    /// Not wired to a pane yet: the row exists so the list reads as the web's, and running it only closes the palette.
-    Nothing,
+    ManageThemes,
 }
 
 /// One command: its id, label, glyph, the second line, the shortcut's keys, and the section it sits in.
@@ -48,23 +68,46 @@ pub struct Item {
     pub act: Act,
 }
 
-/// The three sections are the list's spine (`the chat`, `its work`, `the app`), as in the web.
+/// The list's spine in the web's order and section names (`paletteItems` in App.tsx): the
+/// chat you are in, the work around it, then the app. Web rows with no Rune action behind them
+/// (a new tab as its own entry, restart, export, reload, per-model rows) are not drawn here;
+/// `matches` hides the rows whose moment has not come (Stop while idle, Undo with no undo).
 pub const ITEMS: &[Item] = &[
-    Item { label: "New chat", glyph: icons::PLUS, detail: "Start a chat in this project", keys: &["Ctrl", "N"], section: "This chat", act: Act::NewChat },
-    Item { label: "Stop", glyph: icons::STOP, detail: "Stop the running agent", keys: &["Esc"], section: "This chat", act: Act::Stop },
-    Item { label: "Rename", glyph: icons::EDIT, detail: "Give it a new title", keys: &[], section: "This chat", act: Act::Rename },
-    Item { label: "Compact", glyph: icons::QUEUE, detail: "Free context for a longer run", keys: &[], section: "This chat", act: Act::Compact },
-    Item { label: "Find in chat", glyph: icons::SEARCH, detail: "Find text inside this chat", keys: &["Ctrl", "F"], section: "This chat", act: Act::Find },
-    Item { label: "Review changes", glyph: icons::FILE, detail: "Inspect files changed in this chat", keys: &[], section: "Its work", act: Act::Review },
-    Item { label: "Open a terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Its work", act: Act::Terminal },
-    Item { label: "Pull request", glyph: icons::FORK, detail: "Inspect or create a pull request", keys: &[], section: "Its work", act: Act::GitHub },
-    Item { label: "Compare agents", glyph: icons::SWAP, detail: "Compare isolated agent runs", keys: &[], section: "Its work", act: Act::Compare },
-    Item { label: "Races", glyph: icons::FLASK, detail: "Review comparisons, pick a winner, clean up", keys: &[], section: "Its work", act: Act::Races },
-    Item { label: "Active work", glyph: icons::SIDEBAR, detail: "Fold or open the context panel", keys: &[], section: "The app", act: Act::ToggleContext },
-    Item { label: "Usage", glyph: icons::GAUGE, detail: "Inspect context and model usage", keys: &[], section: "The app", act: Act::Usage },
-    Item { label: "Settings", glyph: icons::SETTINGS, detail: "Edit server and device settings", keys: &["Ctrl", ","], section: "The app", act: Act::Settings },
-    Item { label: "Shortcuts", glyph: icons::MENU, detail: "Show every keyboard shortcut", keys: &["Ctrl", "/"], section: "The app", act: Act::Shortcuts },
-    Item { label: "Themes", glyph: icons::PALETTE, detail: "Switch between the light and dark scheme", keys: &[], section: "The app", act: Act::Scheme },
+    Item { label: "New chat", glyph: icons::PLUS, detail: "Start a chat in this project", keys: &["Ctrl", "N"], section: "Chat", act: Act::NewChat },
+    Item { label: "Stop", glyph: icons::STOP, detail: "Stop the running agent", keys: &["Esc"], section: "Chat", act: Act::Stop },
+    Item { label: "Rename chat", glyph: icons::EDIT, detail: "Give it a new title", keys: &[], section: "Chat", act: Act::Rename },
+    Item { label: "Copy chat link", glyph: icons::LINK, detail: "A link that reopens this chat", keys: &[], section: "Chat", act: Act::ChatLink },
+    Item { label: "Compact context", glyph: icons::QUEUE, detail: "Free context for a longer run", keys: &[], section: "Chat", act: Act::Compact },
+    Item { label: "Review changes", glyph: icons::FILE, detail: "Inspect files changed in this chat", keys: &[], section: "Chat", act: Act::Review },
+    Item { label: "File timeline", glyph: icons::CLOCK, detail: "Browse file snapshots by turn", keys: &[], section: "Chat", act: Act::Timeline },
+    Item { label: "Find in this chat", glyph: icons::SEARCH, detail: "Find text inside this chat", keys: &["Ctrl", "F"], section: "Chat", act: Act::Find },
+    Item { label: "Hand off", glyph: icons::SWAP, detail: "Continue in another harness, with a briefing", keys: &[], section: "Chat", act: Act::Handoff },
+    Item { label: "Close chat", glyph: icons::X, detail: "Close this chat tab", keys: &[], section: "Chat", act: Act::CloseChat },
+    Item { label: "Open a chat beside this one", glyph: icons::SPLIT, detail: "split", keys: &[], section: "Chat", act: Act::Beside },
+    Item { label: "Read a project document", glyph: icons::FILE, detail: "Open a project document beside the chat", keys: &[], section: "Work", act: Act::Document },
+    Item { label: "Worktrees…", glyph: icons::BRANCH, detail: "Manage isolated Git checkouts", keys: &[], section: "Work", act: Act::Worktrees },
+    Item { label: "Terminal", glyph: icons::TERMINAL, detail: "Open a terminal in this project", keys: &[], section: "Work", act: Act::Terminal },
+    Item { label: "GitHub and pull requests…", glyph: icons::FORK, detail: "Inspect or create a pull request", keys: &[], section: "Work", act: Act::GitHub },
+    Item { label: "Compare agents in isolated worktrees…", glyph: icons::SWAP, detail: "Compare isolated agent runs", keys: &[], section: "Work", act: Act::Compare },
+    Item { label: "Races: compare a prompt's results…", glyph: icons::FLASK, detail: "Inspect project comparisons", keys: &[], section: "Work", act: Act::Races },
+    Item { label: "Search in project", glyph: icons::SEARCH, detail: "Search files in this project", keys: &["Ctrl", "Shift", "F"], section: "Work", act: Act::SearchProject },
+    Item { label: "Browse sessions", glyph: icons::MESSAGE_PLUS, detail: "Search chats across projects", keys: &["Ctrl", "Shift", "H"], section: "Work", act: Act::BrowseSessions },
+    Item { label: "Choose project folder…", glyph: icons::FOLDER, detail: "Start a chat in another folder", keys: &[], section: "Work", act: Act::ChooseFolder },
+    Item { label: "Saved prompts…", glyph: icons::STASH, detail: "Browse saved prompts", keys: &["#"], section: "Work", act: Act::SavedPrompts },
+    Item { label: "Routines…", glyph: icons::CLOCK, detail: "Schedule recurring prompts", keys: &[], section: "Work", act: Act::Routines },
+    Item { label: "New room", glyph: icons::AGENTS, detail: "Create a room of bots", keys: &[], section: "Work", act: Act::NewRoom },
+    Item { label: "Open Team", glyph: icons::AGENTS, detail: "bots, their threads, rooms", keys: &[], section: "Work", act: Act::OpenTeam },
+    Item { label: "Active work", glyph: icons::SIDEBAR, detail: "Fold or open the context panel", keys: &[], section: "App", act: Act::ToggleContext },
+    Item { label: "Usage across chats", glyph: icons::GAUGE, detail: "Inspect context and model usage", keys: &[], section: "App", act: Act::Usage },
+    Item { label: "Reset the header's icon order", glyph: icons::REFRESH, detail: "Put the header icons back in their default order", keys: &[], section: "App", act: Act::HeaderReset },
+    Item { label: "Settings", glyph: icons::SETTINGS, detail: "Edit server and device settings", keys: &["Ctrl", ","], section: "App", act: Act::Settings },
+    Item { label: "Keyboard shortcuts", glyph: icons::MENU, detail: "Show every keyboard shortcut", keys: &["Ctrl", "/"], section: "App", act: Act::Shortcuts },
+    Item { label: "Reopen closed tab", glyph: icons::UNDO, detail: "Reopen a recently closed chat", keys: &[], section: "App", act: Act::Reopen },
+    Item { label: "Undo the last change", glyph: icons::UNDO, detail: "Undo a pin, archive, or snooze", keys: &["Ctrl", "Z"], section: "App", act: Act::UndoMark },
+    Item { label: "Pin tab", glyph: icons::PIN, detail: "Pin this tab", keys: &[], section: "App", act: Act::PinTab },
+    Item { label: "Pair a phone", glyph: icons::SCREEN, detail: "Pair another device", keys: &[], section: "App", act: Act::Pair },
+    Item { label: "Themes", glyph: icons::PALETTE, detail: "Switch between the light and dark scheme", keys: &[], section: "App", act: Act::Scheme },
+    Item { label: "Manage themes…", glyph: icons::PALETTE, detail: "upload, make, edit", keys: &[], section: "App", act: Act::ManageThemes },
 ];
 
 /// The items a query keeps, best first, by the web's own ranking (`palette.ts`, ported: label start, word start, label
@@ -77,20 +120,59 @@ pub fn session_matches(s: &State) -> Vec<usize> {
     s.rows.iter().enumerate().filter(|(_, row)| format!("{} {} {}", row.title, row.subtitle, row.harness).to_lowercase().contains(&query)).take(12).map(|(index, _)| index).collect()
 }
 
-pub fn len(s: &State) -> usize { matches(&s.palette.text).len() + session_matches(s).len() }
+pub fn len(s: &State) -> usize { matches(s, &s.palette.text).len() + session_matches(s).len() }
 
-pub fn matches(query: &str) -> Vec<usize> {
+/// Whether a row's moment has come: Stop only while a run is going (the web draws it only
+/// then), Undo only while its card stands, Pin only on an unpinned tab, the header reset only
+/// once the order was dragged, Reopen only with a closed tab waiting.
+fn visible(s: &State, act: Act) -> bool {
+    match act {
+        Act::Stop => s.working || s.turns.iter().any(|turn| turn.running),
+        Act::UndoMark => s.toasts.undo_front_id().is_some(),
+        Act::PinTab => s.tab_lifecycle.state.tabs.get(s.active_tab).is_some_and(|tab| tab.pinned != Some(true)),
+        Act::CloseChat => !s.tabs.is_empty() || s.session.is_some(),
+        Act::HeaderReset => !matches!(s.prefs.value("headerOrder"), serde_json::Value::Null),
+        Act::Reopen => s.tab_lifecycle.has_closed_tab(),
+        _ => true,
+    }
+}
+
+pub fn matches(s: &State, query: &str) -> Vec<usize> {
     let items = ITEMS
         .iter()
         .enumerate()
+        .filter(|(_, item)| visible(s, item.act))
         .map(|(i, it)| awui_view::palette::PaletteItem { id: i.to_string(), section: it.section.into(), label: it.label.into(), hint: Some(it.detail.into()), ..Default::default() })
         .collect::<Vec<_>>();
     awui_view::palette::rank_items(&items, query, ITEMS.len()).into_iter().filter_map(|item| item.id.parse().ok()).collect()
 }
 
+/// `encodeURIComponent` (`chat-link.ts`): unreserved marks stay, everything else is
+/// percent-encoded by UTF-8 byte.
+fn encode_component(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    for &byte in key.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The URL a copied chat link opens (`chatLink` in chat-link.ts): the origin plus the chat's
+/// hash key, its native session id when it has one, else its chat id.
+fn chat_link(s: &State) -> Option<String> {
+    let base = s.base.as_ref()?;
+    let session = s.session.as_ref()?;
+    let key = session.value.get("sessionId").and_then(serde_json::Value::as_str).map(str::to_string).unwrap_or_else(|| session.chat_id.clone());
+    Some(format!("{}/#chat={}", base.trim_end_matches('/'), encode_component(&key)))
+}
+
 /// Run the row at `index` of the current matches, then close.
 fn choice(s: &State, position: usize) -> Option<Result<usize, usize>> {
-    let commands = matches(&s.palette.text);
+    let commands = matches(s, &s.palette.text);
     if position < commands.len() { Some(Ok(commands[position])) } else { session_matches(s).get(position - commands.len()).copied().map(Err) }
 }
 
@@ -104,28 +186,65 @@ pub fn run(s: &mut State, index: usize) {
 }
 
 fn run_command(s: &mut State, index: usize) {
-    let found = matches(&s.palette.text);
+    let found = matches(s, &s.palette.text);
     if let Some(&i) = found.get(index.min(found.len().saturating_sub(1))) {
         match ITEMS[i].act {
             Act::NewChat => s.show_start(),
-            Act::ToggleContext => s.ctx_open = !s.ctx_open,
             Act::Stop => s.stop_run(),
-            Act::Review => s.open_review(),
-            Act::Usage => s.open_usage(),
-            Act::GitHub => s.open_github(),
-            Act::Terminal => s.open_terminal(),
-            Act::Settings => s.open_settings(),
-            Act::Shortcuts => crate::shortcuts_ui::open(s),
-            Act::Find => crate::find_ui::open(s),
             Act::Rename => crate::rename_ui::open(s),
+            Act::ChatLink => {
+                if let Some(link) = chat_link(s) {
+                    s.pending_copy = Some(link);
+                    s.copy_label = Some("Copied chat link".into());
+                }
+            }
+            Act::Compact => s.compact_chat(),
+            Act::Review => s.open_review(),
+            Act::Timeline => s.open_file_timeline(false),
+            Act::Find => crate::find_ui::open(s),
+            Act::Handoff => s.open_handoff_menu(),
+            Act::CloseChat => {
+                let at = s.active_tab;
+                s.close_tab(at);
+            }
+            Act::Beside => crate::open_beside(s),
+            Act::Document => s.toggle_file(),
+            Act::Worktrees => crate::worktree_ui::open(s),
+            Act::Terminal => s.open_terminal(),
+            Act::GitHub => s.open_github(),
             Act::Compare => s.open_compare(),
             Act::Races => s.open_race(None),
-            Act::Compact => s.compact_chat(),
+            Act::SearchProject => crate::project_search_ui::open(s),
+            Act::BrowseSessions => crate::browse_ui::open(s),
+            Act::ChooseFolder => s.show_start(),
+            Act::SavedPrompts => crate::prompt_ui::open(s, None),
+            Act::Routines => crate::routines_ui::open(s),
+            Act::NewRoom => crate::room_ui::new_room(s),
+            Act::OpenTeam => crate::team_ui::open_sidebar(s),
+            Act::ToggleContext => s.ctx_open = !s.ctx_open,
+            Act::Usage => s.open_usage(),
+            Act::HeaderReset => s.prefs.remove("headerOrder"),
+            Act::Settings => s.open_settings(),
+            Act::Shortcuts => crate::shortcuts_ui::open(s),
+            Act::Reopen => s.reopen_closed_tab(),
+            Act::UndoMark => {
+                crate::toasts::run_front_undo(s);
+            }
+            Act::PinTab => {
+                let shown = s.tab_lifecycle.state.tabs.get(s.active_tab).map(|tab| tab.key.clone());
+                s.tab_lifecycle.pin(s.active_tab);
+                if let Some(at) = shown.and_then(|key| s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key)) {
+                    s.tab_lifecycle.select_index(at);
+                }
+                s.sync_tab_projection();
+                s.tab_lifecycle.save(&mut s.prefs);
+            }
+            Act::Pair => crate::pairing_ui::open(s),
             Act::Scheme => {
                 let light = !s.settings.light;
                 s.set_scheme(light);
             }
-            Act::Nothing => {}
+            Act::ManageThemes => s.open_settings(),
         }
     }
     close(s);
@@ -215,7 +334,7 @@ fn section_head(label: &str, t: &Theme, first: bool) -> El {
 /// The whole overlay: the dim, and the card centred 96 px down.
 pub fn palette(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
-    let found = matches(&s.palette.text);
+    let found = matches(s, &s.palette.text);
     let sel = s.palette_sel.min((found.len() + len(s)).saturating_sub(1));
 
     let field = TextInput::new(&s.palette)
@@ -269,9 +388,12 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         }
     }
 
+    // The web's card is 600px (`banners-dialogs.css`), but never wider than the window minus
+    // its gutters: at phone widths a fixed 600px card ran off both edges.
+    let card_w = (window.0 - 24.0).clamp(200.0, 600.0);
     let card = col()
         .key("palette-card")
-        .w(600.0)
+        .w(card_w)
         .max_h(560.0)
         .radius(12.0)
         .clip_rounded(12.0)
@@ -302,21 +424,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_query_keeps_every_item_in_order() {
-        assert_eq!(matches("  "), (0..ITEMS.len()).collect::<Vec<_>>());
+    fn empty_query_keeps_every_visible_item_in_order() {
+        let s = State::new();
+        let want: Vec<usize> = ITEMS.iter().enumerate().filter(|(_, item)| visible(&s, item.act)).map(|(i, _)| i).collect();
+        assert_eq!(matches(&s, "  "), want);
+    }
+
+    #[test]
+    fn rows_wait_for_their_moment() {
+        let mut s = State::new();
+        s.tabs.clear();
+        let labels = |s: &State| matches(s, "").iter().map(|&i| ITEMS[i].label).collect::<Vec<_>>();
+        // Idle, no undo standing, no tabs, default header order: those rows are not drawn.
+        let drawn = labels(&s);
+        for absent in ["Stop", "Undo the last change", "Pin tab", "Close chat", "Reset the header's icon order", "Reopen closed tab"] {
+            assert!(!drawn.contains(&absent), "{absent} waits for its moment");
+        }
+        // The web's three sections stand, in order, with the Document and Hand off rows in them.
+        let sections: Vec<&str> = {
+            let mut seen: Vec<&str> = Vec::new();
+            for item in ITEMS.iter().filter(|item| drawn.contains(&item.label)) {
+                if seen.last() != Some(&item.section) {
+                    seen.push(item.section);
+                }
+            }
+            seen
+        };
+        assert_eq!(sections, ["Chat", "Work", "App"]);
+        assert!(drawn.contains(&"Read a project document") && drawn.contains(&"Hand off"));
+        // A run going and an undo standing bring their rows back.
+        s.working = true;
+        s.toasts.push_with_action("undo", "Pinned “Demo”", "Undo", 0.0, |_s| {});
+        s.prefs.set_value("headerOrder", serde_json::json!(["menu"]));
+        let drawn = labels(&s);
+        assert!(drawn.contains(&"Stop") && drawn.contains(&"Undo the last change") && drawn.contains(&"Reset the header's icon order"));
     }
 
     #[test]
     fn a_label_that_starts_with_the_query_outranks_a_detail_that_contains_it() {
+        let s = State::new();
         // "terminal" opens the Terminal row (label starts with it) before any row whose detail mentions it.
-        let found = matches("open a");
-        assert_eq!(ITEMS[found[0]].label, "Open a terminal");
-        let found = matches("usage");
-        assert_eq!(ITEMS[found[0]].label, "Usage");
+        let found = matches(&s, "terminal");
+        assert_eq!(ITEMS[found[0]].label, "Terminal");
+        let found = matches(&s, "usage");
+        assert_eq!(ITEMS[found[0]].label, "Usage across chats");
     }
 
     #[test]
     fn nothing_matches_gives_an_empty_list() {
-        assert!(matches("zzzz-no-such-thing").is_empty());
+        assert!(matches(&State::new(), "zzzz-no-such-thing").is_empty());
+    }
+
+    #[test]
+    fn a_chat_link_encodes_its_key_like_the_web() {
+        assert_eq!(encode_component("fake:session-a"), "fake%3Asession-a");
+        assert_eq!(encode_component("a b/c?d"), "a%20b%2Fc%3Fd");
+        let mut s = State::new();
+        s.base = Some("http://127.0.0.1:4783/".into());
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:4783", "chat-1", serde_json::json!({"sessionId": "fake:session-a"})));
+        assert_eq!(chat_link(&s).as_deref(), Some("http://127.0.0.1:4783/#chat=fake%3Asession-a"));
     }
 }
