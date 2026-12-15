@@ -359,6 +359,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.nav.view_menu { layer.push(crate::classic_sidebar::view_menu(s)); }
     if let Some(index) = s.nav.row_menu { layer.push(crate::browse_ui::row_actions(s, index)); }
     if let Some(card) = crate::browse_ui::preview(s) { layer.push(card); }
+    if let Some(card) = crate::file_preview_ui::preview(s) { layer.push(card); }
     crate::toasts::stack(s, &mut layer);
     // Under every open popover, a clear sheet the size of the window: a press anywhere outside the popover closes it.
     if s.start.menu.is_some() {

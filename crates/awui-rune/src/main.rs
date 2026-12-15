@@ -91,6 +91,8 @@ mod request_keys_tests;
 #[cfg(test)]
 mod file_viewer_tests;
 #[cfg(test)]
+mod file_preview_tests;
+#[cfg(test)]
 mod project_search_tests;
 #[cfg(test)]
 mod line_mark_tests;
@@ -175,6 +177,7 @@ mod sidebar_ui;
 #[path = "sidebar_unified.rs"]
 mod unified_sidebar;
 mod code_ui;
+mod file_preview_ui;
 mod inbox;
 mod prefs;
 mod feed;
@@ -664,6 +667,7 @@ struct State {
     file_request_chat: Option<String>,
     /// The viewer's Go to file search, Code/Preview toggle and image fetch.
     file_viewer: code_ui::ViewerState,
+    file_preview: file_preview_ui::FilePreviewState,
     project_files: Option<Vec<String>>,
     files_rx: Option<std::sync::mpsc::Receiver<(u64, Option<Vec<String>>)>>,
     files_request: u64,
@@ -964,6 +968,7 @@ impl State {
             file_rx: None,
             file_request_chat: None,
             file_viewer: code_ui::ViewerState::default(),
+            file_preview: file_preview_ui::FilePreviewState::default(),
             project_files: None,
             files_rx: None,
             files_request: 0,
@@ -3489,6 +3494,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= code_ui::poll_viewer(s, tx);
+    changed |= file_preview_ui::poll(s, tx);
 
     if let Some(rx) = &s.term_rx {
         match rx.try_recv() {
@@ -5821,6 +5827,9 @@ fn main() {
             ("file-marked", code_ui::scene_marked),
             ("file-marked-dark", |s| { code_ui::scene_marked(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("file-marked-light", |s| { code_ui::scene_marked(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("file-hover", file_preview_ui::scene),
+            ("file-hover-dark", |s| { file_preview_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("file-hover-light", |s| { file_preview_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("file-goto-dark2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("file-goto-light2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("project-search-dark", |s| { crate::project_search_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
