@@ -68,6 +68,8 @@ mod classic_identity_proof;
 #[cfg(test)]
 mod header_tools_tests;
 #[cfg(test)]
+mod header_identity_tests;
+#[cfg(test)]
 mod request_keys_tests;
 #[cfg(test)]
 mod file_viewer_tests;
@@ -89,6 +91,7 @@ mod job_tests;
 mod fixture;
 mod diff_ui;
 mod header_tools;
+mod header_ui;
 #[cfg(test)]
 mod layout_rail_tests;
 #[cfg(test)]
@@ -4584,6 +4587,45 @@ fn scene_header_order_phone(s: &mut State) {
     s.tabs = vec!["Tabs".into()];
     s.sidebar_pref = Some(false);
 }
+/// A chat whose header carries every identity fact (`header_ui`): a bot thread with memory, a
+/// delegating parent, the agent's own blocked line, three devices, and a compaction in flight.
+fn scene_header_identity(s: &mut State) {
+    scene_header_order(s);
+    if let Some(session) = s.session.as_mut() {
+        session.value["status"] = serde_json::json!("compacting");
+        session.value["viewers"] = serde_json::json!(3);
+        session.value["lineage"] = serde_json::json!({"kind": "delegate", "taskId": "t1", "parentChatId": "parent-1", "parentTitle": "Fix the queue", "depth": 1});
+    }
+    s.tabs = vec!["Header identity, compaction in flight".into()];
+    // Closed, so the same scene at a phone width draws the chat (and its second header line),
+    // not the drawer over it.
+    s.sidebar_pref = Some(false);
+    let mut detail = awui_view::session_groups::ProjectSession::default();
+    detail.bot = Some("atlas".into());
+    detail.agent_status = Some(awui_view::session_groups::AgentStatusLine { state: awui_view::session_groups::AgentStatusState::Blocked, comment: "waiting on CI".into(), at: 1 });
+    s.rows = vec![crate::feed::Row {
+        title: "Header identity".into(),
+        subtitle: String::new(),
+        time: String::new(),
+        state: crate::feed::RowState::Idle,
+        harness: "fake".into(),
+        id: "fake:header-id".into(),
+        live_chat: Some("header-order".into()),
+        workspace: "ws".into(),
+        harness_id: "fake".into(),
+        handover: false,
+        computer: None,
+        detail: Some(detail),
+    }];
+    s.team.bots = Some(vec![awui_view::session_groups::BotProfile {
+        id: "atlas".into(),
+        name: "Atlas".into(),
+        accent: Some("ok".into()),
+        memory_enabled: Some(true),
+        memory_bytes: Some(2048),
+        ..Default::default()
+    }]);
+}
 fn scene_handover(s: &mut State) {
     s.handover.pick = Some(awui_view::session_groups::ProjectSession { title: "Recorded terminal handover".into(), id: "fake/session".into(), ..Default::default() });
     s.handover.command = Some("pi --session '/workspace/project/session.jsonl'".into());
@@ -5325,6 +5367,7 @@ fn main() {
             ("header-order", scene_header_order),
             ("header-order-stored", scene_header_order_stored),
             ("header-order-phone", scene_header_order_phone),
+            ("header-identity", scene_header_identity),
             ("more", |s| s.more_open = true),
             ("more-narrow", |s| {
                 s.load_fixture("showcase");

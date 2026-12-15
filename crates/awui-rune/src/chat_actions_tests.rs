@@ -87,10 +87,14 @@ fn the_header_crumb_never_reaches_the_review_chip_at_phone_widths() {
         let mut rt = runtime_with_snapshot_size(json!({}), (width, 800.0));
         rt.update(|s, _tx| s.tabs = vec!["A very long session title that keeps going and going".into()]);
         settle(&mut rt, 20);
-        let crumb_right = rect_right(&rt, "breadcrumb");
-        let review_left = rect_left(&rt, "review-chip");
-        assert!(crumb_right > 0.0 && review_left.is_finite(), "at {width}px the crumb and Review chip draw");
-        assert!(crumb_right <= review_left + 0.5, "at {width}px the crumb ends at {crumb_right} before Review starts at {review_left}");
+        // The phone header is two lines now: the title and Review share the first, the crumb
+        // and its facts the second. The crumb must still never reach the Review chip's box.
+        let grab = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect);
+        let (Some(crumb), Some(review)) = (grab("breadcrumb"), grab("review-chip")) else {
+            panic!("at {width}px the crumb and Review chip draw");
+        };
+        let disjoint = crumb[0] + crumb[2] <= review[0] + 0.5 || review[0] + review[2] <= crumb[0] + 0.5 || crumb[1] + crumb[3] <= review[1] + 0.5 || review[1] + review[3] <= crumb[1] + 0.5;
+        assert!(disjoint, "at {width}px the crumb {crumb:?} never reaches Review {review:?}");
     }
 }
 
