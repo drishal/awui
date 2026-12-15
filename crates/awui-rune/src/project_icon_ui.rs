@@ -316,7 +316,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let home = std::env::var("HOME").unwrap_or_default();
     let path = awui_view::project_path::short_path(&workspace.path, &home, 48.0);
 
-    let mut body = col().key("project-icon-body").w_full().px(20.0).pb(20.0).gap(14.0);
+    let mut body = col().key("project-icon-body").w_full().px(20.0).pt(12.0).pb(20.0).gap(14.0);
     body = body.child(
         row()
             .key("project-icon-preview")

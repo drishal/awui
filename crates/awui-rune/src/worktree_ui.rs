@@ -415,7 +415,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
     let workspace_name = s.worktree.workspace.as_ref().map(|w| w.name.clone()).unwrap_or_default();
     let width = (window.0 - 48.0).min(640.0).max(300.0);
-    let mut body = col().key("worktree-body").w_full().max_h((window.1 - 120.0).max(300.0)).scroll(rune::ScrollSpec { stick_bottom: false }).px(20.0).pb(20.0).gap(12.0);
+    let mut body = col().key("worktree-body").w_full().max_h((window.1 - 120.0).max(300.0)).scroll(rune::ScrollSpec { stick_bottom: false }).px(20.0).pt(12.0).pb(20.0).gap(12.0);
     body = body.child(text("Each chat runs in its own checkout. Nothing is deleted unless you choose Prune on a clean managed tree.").font(theme::small()).color(t.muted).wrap());
     if let Some(error) = &s.worktree.error {
         body = body.child(text(error.clone()).key("worktree-error").font(theme::small()).color(t.danger).wrap());
