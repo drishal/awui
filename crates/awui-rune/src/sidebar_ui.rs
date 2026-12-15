@@ -100,28 +100,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
 
     // inbox list: no view menu, since there is one view.
     let unified = unified_sidebar::enabled(s);
-    let mut search = if unified { el() } else { crate::classic_sidebar::search(s) };
-    if !unified {
-        search = search.child(row().key("sidebar-tools").w_full().gap(4.0).center_y()
-            .child(row()
-                .key("view-menu")
-                .h(28.0)
-                .px(6.0)
-                .gap(4.0)
-                .radius(8.0)
-                .center_y()
-                .role("button")
-                .label(format!("Sidebar view: {}", crate::session_nav::view_name(s)))
-                .focusable(true)
-                .expanded(s.nav.view_menu)
-                .hover(t.active())
-                .on_press(|s: &mut State| s.nav.view_menu = !s.nav.view_menu)
-                .child(text(crate::session_nav::view_name(s)).font(theme::body_medium_13()).color(t.text_2))
-                .child(icon("recent-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)))
-            .child(el().grow(1.0))
-            .child(icon_button("filter", icons::FILTER, "Filters", if s.nav.quick.is_some() || !s.nav.hide.is_empty() { t.accent } else { t.muted }, t).on_press(|s: &mut State| s.nav.filters_open = !s.nav.filters_open))
-            .child(icon_button("select-sessions", icons::CHECK_SQUARE, if s.nav.selecting { "Finish selecting sessions" } else { "Select sessions for bulk actions" }, t.muted, t).on_press(|s: &mut State| { s.nav.selecting = !s.nav.selecting; if !s.nav.selecting { s.nav.selection.clear(); } })));
-    }
+    let search = if unified { el() } else { crate::classic_sidebar::search(s) };
     let top = if unified { unified_sidebar::navigation(s) } else { el() };
     let heading = if unified && !s.nav.selecting { unified_sidebar::head_tools(s) } else { el() };
     let empty = if unified && s.rows.is_empty() { unified_sidebar::empty(s) } else { el() };
@@ -196,7 +175,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .child(icon_button("themes", icons::PALETTE, "Theme: switch light or dark", t.muted, t).on_press(|s: &mut State| { let light = !s.settings.light; s.settings.light = light; s.set_scheme(light); s.prefs.set_flag("lightTheme", light); }))
         .child(icon_button("settings", icons::SETTINGS, "Settings", t.muted, t).on_press(|s: &mut State| s.open_settings()));
 
-    col()
+    let mut shell = col()
         .key("sidebar")
         .w(width)
         .h_full()
@@ -205,14 +184,29 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .pt(8.0)
         .pb(8.0)
         .gap(8.0)
-        .child(head)
-        .child(search)
-        .child(if !unified && !s.nav.query.text.trim().is_empty() && count == 0 { crate::classic_sidebar::empty(s) } else { el() })
-        .child(top)
-        .child(heading)
-        .child(if let Some(bar) = crate::browse_ui::bulk_bar(s) { bar } else { el() })
-        .child(list)
-        .child(empty)
+        .child(head);
+    if unified {
+        // The unified list keeps its own sequence: navigation, head tools, the bulk bar when selecting, the list.
+        shell = shell
+            .child(search)
+            .child(top)
+            .child(heading)
+            .child(if let Some(bar) = crate::browse_ui::bulk_bar(s) { bar } else { el() })
+            .child(list)
+            .child(empty);
+    } else {
+        // Classic navigation adds nothing between search and list when it has nothing to show: an empty
+        // placeholder in the column still costs a gap, which read as an empty band above "Yesterday".
+        shell = shell.child(search);
+        if !s.nav.query.text.trim().is_empty() && count == 0 {
+            shell = shell.child(crate::classic_sidebar::empty(s));
+        }
+        if let Some(bar) = crate::browse_ui::bulk_bar(s) {
+            shell = shell.child(bar);
+        }
+        shell = shell.child(list);
+    }
+    shell
         .child(hairline(t))
         .child(footer)
         .on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| {

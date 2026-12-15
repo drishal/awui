@@ -24,6 +24,8 @@ mod polish_icons_tests;
 #[cfg(test)]
 mod polish_settings_tests;
 #[cfg(test)]
+mod polish_sidebar_tests;
+#[cfg(test)]
 mod agents_runtime_tests;
 mod settings_rest_tests;
 mod appearance_tests;
@@ -4006,6 +4008,7 @@ fn main() {
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
             ("classic-harness", scene_classic_harness),
+            ("sidebar-recent", |s| scene_session_nav(s, "recent")),
             ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
             ("appearance-lower-dark", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-lower-light", |s| { appearance_scene::scene(s, true, false); s.scene_scroll = Some("status-1".into()); }),
