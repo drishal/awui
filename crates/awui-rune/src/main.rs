@@ -186,6 +186,7 @@ mod term;
 mod start_ui;
 mod workspace_ui;
 mod worktree_ui;
+mod project_icon_ui;
 
 mod side_ui;
 mod dialog;
@@ -747,6 +748,9 @@ struct State {
     /// Per-chat staged attachments remembered across tab switches (`attachment_drafts.rs`).
     attachment_drafts: attachment_drafts::AttachmentDrafts,
     worktree_rx: Option<std::sync::mpsc::Receiver<worktree_ui::Reply>>,
+    /// The project icon picker (`project_icon_ui.rs`), over the start folder or a sidebar project.
+    project_icon: project_icon_ui::ProjectIconState,
+    project_icon_rx: Option<std::sync::mpsc::Receiver<project_icon_ui::Reply>>,
     /// The open model/agent picker (composer or start screen), and its background answers.
     picker: Option<picker_ui::PickerState>,
     /// The server-side model prefs (config.yml `models:`), by harness id, saved through the picker.
@@ -1016,6 +1020,8 @@ impl State {
             prompts: prompt_ui::PromptState::default(),
             attachment_drafts: attachment_drafts::AttachmentDrafts::default(),
             worktree_rx: None,
+            project_icon: project_icon_ui::ProjectIconState::default(),
+            project_icon_rx: None,
             picker: None,
             model_prefs: Default::default(),
             prefs_rx: None,
@@ -3254,6 +3260,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.worktree_rx = None;
         for reply in trees { changed |= worktree_ui::receive(s, reply); }
     } else if s.worktree_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    let icons: Vec<project_icon_ui::Reply> = s.project_icon_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    if !icons.is_empty() {
+        s.project_icon_rx = None;
+        for reply in icons { changed |= project_icon_ui::receive(s, reply); }
+    } else if s.project_icon_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    project_icon_ui::request_logos(s);
     // The saved prompts' list read and save/delete answers land here (prompt_ui.rs).
     changed |= prompt_ui::poll(s, tx);
     changed |= agent_transcript_ui::poll(s, tx);
@@ -5379,6 +5391,9 @@ fn main() {
             ("r1-worktrees", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; }),
             ("r1-worktrees-base16", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; base16_ocean(s); }),
             ("r1-worktrees-trusted", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; if let Some(config) = &mut s.worktree.config { config.trusted = true; } s.worktree.run_setup = true; s.worktree.setup_result = Some(awui_api::worktree::RunResult { exit_code: Some(0), output: "added 120 packages in 4s".into(), truncated: false, timed_out: false, duration_ms: 4200.0 }); }),
+            ("project-icon-picker", |s| { start_ui::scene(s); if let Some(workspace) = s.start.workspace.clone() { s.sessions.workspaces = vec![workspace.clone()]; s.sessions.icons.insert(workspace.id.clone(), serde_json::json!({ "kind": "nix", "pick": { "glyph": "flask", "hue": 3 } })); project_icon_ui::open_for(s, workspace); } }),
+            ("project-icon-picker-light", |s| { start_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); if let Some(workspace) = s.start.workspace.clone() { s.sessions.workspaces = vec![workspace.clone()]; s.sessions.icons.insert(workspace.id.clone(), serde_json::json!({ "kind": "nix", "pick": { "glyph": "flask", "hue": 3 } })); project_icon_ui::open_for(s, workspace); } }),
+            ("project-icon-picker-text", |s| { start_ui::scene(s); if let Some(workspace) = s.start.workspace.clone() { s.sessions.workspaces = vec![workspace.clone()]; s.sessions.icons.insert(workspace.id.clone(), serde_json::json!({ "kind": "braces", "logo": true })); project_icon_ui::open_for(s, workspace); s.project_icon.text = rune::TextEdit::new("Aa"); s.project_icon.hue = Some(5); } }),
             ("model-picker", picker_ui::scene_model_picker),
             ("model-picker-search", picker_ui::scene_model_search),
             ("agent-picker", picker_ui::scene_agent_picker),

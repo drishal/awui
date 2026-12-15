@@ -358,6 +358,9 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
         }
         if crate::remote_ui::target(s).is_none() {
             menu = menu.child(el().w_full().h(1.0).my(4.0).fill(t.hairline())).child(crate::menus_ui::item(t, "browse-other".into(), "Choose another folder…", "", false, move |s| { s.start.menu = None; crate::workspace_ui::open(s); }));
+            if s.start.workspace.is_some() {
+                menu = menu.child(crate::menus_ui::item(t, "set-project-icon".into(), "Set an icon…", "", false, crate::project_icon_ui::open));
+            }
         }
         layer.push(menu);
     }
@@ -369,7 +372,11 @@ fn folder_chip(s: &State) -> El {
     let name = s.start.workspace.as_ref().map(|w| w.name.clone()).unwrap_or_else(|| "Choose a folder".into());
     let label = format!("Folder: {}", s.start.workspace.as_ref().map(|w| w.name.as_str()).unwrap_or("none chosen"));
     let open = s.start.menu.as_deref() == Some("folder");
-    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(icon("folder", icons::FOLDER, 13.0, if s.start.workspace.is_none() { t.accent } else { t.muted })).child(text(name).font(theme::small()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    let face: El = match &s.start.workspace {
+        Some(workspace) => crate::project_icon_ui::badge_el(s, Some(&workspace.id), &workspace.name, 16.0, 4.0, theme::monogram()),
+        None => icon("folder", icons::FOLDER, 13.0, t.accent),
+    };
+    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::small()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
     if open { chip = chip.fill(t.active()); }
     chip
 }
