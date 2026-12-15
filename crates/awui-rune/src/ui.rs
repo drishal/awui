@@ -9,9 +9,6 @@
 //! Everything here reads [`State`] and returns elements. The only state mutations are queued
 //! handlers, so the view stays a plain function of the state, as Rune expects.
 
-use std::sync::atomic::Ordering;
-
-
 use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Side, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown};
 
@@ -979,9 +976,9 @@ fn viewport_scroll(s: &State) -> impl Fn(rune::ScrollPos) + 'static {
     let native = s.session.as_ref().map(crate::tab_state::canonical);
     move |pos| {
         crate::note_viewport_native(native.as_deref());
-        SCROLL_AT_MS.store(millis_now(), Ordering::Relaxed);
-        crate::TRANSCRIPT_OFFSET_Y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
-        crate::FROM_END.store((pos.max[1] - pos.offset[1]).max(0.0).to_bits(), Ordering::Relaxed);
+        SCROLL_AT_MS.with(|at| at.set(millis_now()));
+        crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(pos.offset[1]));
+        crate::FROM_END.with(|end| end.set((pos.max[1] - pos.offset[1]).max(0.0)));
     }
 }
 

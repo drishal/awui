@@ -133,7 +133,7 @@ mod tab_browser;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -144,26 +144,31 @@ use crate::feed::{Message, Row};
 use crate::model::{Request, Todo, Turn};
 use crate::theme::Theme;
 
-/// Where the transcript last scrolled: a wall-clock instant, since `El::on_scroll_offset`
-/// hands out no app state. The blur gate needs it to drop the blur while a scroll settles.
-static SCROLL_AT_MS: AtomicU64 = AtomicU64::new(0);
-/// How far the transcript is from its end, in points (an `f32`'s bits): the scroll handler has no state, so it leaves this for the tick.
-static FROM_END: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The transcript's current vertical scroll offset in points, separate from the distance to its tail: the tab restore
-/// reads it, while the reading tools take their geometry from `memo::window_layout*` (points after the scroll) and
-/// subtract nothing.
-pub(crate) static TRANSCRIPT_OFFSET_Y: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// Which native transcript last reported a viewport position, not which tab is currently selected.
-static VIEWPORT_NATIVE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// Where the transcript last scrolled: a wall-clock instant, since `El::on_scroll_offset`
+    /// hands out no app state. The blur gate needs it to drop the blur while a scroll settles.
+    /// Per-thread like `ui::NARROW`: each runtime builds and polls on its own thread, so a
+    /// process-wide cell let parallel runtimes (the test suite) overwrite each other's viewport.
+    static SCROLL_AT_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How far the transcript is from its end, in points: the scroll handler has no state, so it leaves this for the tick.
+    static FROM_END: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// The transcript's current vertical scroll offset in points, separate from the distance to its tail: the tab restore
+    /// reads it, while the reading tools take their geometry from `memo::window_layout*` (points after the scroll) and
+    /// subtract nothing.
+    pub(crate) static TRANSCRIPT_OFFSET_Y: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// Which native transcript last reported a viewport position, not which tab is currently selected.
+    static VIEWPORT_NATIVE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 
 fn note_viewport_native(native: Option<&str>) {
-    if let Ok(mut current) = VIEWPORT_NATIVE.lock() {
+    VIEWPORT_NATIVE.with(|current| {
+        let mut current = current.borrow_mut();
         if current.as_deref() != native { *current = native.map(ToOwned::to_owned); }
-    }
+    });
 }
 
 fn viewport_belongs_to(native: &str) -> bool {
-    VIEWPORT_NATIVE.lock().is_ok_and(|current| current.as_deref() == Some(native))
+    VIEWPORT_NATIVE.with(|current| current.borrow().as_deref() == Some(native))
 }
 
 /// The wall clock in epoch ms: the inbox's ages and snoozes are read against it.
@@ -1642,7 +1647,7 @@ impl State {
         self.prefs.set_tab_folds(&native, &folds);
         let offset = self.pending_scroll.as_ref().filter(|(target, _)| target == &native).map(|(_, y)| Some(*y))
             .unwrap_or_else(|| (viewport_belongs_to(&native) && self.scrolled_up)
-                .then_some(f32::from_bits(crate::TRANSCRIPT_OFFSET_Y.load(std::sync::atomic::Ordering::Relaxed)) as f64))
+                .then_some(crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.get()) as f64))
             .or_else(|| self.prefs.tab_scroll(&native));
         self.memento_session = Some(native.clone());
         self.prefs.set_tab_scroll(&native, offset);
@@ -2707,7 +2712,7 @@ impl State {
 
     /// Seconds since the transcript last scrolled (wall clock: the scroll handler has no state).
     fn since_scroll(&self) -> f64 {
-        let at = SCROLL_AT_MS.load(Ordering::Relaxed);
+        let at = SCROLL_AT_MS.with(|at| at.get());
         if at == 0 {
             return f64::INFINITY;
         }
@@ -3673,7 +3678,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // The transcript's distance from its end, read once a frame from what the scroll handler left.
     // Read the offset on the same tick: a static mid-scroll scene can then settle with its prompt stuck.
-    let up = f32::from_bits(FROM_END.load(Ordering::Relaxed)) > 160.0;
+    let up = FROM_END.with(|end| end.get()) > 160.0;
     let restoring_native_offset = s.pending_scroll.as_ref().is_some_and(|(target, _)| s.session.as_ref().map(tab_state::canonical).as_deref() == Some(target.as_str()));
     if !applied_native_offset && !restoring_native_offset && up != s.scrolled_up {
         s.scrolled_up = up;
@@ -4439,7 +4444,7 @@ fn main() {
                 s.chat_items.clear();
                 s.messages.clear();
                 s.session = Some(session::Session::recorded("http://127.0.0.1:9", "sticky-fixture", serde_json::json!({"chatId":"sticky-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{"supportsFork":true}})));
-                crate::TRANSCRIPT_OFFSET_Y.store(400.0f32.to_bits(), Ordering::Relaxed);
+                crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(400.0));
                 s.scrolled_up = true;
             }),
             ("sticky-prompt-scrolled", |s| {
@@ -4945,21 +4950,21 @@ fn main() {
             }),
             ("stack", |s| {
                 s.load_fixture("showcase");
-                FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
+                FROM_END.with(|end| end.set(400.0));
                 s.scrolled_up = true;
                 s.chip_hover = true;
                 s.stage_hover = true;
             }),
             ("stack-hidden", |s| {
                 s.load_fixture("showcase");
-                FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
+                FROM_END.with(|end| end.set(400.0));
                 s.scrolled_up = true;
                 s.stack_hidden = true;
                 s.stage_hover = true;
             }),
             ("end-pill", |s| {
                 s.load_fixture("rich");
-                FROM_END.store(400.0f32.to_bits(), Ordering::Relaxed);
+                FROM_END.with(|end| end.set(400.0));
                 s.scrolled_up = true;
                 s.stage_hover = true;
             }),
