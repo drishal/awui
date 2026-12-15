@@ -99,6 +99,7 @@ import {
 import { commandOutputEvents, extensionMessage, forkCutIndex, historyToItems, isObj, normalizeAgentEvent, piTodos, usageEntries } from "./agent-events.js";
 import { rememberImage } from "../image-store.js";
 import { jobReports } from "./jobs.js";
+import { RENDER_MARKER } from "./render-token.js";
 import { seedTranscript, toolRecordText, WRITER_PROMPT_OPENING, type HandoffSeed } from "./handoff.js";
 import { PR_WRITER_OPENING } from "../pr-writer.js";
 import type {
@@ -1852,7 +1853,7 @@ class FakeLiveChat implements LiveChat {
       }
     }
     if (options.device) {
-      const marked = page ? `${output}\nawui-html-render: ${JSON.stringify({ id: page.id, title, height })}` : output;
+      const marked = page ? `${output}\n${RENDER_MARKER} ${JSON.stringify({ id: page.id, title, height })}` : output;
       await this.call({ name: "write", args: { path: "xd://render_html", content: JSON.stringify({ html, title, height }) }, output: marked }, signal);
       return;
     }

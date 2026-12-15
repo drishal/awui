@@ -42,6 +42,7 @@ const beforeValidation: Record<string, { status: number; code: string }> = {
   "POST /api/guest/messages": { status: 401, code: "guest_required" },
   "POST /api/render": { status: 403, code: "bad_render_token" },
   "POST /api/render/action": { status: 403, code: "bad_render_token" },
+  "POST /api/render/call": { status: 403, code: "bad_render_token" },
   "POST /api/herdr/focus": { status: 404, code: "herdr_off" },
   "POST /api/hooks/:id": { status: 404, code: "no_hook" },
   "POST /api/races/:id/cleanup": { status: 404, code: "no_race" },

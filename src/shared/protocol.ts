@@ -5,6 +5,8 @@ import type { HandoffDone } from "./handoff.js";
 import type { BreakdownRules } from "./breakdown.js";
 import { TERMINAL_WRITE_MAX } from "./terminal-limits.js";
 import { workerPlanSchema, workerProposalSchema } from "./worker-plan.js";
+import { BROWSER_ACTION_TOOL_NAME, RENDER_TOOL_NAME } from "./render-tools.js";
+export { HTML_RENDER_MAX_BYTES, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE, HTML_RENDER_MIN_HEIGHT } from "./render-tools.js";
 export const Plan = workerPlanSchema;
 export type Plan = z.infer<typeof workerPlanSchema>;
 
@@ -893,12 +895,6 @@ export interface ReviewSendResult {
 export interface RotateResult {
   snapshot: ChatSnapshot;
 }
-/** Bounds for an agent-published HTML page (the harness's render tool). */
-export const HTML_RENDER_MIN_HEIGHT = 80;
-export const HTML_RENDER_MAX_HEIGHT = 2000;
-export const HTML_RENDER_MAX_TITLE = 200;
-/** Largest HTML document the server keeps. */
-export const HTML_RENDER_MAX_BYTES = 512 * 1024;
 
 /**
  * A self-contained HTML page an agent published into the chat, stored
@@ -2564,6 +2560,11 @@ export const renderActionSchema = z.discriminatedUnion("action", [
 ]);
 
 export type RenderAction = z.infer<typeof renderActionSchema>;
+
+/** One render tool call from a chat's harness child: the tool's name and its arguments. */
+export const renderCallSchema = z.object({ tool: z.enum([RENDER_TOOL_NAME, BROWSER_ACTION_TOOL_NAME]), args: z.unknown().optional() }).strict();
+/** The render_html tool's arguments; height is clamped and the page stored by the server. */
+export const renderHtmlArgsSchema = z.object({ html: z.string().default(""), title: z.string().optional(), height: z.number().finite().optional() });
 
 export const orchCallSchema = z.object({ tool: z.string().min(1).max(64), args: z.unknown().optional() }).strict();
 

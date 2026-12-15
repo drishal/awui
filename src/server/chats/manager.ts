@@ -14,6 +14,7 @@ import { noteChatDisposed, noteSessionOfChat } from "../overview-events.js";
 import { closeRenderPages } from "../render-browser.js";
 import type { NormalizerService } from "../normalizer/service.js";
 import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../orchestration/tools.js";
+import { RENDER_INSTRUCTIONS, RENDER_TOOLS } from "../../shared/render-tools.js";
 
 const IDLE_DISPOSE_MS = 30 * 60_000;
 const REAP_INTERVAL_MS = 60_000;
@@ -52,12 +53,12 @@ function key(harnessId: string, nativeId: string): string {
 }
 
 /** Write the catalogue a Pi/omp extension registers synchronously at load, before the child starts. */
-function writeOrchestrationCatalogue(file: string): boolean {
+function writeToolCatalogue(file: string, document: unknown): boolean {
   try {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(tmp, JSON.stringify({ tools: ORCH_TOOLS, instructions: ORCH_INSTRUCTIONS }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify(document), { mode: 0o600 });
       renameSync(tmp, file);
     } catch (error) {
       rmSync(tmp, { force: true });
@@ -100,8 +101,10 @@ export class ChatManager {
    * The origin a chat's child POSTs its HTML page to (loopback). When set,
    * `toolsFor` mints each chat a token in `AWUI_RENDER_URL`/`AWUI_RENDER_TOKEN`
    * and stamps it on the chat, so a render POST can be matched back to its chat.
+   * `catalogueFile` is written before the spawn and passed as `AWUI_RENDER_TOOLS_FILE`,
+   * so the extension registers its tools synchronously at load.
    */
-  render?: { baseUrl: string };
+  render?: { baseUrl: string; catalogueFile?: string };
   /**
    * The origin a chat's child calls its orchestration tools on (loopback, as `render`
    * is). When set, every chat that may use them is spawned with its own token in
@@ -212,11 +215,17 @@ export class ChatManager {
     }
     return undefined;
   }
+  /** The render family's environment, with its catalogue written before the spawn. */
+  private renderToolEnv(surface: { baseUrl: string; catalogueFile?: string }, token: string): NodeJS.ProcessEnv {
+    const catalogue = surface.catalogueFile && writeToolCatalogue(surface.catalogueFile, { tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS }) ? surface.catalogueFile : undefined;
+    return { AWUI_RENDER_TOKEN: token, AWUI_RENDER_URL: `${surface.baseUrl}/api/render`, ...(catalogue ? { AWUI_RENDER_TOOLS_FILE: catalogue } : {}) };
+  }
+
   /** Render alone for a Board-owned room: its other orchestration tools stay off. */
   private renderTools(adapter: HarnessAdapter): { render?: ChatTools; orchestration?: ChatTools } | undefined {
     if (!this.render || !adapter.capabilities.supportsHtmlRender) return undefined;
     const token = randomBytes(16).toString("hex");
-    return { render: { token, env: { AWUI_RENDER_TOKEN: token, AWUI_RENDER_URL: `${this.render.baseUrl}/api/render` } } };
+    return { render: { token, env: this.renderToolEnv(this.render, token) } };
   }
 
   /**
@@ -253,13 +262,13 @@ export class ChatManager {
     const tools: { render?: ChatTools; orchestration?: ChatTools } = {};
     if (this.render && adapter.capabilities.supportsHtmlRender) {
       const token = randomBytes(16).toString("hex");
-      tools.render = { token, env: { AWUI_RENDER_TOKEN: token, AWUI_RENDER_URL: `${this.render.baseUrl}/api/render` } };
+      tools.render = { token, env: this.renderToolEnv(this.render, token) };
     }
     // Off in config.yml means no tools at all for the next child, not tools that can only say no.
     const surface = this.orchestration;
     if (surface && (surface.enabled?.() ?? true) && (!adapter.capabilities.readOnlyHarness || opts?.dispatcher === true)) {
       const token = randomBytes(16).toString("hex");
-      const catalogue = surface.catalogueFile && writeOrchestrationCatalogue(surface.catalogueFile) ? surface.catalogueFile : undefined;
+      const catalogue = surface.catalogueFile && writeToolCatalogue(surface.catalogueFile, { tools: ORCH_TOOLS, instructions: ORCH_INSTRUCTIONS }) ? surface.catalogueFile : undefined;
       tools.orchestration = {
         token,
         env: { AWUI_ORCH_TOKEN: token, AWUI_ORCH_URL: `${surface.baseUrl}/api/orchestration`, ...(catalogue ? { AWUI_ORCH_TOOLS_FILE: catalogue } : {}) },

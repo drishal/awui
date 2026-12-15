@@ -43,25 +43,26 @@ describe("applyPerChatToolEnv", () => {
   const ambient = {
     AWUI_RENDER_URL: "http://127.0.0.1:4783/api/render",
     AWUI_RENDER_TOKEN: "ambient-render",
+    AWUI_RENDER_TOOLS_FILE: "/tmp/ambient/render/tools.json",
     AWUI_ORCH_URL: "http://127.0.0.1:4783/api/orchestration",
     AWUI_ORCH_TOKEN: "ambient-orch",
     AWUI_ORCH_TOOLS_FILE: "/tmp/ambient/orchestration/tools.json",
     PATH: "/usr/bin",
   };
 
-  it("names exactly the five per-chat credentials", () => {
-    expect([...PER_CHAT_ENV_KEYS]).toEqual(["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_ORCH_TOOLS_FILE"]);
+  it("names exactly the six per-chat credentials", () => {
+    expect([...PER_CHAT_ENV_KEYS]).toEqual(["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_RENDER_TOOLS_FILE", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_ORCH_TOOLS_FILE"]);
   });
 
   it("keeps the chat's own values and removes every inherited one it was not given", () => {
-    const env = applyPerChatToolEnv({ ...ambient }, { AWUI_ORCH_URL: "http://127.0.0.1:4796/api/orchestration", AWUI_ORCH_TOKEN: "chat-orch", AWUI_ORCH_TOOLS_FILE: "/tmp/chat/orchestration/tools.json" });
-    expect(env).toMatchObject({ PATH: "/usr/bin", AWUI_ORCH_URL: "http://127.0.0.1:4796/api/orchestration", AWUI_ORCH_TOKEN: "chat-orch", AWUI_ORCH_TOOLS_FILE: "/tmp/chat/orchestration/tools.json" });
+    const env = applyPerChatToolEnv({ ...ambient }, { AWUI_ORCH_URL: "http://127.0.0.1:4796/api/orchestration", AWUI_ORCH_TOKEN: "chat-orch", AWUI_ORCH_TOOLS_FILE: "/tmp/chat/orchestration/tools.json", AWUI_RENDER_TOOLS_FILE: "/tmp/chat/render/tools.json" });
+    expect(env).toMatchObject({ PATH: "/usr/bin", AWUI_ORCH_URL: "http://127.0.0.1:4796/api/orchestration", AWUI_ORCH_TOKEN: "chat-orch", AWUI_ORCH_TOOLS_FILE: "/tmp/chat/orchestration/tools.json", AWUI_RENDER_TOOLS_FILE: "/tmp/chat/render/tools.json" });
     // The render pair the chat did not get is gone, not inherited from the server's shell.
     expect(env).not.toHaveProperty("AWUI_RENDER_URL");
     expect(env).not.toHaveProperty("AWUI_RENDER_TOKEN");
   });
 
-  it("removes all five when a chat has no tools, and mutates the environment it is given", () => {
+  it("removes all six when a chat has no tools, and mutates the environment it is given", () => {
     const env = { ...ambient };
     expect(applyPerChatToolEnv(env)).toBe(env);
     for (const key of PER_CHAT_ENV_KEYS) expect(env).not.toHaveProperty(key);

@@ -63,6 +63,7 @@ import {
   terminalResizeSchema,
   htmlRenderPreviewSchema,
   renderActionSchema,
+  renderCallSchema,
   worktreeCreateSchema,
   prTourRequestSchema,
   prRepairSchema,
@@ -248,6 +249,8 @@ import { PrStacks } from "./stacks.js";
 import { readTour } from "./pr-tour.js";
 import { previewHtmlRender, PreviewError } from "./render-preview.js";
 import { performRenderAction } from "./render-browser.js";
+import { callRenderTool } from "./render-call.js";
+import { RENDER_INSTRUCTIONS, RENDER_TOOLS } from "../shared/render-tools.js";
 import { GuestStore } from "./guests.js";
 import { Orchestrator } from "./orchestration/orchestrator.js";
 import { IntegrationReview, type IntegrationRecord, type ReviewProject } from "./orchestration/review.js";
@@ -1338,6 +1341,33 @@ export async function createApp(deps: AppDeps) {
   });
   // Large JSON answers go out compressed (compress.ts), whichever route sent them.
   app.use("/api", compressApi());
+  // The render tool pair's server-side surface: harness children authenticate with their chat's
+  // render token, like the legacy /api/render routes, while normal requireAuth and trust apply.
+  const renderCaller = (req: Request): { stateDir: string; chat: Chat } => {
+    const stateDir = deps.stateDir;
+    if (!stateDir) throw new ChatError(404, "render_off", "HTML render is not wired on this server");
+    const token = req.get("x-awui-render-token") ?? "";
+    const chat = token !== "" ? manager.chatForRenderToken(token) : undefined;
+    if (!chat || (chat.owner && chat.owner.kind !== "room")) throw new ChatError(403, "bad_render_token", "Not a live chat's render token");
+    return { stateDir, chat };
+  };
+  app.get("/api/render/tools", async (req, res) => {
+    renderCaller(req);
+    res.json({ tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS });
+  });
+  app.post("/api/render/call", express.json({ limit: "600kb" }), async (req, res) => {
+    const { stateDir, chat } = renderCaller(req);
+    const input = body(renderCallSchema, req);
+    const routine = routineRuns.routineForChat(chat.chatId);
+    const botId = routine?.botId ?? (routine ? null : chat.bot?.id);
+    const outcome = await callRenderTool(stateDir, chat, input.tool, input.args ?? {}, {
+      onPage: async (saved) => {
+        // Only an existing pin receives this new document; rendering never silently creates one.
+        if (botId) await pages.add({ kind: "bot", id: botId }, saved, routine ? "routine" : "chat", Date.now(), true).catch((error: unknown) => log(`page version: ${errorMessage(error)}`));
+      },
+    });
+    res.json(outcome);
+  });
   // Only sending a message may carry images; every other body stays small.
   const textJson = express.json({ limit: `${Math.ceil((MAX_MESSAGE_CHARS * 4) / 1024) + 64}kb` });
   const messageJson = express.json({

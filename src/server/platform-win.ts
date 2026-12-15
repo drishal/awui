@@ -148,8 +148,8 @@ function harnessEnvOf(env: NodeJS.ProcessEnv | undefined): Readonly<Record<strin
   return env ? ((env as Record<symbol, unknown>)[HARNESS_ENV] as Record<string, string> | undefined) : undefined;
 }
 
-/** The five names awui mints per chat for its own tool extensions: render_html, orchestration, and the catalogue path the extension reads at load. */
-export const PER_CHAT_ENV_KEYS = ["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_ORCH_TOOLS_FILE"] as const;
+/** The six names awui mints per chat for its own tool extensions: render_html, orchestration, and the catalogue paths the extensions read at load. */
+export const PER_CHAT_ENV_KEYS = ["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_RENDER_TOOLS_FILE", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_ORCH_TOOLS_FILE"] as const;
 
 /**
  * Applies one chat's own tool credentials to a child environment. `toolEnv` is the

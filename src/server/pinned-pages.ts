@@ -4,7 +4,7 @@
 // A new render appends rather than replaces; unpin removes that mapping, never
 // the owning chat or its transcript. Guest links live in guests.ts.
 import path from "node:path";
-import { HTML_RENDER_MAX_HEIGHT, PAGE_MAX_PINS, PAGE_MAX_VERSIONS, pageOwnerSchema, type HtmlRenderRef, type PageOwner, type PinnedPage, type PinnedPageView, type PageVersionRef } from "../shared/protocol.js";
+import { HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE, HTML_RENDER_MIN_HEIGHT, PAGE_MAX_PINS, PAGE_MAX_VERSIONS, pageOwnerSchema, type HtmlRenderRef, type PageOwner, type PinnedPage, type PinnedPageView, type PageVersionRef } from "../shared/protocol.js";
 import { ChatError } from "./chats/chat.js";
 import type { GuestStore } from "./guests.js";
 import { isObj, readJson, writeJsonChecked } from "./state-file.js";
@@ -19,12 +19,12 @@ const heightsOf = (raw: unknown): Array<readonly [number, number]> | undefined =
 function storedPage(raw: unknown): PinnedPage | null {
   if (!isObj(raw)) return null;
   const owner = pageOwnerSchema.safeParse(raw.owner);
-  if (!owner.success || typeof raw.renderId !== "string" || !/^[0-9a-f]{32}$/.test(raw.renderId) || typeof raw.title !== "string" || raw.title.length > 200) return null;
+  if (!owner.success || typeof raw.renderId !== "string" || !/^[0-9a-f]{32}$/.test(raw.renderId) || typeof raw.title !== "string" || raw.title.length > HTML_RENDER_MAX_TITLE) return null;
   if (!validAt(raw.createdAt) || !validAt(raw.updatedAt) || !Array.isArray(raw.versions) || raw.versions.length < 1) return null;
   const versions: PageVersionRef[] = [];
   for (const value of raw.versions.slice(-PAGE_MAX_VERSIONS)) {
     if (!isObj(value) || typeof value.id !== "string" || !/^[0-9a-f]{32}$/.test(value.id) || !validAt(value.at)) return null;
-    if (typeof value.title !== "string" || value.title.length > 200 || typeof value.height !== "number" || !Number.isFinite(value.height) || value.height < 80 || value.height > HTML_RENDER_MAX_HEIGHT || !["chat", "routine", "room"].includes(String(value.source))) return null;
+    if (typeof value.title !== "string" || value.title.length > HTML_RENDER_MAX_TITLE || typeof value.height !== "number" || !Number.isFinite(value.height) || value.height < HTML_RENDER_MIN_HEIGHT || value.height > HTML_RENDER_MAX_HEIGHT || !["chat", "routine", "room"].includes(String(value.source))) return null;
     versions.push({ id: value.id, title: value.title, height: value.height, ...(heightsOf(value.heights) ? { heights: heightsOf(value.heights) } : {}), at: value.at, source: value.source as PageVersionRef["source"] });
   }
   if (versions.length === 0) return null;

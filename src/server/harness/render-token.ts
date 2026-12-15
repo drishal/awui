@@ -16,14 +16,16 @@
 import { AWUI_RENDER_MCP_SERVER, awuiOpenCodeTool } from "../../shared/awui-mcp.js";
 import { HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, type HtmlRenderRef } from "../../shared/protocol.js";
 import { htmlRenderTitle } from "../../shared/html-render.js";
+import { BROWSER_ACTION_TOOL_NAME, RENDER_MARKER, RENDER_TOOL_NAME } from "../../shared/render-tools.js";
 import { ORCH_TOOLS } from "../orchestration/tools.js";
-import { ORCH_MCP_SERVER, RENDER_TOOL_NAME } from "./render-extension.js";
+import { ORCH_MCP_SERVER } from "./render-extension.js";
+export { RENDER_MARKER };
 
 /** The MCP server Claude Code is given. */
 export const HTML_RENDER_MCP_SERVER = AWUI_RENDER_MCP_SERVER;
 /** The MCP tool as Claude Code names it (mcp__<server>__<tool>); Pi and omp's extension registers plain `render_html`. */
 export const HTML_RENDER_MCP_TOOL = `mcp__${HTML_RENDER_MCP_SERVER}__${RENDER_TOOL_NAME}`;
-export const BROWSER_ACTION_TOOL = `mcp__${HTML_RENDER_MCP_SERVER}__browser_action`;
+export const BROWSER_ACTION_TOOL = `mcp__${HTML_RENDER_MCP_SERVER}__${BROWSER_ACTION_TOOL_NAME}`;
 export const BROWSER_ACTION_TOOLS = [HTML_RENDER_MCP_TOOL, BROWSER_ACTION_TOOL];
 /**
  * The orchestration tools as an MCP client names them (`mcp__awui-orchestrate__<tool>`),
@@ -36,8 +38,6 @@ export function orchestrationMcpToolNames(): string[] {
 /** The same tool as other MCP clients write it. */
 const HTML_RENDER_MCP_DOTTED = `${HTML_RENDER_MCP_SERVER}.${RENDER_TOOL_NAME}`;
 
-/** What starts the MCP server's line carrying the page's reference. */
-export const RENDER_MARKER = "awui-html-render:";
 
 /**
  * An MCP render result's text, the reference line taken off: the text the

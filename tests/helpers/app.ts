@@ -227,7 +227,7 @@ export async function makeTestApp(options: {
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
-  manager.render = { baseUrl: `http://127.0.0.1:${port}` };
+  manager.render = { baseUrl: `http://127.0.0.1:${port}`, catalogueFile: path.join(stateDir, "render", "tools.json") };
   manager.orchestration = { baseUrl: `http://127.0.0.1:${port}`, enabled: () => orchLimits.enabled, catalogueFile: path.join(stateDir, "orchestration", "tools.json") };
   const close = async () => {
     terminals?.shutdown();
