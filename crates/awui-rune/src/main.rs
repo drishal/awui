@@ -72,6 +72,8 @@ mod header_identity_tests;
 #[cfg(test)]
 mod toasts_tests;
 #[cfg(test)]
+mod palette_tests;
+#[cfg(test)]
 mod request_keys_tests;
 #[cfg(test)]
 mod file_viewer_tests;
@@ -543,6 +545,8 @@ struct State {
     nav_reply: Option<std::sync::mpsc::Receiver<session_nav::Reply>>,
     nav_reply_tx: std::sync::mpsc::Sender<session_nav::Reply>,
     pending_copy: Option<String>,
+    /// What the pending copy reports when it lands ("Copied chat link" vs the resume command's).
+    copy_label: Option<String>,
     /// Per-native-session scroll restoration applies once after the new layout mounts.
     pending_scroll: Option<(String, f64)>,
     memento_session: Option<String>,
@@ -842,6 +846,7 @@ impl State {
             nav_reply: Some(nav_reply),
             nav_reply_tx,
                     pending_copy: None,
+            copy_label: None,
             settings: settings_ui::SettingsState { light: device_light, ..Default::default() },
             computers: computers_ui::ComputersState::default(),
             invitations: invitations_ui::InvitationsState::default(),

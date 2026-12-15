@@ -527,7 +527,7 @@ pub fn resume(s: &mut State, index: usize) {
 }
 
 pub fn copy_result(s: &mut State, text: &str, tx: &mut rune::Tx) {
-    s.nav.copy_notice = Some("Copied resume command".into());
+    s.nav.copy_notice = Some(s.copy_label.take().unwrap_or_else(|| "Copied resume command".into()));
     tx.copy(text.to_string());
 }
 
