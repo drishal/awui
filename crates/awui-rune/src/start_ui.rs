@@ -389,7 +389,10 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let mut send = el().key("composer-send").role("button").label(if s.start.busy { "Starting chat" } else { "Send" }).focusable(true).size(40.0, 40.0).radius(20.0).center().motion(theme::PRESS).press_scale(0.94).opacity(if blocked.is_some() { 0.45 } else { 1.0 }).on_press(|s: &mut State, tx: &mut rune::Tx| { if !s.start.busy { s.submit_start(); launch_first_prompt(s, tx); } }).child(if s.start.busy { icon("sending", icons::RAYS, 16.0, t.accent_fg).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg) });
     send = crate::ripple::on(send.fill(t.accent), "composer-send", 20.0, t.accent_fg, 0.30);
     let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
-    let mut controls = row().key("start-controls").gap(4.0).grow(1.0).min_w(0.0).max_w((width - 88.0).max(160.0)).items_start().flex_wrap();
+    // Content-sized, capped at the card's inner width less the send button and its gaps: the spacer beside
+    // it is the row's only grow, so the chips keep one row while they fit (the web's bar) and wrap under
+    // it only when the card is too narrow for them all.
+    let mut controls = row().key("start-controls").gap(4.0).min_w(0.0).max_w((width - 88.0).max(160.0)).items_start().flex_wrap();
     // Where the chat starts leads the row once any computer is linked (G7): this computer or a linked one.
     controls = controls.children(crate::remote_ui::target_chip(s));
     // The web's start bar leads with the same Attach-images button a chat's composer has, and refuses it at
