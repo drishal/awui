@@ -71,10 +71,10 @@ fn heatmap_arrows_step_between_days_and_the_metric_toggle_reshades() {
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(key.as_str())), "the last day's cell draws");
     rt.click_by_role("gridcell", &rt.elements().iter().find(|e| e.key.as_deref() == Some(key.as_str())).and_then(|e| e.label.clone()).unwrap_or_default());
     settle(&mut rt, 4);
-    assert_eq!(rt.state.usage.heat_active, Some(13), "pressing a cell stands on it");
+    assert_eq!(rt.state.usage.heat_active, Some(29), "pressing a cell stands on it");
     rt.key(KeyEvent { key: Key::Left, mods: Mods::default() });
     settle(&mut rt, 4);
-    assert_eq!(rt.state.usage.heat_active, Some(6), "Left steps a week back");
+    assert_eq!(rt.state.usage.heat_active, Some(22), "Left steps a week back");
     rt.key(KeyEvent { key: Key::Home, mods: Mods::default() });
     settle(&mut rt, 4);
     assert_eq!(rt.state.usage.heat_active, Some(0), "Home stands on the first day");

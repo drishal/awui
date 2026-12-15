@@ -4177,6 +4177,16 @@ fn scene_timing_light(s: &mut State) {
 /// The Active work panel with everything on it: a delegated child's lineage over its agent runs,
 /// a waiting question, and a context report whose child sessions carry usage. The rail variant
 /// folds the panel so the foot pie shows.
+/// The toast-undo still: an undo card in front of a pinned-open overflow, the fan and the "+N" pinned.
+fn scene_toast_undo(s: &mut State) {
+    s.load_fixture("showcase");
+    for i in 0..4 {
+        s.toasts.push(&format!("bg-{i}"), "Background chat finished", toasts::Kind::Ok, 0.0);
+    }
+    s.toasts.push_with_action("undo", "Pinned “Fix the queue”", "Undo", 0.0, |_s| {});
+    s.toasts.set_pinned(true, 0.0);
+}
+
 fn scene_context_panel(s: &mut State, light: bool) {
     let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json"));
     // One enriched record carries everything the panel derives (poll re-folds the session value):
@@ -5973,13 +5983,11 @@ fn main() {
             }),
             // An undo card in front of a pinned-open overflow: the fan, the count button, and
             // the "+N" that pins it are the picture.
-            ("toast-undo", |s| {
-                s.load_fixture("showcase");
-                for i in 0..4 {
-                    s.toasts.push(&format!("bg-{i}"), "Background chat finished", toasts::Kind::Ok, 0.0);
-                }
-                s.toasts.push_with_action("undo", "Pinned “Fix the queue”", "Undo", 0.0, |_s| {});
-                s.toasts.set_pinned(true, 0.0);
+            ("toast-undo", scene_toast_undo),
+            ("toast-undo-dark", |s| {
+                scene_toast_undo(s);
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
             }),
             ("notice-approval", |s| {
                 s.load_fixture("ask");
@@ -6042,6 +6050,11 @@ fn main() {
                 s.settings.reseed();
             }),
             ("usage", |s| s.open_usage()),
+            ("usage-dark", |s| {
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
+                s.open_usage();
+            }),
             ("ripple", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
