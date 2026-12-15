@@ -39,6 +39,46 @@ fn terminal_state() -> State {
 }
 
 #[test]
+fn the_terminal_tab_words_share_the_header_marks_edge() {
+    // The first tab's word sat 6 px left of the header mark's edge (tab flush at the pane border,
+    // its 12 px padding against the head's 18 px inset). The strip insets 6 px so the word and the
+    // mark start on the same line.
+    let mut s = terminal_state();
+    if let Some(local) = s.term.tabs.first_mut() { local.label = "awui".to_string(); }
+    s.term.targets = vec![crate::terminal_ui::ComputerTarget { id: "lab00002".to_string(), name: "Lab".to_string() }];
+    let tab = crate::terminal_ui::TermTab::computer(&s.term.targets[0].clone(), "/home/lab/awui");
+    s.term.tabs.push(tab.clone());
+    s.term.active_key = tab.key.clone();
+    s.term_open_active();
+    let mut rt = runtime(s, 1280.0, 800.0);
+    settle(&mut rt);
+    let mark = rect(&rt, "mark");
+    let first = rect(&rt, "term-tab-local");
+    let word = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("awui") && e.rect[0] >= first[0] && e.rect[1] >= first[1] && e.rect[1] < first[1] + first[3]).expect("the first tab's word").rect;
+    assert!((word[0] - mark[0]).abs() <= 0.5, "the first tab word starts at {} px, the header mark at {} px", word[0], mark[0]);
+}
+
+#[test]
+fn the_todo_card_ends_at_its_last_row() {
+    // The expanded todo card carried ~70 px of empty space under its last item in the CHAT-06b
+    // stills. The card's own bottom padding is the web's 8 px (`.todo-card`), with the call body's
+    // 10 px below it: neither stack may grow a second blank band.
+    let mut s = State::new();
+    s.prefs = prefs::Prefs::memory();
+    crate::scene_todo_phases(&mut s, false);
+    let mut rt = runtime(s, 390.0, 844.0);
+    settle(&mut rt);
+    let card = rect(&rt, "todo-card");
+    let last = text_rect(&rt, "The old idea");
+    let inner = (card[1] + card[3]) - (last[1] + last[3]);
+    assert!(inner <= 10.0 && inner >= 0.0, "{inner} px between the last todo row and the card's bottom border");
+    let body = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("body") && e.rect[0] <= card[0] && e.rect[1] <= card[1] && e.rect[0] + e.rect[2] >= card[0] + card[2] && e.rect[1] + e.rect[3] >= card[1] + card[3])
+        .min_by_key(|e| (e.rect[2] * e.rect[3]) as i64).map(|e| e.rect).expect("the call body around the todo card");
+    let outer = (body[1] + body[3]) - (card[1] + card[3]);
+    assert!(outer <= 12.0 && outer >= 0.0, "{outer} px between the todo card and its body's bottom border");
+}
+
+#[test]
 fn the_approval_status_reads_whole_when_queued_at_the_phone_width() {
     // With two more approvals queued, the strip's status was the only shrinkable text and cut to
     // "Waiting for app…" at 390 px. The status now never shrinks; the queue count gives way first,
