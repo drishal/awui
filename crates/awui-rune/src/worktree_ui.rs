@@ -304,14 +304,21 @@ fn primary(s: &State, key: &str, words: &str, live: bool, act: impl Fn(&mut Stat
 }
 
 fn field(s: &State, key: &str, label: &str, placeholder: &str, edit: &TextEdit, on_edit: fn(&mut State) -> &mut TextEdit, submit: fn(&mut State)) -> El {
-    TextInput::new(edit)
-        .label(label)
-        .placeholder(placeholder)
-        .width(None)
-        .on_edit(on_edit)
-        .on_submit(move |s: &mut State, _tx| submit(s))
-        .build(&s.kit)
-        .key(key.to_string())
+    col()
+        .key(format!("{key}-field"))
+        .w_full()
+        .gap(5.0)
+        .child(text(label.to_string()).key(format!("{key}-label")).font(theme::small()).color(s.theme.text_2))
+        .child(
+            TextInput::new(edit)
+                .label(label)
+                .placeholder(placeholder)
+                .width(None)
+                .on_edit(on_edit)
+                .on_submit(move |s: &mut State, _tx| submit(s))
+                .build(&s.kit)
+                .key(key.to_string()),
+        )
 }
 
 fn edit_name(s: &mut State) -> &mut TextEdit { &mut s.worktree.name }
@@ -361,7 +368,7 @@ fn config_card(s: &State) -> Option<El> {
     } else {
         let label = trust_label(config);
         let live = config.problem.is_none();
-        card = card.child(small_action(s, "worktree-trust".into(), &label, label.clone(), live, |s| trust(s)));
+        card = card.child(row().w_full().child(small_action(s, "worktree-trust".into(), &label, label.clone(), live, |s| trust(s))));
     }
     if can_run_setup(s.worktree.config.as_ref()) {
         if let Some(command) = config.config.setup.clone() { card = card.child(setup_check(s, &command)); }
