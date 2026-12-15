@@ -344,14 +344,16 @@ fn preview(s: &State, editor: &Editor) -> El {
         .role("img")
         .label("Preview")
         .w_full()
-        .h(if narrow { 170.0 } else { 230.0 })
+        // A floor, not a fixed height: at phone width the main column's lines wrap taller
+        // than the web's 170 px floor, and the box must grow rather than spill over the note.
+        .min_h(if narrow { 170.0 } else { 230.0 })
         .radius(12.0)
         .fill(bg)
         .border(1.0, border)
         .child(
             col()
                 .key("tp-side")
-                .w(if narrow { 110.0 } else { 125.0 })
+                .w(if narrow { 118.0 } else { 125.0 })
                 .h_full()
                 .px(10.0)
                 .py(10.0)
