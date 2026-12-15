@@ -431,6 +431,8 @@ struct State {
     pub window_focused: bool,
     /// config.yml's `status_place` (the bootstrap's `ui.statusPlace`, then whatever Settings saves): where the status stack sits.
     pub status_place: awui_api::StatusPlace,
+    /// config.yml's `breakdown:` globs (the bootstrap's `breakdown`), for the race card's pile chip; `None` until read uses awui-view's defaults.
+    pub breakdown_rules: Option<awui_view::breakdown::BreakdownRules>,
     /// The open chat on a real server: its record, its stream and its sends (`--live`).
     session: Option<session::Session>,
     /// The server's address under `--live`, and the sidebar row whose chat is open.
@@ -919,6 +921,7 @@ impl State {
             tray_acts: None,
             window_focused: true,
             status_place: awui_api::StatusPlace::Auto,
+            breakdown_rules: None,
             progress: 0.12,
             progress_up: true,
             progress_at: 0.0,
@@ -6359,6 +6362,7 @@ fn start_state() -> State {
                     s.appearance.server_version = boot.version.clone();
                     s.harnesses = boot.harnesses.clone();
                     s.status_place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place);
+                    if let Some(rules) = boot.extra.get("breakdown").and_then(|v| serde_json::from_value(v.clone()).ok()) { s.breakdown_rules = Some(rules); }
                     let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");
                     if let Some(harness) = boot.harnesses.iter().find(|h| h.id == saved && h.enabled != Some(false)).or_else(|| boot.harnesses.first()) { s.nav.harness = harness.id.clone(); }
                 }
