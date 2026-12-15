@@ -107,3 +107,57 @@ fn the_chips_keep_their_words_at_a_nine_hundred_px_chat_column() {
     assert!(centre[2] > 700.0 && centre[2] < 1100.0, "~900 px chat column expected, centre is {} px", centre[2]);
     assert_chip_words(&rt, "a ~900 px chat column");
 }
+
+fn grid_at(rt: &Runtime<State>) -> (u16, u16) {
+    let grid = rt.state.term.grid.as_ref().expect("the terminal grid");
+    (grid.cols, grid.rows)
+}
+
+#[test]
+fn the_terminal_grid_follows_the_pane_width() {
+    let mut rt = runtime(terminal_state(), 1280.0, 800.0);
+    settle(&mut rt);
+    let expect = crate::terminal_ui::cells_for(crate::code_ui::pane_width_kind("terminal"), 800.0);
+    assert_eq!(grid_at(&rt), expect, "the grid matches the pane it was opened at, not a forced sample size");
+    // The drawn grid sits inside the pane card, and the head names that same size.
+    let (pane, drawn) = (rect(&rt, "terminal-pane"), rect(&rt, "term-grid"));
+    assert!(drawn[0] + drawn[2] <= pane[0] + pane[2] + 0.5, "grid {:?} spills out of the pane {:?}", drawn, pane);
+    assert!(drawn[1] + drawn[3] <= pane[1] + pane[3] + 0.5, "grid {:?} spills out of the pane {:?}", drawn, pane);
+    let head = format!("{} \u{d7} {}", expect.0, expect.1);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(head.as_str())), "the head never shows {head:?}");
+    // Widen the pane: the grid recomputes to the new width.
+    crate::code_ui::set_pane_width_kind("terminal", Some(560.0));
+    settle(&mut rt);
+    let wider = crate::terminal_ui::cells_for(crate::code_ui::pane_width_kind("terminal"), 800.0);
+    assert!(wider.0 > expect.0, "a wider pane fits more columns: {expect:?} then {wider:?}");
+    assert_eq!(grid_at(&rt), wider, "the grid follows the widened pane");
+    // Narrow it back down: the grid gives columns up again instead of clipping.
+    crate::code_ui::set_pane_width_kind("terminal", Some(340.0));
+    settle(&mut rt);
+    let narrower = crate::terminal_ui::cells_for(crate::code_ui::pane_width_kind("terminal"), 800.0);
+    assert!(narrower.0 < wider.0, "a narrower pane fits fewer columns: {wider:?} then {narrower:?}");
+    assert_eq!(grid_at(&rt), narrower, "the grid follows the narrowed pane");
+    crate::code_ui::set_pane_width_kind("terminal", None);
+}
+
+#[test]
+fn the_pty_resize_is_debounced_and_coalesced() {
+    let server = crate::term::transport::tests::StandIn::start();
+    let client = awui_client::Client::builder(&server.base).with_header("Cookie", "awui=private").build().unwrap();
+    let handle = crate::term::transport::TermHandle::open(client.clone(), "project", 80, 24).unwrap();
+    let mut term = crate::terminal_ui::TermState { handle: Some(handle), screen: Some(crate::term::screen::Screen::new(80, 24).unwrap()), size: (80, 24), pty_sent: (80, 24), ..Default::default() };
+    assert!(term.fit(100, 30));
+    assert_eq!(term.grid.as_ref().expect("grid").cols, 100, "the drawn grid resizes at once");
+    assert!(!term.apply_due_pty_resize(), "no PTY resize goes out inside the debounce");
+    assert!(term.fit(110, 30), "the drag's next size replaces the pending one");
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    assert!(term.apply_due_pty_resize(), "the resting size goes out once the debounce settles");
+    assert_eq!(term.pty_sent, (110, 30));
+    assert_eq!(term.pty_pending, None, "the coalesced resize is spent");
+    assert!(!term.apply_due_pty_resize(), "nothing is sent twice");
+    // The queued resize reaching the wire is the transport's own tested path
+    // (`transport::tests` asserts the POST); here the stand-in exits at once, which parks its
+    // worker before any queued command can be read.
+    client.terminal_close("project", "term").unwrap();
+    let _requests = server.finish();
+}

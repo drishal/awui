@@ -85,6 +85,10 @@ impl Screen {
     /// Input encoding reads the same terminal state as output rendering; no second emulator invents keyboard modes.
     pub(crate) fn terminal(&self) -> &Terminal<'static> { &self.core }
 
+    /// The grid's current size in cells, as last set by `new`/`resize`: the guard a fit must compare
+    /// against, since a cached target elsewhere can drift from the grid actually drawn.
+    pub fn size(&self) -> (u16, u16) { (self.cols, self.rows) }
+
     /// Feed one arbitrary server chunk. Escape sequences spanning events are Ghostty's parser state.
     pub fn feed(&mut self, bytes: impl AsRef<[u8]>) {
         // Replay is intentionally reply-free: old queries must never reach a live shell.

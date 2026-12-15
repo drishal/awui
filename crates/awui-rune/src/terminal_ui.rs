@@ -25,6 +25,9 @@ const HEAD_H: f32 = 52.0;
 /// The double-click interval: a press within this of the last one, in the same cell, carries
 /// the click run on (2, then 3), as every terminal's word and line click does.
 const DOUBLE_CLICK_MS: u64 = 400;
+/// How long a pane size must rest before the PTY is told: a drag crosses many sizes a frame apart,
+/// and only the resting one is worth a resize POST (the web coalesces the same way per frame).
+const PTY_RESIZE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
 /// What the pane keeps: the shell, its screen, and why it stopped.
 #[derive(Default)]
 pub struct TermState {
@@ -35,6 +38,10 @@ pub struct TermState {
     pub error: Option<String>,
     /// The size the shell was last told, in cells.
     pub size: (u16, u16),
+    /// The size last sent to the PTY, in cells: `size` is the target, this is what the shell has.
+    pub pty_sent: (u16, u16),
+    /// A PTY resize waiting out its debounce: the target size and when it may go.
+    pub pty_pending: Option<((u16, u16), std::time::Instant)>,
     pub opening: bool,
     /// A drag's selection in viewport cells (row, col), its anchor first; dropped when the screen moves under it.
     pub selection: Option<((u16, u16), (u16, u16))>,
@@ -133,21 +140,55 @@ impl TermState {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Resize the shell and the screen to `cols` x `rows` when they differ from what it was last told.
-    pub fn fit(&mut self, cols: u16, rows: u16) {
-        if self.size == (cols, rows) || self.screen.is_none() {
-            return;
-        }
+    /// Fit the screen to `cols` x `rows`: the drawn grid resizes at once (so the head's size and the
+    /// text always agree), and the PTY resize is scheduled behind the debounce. The screen's own
+    /// size is the guard, not the cached target `size`: the two drift apart when a pane resizes
+    /// while a shell is opening (or in the sample), and comparing the target to itself then leaves
+    /// the wrong grid drawn forever, clipped at the pane's edge. Returns whether anything changed.
+    pub fn fit(&mut self, cols: u16, rows: u16) -> bool {
         let (cols, rows) = (cols.clamp(10, 400), rows.clamp(4, 120));
+        let mut changed = false;
         if let Some(screen) = self.screen.as_mut() {
-            if screen.resize(cols, rows).is_ok() {
+            if screen.size() != (cols, rows) && screen.resize(cols, rows).is_ok() {
                 self.grid = Some(screen.snapshot());
+                changed = true;
             }
         }
-        if let Some(handle) = &self.handle {
-            let _ = handle.resize(cols, rows);
+        if self.size != (cols, rows) {
+            self.size = (cols, rows);
+            changed = true;
         }
-        self.size = (cols, rows);
+        if (cols, rows) == self.pty_sent {
+            self.pty_pending = None;
+        } else if self.pty_pending.map(|(target, _)| target) != Some((cols, rows)) {
+            // A new resting target re-arms the debounce; the same target leaves the clock running,
+            // because poll re-fits on every frame while a shell is open.
+            self.pty_pending = Some(((cols, rows), std::time::Instant::now() + PTY_RESIZE_DEBOUNCE));
+            changed = true;
+        }
+        changed
+    }
+
+    /// Send the scheduled PTY resize once its debounce settles, coalesced to the latest target.
+    /// Returns whether a resize went out.
+    pub fn apply_due_pty_resize(&mut self) -> bool {
+        let Some(((cols, rows), due)) = self.pty_pending else { return false };
+        if (cols, rows) == self.pty_sent {
+            self.pty_pending = None;
+            return false;
+        }
+        let Some(handle) = &self.handle else { return false };
+        if std::time::Instant::now() < due {
+            return false;
+        }
+        // Only a queued resize counts as sent: a full or closed queue leaves the pending size in
+        // place for the next poll instead of silently dropping the pane's resting size.
+        if handle.resize(cols, rows).is_err() {
+            return false;
+        }
+        self.pty_sent = (cols, rows);
+        self.pty_pending = None;
+        true
     }
 }
 
@@ -232,6 +273,15 @@ pub fn cells_for(pane_width: f32, window_height: f32) -> (u16, u16) {
     let rows = ((window_height - 16.0 - HEAD_H - 2.0 * PAD) / CELL_H).floor().max(4.0);
     (cols.min(400.0) as u16, rows.min(120.0) as u16)
 }
+
+/// How many cells fit a measured pane rect (the layout pass's own box, the web's ResizeObserver
+/// source): the same insets as `cells_for` from the body's width and height, so a pane that opens
+/// or is dragged to a size the poll-time arithmetic has not caught up with still fits its grid.
+pub fn cells_for_rect(width: f32, height: f32) -> (u16, u16) {
+    let cols = ((width - 2.0 * PAD) / CELL_W).floor().clamp(10.0, 400.0);
+    let rows = ((height - HEAD_H - 2.0 * PAD) / CELL_H).floor().clamp(4.0, 120.0);
+    (cols as u16, rows as u16)
+}
 /// A key as the shell wants it, or `None` for a key the pane leaves to the window. Text and unmapped keys keep their legacy mapping.
 pub fn bytes_for(key: &KeyEvent) -> Option<Vec<u8>> {
     bytes_with_screen(key, None)
@@ -244,7 +294,7 @@ fn bytes_with_screen(key: &KeyEvent, screen: Option<&Screen>) -> Option<Vec<u8>>
 
 /// A fixed sample for stills and for a window with no server: a prompt, a listing in colour, a failing test line.
 pub fn sample(cols: u16, rows: u16) -> (Screen, Grid) {
-    let mut screen = Screen::new(cols.max(60), rows.clamp(12, 30)).expect("a sample screen");
+    let mut screen = Screen::new(cols.clamp(10, 400), rows.clamp(4, 120)).expect("a sample screen");
     screen.feed(
         "\x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ ls crates\r\n\x1b[1;34m\u{f07b} awui-api\x1b[0m   \x1b[1;34mawui-view\x1b[0m  \x1b[1;34mawui-client\x1b[0m  \x1b[1;34mawui-rune\x1b[0m  \x1b[1;34mawui-serve\x1b[0m\r\n\
          \x1b[1;32mdrishal@awui\x1b[0m:\x1b[1;34m~/awui\x1b[0m$ cargo test -p awui-api\r\n   \x1b[1;32mCompiling\x1b[0m awui-api v0.1.0\r\n    \x1b[1;32mFinished\x1b[0m `test` profile in 2.31s\r\n     \x1b[1;32mRunning\x1b[0m unittests src/lib.rs\r\n\r\n\
@@ -467,7 +517,9 @@ pub fn panel(s: &State, width: f32) -> El {
         .focusable(true)
         .on_key(pane_key)
         .child(body);
-    crate::code_ui::frame_kind(t, "terminal", col().key("terminal-pane").w(width).h_full().min_w(0.0).child(head).child(hairline(t)).child(keyed))
+    // The measured rect refits the grid (poll applies the same fit from the pane-width model and
+    // sends the debounced PTY resize): opening or dragging the pane is right even before poll runs.
+    crate::code_ui::frame_kind(t, "terminal", col().key("terminal-pane").w(width).h_full().min_w(0.0).on_layout_tx(|s: &mut State, [_, _, w, h], _tx| { let (cols, rows) = cells_for_rect(w, h); s.term.fit(cols, rows); }).child(head).child(hairline(t)).child(keyed))
 }
 
 #[cfg(test)]

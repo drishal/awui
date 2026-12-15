@@ -986,6 +986,7 @@ impl State {
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
         let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), root.1);
         self.term.size = (cols, rows);
+        self.term.pty_sent = (cols, rows);
         let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
             let (screen, grid) = terminal_ui::sample(cols, rows);
             self.term.screen = Some(screen);
@@ -3163,8 +3164,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // The pane follows the window: a resize re-fits the shell, then output is drawn as it arrives.
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
         let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), root.1);
-        if s.term.screen.is_some() && s.term.size != (cols, rows) {
-            s.term.fit(cols, rows);
+        if s.term.fit(cols, rows) || s.term.apply_due_pty_resize() {
             changed = true;
         }
         if s.term.pump() {
@@ -3176,7 +3176,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.close_file();
             changed = true;
         }
-        if s.term.handle.is_some() {
+        if s.term.handle.is_some() || s.term.pty_pending.is_some() {
             tx.wake_after(Duration::from_millis(16));
         }
     }
