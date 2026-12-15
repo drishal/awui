@@ -527,7 +527,7 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
 // ------------------------------------------------------------- centre column
 
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
-    let starting = s.session.is_none() && s.opening.is_none() && (s.messages.is_empty() || s.turns.is_empty());
+    let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty();
     let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center();
     // A new tab opens the start screen over the chats already open: their strip stays so
     // the person can go back to one, as the web keeps its tabs.
