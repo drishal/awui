@@ -63,14 +63,18 @@ pub fn turns(s: &State) -> El {
 /// One whole part of a turn, drawn exactly as the eager column draws it. The virtual row's
 /// builder calls this; the cards are never summarised by an approximate height.
 pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
-    match which {
+    let key = which.inner_key(t);
+    let row = match which {
         transcript_rows::Part::Prompt => prompt(s, t),
         transcript_rows::Part::Process => t.process.as_ref().map_or_else(el, |p| process_card(s, t, p)),
         transcript_rows::Part::Plan => t.plan.as_ref().map_or_else(el, |plan| plan_card(s, t, plan)),
         transcript_rows::Part::Answer => answer(s, t),
         transcript_rows::Part::Files => edit_summary(s, t),
         transcript_rows::Part::Tail => el().key("transcript-tail").w_full().h(8.0),
-    }
+    };
+    // Find in chat paints this row's own words, inside the memo that builds them: `highlight_texts` never reaches a
+    // cached subtree from outside, so the mark has to be part of the row the builder hands back.
+    crate::find_ui::mark(s, row, &key)
 }
 
 fn turn(s: &State, t: &Turn) -> El {
@@ -98,7 +102,9 @@ fn turn(s: &State, t: &Turn) -> El {
         1 => body.radius(12.0).outline(1.0, 8.0, s.theme.accent.alpha(0.35)),
         _ => body,
     };
-    body.transition(arrive()).transition_motion(theme::ENTER, theme::LEAVE)
+    // The demo column builds one tree per turn, so one mark over it paints every part's words at once.
+    let key = format!("turn-{}", t.id);
+    crate::find_ui::mark(s, body, &key).transition(arrive()).transition_motion(theme::ENTER, theme::LEAVE)
 }
 
 // --------------------------------------------------------------------- prompt
@@ -806,7 +812,7 @@ fn settled_row(s: &State, id: &str, body: &str, approved: bool, _i: usize) -> El
 /// The answer's Markdown, then the three quiet actions under it (copy, the turn as Markdown, more).
 fn answer(s: &State, t: &Turn) -> El {
     let th = &s.theme;
-    let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running);
+    let body = crate::ui::markdown_part(s, 0, 0, t.answer.as_str(), t.running, crate::find_ui::holds_answer(s, &t.id));
     let hover = t.id.clone();
     let mut col_ = col().key(format!("ans-{}", t.id)).w_full().gap(8.0).child(body);
     if !t.answer_streaming && !t.answer.trim().is_empty() {

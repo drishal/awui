@@ -193,7 +193,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     } else if s.file_open.is_some() {
         crate::code_ui::panel(s)
     } else if s.ctx_open {
-        crate::context_ui::panel_at(s, window_w)
+        crate::context_ui::panel_at(s, window_w, false)
     } else {
         crate::context_ui::rail(s)
     });
@@ -738,6 +738,15 @@ pub(crate) fn header_narrow() -> bool {
 /// Only a chat long enough for the rail earns one: the web client's own threshold.
 const RAIL_MIN_PROMPTS: usize = 3;
 
+/// The web hides the turn rail under 1100 px (`responsive.css`): a narrow window reads its chapters card
+/// instead, so the chat column keeps its width. The first frame has no width and draws wide.
+const RAIL_HIDE_W: f32 = 1100.0;
+
+/// Whether the turn rail fits the window: the desk's gutter, not a phone's.
+fn rail_fits() -> bool {
+    rune::memo::layout_with("root", |rect| rect[2]).is_none_or(|width| width >= RAIL_HIDE_W)
+}
+
 /// One prompt's rail entry: the first line worth naming it, its markdown marks stripped because
 /// the label is drawn as plain text (`chapters.ts`'s `chapterLabel`).
 pub(crate) fn rail_label(prompt: &str) -> String {
@@ -765,11 +774,17 @@ pub(crate) fn rail_label(prompt: &str) -> String {
 /// The turn rail: a thin column of ticks for a long chat, one per prompt, the viewport's current one lit.
 fn turn_rail(s: &State) -> El {
     // The web rail is the chat column's right gutter, centred vertically with 4 px gaps
-    // (`conversation.css`: absolute, right 8px, top 50%, translateY(-50%), gap 4px).
+    // (`conversation.css`: absolute, right 8px, top 50%, translateY(-50%), gap 4px, max-height 70%).
     // `.rail-mark` is a 26 px column ending at the tick's right edge; the marks stack on 12 px
-    // rows with a 4 px gap.
-    let mut rail = col().key("turn-rail").w(26.0).h_full().gap(4.0).items_start().justify_center().pr(4.0);
-    let latest = crate::transcript_nav::active_chapter(s);
+    // rows with a 4 px gap. The column is a bounded viewport of its own so a long chat's marks stay
+    // inside the frame; the web scrolls the same overflow.
+    let marks = s.turns.len() as f32;
+    let content = (marks * 16.0 - 4.0).max(12.0);
+    let cap = rune::memo::layout_with("stage", |rect| rect[3]).map_or(f32::MAX, |height| height * 0.7);
+    let height = content.min(cap);
+    let mut rail = col().key("turn-rail").w(26.0).h(height).gap(4.0).items_start().justify_center().pr(4.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
+    let latest = crate::transcript_nav::active_id(s);
     for (at, turn) in s.turns.iter().enumerate() {
         rail = rail.child(crate::transcript_nav::tick(s, at, turn, latest.as_deref() == Some(turn.id.as_str())));
     }
@@ -861,7 +876,7 @@ fn transcript(s: &State, reserve: f32) -> El {
         return col().w_full().grow(1.0).min_h(0.0).items_center().child(start_screen(s));
     }
     let old_prompts: Vec<String> = s.messages.iter().filter(|m| m.user).map(user_text).collect();
-    let rail = old_prompts.len() >= RAIL_MIN_PROMPTS;
+    let rail = old_prompts.len() >= RAIL_MIN_PROMPTS && rail_fits();
 
     let scroll = col()
         .key("transcript")
@@ -921,7 +936,7 @@ fn real_transcript(s: &State, _reserve: f32) -> El {
         .child(turns_face(s));
     // A column, so the scroller's `grow` is a share of a bounded height and it clips to it.
     let stage = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).items_center().child(scroll);
-    if s.turns.len() < RAIL_MIN_PROMPTS {
+    if s.turns.len() < RAIL_MIN_PROMPTS || !rail_fits() {
         return stage;
     }
     // The rail sits outside the scroller so it does not scroll away; centring the pair keeps the column put.
@@ -977,7 +992,7 @@ fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {
     let mut body = col().key(format!("msg-{i}")).w_full().gap(12.0);
     for (j, part) in m.parts.iter().enumerate() {
         body = match part {
-            Part::Markdown(src) => body.child(markdown_part(s, i, j, src, streaming && j + 1 == m.parts.len())),
+            Part::Markdown(src) => body.child(markdown_part(s, i, j, src, streaming && j + 1 == m.parts.len(), crate::find_ui::wash(s, &format!("turn-{i}")) == 2)),
             Part::Diff(lines) => body.child(diff_block(s, lines)),
         };
     }
@@ -1001,17 +1016,23 @@ fn user_text(m: &Message) -> String {
 /// A message's Markdown drawn block by block: prose through the kit's parser, a fence as a numbered
 /// panel and a pipe table as a table. While the answer streams, the line still being typed is plain
 /// text under the last complete block, so an unfinished block never redraws the ones above it.
-pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool) -> El {
+///
+/// `current` is find in chat's own flag: the body that holds the occurrence being stepped marks its words
+/// in the stronger ink. The marks ride on the Markdown builder, whose cache keys them, because a rendered
+/// document is a cached subtree that find's paint cannot reach from the row.
+pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, current: bool) -> El {
     let t = &s.theme;
     let (blocks, tail) = feed::blocks(src, streaming);
     let mut body = col().w_full().gap(10.0);
     for (k, block) in blocks.iter().enumerate() {
         body = body.child(match block {
-            Block::Prose(source) => Markdown::new(source.as_str())
-                .selectable(true)
-                .reveal(if streaming { 0.18 } else { 0.0 })
-                .render(&crate::appearance_ui::markdown_style(s))
-                .key(format!("md-{i}-{j}-{k}")),
+            Block::Prose(source) => {
+                let mut page = Markdown::new(source.as_str())
+                    .selectable(true)
+                    .reveal(if streaming { 0.18 } else { 0.0 });
+                if let Some(marks) = crate::find_ui::markdown(s, source, current) { page = page.highlights(marks); }
+                page.render(&crate::appearance_ui::markdown_style(s)).key(format!("md-{i}-{j}-{k}"))
+            }
             Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines),
             Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
         });

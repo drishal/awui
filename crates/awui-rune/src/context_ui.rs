@@ -116,7 +116,7 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
 }
 
 /// The whole column: its header, then the stack of cards in a scroller.
-pub fn panel_at(s: &State, window_width: f32) -> El {
+pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
     let t = &s.theme;
     let chapters = chapters(s);
     let agents = agent_rows(s);
@@ -138,7 +138,7 @@ pub fn panel_at(s: &State, window_width: f32) -> El {
         cards = cards.child(col().key("context-status").w_full().gap(6.0).child(stack));
     }
     if chapters.len() >= 3 {
-        cards = cards.child(chapters_card(s, &chapters));
+        cards = cards.child(chapters_card(s, &chapters, sheet));
     }
     if idle {
         cards = cards.child(idle_card(t));
@@ -202,7 +202,7 @@ pub fn sheet(s: &State, width: f32) -> El {
         .h_full()
         .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
         .on_press(|s: &mut State| s.open_context())
-        .child(panel_at(s, width).on_press(|_s: &mut State| {}))
+        .child(panel_at(s, width, true).on_press(|_s: &mut State| {}))
 }
 
 #[cfg(test)]
@@ -367,9 +367,11 @@ fn readout(tone: &str, word: &str, t: &Theme) -> El {
         .child(text(word.to_string()).font(TextStyle::new(11.0, 400.0).lh(16.0)).color(ink))
 }
 
-fn chapters_card(s: &State, chapters: &[Chapter]) -> El {
+fn chapters_card(s: &State, chapters: &[Chapter], sheet: bool) -> El {
     let t = &s.theme;
-    let last = chapters.len().saturating_sub(1);
+    // The chapter in view, from the same reading position the tick rail uses (`turn-spy.ts`): an outline that
+    // marked only the newest prompt would light the wrong row as soon as the reader scrolled back.
+    let active = crate::transcript_nav::active_id(s);
     let mut rows = list();
     for (i, c) in chapters.iter().enumerate() {
         let ordinal = text(format!("{:02}", c.ordinal)).font(TextStyle::new(10.5, 500.0).lh(14.0).mono()).color(t.muted);
@@ -383,7 +385,22 @@ fn chapters_card(s: &State, chapters: &[Chapter]) -> El {
                 _ => dot.border(1.5, t.muted),
             }
         });
-        rows = rows.child(context_row(format!("chapter-{i}"), ordinal, &c.label, None, aside, i == last, t));
+        let current = active.as_deref() == Some(c.id.as_str());
+        // A chapter row is a jump to its turn (`ContextPanel.tsx`'s `onChapter`): a phone's sheet closes first so the
+        // transcript it reveals is not left behind the scrim.
+        let target = c.id.clone();
+        let label = c.label.clone();
+        let mark = c.mark.as_ref().map(|mark| format!(", {}", mark.text)).unwrap_or_default();
+        let row = context_row(format!("chapter-{i}"), ordinal, &label, None, aside, current, t)
+            .role("button")
+            .focusable(true)
+            .label(format!("Chapter {}: {label}{mark}", c.ordinal))
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                if sheet { s.open_context(); }
+                tx.scroll_key_to(format!("turn-{target}"), 0.0);
+            })
+            .hover(t.hover());
+        rows = rows.child(row);
     }
     card(s, "chapters", "Chapters", Some(chapters.len()), None, rows)
 }

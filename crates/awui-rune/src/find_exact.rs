@@ -28,7 +28,11 @@ impl Target {
     /// The native target and its fold key; prompt and answer already draw outside folds.
     pub fn key(&self) -> String {
         match self {
-            Target::Prompt { turn_id } | Target::Answer { turn_id } | Target::Other { turn_id } => format!("turn-{turn_id}"),
+            // Each kind names the row that actually draws the words: an answer lives in `ans-{id}`, a separate
+            // virtual row below the prompt, so revealing `turn-{id}` for an answer left it off screen.
+            Target::Prompt { turn_id } => format!("turn-{turn_id}"),
+            Target::Answer { turn_id } => format!("ans-{turn_id}"),
+            Target::Other { turn_id } => format!("turn-{turn_id}"),
             Target::Call { call_id, .. } => format!("call-{call_id}"),
             Target::Thought { thought_id, .. } => format!("thought-{thought_id}"),
         }
@@ -72,7 +76,9 @@ pub fn source_work_target(turn: &SourceTurn, sentences: &std::collections::HashM
                 }
             }
             ChatItem::Notice(item) => {
-                if find_offsets(&item.text, query).len() > ordinal { return None; }
+                // The fold keeps a notice's words but no row draws them yet, so the turn itself is the anchor: a hit
+                // that revealed nothing at all was the bug this replaces.
+                if find_offsets(&item.text, query).len() > ordinal { return Some(Target::Other { turn_id: turn.id.clone() }); }
                 ordinal = ordinal.saturating_sub(find_offsets(&item.text, query).len());
             }
             _ => {}

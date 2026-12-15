@@ -1,18 +1,20 @@
 //! Find in this chat (`FindBar.tsx`, `find.ts`): Ctrl+F or the palette opens a small card at the transcript's top right with
 //! the query, "n of m", and previous / next. Matching is the ported `find.ts` (`awui_view::find`) over the web's own turns:
 //! each prompt and answer, and the folded work as its rows say it (case-insensitive, no overlaps, every occurrence
-//! counted). Stepping scrolls the matching turn into view, opens its run when the match is inside it, and the turn wears a
-//! wash, the current one a stronger one. The web paints the exact words with the CSS Custom Highlight API; this client has no DOM to range over,
-//! so it marks the turn and the exact work row that holds the match rather than the glyphs.
+//! counted). Stepping reveals the row that holds the current match, opens its run when the match is inside it, and the
+//! drawn words themselves take the mark: every occurrence in a row's text is painted through `El::highlight_texts`, the
+//! native counterpart of the web's CSS Custom Highlight API, and the row holding the current occurrence is painted in
+//! the stronger ink. Paint only, so a mark never re-wraps a line. The turn keeps its wash as well, so a hit whose row is
+//! folded away still names the turn it lives in.
 //!
 //! Enter steps forward, Shift+Enter back, Escape closes and returns focus to the composer.
 
 use std::collections::HashMap;
 
-use awui_view::find::{find_offsets, find_turns, ToolSentence};
+use awui_view::find::{find_byte_ranges, find_offsets, find_turns, ToolSentence};
 use awui_view::model::Turn;
 use awui_view::turns::ToolItem;
-use rune::{Color, El, TextEdit, TextStyle, Transition, col, row, text};
+use rune::{Color, El, TextEdit, TextHighlight, TextStyle, Transition, col, row, text};
 use rune_kit::TextInput;
 
 use crate::theme;
@@ -23,12 +25,14 @@ use crate::State;
 pub struct FindState {
     pub open: bool,
     pub text: TextEdit,
-    pub at: usize,
+    /// The occurrence being stepped, or `None` before the first step: the web starts at -1 and shows "0 of N", so the
+    /// first Enter lands on the first match instead of skipping it.
+    pub at: Option<usize>,
 }
 
 impl Default for FindState {
     fn default() -> Self {
-        FindState { open: false, text: TextEdit::new(""), at: 0 }
+        FindState { open: false, text: TextEdit::new(""), at: None }
     }
 }
 
@@ -72,13 +76,65 @@ fn sentence(said: &HashMap<&str, ToolSentence>, item: &ToolItem) -> ToolSentence
     said.get(item.id.as_str()).cloned().unwrap_or_else(|| ToolSentence { text: item.summary.clone(), facts: Vec::new(), error: None })
 }
 
+/// The find bar's paint over one drawn row: every occurrence in the words the row shows, and the row holding the current
+/// occurrence in the stronger ink. `key` is the row's own key, so the marks belong to exactly one row and a test can
+/// find one by name. The web marks the current *range*; a row here may draw several texts (paragraphs, a call's sentence),
+/// so the whole current row takes the lead ink — the row is what stepping reveals.
+pub fn mark(s: &State, row: El, key: &str) -> El {
+    let query = s.find.text.text.trim();
+    if !s.find.open || query.is_empty() { return row; }
+    let current = s.find_hit.as_ref().is_some_and(|hit| hit.key() == key);
+    let (back, ink) = if current { (s.theme.warn.alpha(0.70), Some(s.theme.bg)) } else { (s.theme.warn.alpha(0.30), None) };
+    let mut at = 0usize;
+    row.highlight_texts(move |content| {
+        find_byte_ranges(content, query).into_iter().map(|range| {
+            let mut highlight = TextHighlight::new(range, back).key(format!("find-hit-{key}-{at}"));
+            if let Some(ink) = ink { highlight = highlight.color(ink); }
+            at += 1;
+            highlight
+        }).collect::<Vec<_>>()
+    })
+}
+
+/// The marks a Markdown body takes while find is open, or `None` when the bar is closed or the source holds no match.
+/// The kit's own finder maps the query onto the *drawn* words (emphasis marks, backticks and link syntax are gone by
+/// then), so an answer's marks land on the glyphs the parse drew, not on the source's punctuation. `current` picks the
+/// stronger ink for the body that holds the occurrence being stepped; the ranges go into the Markdown builder, whose
+/// cache is keyed on them, so a keystroke re-renders exactly the bodies it marks.
+pub fn markdown(s: &State, source: &str, current: bool) -> Option<Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>> {
+    let query = s.find.text.text.trim();
+    if !s.find.open || query.is_empty() { return None; }
+    let (back, ink) = if current { (s.theme.warn.alpha(0.70), Some(s.theme.bg)) } else { (s.theme.warn.alpha(0.30), None) };
+    let mut highlight = rune_kit::Highlight::new().bg(back).radius(2.0);
+    if let Some(ink) = ink { highlight = highlight.color(ink); }
+    let blocks = rune_kit::markdown::find(source, query, rune_kit::markdown::Case::Insensitive);
+    (!blocks.is_empty()).then(|| blocks.into_iter().map(|ranges| (ranges, highlight.clone())).collect())
+}
+
+/// Whether this turn's answer draws the occurrence being stepped: the row `ans-{id}` is what find reveals.
+pub fn holds_answer(s: &State, turn_id: &str) -> bool {
+    s.find_hit.as_ref().is_some_and(|hit| matches!(hit, crate::find_exact::Target::Answer { turn_id: id } if id == turn_id))
+}
+
+/// What a find change says to a drawn row's memo: the query, whether the bar is open, and the occurrence being stepped.
+/// Only those three change a row's marks, so a status tick never repaints a mounted row for find.
+pub fn version(s: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    s.find.open.hash(&mut hasher);
+    s.find.text.text.hash(&mut hasher);
+    s.find.at.hash(&mut hasher);
+    s.find_hit.as_ref().map(crate::find_exact::Target::key).hash(&mut hasher);
+    std::hash::Hasher::finish(&hasher)
+}
+
 /// Which wash a turn wears: 0 none, 1 it holds a match, 2 it holds the current one.
 pub fn wash(s: &State, turn_id: &str) -> u8 {
     let found = hits(s);
     if found.is_empty() {
         return 0;
     }
-    if found.get(s.find.at.min(found.len() - 1)).is_some_and(|id| id == turn_id) {
+    if s.find.at.and_then(|at| found.get(at.min(found.len() - 1))).is_some_and(|id| id == turn_id) {
         2
     } else if found.iter().any(|id| id == turn_id) {
         1
@@ -90,13 +146,14 @@ pub fn wash(s: &State, turn_id: &str) -> u8 {
 pub fn open(s: &mut State) {
     s.find.open = true;
     s.find.text.focused = true;
+    s.find.at = None;
     s.find_hit = None;
     s.draft.focused = false;
 }
 
 pub fn close(s: &mut State) {
     s.find.open = false;
-    s.find.at = 0;
+    s.find.at = None;
     s.find_hit = None;
     s.draft.focused = true;
 }
@@ -108,16 +165,23 @@ pub fn step(s: &mut State, dir: i32, tx: &mut rune::Tx) {
         s.find_hit = None;
         return;
     }
-    let n = found.len() as i32;
-    s.find.at = (s.find.at as i32 + dir).rem_euclid(n) as usize;
-    let (turn_id, ordinal) = found[s.find.at].clone();
+    let at = awui_view::find::step_match(s.find.at.map_or(-1.0, |at| at as f64), found.len() as f64, i64::from(dir)) as usize;
+    s.find.at = Some(at);
+    let (turn_id, ordinal) = found[at].clone();
     let query = s.find.text.text.trim().to_string();
     let native_index = s.turns.iter().position(|turn| turn.id == turn_id);
     let source = native_index.and_then(|index| s.source.get(index));
     let visible = source.map_or_else(|| format!("{}\n{}", s.turns.iter().find(|turn| turn.id == turn_id).map_or("", |turn| turn.prompt.as_str()), s.turns.iter().find(|turn| turn.id == turn_id).map_or("", |turn| turn.answer.as_str())), |turn| format!("{}\n{}", turn.prompt.as_ref().map_or("", |prompt| prompt.text.as_str()), turn.answer.as_ref().map_or("", |answer| answer.text.as_str())));
     let visible_total = find_offsets(&visible, &query).len();
     let mut hit = if s.source.is_empty() {
-        if ordinal < visible_total { Some(crate::find_exact::Target::Other { turn_id: turn_id.clone() }) } else { crate::find_exact::from_turn(s.turns.iter().find(|turn| turn.id == turn_id).unwrap(), &query).into_iter().next() }
+        // A demo turn has no record, so its prompt's occurrences come first and its answer's after, the order the
+        // count itself reads; each names its own row.
+        match s.turns.iter().find(|turn| turn.id == turn_id) {
+            Some(turn) if ordinal < find_offsets(&turn.prompt, &query).len() => Some(crate::find_exact::Target::Prompt { turn_id: turn_id.clone() }),
+            Some(_) if ordinal < visible_total => Some(crate::find_exact::Target::Answer { turn_id: turn_id.clone() }),
+            Some(turn) => crate::find_exact::from_turn(turn, &query).into_iter().next(),
+            None => None,
+        }
     } else if ordinal < visible_total {
         let source = source.unwrap();
         let prompts = find_offsets(source.prompt.as_ref().map_or("", |prompt| prompt.text.as_str()), &query).len();
@@ -146,15 +210,19 @@ pub fn bar(s: &State) -> Option<El> {
     } else if found.is_empty() {
         "No results".to_string()
     } else {
-        format!("{} of {}", s.find.at.min(found.len() - 1) + 1, found.len())
+        // "0 of N" before the first step, as the web's `${current + 1} of ${matchCount}` reads.
+        format!("{} of {}", s.find.at.map_or(0, |at| (at + 1).min(found.len())), found.len())
     };
+    // On a phone the card would run off the stage's left edge at the desktop width: the field yields, the count and
+    // the three controls keep their size.
+    let narrow = rune::memo::layout_with("stage", |rect| rect[2]).is_some_and(|width| width < 480.0);
     let field = TextInput::new(&s.find.text)
         .label("Find in chat")
         .plain()
-        .width(Some(190.0))
+        .width(Some(if narrow { 112.0 } else { 190.0 }))
         .placeholder("Find in chat")
         .on_edit(|s: &mut State| {
-            s.find.at = 0;
+            s.find.at = None;
             s.find_hit = None;
             &mut s.find.text
         })
