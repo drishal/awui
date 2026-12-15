@@ -37,6 +37,8 @@ mod agents_runtime_tests;
 mod reading_tools_tests;
 #[cfg(test)]
 mod chat_actions_tests;
+#[cfg(test)]
+mod chat_thought_tests;
 mod settings_rest_tests;
 mod appearance_tests;
 mod appearance_scene;

@@ -80,9 +80,10 @@ pub fn process_with_links(process: &Process, open: &HashSet<String>, width: usiz
             Step::Tool(call) => {
                 out.extend(call_rows(call, open, inner, selected, branch, icons, links).into_iter().map(|(cells, id)| (card_row(&cells, width, None), id)));
             }
-            Step::Thought { id, text, .. } => {
+            Step::Thought { id, text, took, streaming } => {
                 let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let cells = vec![span(&format!("{branch} {} ", crate::icons::THOUGHT.of(icons)), Role::Thinking), span("Thought · ", Role::SurfaceMuted), span(&format!("{}{}", clip(&preview, 160), if open.contains(id) { format!("  {}", crate::icons::CHEVRON_UP.of(icons)) } else { format!("  {}", crate::icons::CHEVRON_RIGHT.of(icons)) }), Role::SurfaceMuted)];
+                let title = if *streaming { "Thinking".to_string() } else { took.as_ref().map_or_else(|| "Thought".to_string(), |took| format!("Thought · {took}")) };
+                let cells = vec![span(&format!("{branch} {} ", crate::icons::THOUGHT.of(icons)), Role::Thinking), span(&format!("{title} · "), Role::SurfaceMuted), span(&format!("{}{}", clip(&preview, 160), if open.contains(id) { format!("  {}", crate::icons::CHEVRON_UP.of(icons)) } else { format!("  {}", crate::icons::CHEVRON_RIGHT.of(icons)) }), Role::SurfaceMuted)];
                 out.push((card_row(&fit(cells, "", inner), width, None), Some(id.clone())));
                 if open.contains(id) {
                     for line in crate::markdown::linked_rows(text, inner.saturating_sub(5), Role::SurfaceMuted, links) {
@@ -155,7 +156,7 @@ mod tests {
         let process = Process {
             id: "p".into(), label: "Worked for 5s".into(), live: false,
             steps: vec![
-                Step::Thought { id: "t".into(), text: "A compact thought preview, rather than a large raw block.".into(), secs: 1.0 },
+                Step::Thought { id: "t".into(), text: "A compact thought preview, rather than a large raw block.".into(), took: Some("2s".into()), streaming: false },
                 Step::Tool(ToolCall::new("r", Kind::Read, "Read", "src/lib.rs").fact("2 lines")),
                 Step::Tool(ToolCall::new("b", Kind::Command, "Couldn't run", "cargo test").error("test failed")),
             ],
@@ -164,7 +165,7 @@ mod tests {
         let rows = super::process(&process, &open, 100, None, crate::icons::Set::Unicode);
         assert!(rows[0].0.iter().map(|cell| cell.text.as_str()).collect::<String>().contains("Worked for 5s · Used 2 tools"));
         let text = rows.iter().map(|(cells, _)| cells.iter().map(|cell| cell.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
-        assert!(text.contains(&format!("{} Thought · A compact thought preview", crate::icons::THOUGHT.of(crate::icons::Set::Unicode))), "{text}");
+        assert!(text.contains(&format!("{} Thought · 2s · A compact thought preview", crate::icons::THOUGHT.of(crate::icons::Set::Unicode))), "{text}");
         assert!(text.contains("├─") && text.contains("└─"), "{text}");
         assert!(!text.contains(" Ran "), "a failed command retains its failure verb");
         assert!(text.contains("Couldn't run $ cargo test"), "{text}");
@@ -195,7 +196,7 @@ mod tests {
     fn a_live_tool_uses_the_running_glyph_and_the_thought_opens_only_when_asked() {
         let process = Process { id:"p".into(), label:"Working".into(), live:true, steps:vec![
             Step::Tool(ToolCall::new("run", Kind::Command, "Running", "npm test").status(Status::Running)),
-            Step::Thought{id:"think".into(),text:"First line.\nMore thought.".into(),secs:0.0},
+            Step::Thought{id:"think".into(),text:"First line.\nMore thought.".into(),took:None,streaming:false},
         ] };
         let open = HashSet::from(["p".into(), "think".into()]);
         let rows = super::process(&process, &open, 100, None, crate::icons::Set::Unicode);

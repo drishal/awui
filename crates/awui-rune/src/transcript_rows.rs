@@ -525,7 +525,7 @@ mod tests {
         // parallel, so even a tall fold lands inside the web's 0.38 s.
         let long = "The nix eval failed due to something odd with the fsmonitor socket, so count from the lock file instead. ".repeat(160);
         let steps = vec![
-            crate::model::Step::Thought { id: "t-long-thought".into(), text: long, secs: 0.0 },
+            crate::model::Step::Thought { id: "t-long-thought".into(), text: long, took: None, streaming: false },
             crate::model::Step::Tool(crate::model::ToolCall::new("t1", crate::model::Kind::Read, "Read", "README.md")),
         ];
         let turn = crate::model::Turn {

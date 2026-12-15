@@ -76,7 +76,7 @@ pub fn showcase() -> Turn {
         Step::Tool(ToolCall::new("t6", Kind::Web, "Fetched", "example.com/docs/listen").output("server.listen([port[, host[, backlog]]][, callback])")),
         Step::Tool(ToolCall::new("t7", Kind::Plan, "Updated the plan", "")),
         Step::Tool(ToolCall::new("t8", Kind::Mcp, "Asked tracker:", "triage ticket").monogram('T')),
-        Step::Thought { id: "th1".into(), text: "Considering: Echo: showcase".into(), secs: 1.2 },
+        Step::Thought { id: "th1".into(), text: "Considering: Echo: showcase".into(), took: None, streaming: false },
     ];
     Turn {
         id: "turn-showcase".into(),
@@ -178,7 +178,7 @@ pub fn agents() -> Turn {
             ],
             jobs: Vec::new(),
         },
-        Step::Thought { id: "th1".into(), text: "Considering: Echo: subagents".into(), secs: 0.6 },
+        Step::Thought { id: "th1".into(), text: "Considering: Echo: subagents".into(), took: None, streaming: false },
     ];
     Turn {
         id: "turn-agents".into(),
