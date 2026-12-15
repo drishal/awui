@@ -20,6 +20,8 @@ pub struct Appearance {
     pub theme_lib_error: Option<String>,
     pub theme_lib_removed: Option<(String, String, String)>,
     pub theme_lib_rx: Option<std::sync::mpsc::Receiver<Result<crate::theme_menu::LibReply, String>>>,
+    /// The open base16 editor (New/Duplicate/Edit), with its own save worker's answer.
+    pub theme_editor: Option<crate::theme_editor::Editor>,
     /// A press that needs the frame's `Tx` (the file dialogs), taken by the next poll.
     pub theme_upload_wanted: bool,
     pub theme_export_wanted: Option<(String, String)>,

@@ -347,9 +347,14 @@ fn duplicate_export_and_upload_act_on_the_server_files() {
     for _ in 0..6 {
         rt.frame(1.0 / 60.0);
     }
-    // Duplicate Nord.
+    // Duplicate Nord: the editor opens prefilled, and its Save makes the copy (THEMES-b).
     rt.click("scheme-duplicate-nord");
-    pump(&mut rt, |s| !s.appearance.theme_lib_busy && s.appearance.library.as_ref().is_some_and(|list| list.themes.iter().any(|entry| entry.id.as_deref() == Some("nord-copy"))));
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.appearance.theme_editor.is_some(), "Duplicate opens the editor");
+    rt.click("theme-editor-save");
+    pump(&mut rt, |s| !s.appearance.theme_lib_busy && s.appearance.theme_editor.is_none() && s.appearance.library.as_ref().is_some_and(|list| list.themes.iter().any(|entry| entry.id.as_deref() == Some("nord-copy"))));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Made “Nord copy”.")));
     // Export Nord through the save dialog into a temp file.
     rt.click("scheme-export-nord");
