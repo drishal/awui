@@ -141,6 +141,8 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
     for _ in 0..13 { rt.key(rune::KeyEvent { key: rune::Key::Left, mods: rune::Mods::default() }); }
     rt.frame(0.1);
     assert!((rt.state.settings.draft.as_ref().unwrap().values.text_scale.unwrap() - 1.22).abs() < 0.001);
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "sidebar-1".to_string()));
+    rt.frame(0.1);
     rt.click("sidebar-1");
     rt.frame(0.1);
     rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "tools-2".to_string()));
