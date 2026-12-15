@@ -31,6 +31,15 @@ pub fn find_offsets(haystack: &str, needle: &str) -> Vec<usize> {
     out
 }
 
+/// Byte ranges of every occurrence, for a paint-only mark on drawn text: Rune's `TextHighlight` takes
+/// UTF-8 bytes of the string it highlights, while `find_offsets` gives the UTF-16 units a browser's
+/// `Range` takes. A range always snaps to whole scalars, so a highlight never holds half a surrogate pair.
+pub fn find_byte_ranges(haystack: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
+    find_offsets(haystack, needle).into_iter().map(|at| {
+        let end = at + needle.encode_utf16().count();
+        byte_at_utf16(haystack, at)..byte_at_utf16(haystack, end)
+    }).collect()
+}
 
 /// One line around the first match, with at most `radius` UTF-16 units either side.
 pub fn find_snippet(text: &str, needle: &str, radius: usize) -> String {
@@ -176,6 +185,24 @@ mod tests {
         assert_eq!(step_match(2.0, 3.0, 1), 0.0);
         assert_eq!(step_match(0.0, 3.0, -1), 2.0);
         assert_eq!(step_match(0.0, 0.0, 1), -1.0);
+    }
+
+    #[test]
+    fn byte_ranges_reach_the_drawn_text_a_native_highlight_paints() {
+        assert_eq!(find_byte_ranges("Echo echo ECHO", "echo"), [0..4, 5..9, 10..14]);
+        // UTF-16 units are not bytes: an emoji ahead of the match moves it by four bytes, not two.
+        let text = "😀 punct needle here";
+        assert_eq!(find_offsets(text, "needle"), [9]);
+        assert_eq!(find_byte_ranges(text, "needle"), [11..17]);
+        assert_eq!(&text[11..17], "needle");
+        // A case-folded scalar keeps whole bytes: İ lowercases to two scalars and its range still covers one char.
+        let dotted = "İstanbul";
+        assert_eq!(find_byte_ranges(dotted, "İ"), [0..2]);
+        assert_eq!(find_byte_ranges(dotted, "i"), [0..2]);
+        assert_eq!(&dotted[0..2], "İ");
+        assert_eq!(find_byte_ranges("aaaa", "aa"), [0..2, 2..4]);
+        assert!(find_byte_ranges("abc", "").is_empty());
+        assert!(find_byte_ranges("abc", "zz").is_empty());
     }
 
     #[test]
