@@ -15,6 +15,11 @@ use crate::State;
 
 /// Handle one key event on the composer. False lets the editor's own handling run.
 pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // The global tab chords (Ctrl+[/], Ctrl+W, Alt+Shift+T) answer from the composer too, as the
+    // web's capture listener does; a focused editor would otherwise take them itself.
+    if crate::tab_browser::global_tab_chord(s, ev) {
+        return true;
+    }
     // Alt+S parks the draft (`stash_ui`): the web matches the physical S key, so the base letter
     // counts beside the typed one (Option+S types ß on macOS, where the base letter is still s).
     if ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd {
