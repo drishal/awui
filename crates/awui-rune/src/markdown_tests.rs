@@ -88,3 +88,49 @@ fn a_mermaid_fence_draws_as_source_with_its_header_and_copy_label() {
     assert!(elements.iter().all(|e| !e.key.as_deref().is_some_and(|k| k.starts_with("wrap-"))), "Mermaid source has no Wrap toggle");
     assert!(elements.iter().all(|e| e.label.as_deref() != Some("Run (bash)")), "Mermaid is not runnable");
 }
+
+#[test]
+fn a_settled_long_code_fence_is_numbered_and_scrolls_sideways_until_wrap() {
+    let long = "const longLine = \"this line is deliberately long so the code block scrolls sideways instead of truncating its text\";";
+    let mut answer = String::from("```typescript\nconst v1 = 1;\n");
+    for n in 2..=6 { answer.push_str(&format!("const v{n} = {n};\n")); }
+    answer.push_str(long);
+    answer.push_str("\nconst v8 = 8;\n```\n");
+    let mut state = markdown_state(&answer);
+    state.prefs = crate::prefs::Prefs::memory();
+    let mut rt = Runtime::new(state, crate::view, (390.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert_eq!(elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("code-no-"))).count(), 8, "eight lines get a gutter");
+    let scroll = elements.iter().find(|e| e.key.as_deref() == Some("code-scroll-code-0-0-0")).expect("unwrapped block has a sideways viewport");
+    assert_eq!(scroll.scroll_axes, [true, false], "the code block scrolls horizontally");
+    let long_el = elements.iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("deliberately long"))).expect("long line drawn");
+    assert!(long_el.text.as_deref().is_some_and(|t| t.ends_with("truncating its text\";")));
+    assert!(!long_el.truncate && !long_el.text_cut, "the long line is not truncated: {:?}", long_el.key);
+    let line_row = elements.iter().find(|e| e.key.as_deref() == Some("code-line-6")).expect("long line row");
+    assert!(line_row.rect[2] > scroll.rect[2], "the line is wider than the viewport: line {} viewport {}", line_row.rect[2], scroll.rect[2]);
+
+    rt.click_by_role("button", "Wrap long lines");
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    rt.frame(0.0);
+    assert!(rt.state.prefs.flag("codeWrap"));
+    let elements = rt.elements();
+    assert!(rt.find_by_role("button", "Scroll long lines sideways").is_ok(), "the wrap name reverses");
+    assert!(elements.iter().all(|e| e.exiting || e.key.as_deref() != Some("code-scroll-code-0-0-0")), "wrapped code has no sideways viewport");
+    assert_eq!(elements.iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("code-no-"))).count(), 8, "wrapped lines keep their gutter");
+    let long_el = elements.iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("deliberately long"))).expect("long line still drawn");
+    assert!(long_el.wrap, "the wrapped line turns wrapping on");
+}
+
+#[test]
+fn a_short_or_streaming_code_fence_has_no_gutter() {
+    let short = runtime(markdown_state("```rust\nlet a = 1;\nlet b = 2;\n```\n"));
+    assert!(short.elements().iter().all(|e| !e.key.as_deref().is_some_and(|k| k.starts_with("code-no-"))), "two lines are not numbered");
+
+    let many = "```typescript\nconst a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst e = 5;\nconst f = 6;\nconst g = 7;\n```\n";
+    let mut state = markdown_state(many);
+    state.turns[0].running = true;
+    let rt = runtime(state);
+    assert!(rt.elements().iter().all(|e| !e.key.as_deref().is_some_and(|k| k.starts_with("code-no-"))), "a streaming block stays plain without a gutter");
+}
