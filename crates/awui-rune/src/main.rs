@@ -78,6 +78,8 @@ mod request_keys_tests;
 #[cfg(test)]
 mod file_viewer_tests;
 #[cfg(test)]
+mod project_search_tests;
+#[cfg(test)]
 mod code_actions_tests;
 #[cfg(test)]
 mod markdown_tests;
@@ -1059,6 +1061,12 @@ impl State {
             let _ = tx.send(FileRead { chat, seq, result });
         });
     }
+    /// Open `path` and, once its read lands, reveal and mark `line` (the web's `openFile({path, line})`).
+    pub(crate) fn read_file_at(&mut self, path: &str, line: u32) {
+        self.read_file(path);
+        self.file_viewer.pending_line = Some(line);
+    }
+
     fn reopen_file(&mut self) {
         let path = match self.file_open.as_ref() {
             Some(FileOpen::File(f)) => f.path().to_owned(),
@@ -5603,6 +5611,7 @@ fn main() {
             ("file-preview", code_ui::scene_preview),
             ("file-image", code_ui::scene_image),
             ("file-binary", code_ui::scene_binary),
+            ("project-search", crate::project_search_ui::scene),
             ("review", |s| {
                 s.review_scene();
                 s.open_review();

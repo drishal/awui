@@ -19,6 +19,9 @@ pub const VIEW_KEY: &str = "sidebarView";
 /// The web's saved classic harness (`App.tsx` `"harness"`); unified sessions stay cross-harness.
 pub const HARNESS_KEY: &str = "harness";
 pub const PROJECT_KEY: &str = "sidebarFocusProject";
+/// Project search draws this many matches at a time (the web's `WINDOW`); stepping onto the
+/// last drawn row, or the Show-more button, draws the next window.
+pub const SEARCH_WINDOW: usize = 80;
 
 pub enum Reply {
     Search { scope: Scope, seq: u64, result: Result<awui_api::ChatSearch, String> },
@@ -49,6 +52,12 @@ pub struct SessionNav {
     pub results: Vec<ProjectSession>,
     pub hits: Vec<Vec<awui_api::ChatSearchHit>>,
     pub matches: Vec<awui_api::ProjectSearchMatch>,
+    /// How many project matches the dialog currently draws (the web's `shown`).
+    pub shown: usize,
+    /// The project query the drawn matches answer, and the one last sent: while they differ the
+    /// list is stale and picking from it would mislead (the web's `result.q`).
+    pub sent_query: String,
+    pub answered_query: String,
     pub truncated: bool,
     pub unavailable: usize,
     pub busy: bool,
@@ -90,7 +99,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0 }
     }
 }
 
@@ -161,6 +170,9 @@ pub fn open(s: &mut State, scope: Scope) {
     s.nav.results.clear();
     s.nav.hits.clear();
     s.nav.matches.clear();
+    s.nav.shown = SEARCH_WINDOW;
+    s.nav.sent_query.clear();
+    s.nav.answered_query.clear();
     s.nav.unavailable = 0;
     s.nav.error = None;
     s.nav.selected = 0;
@@ -178,6 +190,7 @@ pub fn close(s: &mut State) {
 
 pub fn edit(s: &mut State) {
     s.nav.selected = 0;
+    s.nav.shown = SEARCH_WINDOW;
     s.nav.seq = s.nav.seq.wrapping_add(1);
     s.nav.busy = search_wanted(s);
     s.nav.search_at = crate::millis_now() as f64 / 1000.0 + 0.220;
@@ -185,7 +198,8 @@ pub fn edit(s: &mut State) {
 }
 
 pub fn search_wanted(s: &State) -> bool {
-    match s.nav.scope { Scope::Project => !s.nav.text.text.trim().is_empty(), Scope::Sessions => s.nav.mode == SearchMode::Messages && s.nav.text.text.trim().chars().count() >= 2 }
+    // Both searches wait for two characters (the web's project search minimum).
+    match s.nav.scope { Scope::Project => s.nav.text.text.trim().chars().count() >= 2, Scope::Sessions => s.nav.mode == SearchMode::Messages && s.nav.text.text.trim().chars().count() >= 2 }
 }
 
 /// No more than one search thread is in flight: each keypress replaces its generation.
@@ -212,6 +226,7 @@ pub fn request_search(s: &mut State) {
     s.nav.sent_seq = s.nav.seq;
     let seq = s.nav.seq;
     let query = s.nav.text.text.trim().to_string();
+    s.nav.sent_query = query.clone();
     let scope = s.nav.scope;
     let sensitive = s.nav.case_sensitive;
     let workspace = s.session.as_ref().and_then(|session| session.file_client()).map(|(_, workspace)| workspace);
@@ -226,12 +241,59 @@ pub fn request_search(s: &mut State) {
     });
 }
 
+/// The drawn project matches answer an older query (the web's `stale`): picking one would mislead.
+pub fn project_stale(s: &State) -> bool {
+    s.nav.scope == Scope::Project && !s.nav.answered_query.is_empty() && s.nav.answered_query != s.nav.text.text.trim()
+}
+
+/// How many project matches the dialog draws now: the window, held inside the answer.
+pub fn project_visible(s: &State) -> usize { s.nav.shown.min(s.nav.matches.len()) }
+
+/// Draw the next window of project matches (the web's Show-more button, and stepping off the last drawn row).
+pub fn project_show_more(s: &mut State) { s.nav.shown = s.nav.shown.saturating_add(SEARCH_WINDOW); }
+
+/// Put match `index` into the message as `@path:line` and close (the web's `pick`).
+pub fn mention_match(s: &mut State, index: usize) {
+    if !s.nav.browse || project_stale(s) { return; }
+    let Some(found) = s.nav.matches.get(index) else { return };
+    let mention = format!("@{}:{}", found.path, found.line);
+    close(s);
+    s.add_to_draft(&mention);
+    s.draft.set_caret(s.draft.text.len());
+}
+
+/// Open match `index` in the file viewer at its line (the web's Alt+Enter and path-button paths).
+pub fn open_match(s: &mut State, index: usize) {
+    if !s.nav.browse || project_stale(s) { return; }
+    let Some(found) = s.nav.matches.get(index).cloned() else { return };
+    close(s);
+    s.read_file_at(&found.path, found.line);
+}
+
 pub fn key(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if !s.nav.browse { return false; }
     match key.key {
-        rune::Key::Down => { let max = match s.nav.scope { Scope::Project => s.nav.matches.len(), Scope::Sessions => s.nav.results.len() }; s.nav.selected = (s.nav.selected + 1).min(max.saturating_sub(1)); true },
+        rune::Key::Down => {
+            if s.nav.scope == Scope::Project {
+                let visible = project_visible(s);
+                s.nav.selected = (s.nav.selected + 1).min(visible.saturating_sub(1));
+                if visible > 0 && s.nav.selected == visible - 1 && s.nav.shown < s.nav.matches.len() { project_show_more(s); }
+            } else {
+                let max = s.nav.results.len();
+                s.nav.selected = (s.nav.selected + 1).min(max.saturating_sub(1));
+            }
+            true
+        },
         rune::Key::Up => { s.nav.selected = s.nav.selected.saturating_sub(1); true },
-        rune::Key::Enter => { select(s, key.mods.ctrl || key.mods.cmd); true },
+        rune::Key::Enter => {
+            // Project search: Enter mentions the line, Alt+Enter opens it (the web's split).
+            if s.nav.scope == Scope::Project {
+                if key.mods.alt { open_match(s, s.nav.selected); } else { mention_match(s, s.nav.selected); }
+            } else {
+                select(s, key.mods.ctrl || key.mods.cmd);
+            }
+            true
+        },
         _ => { let _ = tx; false },
     }
 }
@@ -254,11 +316,7 @@ pub fn retain_tab(s: &mut State, session: &ProjectSession) {
 
 pub fn select(s: &mut State, new_tab: bool) {
     match s.nav.scope {
-        Scope::Project => {
-            let Some(path) = s.nav.matches.get(s.nav.selected).map(|found| found.path.clone()) else { return };
-            close(s);
-            s.read_file(&path);
-        }
+        Scope::Project => mention_match(s, s.nav.selected),
         Scope::Sessions => {
             let Some(session) = s.nav.results.get(s.nav.selected).cloned() else { return };
             let index = s.rows.iter().position(|row| row.id == session.id);
@@ -614,7 +672,7 @@ pub fn apply(s: &mut State, reply: Reply) {
         Reply::ProjectSearch { seq, result } => {
             if !s.nav.browse || s.nav.scope != Scope::Project || seq != s.nav.seq { return; }
             s.nav.busy = false;
-            match result { Ok(answer) => { s.nav.matches = answer.matches; s.nav.truncated = answer.truncated; s.nav.error = None; }, Err(error) => s.nav.error = Some(error) }
+            match result { Ok(answer) => { s.nav.matches = answer.matches; s.nav.truncated = answer.truncated; s.nav.answered_query = s.nav.sent_query.clone(); s.nav.error = None; }, Err(error) => s.nav.error = Some(error) }
             s.nav.answered_seq = seq;
         }
         Reply::Marks { seq, ids, undo, toast, result } => {
