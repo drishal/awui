@@ -202,6 +202,8 @@ mod tab_drag_tests;
 mod tab_marks_tests;
 #[cfg(test)]
 mod tab_keys_tests;
+#[cfg(test)]
+mod motion_flight_tests;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;
@@ -3194,10 +3196,14 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.opening = None;
         changed = true;
     } else if s.opening.is_some() { tx.wake_after(Duration::from_millis(50)); }
+    let had_opening = s.opening.is_some();
     let starts: Vec<start_ui::StartReply> = s.start_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
     if !starts.is_empty() {
         s.start_rx = None;
         for reply in starts { changed |= s.receive_start(reply); }
+        // The reply that opens the first chat also mounts its bubble: launch the sent words
+        // from the start card they left in this same commit (the offline send launches in its handler).
+        if !had_opening && s.opening.is_some() { start_ui::launch_first_prompt(s, tx); }
     } else if s.start_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     let folders: Vec<workspace_ui::FolderReply> = s.folder_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
     if !folders.is_empty() {

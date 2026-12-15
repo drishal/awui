@@ -380,13 +380,13 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .width(None)
         .placeholder(format!("Ask {} to…", s.start_harness_name()))
         .on_edit(|s: &mut State| &mut s.draft)
-        .on_submit(|s: &mut State, _tx| s.submit_start())
+        .on_submit(|s: &mut State, tx: &mut rune::Tx| { s.submit_start(); launch_first_prompt(s, tx); })
         .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _tx| crate::composer_images::handle_start_paste(s, content))
         .build(&s.kit)
         .key("composer-input");
     let mut blocked = start_send_blocked(&setup(s));
     if s.start.busy { blocked = Some("Starting the chat…".into()); }
-    let mut send = el().key("composer-send").role("button").label(if s.start.busy { "Starting chat" } else { "Send" }).focusable(true).size(40.0, 40.0).radius(20.0).center().motion(theme::PRESS).press_scale(0.94).opacity(if blocked.is_some() { 0.45 } else { 1.0 }).on_press(|s: &mut State| { if !s.start.busy { s.submit_start(); } }).child(if s.start.busy { icon("sending", icons::RAYS, 16.0, t.accent_fg).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg) });
+    let mut send = el().key("composer-send").role("button").label(if s.start.busy { "Starting chat" } else { "Send" }).focusable(true).size(40.0, 40.0).radius(20.0).center().motion(theme::PRESS).press_scale(0.94).opacity(if blocked.is_some() { 0.45 } else { 1.0 }).on_press(|s: &mut State, tx: &mut rune::Tx| { if !s.start.busy { s.submit_start(); launch_first_prompt(s, tx); } }).child(if s.start.busy { icon("sending", icons::RAYS, 16.0, t.accent_fg).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg) });
     send = crate::ripple::on(send.fill(t.accent), "composer-send", 20.0, t.accent_fg, 0.30);
     let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
     let mut controls = row().key("start-controls").gap(4.0).grow(1.0).min_w(0.0).max_w((width - 88.0).max(160.0)).items_start().flex_wrap();
@@ -460,6 +460,21 @@ pub fn opening_chat(s: &State) -> El {
     col().key("opening-chat").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(
         col().key("opening-prompt").max_w(560.0).px(16.0).py(10.0).radius(14.0).fill(t.bubble()).border(1.0, t.hairline_strong()).child(text(opening.prompt.clone()).font(theme::body()).color(t.text).wrap())
     ).transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())).transition_motion(crate::theme::ENTER, crate::theme::LEAVE)
+}
+
+/// The first prompt leaves the start card's words for its bubble (`Conversation.tsx`'s `start-prompt:`
+/// handoff on the web; Rune's text launch is the same flight): the bubble the opening preview draws, or
+/// the real first turn's bubble when its record already arrived in this commit. A no-op until an opening
+/// exists (a live send still busy), and Rune launches nothing under reduced motion.
+pub(crate) fn launch_first_prompt(s: &State, tx: &mut rune::Tx) {
+    let Some(opening) = &s.opening else { return };
+    let destination = match s.turns.iter().find(|turn| !turn.prompt.is_empty() && turn.prompt.trim() == opening.prompt.trim()) {
+        Some(turn) if awui_view::turns::is_emoji_only(&turn.prompt) => format!("reaction-{}", turn.id),
+        Some(turn) => format!("bubble-{}", turn.id),
+        None => "opening-prompt".to_string(),
+    };
+    tx.motion_curve(theme::SEND_CURVE);
+    tx.launch("composer-input", destination);
 }
 
 /// Once this session's genuine record arrives, its normal chat supplies the screen. A missing

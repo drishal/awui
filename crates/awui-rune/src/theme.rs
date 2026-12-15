@@ -60,6 +60,10 @@ pub const PULSE_SECONDS: f64 = 2.6;
 
 /// The 0.38 s spring as an animation handle (a transition's enter or exit).
 pub const SPRING_ANIM: Curve = SPRING_CURVE;
+/// The first prompt's lift out of the start card: the same spring stops over the web's
+/// 460 ms bubble land (`Conversation.tsx`'s `land` for `start-prompt:`), a touch slower
+/// than the card's own 0.38 s so the words gather their bubble as they travel.
+pub const SEND_CURVE: Curve = Curve::tween(0.46, Easing::Piecewise(&SPRING_STOPS));
 
 /// What arrives while a run streams: 180 ms eased out (`--dur-enter`).
 pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
