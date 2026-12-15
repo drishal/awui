@@ -1015,7 +1015,7 @@ impl ClaudeAdapter {
             env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
         }
         for (name, value) in tool_env.into_iter().flatten() {
-            if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE") {
+            if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE") {
                 continue;
             }
             if let Some(existing) = env.iter_mut().find(|(own, _)| own == name) {
@@ -2622,6 +2622,31 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         assert_eq!(args[at + 1], "plan");
         assert!(!args.iter().any(|arg| arg.contains("dangerously-skip-permissions")));
         assert!(args.contains(&"--verbose"));
+    }
+
+    #[test]
+    fn child_env_keeps_the_chats_catalogue_paths_and_drops_saved_tool_variables() {
+        let fixture = Fixture::new("claude-tool-env");
+        let adapter = fixture.adapter_with(&[
+            ("AWUI_RENDER_TOOLS_FILE", "/tmp/ambient/render.json"),
+            ("AWUI_ORCH_TOOLS_FILE", "/tmp/ambient/orch.json"),
+            ("AWUI_RENDER_TOKEN", "ambient"),
+        ]);
+        let tool_env = vec![
+            ("AWUI_RENDER_URL".to_string(), "http://127.0.0.1:4783/api/render".to_string()),
+            ("AWUI_RENDER_TOKEN".to_string(), "r0ken".to_string()),
+            ("AWUI_RENDER_TOOLS_FILE".to_string(), "/tmp/chat/render/tools.json".to_string()),
+            ("AWUI_ORCH_URL".to_string(), "http://127.0.0.1:4783/api/orchestration".to_string()),
+            ("AWUI_ORCH_TOKEN".to_string(), "t0ken".to_string()),
+            ("AWUI_ORCH_TOOLS_FILE".to_string(), "/tmp/chat/orch/tools.json".to_string()),
+            ("NOT_A_TOOL".to_string(), "x".to_string()),
+        ];
+        let env = adapter.child_env(Some(&tool_env));
+        let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+        assert_eq!(get("AWUI_RENDER_TOOLS_FILE").as_deref(), Some("/tmp/chat/render/tools.json"));
+        assert_eq!(get("AWUI_ORCH_TOOLS_FILE").as_deref(), Some("/tmp/chat/orch/tools.json"));
+        assert_eq!(get("AWUI_RENDER_TOKEN").as_deref(), Some("r0ken"));
+        assert_eq!(get("NOT_A_TOOL"), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

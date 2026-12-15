@@ -11,7 +11,7 @@ pub fn child_env(own: &[(String, String)]) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = std::env::vars().filter(|(name, _)| !name.starts_with("AWUI_") && !name.starts_with("PI_CODING_AGENT_")).collect();
     // A saved AWUI_* token is never a real per-chat token.
     for (name, value) in own {
-        if matches!(name.as_str(), "AWUI_RENDER_TOKEN" | "AWUI_RENDER_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_URL") { continue; }
+        if matches!(name.as_str(), "AWUI_RENDER_TOKEN" | "AWUI_RENDER_URL" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOOLS_FILE") { continue; }
         if let Some(current) = env.iter_mut().find(|(existing, _)| existing == name) { current.1 = value.clone(); }
         else { env.push((name.clone(), value.clone())); }
     }
@@ -27,4 +27,20 @@ pub fn session_dir(cwd: &Path, agent: Option<&str>) -> Option<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
     let dir = if let Some(rest) = dir.strip_prefix("~/") { PathBuf::from(home).join(rest) } else { PathBuf::from(dir) };
     Some(dir.join("sessions").join(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn child_env_never_takes_a_saved_per_chat_tool_variable() {
+        let own: Vec<(String, String)> = ["AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_RENDER_TOOLS_FILE", "AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_ORCH_TOOLS_FILE"]
+            .into_iter()
+            .map(|name| (name.to_string(), "/saved/other".to_string()))
+            .chain(std::iter::once(("KEEP_ME".to_string(), "yes".to_string())))
+            .collect();
+        let env = child_env(&own);
+        assert!(env.iter().all(|(name, _)| !name.starts_with("AWUI_")));
+        assert!(env.iter().any(|(name, value)| name == "KEEP_ME" && value == "yes"));
+    }
 }

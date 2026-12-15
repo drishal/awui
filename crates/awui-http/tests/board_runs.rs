@@ -153,7 +153,10 @@ async fn render_route_bounds_documents_and_requires_its_own_chat_token(){
     let chat=call(&app,"POST","/api/chats",Some(json!({"harnessId":"fake","workspaceId":opened["id"]}))).await.1;let id=chat["chatId"].as_str().unwrap();
     let request=app.render_env.lock().unwrap().last().unwrap().clone();
     let token=request.iter().find(|(name,_)|name=="AWUI_RENDER_TOKEN").unwrap().1.clone();
-    let url=request.iter().find(|(name,_)|name=="AWUI_RENDER_URL").unwrap().1.clone();assert!(url.ends_with(&format!("/api/render/{id}")));
+    let url=request.iter().find(|(name,_)|name=="AWUI_RENDER_URL").unwrap().1.clone();assert!(url.ends_with("/api/render"),"the render extension appends /call and /tools: {url}");
+    let catalogue=request.iter().find(|(name,_)|name=="AWUI_RENDER_TOOLS_FILE").expect("the render catalogue path").1.clone();
+    assert_eq!(std::path::Path::new(&catalogue),app.state.config().state_dir.join("render").join("tools.json"));
+    assert_eq!(std::fs::read(&catalogue).unwrap(),include_bytes!("fixtures/render-tools.json"));
     assert_eq!(token_call(&app,&format!("/api/render/{id}"),json!({"html":"<html><h1>Saved</h1></html>","title":"Saved","height":400}),"invalid").await.0,403);
     let saved=token_call(&app,&format!("/api/render/{id}"),json!({"html":"<html><h1>Saved</h1></html>","title":"Saved","height":400}),&token).await;
     assert_eq!(saved.0,200,"{saved:?}");let render=saved.1["id"].as_str().unwrap();assert_eq!(render.len(),32);
