@@ -76,6 +76,8 @@ mod header_identity_tests;
 #[cfg(test)]
 mod toasts_tests;
 #[cfg(test)]
+mod usage_notify_tests;
+#[cfg(test)]
 mod palette_tests;
 #[cfg(test)]
 mod request_keys_tests;
@@ -2694,6 +2696,12 @@ impl State {
         }
     }
 
+    /// What a fresh listing may say away from the window, from this device's own flags (the web's `notify`
+    /// and `chime` storage keys): the OS note and the chime, each gated on its own switch.
+    pub(crate) fn notify_decisions(&self) -> (bool, bool) {
+        (self.prefs.flag("notify"), self.prefs.flag("chime"))
+    }
+
     /// Take a fresh listing: rows and groups are redrawn, and the open chat, the tabs and the highlighted row are found
     /// again by id, so a list that reorders under the pointer never moves what is open.
     fn apply_listing(&mut self, overview: &awui_view::session_groups::SessionsOverview) {
@@ -2704,7 +2712,14 @@ impl State {
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
         let open_id = self.open_row.and_then(|i| self.rows.get(i)).map(|r| r.id.clone());
         if DESKTOP.load(Ordering::Relaxed) && !self.window_focused {
-            desktop::notify(desktop::alerts(&self.rows, &rows));
+            let (notify_on, chime_on) = self.notify_decisions();
+            let alerts = desktop::alerts(&self.rows, &rows);
+            if notify_on {
+                desktop::notify(alerts.clone());
+            }
+            if chime_on && !alerts.is_empty() {
+                desktop::chime();
+            }
         }
         // The dock is where a notice lives, not only the OS: a chat that started asking or finished working
         // arrives as a toast with its session id, so pressing it opens that chat. The currently open chat
@@ -2717,7 +2732,7 @@ impl State {
             toasts::row_arrival(prev, row.state).filter(|a| *a == toasts::Arrival::Finished).map(|_| row.id.clone())
         }).collect::<Vec<_>>();
         if !finished.is_empty() { self.tab_lifecycle.mark_finished(&finished); }
-        toasts::apply_arrivals(&mut self.toasts, &self.rows, &rows, open_chat_id.as_deref(), self.now);
+        toasts::apply_arrivals(&mut self.toasts, &self.rows, &rows, open_chat_id.as_deref(), self.now, Some(overview));
         if DESKTOP.load(Ordering::Relaxed) {
             let ids = |keep: &dyn Fn(&awui_view::session_groups::ProjectSession) -> bool| overview.sessions.iter().filter(|s| keep(s)).map(|s| s.id.clone()).collect::<Vec<_>>();
             desktop::set_attention(&ids(&|s| s.asking == Some(true)), &ids(&|s| s.unread == Some(true)));

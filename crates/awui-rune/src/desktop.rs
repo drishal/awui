@@ -179,6 +179,65 @@ pub fn alerts(old: &[Row], new: &[Row]) -> Vec<(String, String)> {
     out
 }
 
+/// The chime's two tones, as the web plays them (`attention.ts`): 660 Hz then 990 Hz, a fifth apart,
+/// each a short sine swell. Synthesised to WAV bytes here so no audio dependency is needed; playback
+/// shells out to whatever player the machine already has (`paplay`, then `aplay`), and stays silent
+/// where neither exists — a chime is a courtesy, never a reason to refuse to start.
+pub fn chime_wav() -> Vec<u8> {
+    const RATE: u32 = 22_050;
+    let tone = |freq: f64, secs: f64, start: usize, samples: &mut [f32]| {
+        let n = (secs * RATE as f64) as usize;
+        for i in 0..n {
+            let t = i as f64 / RATE as f64;
+            let env = (std::f64::consts::PI * (i as f64 / n as f64)).sin();
+            samples[start + i] = (2.0 * std::f64::consts::PI * freq * t).sin() as f32 * env as f32 * 0.12;
+        }
+    };
+    let total = (0.53 * RATE as f64) as usize;
+    let mut samples = vec![0f32; total];
+    tone(660.0, 0.40, 0, &mut samples);
+    tone(990.0, 0.40, (0.13 * RATE as f64) as usize, &mut samples);
+    let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+    let data_len = (samples.len() * 2) as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        wav.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    wav
+}
+
+/// Play the chime off the UI thread, through the machine's own player when it has one.
+pub fn chime() {
+    std::thread::spawn(|| {
+        use std::io::Write;
+        let wav = chime_wav();
+        for player in ["paplay", "aplay"] {
+            let spawned = std::process::Command::new(player)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(mut child) = spawned {
+                if child.stdin.as_mut().is_some_and(|stdin| stdin.write_all(&wav).is_ok()) {
+                    let _ = child.wait();
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// Send each alert off the UI thread: the platform command can take a moment and must never hold a frame.
 pub fn notify(alerts: Vec<(String, String)>) {
     if alerts.is_empty() {
@@ -218,6 +277,23 @@ mod tests {
         assert!(!wanted(&args(&["--scene", "compare", "--snap", "x.png"])));
         assert!(!wanted(&args(&["--live", "http://127.0.0.1:4783"])));
         assert!(!wanted(&args(&["--demo"])));
+    }
+
+    #[test]
+    fn the_chime_is_two_tones_in_a_wav() {
+        let wav = chime_wav();
+        assert!(wav.starts_with(b"RIFF"), "a WAV container");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), (wav.len() - 44) as u32, "the data size counts every sample");
+        // Two tones a fifth apart, each present somewhere in the half second.
+        let fres = |freq: f64| {
+            (0..wav.len().saturating_sub(44)).step_by(2).any(|i| {
+                let s = i16::from_le_bytes([wav[44 + i], wav[45 + i]]) as f64 / 32767.0;
+                let t = (i / 2) as f64 / 22_050.0;
+                (2.0 * std::f64::consts::PI * freq * t).sin().abs() > 0.5 && s.abs() > 0.05
+            })
+        };
+        assert!(fres(660.0) && fres(990.0), "both tones sound");
     }
 
     #[test]

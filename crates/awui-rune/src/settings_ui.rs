@@ -480,8 +480,22 @@ fn egress(backend: &awui_client::NormalizerBackend) -> &'static str {
 fn switch(s: &State, key: &str, label: &str) -> El {
     let key = key.to_string();
     crate::controls::switch(s, format!("flag-{key}"), s.prefs.flag(&key), label, move |s: &mut State| {
-        flip_device_pref(&mut s.prefs, &key);
+        let on = flip_device_pref(&mut s.prefs, &key);
+        // Turning Sound on plays the chime once, as the web's switch does.
+        if key == "chime" && on {
+            crate::desktop::chime();
+        }
     })
+}
+
+/// The Notifications row's status words (`NOTIFY_NOTE`, adapted to a desktop window the tray keeps
+/// running): what the switch currently means, in the fewest words that say whether it worked.
+fn notify_status(on: bool) -> &'static str {
+    if on {
+        "On, even with this window closed."
+    } else {
+        "When a run finishes, fails, or asks for an answer."
+    }
 }
 
 /// The width a stacked Settings row's control has at the current window width: the compact rail takes 48 px,
@@ -664,7 +678,30 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 Button::new("Pair phone").variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| crate::pair_phone_ui::open(s)).build(&s.kit).key("pair-button"),
                 false,
             )];
-            rows.extend(DEVICE.iter().enumerate().map(|(i, f)| toggle_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 1 == DEVICE.len())));
+            // Notifications carries its status words and, while on, the test button beside the switch.
+            let notify_on = s.prefs.flag("notify");
+            let mut notify_control = rune::row().key("notify-control").gap(8.0).center_y();
+            if notify_on {
+                notify_control = notify_control.child(
+                    Button::new("Send a test")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(rune_kit::ControlSize::Small)
+                        .on_press(|_s: &mut State| {
+                            crate::desktop::notify(vec![("awui".to_string(), "Test notification".to_string())]);
+                        })
+                        .build(&s.kit)
+                        .key("notify-test"),
+                );
+            }
+            notify_control = notify_control.child(switch(s, "notify", "Notifications"));
+            rows.push(setting_row(t, "notify".into(), "Notifications", notify_status(notify_on), notify_control, false));
+            rows.extend(
+                DEVICE
+                    .iter()
+                    .filter(|f| f.0 != "notify")
+                    .enumerate()
+                    .map(|(i, f)| toggle_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 2 == DEVICE.len())),
+            );
             rows
         }
         "look" => crate::appearance_ui::rows(s),
