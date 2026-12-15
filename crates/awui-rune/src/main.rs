@@ -5003,6 +5003,11 @@ fn main() {
             ("appearance-lower-light", |s| { appearance_scene::scene(s, true, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-lower-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-light", |s| appearance_scene::scene(s, true, false)),
+            ("theme-menu", |s| theme_menu::scene_menu(s, false, false)),
+            ("theme-menu-light", |s| theme_menu::scene_menu(s, true, false)),
+            ("theme-menu-base16", |s| theme_menu::scene_menu(s, false, true)),
+            ("theme-library-actions", |s| theme_menu::scene_library(s, false)),
+            ("theme-library-actions-light", |s| theme_menu::scene_library(s, true)),
             ("appearance-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("density-1".into()); }),
             ("appearance-base16", |s| appearance_scene::scene(s, false, true)),
             ("appearance-zen", |s| {
