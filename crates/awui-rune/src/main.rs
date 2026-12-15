@@ -6091,12 +6091,16 @@ fn main() {
             ("shortcuts", |s| {
                 s.load_fixture("showcase");
                 s.shortcuts_open = true;
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
             }),
             ("shortcuts-filtered", |s| {
                 s.load_fixture("showcase");
                 crate::shortcuts_ui::open(s);
                 s.shortcuts_query = TextEdit::new("tab");
                 s.shortcuts_query.focused = true;
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
             }),
             ("shortcuts-light", |s| {
                 s.load_fixture("showcase");
