@@ -10,6 +10,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatSnapshot, ToolItem } from "../../src/shared/protocol.js";
+import { RENDER_INSTRUCTIONS, RENDER_MARKER, RENDER_TOOLS } from "../../src/shared/render-tools.js";
 import { ClaudeAdapter } from "../../src/server/harness/claude.js";
 import { renderHtmlMcpServer } from "../../src/server/harness/render-extension.js";
 import { htmlRenderFromDetails, splitRenderMarker } from "../../src/server/harness/render-token.js";
@@ -45,30 +46,57 @@ function mcp(env: Record<string, string>) {
 }
 
 describe("the render_html MCP server", () => {
-  it("lists render_html, posts the page with the chat's token, and marks the page on its last line", async () => {
+  it("lists the server's render tools, forwards calls to /call with the chat's token, and keeps server text including the page reference", async () => {
     const posted: Array<{ token: string | undefined; body: unknown }> = [];
+    let catalogues = 0;
     const endpoint = http.createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        posted.push({ token: req.headers["x-awui-render-token"] as string | undefined, body: JSON.parse(body) });
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ id: "a".repeat(32), url: "/x" }));
+        if (req.url === "/api/render/tools") {
+          catalogues += 1;
+          res.end(JSON.stringify({ tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS }));
+          return;
+        }
+        const request = JSON.parse(body) as { tool: string; args: Record<string, unknown> };
+        posted.push({ token: req.headers["x-awui-render-token"] as string | undefined, body: request });
+        if (request.tool === "render_html" && request.args.html === " ") {
+          res.end(JSON.stringify({ ok: false, code: "bad_render", text: "html is empty: pass a complete HTML document" }));
+          return;
+        }
+        if (request.tool === "browser_action" && "theme" in request.args) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: "Unrecognized key: theme", code: "invalid_request" }));
+          return;
+        }
+        const ref = { id: "a".repeat(32), title: "Chart", height: 2000 };
+        res.end(JSON.stringify({
+          ok: true,
+          text: `Rendered "Chart" into the chat. The page is above; do not describe or restate it in your reply.\n${RENDER_MARKER} ${JSON.stringify(ref)}`,
+          data: { htmlRender: ref, url: "/x" },
+        }));
       });
     });
     await new Promise<void>((r) => endpoint.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/api/render`;
     const s = mcp({ AWUI_RENDER_URL: url, AWUI_RENDER_TOKEN: "tok" });
     try {
-      expect((await s.call("initialize", { protocolVersion: "2025-06-18" })).result).toMatchObject({ protocolVersion: "2025-06-18", capabilities: { tools: {} } });
-      const tools = (await s.call("tools/list")).result?.tools as Array<{ name: string }>;
+      const initialized = await s.call("initialize", { protocolVersion: "2025-06-18" });
+      expect(initialized.result).toMatchObject({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, instructions: RENDER_INSTRUCTIONS });
+      const tools = (await s.call("tools/list")).result?.tools as Array<{ name: string; description: string; inputSchema: unknown }>;
       expect(tools.map((x) => x.name)).toEqual(["render_html", "browser_action"]);
+      expect(tools[0]?.description).toBe(RENDER_TOOLS[0]?.description);
+      expect(tools[0]?.inputSchema).toEqual(RENDER_TOOLS[0]?.parameters);
+      await s.call("tools/list");
+      expect(catalogues).toBe(1);
       const done = (await s.call("tools/call", { name: "render_html", arguments: { html: "<h1>Hi</h1>", title: "Chart", height: 5000 } })).result as { content: Array<{ text: string }> };
-      expect(posted).toEqual([{ token: "tok", body: { html: "<h1>Hi</h1>", title: "Chart", height: 2000 } }]);
+      expect(posted[0]).toEqual({ token: "tok", body: { tool: "render_html", args: { html: "<h1>Hi</h1>", title: "Chart", height: 5000 } } });
       const split = splitRenderMarker(done.content[0]?.text ?? "");
       expect(split.text).toBe('Rendered "Chart" into the chat. The page is above; do not describe or restate it in your reply.');
       expect(htmlRenderFromDetails("mcp__awui__render_html", {}, split.details)).toEqual({ id: "a".repeat(32), title: "Chart", height: 2000 });
-      expect((await s.call("tools/call", { name: "render_html", arguments: { html: " " } })).result).toMatchObject({ isError: true });
+      expect((await s.call("tools/call", { name: "render_html", arguments: { html: " " } })).result).toEqual({ content: [{ type: "text", text: "html is empty: pass a complete HTML document" }], isError: true });
+      expect((await s.call("tools/call", { name: "browser_action", arguments: { renderId: "a".repeat(32), action: "click", selector: "#x", theme: { appearance: "dark", variables: {} } } })).result).toEqual({ content: [{ type: "text", text: "Page action refused (HTTP 400): Unrecognized key: theme" }], isError: true });
       expect((await s.call("nope")).error?.message).toMatch(/not found/);
     } finally {
       s.stop();
@@ -82,9 +110,14 @@ describe("the render_html MCP server", () => {
       let body = "";
       req.on("data", (chunk) => body += chunk);
       req.on("end", () => {
-        posted.push({ token: req.headers["x-awui-render-token"] as string | undefined, body });
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ renderId: "ac".repeat(16), action: "snapshot", elements: [{ role: "button", label: "hello", selector: "#done" }], console: [] }));
+        if (req.url === "/api/render/tools") {
+          res.end(JSON.stringify({ tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS }));
+          return;
+        }
+        posted.push({ token: req.headers["x-awui-render-token"] as string | undefined, body });
+        const response = { renderId: "ac".repeat(16), action: "snapshot", elements: [{ role: "button", label: "hello", selector: "#done" }], console: [] };
+        res.end(JSON.stringify({ ok: true, text: JSON.stringify(response), data: response }));
       });
     });
     await new Promise<void>((r) => endpoint.listen(0, "127.0.0.1", r));
@@ -99,7 +132,7 @@ describe("the render_html MCP server", () => {
       expect(posted[0]?.token).toBe("owner-render-token");
       const sent = posted[0];
       if (!sent) throw new Error("browser action did not reach the owner route");
-      expect(JSON.parse(sent.body)).toEqual({ renderId: "ac".repeat(16), action: "snapshot" });
+      expect(JSON.parse(sent.body)).toEqual({ tool: "browser_action", args: { renderId: "ac".repeat(16), action: "snapshot" } });
     } finally {
       m.stop();
       endpoint.close();

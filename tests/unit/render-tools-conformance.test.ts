@@ -4,12 +4,15 @@
 // (text, error state, page reference) the same way, and forward theme identically
 // so the server's strict renderActionSchema is the only validator.
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatSnapshot } from "../../src/shared/protocol.js";
+import { RENDER_INSTRUCTIONS, RENDER_TOOLS } from "../../src/shared/render-tools.js";
 import { saveHtmlRender } from "../../src/server/html-render.js";
 import { htmlRenderFromDetails, splitRenderMarker } from "../../src/server/harness/render-token.js";
 import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
@@ -31,6 +34,7 @@ interface ExtensionTool {
   label: string;
   description: string;
   promptSnippet?: string;
+  exposure?: string;
   parameters: unknown;
   execute(toolCallId: string, params: Record<string, unknown>): Promise<ToolResult>;
 }
@@ -44,18 +48,20 @@ afterEach(async () => {
   for (const child of children.splice(0)) child.kill();
   delete process.env.AWUI_RENDER_URL;
   delete process.env.AWUI_RENDER_TOKEN;
+  delete process.env.AWUI_RENDER_TOOLS_FILE;
   delete (globalThis as Record<symbol, unknown>)[Symbol.for("awui-render-html.loaded")];
   await app?.close();
   app = null;
 });
 
 /** Load the real extension against a fake Pi extension API and return its registered tools. */
-async function extensionTools(url: string, token: string): Promise<ExtensionTool[]> {
+async function extensionTools(url: string, token: string, catalogue: string): Promise<ExtensionTool[]> {
   process.env.AWUI_RENDER_URL = url;
   process.env.AWUI_RENDER_TOKEN = token;
+  process.env.AWUI_RENDER_TOOLS_FILE = catalogue;
   delete (globalThis as Record<symbol, unknown>)[Symbol.for("awui-render-html.loaded")];
   const tools: ExtensionTool[] = [];
-  const mod = (await import("../../extensions/render-html.js")) as { default: (pi: { registerTool(tool: ExtensionTool): void }) => void };
+  const mod = (await import("../../extensions/render-html.js")) as unknown as { default: (pi: { registerTool(tool: ExtensionTool): void }) => void };
   mod.default({ registerTool: (tool) => tools.push(tool) });
   return tools;
 }
@@ -93,14 +99,16 @@ describe("render tools conformance", () => {
     const token = app.manager.get(chat.chatId).render?.token;
     if (!token) throw new Error("fake chat was given no render token");
     const url = `http://127.0.0.1:${app.port}/api/render`;
+    const catalogue = path.join(app.stateDir, "render", "tools.json");
 
-    const extension = await extensionTools(url, token);
+    const extension = await extensionTools(url, token, catalogue);
     const mcp = mcpClient({ AWUI_RENDER_URL: url, AWUI_RENDER_TOKEN: token });
     try {
       const initialized = await mcp.call("initialize", { protocolVersion: "2025-06-18" });
       expect(initialized.result).toMatchObject({ protocolVersion: "2025-06-18", capabilities: { tools: {} } });
       const listed = (await mcp.call("tools/list")).result?.tools ?? [];
       expect(extension.map((tool) => tool.name)).toEqual(["render_html", "browser_action"]);
+      for (const tool of extension) expect(tool.exposure).toBe("direct");
       expect(listed.map((tool) => tool.name)).toEqual(extension.map((tool) => tool.name));
       for (const [index, tool] of extension.entries()) {
         const peer = listed[index];
@@ -211,20 +219,46 @@ describe("render tools conformance", () => {
     }
   });
 
+  it("registers every render tool synchronously from the catalogue file without fetching", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "awui-render-sync-"));
+    const catalogue = path.join(directory, "tools.json");
+    writeFileSync(catalogue, JSON.stringify({ tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS }));
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error("no fetch at load");
+    }) as unknown as typeof fetch;
+    try {
+      const tools = await extensionTools("http://127.0.0.1:1/api/render", "tok", catalogue);
+      expect(tools.map((tool) => tool.name)).toEqual(["render_html", "browser_action"]);
+      for (const tool of tools) expect(tool.exposure).toBe("direct");
+    } finally {
+      globalThis.fetch = realFetch;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("forwards the same browser_action request body, theme included, from both transports", async () => {
     const seen: unknown[] = [];
     const endpoint = http.createServer((req, res) => {
       let body = "";
       req.on("data", (chunk) => (body += chunk));
       req.on("end", () => {
-        seen.push(JSON.parse(body));
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ renderId: "a".repeat(32), action: "snapshot", elements: [], console: [] }));
+        if (req.url === "/api/render/tools") {
+          res.end(JSON.stringify({ tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS }));
+          return;
+        }
+        seen.push(JSON.parse(body));
+        const response = { renderId: "a".repeat(32), action: "snapshot", elements: [], console: [] };
+        res.end(JSON.stringify({ ok: true, text: JSON.stringify(response), data: response }));
       });
     });
     await new Promise<void>((resolve) => endpoint.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/api/render`;
-    const extension = await extensionTools(url, "tok");
+    const directory = mkdtempSync(path.join(tmpdir(), "awui-render-catalogue-"));
+    const catalogue = path.join(directory, "tools.json");
+    writeFileSync(catalogue, JSON.stringify({ tools: RENDER_TOOLS, instructions: RENDER_INSTRUCTIONS }));
+    const extension = await extensionTools(url, "tok", catalogue);
     const browser = extension.find((tool) => tool.name === "browser_action");
     if (!browser) throw new Error("extension lacks browser_action");
     const mcp = mcpClient({ AWUI_RENDER_URL: url, AWUI_RENDER_TOKEN: "tok" });
@@ -235,7 +269,12 @@ describe("render tools conformance", () => {
       const mcpSnapshot = (await mcp.call("tools/call", { name: "browser_action", arguments: snapshotArgs })).result as ToolResult;
       const extensionClick = await browser.execute("call-2", clickArgs);
       const mcpClick = (await mcp.call("tools/call", { name: "browser_action", arguments: clickArgs })).result as ToolResult;
-      expect(seen).toEqual([snapshotArgs, snapshotArgs, clickArgs, clickArgs]);
+      expect(seen).toEqual([
+        { tool: "browser_action", args: snapshotArgs },
+        { tool: "browser_action", args: snapshotArgs },
+        { tool: "browser_action", args: clickArgs },
+        { tool: "browser_action", args: clickArgs },
+      ]);
       expect(textOf(mcpSnapshot)).toBe(textOf(extensionSnapshot));
       expect(mcpSnapshot.isError === true).toBe(extensionSnapshot.isError === true);
       expect(textOf(mcpClick)).toBe(textOf(extensionClick));
@@ -243,6 +282,7 @@ describe("render tools conformance", () => {
     } finally {
       mcp.stop();
       endpoint.close();
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });
