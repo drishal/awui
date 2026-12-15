@@ -257,7 +257,7 @@ pub fn panel_stack(s: &State) -> Option<El> {
 
 /// How many things the stack holds (queued prompts, todos, the recap), or `None` when it has nothing to show or hide.
 fn status_count(s: &State) -> Option<usize> {
-    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some());
+    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + usize::from(!crate::chain_ui::steps(s).is_empty());
     (n > 0).then_some(n)
 }
 
@@ -321,7 +321,8 @@ fn stack_card(s: &State, t: &Theme, key: &str) -> El {
 fn status_stack(s: &State) -> Option<El> {
     let t = &s.theme;
     let recap = s.recap();
-    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() {
+    let chain = crate::chain_ui::steps(s);
+    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() {
         return None;
     }
     let mut stack = col().key("status-stack").w_full().max_w(ui::chat_col(s)).gap(6.0).growth(GrowthSpec::default());
@@ -348,6 +349,9 @@ fn status_stack(s: &State) -> Option<El> {
             card = card.child(ui::hairline(t)).child(body);
         }
         stack = stack.child(card);
+    }
+    if !chain.is_empty() {
+        stack = stack.child(chain_card(s, &chain));
     }
     if !s.todos.is_empty() {
         stack = stack.child(todos_card(s));
@@ -553,6 +557,73 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .child(small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)))
         .child(small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)))
         .child(if s.queue_busy { icon("queue-pending", icons::CLOCK, 12.0, t.muted) } else { el() })
+}
+
+/// The chain's card (`.stack-chain`): a paused chain says why it waits and offers Resume and
+/// Clear; each step names its place (Then, and then), its words, and a remove mark that puts
+/// the remaining steps back whole.
+fn chain_card(s: &State, chain: &[crate::chain_ui::ChainStep]) -> El {
+    let t = &s.theme;
+    let mut card = stack_card(s, t, "chain-card");
+    let paused = crate::chain_ui::paused(s);
+    if let Some(reason) = &paused {
+        let resume = rune_kit::Button::new("Resume")
+            .variant(rune_kit::ButtonVariant::Outline)
+            .control_size(rune_kit::ControlSize::Small)
+            .on_press(|s: &mut State| crate::chain_ui::resume(s))
+            .build(&s.kit)
+            .key("chain-resume");
+        let clear = rune_kit::Button::new("Clear")
+            .variant(rune_kit::ButtonVariant::Ghost)
+            .control_size(rune_kit::ControlSize::Small)
+            .on_press(|s: &mut State| crate::chain_ui::clear(s))
+            .build(&s.kit)
+            .key("chain-clear");
+        card = card.child(
+            row()
+                .key("chain-paused")
+                .w_full()
+                .min_h(36.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .role("status")
+                .label(format!("Paused: {reason}"))
+                .child(icon("chain-warn", icons::WARNING, 13.0, t.warn))
+                .child(text(format!("Paused: {reason}")).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0).shrink())
+                .child(resume)
+                .child(clear),
+        );
+    }
+    for (n, step) in chain.iter().enumerate() {
+        if n > 0 || paused.is_some() {
+            card = card.child(ui::hairline(t));
+        }
+        card = card.child(chain_row(s, step, n));
+    }
+    card
+}
+
+fn chain_row(s: &State, step: &crate::chain_ui::ChainStep, n: usize) -> El {
+    let t = &s.theme;
+    let glyph = match step {
+        crate::chain_ui::ChainStep::Send { .. } => icons::QUEUE,
+        crate::chain_ui::ChainStep::Handoff { .. } => icons::SWAP,
+    };
+    let words = crate::chain_ui::step_text(s, step);
+    let id = step.id().to_string();
+    row()
+        .key(format!("chain-row-{n}"))
+        .w_full()
+        .min_h(36.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .hover(t.hover())
+        .child(icon("lead", glyph, 14.0, t.muted))
+        .child(text(if n == 0 { "Then" } else { "and then" }).font(theme::label()).color(t.faint()))
+        .child(text(words.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0).label(words))
+        .child(small_icon(format!("chain-remove-{id}"), icons::X, &format!("Remove step {} of the chain", n + 1), t, move |s: &mut State| crate::chain_ui::remove_step(s, &id)))
 }
 
 fn small_icon(key: String, path: Glyph, label: &str, t: &Theme, on_press: impl Fn(&mut State) + 'static) -> El {

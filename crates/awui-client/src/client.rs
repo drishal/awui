@@ -870,6 +870,15 @@ impl Client {
         self.discard(self.execute_at_with_body(api::endpoints::replace_queue(chat_id, queue)?, &self.inner.base, Some(&key), &body))
     }
 
+    /// Replace a chat's chain (`steps` already in the wire's plain form, ids left out).
+    /// `resume` lets a paused chain go on; the server's chain event confirms the rows.
+    pub fn replace_chain(&self, chat_id: &str, steps: &[Value], resume: bool) -> Result<(), ClientError> {
+        let mut body = serde_json::json!({ "steps": steps });
+        if resume { body["resume"] = Value::Bool(true); }
+        let key = self.idempotency_key("PUT", &format!("/api/chats/{chat_id}/chain"), &body)?;
+        self.discard(self.execute_at_with_body(api::endpoints::replace_chain(chat_id, &body)?, &self.inner.base, Some(&key), &body))
+    }
+
     /// Answer an approval, question, form, or editor using its protocol answer object.
     pub fn answer_request(&self, chat_id: &str, request_id: &str, answer: &InteractionAnswer) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::answer_request(chat_id, request_id, answer)?, None))

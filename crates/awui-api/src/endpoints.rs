@@ -160,6 +160,10 @@ pub fn send_message_mode(chat_id: &str, text: &str, mode: &str) -> Result<Req, A
 pub fn replace_queue(chat_id: &str, queue: &QueueState) -> Result<Req, ApiError> {
     Req::json(Method::Put, format!("/api/chats/{}/queue", path_segment(chat_id)), &serde_json::to_value(queue).map_err(|error| ApiError::Decode(format!("queue request could not be encoded: {error}")))?)
 }
+/// Replace the chat's whole chain (`{steps, resume?}`): steps that run once the run before them settles.
+pub fn replace_chain(chat_id: &str, body: &Value) -> Result<Req, ApiError> {
+    Req::json(Method::Put, format!("/api/chats/{}/chain", path_segment(chat_id)), body)
+}
 pub fn answer_request(chat_id: &str, request_id: &str, answer: &InteractionAnswer) -> Result<Req, ApiError> {
     answer_request_with(chat_id, request_id, answer, None)
 }
@@ -693,6 +697,14 @@ mod tests {
         assert_eq!(delete_prompt("prompt/one").method, Method::Delete);
         assert_eq!(delete_paste("c", "paste_1").path, "/api/chats/c/pastes/paste_1");
         assert_eq!(delete_paste("c", "paste_1").method, Method::Delete);
+    }
+
+    #[test]
+    fn chain_replace_puts_the_whole_chain_to_the_chat() {
+        let body = json!({"steps":[{"kind":"send","text":"later"}],"resume":true});
+        let request = replace_chain("chat/1", &body).unwrap();
+        assert_eq!((request.method, request.path.as_str()), (Method::Put, "/api/chats/chat%2F1/chain"));
+        assert_eq!(serde_json::from_str::<Value>(request.body.as_deref().unwrap()).unwrap(), body);
     }
 
     #[test]

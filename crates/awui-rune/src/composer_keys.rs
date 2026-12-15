@@ -41,6 +41,12 @@ pub fn composer_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // Ctrl/Logo+Shift+Enter while a run goes: this draft becomes the chain's next step, sent
+    // once the run is over (the web's addThen chord). Consumed whole, like the chord above.
+    if primary && ev.mods.shift && !ev.mods.alt && matches!(ev.key, Key::Enter) && (s.working || s.compacting) {
+        crate::chain_ui::add_then(s);
+        return true;
+    }
     // Ctrl/Logo+anything else is the harness/global budget, never a composer edit.
     if primary {
         return false;
