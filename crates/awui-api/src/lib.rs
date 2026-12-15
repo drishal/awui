@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod endpoints;
+pub mod project_icon;
 pub mod worktree;
 pub mod invite;
 pub mod computers;

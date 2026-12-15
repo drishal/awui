@@ -4,6 +4,7 @@
 //! angle: rotating the accent goes grey in a low-saturation theme, while the four tokens (--badge-1..4) are
 //! real theme roles.
 
+use awui_api::project_icon::{ProjectIcon, glyph_name};
 use serde::{Deserialize, Serialize};
 
 /// The badge's letter and colour slot (`ProjectMonogram`).
@@ -52,6 +53,54 @@ pub fn project_slots(names: &[String]) -> std::collections::BTreeMap<String, u8>
     slots
 }
 
+/// What a badge draws (`badgeFace` in `ProjectBadge.tsx`): the person's text or glyph first, then the
+/// repository's logo, then the glyph of what the folder holds; `Letter` is the monogram fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BadgeFace {
+    Text(String),
+    Glyph(String),
+    Logo,
+    Letter,
+}
+
+/// The face precedence every badge follows, pick over logo over detected kind over letter.
+pub fn badge_face(icon: Option<&ProjectIcon>) -> BadgeFace {
+    let Some(icon) = icon else { return BadgeFace::Letter };
+    if let Some(pick) = &icon.pick {
+        if let Some(text) = pick.text.as_ref().filter(|text| !text.trim().is_empty()) {
+            return BadgeFace::Text(text.clone());
+        }
+        if let Some(glyph) = &pick.glyph {
+            return BadgeFace::Glyph(glyph.clone());
+        }
+    }
+    if icon.logo == Some(true) {
+        return BadgeFace::Logo;
+    }
+    if let Some(kind) = &icon.kind {
+        return BadgeFace::Glyph(kind.clone());
+    }
+    BadgeFace::Letter
+}
+
+/// The hue a badge wears: the pick's hue (1..6), else the slot the sidebar set for the project set (1..4),
+/// else the name's own slot. Tokens --badge-1..6 are the theme's to supply.
+pub fn badge_hue(icon: Option<&ProjectIcon>, given: Option<u8>, name: &str) -> u8 {
+    if let Some(hue) = icon.and_then(|icon| icon.pick.as_ref()).and_then(|pick| pick.hue) {
+        return hue.clamp(1, 6);
+    }
+    given.unwrap_or_else(|| project_monogram(name).slot)
+}
+
+/// What "automatic" is for this project, in the picker's words: its logo, its kind's name lowercased, or its letter.
+pub fn automatic_label(icon: Option<&ProjectIcon>) -> String {
+    match icon {
+        Some(icon) if icon.logo == Some(true) => "its logo".into(),
+        Some(icon) if icon.kind.is_some() => glyph_name(icon.kind.as_deref().unwrap_or("")).to_lowercase(),
+        _ => "its first letter".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +133,29 @@ mod tests {
         let slots = project_slots(&names);
         let unique: std::collections::BTreeSet<u8> = slots.values().copied().collect();
         assert_eq!(unique.len(), 3, "three folders, three hues");
+    }
+
+    #[test]
+    fn the_pick_wins_over_the_logo_over_the_detected_kind_over_the_letter() {
+        use awui_api::project_icon::{ProjectIcon as Icon, ProjectIconPick};
+        let icon = |pick: Option<ProjectIconPick>| Icon {
+            kind: Some("nix".into()),
+            logo: Some(true),
+            pick,
+        };
+        assert_eq!(badge_face(Some(&icon(Some(ProjectIconPick { text: Some("Aa".into()), ..Default::default() })))), BadgeFace::Text("Aa".into()));
+        assert_eq!(badge_face(Some(&icon(Some(ProjectIconPick { glyph: Some("flask".into()), ..Default::default() })))), BadgeFace::Glyph("flask".into()));
+        assert_eq!(badge_face(Some(&icon(None))), BadgeFace::Logo);
+        assert_eq!(
+            badge_face(Some(&Icon { kind: Some("braces".into()), logo: None, pick: None })),
+            BadgeFace::Glyph("braces".into())
+        );
+        assert_eq!(badge_face(None), BadgeFace::Letter);
+        assert_eq!(badge_hue(Some(&icon(Some(ProjectIconPick { hue: Some(6), ..Default::default() }))), Some(2), "awui"), 6);
+        assert_eq!(badge_hue(Some(&icon(None)), Some(3), "awui"), 3);
+        assert_eq!(automatic_label(Some(&icon(None))), "its logo");
+        assert_eq!(automatic_label(Some(&Icon { kind: Some("nix".into()), ..Default::default() })), "nix");
+        assert_eq!(automatic_label(None), "its first letter");
     }
 
     #[test]

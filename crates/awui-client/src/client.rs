@@ -303,6 +303,24 @@ impl Client {
         self.decode(self.execute(api::worktree::trust_project_config(workspace_id, hash)?, None))
     }
 
+    /// Save a project's icon pick for every device; the folded icon answers, or null when nothing shows.
+    pub fn set_project_icon(&self, workspace_id: &str, pick: &api::project_icon::ProjectIconPick) -> Result<Option<api::project_icon::ProjectIcon>, ClientError> {
+        Ok(self.decode::<api::project_icon::ProjectIconReply>(self.execute(api::project_icon::set_project_icon(workspace_id, pick)?, None))?.icon)
+    }
+
+    /// Drop a project's icon pick: the badge goes back to the logo, the detected glyph, or its letter.
+    pub fn clear_project_icon(&self, workspace_id: &str) -> Result<Option<api::project_icon::ProjectIcon>, ClientError> {
+        Ok(self.decode::<api::project_icon::ProjectIconReply>(self.execute(api::project_icon::clear_project_icon(workspace_id), None))?.icon)
+    }
+
+    /// The repository's own raster logo bytes, when the server found one inside the project.
+    pub fn project_logo(&self, workspace_id: &str) -> Result<Vec<u8>, ClientError> {
+        let request = api::project_icon::project_logo(workspace_id);
+        let response = self.execute(request, None)?;
+        let (status, bytes) = read_bounded_response(response, 5 * 1024 * 1024 + 16, "logo body", 5)?;
+        if (200..300).contains(&status) { Ok(bytes) } else { Err(api::server_error(status, &bytes)) }
+    }
+
     /// A chat's harness-provided slash commands; merging with awui's own is the client's view model.
     /// One delegated run's own transcript items, as the server folds them from the harness's file.
     pub fn agent_transcript(&self, chat_id: &str, tool_id: &str, run_id: &str) -> Result<Value, ClientError> {

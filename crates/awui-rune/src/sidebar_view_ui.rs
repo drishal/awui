@@ -17,6 +17,11 @@ pub fn badge(t: &crate::theme::Theme, name: &str) -> El {
     badge_sized(t, name, 16.0, 4.0, theme::monogram())
 }
 
+/// A project's badge as the server's icon folds it (`project_icon_ui.rs`): pick, logo, kind, or letter.
+pub(crate) fn project_badge(s: &State, workspace_id: &str, name: &str, size: f32, radius: f32, font: rune::TextStyle) -> El {
+    crate::project_icon_ui::badge_el(s, Some(workspace_id), name, size, radius, font)
+}
+
 /// The project badge at another size: a session row's second line draws it at 12 (radius 3), under the avatar's own mark.
 pub(crate) fn badge_sized(t: &crate::theme::Theme, name: &str, size: f32, radius: f32, font: rune::TextStyle) -> El {
     let palette = [t.accent, t.ok, t.orange, t.info, t.thinking, t.danger, t.warn];
@@ -137,6 +142,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     // (Shift+F10 on the row opens the same menu). It keeps its 28px (4px past the text, the row's 10px gap pulled in by 6), so a row never reflows on hover.
     let shown = s.nav.hover == Some(index) || s.nav.row_menu == Some(index);
     let project = r.subtitle.split(" · ").last().unwrap_or_default();
+    let project_id = s.sessions.workspaces.iter().find(|workspace| workspace.name == project).map(|workspace| workspace.id.clone());
     let row_tag = if unified_sidebar::grouped(s) { "" } else { project };
     let mut line = row()
         .key(if unified { format!("session-{}", r.id) } else { format!("session-{marker_position}") })
@@ -204,7 +210,7 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
             col().grow(1.0).min_w(0.0).gap(4.0).justify_center()
                 .child(text(r.title.as_str()).font(theme::row_title()).color(if quiet { t.muted } else if open { t.text } else { srgb_mix(t.text, t.muted, 0.12) }).truncate())
                 .child(row().w_full().gap(6.0).center_y()
-                    .child(if row_tag.is_empty() { el() } else { badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)) })
+                    .child(if row_tag.is_empty() { el() } else { match &project_id { Some(id) => project_badge(s, id, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)), None => badge_sized(t, project, 12.0, 3.0, rune::TextStyle::new(9.0, 700.0).lh(12.0)) } })
                     .child(text(row_tag).font(theme::subline()).color(t.muted).truncate().grow(1.0).min_w(0.0))
                     .child(end))
         });
@@ -238,7 +244,12 @@ pub fn project_head(s: &State, id: &str, count: usize, current: bool) -> El {
             if key.mods.shift && key.key == rune::Key::Function(10) { crate::session_nav::toggle_project(s, &id); true } else { false }
         } })
         .on_press({ let id = id.to_string(); move |s: &mut State| crate::session_nav::focus_project(s, Some(id.clone())) })
-        .child(badge(t, &name)).child(text(if current { format!("{name} · current") } else { name }).font(theme::row_title()).color(t.text).truncate().grow(1.0))
+        .child(project_badge(s, id, &name, 16.0, 4.0, theme::monogram())).child(text(if current { format!("{name} · current") } else { name }).font(theme::row_title()).color(t.text).truncate().grow(1.0))
+        .child(crate::ui::icon_button(format!("project-icon-open-{id}"), icons::IMAGE, "Set an icon…", t.muted, t).on_press({ let id = id.to_string(); move |s: &mut State| {
+            if let Some(workspace) = s.sessions.workspaces.iter().find(|workspace| workspace.id == id).cloned() {
+                crate::project_icon_ui::open_for(s, workspace);
+            }
+        } }))
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
 }
 

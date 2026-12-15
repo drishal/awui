@@ -404,7 +404,7 @@ fn unified_project(s: &State, id: &str, count: usize) -> El {
     let fold_id = id.to_string();
     row().key(format!("uproject-{id}")).role("button").label(format!("{name}, {count} sessions")).w_full().h(HEAD_H).px(10.0).gap(7.0).center_y().expanded(open).focusable(true).hover(t.active())
         .on_press(move |s: &mut State| unified_sidebar::toggle_project(s, &fold_id))
-        .child(views::badge_sized(t, &name, 14.0, 3.5, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
+        .child(views::project_badge(s, &id, &name, 14.0, 3.5, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
         .child(text(name).font(theme::heading()).color(t.text_2))
         .child(el().w(12.0).rotate(if open { 90f32.to_radians() } else { 0.0 }).motion(theme::SPRING).child(icon("unified-project-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)))
         .child(el().grow(1.0))

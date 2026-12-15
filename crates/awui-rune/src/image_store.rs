@@ -70,6 +70,8 @@ pub type Reply = (String, Result<Picture, String>);
 pub enum Source {
     /// `/api/images/<id>` through the shared client, with the chat's cookie.
     Server { client: awui_client::Client, id: String },
+    /// A project's raster logo (`/api/workspaces/<id>/logo`); the id is the workspace id, never a path.
+    ProjectLogo { client: awui_client::Client, id: String },
     /// A pending attachment's own bytes: the composer's chips show what was attached before it
     /// was ever on the server.
     Bytes(Vec<u8>),
@@ -130,6 +132,7 @@ impl Store {
         std::thread::spawn(move || {
             let result = match source {
                 Source::Server { client, id } => client.image(&id).map_err(|error| error.to_string()).and_then(|bytes| decode(&bytes)),
+                Source::ProjectLogo { client, id } => client.project_logo(&id).map_err(|error| error.to_string()).and_then(|bytes| decode(&bytes)),
                 Source::Bytes(bytes) => decode(&bytes),
             };
             let _ = tx.send((key, result));
