@@ -4043,6 +4043,36 @@ fn scene_handoff(s: &mut State) {
     s.handoff.models = vec![serde_json::from_value(serde_json::json!({"key":"fake/cheap","provider":"fake","id":"cheap","name":"Fake cheap"})).expect("named model")];
 }
 /// Classic harness marker plus the native inline filter, server-fed Fake B identity.
+/// CHAT-03's still: one chat holding every message-action form at once — a quoted prompt with a
+/// link and the agent source badge, an emoji reaction, a stopped answer, and a final errored
+/// turn with its error line, its Retry, and a second-opinion card under its answer.
+fn scene_chat_actions(s: &mut State, light: bool) {
+    s.player.no_stream = true;
+    let snapshot = r#"{
+        "chatId":"chat-actions","sessionId":"fake:chat-actions","harnessId":"fake","status":"idle","title":"Message actions",
+        "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"capabilities":{"supportsFork":true,"supportsHandoff":true},
+        "items":[
+            {"kind":"user","id":"u1","text":"> The plan looks fine, but check the cache.\n> Say why it expired.\nSee https://example.com/cache-a(b). Then fix it.","source":"agent","at":1765000000000},
+            {"kind":"assistant","id":"a1","text":"Checked: the cache key missed on deploy.","thinking":"","streaming":false},
+            {"kind":"user","id":"u2","text":"👍","at":1765000060000},
+            {"kind":"assistant","id":"a2","text":"Noted.","thinking":"","streaming":false},
+            {"kind":"user","id":"u3","text":"stop that","at":1765000120000},
+            {"kind":"assistant","id":"a3","text":"Partial work before the stop.","thinking":"","streaming":false,"error":"Stopped"},
+            {"kind":"user","id":"u4","text":"risky change","at":1765000180000},
+            {"kind":"assistant","id":"a4","text":"I started the migration.","thinking":"","streaming":false,"error":"provider exploded"}
+        ],"pending":[]}"#;
+    s.load_record(snapshot);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:9", "chat-actions", serde_json::from_str(snapshot).unwrap_or_else(|_| serde_json::json!({}))));
+    s.harnesses = vec![harness_fixture(true, "fake", "Fake"), harness_fixture(true, "claude", "Claude")];
+    s.opinions = vec![awui_api::SecondOpinion { id: "op1".into(), turn: 4, from: "fake".into(), to: "claude".into(), chat_id: "op-chat".into(), ask: "Was that migration safe?".into(), report: Some("Not without a backup first.".into()), ..Default::default() }];
+    s.opinions_chat = Some("chat-actions".into());
+    s.opinions_version = 1;
+    if light {
+        s.theme = theme::Theme::light();
+        s.kit = kit_for(&s.theme);
+    }
+}
+
 fn scene_classic_harness(s: &mut State) {
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
@@ -4288,6 +4318,10 @@ fn main() {
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
             ("classic-harness", scene_classic_harness),
+            ("chat-actions", |s| scene_chat_actions(s, false)),
+            ("chat-actions-top", |s| { scene_chat_actions(s, false); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
+            ("chat-actions-top-light", |s| { scene_chat_actions(s, true); s.scene_into = Some(("transcript".into(), "turn-u1".into())); }),
+            ("chat-actions-light", |s| scene_chat_actions(s, true)),
             ("sidebar-recent", |s| scene_session_nav(s, "recent")),
             ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
             ("appearance-lower-dark", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
