@@ -149,6 +149,19 @@ impl Session {
         self.client.saved_prompts().map_err(|e| e.to_string())
     }
 
+    /// Save a new prompt or replace one by id; the answer is the saved prompt.
+    pub fn save_prompt(&self, body: &Value) -> Result<Value, String> {
+        self.client.save_prompt(body).map_err(|e| e.to_string())
+    }
+
+    /// Delete one saved prompt by its server id.
+    pub fn delete_prompt(&self, id: &str) -> Result<(), String> {
+        self.client.delete_prompt(id).map_err(|e| e.to_string())
+    }
+
+    /// The cloneable HTTP handle for server-wide reads (saved prompts) off the UI thread.
+    pub fn http_client(&self) -> awui_client::Client { self.client.clone() }
+
     /// The harness's declared capabilities from the latest snapshot (`supportsSteer`, `supportsFollowUp`, …).
     pub fn capability(&self, name: &str) -> bool {
         self.value.get("capabilities").and_then(|c| c.get(name)).and_then(Value::as_bool).unwrap_or(false)
