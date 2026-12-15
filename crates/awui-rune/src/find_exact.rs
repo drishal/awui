@@ -16,12 +16,13 @@ pub enum Target {
     Other { turn_id: String },
     Call { turn_id: String, process_id: String, call_id: String },
     Thought { turn_id: String, process_id: String, thought_id: String },
+    Reply { turn_id: String, process_id: String, reply_id: String },
 }
 
 impl Target {
     pub fn turn_id(&self) -> &str {
         match self {
-            Target::Prompt { turn_id } | Target::Answer { turn_id } | Target::Other { turn_id } | Target::Call { turn_id, .. } | Target::Thought { turn_id, .. } => turn_id,
+            Target::Prompt { turn_id } | Target::Answer { turn_id } | Target::Other { turn_id } | Target::Call { turn_id, .. } | Target::Thought { turn_id, .. } | Target::Reply { turn_id, .. } => turn_id,
         }
     }
 
@@ -35,6 +36,7 @@ impl Target {
             Target::Other { turn_id } => format!("turn-{turn_id}"),
             Target::Call { call_id, .. } => format!("call-{call_id}"),
             Target::Thought { thought_id, .. } => format!("thought-{thought_id}"),
+            Target::Reply { reply_id, .. } => format!("interim-{reply_id}"),
         }
     }
 
@@ -42,7 +44,7 @@ impl Target {
     pub fn open_into(&self, folds: &mut std::collections::BTreeSet<String>) {
         let process = match self { Target::Call { process_id, .. } | Target::Thought { process_id, .. } => Some(process_id), _ => None };
         if let Some(process) = process { folds.insert(format!("proc-{process}")); }
-        if !matches!(self, Target::Prompt { .. } | Target::Answer { .. } | Target::Other { .. }) { folds.insert(self.key()); }
+        if !matches!(self, Target::Prompt { .. } | Target::Answer { .. } | Target::Other { .. } | Target::Reply { .. }) { folds.insert(self.key()); }
     }
 }
 
@@ -61,7 +63,13 @@ pub fn source_work_target(turn: &SourceTurn, sentences: &std::collections::HashM
                 for thinking in [false, true] {
                     let text = if thinking { &item.thinking } else { &item.text };
                     if find_offsets(text, query).len() > ordinal {
-                        return Some(Target::Thought { turn_id: turn.id.clone(), process_id: String::new(), thought_id: format!("{}-{}", item.id, if thinking { "thought" } else { "reply" }) });
+                        // A reply's words stand outside every fold, under the reply's own key; its
+                        // thought keeps the thought key. (Exact per-kind anchors are CHAT-04's.)
+                        return Some(if thinking {
+                            Target::Thought { turn_id: turn.id.clone(), process_id: String::new(), thought_id: format!("{}-{}", item.id, "thought") }
+                        } else {
+                            Target::Reply { turn_id: turn.id.clone(), process_id: String::new(), reply_id: format!("{}-reply", item.id) }
+                        });
                     }
                     ordinal = ordinal.saturating_sub(find_offsets(text, query).len());
                 }
@@ -91,18 +99,25 @@ pub fn source_work_target(turn: &SourceTurn, sentences: &std::collections::HashM
 pub fn from_turn(turn: &Turn, query: &str) -> Vec<Target> {
     if query.trim().is_empty() { return Vec::new(); }
     let mut out = Vec::new();
-    let Some(process) = &turn.process else { return out };
-    for step in &process.steps {
-        match step {
-            Step::Tool(call) => {
-                let sentence = tool_sentence(call);
-                let matches = !find_offsets(&sentence.text, query).is_empty() || !find_offsets(&sentence.facts.join(" "), query).is_empty() || !find_offsets(sentence.error.as_deref().unwrap_or(""), query).is_empty();
-                if matches { out.push(Target::Call { turn_id: turn.id.clone(), process_id: process.id.clone(), call_id: call.id.clone() }); }
+    for process in turn.process.iter().chain(turn.work_after.iter()) {
+        for step in &process.steps {
+            match step {
+                Step::Tool(call) => {
+                    let sentence = tool_sentence(call);
+                    let matches = !find_offsets(&sentence.text, query).is_empty() || !find_offsets(&sentence.facts.join(" "), query).is_empty() || !find_offsets(sentence.error.as_deref().unwrap_or(""), query).is_empty();
+                    if matches { out.push(Target::Call { turn_id: turn.id.clone(), process_id: process.id.clone(), call_id: call.id.clone() }); }
+                }
+                Step::Thought { id, text, .. } if !find_offsets(text, query).is_empty() => {
+                    out.push(Target::Thought { turn_id: turn.id.clone(), process_id: process.id.clone(), thought_id: id.clone() });
+                }
+                Step::Reply { id, text, .. } if !find_offsets(text, query).is_empty() => {
+                    out.push(Target::Reply { turn_id: turn.id.clone(), process_id: process.id.clone(), reply_id: id.clone() });
+                }
+                Step::Text { text, .. } if !find_offsets(text, query).is_empty() => {
+                    out.push(Target::Other { turn_id: turn.id.clone() });
+                }
+                _ => {}
             }
-            Step::Thought { id, text, .. } if !find_offsets(text, query).is_empty() => {
-                out.push(Target::Thought { turn_id: turn.id.clone(), process_id: process.id.clone(), thought_id: id.clone() });
-            }
-            _ => {}
         }
     }
     out
@@ -110,9 +125,27 @@ pub fn from_turn(turn: &Turn, query: &str) -> Vec<Target> {
 
 /// Fill in the actual process id from the native row while retaining the shared source item's id.
 pub fn bind_process(target: &mut Target, turn: &Turn) {
-    let process = turn.process.as_ref().map(|process| process.id.clone()).unwrap_or_default();
+    // The shared matcher leaves the process unnamed; the drawn turn names it, work-after included.
+    let wanted = match target {
+        Target::Call { call_id, .. } => Some(call_id.clone()),
+        Target::Thought { thought_id, .. } => Some(thought_id.clone()),
+        Target::Reply { reply_id, .. } => Some(reply_id.clone()),
+        _ => None,
+    };
+    let Some(wanted) = wanted else { return };
+    let holds = |process: &crate::model::Process| process.steps.iter().any(|step| match step {
+        Step::Tool(call) => call.id == wanted,
+        Step::Thought { id, .. } => id == &wanted,
+        Step::Reply { id, .. } => id == &wanted,
+        _ => false,
+    });
+    let process = turn.work_after.as_ref().filter(|process| holds(process))
+        .or_else(|| turn.process.as_ref().filter(|process| holds(process)))
+        .or(turn.process.as_ref())
+        .map(|process| process.id.clone())
+        .unwrap_or_default();
     match target {
-        Target::Call { process_id, .. } | Target::Thought { process_id, .. } => *process_id = process,
+        Target::Call { process_id, .. } | Target::Thought { process_id, .. } | Target::Reply { process_id, .. } => *process_id = process,
         _ => {}
     }
 }
@@ -121,7 +154,7 @@ pub fn scroll_key(target: &Target) -> String { target.key() }
 
 pub fn open_keys(target: &Target) -> Vec<String> {
     let mut keys = Vec::new();
-    let process = match target { Target::Call { process_id, .. } | Target::Thought { process_id, .. } => Some(process_id), _ => None };
+    let process = match target { Target::Call { process_id, .. } | Target::Thought { process_id, .. } | Target::Reply { process_id, .. } => Some(process_id), _ => None };
     if let Some(process) = process { keys.push(format!("proc-{process}")); }
     if !matches!(target, Target::Prompt { .. } | Target::Answer { .. } | Target::Other { .. }) { keys.push(target.key()); }
     keys

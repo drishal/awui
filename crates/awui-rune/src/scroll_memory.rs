@@ -179,6 +179,7 @@ pub(crate) fn same_turn(a: &Turn, b: &Turn) -> bool {
         && a.files.iter().zip(&b.files).all(|(a, b)| a.dir == b.dir && a.name == b.name && a.added == b.added && a.removed == b.removed)
         && a.plan.as_ref().map(|p| (&p.title, &p.items)) == b.plan.as_ref().map(|p| (&p.title, &p.items))
         && same_process(a.process.as_ref(), b.process.as_ref())
+        && same_process(a.work_after.as_ref(), b.work_after.as_ref())
 }
 
 fn same_process(a: Option<&crate::model::Process>, b: Option<&crate::model::Process>) -> bool {
@@ -195,6 +196,8 @@ fn same_process(a: Option<&crate::model::Process>, b: Option<&crate::model::Proc
                     (crate::model::Step::Waiting { id: ai, text: at }, crate::model::Step::Waiting { id: bi, text: bt }) => ai == bi && at == bt,
                     (crate::model::Step::Settled { id: ai, text: at, approved: aa }, crate::model::Step::Settled { id: bi, text: bt, approved: ba }) => ai == bi && at == bt && aa == ba,
                     (crate::model::Step::Agents { id: ai, title: at, runs: ar, jobs: aj }, crate::model::Step::Agents { id: bi, title: bt, runs: br, jobs: bj }) => ai == bi && at == bt && aj == bj && same_agents(ar, br),
+                    (crate::model::Step::Reply { id: ai, text: at, streaming: as_ }, crate::model::Step::Reply { id: bi, text: bt, streaming: bs }) => ai == bi && at == bt && as_ == bs,
+                    (crate::model::Step::Text { id: ai, text: at }, crate::model::Step::Text { id: bi, text: bt }) => ai == bi && at == bt,
                     _ => false,
                 })
         }

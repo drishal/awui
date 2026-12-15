@@ -83,6 +83,16 @@ pub fn turn_with_timing(source: &Turn, open: &HashSet<String>, width: usize, sel
             push(&mut rows, &[span(&text, Role::Muted)], width);
         }
     }
+    if let Some(process) = &source.work_after {
+        let card_width = crate::turn_cards::size(width);
+        let left = width.saturating_sub(card_width) / 2;
+        for (cells, id) in crate::turn_cards::process(process, open, card_width, selected_process, icons) {
+            let mut line = Vec::new();
+            if left > 0 { line.push(span(&" ".repeat(left), Role::Muted)); }
+            line.extend(cells);
+            rows.push(Visible::new(line, id));
+        }
+    }
     if !source.files.is_empty() { file_rows(&mut rows, source, open, width); }
     Layout { rows }
 }
@@ -132,6 +142,13 @@ fn pictured_turn(source: &Turn, raw: Option<&awui_view::turns::Turn>, open: &Has
         rows.push(Visible::new(Vec::new(), None));
         answer_rows(&mut rows, &source.answer, width, links);
         if let Some(timing) = timing { push(&mut rows, &[span(&format!("{}   {timing}", crate::turn_surfaces::action_labels(icons)), Role::Muted)], width); }
+    }
+    if let Some(process) = &source.work_after {
+        let card_width = crate::turn_cards::size(width);
+        let left = width.saturating_sub(card_width) / 2;
+        for (cells, id) in crate::turn_cards::process_with_links(process, open, card_width, selected, icons, links) {
+            rows.push(Visible::new(with_left(cells, left), id.clone()));
+        }
     }
     if !source.files.is_empty() { file_rows(&mut rows, source, open, width); }
     Layout { rows }
@@ -249,7 +266,7 @@ mod tests {
 
     #[test]
     fn the_answer_marker_does_not_clip_a_wide_markdown_document() {
-        let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None };
+        let source = Turn { id: "rich".into(), prompt: "explain".into(), time: String::new(), process: None, work_after: None, answer: "# Heading\n\n[docs](https://example.test)\n".into(), files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None };
         let text = visible(&turn(&source, &HashSet::new(), 32, None, crate::icons::Set::Unicode).rows);
         assert!(text.contains("● Heading"), "{text}");
         assert!(text.lines().all(|line| crate::text::width(line) <= 32), "{text}");
@@ -284,6 +301,7 @@ mod tests {
                     Step::Tool(ToolCall::new("command", Kind::Command, "Couldn't run", "make build").error("compiler unavailable")),
                 ],
             }),
+            work_after: None,
         };
         let open = HashSet::from(["process".to_string()]);
         let rows = turn(&source, &open, 120, None, crate::icons::Set::Unicode).rows;

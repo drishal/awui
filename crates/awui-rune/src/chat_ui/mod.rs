@@ -86,6 +86,7 @@ pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
         transcript_rows::Part::Process => t.process.as_ref().map_or_else(el, |p| process_card(s, t, p)),
         transcript_rows::Part::Plan => t.plan.as_ref().map_or_else(el, |plan| plan_card(s, t, plan)),
         transcript_rows::Part::Answer => answer(s, t),
+        transcript_rows::Part::WorkAfter => t.work_after.as_ref().map_or_else(el, |p| process_card(s, t, p)),
         transcript_rows::Part::Files => edit_summary(s, t),
         transcript_rows::Part::Tail => el().key("transcript-tail").w_full().h(8.0),
     };
@@ -109,6 +110,9 @@ fn turn(s: &State, t: &Turn) -> El {
     }
     if !t.answer.is_empty() {
         body = body.child(answer(s, t));
+    }
+    if let Some(p) = &t.work_after {
+        body = body.child(process_card(s, t, p));
     }
     if !t.files.is_empty() && !t.running {
         body = body.child(edit_summary(s, t));

@@ -31,7 +31,7 @@ use crate::State;
 
 /// The complete parts a turn may own. `Tail` is scroll clearance, not transcript content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Part { Prompt, Process, Plan, Answer, Files, Tail }
+pub(crate) enum Part { Prompt, Process, Plan, Answer, WorkAfter, Files, Tail }
 
 impl Part {
     /// The inside name the part's card draws under, unchanged from the eager column.
@@ -41,6 +41,7 @@ impl Part {
             Part::Process => turn.process.as_ref().map_or_else(|| format!("turn-work-{}", turn.id), |p| format!("proc-{}", p.id)),
             Part::Plan => format!("plan-{}", turn.id),
             Part::Answer => format!("ans-{}", turn.id),
+            Part::WorkAfter => turn.work_after.as_ref().map_or_else(|| format!("turn-work-after-{}", turn.id), |p| format!("proc-{}", p.id)),
             Part::Files => format!("files-{}", turn.id),
             Part::Tail => "transcript-tail".into(),
         }
@@ -140,6 +141,7 @@ pub(crate) fn part_at(turn: &Turn, index: usize) -> Option<Part> {
         (Part::Process, turn.process.is_some()),
         (Part::Plan, turn.plan.is_some()),
         (Part::Answer, !turn.answer.is_empty()),
+        (Part::WorkAfter, turn.work_after.is_some()),
         (Part::Files, !turn.files.is_empty() && !turn.running),
     ] {
         if !yes { continue; }
@@ -154,6 +156,7 @@ pub(crate) fn part_count(turn: &Turn) -> usize {
     usize::from(turn.process.is_some())
         + usize::from(turn.plan.is_some())
         + usize::from(!turn.answer.is_empty())
+        + usize::from(turn.work_after.is_some())
         + usize::from(!turn.files.is_empty() && !turn.running)
         + 1
 }
@@ -168,6 +171,10 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
         }
         Part::Plan => 120.0,
         Part::Answer => 40.0 + (turn.answer.lines().count().min(24) as f32) * 20.0,
+        Part::WorkAfter => {
+            let p = turn.work_after.as_ref();
+            40.0 + p.map_or(0.0, |p| p.steps.len().min(12) as f32 * 33.0)
+        }
         Part::Files => 38.0 + turn.files.len().min(8) as f32 * 33.0,
         Part::Tail => 8.0,
     }
@@ -177,9 +184,14 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
 /// so a sidebar fold or another chat's card never versions this row's memo.
 pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    if let Some(process) = &turn.process {
+    for process in turn.process.iter().chain(turn.work_after.iter()) {
         let open = folds.contains(&format!("proc-{}", process.id)) || process.live;
         std::hash::Hash::hash(&open, &mut hasher);
+        // A segmented turn's stretches open together under their seg keys; any of them moves the row.
+        if process.steps.iter().any(|step| matches!(step, crate::model::Step::Reply { .. })) {
+            let seg_open = (0..process.steps.len() + 1).any(|n| folds.contains(&format!("proc-{}-seg{n}", process.id)));
+            std::hash::Hash::hash(&seg_open, &mut hasher);
+        }
         for step in &process.steps {
             match step {
                 crate::model::Step::Tool(call) => {
@@ -259,6 +271,7 @@ pub(crate) fn long_history() -> Vec<Turn> {
                         .output("The complete retained output"),
                 )],
             }),
+            work_after: None,
             answer: format!("Full answer {i}"),
             plan: None,
             files: Vec::new(),
@@ -363,6 +376,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            work_after: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -393,6 +407,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            work_after: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -432,6 +447,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps: vec![crate::model::Step::Tool(call)], live: false }),
+            work_after: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -478,6 +494,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            work_after: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -531,6 +548,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
+            work_after: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];

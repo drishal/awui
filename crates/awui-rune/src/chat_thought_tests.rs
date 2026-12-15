@@ -64,6 +64,7 @@ fn turn_with_thoughts() -> Turn {
                 },
             ],
         }),
+        work_after: None,
         answer: "Done.\n".into(),
         files: Vec::new(),
         plan: None,
@@ -79,7 +80,7 @@ fn a_settled_thought_titles_its_duration_previews_code_as_a_chip_and_opens_onto_
     let mut rt = runtime_with(vec![turn_with_thoughts()]);
     settle(&mut rt, 10);
     // The card starts shut; its own head opens it.
-    rt.click_by_role("button", "Worked for 3s, used 1 tools");
+    rt.click_by_role("button", "Worked for 3s, used 1 tool");
     settle(&mut rt, 10);
     assert!(
         rt.elements().iter().any(|e| e.label.as_deref() == Some("Thought · 3s")),
@@ -101,7 +102,7 @@ fn a_settled_thought_titles_its_duration_previews_code_as_a_chip_and_opens_onto_
 fn a_streaming_thought_reads_itself_out_under_a_thinking_title() {
     let mut rt = runtime_with(vec![turn_with_thoughts()]);
     settle(&mut rt, 10);
-    rt.click_by_role("button", "Worked for 3s, used 1 tools");
+    rt.click_by_role("button", "Worked for 3s, used 1 tool");
     settle(&mut rt, 15);
     assert!(
         rt.elements().iter().any(|e| e.label.as_deref() == Some("Thinking")),
