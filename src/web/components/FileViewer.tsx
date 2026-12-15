@@ -5,13 +5,17 @@
 // into your message. "Go to file" at the top finds another by name. The server
 // shows only the project's own files (what git tracks or does not ignore),
 // bounded (file-view.ts).
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FileView, WorkspaceInfo } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { addToDraft } from "../draft-bus.js";
 import type { FileRequest } from "../file-bus.js";
 import { highlightLines, languageOf } from "../highlight.js";
-import { IconCopy, IconFile, IconSearch, IconX, Spinner } from "../icons.js";
+import { IconCopy, IconFile, IconSearch, IconWrap, IconX, Spinner } from "../icons.js";
+import { isModKey } from "../shortcuts.js";
+import { extensionOf, languageMarkOf } from "../language-mark.js";
+import { onWrap, setWrap, wrapNow } from "./CodeBlock.js";
+import { Segmented } from "./Segmented.js";
 import type { FileChanges } from "../review.js";
 import { DiffBadge } from "./ToolBody.js";
 import { Markdown } from "./Markdown.js";
@@ -27,29 +31,34 @@ const CHUNK = 200;
 /** Past this many lines, the file shows uncoloured: colouring it would stall the page. */
 const MAX_COLOURED = 20_000;
 
-const LANGUAGE_NAMES: Record<string, string> = {
-  js: "JavaScript/TypeScript",
-  json: "JSON",
-  py: "Python",
-  rs: "Rust",
-  go: "Go",
-  c: "C-family",
-  sh: "Shell",
-  nix: "Nix",
-  yaml: "YAML",
-  toml: "TOML",
-  css: "CSS",
-  html: "HTML/XML",
-  sql: "SQL",
-  lua: "Lua",
-  rb: "Ruby",
-  md: "Markdown",
-};
-
 function bytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** The header's leading mark (the web twin of code_ui.rs's `leading_mark`): a 20 px monogram
+ *  tile for a recognised language, or the generic file glyph with the raw extension beside it —
+ *  never a guessed icon. The tooltip and accessible name carry the full language. */
+function FileMark({ path }: { path: string }) {
+  const mark = languageMarkOf(path);
+  if (mark) {
+    return (
+      <span className="viewer-mark" role="img" aria-label={mark.name} title={mark.name}>
+        <span className={mark.small ? "viewer-mark-text is-small" : "viewer-mark-text"}>{mark.mark}</span>
+      </span>
+    );
+  }
+  const extension = extensionOf(path);
+  const name = extension ? `Plain text file, ${extension}` : "Plain text file";
+  return (
+    <span className="viewer-file" role="img" aria-label={name} title={name}>
+      <span className="viewer-mark">
+        <IconFile size={12} />
+      </span>
+      {extension ? <span className="viewer-extension">{extension}</span> : null}
+    </span>
+  );
 }
 
 /** The lines this chat's edits added to `path`, by their number in the edit's result. */
@@ -60,7 +69,7 @@ function addedLines(changes: FileChanges | undefined): Set<number> {
 }
 
 /** "Go to file": the project's files matching what is typed, from the @mention list. */
-function GoToFile({ workspace, onPick, autoFocus }: { workspace: WorkspaceInfo; onPick: (path: string) => void; autoFocus: boolean }) {
+function GoToFile({ workspace, onPick, onClose: close, autoFocus }: { workspace: WorkspaceInfo; onPick: (path: string) => void; onClose: () => void; autoFocus: boolean }) {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<string[]>([]);
   const [active, setActive] = useState(0);
@@ -115,6 +124,13 @@ function GoToFile({ workspace, onPick, autoFocus }: { workspace: WorkspaceInfo; 
             } else if (e.key === "Enter" && found[active]) {
               e.preventDefault();
               pick(found[active] as string);
+            } else if (e.key === "Escape") {
+              // The field takes the press first (a word typed is cleared, an empty field
+              // closes); the dialog must not mistake it for a wish to leave.
+              e.preventDefault();
+              e.stopPropagation();
+              if (!query) close();
+              else setQuery("");
             }
           }}
         />
@@ -158,6 +174,11 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
   // The path shown rendered rather than as source (the toggle): keyed by path, so
   // another file opens as source.
   const [rendered, setRendered] = useState<string | null>(null);
+  // The header's Search icon has expanded the Go-to-file field (Rune's behaviour: the field is
+  // hidden until asked for, by the icon or Mod+P). A viewer opened bare starts in it.
+  const [searchOpen, setSearchOpen] = useState(shown === null);
+  // Wrap is the device's one choice, shared with every code block on the page.
+  const wrap = useSyncExternalStore(onWrap, wrapNow, () => false);
 
   useEffect(() => {
     const el = ref.current;
@@ -232,6 +253,17 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
     onClose();
   };
 
+  // Mod+P opens the Go-to-file field, the chord the palette does not use.
+  useEffect(() => {
+    const press = (e: KeyboardEvent) => {
+      if (!isModKey(e) || e.shiftKey || e.altKey || e.code !== "KeyP") return;
+      e.preventDefault();
+      setSearchOpen(true);
+    };
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, []);
+
   return (
     <dialog
       ref={ref}
@@ -252,57 +284,82 @@ export function FileViewer({ workspace, request, changes, onClose }: { workspace
     >
       <div className="viewer-body">
         <header className="viewer-head">
-          <div className="viewer-title">
-            <IconFile size={15} />
-            {path ? (
-              <h2 title={path}>
-                <span className="viewer-dir">{path.slice(0, cut)}</span>
-                <span className="viewer-name">{path.slice(cut)}</span>
-              </h2>
-            ) : (
-              <h2>Open a file</h2>
-            )}
+          {/* Row 1: the language mark, the path (dimmed dir, strong name), then the icon-only
+              Search / Copy path / Close. Identity left, controls right, one row. */}
+          <div className="viewer-row">
+            <FileMark path={path} />
+            <div className="viewer-title">
+              {path ? (
+                <h2 title={path}>
+                  <span className="viewer-dir">{path.slice(0, cut)}</span>
+                  <span className="viewer-name">{path.slice(cut)}</span>
+                </h2>
+              ) : (
+                <h2>Open a file</h2>
+              )}
+            </div>
+            <div className="viewer-tools">
+              <button type="button" className="code-action is-icon" aria-label="Search" aria-expanded={searchOpen} title="Go to file (Mod+P)" onClick={() => setSearchOpen((open) => !open)}>
+                <IconSearch size={13} />
+              </button>
+              <CopyButton className="code-action is-icon" label="Copy path" title="Copy path" icon={<IconCopy size={13} />} iconSize={13} onCopy={() => navigator.clipboard?.writeText(path)} />
+              <button type="button" className="code-action is-icon" aria-label="Close" title="Close" onClick={onClose}>
+                <IconX size={14} />
+              </button>
+            </div>
           </div>
-          <GoToFile
-            workspace={workspace}
-            autoFocus={shown === null}
-            onPick={(p) => {
-              setShown({ path: p });
-              setMarked(null);
-            }}
-          />
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <IconX size={16} />
-          </button>
-        </header>
-        {view ? (
-          <div className="viewer-meta">
-            {language ? <span className="viewer-chip">{LANGUAGE_NAMES[language] ?? language}</span> : null}
-            <span className="viewer-chip" title={fileFacts(view.lines, view.size).spoken}>{fileFacts(view.lines, view.size).compact}</span>
-            {mine ? (
-              <span className="viewer-chip is-changed" title="The lines this chat's edits added are marked">
-                Changed in this chat <DiffBadge added={mine.added} removed={mine.removed} />
-              </span>
-            ) : null}
-            <span className="viewer-actions">
+          {searchOpen ? (
+            <div className="viewer-search-row">
+              <GoToFile
+                workspace={workspace}
+                autoFocus
+                onClose={() => setSearchOpen(false)}
+                onPick={(p) => {
+                  setShown({ path: p });
+                  setMarked(null);
+                  setSearchOpen(false);
+                }}
+              />
+            </div>
+          ) : null}
+          {/* Row 2: the Code | Preview toggle at the left; the compact facts and the Code view's
+              icon-only Wrap and Copy code at the right. The old chips are one fact now. */}
+          {view ? (
+            <div className="viewer-meta">
               {preview === "markdown" || preview === "html" ? (
-                <span className="viewer-toggle" role="group" aria-label="View">
-                  <button type="button" aria-pressed={!showPreview} onClick={() => setRendered(null)}>
-                    Code
+                <Segmented
+                  label="View"
+                  value={showPreview ? "preview" : "code"}
+                  options={[
+                    { value: "code", label: "Code" },
+                    { value: "preview", label: "Preview" },
+                  ]}
+                  onChange={(to) => setRendered(to === "preview" ? path : null)}
+                />
+              ) : null}
+              <span className="viewer-facts" title={fileFacts(view.lines, view.size).spoken}>
+                {fileFacts(view.lines, view.size).compact}
+              </span>
+              {!showPreview && !view.binary && view.text !== undefined ? (
+                <>
+                  <button type="button" className="code-action is-icon" aria-label="Wrap" aria-pressed={wrap} title={wrap ? "Scroll long lines sideways" : "Wrap long lines"} onClick={() => setWrap(!wrap)}>
+                    <IconWrap size={13} />
                   </button>
-                  <button type="button" aria-pressed={showPreview} onClick={() => setRendered(path)}>
-                    Preview
-                  </button>
+                  <CopyButton className="code-action is-icon" label="Copy code" title="Copy code" icon={<IconCopy size={13} />} iconSize={13} onCopy={() => navigator.clipboard?.writeText((view.text ?? "").replace(/\n$/, ""))} />
+                </>
+              ) : null}
+              {mine ? (
+                <span className="viewer-chip is-changed" title="The lines this chat's edits added are marked">
+                  Changed in this chat <DiffBadge added={mine.added} removed={mine.removed} />
                 </span>
               ) : null}
-              <CopyButton className="btn btn-small btn-ghost" label="Copy path" text="Copy path" icon={<IconCopy size={13} />} iconSize={13} onCopy={() => navigator.clipboard?.writeText(path)} />
               {documentKind(path) ? <button type="button" className="btn btn-small btn-ghost" onClick={() => { onClose(); openDocument(path); }}>Read beside chat</button> : null}
               <button type="button" className="btn btn-small btn-primary" onClick={mention} title="Put this file, or the marked line, into your message">
                 Mention {marked ? `line ${marked}` : "file"}
               </button>
-            </span>
-          </div>
-        ) : null}
+            </div>
+          ) : null}
+        </header>
         <div className={`viewer-code${showPreview ? " is-prose" : ""}`} ref={code} role="region" aria-label={path ? `Contents of ${path}` : "File"} aria-busy={loading}>
           {shown === null ? (
             <p className="viewer-empty muted">{uploading ? "Adding the file to the project…" : "Type a name above, or drop a file here."}</p>
