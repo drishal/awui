@@ -33,7 +33,7 @@ use process::process_card;
 use prompt::prompt;
 
 #[allow(unused_imports)] // kept at its old `crate::chat_ui::*` path for callers
-pub(crate) use prompt::copy_icon;
+pub(crate) use prompt::{copy_icon, copy_icon_h};
 pub(crate) use tool::{copy_text_button, diff, output_block, output_block_with_action};
 #[allow(unused_imports)] // `button_tx` is kept at its old `crate::chat_ui::*` path for callers
 pub use buttons::{Tone, button, button_tx, primary_tx};

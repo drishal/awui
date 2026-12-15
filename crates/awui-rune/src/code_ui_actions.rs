@@ -2,40 +2,46 @@
 //! real `/run` result. The shared view model decides which blocks run; the server, not the transcript,
 //! owns the shell and the output. Device Wrapping follows the web's one `codeWrap` preference.
 
-use rune::{Color, El, Transition, col, el, row, text};
+use rune::{El, Transition, col, el, row, text};
 use crate::{CodeRun, State};
+use crate::icons;
 use crate::theme::{self, Theme};
+use crate::ui::icon_button;
 
 fn run_label(busy: bool, shell: &str) -> String {
     if busy { "Running…".into() } else { format!("Run ({shell})") }
 }
 
-fn action_label(t: &Theme, key: &str, label: &str, pressed: bool, action: impl Fn(&mut State) + 'static) -> El {
-    row().key(key.to_string()).role("button").label(label.to_string()).focusable(true).h(24.0).px(7.0).radius(8.0).center_y().fill(if pressed { t.active() } else { Color::TRANSPARENT }).hover(t.hover())
-        .checked(pressed)
-        .on_press(action)
-        .child(text(label.to_string()).font(theme::mono_small_plain()).color(t.text_2))
+/// The head's Wrap ghost: a wrap glyph, its checked face while wrapping, and the words it toggles
+/// between as its name and tooltip, as in the file viewer's Wrap.
+fn wrap_action(s: &State, key: &str) -> El {
+    let th = &s.theme;
+    let on = wrap(s);
+    let label = if on { "Scroll long lines sideways" } else { "Wrap long lines" };
+    // The key carries the toggle state: a transcript row is memoized by turn, so without it neither
+    // the name nor the checked face would change until the row next rebuilds.
+    icon_button(format!("wrap-{key}-{}", on as u8), icons::WRAP, label, th.muted, th).checked(on).help(label).on_press(|s: &mut State| {
+        let wrapped = wrap(s);
+        s.prefs.set_flag("codeWrap", !wrapped);
+    })
 }
 
 /// The head's Wrap toggle is one per device, so all blocks change together.
 pub fn wrap(s: &State) -> bool { s.prefs.flag("codeWrap") }
 
 fn copy(s: &State, key: String, code: &str) -> El {
-    crate::chat_ui::copy_text_button(s, key, "Copy code", "Copied", code.strip_suffix('\n').unwrap_or(code).to_string())
+    crate::chat_ui::copy_icon_h(s, key, icons::COPY, "Copy code", "Copied", code.strip_suffix('\n').unwrap_or(code).to_string(), 28.0)
 }
 
 pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) -> El {
     let th = &s.theme;
     let label = awui_view::code_blocks::language_label(Some(lang).filter(|lang| !lang.is_empty())).unwrap_or_else(|| "code".into());
-    let wrapped = wrap(s);
     let Some(runnable) = awui_view::code_blocks::runnable(Some(lang).filter(|lang| !lang.is_empty()), code) else {
+        let facts = awui_view::file_facts::file_facts(lines as u64, code.len() as u64);
         return row().key("code-head").w_full().h(30.0).px(12.0).gap(7.0).center_y()
             .child(text(label).font(theme::mono_small()).color(th.muted))
-            .child(el().grow(1.0)).child(text(format!("{lines} lines")).font(theme::mono_small()).color(th.faint()))
-            .child(action_label(th, &format!("wrap-{key}"), "Wrap", wrapped, |s: &mut State| {
-                let wrapped = wrap(s);
-                s.prefs.set_flag("codeWrap", !wrapped);
-            }))
+            .child(el().grow(1.0)).child(text(facts.compact.clone()).key("code-facts").role("text").label(facts.spoken.clone()).help(facts.spoken).font(theme::mono_small()).color(th.faint()))
+            .child(wrap_action(s, key))
             .child(copy(s, format!("code-copy-{key}"), code));
     };
     let busy = s.code_runs.get(key).is_some_and(|run| run.running);
@@ -44,15 +50,12 @@ pub fn panel_header(s: &State, key: &str, lang: &str, lines: usize, code: &str) 
     row().key("code-head").w_full().h(30.0).px(12.0).gap(7.0).center_y()
         .child(text(label).font(theme::mono_small()).color(th.muted))
         .child(el().grow(1.0))
-        .child(action_label(th, &format!("run-{key}"), &run_label(busy, shell), busy, move |s: &mut State| {
+        .child(icon_button(format!("run-{key}"), icons::PLAY, &run_label(busy, shell), th.accent, th).help(format!("Run in the project folder ({shell})")).on_press(move |s: &mut State| {
             let shell = shell.to_string();
             let command = runnable.command.clone();
             s.run_code_block(run_key.clone(), shell, command);
         }))
-        .child(action_label(th, &format!("wrap-{key}"), "Wrap", wrapped, |s: &mut State| {
-            let wrapped = wrap(s);
-            s.prefs.set_flag("codeWrap", !wrapped);
-        }))
+        .child(wrap_action(s, key))
         .child(copy(s, format!("code-copy-{key}"), code))
 }
 
@@ -107,15 +110,15 @@ pub fn run_result(s: &State, key: &str) -> Option<El> {
             .child(text(format!("$ {command}")).font(theme::mono()).color(th.text_2).wrap().grow(1.0).min_w(0.0))
             .child(text(meta).font(theme::small()).color(th.muted)))
         .child(row().w_full().gap(7.0).flex_wrap().center_y()
-            .child(crate::chat_ui::copy_text_button(s, format!("run-output-copy-{key}"), "Copy output", "Copied", output.clone()))
-            .child(action_label(th, &format!("run-add-{key}"), "Add to message", false, {
+            .child(crate::chat_ui::copy_icon(s, format!("run-output-copy-{key}"), icons::COPY, "Copy output", "Copied", output.clone()))
+            .child(icon_button(format!("run-add-{key}"), icons::MESSAGE_PLUS, "Add to message", th.muted, th).help("Add the command and its output to your message").on_press({
             let addition = output.clone();
             move |s: &mut State| {
                 let addition = format!("```\n$ {command}\n{}\n```\n({status})\n\n", addition.strip_suffix('\n').unwrap_or(&addition));
                 s.add_to_draft(&addition);
             }
         }))
-            .child(action_label(th, &format!("run-close-{key}"), "Close output", false, move |s: &mut State| { s.code_runs.remove(&key); })))
+            .child(icon_button(format!("run-close-{key}"), icons::X, "Close output", th.muted, th).help("Close output").on_press(move |s: &mut State| { s.code_runs.remove(&key); })))
         .child(text(if output.is_empty() && run.error.is_none() { "(no output)".into() } else { output }).key("run-text").font(theme::mono_small_plain()).color(th.text_2).wrap())
         .transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE))
 }

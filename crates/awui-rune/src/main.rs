@@ -51,6 +51,8 @@ mod classic_identity_proof;
 mod header_tools_tests;
 #[cfg(test)]
 mod file_viewer_tests;
+#[cfg(test)]
+mod code_actions_tests;
 
 mod fixture;
 mod header_tools;
@@ -2699,6 +2701,21 @@ impl State {
     /// per-turn content revisions and start indices, and the chat's open folds. The closures
     /// Rune hands state to read this instead of looping over turns.
     fn transcript_rows(&self) -> transcript_rows::TranscriptRows<'_> {
+        // The code actions' epoch: a row memoizes on its turn's revision, so the device wrap choice
+        // and the last copy's feedback (its key and stamp) hash in as their own word, or a row would
+        // keep yesterday's Wrap name and Copy glyph until its turn next changes.
+        let code_actions = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.prefs.flag("codeWrap").hash(&mut hasher);
+            self.transcript.copied.as_ref().map(|(key, at)| (key.clone(), at.to_bits())).hash(&mut hasher);
+            self.transcript.copy_failed.as_ref().map(|(key, at)| (key.clone(), at.to_bits())).hash(&mut hasher);
+            // A run's output card (and its removal) is drawn from `code_runs`, not from the turn.
+            let mut runs: Vec<_> = self.code_runs.iter().collect();
+            runs.sort_by(|a, b| a.0.cmp(b.0));
+            for (key, run) in runs { (key.as_str(), run.running, run.result.is_some(), run.error.is_some()).hash(&mut hasher); }
+            hasher.finish()
+        };
         transcript_rows::TranscriptRows {
             turns: &self.turns,
             revisions: self.ledger.as_slice(),
@@ -2707,6 +2724,7 @@ impl State {
             keys_version: self.ledger.keys_version(),
             find: find_ui::version(self),
             images_version: self.images.version(),
+            code_actions,
         }
     }
 

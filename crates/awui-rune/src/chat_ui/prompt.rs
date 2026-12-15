@@ -60,13 +60,16 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
 }
 
 /// A 32 px ghost button with a 16 px mark (`.ghost-icon`: 8 px radius, a hover wash).
-pub(super) fn ghost_icon(key: String, path: Glyph, label: &str, t: &Theme) -> El {
+pub(super) fn ghost_icon(key: String, path: Glyph, label: &str, t: &Theme) -> El { ghost_icon_h(key, path, label, t, 32.0) }
+
+/// The same ghost at a caller's height: a 30 px code head takes 28 px marks, its neighbour's size.
+fn ghost_icon_h(key: String, path: Glyph, label: &str, t: &Theme, h: f32) -> El {
     el()
         .key(key)
         .role("button")
         .label(label)
         .focusable(true)
-        .size(32.0, 32.0)
+        .size(h, h)
         .radius(8.0)
         .hover(t.hover())
         .center()
@@ -75,11 +78,17 @@ pub(super) fn ghost_icon(key: String, path: Glyph, label: &str, t: &Theme) -> El
 
 /// A CopyButton's native equivalent: the clipboard's acceptance swaps the glyph and accessible name
 /// for 1.5 s, then it returns. Another copy supersedes the last one; the OS failure is not called Copied.
-pub(crate) fn copy_icon(s: &State, key: String, path: Glyph, label: &str, done: &str, content: String) -> El {
+pub(crate) fn copy_icon(s: &State, key: String, path: Glyph, label: &str, done: &str, content: String) -> El { copy_icon_h(s, key, path, label, done, content, 32.0) }
+
+/// `copy_icon` at a caller's height (a code head's 28 px), with the same check swap and tooltip.
+pub(crate) fn copy_icon_h(s: &State, key: String, path: Glyph, label: &str, done: &str, content: String, h: f32) -> El {
     let t = &s.theme;
     let feedback = s.copy_state(&key);
     let name = s.copy_button_label(&key, label, done);
-    let control = ghost_icon(key.clone(), if feedback == Some(false) { icons::X } else if feedback == Some(true) { icons::CHECK } else { path }, &name, t)
+    // The key carries the feedback state (as the retry handle carries its count): a transcript row is
+    // memoized by turn, so without it the check would never swap in until the row next rebuilds.
+    let control_key = match feedback { Some(true) => format!("{key}-check"), Some(false) => format!("{key}-fail"), None => key.clone() };
+    let control = ghost_icon_h(control_key, if feedback == Some(false) { icons::X } else if feedback == Some(true) { icons::CHECK } else { path }, &name, t, h).help(label)
         .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
             let key = key.clone();
             tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));

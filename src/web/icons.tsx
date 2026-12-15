@@ -167,6 +167,25 @@ export const IconCopy = (p: IconProps) => (
     <path d="M10.75 5.25V3.75a1.5 1.5 0 00-1.5-1.5h-5a1.5 1.5 0 00-1.5 1.5v5a1.5 1.5 0 001.5 1.5h1.5" />
   </Svg>
 );
+/** Wrapped lines: the second line bends down with an arrowhead onto the third. */
+export const IconWrap = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 4.5h10M3 8h5.5a2.5 2.5 0 0 1 2.5 2.5v1M8.75 9.75l2.25 1.75-2.25 1.75M3 13.25h5" />
+  </Svg>
+);
+/** A filled play triangle: run a one-line shell block. */
+export const IconPlay = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5.5 3.25L12.75 8l-7.25 4.75z" fill="currentColor" stroke="none" />
+  </Svg>
+);
+/** A speech bubble with a plus: add text to the draft message. */
+export const IconMessagePlus = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13 3.5H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2v2.5L8.5 11.5H13a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1z" />
+    <path d="M8 5.75v3.5M6.25 7.5h3.5" />
+  </Svg>
+);
 export const IconFork = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4.25 4.5v7" />
