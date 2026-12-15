@@ -780,15 +780,25 @@ fn chat_header(s: &State) -> El {
         // is cut to an ellipsis stub while the second line still has room. The project caps at
         // the web's 12ch there; the slash says nothing once the crumb is under the title.
         let mut line1 = row().key("header-line1").h(28.0).gap(8.0).center_y().child(stand_in);
-        if let Some(button) = drawer_button(s, t) { line1 = line1.child(button); }
-        if let Some(button) = expand_button(s, t) { line1 = line1.child(button); }
+        let drawer = drawer_button(s, t);
+        let expand = expand_button(s, t);
+        // The second line starts under the title, where the web's crumb starts (its `.chat-path`
+        // sits in the title block, after the drawer button), not under the header's own edge:
+        // the stand-in's gap, then each lead button with its gap, is the title's offset.
+        let lead = 8.0 + if drawer.is_some() { 36.0 } else { 0.0 } + if expand.is_some() { 36.0 } else { 0.0 };
+        if let Some(button) = drawer { line1 = line1.child(button); }
+        if let Some(button) = expand { line1 = line1.child(button); }
         let mut line2 = row()
             .key("breadcrumb")
             .h(20.0)
+            .pl(lead)
             .gap(7.0)
             .center_y()
             .min_w(0.0)
-            .child(breadcrumb_project(s, t).max_w(96.0))
+            // On the second line the project may shrink after all (the web's phone crumb is
+            // flex-shrink 1 capped at 12ch): at the narrowest widths it, and the lineage chip,
+            // are what give line 2 its room, never the state or harness words.
+            .child(breadcrumb_project(s, t).max_w(96.0).shrink_by(1.0))
             .children(crate::remote_ui::header_chip(s))
             .child(crate::header_ui::status_row(s, &status));
         if let Some(harness) = harness { line2 = line2.child(harness); }

@@ -28,8 +28,10 @@ fn chat_state() -> State {
     s
 }
 
-fn runtime(s: State) -> Runtime<State> {
-    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+fn runtime(s: State) -> Runtime<State> { runtime_at(s, 1280.0, 800.0) }
+
+fn runtime_at(s: State, width: f32, height: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(s, crate::view, (width, height), rune::Env::new(true, 1.0));
     rt.poll = Some(crate::poll);
     for _ in 0..4 {
         rt.frame(0.0);
@@ -119,6 +121,40 @@ fn copy_chat_link_row_puts_the_link_on_the_clipboard_path() {
     settle(&mut rt, 8);
     assert_eq!(rt.state.nav.copy_notice.as_deref(), Some("Copied chat link"), "the copy landed with its own words");
     assert!(rt.state.pending_copy.is_none(), "the clipboard path consumed the link");
+}
+
+#[test]
+fn no_title_is_cut_at_phone_width_while_its_hint_gives_way_first() {
+    let mut rt = runtime_at(chat_state(), 390.0, 800.0);
+    rt.update(|s, _tx| crate::palette_ui::open(s));
+    settle(&mut rt, 10);
+    // Every drawn row's title stands whole: at phone widths the hint stacks under the title
+    // (its own line), so no title needs the row's width the hint would have taken beside it.
+    let drawn = crate::palette_ui::matches(&rt.state, "");
+    assert!(!drawn.is_empty());
+    let elements = rt.elements();
+    for &i in &drawn {
+        let label = crate::palette_ui::ITEMS[i].label;
+        let title = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(label) && e.path.contains(&format!("option-{label}")))
+            .unwrap_or_else(|| panic!("{label} draws its title text"));
+        let natural = title.text_size.map_or(0.0, |size| size[0]);
+        let row = elements.iter().find(|e| e.key.as_deref() == Some(format!("option-{label}").as_str())).map(|e| e.rect);
+        let fits = row.is_some_and(|r| natural <= r[2] - 24.0);
+        assert!(!title.text_cut || !fits, "{label} is cut though its {natural}px fits the row");
+        assert!(!title.text_cut, "{label} stands whole at phone width");
+    }
+    // The hint drops under its title on a phone row, as the web's label-over-description stack.
+    let hint = elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some("Continue in another harness, with a briefing"))
+        .expect("the Hand off hint draws");
+    let title = elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some("Hand off") && e.path.contains("option-Hand off"))
+        .expect("the Hand off title draws");
+    assert!(hint.rect[1] >= title.rect[1] + title.rect[3] - 1.0, "the hint sits under the title: hint {hint:?} title {title:?}", hint = hint.rect, title = title.rect);
 }
 
 #[test]
