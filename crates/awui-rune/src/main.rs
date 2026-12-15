@@ -598,6 +598,8 @@ struct State {
     images_sync_at: f64,
     term: terminal_ui::TermState,
     term_rx: Option<std::sync::mpsc::Receiver<Result<term::transport::TermHandle, String>>>,
+    /// The linked computers a terminal may open on, read when the pane opens (`GET /api/computers`).
+    term_targets_rx: Option<std::sync::mpsc::Receiver<Vec<terminal_ui::ComputerTarget>>>,
     github_rx: Option<std::sync::mpsc::Receiver<(&'static str, github_ui::Read)>>,
     github_pr_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
     github_tour_rx: Option<std::sync::mpsc::Receiver<github_ui::PrReply>>,
@@ -895,6 +897,7 @@ impl State {
             images_sync_at: 0.0,
             term: terminal_ui::TermState::default(),
             term_rx: None,
+            term_targets_rx: None,
             usage_rx: None,
             side: Default::default(), sessions: Default::default(), timeline: Default::default(), handoff: Default::default(), handover: Default::default(), ops: Default::default(), harnesses: Vec::new(),
             side_question: Default::default(), transcript: Default::default(), json_toggled: Default::default(), json_whole: Default::default(), code_runs: Default::default(), output_full: None, turn_menu: None, turn_retry_sent: None, opinions: Vec::new(), opinions_chat: None, opinions_version: 0, opinions_seen_at: 0.0, opinions_fetching: false, opinion_ask: None, pending_open_url: None, review_chat: None, review_signature: String::new(), review_marks: Default::default(), review_refresh_rx: None,
@@ -1013,6 +1016,7 @@ impl State {
     fn close_file(&mut self) {
         self.term.reset();
         self.term_rx = None;
+        self.term_targets_rx = None;
         self.file_open = None;
         self.file_rx = None;
         self.file_request_chat = None;
@@ -1069,7 +1073,54 @@ impl State {
         self.github_refresh();
     }
 
+    /// This machine's tab word: the workspace's name, else its folder's last name, else plain "Terminal".
+    fn term_local_label(&self, workspace_id: &str) -> String {
+        if let Some(name) = self.session.as_ref().and_then(|s| s.value.get("workspace")).and_then(|w| w.get("name")).and_then(serde_json::Value::as_str).filter(|n| !n.is_empty()) {
+            return name.to_string();
+        }
+        match workspace_id.rsplit('/').next() {
+            Some(tail) if !tail.is_empty() => tail.to_string(),
+            _ => "Terminal".to_string(),
+        }
+    }
+
+    /// Open a shell in the work slot, on the tab on screen. Switching tabs and Retry land here too: the
+    /// previous handle drops (its PTY is deleted), then the tab's terminal is created on a worker — this
+    /// machine's through the plain create, a linked computer's through the same route with its target,
+    /// under the tab's stable open id so a retry reuses that shell. A window with no server draws the sample.
+    fn term_open_active(&mut self) {
+        let Some(tab) = self.term.active_tab().cloned() else { return };
+        self.term.handle = None;
+        self.term.screen = None;
+        self.term.grid = None;
+        self.term.exited = None;
+        self.term.error = None;
+        self.term.selection = None;
+        self.term.scrolled_back = false;
+        self.term.pty_pending = None;
+        let (cols, rows) = self.term.size;
+        self.term.pty_sent = (cols, rows);
+        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
+            let (screen, grid) = terminal_ui::sample(cols, rows);
+            self.term.screen = Some(screen);
+            self.term.grid = Some(grid);
+            self.term.opening = false;
+            return;
+        };
+        self.term.opening = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.term_rx = Some(rx);
+        std::thread::spawn(move || {
+            let opened = match &tab.remote {
+                Some(remote) => term::transport::TermHandle::open_remote(client, workspace, &awui_api::RemoteTerminalTarget { computer: remote.computer.clone(), cwd: remote.cwd.clone(), client_request_id: Some(remote.client_request_id.clone()) }, cols, rows),
+                None => term::transport::TermHandle::open(client, workspace, cols, rows),
+            };
+            let _ = tx.send(opened);
+        });
+    }
+
     /// Open a shell in the work slot. The PTY is created on a worker (a blocking POST), and handed back through `term_rx`.
+    /// The tab strip starts with this machine's terminal; the computers a linked terminal may open on are read beside it.
     fn open_terminal(&mut self) {
         self.ctx_open = false;
         self.file_rx = None;
@@ -1078,19 +1129,57 @@ impl State {
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
         let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), root.1);
         self.term.size = (cols, rows);
-        self.term.pty_sent = (cols, rows);
-        let Some((client, workspace)) = self.session.as_ref().and_then(|session| session.file_client()) else {
-            let (screen, grid) = terminal_ui::sample(cols, rows);
-            self.term.screen = Some(screen);
-            self.term.grid = Some(grid);
+        let workspace_id = self.session.as_ref().and_then(|session| session.file_client()).map(|(_, workspace)| workspace).unwrap_or_default();
+        // A server without linked computers answers no usable rows and the menu stays hidden, as the web's does.
+        match self.session.as_ref().and_then(|session| session.file_client()) {
+            Some((client, _)) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.term_targets_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(client.computers().map(|read| terminal_ui::computer_terminals(&read.computers)).unwrap_or_default());
+                });
+            }
+            None => self.term.targets = terminal_ui::computer_terminals(&crate::fixture::computers().computers),
+        }
+        self.term.tabs = vec![terminal_ui::TermTab::local(self.term_local_label(&workspace_id))];
+        self.term.active_key = "local".to_string();
+        self.term_open_active();
+    }
+
+    /// Re-point the pane at another open terminal (the web's `show`): its shell opens, the last one's closes.
+    fn term_show_tab(&mut self, key: String) {
+        if key == self.term.active_key || !self.term.tabs.iter().any(|tab| tab.key == key) {
             return;
-        };
-        self.term.opening = true;
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.term_rx = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(term::transport::TermHandle::open(client, workspace, cols, rows));
-        });
+        }
+        self.term.active_key = key;
+        self.term.menu_open = false;
+        self.term.folder_for = None;
+        self.term_open_active();
+    }
+
+    /// Open the picked computer's terminal at the folder named, adding its tab unless that computer and
+    /// folder are already open (then the existing tab simply comes forward, as the web's does).
+    fn term_open_computer(&mut self) {
+        let Some(id) = self.term.folder_for.clone() else { return };
+        let cwd = self.term.folder.text.trim().to_string();
+        if cwd.is_empty() {
+            return;
+        }
+        let Some(target) = self.term.targets.iter().find(|target| target.id == id).cloned() else { return };
+        let tab = terminal_ui::TermTab::computer(&target, &cwd);
+        if !self.term.tabs.iter().any(|open| open.key == tab.key) {
+            self.term.tabs.push(tab.clone());
+        }
+        self.term.menu_open = false;
+        self.term.folder_for = None;
+        self.term.active_key = tab.key;
+        self.term_open_active();
+    }
+
+    /// Try the terminal on screen again: the same tab reopens, so a linked one reuses its stable open id
+    /// and lands on the same shell instead of starting another.
+    fn term_retry(&mut self) {
+        self.term_open_active();
     }
 
     fn toggle_terminal(&mut self) {
@@ -3310,10 +3399,23 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Err(_) => tx.wake_after(Duration::from_millis(16)),
         }
     }
+    // The computers a linked terminal may open on, read when the pane opened; a pane closed since drops it.
+    if let Some(rx) = &s.term_targets_rx {
+        match rx.try_recv() {
+            Ok(targets) => {
+                s.term_targets_rx = None;
+                s.term.targets = targets;
+                changed = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
+            Err(_) => s.term_targets_rx = None,
+        }
+    }
     if matches!(s.file_open, Some(FileOpen::Terminal)) {
         // The pane follows the window: a resize re-fits the shell, then output is drawn as it arrives.
+        // The tab strip sits over the screen, so the fit leaves its height room.
         let root = rune::memo::layout_with("root", |r| (r[2], r[3])).unwrap_or((1280.0, 800.0));
-        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), root.1);
+        let (cols, rows) = terminal_ui::cells_for(code_ui::pane_width_kind("terminal"), (root.1 - s.term.chrome_h).max(120.0));
         if s.term.fit(cols, rows) || s.term.apply_due_pty_resize() {
             changed = true;
         }
@@ -5946,6 +6048,23 @@ fn main() {
             ("terminal-select", |s| {
                 s.open_terminal();
                 s.term.selection = Some(((1, 10), (3, 30)));
+            }),
+            ("terminal-tabs", |s| {
+                s.open_terminal();
+                if let Some(local) = s.term.tabs.first_mut() { local.label = "awui".to_string(); }
+                s.term.targets = vec![terminal_ui::ComputerTarget { id: "lab00002".to_string(), name: "Lab".to_string() }];
+                let tab = terminal_ui::TermTab::computer(&s.term.targets[0].clone(), "/home/lab/awui");
+                s.term.tabs.push(tab.clone());
+                s.term.active_key = tab.key.clone();
+                s.term_open_active();
+            }),
+            ("terminal-new", |s| {
+                s.open_terminal();
+                if let Some(local) = s.term.tabs.first_mut() { local.label = "awui".to_string(); }
+                s.term.targets = vec![terminal_ui::ComputerTarget { id: "lab00002".to_string(), name: "Lab".to_string() }];
+                s.term.menu_open = true;
+                s.term.folder_for = Some("lab00002".to_string());
+                s.term.folder = TextEdit::new("/home/lab/awui");
             }),
             ("settings-agents", |s| {
                 s.load_fixture("showcase");

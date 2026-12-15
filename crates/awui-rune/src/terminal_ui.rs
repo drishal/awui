@@ -8,7 +8,8 @@
 
 use libghostty_vt::key::Mods as GhosttyMods;
 use libghostty_vt::mouse;
-use rune::{Color, Drag, El, Key, KeyEvent, Phase, TextStyle, WheelEvent, WheelHandler, col, el, row, text};
+use rune::{Color, Drag, El, Key, KeyEvent, Phase, TextEdit, TextStyle, WheelEvent, WheelHandler, col, el, row, text};
+use rune_kit::{ButtonVariant, TextInput};
 
 use crate::term::screen::{Cell, Grid, Rgb, Screen, selected_text, word_bounds};
 use crate::term::transport::{TermEvent, TermHandle};
@@ -28,6 +29,97 @@ const DOUBLE_CLICK_MS: u64 = 400;
 /// How long a pane size must rest before the PTY is told: a drag crosses many sizes a frame apart,
 /// and only the resting one is worth a resize POST (the web coalesces the same way per frame).
 const PTY_RESIZE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
+/// One linked computer a "New terminal on…" menu may name (`terminal-computers.ts`): its id and the name the tab reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputerTarget {
+    pub id: String,
+    pub name: String,
+}
+
+/// The linked computers a terminal may open on, in server order: only an online, unpaused computer whose
+/// outbound grant to this one is full control can host a PTY here; anything missing is not permission.
+/// The label is the nickname when there is one, else the computer's name, as the web words it.
+pub fn computer_terminals(computers: &[awui_client::Computer]) -> Vec<ComputerTarget> {
+    let mut targets = Vec::new();
+    for computer in computers {
+        if computer.id.is_empty() || computer.id.chars().count() > 64 || computer.name.trim().is_empty() || computer.name.chars().count() > 128 {
+            continue;
+        }
+        if computer.state != awui_api::ComputerState::Online || computer.paused {
+            continue;
+        }
+        if computer.outbound_grant.level != awui_client::ComputerLevel::FullControl {
+            continue;
+        }
+        let name = computer.nickname.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&computer.name).to_string();
+        targets.push(ComputerTarget { id: computer.id.clone(), name });
+    }
+    targets
+}
+
+/// One stable id for a linked open, so Retry reuses the shell instead of starting another (the web's
+/// `openRequestId`): time, process and a counter through a splitmix64, as 32 hex characters.
+pub fn open_request_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+        ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ COUNTER.fetch_add(1, Ordering::Relaxed).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mut out = String::with_capacity(32);
+    for _ in 0..2 {
+        seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        out.push_str(&format!("{:016x}", z ^ (z >> 31)));
+    }
+    out
+}
+
+/// A linked tab's remote half: which computer, at which folder, under which stable open id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteTab {
+    pub computer: String,
+    pub name: String,
+    pub cwd: String,
+    pub client_request_id: String,
+}
+
+/// One entry of the tab strip: this machine's terminal, or one on a linked computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermTab {
+    pub key: String,
+    pub label: String,
+    pub remote: Option<RemoteTab>,
+}
+
+impl TermTab {
+    /// This machine's own terminal, named for the workspace it opens in.
+    pub fn local(label: impl Into<String>) -> Self {
+        TermTab { key: "local".into(), label: label.into(), remote: None }
+    }
+
+    /// A linked computer's terminal: one tab per computer and folder, whatever the screens.
+    pub fn computer(target: &ComputerTarget, cwd: &str) -> Self {
+        TermTab {
+            key: format!("computer:{}:{cwd}", target.id),
+            label: target.name.clone(),
+            remote: Some(RemoteTab { computer: target.id.clone(), name: target.name.clone(), cwd: cwd.to_string(), client_request_id: open_request_id() }),
+        }
+    }
+
+    /// What a tab reads to a screen reader: the web appends "(on <computer>)" for a linked tab.
+    pub fn spoken(&self) -> String {
+        match &self.remote {
+            Some(remote) => format!("{} (on {})", self.label, remote.name),
+            None => self.label.clone(),
+        }
+    }
+}
+
+/// The tab strip's height (`terminal.css`'s `.terminal-tab`: 5 px over 12 px text, border below).
+const TABS_H: f32 = 31.0;
+
 /// What the pane keeps: the shell, its screen, and why it stopped.
 #[derive(Default)]
 pub struct TermState {
@@ -56,12 +148,37 @@ pub struct TermState {
     /// The running gesture's press went to the program (mouse mode on, no Shift), so its
     /// motion and release go there too: a release the program never paired hangs some apps.
     pub press_forwarded: bool,
+    /// The open terminals the strip names: this machine's first, then one per linked computer and folder.
+    /// One shell is live at a time; switching re-points the pane (and its handle) at the chosen tab.
+    pub tabs: Vec<TermTab>,
+    /// The tab on screen, by stable key; empty until the panel opens its first tab.
+    pub active_key: String,
+    /// Linked computers a "New terminal on…" menu may name, as the last computers read found them.
+    pub targets: Vec<ComputerTarget>,
+    /// The "New terminal on…" menu is open under the head.
+    pub menu_open: bool,
+    /// The computer a pick is waiting on a folder for, by id; `None` while the menu lists computers.
+    pub folder_for: Option<String>,
+    /// The folder text for that pick, on the target computer (`computerCwd` of the create).
+    pub folder: TextEdit,
+    /// How much chrome sits over the screen (the tab strip, when drawn): the poll's fit leaves it room.
+    pub chrome_h: f32,
 }
 
 impl TermState {
     /// Drop the shell (its PTY is closed by the handle) and forget the screen.
     pub fn reset(&mut self) {
         *self = TermState::default();
+    }
+
+    /// The tab on screen, if the panel has opened one.
+    pub fn active_tab(&self) -> Option<&TermTab> {
+        self.tabs.iter().find(|tab| tab.key == self.active_key).or_else(|| self.tabs.first())
+    }
+
+    /// The strip's height in the current state: drawn only with more than one terminal open, as the web's is.
+    pub fn strip_h(&self) -> f32 {
+        if self.tabs.len() > 1 { TABS_H } else { 0.0 }
     }
 
     /// Apply what the shell sent since the last frame (bounded per frame), answer what a live program asked for, and
@@ -221,6 +338,12 @@ fn ghostty_mods(m: rune::Mods) -> GhosttyMods {
 /// The pane's own chords, before a key goes to the shell: Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes,
 /// Shift+PageUp/PageDown move through history. Plain Ctrl+C still reaches the shell as an interrupt.
 fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
+    // Escape closes the New-terminal menu instead of reaching the shell, as the web's menu does.
+    if s.term.menu_open && matches!(k.key, Key::Escape) {
+        s.term.menu_open = false;
+        s.term.folder_for = None;
+        return true;
+    }
     let chord = |c: char| matches!(&k.key, Key::Command(x) if x.eq_ignore_ascii_case(&c)) && k.mods.shift;
     if chord('c') {
         if let Some(text) = s.term.selection_text() {
@@ -394,6 +517,84 @@ fn screen_view(s: &State, grid: &Grid) -> El {
 }
 
 /// The pane's content at `width`; `code_ui::frame` wraps it.
+/// The strip naming the open terminals (`terminal.css`'s `.terminal-tabs`): flush segments with a hairline
+/// between them, the active one's word in the text ink over a 2 px accent rule. Drawn only with more than
+/// one terminal open, as the web draws it.
+fn tab_strip(s: &State) -> El {
+    let t = &s.theme;
+    let tm = &s.term;
+    let mut row_ = row().key("term-tabs").label("Open terminals").w_full().h(TABS_H - 1.0).center_y();
+    for tab in &tm.tabs {
+        let active = tm.active_tab().is_some_and(|a| a.key == tab.key);
+        let key = tab.key.clone();
+        let mut segment = row()
+            .key(format!("term-tab-{}", tab.key))
+            .role("button")
+            .label(tab.spoken())
+            .focusable(true)
+            .expanded(active)
+            .h(TABS_H - 1.0)
+            .px(12.0)
+            .max_w(180.0)
+            .center_y()
+            .hover(t.hover())
+            .fill(if active { t.hover() } else { Color::p3(0.0, 0.0, 0.0).alpha(0.0) })
+            .on_press(move |s: &mut State| s.term_show_tab(key.clone()))
+            .child(text(tab.label.clone()).font(theme::label()).color(if active { t.text } else { t.muted }).truncate());
+        if active {
+            segment = segment.child(el().absolute(0.0, TABS_H - 3.0).w_full().h(2.0).fill(t.accent));
+        }
+        row_ = row_.child(segment).child(el().w(1.0).h_full().fill(t.hairline()));
+    }
+    col().key("term-tabs-col").w_full().h(TABS_H).fill(t.surface).child(row_).child(hairline(t))
+}
+
+/// The "New terminal on…" menu (`terminal.css`'s `.terminal-new-menu`): the computers a pick may name, then
+/// the folder form the pick waits on. The web drops it absolute under the head; here it overlays the same way,
+/// so the screen under it keeps its size.
+fn new_menu(s: &State, width: f32) -> El {
+    let t = &s.theme;
+    let tm = &s.term;
+    let body = match &tm.folder_for {
+        None => {
+            let mut list = col().key("term-new-list").w_full();
+            for target in &tm.targets {
+                let id = target.id.clone();
+                list = list.child(
+                    row().w_full().child(
+                        crate::github_ui::button(s, &format!("term-new-on-{}", target.id), &format!("New terminal on {}", target.name), ButtonVariant::Ghost, move |s: &mut State| {
+                            s.term.folder_for = Some(id.clone());
+                            s.term.folder = TextEdit::new("");
+                        }),
+                    ),
+                );
+            }
+            list
+        }
+        Some(id) => {
+            let name = tm.targets.iter().find(|target| &target.id == id).map_or_else(|| id.clone(), |target| target.name.clone());
+            let ready = !tm.folder.text.trim().is_empty();
+            col()
+                .key("term-new-folder")
+                .w_full()
+                .gap(8.0)
+                .child(text(format!("folder on {name}")).font(theme::label()).color(t.muted))
+                .child(
+                    row().w_full().min_h(36.0).px(10.0).radius(8.0).center_y().fill(t.hover()).border(1.0, t.hairline()).child(
+                        TextInput::new(&tm.folder).label(format!("folder on {name}")).plain().width(None).placeholder("/home/you/project".to_string()).on_edit(|s: &mut State| &mut s.term.folder).on_submit(|s: &mut State, _tx: &mut rune::Tx| s.term_open_computer()).build(&s.kit).key("term-folder"),
+                    ),
+                )
+                .child(row().w_full().child(el().grow(1.0)).child(crate::github_ui::button(s, "term-folder-open", "Open", ButtonVariant::Outline, |s: &mut State| s.term_open_computer()).opacity(if ready { 1.0 } else { 0.45 })))
+        }
+    };
+    let menu_w = (width - 20.0).clamp(200.0, 300.0);
+    let x = (width - menu_w - 10.0).max(10.0);
+    el()
+        .absolute(x, HEAD_H + tm.strip_h() + 6.0)
+        .w(menu_w)
+        .child(crate::github_ui::card(t, "term-new-menu", vec![col().w_full().px(14.0).py(12.0).child(body)]))
+}
+
 pub fn panel(s: &State, width: f32) -> El {
     let t = &s.theme;
     let tm = &s.term;
@@ -405,7 +606,10 @@ pub fn panel(s: &State, width: f32) -> El {
         (_, _, _, true) => "starting…".to_string(),
         _ => "not connected".to_string(),
     };
-    let head = row()
+    // The head names the terminal on screen (its tab's label), as the web's does; its tools are the web's:
+    // New terminal on… (only with a computer to name), Retry (only once this one failed), and Close.
+    let title = tm.active_tab().map_or_else(|| "Terminal".to_string(), |tab| tab.label.clone());
+    let mut head = row()
         .key("pane-head")
         .w_full()
         .h(HEAD_H)
@@ -419,10 +623,23 @@ pub fn panel(s: &State, width: f32) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text("Terminal").font(theme::title()).color(t.text))
+                .child(text(title).font(theme::title()).color(t.text).truncate())
                 .child(text(status).font(theme::label()).color(if tm.error.is_some() { t.danger } else { t.muted }).truncate()),
-        )
-        .child(icon_button("close-terminal", icons::X, "Close terminal", t.muted, t).on_press(|s: &mut State| s.close_file()));
+        );
+    if !tm.targets.is_empty() {
+        head = head.child(
+            icon_button("term-new", icons::PLUS, "New terminal on…", t.muted, t)
+                .expanded(tm.menu_open)
+                .on_press(|s: &mut State| {
+                    s.term.menu_open = !s.term.menu_open;
+                    if !s.term.menu_open { s.term.folder_for = None; }
+                }),
+        );
+    }
+    if tm.error.is_some() {
+        head = head.child(icon_button("retry-terminal", icons::REFRESH, "Retry terminal", t.muted, t).on_press(|s: &mut State| s.term_retry()));
+    }
+    let head = head.child(icon_button("close-terminal", icons::X, "Close terminal", t.muted, t).on_press(|s: &mut State| s.close_file()));
     let body: El = match &tm.grid {
         Some(grid) => col()
             .key("term-screen")
@@ -519,7 +736,25 @@ pub fn panel(s: &State, width: f32) -> El {
         .child(body);
     // The measured rect refits the grid (poll applies the same fit from the pane-width model and
     // sends the debounced PTY resize): opening or dragging the pane is right even before poll runs.
-    crate::code_ui::frame_kind(t, "terminal", col().key("terminal-pane").w(width).h_full().min_w(0.0).on_layout_tx(|s: &mut State, [_, _, w, h], _tx| { let (cols, rows) = cells_for_rect(w, h); s.term.fit(cols, rows); }).child(head).child(hairline(t)).child(keyed))
+    let mut pane = col().key("terminal-pane").w(width).h_full().min_w(0.0).on_layout_tx(|s: &mut State, [_, _, w, h], _tx| {
+        // The strip sits over the screen's height, so the grid leaves it room (the poll fit reads chrome_h).
+        let extra = s.term.strip_h();
+        s.term.chrome_h = extra;
+        let (cols, rows) = cells_for_rect(w, h - extra);
+        s.term.fit(cols, rows);
+    }).child(head);
+    if tm.tabs.len() > 1 {
+        pane = pane.child(tab_strip(s));
+    } else {
+        pane = pane.child(hairline(t));
+    }
+    pane = pane.child(keyed);
+    // The menu overlays the screen as the web's absolute dropdown does, so it paints after the body:
+    // an earlier sibling would sit under the terminal box and its picks would never land.
+    if tm.menu_open {
+        pane = pane.child(new_menu(s, width));
+    }
+    crate::code_ui::frame_kind(t, "terminal", pane)
 }
 
 #[cfg(test)]

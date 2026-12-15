@@ -64,6 +64,20 @@ impl TermHandle {
         check_grid(cols, rows)?;
         let workspace = workspace_id.into();
         let created = client.terminal_create(&workspace, cols, rows).map_err(|error| error.to_string())?;
+        Self::open_created(client, workspace, created)
+    }
+
+    /// Create a PTY on a linked computer, then subscribe exactly as `open` does: the same create
+    /// route with the computer, its folder and this tab's stable open id, so a retry reuses the
+    /// shell instead of starting another. The target computer's grant decides the folder.
+    pub fn open_remote(client: Client, workspace_id: impl Into<String>, target: &awui_api::RemoteTerminalTarget, cols: u16, rows: u16) -> Result<Self, String> {
+        check_grid(cols, rows)?;
+        let workspace = workspace_id.into();
+        let created = client.terminal_create_remote(&workspace, target, cols, rows).map_err(|error| error.to_string())?;
+        Self::open_created(client, workspace, created)
+    }
+
+    fn open_created(client: Client, workspace: String, created: awui_client::TerminalCreated) -> Result<Self, String> {
         let (stream, stop) = match TerminalStream::open(&client, &workspace, &created.id) {
             Ok(opened) => opened,
             Err(error) => {
