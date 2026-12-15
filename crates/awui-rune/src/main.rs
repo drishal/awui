@@ -1653,7 +1653,7 @@ impl State {
     /// A demo alone uses the old local animation; no server transcript is fabricated in a live chat.
     fn promote_demo_queue(&mut self, next: &awui_api::QueueState) {
         let Some(removed) = self.queued.iter().find(|q| !next.steering.contains(&q.text) && !next.follow_up.contains(&q.text)).cloned() else { return };
-        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, work_after: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None });
+        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, work_after: None, model_switch: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None });
     }
 
     /// Preserve the outgoing tab's stream before changing the foreground view.

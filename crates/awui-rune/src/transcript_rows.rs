@@ -271,7 +271,7 @@ pub(crate) fn long_history() -> Vec<Turn> {
                         .output("The complete retained output"),
                 )],
             }),
-            work_after: None,
+            work_after: None, model_switch: None,
             answer: format!("Full answer {i}"),
             plan: None,
             files: Vec::new(),
@@ -376,7 +376,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None,
+            work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -407,7 +407,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None,
+            work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -447,7 +447,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps: vec![crate::model::Step::Tool(call)], live: false }),
-            work_after: None,
+            work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -494,7 +494,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None,
+            work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];
@@ -548,7 +548,7 @@ mod tests {
         let turn = crate::model::Turn {
             id: "u1".into(), prompt: "go".into(), time: "9:40".into(), answer: "done".into(),
             process: Some(crate::model::Process { id: "p1".into(), label: "Worked".into(), steps, live: false }),
-            work_after: None,
+            work_after: None, model_switch: None,
             files: Vec::new(), plan: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None, ending: None,
         };
         let turns = vec![turn];

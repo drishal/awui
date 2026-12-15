@@ -45,6 +45,25 @@ fn snapshot() -> serde_json::Value {
 }
 
 #[test]
+fn a_model_switch_separates_the_turn_with_the_configured_name() {
+    let snapshot = json!({"items":[
+        {"id":"u1","kind":"user","text":"first prompt","at":1000u64},
+        {"id":"a1","kind":"assistant","text":"one","thinking":"","streaming":false,"model":"sonnet","at":1500u64},
+        {"id":"u2","kind":"user","text":"second prompt","at":2000u64},
+        {"id":"a2","kind":"assistant","text":"two","thinking":"","streaming":false,"model":"opus","at":2500u64}
+    ],"status":"idle","title":"switch","workspace":{"path":"/workspace/demo"}});
+    let mut rt = runtime_with_snapshot(snapshot);
+    rt.update(|s, _tx| { s.model_options = vec![("opus".into(), "Opus 5.5".into(), String::new())]; });
+    settle(&mut rt, 12);
+    let hits = rt.elements().iter().filter(|e| e.text.as_deref() == Some("Switched to Opus 5.5")).count();
+    assert_eq!(hits, 1, "one separator, over the turn that switched, in the configured name");
+    let sep = rect(&rt, "model-switch").expect("the separator draws");
+    let bubble = rect(&rt, "prompt-bubble-row-u2").expect("the second prompt's bubble draws");
+    assert!(sep[1] < bubble[1], "the separator stands over its prompt (sep top {} vs bubble top {})", sep[1], bubble[1]);
+    assert!(bubble[1] - (sep[1] + sep[3]) <= 20.0, "and just over it: 18px over, 2px under, as the web margins it (gap {})", bubble[1] - (sep[1] + sep[3]));
+}
+
+#[test]
 fn a_reply_stands_between_its_work_stretches_and_work_after_the_answer_folds_below_it() {
     let mut rt = runtime_with_snapshot(snapshot());
     settle(&mut rt, 12);
