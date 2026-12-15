@@ -253,7 +253,17 @@ pub fn project_upload(workspace_id: &str, name: &str, content_type: &str, bytes:
     })
 }
 /// Tokens and cost across sessions for the last `days` days (1-90), by day, harness, model and chat.
-pub fn usage_report(days: u32) -> Req { Req::get("/api/usage").with_query("days", days.to_string()) }
+pub fn usage_report(days: u32) -> Req { usage_report_refreshed(days, false) }
+
+/// The same report, with `refresh=1` when the person pressed Refresh: the server re-reads the session files instead
+/// of answering from its scan (the web dialog's explicit refresh).
+pub fn usage_report_refreshed(days: u32, refresh: bool) -> Req {
+    let mut req = Req::get("/api/usage").with_query("days", days.to_string());
+    if refresh {
+        req = req.with_query("refresh", "1");
+    }
+    req
+}
 
 /// A chat's delegated work; the route opens no child and carries no transcript.
 pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks", path_segment(chat_id))) }

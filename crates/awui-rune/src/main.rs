@@ -153,6 +153,7 @@ mod settings_search;
 mod invitations_ui;
 mod connectors_ui;
 mod shortcuts_ui;
+mod limits_ui;
 mod usage_ui;
 mod git_panel_ui;
 mod github_ui;
@@ -639,7 +640,7 @@ struct State {
     acp_rx: Option<std::sync::mpsc::Receiver<acp_ui::Reply>>,
     /// The tool-card Test's answer, while one is out.
     probe_rx: Option<std::sync::mpsc::Receiver<Result<awui_api::NormalizerProbe, String>>>,
-    usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>)>>,
+    usage_rx: Option<std::sync::mpsc::Receiver<(u32, Result<serde_json::Value, String>, Result<serde_json::Value, String>)>>,
     /// One file or review pane owns the Active work panel's slot, never both at once.
     file_open: Option<FileOpen>,
     /// Measured main chat width and per-pane slot widths from the last layout, for handler bounds.
@@ -1688,10 +1689,20 @@ impl State {
     }
 
     fn fetch_usage(&mut self) {
+        self.fetch_usage_refreshed(false);
+    }
+
+    /// Refresh: the report is re-read (`refresh=1`) and the plan limits are read again beside it.
+    fn refresh_usage(&mut self) {
+        self.fetch_usage_refreshed(true);
+    }
+
+    fn fetch_usage_refreshed(&mut self, refresh: bool) {
         let days = usage_ui::RANGES[self.usage.range.min(2)];
         self.usage.error = None;
         let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
             self.usage.report = Some(usage_ui::sample());
+            self.usage.limits = Some(limits_ui::sample());
             self.usage_rx = None;
             return;
         };
@@ -1699,7 +1710,9 @@ impl State {
         let (tx, rx) = std::sync::mpsc::channel();
         self.usage_rx = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send((days, client.usage_report(days).map_err(|error| error.to_string())));
+            let report = client.usage_report_refreshed(days, refresh).map_err(|error| error.to_string());
+            let limits = client.limits().map_err(|error| error.to_string());
+            let _ = tx.send((days, report, limits));
         });
     }
 
@@ -3856,13 +3869,16 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     if let Some(rx) = &s.usage_rx {
         match rx.try_recv() {
-            Ok((days, result)) => {
+            Ok((days, result, limits)) => {
                 s.usage_rx = None;
                 s.usage.loading = false;
                 if days == usage_ui::RANGES[s.usage.range.min(2)] {
                     match result {
                         Ok(report) => s.usage.report = Some(report),
                         Err(error) => s.usage.error = Some(error),
+                    }
+                    if let Ok(limits) = limits {
+                        s.usage.limits = Some(limits);
                     }
                 }
                 changed = true;

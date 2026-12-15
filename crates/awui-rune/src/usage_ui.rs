@@ -18,8 +18,14 @@ pub struct UsageState {
     pub open: bool,
     pub range: usize,
     pub report: Option<Value>,
+    /// The plan limits (`GET /api/limits`), read beside the report and again on Refresh.
+    pub limits: Option<Value>,
     pub error: Option<String>,
     pub loading: bool,
+    /// The heatmap's shade: tokens or cost.
+    pub heat_cost: bool,
+    /// The heatmap cell the arrows stand on (index into the report's days); none stands on the last day, as the web's.
+    pub heat_active: Option<usize>,
 }
 
 use awui_view::usage::{UsageTotals, cache_share as share_of, tokens_of};
@@ -60,8 +66,7 @@ fn summary_card(t: &Theme, key: &str, label: &str, value: String, sub: String) -
     col()
         .key(format!("usage-card-{key}"))
         .grow(1.0)
-        
-        .min_w(0.0)
+        .min_w(140.0)
         .padding(14.0)
         .gap(3.0)
         .radius(12.0)
@@ -74,6 +79,221 @@ fn summary_card(t: &Theme, key: &str, label: &str, value: String, sub: String) -
 
 fn section_title(t: &Theme, name: &str) -> El {
     text(name.to_string()).font(theme::heading()).color(t.text_2)
+}
+
+/// The heatmap's five shades (`usage.css`'s `--heat-0..4`): the accent mixed into the card face.
+fn heat_color(t: &Theme, level: u8) -> Color {
+    let card = crate::context_ui::face(t);
+    match level {
+        0 => theme::srgb_mix(t.text, card, 0.92),
+        1 => theme::srgb_mix(t.accent, card, 0.80),
+        2 => theme::srgb_mix(t.accent, card, 0.60),
+        3 => theme::srgb_mix(t.accent, card, 0.35),
+        _ => t.accent,
+    }
+}
+
+/// "Oct 12 · 1.2M tokens · $3.40" for one report day (`UsageDialog.tsx`'s `dayText`); the month is read off the day name.
+fn day_text(day: &str, totals: &Value) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut parts = day.split('-');
+    let month = parts.nth(1).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1);
+    let dom = day.rsplit('-').next().and_then(|d| d.parse::<u32>().ok()).unwrap_or(0);
+    let date = format!("{} {dom}", MONTHS[(month - 1).clamp(0, 11)]);
+    format!("{date} · {} tokens · {}", short_tokens(tokens(totals)), dollars(num(totals, "cost"), priced(totals)))
+}
+
+/// The key name `heat_step` steps by for a Rune key, if it is a heatmap step.
+fn heat_key(key: &rune::Key) -> Option<&'static str> {
+    use rune::Key;
+    Some(match key {
+        Key::Left => "ArrowLeft",
+        Key::Right => "ArrowRight",
+        Key::Up => "ArrowUp",
+        Key::Down => "ArrowDown",
+        Key::Home => "Home",
+        Key::End => "End",
+        _ => return None,
+    })
+}
+
+/// The Activity heatmap (`UsageDialog.tsx`'s `Heatmap`): weeks as columns, one focusable cell a day, arrows step
+/// between cells (a week sideways, a day vertically), the caption names the day stood on, and the Less/More scale
+/// sits beside it. The last day is outlined, as the web outlines today.
+fn heatmap(s: &State, by_day: &[Value]) -> Option<El> {
+    let t = &s.theme;
+    let days: Vec<awui_view::heatmap::HeatDay> = by_day
+        .iter()
+        .map(|d| awui_view::heatmap::HeatDay {
+            day: d.get("day").and_then(Value::as_str).unwrap_or_default().to_string(),
+            tokens: tokens(d.get("totals").unwrap_or(&Value::Null)),
+            cost: num(d.get("totals").unwrap_or(&Value::Null), "cost"),
+        })
+        .collect();
+    let metric = if s.usage.heat_cost { awui_view::heatmap::HeatMetric::Cost } else { awui_view::heatmap::HeatMetric::Tokens };
+    let map = awui_view::heatmap::heatmap_cells(&days, metric);
+    if map.cells.is_empty() {
+        return None;
+    }
+    let active = s.usage.heat_active.unwrap_or(map.cells.len() - 1).min(map.cells.len() - 1);
+    let count = map.cells.len() as i64;
+    // A sparse heatmap (under five weeks) stretches its cells to the dialog's width, as the web's does.
+    let cell = if map.weeks < 5 && map.weeks > 0 {
+        let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(900.0);
+        let inner = (dialog_width(root_w) - 48.0).max(120.0);
+        ((inner - (map.weeks as f32 - 1.0) * 3.0) / map.weeks as f32).clamp(14.0, 44.0)
+    } else {
+        14.0
+    };
+    let months = awui_view::heatmap::heat_months(&map.cells, 3);
+    let head = row()
+        .key("usage-heat-head")
+        .w_full()
+        .center_y()
+        .child(section_title(t, "Activity"))
+        .child(el().grow(1.0))
+        .child(
+            crate::settings_ui::segmented_fit(t, "usage-heat-metric", &["Tokens", "Cost"], s.usage.heat_cost as usize, |s, i| {
+                s.usage.heat_cost = i == 1;
+            }),
+        );
+    let mut month_row = row().key("usage-heat-months").w_full().h(16.0).gap(3.0);
+    let mut placed = 0f32;
+    for m in &months {
+        let at = m.col as f32 * (cell + 3.0);
+        if at > placed {
+            month_row = month_row.child(el().w(at - placed));
+            placed = at;
+        }
+        month_row = month_row.child(text(m.label.clone()).font(theme::label()).color(t.muted).w(34.0).truncate());
+        placed += 37.0;
+    }
+    let mut grid = col().key("usage-heat-grid").w_full().gap(3.0);
+    for r in 0..7i64 {
+        let mut row_els = row().key(format!("heat-row-{r}")).w_full().gap(3.0);
+        for c in 0..map.weeks {
+            let cell = map.cells.iter().find(|cell| cell.row == r && cell.col == c);
+            match cell {
+                Some(cell) => {
+                    let index = map.cells.iter().position(|x| x.day == cell.day).unwrap_or(0);
+                    let is_active = index == active;
+                    let is_last = index == map.cells.len() - 1;
+                    let label = day_text(&cell.day, by_day[index].get("totals").unwrap_or(&Value::Null));
+                    let mut el = el()
+                        .key(format!("heat-{}-{}", cell.day, metric_name(metric)))
+                        .role("gridcell")
+                        .label(label)
+                        .focusable(true)
+                        .size(cell, 14.0)
+                        .radius(3.0)
+                        .fill(heat_color(t, cell.level))
+                        .on_press(move |s: &mut State| s.usage.heat_active = Some(index))
+                        .on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                            let Some(name) = heat_key(&k.key) else { return false };
+                            if let Some(to) = awui_view::heatmap::heat_step(index as i64, name, count) {
+                                s.usage.heat_active = Some(to as usize);
+                                return true;
+                            }
+                            false
+                        });
+                    if is_last {
+                        el = el.border(1.5, t.text);
+                    }
+                    if is_active {
+                        el = el.border(1.5, t.accent);
+                    }
+                    row_els = row_els.child(el);
+                }
+                None => {
+                    row_els = row_els.child(el().key(format!("heat-empty-{r}-{c}")).size(cell, 14.0));
+                }
+            }
+        }
+        grid = grid.child(row_els);
+    }
+    let caption_text = by_day
+        .get(active)
+        .map(|d| day_text(d.get("day").and_then(Value::as_str).unwrap_or_default(), d.get("totals").unwrap_or(&Value::Null)))
+        .unwrap_or_else(|| "Hover or arrow to a day".to_string());
+    let mut scale = row().key("usage-heat-scale").gap(3.0).center_y().child(text("Less".to_string()).font(theme::label()).color(t.muted));
+    for level in 0..=4u8 {
+        scale = scale.child(el().size(14.0, 14.0).radius(3.0).fill(heat_color(t, level)));
+    }
+    scale = scale.child(text("More".to_string()).font(theme::label()).color(t.muted));
+    let caption = row()
+        .key("usage-heat-caption")
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(text(caption_text).font(theme::label()).color(t.muted).truncate().grow(1.0))
+        .child(scale);
+    Some(
+        col()
+            .key("usage-heat")
+            .w_full()
+            .gap(10.0)
+            .child(head)
+            .child(month_row)
+            .child(grid)
+            .child(caption),
+    )
+}
+
+fn metric_name(metric: awui_view::heatmap::HeatMetric) -> &'static str {
+    match metric {
+        awui_view::heatmap::HeatMetric::Tokens => "tokens",
+        awui_view::heatmap::HeatMetric::Cost => "cost",
+    }
+}
+
+/// The Runway section (`UsageDialog.tsx`): the projection from recent active days, or why there is none, then each
+/// plan window's own pace line.
+fn runway_section(s: &State, report: &Value) -> El {
+    let t = &s.theme;
+    let planned_days: Vec<awui_view::usage::UsageDay> = report
+        .get("byDay")
+        .and_then(Value::as_array)
+        .map(|days| {
+            days.iter()
+                .filter_map(|d| serde_json::from_value::<awui_view::usage::UsageDay>(d.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let now = crate::wall_ms();
+    let forecast = awui_view::forecast::runway(&planned_days, &awui_view::forecast::RunwayOptions { now: Some(now), ..Default::default() });
+    let mut section = col().key("usage-runway").w_full().gap(6.0).child(section_title(t, "Runway"));
+    match &forecast {
+        Some(f) => {
+            section = section
+                .child(text(f.text.clone()).font(theme::body_medium_13()).color(t.text).wrap())
+                .child(
+                    text(format!(
+                        "Projection from {} recent active days; not a provider quota or a promise. {} {} with no recorded usage were not treated as a zero-dollar allowance.",
+                        f.days as u64,
+                        f.quiet_days as u64,
+                        if f.quiet_days == 1.0 { "day" } else { "days" }
+                    ))
+                    .font(theme::label())
+                    .color(t.muted)
+                    .wrap(),
+                );
+        }
+        None => {
+            section = section.child(
+                text(format!(
+                    "At least {} recent active days are needed for a projection. No costs or limits are inferred from model names.",
+                    awui_view::forecast::RUNWAY_MIN_DAYS as u64
+                ))
+                .font(theme::label())
+                .color(t.muted)
+                .wrap(),
+            );
+        }
+    }
+    if let Some(pace) = crate::limits_ui::pace_lines(t, s.usage.limits.as_ref(), now) {
+        section = section.child(pace);
+    }
+    section
 }
 
 /// A row with a bar: the label, the share of the largest in its list as a rounded bar, the figure and a quiet detail.
@@ -128,18 +348,32 @@ fn day_chart(t: &Theme, by_day: &[Value]) -> El {
         .fill(crate::context_ui::face(t))
         .border(1.0, t.hairline())
         .child(bars)
-        .child(
-            row()
-                .w_full()
-                .child(text(by_day.first().and_then(|d| d.get("day")).and_then(Value::as_str).unwrap_or("").to_string()).font(theme::label()).color(t.muted))
-                .child(el().grow(1.0))
-                .child(text(by_day.last().and_then(|d| d.get("day")).and_then(Value::as_str).unwrap_or("").to_string()).font(theme::label()).color(t.muted)),
-        )
+        .child({
+            let every = if by_day.len() <= 7 { 1.0 } else if by_day.len() <= 30 { 5.0 } else { 15.0 };
+            let names: Vec<String> = by_day.iter().map(|d| d.get("day").and_then(Value::as_str).unwrap_or_default().to_string()).collect();
+            let labels = awui_view::usage::day_labels(&names, every);
+            let mut row_els = row().key("usage-day-labels").w_full().gap(if by_day.len() > 40 { 2.0 } else { 4.0 });
+            for label in labels {
+                row_els = row_els.child(
+                    text(label.unwrap_or_default())
+                        .font(theme::label())
+                        .color(t.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .align(Align::Center)
+                        .truncate(),
+                );
+            }
+            row_els
+        })
 }
 
 fn body(s: &State) -> El {
     let t = &s.theme;
     let mut column = col().key("usage-body").w_full().gap(16.0);
+    if let Some(panel) = crate::limits_ui::panel(t, s.usage.limits.as_ref(), crate::wall_ms()) {
+        column = column.child(panel);
+    }
     if let Some(error) = &s.usage.error {
         return column.child(text(format!("Usage could not be read: {error}")).font(theme::small()).color(t.danger).wrap());
     }
@@ -149,18 +383,43 @@ fn body(s: &State) -> El {
     let totals = report.get("totals").unwrap_or(&Value::Null);
     let sessions = num(totals, "sessions") as u64;
     let cache = cache_share(totals).map(|c| format!("{c:.0}%")).unwrap_or_else(|| "—".into());
+    let calls = num(totals, "calls") as u64;
+    let unpriced = num(totals, "unpriced") as u64;
     column = column.child(
         row()
             .key("usage-cards")
             .w_full()
             .gap(12.0)
-            .child(summary_card(t, "tokens", "Tokens", short_tokens(tokens(totals)), format!("{} in · {} out", short_tokens(num(totals, "input") + num(totals, "cachedInput")), short_tokens(num(totals, "output")))))
-            .child(summary_card(t, "cost", "Cost", dollars(num(totals, "cost"), priced(totals)), if num(totals, "unpriced") > 0.0 { format!("{} calls unpriced", num(totals, "unpriced") as u64) } else { format!("{} calls", num(totals, "calls") as u64) }))
-            .child(summary_card(t, "chats", "Chats", sessions.to_string(), format!("last {} days", RANGES[s.usage.range.min(2)])))
-            .child(summary_card(t, "cache", "Cache", cache, "of input from the cache".to_string())),
+            .flex_wrap()
+            .child(summary_card(t, "tokens", "Tokens", short_tokens(tokens(totals)), format!("{calls} model {}", if calls == 1 { "call" } else { "calls" })))
+            .child(summary_card(t, "output", "Output", short_tokens(num(totals, "output")), format!("{} fresh input", short_tokens(num(totals, "input")))))
+            .child(summary_card(t, "cache", "From cache", cache, format!("{} input tokens", short_tokens(num(totals, "cachedInput")))))
+            .child(summary_card(t, "cost", "Cost", dollars(num(totals, "cost"), priced(totals)), if unpriced > 0 { format!("{unpriced} {} not priced", if unpriced == 1 { "call" } else { "calls" }) } else { "every call priced".to_string() }))
+            .child(summary_card(t, "chats", "Chats", sessions.to_string(), format!("with calls in {} days", RANGES[s.usage.range.min(2)]))),
     );
     if let Some(days) = report.get("byDay").and_then(Value::as_array) {
+        if let Some(heat) = heatmap(s, days) {
+            column = column.child(heat);
+        }
+    }
+    column = column.child(runway_section(s, report));
+    if let Some(days) = report.get("byDay").and_then(Value::as_array) {
         column = column.child(section_title(t, "Per day")).child(day_chart(t, days));
+        if let Some(harnesses) = report.get("byHarness").and_then(Value::as_array).filter(|l| !l.is_empty()) {
+            let mut legend = row().key("usage-legend").w_full().gap(16.0).flex_wrap();
+            for h in harnesses {
+                let id = h.get("harnessId").and_then(Value::as_str).unwrap_or("?");
+                legend = legend.child(
+                    row()
+                        .key(format!("legend-{id}"))
+                        .gap(6.0)
+                        .center_y()
+                        .child(el().size(8.0, 8.0).radius(4.0).fill(harness_hue(t, id)))
+                        .child(text(crate::inbox::harness_name(id).to_string()).font(theme::label()).color(t.muted)),
+                );
+            }
+            column = column.child(legend);
+        }
     }
     if let Some(list) = report.get("byHarness").and_then(Value::as_array).filter(|l| !l.is_empty()) {
         let top = list.iter().map(|h| tokens(h.get("totals").unwrap_or(&Value::Null))).fold(1.0f64, f64::max);
@@ -186,16 +445,28 @@ fn body(s: &State) -> El {
         let mut card = col().key("usage-top").w_full().radius(12.0).clip_rounded(12.0).fill(crate::context_ui::face(t)).border(1.0, t.hairline());
         let shown = list.len().min(6);
         for (i, entry) in list.iter().take(6).enumerate() {
-            let title = entry.get("session").and_then(|v| v.get("title")).and_then(Value::as_str).unwrap_or("Untitled");
+            let session = entry.get("session").cloned().unwrap_or(Value::Null);
+            let title = session.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_string();
             let tt = entry.get("totals").unwrap_or(&Value::Null);
+            let open_id = session.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             let mut line = row()
                 .key(format!("top-{i}"))
+                .role("button")
+                .label(format!("Open {title}"))
+                .focusable(true)
                 .w_full()
                 .h(44.0)
                 .px(14.0)
                 .gap(12.0)
                 .center_y()
-                .child(text(title.to_string()).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0))
+                .hover(t.hover())
+                .on_press(move |s: &mut State| {
+                    s.usage.open = false;
+                    if !open_id.is_empty() {
+                        s.open_session_row(&open_id);
+                    }
+                })
+                .child(text(title.clone()).font(theme::body_medium_13()).color(t.text).truncate().grow(1.0))
                 .child(text(short_tokens(tokens(tt))).font(theme::mono_small()).color(t.text_2))
                 .child(text(dollars(num(tt, "cost"), priced(tt))).font(theme::label()).color(t.muted).w(64.0).align(Align::End));
             if i + 1 < shown {
@@ -205,28 +476,50 @@ fn body(s: &State) -> El {
         }
         column = column.child(section_title(t, "Chats that used the most")).child(card);
     }
+    let mut foot = "Read from the harnesses' own session files, never by starting one.".to_string();
     if let Some(unreadable) = report.get("unreadable").and_then(Value::as_array).filter(|l| !l.is_empty()) {
         let names: Vec<_> = unreadable.iter().filter_map(Value::as_str).map(crate::inbox::harness_name).collect();
-        column = column.child(text(format!("{} keep no session files, so their use is not counted.", names.join(", "))).font(theme::label()).color(t.muted).wrap());
+        foot.push_str(&format!(" {} {} sessions in a database of its own, so {} calls are not counted.", names.join(", "), if names.len() == 1 { "keeps" } else { "keep" }, if names.len() == 1 { "its" } else { "their" }));
     }
+    if report.get("truncated").and_then(Value::as_bool).unwrap_or(false) {
+        let scanned = report.get("scanned").and_then(Value::as_u64).unwrap_or(0);
+        let total = report.get("total").and_then(Value::as_u64).unwrap_or(0);
+        foot.push_str(&format!(" Stopped after {scanned} of {total} chats to stay quick."));
+    }
+    column = column.child(text(foot).key("usage-foot").font(theme::label()).color(t.muted).wrap());
     column
+}
+
+/// The dialog's width at a window width: capped at 900, and never wider than the window it sits in.
+fn dialog_width(window_w: f32) -> f32 {
+    if window_w < 560.0 {
+        (window_w - 24.0).max(280.0)
+    } else {
+        (window_w - 64.0).clamp(520.0, 900.0)
+    }
 }
 
 /// The overlay: the dim, and the room over it.
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
-    let w = (window.0 - 64.0).clamp(520.0, 900.0);
-    let h = (window.1 - 64.0).clamp(420.0, 760.0);
+    let w = dialog_width(window.0);
+    let h = (window.1 - 64.0).clamp(320.0, 760.0);
     let head = row()
         .key("usage-head")
         .w_full()
-        .h(56.0)
+        .min_h(56.0)
+        .flex_wrap()
         .px(20.0)
         .gap(12.0)
         .center_y()
         .child(text("Usage").font(theme::title()).color(t.text))
         .child(el().grow(1.0))
         .child(crate::settings_ui::segmented(t, "usage-range", &["7 days", "30 days", "90 days"], s.usage.range.min(2), |s, i| s.set_usage_range(i)))
+        .child(
+            icon_button("usage-refresh", icons::REFRESH, "Refresh usage", t.muted, t)
+                .label("Refresh usage · Refresh plan limits and usage")
+                .on_press(|s: &mut State| s.refresh_usage()),
+        )
         .child(icon_button("usage-close", icons::X, "Close usage", t.muted, t).on_press(|s: &mut State| s.usage.open = false));
     let room = col()
         .key("usage-room")
@@ -287,9 +580,10 @@ pub fn sample() -> Value {
             { "model": "kimi-k3", "harnesses": ["pi"], "totals": { "input": 2_500_000.0, "cachedInput": 1_500_000.0, "cacheWrite": 0.0, "output": 350_000.0, "cost": 9.4, "calls": 200, "unpriced": 0 } },
         ],
         "top": [
-            { "session": { "title": "Port the Settings dialog to Rune" }, "totals": { "input": 1_900_000.0, "cachedInput": 1_000_000.0, "cacheWrite": 0.0, "output": 200_000.0, "cost": 8.2, "calls": 60, "unpriced": 0 } },
-            { "session": { "title": "Split the sans-IO client crate" }, "totals": { "input": 900_000.0, "cachedInput": 500_000.0, "cacheWrite": 0.0, "output": 90_000.0, "cost": 3.1, "calls": 40, "unpriced": 0 } },
+            { "session": { "id": "session-sample-1", "harnessId": "claude", "workspaceId": "ws-sample", "title": "Port the Settings dialog to Rune", "updatedAt": "2026-12-13T10:00:00.000Z" }, "totals": { "input": 1_900_000.0, "cachedInput": 1_000_000.0, "cacheWrite": 0.0, "output": 200_000.0, "cost": 8.2, "calls": 60, "unpriced": 0 } },
+            { "session": { "id": "session-sample-2", "harnessId": "pi", "workspaceId": "ws-sample", "title": "Split the sans-IO client crate", "updatedAt": "2026-12-12T10:00:00.000Z" }, "totals": { "input": 900_000.0, "cachedInput": 500_000.0, "cacheWrite": 0.0, "output": 90_000.0, "cost": 3.1, "calls": 40, "unpriced": 0 } },
         ],
+        "truncated": true, "scanned": 42, "total": 57,
         "unreadable": ["hermes"],
     })
 }
