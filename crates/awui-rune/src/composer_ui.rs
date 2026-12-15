@@ -212,7 +212,7 @@ pub fn status_in_panel(s: &State) -> bool {
     match &s.status_place {
         StatusPlace::Panel => true,
         StatusPlace::Composer => false,
-        _ => crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed),
+        _ => crate::ui::narrow(),
     }
 }
 

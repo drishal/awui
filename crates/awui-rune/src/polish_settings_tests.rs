@@ -185,3 +185,16 @@ fn default_order_pill_is_fully_reachable_when_scrolled() {
         assert!(button[0] >= pane[0] && button[0] + button[2] <= pane[0] + pane[2], "at {width}: the pill fits horizontally");
     }
 }
+
+/// The narrow-layout flag belongs to the thread building the view, not the process: a parallel test with a
+/// 1280 pt window must not flip a 390 pt test's layout rows back to their desktop form.
+#[test]
+fn narrow_layout_flag_is_per_thread() {
+    let before = crate::ui::narrow();
+    let observed = std::thread::spawn(move || {
+        crate::ui::set_narrow(!before);
+        crate::ui::narrow()
+    }).join().expect("thread");
+    assert_eq!(observed, !before, "the other thread sees its own narrow flag");
+    assert_eq!(crate::ui::narrow(), before, "the other thread's narrow flag does not leak into this thread");
+}

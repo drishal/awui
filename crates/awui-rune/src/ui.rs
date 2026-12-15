@@ -39,13 +39,26 @@ const NARROW_W: f32 = 820.0;
 /// From this width a folded sidebar leaves the web's 44 px rail (`SidebarRail`); between the two it folds to nothing.
 const RAIL_MIN_W: f32 = 1100.0;
 const RAIL_W: f32 = 44.0;
-pub(crate) static NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// Whether the view being built is a narrow window. Each window/runtime builds its layout on its own thread;
+    /// a process-wide flag let parallel tests with different window sizes overwrite each other's layout.
+    static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the window currently being built is narrow (below [`NARROW_W`]).
+pub(crate) fn narrow() -> bool {
+    NARROW.with(std::cell::Cell::get)
+}
+
+pub(crate) fn set_narrow(value: bool) {
+    NARROW.with(|flag| flag.set(value));
+}
 
 /// Whether the sidebar is on screen now: the person's choice, else shown only in a wide window.
 pub(crate) fn sidebar_shown(s: &State) -> bool {
     if let Some(pref) = s.sidebar_pref { return pref; }
     // No choice yet: shown in a wide window; in a narrow one only when the sidebar does not fold itself away.
-    if NARROW.load(std::sync::atomic::Ordering::Relaxed) { !s.autocollapse } else { true }
+    if narrow() { !s.autocollapse } else { true }
 }
 
 /// The chat column's width now: the server's Chat width setting once its draft has loaded
@@ -153,7 +166,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut layer = Vec::new();
     let window_w = cx.window_size().0;
     let narrow = window_w < NARROW_W;
-    NARROW.store(narrow, std::sync::atomic::Ordering::Relaxed);
+    set_narrow(narrow);
     let shown = sidebar_shown(s);
     let mut body = row().key("body").w_full().h_full().fill(t.bg);
     if !narrow {

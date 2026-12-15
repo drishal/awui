@@ -459,7 +459,7 @@ pub(crate) fn level_pills(t: &Theme, key: &str, levels: &[ComputerLevel], chosen
         }
         crate::ripple::on(pill, &item_key, 14.0, t.text, 0.12)
     };
-    if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::ui::narrow() {
         // Two pills per row fit a phone's width; the chosen face lives in its own row.
         let columns = levels.len().min(2).max(1);
         let slot = ((crate::settings_ui::narrow_control_width() - LEVEL_GAP * (columns as f32 - 1.0)) / columns as f32).floor();
@@ -516,7 +516,7 @@ fn this_computer(s: &State, data: &ComputersResponse) -> El {
         Some(i) => crate::settings_ui::segmented_fit(t, "reachable-pick", &words::REACHABLE, i, |s, i| set_reachable(s, i)),
         None => text(me.reachable_on.clone().unwrap_or_default()).font(theme::mono_small()).color(t.text_2),
     };
-    let identity = if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+    let identity = if crate::ui::narrow() {
         col()
             .key("self-row")
             .w_full()
@@ -714,7 +714,7 @@ fn advanced(s: &State, c: &Computer) -> El {
     if !open {
         return fold;
     }
-    let narrow = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed);
+    let narrow = crate::ui::narrow();
     let line = move |key: String, name: &str, control: El| {
         if narrow {
             col().key(key).w_full().gap(6.0).child(text(name.to_string()).font(theme::small()).color(t.text_2)).child(control)
@@ -818,7 +818,7 @@ fn computer_card(s: &State, c: &Computer, now: f64) -> El {
     let tid = id.clone();
     let chevron = icon(format!("computer-{id}-chevron"), if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 14.0, t.muted).motion(theme::SPRING);
     let mark_el = mark(s, &format!("computer-{id}-mark"), Some(words::dot_tone(c)), busy);
-    let narrow = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed);
+    let narrow = crate::ui::narrow();
     let state_el = text(words::state_line(c, running(c), now)).font(theme::label()).color(if changed { t.danger } else { t.muted });
     let state_el = if narrow { state_el.wrap() } else { state_el.truncate() };
     let name_block = col()
