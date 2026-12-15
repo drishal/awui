@@ -20,6 +20,7 @@ mod prompt_ui;
 mod attachment_drafts;
 mod context_ui;
 mod agent_transcript_ui;
+mod job_ui;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -78,6 +79,8 @@ mod diff_tests;
 mod todo_plan_tests;
 #[cfg(test)]
 mod agents_tests;
+#[cfg(test)]
+mod job_tests;
 
 mod fixture;
 mod diff_ui;
@@ -4719,6 +4722,44 @@ fn scene_subagents(s: &mut State, light: bool, panel: bool) {
     }
 }
 
+/// CHAT-07a stills: the fake harness's bgjob chat (11 passed, 1 failed) — the wait's flat
+/// job line in the thread (`jobs-flat`), or its full card opened in the context panel
+/// (`jobs-full`).
+fn scene_jobs(s: &mut State, light: bool, full: bool) {
+    let cells: Vec<serde_json::Value> = (0..12).map(|i| if i == 2 { serde_json::json!({"label":"3","text":"✘","tone":"error"}) } else { serde_json::json!({"label":(i + 1).to_string(),"text":"✓","tone":"success"}) }).collect();
+    let job = |status: &str, passed: u32, failed: u32, duration: Option<u32>| serde_json::json!({
+        "id": "bg_1", "kind": "shell", "status": status, "label": "npm run test:e2e:fast", "title": "Running the e2e suite",
+        "startedAt": 1796703001000_u64, "durationMs": duration,
+        "widget": {"title": "e2e fast · 12 tests", "stage": format!("{passed} passed, {failed} failed"), "headline": {"text": passed.to_string(), "label": "passed"}, "blocks": [
+            {"kind":"meter","label":"tests done","value":(passed + failed) as f64 / 12.0,"text":format!("{}/12", passed + failed),"tone": if failed > 0 { "warning" } else { "success" }},
+            {"kind":"stat","items":[{"label":"passed","text":passed.to_string(),"tone":"success"},{"label":"failed","text":failed.to_string(),"tone": if failed > 0 { "error" } else { "muted" }}]},
+            {"kind":"bars","label":"shards","items":[{"label":"unit","value":3,"text":"3"},{"label":"e2e","value":passed + failed,"text":(passed + failed).to_string()}]},
+            {"kind":"spark","label":"per min","values":[2,5,9,12],"last":"12"},
+            {"kind":"grid","label":"tests","items":cells},
+        ]},
+    });
+    let record = serde_json::json!({"items": [
+        {"kind":"user","id":"u1","text":"bgjob","at":1796703001000_u64},
+        {"kind":"tool","id":"call-bash","name":"bash","category":"command","args":"{\"command\":\"npm run test:e2e:fast\"}","status":"done","output":"Backgrounded as job bg_1.","truncated":false,"summary":"","paths":[],"at":1796703001100_u64,"endedAt":1796703001200_u64,"jobs":[job("running", 3, 1, None)]},
+        {"kind":"tool","id":"call-wait","name":"wait","category":"command","args":"{\"i\":\"Waiting for the suite\"}","status":"done","output":"Job bg_1 completed","truncated":false,"summary":"","paths":[],"at":1796703001300_u64,"endedAt":1796703005200_u64,"jobs":[job("done", 11, 1, Some(4200))]},
+        {"kind":"assistant","id":"a1","text":"Echo: bgjob","streaming":false,"at":1796703005300_u64},
+    ], "pending": [], "status": "idle", "title": "bgjob"}).to_string();
+    s.load_record(&record);
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            s.open.insert(format!("proc-{}", process.id));
+        }
+    }
+    s.open.insert("call-call-wait".to_string());
+    s.scene_into = Some(("transcript".into(), "call-call-wait".into()));
+    if full {
+        s.ctx_open = true;
+        s.open.insert("ctx-job-bg_1".to_string());
+    }
+}
+
 fn scene_tabs(s: &mut State, overflow: bool) {
     let titles = ["Restore native tabs", "Keep the draft local", "Close just one viewer", "Compare the surfaces", "Verify both themes", "Inspect overflow"];
     for (index, title) in titles.into_iter().enumerate() {
@@ -4998,6 +5039,10 @@ fn main() {
             ("subagents-light", |s| scene_subagents(s, true, false)),
             ("subagents-panel", |s| scene_subagents(s, false, true)),
             ("subagents-panel-light", |s| scene_subagents(s, true, true)),
+            ("jobs-flat", |s| scene_jobs(s, false, false)),
+            ("jobs-flat-light", |s| scene_jobs(s, true, false)),
+            ("jobs-full", |s| scene_jobs(s, false, true)),
+            ("jobs-full-light", |s| scene_jobs(s, true, true)),
             ("rec-planned", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")))),
             ("prompt-actions", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));

@@ -95,6 +95,12 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         out = out.child(output_section(s, item, "Output"));
         return out;
     }
+    // A call that watched background jobs shows them flat here and nothing else
+    // (`Conversation.tsx`'s `watchedJobs`): the full progress lives with the composer.
+    let jobs = awui_view::jobs::jobs_of_item(item);
+    if !jobs.is_empty() {
+        return col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).pt(8.0).child(crate::job_ui::flat_jobs(s, &jobs));
+    }
     if c.kind == Kind::Command || c.kind == Kind::Test {
         if let Some(command) = string_arg(&args(item), &["command", "cmd", "script", "code", "input"]) {
             return command_body(s, c, item, &command);
