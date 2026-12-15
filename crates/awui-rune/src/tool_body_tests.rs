@@ -69,6 +69,89 @@ fn running_test_command_shows_its_meter_and_cursor() {
     assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Running…")), "the cursor says it is running");
 }
 
+/// The recorded showcase chat, opened on the named calls (the source-backed body path).
+fn record_runtime(open: &[&str]) -> Runtime<State> {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            for step in &process.steps {
+                if let crate::model::Step::Tool(call) = step {
+                    if open.contains(&call.id.as_str()) {
+                        s.open.insert(format!("proc-{}", process.id));
+                        s.open.insert(format!("call-{}", call.id));
+                    }
+                }
+            }
+        }
+    }
+    // A tall window: the recorded turn's rows all sit inside the viewport, clickable.
+    Runtime::new(s, crate::view, (1280.0, 1800.0), rune::Env::new(true, 1.0))
+}
+
+#[test]
+fn read_link_names_its_range_and_opens_the_file_viewer() {
+    let mut rt = record_runtime(&["show-5"]);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let link = by_key(&elements, "file-link");
+    assert_eq!(link.text.as_deref(), Some("src/net.ts"));
+    assert_eq!(link.role, "button");
+    assert_eq!(link.label.as_deref(), Some("Open src/net.ts, lines 1–20"));
+    assert_eq!(by_key(&elements, "read-range").text.as_deref(), Some("lines 1–20"));
+    rt.click("file-link");
+    rt.frame(0.0);
+    match rt.state.file_open.as_ref() {
+        Some(crate::FileOpen::File(file)) => assert_eq!(file.path(), "src/net.ts"),
+        _ => panic!("the viewer opened the read file"),
+    }
+}
+
+#[test]
+fn web_url_is_a_link_and_the_command_body_shows_its_chip() {
+    let mut rt = record_runtime(&["show-6", "show-3"]);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let link = by_key(&elements, "web-link");
+    assert_eq!(link.text.as_deref(), Some("https://example.com/docs/listen"));
+    assert_eq!(link.role, "button");
+    assert_eq!(link.label.as_deref(), Some("Open https://example.com/docs/listen"));
+    assert_eq!(link.text_color, Some(rt.state.theme.link));
+    // The recorded command: its timeout is a quiet chip, its prompt takes the ok ink.
+    let chip = by_key(&elements, "chip-timeout 120");
+    assert_eq!(chip.help.as_deref(), Some("timeout: 120"));
+    by_text(&elements, "timeout 120");
+    let prompt = by_key(&elements, "term-prompt");
+    assert_eq!(prompt.text.as_deref(), Some("$"));
+    assert_eq!(prompt.text_color, Some(rt.state.theme.ok));
+    assert_eq!(by_key(&elements, "command-line").text.as_deref(), Some("npm test -- --run tool-diff"));
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Arguments")), "the chips replaced the argument rows");
+}
+
+#[test]
+fn read_json_stays_plain_while_a_generic_calls_json_is_a_tree() {
+    let mut rt = record_runtime(&["show-5", "show-8"]);
+    // The read's file happens to be JSON today; the web still draws it as text.
+    for web in &mut rt.state.source {
+        for item in web.process.iter_mut().chain(web.work_after.iter_mut()) {
+            if let awui_view::turns::ChatItem::Tool(tool) = item {
+                if tool.id == "show-5" {
+                    tool.output = "{\"a\": 1}".into();
+                }
+            }
+        }
+    }
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("output-show-5")), "a read never trees its output");
+    by_text(&elements, "{\"a\": 1}");
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("output-show-8")), "the generic MCP result stays a tree");
+}
+
 #[test]
 fn failed_test_lines_take_danger_ink_and_plain_lines_do_not() {
     let mut turn = crate::fixture::failed();

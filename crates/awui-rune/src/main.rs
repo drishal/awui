@@ -4210,6 +4210,36 @@ fn scene_command(s: &mut State, running: bool, light: bool) {
     s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
 }
 
+/// CHAT-06a stills from the recorded showcase chat: its command with the timeout chip
+/// (`command-record`), or its read and web fetch with their heads (`tools-record`).
+fn scene_record_tools(s: &mut State, light: bool, command: bool) {
+    scene_record_tools_want(s, light, command, false)
+}
+
+fn scene_record_tools_want(s: &mut State, light: bool, command: bool, web_only: bool) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    let mut into = None;
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            for step in &process.steps {
+                if let crate::model::Step::Tool(call) = step {
+                    let want = if command { call.id == "show-3" } else if web_only { call.id == "show-6" } else { matches!(call.id.as_str(), "show-5" | "show-6") };
+                    if want {
+                        s.open.insert(format!("proc-{}", process.id));
+                        s.open.insert(format!("call-{}", call.id));
+                        into = Some(format!("call-{}", call.id));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(key) = into {
+        s.scene_into = Some(("transcript".into(), key));
+    }
+}
+
 fn scene_classic_harness(s: &mut State) {
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
@@ -4960,6 +4990,13 @@ fn main() {
             ("command-running-light", |s| scene_command(s, true, true)),
             ("command-failed", |s| scene_command(s, false, false)),
             ("command-failed-light", |s| scene_command(s, false, true)),
+            // CHAT-06a: the recorded showcase's command (chip, $ prompt) and its read + web fetch heads.
+            ("command-record", |s| scene_record_tools(s, false, true)),
+            ("command-record-light", |s| scene_record_tools(s, true, true)),
+            ("tools-record", |s| scene_record_tools(s, false, false)),
+            ("tools-record-light", |s| scene_record_tools(s, true, false)),
+            ("web-record", |s| scene_record_tools_want(s, false, false, true)),
+            ("web-record-light", |s| scene_record_tools_want(s, true, false, true)),
             ("ask", |s| {
                 s.load_fixture("ask");
             }),
