@@ -269,16 +269,12 @@ fn code(t: &Theme) -> opencode_ui::palette::Code {
 /// per pane kind — the web's `PaneKind`s (`pane-widths.ts`): the chat beside, the terminal, the GitHub panel, a
 /// document, the Active work detail. Kept as plain atomics so `pane_width_kind` stays a free function the layout and
 /// the shell can both call; the device's prefs file keeps them across runs (`paneWidth.<kind>`, saved only once set).
-static PANE_SET: [std::sync::atomic::AtomicU32; 5] = [
-    std::sync::atomic::AtomicU32::new(0),
-    std::sync::atomic::AtomicU32::new(0),
-    std::sync::atomic::AtomicU32::new(0),
-    std::sync::atomic::AtomicU32::new(0),
-    std::sync::atomic::AtomicU32::new(0),
-];
-const PANE_KINDS: [&str; 5] = ["side", "terminal", "github", "document", "context"];
+thread_local! {
+    /// Per-window width cache: each runtime (and each parallel test) builds its own layout on its own thread.
+    static PANE_SET: std::cell::Cell<[f32; 5]> = const { std::cell::Cell::new([0.0; 5]) };
+}
 
-fn pane_index(kind: &str) -> usize { PANE_KINDS.iter().position(|name| *name == kind).unwrap_or(0) }
+fn pane_index(kind: &str) -> usize { awui_view::pane_widths::PANE_KINDS.iter().position(|name| *name == kind).unwrap_or(0) }
 
 fn pane_pref(kind: &str) -> String { format!("paneWidth.{kind}") }
 
@@ -287,6 +283,7 @@ fn pane_label(kind: &str) -> &'static str {
         "terminal" => "Resize the terminal",
         "github" => "Resize the GitHub panel",
         "document" => "Resize the document",
+        "context" => "Resize the context panel",
         _ => "Resize the chat beside",
     }
 }
@@ -295,41 +292,68 @@ fn root_width() -> f32 {
     rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0)
 }
 
+/// The main chat column's actual width (its own `centre` box), else the room beside a default sidebar.
+fn main_width() -> f32 {
+    rune::memo::layout_with("centre", |r| r[2]).unwrap_or_else(|| (root_width() - crate::ui::SIDEBAR_W).max(awui_view::pane_widths::MAIN_MIN as f32))
+}
+
 /// The unset width: the web stylesheet's share of the room each kind falls back to (`side-pane.css`: side 50 %,
-/// terminal and document 42 %, the GitHub panel `clamp(380px, 32%, 520px)`).
+/// terminal and document 42 %, the GitHub panel `clamp(380px, 32%, 520px)`; `context-panel.css`: `clamp(240px, 20vw, 280px)`).
 fn default_pane_width(kind: &str, root_w: f32) -> f32 {
     let room = root_w - crate::ui::SIDEBAR_W;
     match kind {
         "github" => (room * 0.32).clamp(380.0, 520.0),
         "side" => (room * 0.50).clamp(420.0, 640.0),
-        "context" => (room * 0.26).clamp(220.0, 560.0),
+        "context" => (root_w * 0.20).clamp(240.0, 280.0),
         _ => (room * 0.42).clamp(420.0, 640.0),
     }
 }
 
-/// The pane's bounds, from its width and what the chat keeps (`pane_widths::pane_bounds`: the chat keeps 360 px).
-fn pane_bounds(kind: &str, width: f32, root_w: f32) -> awui_view::pane_widths::PaneBounds {
-    let main = (root_w - crate::ui::SIDEBAR_W - width) as f64;
-    let mut b = awui_view::pane_widths::pane_bounds(kind, width as f64, main);
-    // The chat keeps 460 px, 100 more than the web's 360 floor: under about 640 px the header folds its tools into the More menu,
-    // and below 460 the title, status and Review chip no longer fit on one row.
-    b.max = b.max.min((root_w - crate::ui::SIDEBAR_W - CHAT_MIN) as f64).max(b.min);
-    b
+/// A pane kind's raw width (dragged value or default, before the current room's clamp).
+fn raw_pane_width(kind: &str) -> f32 {
+    let set = PANE_SET.with(|set| set.get()[pane_index(kind)]);
+    if set == 0.0 { default_pane_width(kind, root_width()) } else { set }
 }
 
-/// The chat column's floor beside a pane.
-const CHAT_MIN: f32 = 460.0;
+/// The pane's drawn width from the last layout, else its raw width (the first frame has no box yet).
+fn drawn_pane_width(kind: &str, fallback: f32) -> f32 {
+    let key = if kind == "context" { "context-panel" } else { "file-slot" };
+    rune::memo::layout_with(key, |r| r[2]).unwrap_or(fallback)
+}
 
-/// A pane kind's outer width: the dragged one, held inside the bounds, else the kind's default share of what the
-/// sidebar leaves, so the chat keeps at least a column.
+/// Record the measured main chat width from a layout pass (handlers run outside view memo scopes).
+pub(crate) fn record_main_width(s: &mut State, width: f32) { s.main_width_for_panes = width; }
+
+/// Record one pane slot's measured width from a layout pass.
+pub(crate) fn record_drawn(s: &mut State, kind: &str, width: f32) { s.pane_drawn[pane_index(kind)] = width; }
+
+/// The pane's bounds from its drawn width and the chat's actual width, through the shared `pane_widths` model
+/// (the chat keeps `MAIN_MIN` = 360 px).
+fn pane_bounds_now(kind: &str) -> awui_view::pane_widths::PaneBounds {
+    let raw = raw_pane_width(kind);
+    let drawn = drawn_pane_width(kind, raw);
+    awui_view::pane_widths::pane_bounds(kind, drawn as f64, main_width() as f64)
+}
+
+/// Handler-side bounds from the measured layout (the view memo is not readable inside event handlers).
+fn pane_bounds_in(s: &State, kind: &str) -> awui_view::pane_widths::PaneBounds {
+    let raw = raw_pane_width(kind);
+    let drawn = s.pane_drawn[pane_index(kind)];
+    let drawn = if drawn > 0.0 { drawn } else { raw };
+    let main = if s.main_width_for_panes > 0.0 { s.main_width_for_panes } else { (root_width() - crate::ui::SIDEBAR_W).max(awui_view::pane_widths::MAIN_MIN as f32) };
+    awui_view::pane_widths::pane_bounds(kind, drawn as f64, main as f64)
+}
+
+/// Handler-side width: the raw width held inside the measured room's bounds.
+fn pane_width_in(s: &State, kind: &str) -> f32 {
+    let width = raw_pane_width(kind);
+    awui_view::pane_widths::clamp_pane(width as f64, pane_bounds_in(s, kind)) as f32
+}
+
+/// A pane kind's outer width: the dragged one (or default), held inside the bounds so the chat keeps its floor.
 pub(crate) fn pane_width_kind(kind: &str) -> f32 {
-    let root_w = root_width();
-    let set = PANE_SET[pane_index(kind)].load(std::sync::atomic::Ordering::Relaxed);
-    if set == 0 {
-        return default_pane_width(kind, root_w);
-    }
-    let b = pane_bounds(kind, set as f32, root_w);
-    awui_view::pane_widths::clamp_pane(set as f64, b) as f32
+    let width = raw_pane_width(kind);
+    awui_view::pane_widths::clamp_pane(width as f64, pane_bounds_now(kind)) as f32
 }
 
 /// The kind of the pane currently in the slot (`panel`'s dispatch; the review and the chat beside share `side`).
@@ -344,12 +368,16 @@ fn slot_kind(s: &State) -> &'static str {
 
 /// Remember a kind's width (`None` is the reset: back to its flexible default).
 pub(crate) fn set_pane_width_kind(kind: &str, width: Option<f32>) {
-    PANE_SET[pane_index(kind)].store(width.map_or(0, |w| w.round().max(1.0) as u32), std::sync::atomic::Ordering::Relaxed);
+    PANE_SET.with(|set| {
+        let mut widths = set.get();
+        widths[pane_index(kind)] = width.map_or(0.0, |w| w.round().max(1.0));
+        set.set(widths);
+    });
 }
 
 /// Take the saved widths at start (the pre-per-kind `paneWidth.side` key is `side`'s, so it still reads).
 pub(crate) fn restore_pane_width(prefs: &crate::prefs::Prefs) {
-    for kind in PANE_KINDS {
+    for kind in awui_view::pane_widths::PANE_KINDS {
         set_pane_width_kind(kind, prefs.number(&pane_pref(kind)).map(|n| n as f32));
     }
 }
@@ -358,12 +386,13 @@ pub(crate) fn restore_pane_width(prefs: &crate::prefs::Prefs) {
 /// hairline grip on its left edge and an accent wash on hover or focus. Dragging (left widens), Left/Right by 16
 /// (64 with Shift), Home/End to the bounds, Enter or a double-click resets (`pane_widths::pane_key`); the width is
 /// saved per kind when the drag or key settles.
-fn resizer(t: &Theme, kind: &'static str) -> El {
+pub(crate) fn resizer(t: &Theme, kind: &'static str) -> El {
     use awui_view::pane_widths::{PaneKey, pane_key};
     let width = pane_width_kind(kind);
-    let b = pane_bounds(kind, width, root_width());
-    el().key("pane-resizer")
+    let b = pane_bounds_now(kind);
+    el().key(format!("pane-resizer-{kind}"))
         .absolute(0.0, 0.0)
+        .instant_changes()
         .w(8.0)
         .h_full()
         .role("separator")
@@ -375,30 +404,32 @@ fn resizer(t: &Theme, kind: &'static str) -> El {
         .focus_fill(t.accent.alpha(0.16))
         .no_focus_ring()
         .child(el().absolute(0.0, 0.0).w(2.0).h_full().fill(t.hairline()))
-        .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
-            let root_w = root_width();
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
+            tx.instant();
             match d.phase {
                 rune::Phase::Down => {
                     if d.clicks >= 2 {
                         set_pane_width_kind(kind, None);
                         s.prefs.set_number(&pane_pref(kind), None);
                     }
-                    d.data = pane_width_kind(kind);
+                    d.data = pane_width_in(s, kind);
                 }
                 _ => {
                     // A press that never travelled (a click, or the reset press above) settles nothing.
                     if d.dx == 0.0 { return; }
                     // The handle is on the pane's left edge, so travelling left widens it.
                     let want = (d.data - d.dx) as f64;
-                    let b = pane_bounds(kind, d.data, root_w);
-                    set_pane_width_kind(kind, Some(awui_view::pane_widths::clamp_pane(want, b) as f32));
+                    let b = pane_bounds_in(s, kind);
+                    let clamped = awui_view::pane_widths::clamp_pane(want, b) as f32;
+                    set_pane_width_kind(kind, Some(clamped));
                     if matches!(d.phase, rune::Phase::Up) {
-                        s.prefs.set_number(&pane_pref(kind), Some(pane_width_kind(kind) as f64));
+                        s.prefs.set_number(&pane_pref(kind), Some(clamped as f64));
                     }
                 }
             }
         })
-        .on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+        .on_key(move |s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+            tx.instant();
             let name = match &k.key {
                 rune::Key::Left => "ArrowLeft",
                 rune::Key::Right => "ArrowRight",
@@ -407,8 +438,8 @@ fn resizer(t: &Theme, kind: &'static str) -> El {
                 rune::Key::Enter => "Enter",
                 _ => return false,
             };
-            let width = pane_width_kind(kind);
-            let b = pane_bounds(kind, width, root_width());
+            let width = pane_width_in(s, kind);
+            let b = pane_bounds_in(s, kind);
             match pane_key(name, width as f64, b, k.mods.shift) {
                 PaneKey::Reset => {
                     set_pane_width_kind(kind, None);
@@ -450,6 +481,7 @@ pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
                 .fill(t.surface)
                 .child(body),
         )
+        .on_layout_tx(move |s: &mut State, [_, _, width, _], _tx| record_drawn(s, kind, width))
         .transition(Transition::opacity())
         .transition_motion(theme::ENTER, theme::LEAVE)
 }
@@ -601,12 +633,13 @@ use crate::fixture;
 
     #[test]
     fn pane_bounds_are_per_kind_and_keep_the_chat_floor() {
-        let github = pane_bounds("github", 400.0, 1280.0);
+        let github = awui_view::pane_widths::pane_bounds("github", 400.0, 600.0);
         assert_eq!(github.min, 340.0);
-        assert_eq!(github.max, 528.0);
-        let terminal = pane_bounds("terminal", 400.0, 1280.0);
+        assert_eq!(github.max, 640.0);
+        let terminal = awui_view::pane_widths::pane_bounds("terminal", 400.0, 600.0);
         assert_eq!(terminal.min, 320.0);
-        assert_eq!(terminal.max, 528.0);
+        assert_eq!(terminal.max, 640.0);
+        assert_eq!(awui_view::pane_widths::pane_bounds("terminal", 700.0, 360.0).max, 700.0);
     }
 
     #[test]

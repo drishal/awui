@@ -35,14 +35,16 @@ pub(crate) use crate::icons;
 use crate::icons::Glyph;
 
 /// Below this window width the sidebar folds away on its own and comes back as a sheet over the chat (the web's 819 px drawer).
-const NARROW_W: f32 = 820.0;
+const NARROW_W: f32 = awui_view::sidebar_layout::PHONE_BELOW as f32;
 /// From this width a folded sidebar leaves the web's 44 px rail (`SidebarRail`); between the two it folds to nothing.
-const RAIL_MIN_W: f32 = 1100.0;
+const RAIL_MIN_W: f32 = awui_view::sidebar_layout::RAIL_MIN as f32;
 const RAIL_W: f32 = 44.0;
 thread_local! {
     /// Whether the view being built is a narrow window. Each window/runtime builds its layout on its own thread;
     /// a process-wide flag let parallel tests with different window sizes overwrite each other's layout.
     static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The window width of the view being built on this thread, for layout choices and handlers.
+    static WINDOW_W: std::cell::Cell<f32> = const { std::cell::Cell::new(1280.0) };
 }
 
 /// Whether the window currently being built is narrow (below [`NARROW_W`]).
@@ -54,11 +56,61 @@ pub(crate) fn set_narrow(value: bool) {
     NARROW.with(|flag| flag.set(value));
 }
 
-/// Whether the sidebar is on screen now: the person's choice, else shown only in a wide window.
-pub(crate) fn sidebar_shown(s: &State) -> bool {
+/// The window width of the last view built on this thread (1280 before the first).
+pub(crate) fn window_width() -> f32 {
+    WINDOW_W.with(std::cell::Cell::get)
+}
+
+pub(crate) fn set_window_width(width: f32) {
+    WINDOW_W.with(|cell| cell.set(width));
+}
+
+/// Whether the sidebar is on screen now: a scene's override, else the web's saved choice and auto-fold range.
+pub(crate) fn sidebar_shown_at(s: &State, window_w: f32) -> bool {
     if let Some(pref) = s.sidebar_pref { return pref; }
-    // No choice yet: shown in a wide window; in a narrow one only when the sidebar does not fold itself away.
-    if narrow() { !s.autocollapse } else { true }
+    // Phones keep the drawer's own default; the web's auto-fold range begins at 820 px.
+    if window_w < NARROW_W { return !s.autocollapse; }
+    let (auto_range, _) = awui_view::sidebar_layout::responsive_sidebar_widths(window_w as f64);
+    !s.sidebar_collapsed && !(auto_range && s.autocollapse && !s.opened_while_narrow)
+}
+
+pub(crate) fn sidebar_shown(s: &State) -> bool {
+    sidebar_shown_at(s, window_width())
+}
+
+/// Apply web `collapseSidebar` semantics and animate only that transition. Code-driven scene seeds use `sidebar_pref`.
+pub(crate) fn choose_sidebar(s: &mut State, collapsed: bool, narrow_reopen: bool, tx: &mut rune::Tx) {
+    let window_w = window_width();
+    let from = sidebar_width_now(s, window_w);
+    s.sidebar_pref = None;
+    s.sidebar_collapsed = collapsed;
+    s.opened_while_narrow = narrow_reopen;
+    if collapsed { s.prefs.set_flag("sidebarCollapsed", true); } else { s.prefs.remove("sidebarCollapsed"); }
+    let to = sidebar_target(s, sidebar_shown_at(s, window_w), window_w);
+    s.sidebar_anim = if (from - to).abs() > 0.5 { Some((from, to, millis_now())) } else { None };
+    let (_, rail) = awui_view::sidebar_layout::responsive_sidebar_widths(window_w as f64);
+    let focus = if collapsed {
+        if rail { Some("rail-expand") } else if window_w >= NARROW_W { Some("header-expand-sidebar") } else { None }
+    } else {
+        Some("collapse-sidebar")
+    };
+    if let Some(key) = focus { tx.focus_when_shown(key, true); }
+}
+
+/// Follow window media transitions; a narrow reopen lasts only until that transition, as web effects do.
+pub(crate) fn sync_sidebar_window(s: &mut State, window_w: f32) {
+    let (narrow, _) = awui_view::sidebar_layout::responsive_sidebar_widths(window_w as f64);
+    if s.sidebar_auto_range == Some(narrow) { return; }
+    s.sidebar_auto_range = Some(narrow);
+    s.opened_while_narrow = false;
+    // An automatic media change never rewrites the deliberate saved hide preference.
+    s.sidebar_anim = None;
+}
+
+/// The header keeps one expand button when the folded sidebar has no rail.
+pub(crate) fn header_expand(s: &State) -> bool {
+    let window_w = window_width();
+    window_w >= NARROW_W && window_w < RAIL_MIN_W && !sidebar_shown_at(s, window_w)
 }
 
 /// The chat column's width now: the server's Chat width setting once its draft has loaded
@@ -97,7 +149,7 @@ pub(crate) fn sidebar_width_at(s: &State, window_w: f32, now: u64) -> f32 {
         let e = 1.0 - (1.0 - p).powi(3);
         return from + (to - from) * e;
     }
-    sidebar_target(s, sidebar_shown(s), window_w)
+    sidebar_target(s, sidebar_shown_at(s, window_w), window_w)
 }
 
 /// The window when no server could be reached and the demo was not asked for: the reason and
@@ -167,7 +219,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let window_w = cx.window_size().0;
     let narrow = window_w < NARROW_W;
     set_narrow(narrow);
-    let shown = sidebar_shown(s);
+    set_window_width(window_w);
+    let shown = sidebar_shown_at(s, window_w);
     let mut body = row().key("body").w_full().h_full().fill(t.bg);
     if !narrow {
         // The column's width tweens on toggle (the web's grid transition): the sidebar stays
@@ -178,6 +231,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         let w = sidebar_width_now(s, window_w);
         if w > RAIL_W {
             body = body.child(crate::sidebar_ui::sidebar_with_resizer(s, w));
+            body = body.child(crate::sidebar_ui::sidebar_resizer_at(s, w));
         } else if window_w >= RAIL_MIN_W {
             body = body.child(rail(s, &mut layer));
         }
@@ -200,7 +254,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.spike_open {
         body = body.child(spike_panel(s));
     }
-    let mut frame = col().key("root").w_full().h_full().fill(t.bg).child(body);
+    let mut frame = col().key("root").w_full().h_full().fill(t.bg).child(body)
+        .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| sync_sidebar_window(s, width));
     if narrow {
         frame = frame.child(sidebar_sheet(s, shown, window_w));
         if s.ctx_open && !s.side.open && s.file_open.is_none() {
@@ -388,7 +443,7 @@ fn rail(s: &State, layer: &mut Vec<El>) -> El {
                 .py(10.0)
                 .gap(4.0)
                 .items_center()
-                .child(button("rail-expand", icons::SIDEBAR, "Expand sidebar", t.muted).on_press(|s: &mut State| s.toggle_sidebar()))
+                .child(button("rail-expand", icons::SIDEBAR, "Expand sidebar", t.muted).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx)))
                 .child(button("rail-new", icons::PLUS, "New chat", t.muted).on_press(|s: &mut State| s.show_start()))
                 .child(button("rail-search", icons::SEARCH, "Search", t.muted).on_press(|s: &mut State| crate::palette_ui::open(s)))
                 .child(counts)
@@ -531,7 +586,8 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
 
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
     let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty();
-    let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center();
+    let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center()
+        .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| crate::code_ui::record_main_width(s, width));
     // A new tab opens the start screen over the chats already open: their strip stays so
     // the person can go back to one, as the web keeps its tabs.
     if !starting || !s.tabs.is_empty() {
@@ -642,11 +698,18 @@ fn breadcrumb_project(s: &State, t: &Theme) -> El {
     text(name).font(theme::small()).color(t.muted)
 }
 
+/// The header's expand button when the folded sidebar has no rail (`App.tsx`: `collapsed && !railed`).
+fn expand_button(s: &State, t: &Theme) -> Option<El> {
+    crate::ui::header_expand(s).then(|| icon_button("header-expand-sidebar", icons::SIDEBAR, "Expand sidebar", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx)))
+}
+
 /// The breadcrumb header: the project, the session's name, its state and the toolbar.
 fn chat_header(s: &State) -> El {
     let t = &s.theme;
     if s.session.is_none() && s.opening.is_none() && s.turns.is_empty() {
-        return row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y().child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
+        let mut head = row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y();
+        if let Some(button) = expand_button(s, t) { head = head.child(button); }
+        return head.child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
     }
     // The header names the chat on screen: the active tab, which is the newest session when a
     // server is read. Its state is that session's, so the dot and the word agree with its row.
@@ -702,19 +765,20 @@ fn chat_header(s: &State) -> El {
         .child(text("Review").font(theme::label()).color(t.accent))
         .child(text(format!("{}", s.turns.iter().map(|t| t.files.len()).sum::<usize>())).font(theme::label()).color(t.accent.alpha(0.8)));
     let tools = crate::header_tools::tools(s);
-    row()
+    let mut head = row()
         .key("chat-header")
         .w_full()
         .h(HEADER_H)
         .px(12.0)
         .gap(8.0)
         .center_y()
-        // No second sidebar toggle here (the sidebar's own header keeps the only one), but the
-        // zero-size two-node stand-in stays: without it the growth runtime paces every fold
-        // below at its streaming cap (measured in folds_settle_on_the_webs_clock) — a node
-        // identity parity quirk upstream, worked around here until it is fixed there.
-        .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)))
-        .child(crumb)
+        // Under 1100 px the folded sidebar has no rail: the header keeps the one way back. The
+        // zero-size stand-in stays: without it the growth runtime paces every fold below at its
+        // streaming cap (measured in folds_settle_on_the_webs_clock) — a node identity parity
+        // quirk upstream, worked around here until it is fixed there.
+        .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)));
+    if let Some(button) = expand_button(s, t) { head = head.child(button); }
+    head.child(crumb)
         .child(el().grow(1.0))
         .child(review)
         .child(tools)

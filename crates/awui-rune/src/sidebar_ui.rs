@@ -21,9 +21,9 @@ pub(crate) use views::harness_hue;
 use crate::ui::{SIDEBAR_W, hairline, icon, icon_button, icons};
 use crate::State;
 
-/// The same size constraints as SidebarResizer.tsx: reverting to 292 px is always available.
-pub(crate) fn sidebar_max(window_w: f32) -> f32 { (window_w * 0.5).floor().max(236.0).min(560.0) }
-pub(crate) fn clamp_sidebar_width(width: f32, window_w: f32) -> f32 { width.clamp(236.0, sidebar_max(window_w)) }
+/// The same size constraints as SidebarResizer.tsx, from the shared `awui-view::sidebar_layout` model.
+pub(crate) fn sidebar_max(window_w: f32) -> f32 { awui_view::sidebar_layout::sidebar_max(window_w as f64) as f32 }
+pub(crate) fn clamp_sidebar_width(width: f32, window_w: f32) -> f32 { awui_view::sidebar_layout::clamp_sidebar(width as f64, window_w as f64) as f32 }
 pub(crate) fn sidebar_width(s: &State, window_w: f32) -> f32 { s.sidebar_width.map_or(SIDEBAR_W, |width| clamp_sidebar_width(width, window_w)) }
 
 
@@ -32,11 +32,12 @@ const ROW_H: f32 = 56.0;
 const HEAD_H: f32 = 32.0;
 
 /// The full sidebar's resizer: pure browser-equivalent bounds, not a fixed 292 pane.
-fn sidebar_resizer(s: &State, root_w: f32) -> El {
+fn sidebar_resizer(s: &State, drawn_width: f32, root_w: f32) -> El {
     let t = &s.theme;
     let width = sidebar_width(s, root_w);
     el().key("sidebar-resizer")
-        .absolute(width - 4.0, 0.0)
+        .absolute(drawn_width - 4.0, 0.0)
+        .instant_changes()
         .w(8.0)
         .h_full()
         .role("separator")
@@ -48,7 +49,8 @@ fn sidebar_resizer(s: &State, root_w: f32) -> El {
         .focus_fill(t.accent.alpha(0.16))
         .no_focus_ring()
         .child(el().absolute(2.0, 0.0).w(1.0).h_full().fill(t.hairline()))
-        .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
+            tx.instant();
             match d.phase {
                 rune::Phase::Down => {
                     if d.clicks >= 2 { s.set_sidebar_width(None, true); }
@@ -62,18 +64,19 @@ fn sidebar_resizer(s: &State, root_w: f32) -> El {
             }
         })
 
-        .on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
-            let step = if key.mods.shift { 64.0 } else { 16.0 };
-            let root_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
-            let next = match key.key {
-                rune::Key::Left => Some(sidebar_width(s, root_w) - step),
-                rune::Key::Right => Some(sidebar_width(s, root_w) + step),
-                rune::Key::Home => Some(236.0),
-                rune::Key::End => Some(sidebar_max(root_w)),
-                rune::Key::Enter => { s.set_sidebar_width(None, true); return true; }
+        .on_key(|s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| {
+            tx.instant();
+            let name = match key.key {
+                rune::Key::Left => "ArrowLeft",
+                rune::Key::Right => "ArrowRight",
+                rune::Key::Home => "Home",
+                rune::Key::End => "End",
+                rune::Key::Enter => "Enter",
                 _ => return false,
             };
-            s.set_sidebar_width(next, true);
+            let root_w = crate::ui::window_width();
+            let Some(next) = awui_view::sidebar_layout::sidebar_key(name, sidebar_width(s, root_w) as f64, root_w as f64, key.mods.shift) else { return false };
+            if name == "Enter" { s.set_sidebar_width(None, true); } else { s.set_sidebar_width(Some(clamp_sidebar_width(next as f32, root_w)), true); }
             true
         })
 }
@@ -94,7 +97,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .child(if s.team.sidebar { team_back(s) } else { agent_chip(s) })
         .child(el().grow(1.0))
         .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
-        .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse the sidebar", t.muted, t).on_press(|s: &mut State| s.toggle_sidebar()));
+        .child(icon_button("collapse-sidebar", icons::SIDEBAR, "Collapse sidebar", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx)));
 
     // Unified sessions (Settings → This device) replaces the grouped navigation with the one
 
@@ -213,10 +216,15 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
             s.nav.unified_focus = within && unified_sidebar::enabled(s) && !s.team.sidebar;
         })
 }
-/// The outer frame places the separator beyond the padded column instead of consuming its inner inset.
+/// The sidebar frame at the presented width. The key follows the rounded width so a width change
+/// lands its layout and text wrap at once (no layout spring fighting the pointer or the toggle tween).
 pub(crate) fn sidebar_with_resizer(s: &State, width: f32) -> El {
-    let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0);
-    row().key(format!("sidebar-frame-{}", width.round())).w(width).h_full().child(sidebar_at(s, width)).child(sidebar_resizer(s, window_w))
+    row().key(format!("sidebar-frame-{}", width.round())).w(width).h_full().child(sidebar_at(s, width))
+}
+
+/// The handle on the sidebar's right edge, a sibling of the frame so keyboard focus survives a width change.
+pub(crate) fn sidebar_resizer_at(s: &State, width: f32) -> El {
+    sidebar_resizer(s, width, crate::ui::window_width())
 }
 
 /// The agent this window talks to, with the switcher's chevron: a mark and a name.
