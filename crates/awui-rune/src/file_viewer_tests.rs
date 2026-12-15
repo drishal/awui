@@ -305,9 +305,16 @@ fn the_search_icon_expands_and_escape_closes_it_before_the_arrow_keys_step() {
     rt.key(text("theme"));
     rt.frame(0.0);
     wait(&mut rt, "the matches", |s| s.file_viewer.found.len() == 2);
+    // Escape takes the typed word first (the web field's rule); a second Escape closes it.
     rt.key(key(Key::Escape));
     rt.frame(0.0);
-    assert!(!rt.state.file_viewer.search_open, "Escape closes the field");
+    assert!(rt.state.file_viewer.search_open, "the first Escape only clears the typed word");
+    assert_eq!(rt.state.file_viewer.goto.text, "");
+    assert!(rt.state.file_viewer.found.is_empty());
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("file-goto-input")), "the field stays for the next word");
+    rt.key(key(Key::Escape));
+    rt.frame(0.0);
+    assert!(!rt.state.file_viewer.search_open, "Escape on an empty field closes it");
     assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("file-goto-input")));
     assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("file-title-text")), "the path returns");
     rt.click("file-goto-toggle");
@@ -322,6 +329,11 @@ fn the_search_icon_expands_and_escape_closes_it_before_the_arrow_keys_step() {
     rt.key(key(Key::Up));
     rt.frame(0.0);
     assert_eq!(rt.state.file_viewer.active, 0, "Up clamps at the first row");
+    // Resting the pointer on a row makes it the active one, as the web list does.
+    let rect = by_key(&rt.elements(), "file-goto-option-1").rect;
+    rt.pointer_move(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    rt.frame(0.0);
+    assert_eq!(rt.state.file_viewer.active, 1, "hover activates the rested row");
     rt.key(key(Key::Down));
     rt.key(key(Key::Down));
     rt.frame(0.0);

@@ -307,10 +307,23 @@ pub(crate) fn viewer_key(s: &mut State, key: &rune::Key, tx: &mut rune::Tx) -> b
             true
         }
         rune::Key::Escape => {
+            // The web's field takes the press first: a typed word is cleared, an empty field closes.
             if !s.file_viewer.search_open {
                 return false;
             }
-            s.file_viewer.reset_search();
+            if s.file_viewer.goto.text.trim().is_empty() {
+                s.file_viewer.reset_search();
+            } else {
+                s.file_viewer.goto = TextEdit::new("");
+                s.file_viewer.goto.focused = true;
+                s.file_viewer.found.clear();
+                s.file_viewer.active = 0;
+                s.file_viewer.open = false;
+                s.file_viewer.requested.clear();
+                s.file_viewer.due = None;
+                s.file_viewer.seq = s.file_viewer.seq.wrapping_add(1);
+                s.file_viewer.rx = None;
+            }
             true
         }
         _ => false,
@@ -962,6 +975,7 @@ fn goto_menu(s: &State) -> Option<El> {
         rows = rows.child(row().key(format!("file-goto-option-{i}")).w_full().min_h(30.0).px(8.0).py(5.0).gap(7.0).radius(8.0).center_y()
             .role("option").label(format!("Open {path}")).a11y_selected(i == active).focusable(false)
             .fill(if i == active { t.hover() } else { Color::TRANSPARENT }).hover(t.hover())
+            .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| { if inside { s.file_viewer.active = i; } })
             .on_press(move |s: &mut State| pick_goto(s, i))
             .child(icon("file", icons::FILE, 12.0, t.muted))
             .child(text(name.to_string()).font(TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).shrink())
