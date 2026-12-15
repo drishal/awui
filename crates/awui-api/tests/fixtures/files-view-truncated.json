@@ -1,0 +1,8 @@
+{
+  "path": "docs/guide.md",
+  "size": 90000,
+  "text": "# Bounded view\n\nThe first 512 KB end at a whole line.\n",
+  "binary": false,
+  "truncated": true,
+  "lines": 3
+}

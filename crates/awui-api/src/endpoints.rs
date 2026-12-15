@@ -1,6 +1,6 @@
 //! HTTP endpoint construction, shared by native and browser transports. Credentials and
 //! retries are deliberately excluded: transports own transport-specific state.
-use crate::http::{ApiError, Method, Req, path_segment};
+use crate::http::{ApiError, Method, RawReq, Req, path_segment};
 use crate::work::{CompareRequest, RaceCleanupRequest, RaceWinnerRequest};
 use crate::pr::{PrDraftRequest, PrRepairRequest, PrWatchRequest};
 use crate::stack::{PrStackCreateRequest, PrStackMergeRequest};
@@ -203,6 +203,29 @@ pub fn close(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, f
 pub fn project_files(workspace_id: &str, query: &str) -> Req { Req::get(format!("/api/workspaces/{}/files", path_segment(workspace_id))).with_query("q", query) }
 /// One project-relative source file; the server resolves and confines the path inside its workspace.
 pub fn project_file(workspace_id: &str, path: &str) -> Req { Req::get(format!("/api/workspaces/{}/file", path_segment(workspace_id))).with_query("path", path) }
+/// The first 512 KB of a project file's text, cut at a line (`file-view.ts` VIEW_BYTES).
+pub const VIEW_BYTES: usize = 512 * 1024;
+/// The largest image the viewer's media route serves (`file-view.ts` MEDIA_BYTES).
+pub const MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
+/// The largest raw upload the server accepts (`app.ts` 8mb limit).
+pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+/// A listed project file's raster image bytes; the server types them by magic bytes, not the name.
+pub fn project_media(workspace_id: &str, path: &str) -> Req { Req::get(format!("/api/workspaces/{}/media", path_segment(workspace_id))).with_query("path", path) }
+/// A new file dropped into the project: POST with the file's raw bytes and only its base name.
+/// An empty content type is the web's `application/octet-stream` fallback; the server answers 409
+/// for an existing name and 413 past the 8 MiB body limit.
+pub fn project_upload(workspace_id: &str, name: &str, content_type: &str, bytes: &[u8]) -> Result<RawReq, ApiError> {
+    if bytes.len() > MAX_UPLOAD_BYTES { return Err(ApiError::Decode(format!("a project upload must not exceed {} MiB", MAX_UPLOAD_BYTES / 1024 / 1024))); }
+    let content_type = if content_type.is_empty() { "application/octet-stream" } else { content_type };
+    crate::http::validate_header("Content-Type", content_type)?;
+    Ok(RawReq {
+        method: Method::Post,
+        path: format!("/api/workspaces/{}/upload", path_segment(workspace_id)),
+        query: vec![("name".into(), name.into())],
+        content_type: content_type.to_string(),
+        body: bytes.to_vec(),
+    })
+}
 /// Tokens and cost across sessions for the last `days` days (1-90), by day, harness, model and chat.
 pub fn usage_report(days: u32) -> Req { Req::get("/api/usage").with_query("days", days.to_string()) }
 
@@ -469,6 +492,9 @@ mod stack_tests;
 #[cfg(test)]
 #[path = "endpoints_search_tests.rs"]
 mod search_tests;
+#[cfg(test)]
+#[path = "endpoints_file_tests.rs"]
+mod file_tests;
 
 #[cfg(test)]
 #[path = "pr_tests.rs"]

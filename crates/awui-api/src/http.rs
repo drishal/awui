@@ -50,6 +50,18 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
+/// A request whose body is raw bytes rather than a JSON document (the project upload route).
+/// Kept separate from `Req` so the shared JSON request ABI stays unchanged; the transport
+/// writes `body` unchanged under `content_type`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawReq {
+    pub method: Method,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseBounds {
     pub status: u16,
