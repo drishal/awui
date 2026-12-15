@@ -247,7 +247,7 @@ fn run_command(s: &mut State, index: usize) {
                 s.sync_tab_projection();
                 s.tab_lifecycle.save(&mut s.prefs);
             }
-            Act::Pair => crate::pairing_ui::open(s),
+            Act::Pair => crate::pair_phone_ui::open(s),
             Act::Scheme => {
                 let light = !s.settings.light;
                 s.set_scheme(light);

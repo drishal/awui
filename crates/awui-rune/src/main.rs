@@ -32,6 +32,8 @@ mod composer_keys_tests;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
+mod dialogs_a_tests;
+#[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
 mod polish_settings_tests;
@@ -141,6 +143,7 @@ mod profiles_ui;
 mod computers_ui;
 mod remote_ui;
 mod pairing_ui;
+mod pair_phone_ui;
 mod settings_ui;
 mod agents_ui;
 mod acp_ui;
@@ -592,6 +595,8 @@ struct State {
     settings: settings_ui::SettingsState,
     /// Settings → Computers: the linked computers, their editors and the pairing sheet (`computers_ui`, `pairing_ui`).
     computers: computers_ui::ComputersState,
+    /// The Pair-a-phone dialog (`pair_phone_ui`): bootstrap sign-in URLs, refreshed on open.
+    pair_phone: pair_phone_ui::PairPhone,
     /// Settings → Invitations: limited sign-in links and the one the last create showed once (`invitations_ui`).
     invitations: invitations_ui::InvitationsState,
     /// The open chat's link to the computer it lives on, and the start screen's target (`remote_ui`).
@@ -899,6 +904,7 @@ impl State {
             copy_label: None,
             settings: settings_ui::SettingsState { light: device_light, ..Default::default() },
             computers: computers_ui::ComputersState::default(),
+            pair_phone: pair_phone_ui::PairPhone::default(),
             invitations: invitations_ui::InvitationsState::default(),
             remote: remote_ui::RemoteLink::default(),
             remote_rx: None,
@@ -3194,6 +3200,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // On fixtures with no server, the load is a no-op; on live sessions it hits the cache or fetches once.
     mention_ui::load_when_open(s);
+    pair_phone_ui::poll(s);
     let mut changed = false;
     if s.opening.is_some() && start_ui::opening_finished(s, t) {
         s.opening = None;
@@ -6338,6 +6345,23 @@ fn main() {
                 }
                 pairing_ui::open(s);
                 s.computers.pairing.tab = 2;
+            }),
+            ("pair-phone", |s| {
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
+                s.pair_phone.open = true;
+                s.pair_phone.username = Some("drishal".into());
+                s.pair_phone.urls = vec!["http://192.168.1.20:4783".into(), "https://desk.tailnet.ts.net".into()];
+            }),
+            ("pair-phone-light", |s| {
+                s.theme = theme::Theme::light();
+                s.kit = kit_for(&s.theme);
+                s.pair_phone.open = true;
+                s.pair_phone.username = Some("drishal".into());
+                s.pair_phone.urls = vec!["http://192.168.1.20:4783".into(), "https://desk.tailnet.ts.net".into()];
+            }),
+            ("pair-phone-off", |s| {
+                s.pair_phone.open = true;
             }),
             ("pairing-linked", |s| {
                 scene_computers(s);

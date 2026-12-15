@@ -35,7 +35,7 @@ pub use http::{ApiError, IDEMPOTENCY_HEADER, MAX_BODY_BYTES, Method, RawReq, Req
 pub use sse::{FrameParser, MAX_FRAME_BYTES, ParseOutcome, SseFrame};
 pub use stream::{HEARTBEAT_DEAD_MS, Reconnect, StreamEvent, StreamRequest};
 pub use types::{
-    AgentInfo, AssistantItem, Bootstrap, BootstrapAuth, ChatConfig, ChatEvent, ChatItem, ChatSearch, ChatSearchHit, ChatSearchResult, ChatSnapshot, ChatStatus,
+    AgentInfo, AssistantItem, Bootstrap, BootstrapAuth, BootstrapPairing, ChatConfig, ChatEvent, ChatItem, ChatSearch, ChatSearchHit, ChatSearchResult, ChatSnapshot, ChatStatus,
     ContextCategory, ContextPoint, ContextUsage, DiffLine, DiffStat, FileList, FileUpload, FileView, GithubCheck, GithubCheckState, GithubChecks, GithubPrResponse,
     GithubStatus, HarnessCapabilities, HarnessStatus, Health, ImageRef, InteractionAnswer, InteractionRequest, ModelInfo, NoticeItem,
     PermissionMode, PrCreateRequest, PrCreateResult, ProjectSearch, ProjectSearchMatch, PullRequestRef, PullRequestState, QueueState, RequestItem, ResumeCommand, ResumeOptions, ServerTheme,

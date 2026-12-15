@@ -661,7 +661,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 "pair".into(),
                 "Other devices",
                 "Open awui on a phone by scanning a code.",
-                Button::new("Pair phone").variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| crate::pairing_ui::open(s)).build(&s.kit).key("pair-button"),
+                Button::new("Pair phone").variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| crate::pair_phone_ui::open(s)).build(&s.kit).key("pair-button"),
                 false,
             )];
             rows.extend(DEVICE.iter().enumerate().map(|(i, f)| toggle_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 1 == DEVICE.len())));
