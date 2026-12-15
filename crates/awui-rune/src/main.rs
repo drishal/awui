@@ -30,6 +30,8 @@ mod composer_prompts_tests;
 #[cfg(test)]
 mod composer_keys_tests;
 #[cfg(test)]
+mod keys_tests;
+#[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
 mod polish_settings_tests;
@@ -4044,6 +4046,12 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if key.is_command(',') {
                 s.open_settings();
+                return true;
+            }
+            // `?` outside a text box opens the sheet (the web's isShortcutsKey): a focused editor consumes the
+            // character itself before this handler runs, and a standing dialog (the palette, Settings) keeps it out.
+            if matches!(&key.key, Key::Text(t) if t == "?") && !key.mods.ctrl && !key.mods.cmd && !key.mods.alt && !s.palette_open && !s.settings.open {
+                if s.shortcuts_open { crate::shortcuts_ui::close(s) } else { crate::shortcuts_ui::open(s) }
                 return true;
             }
             if key.is_command('/') {

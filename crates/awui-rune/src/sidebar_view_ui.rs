@@ -162,13 +162,37 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         if unified && inside { unified_sidebar::hover(s, Some(index), crate::millis_now_seconds()); }
         })
         .on_key(move |s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
-            if key.mods.shift && key.key == rune::Key::Function(10) { s.nav.row_menu = Some(index); true } else { false }
+            if key.mods.shift && key.key == rune::Key::Function(10) { s.nav.row_menu = Some(index); return true; }
+            // Alt+Up/Down moves this session in its project's hand order (the web row's keyboard leg, beside
+            // its Move up/down menu rows): not while selecting sessions or searching, where a hand order does
+            // not apply. `order` itself refuses at either end.
+            if key.mods.alt && !key.mods.ctrl && !key.mods.cmd && matches!(key.key, rune::Key::Up | rune::Key::Down)
+                && !s.nav.selecting && s.nav.query.text.trim().is_empty() {
+                crate::session_nav::order(s, index, key.key == rune::Key::Up);
+                return true;
+            }
+            false
         })
         .on_press(move |s: &mut State| {
             if s.nav.selecting {
                 let id = s.rows.get(index).map(|row| row.id.clone()).unwrap_or_default();
                 if !s.nav.selection.remove(&id) { s.nav.selection.insert(id); }
             } else { s.open_row(index); }
+        })
+        // Mod+click opens the session in a new tab (the web row's onOpen(isModKey(e))): retained beside the
+        // shown chat, then foregrounded — the row menu's "Open in new tab" path, which browse's Ctrl+Enter
+        // also takes. While selecting, the chord toggles like a plain click, as the web's does.
+        .on_press_with(rune::Mods::CMD, move |s: &mut State| {
+            if s.nav.selecting {
+                let id = s.rows.get(index).map(|row| row.id.clone()).unwrap_or_default();
+                if !s.nav.selection.remove(&id) { s.nav.selection.insert(id); }
+            } else {
+                let id = s.rows.get(index).map(|row| row.id.clone()).unwrap_or_default();
+                if let Some(session) = s.sessions.sessions.iter().find(|session| session.id == id).cloned() {
+                    crate::session_nav::retain_tab(s, &session);
+                }
+                s.open_row(index);
+            }
         })
         .child(avatar(s, r, index))
         .child(if crate::appearance_ui::sidebar_compact(s) {
