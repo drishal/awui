@@ -834,14 +834,20 @@ pub(crate) fn frame(t: &Theme, body: El) -> El {
     frame_kind(t, "side", body)
 }
 
-/// A document pane on a narrow window takes the whole window: a 420 px column beside a 390 px
-/// phone would sit past the right edge, clipping the viewer's own header controls.
-fn document_width() -> f32 {
-    if crate::ui::narrow() { root_width() } else { pane_width_kind("document") }
+/// A document or terminal pane on a narrow window takes the whole window: a 420 px column beside a
+/// 390 px phone would sit past the right edge, clipping the pane's own header controls and squeezing
+/// the chat to a sliver (the web's phone panes are full width: its terminal is a bottom sheet).
+pub(crate) fn slot_width(kind: &str) -> f32 {
+    if (kind == "document" || kind == "terminal") && crate::ui::narrow() { root_width() } else { pane_width_kind(kind) }
 }
 
-fn slot_width(kind: &str) -> f32 {
-    if kind == "document" { document_width() } else { pane_width_kind(kind) }
+/// The width the terminal grid is fitted to outside a view build (opening, the poll-time resize):
+/// the recorded window width at phone sizes, where the pane takes the whole window, else the pane's
+/// own width. The layout memo `slot_width` reads is empty at poll time, so this reads the window
+/// width the last view recorded instead.
+pub(crate) fn terminal_fit_width() -> f32 {
+    let window = crate::ui::window_width();
+    if window < awui_view::sidebar_layout::PHONE_BELOW as f32 { window } else { pane_width_kind("terminal") }
 }
 
 /// The slot is exactly the pane kind's width, with an 8 px well around a 12 px card (a work card, not a modal);
