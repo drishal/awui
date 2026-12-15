@@ -171,6 +171,32 @@ pub fn saved_prompts() -> Req { Req::get("/api/prompts") }
 pub fn save_prompt(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/prompts", body) }
 /// Delete one saved prompt by its server id.
 pub fn delete_prompt(id: &str) -> Req { Req::delete(format!("/api/prompts/{}", path_segment(id))) }
+/// The live guest links of one native session (guests.ts `list`); plaintext tokens never return.
+pub fn guest_links(harness_id: &str, native_id: &str) -> Req {
+    Req::get(format!("/api/guests/{}/{}", path_segment(harness_id), path_segment(native_id)))
+}
+/// Make one expiring guest link for a chat; the server answers `{guest, url}` once.
+pub fn create_guest_link(harness_id: &str, native_id: &str, workspace_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/guests/{}/{}", path_segment(harness_id), path_segment(native_id)), &json!({ "workspaceId": workspace_id }))
+}
+/// Revoke one chat guest link by its server id.
+pub fn revoke_guest_link(id: &str) -> Req { Req::delete(format!("/api/guests/{}", path_segment(id))) }
+/// Release one queued guest message into its chat (the owner review step).
+pub fn send_guest_message(guest_id: &str, message_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/guests/{}/messages/{}/send", path_segment(guest_id), path_segment(message_id)), &json!({}))
+}
+/// Drop one queued guest message unanswered.
+pub fn dismiss_guest_message(guest_id: &str, message_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/guests/{}/messages/{}/dismiss", path_segment(guest_id), path_segment(message_id)), &json!({}))
+}
+/// Make one expiring guest link for a pinned Team page (`POST /api/pages/:kind/:ownerId/:renderId/guests`).
+pub fn create_page_guest_link(owner_kind: &str, owner_id: &str, render_id: &str) -> Result<Req, ApiError> {
+    Req::json(Method::Post, format!("/api/pages/{}/{}/{}/guests", path_segment(owner_kind), path_segment(owner_id), path_segment(render_id)), &json!({}))
+}
+/// Revoke one pinned-page guest link.
+pub fn revoke_page_guest_link(owner_kind: &str, owner_id: &str, render_id: &str, guest_id: &str) -> Req {
+    Req::delete(format!("/api/pages/{}/{}/{}/guests/{}", path_segment(owner_kind), path_segment(owner_id), path_segment(render_id), path_segment(guest_id)))
+}
 pub fn stop(chat_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/chats/{}/abort", path_segment(chat_id)), &json!({})) }
 /// An explicit run mode reaches the same send route: ordinary prompts stay default normal sends.
 pub fn send_message_mode(chat_id: &str, text: &str, mode: &str) -> Result<Req, ApiError> {
@@ -734,6 +760,26 @@ mod tests {
         assert_eq!(delete_prompt("prompt/one").method, Method::Delete);
         assert_eq!(delete_paste("c", "paste_1").path, "/api/chats/c/pastes/paste_1");
         assert_eq!(delete_paste("c", "paste_1").method, Method::Delete);
+    }
+
+    #[test]
+    fn guest_link_routes() {
+        // Ids are harness-scoped and may carry separators: every segment is escaped.
+        assert_get_without_body(&guest_links("pi", "native/one"), "/api/guests/pi/native%2Fone");
+        let create = create_guest_link("pi", "native/one", "ws-1").unwrap();
+        assert_eq!((create.method, create.path.as_str()), (Method::Post, "/api/guests/pi/native%2Fone"));
+        assert_eq!(serde_json::from_str::<Value>(create.body.as_deref().unwrap()).unwrap(), json!({"workspaceId":"ws-1"}));
+        let revoke = revoke_guest_link("g/1");
+        assert_eq!((revoke.method, revoke.path.as_str()), (Method::Delete, "/api/guests/g%2F1"));
+        let send = send_guest_message("g1", "m/2").unwrap();
+        assert_eq!((send.method, send.path.as_str(), send.body.as_deref()), (Method::Post, "/api/guests/g1/messages/m%2F2/send", Some("{}")));
+        let dismiss = dismiss_guest_message("g1", "m2").unwrap();
+        assert_eq!((dismiss.method, dismiss.path.as_str()), (Method::Post, "/api/guests/g1/messages/m2/dismiss"));
+        let page = create_page_guest_link("bot", "owner/1", "a".repeat(32).as_str()).unwrap();
+        assert_eq!(page.path, format!("/api/pages/bot/owner%2F1/{}/guests", "a".repeat(32)));
+        assert_eq!(page.body.as_deref(), Some("{}"));
+        let page_revoke = revoke_page_guest_link("room", "r1", "b".repeat(32).as_str(), "g9");
+        assert_eq!((page_revoke.method, page_revoke.path.as_str()), (Method::Delete, format!("/api/pages/room/r1/{}/guests/g9", "b".repeat(32)).as_str()));
     }
 
     #[test]

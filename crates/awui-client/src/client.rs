@@ -907,6 +907,41 @@ impl Client {
         self.discard(self.execute(api::endpoints::delete_prompt(id), None))
     }
 
+    /// The live guest links of one native session (`{guests: [...]}`; tokens never return).
+    pub fn guest_links(&self, harness_id: &str, native_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::guest_links(harness_id, native_id), None))
+    }
+
+    /// Make one expiring guest link for a chat; the answer's `url` is shown once.
+    pub fn create_guest_link(&self, harness_id: &str, native_id: &str, workspace_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::create_guest_link(harness_id, native_id, workspace_id)?, None))
+    }
+
+    /// Revoke one chat guest link by its server id.
+    pub fn revoke_guest_link(&self, id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::revoke_guest_link(id), None))
+    }
+
+    /// Release one queued guest message into its chat.
+    pub fn send_guest_message(&self, guest_id: &str, message_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::send_guest_message(guest_id, message_id)?, None))
+    }
+
+    /// Drop one queued guest message unanswered.
+    pub fn dismiss_guest_message(&self, guest_id: &str, message_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::dismiss_guest_message(guest_id, message_id)?, None))
+    }
+
+    /// Make one expiring guest link for a pinned Team page; the answer's `url` is shown once.
+    pub fn create_page_guest_link(&self, owner_kind: &str, owner_id: &str, render_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::create_page_guest_link(owner_kind, owner_id, render_id)?, None))
+    }
+
+    /// Revoke one pinned-page guest link.
+    pub fn revoke_page_guest_link(&self, owner_kind: &str, owner_id: &str, render_id: &str, guest_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::revoke_page_guest_link(owner_kind, owner_id, render_id, guest_id), None))
+    }
+
     /// Ask the harness to stop. This acknowledgement is not a settled status.
     pub fn stop(&self, chat_id: &str) -> Result<(), ClientError> {
         self.discard(self.execute(api::endpoints::stop(chat_id)?, None))
