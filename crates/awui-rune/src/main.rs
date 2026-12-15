@@ -16,9 +16,12 @@ mod composer_ui;
 mod picker_ui;
 mod queue_ui;
 mod mention_ui;
+mod prompt_ui;
 mod context_ui;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod composer_prompts_tests;
 #[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
@@ -588,6 +591,8 @@ struct State {
     folder_rx: Option<std::sync::mpsc::Receiver<workspace_ui::FolderReply>>,
     /// The worktree picker over the chosen project, and its one worker channel.
     worktree: worktree_ui::WorktreeState,
+    /// The saved prompts' manager (`prompt_ui.rs`), over the composer's `#` menu.
+    prompts: prompt_ui::PromptState,
     worktree_rx: Option<std::sync::mpsc::Receiver<worktree_ui::Reply>>,
     /// The open model/agent picker (composer or start screen), and its background answers.
     picker: Option<picker_ui::PickerState>,
@@ -834,6 +839,7 @@ impl State {
             folders: workspace_ui::FolderState::default(),
             folder_rx: None,
             worktree: worktree_ui::WorktreeState::default(),
+            prompts: prompt_ui::PromptState::default(),
             worktree_rx: None,
             picker: None,
             model_prefs: Default::default(),
@@ -2902,6 +2908,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.worktree_rx = None;
         for reply in trees { changed |= worktree_ui::receive(s, reply); }
     } else if s.worktree_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
+    // The saved prompts' list read and save/delete answers land here (prompt_ui.rs).
+    changed |= prompt_ui::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     s.request_data();
     if !s.form_rx.is_empty() || s.request_drafts.folded.is_some() { tx.wake_after(Duration::from_millis(50)); changed = true; }

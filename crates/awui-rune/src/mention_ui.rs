@@ -59,9 +59,13 @@ pub fn menu_kind(s: &State) -> Option<MenuKind> {
         return None;
     }
     if draft.starts_with('#') && !draft.contains(char::is_whitespace) {
-        let saved = s.mention.prompts.as_ref().is_some_and(|p| !p.is_empty());
-        if saved { return Some(MenuKind::Prompt); }
-        return None;
+        // Unread yet (the poll in prompt_ui.rs fetches it) or read with prompts to offer; an
+        // empty saved list offers no menu, as the web's `(savedPrompts?.length ?? 0) > 0`.
+        match &s.mention.prompts {
+            None => return Some(MenuKind::Prompt),
+            Some(p) if !p.is_empty() => return Some(MenuKind::Prompt),
+            _ => return None,
+        }
     }
     // "@name" — a mention opens while the token is still being typed (the leading '@' anywhere with
     // a word boundary before it; here we require it to be the entire first token, as the web's /\/(\S*)$/).
@@ -140,11 +144,9 @@ pub fn load_when_open(s: &mut State) {
             let commands = read_commands(s);
             s.mention.commands = Some(commands);
         }
-        MenuKind::Prompt => {
-            if s.mention.prompts.is_some() { return; }
-            let prompts = read_prompts(s);
-            s.mention.prompts = Some(prompts);
-        }
+        // The saved-prompt list is read by prompt_ui::poll's one outstanding request, which
+        // also feeds the manager; loading it here would block the frame on HTTP.
+        MenuKind::Prompt => {}
         MenuKind::Mention => {
             if s.mention.files.is_some() { return; }
             let files = read_files(s);
@@ -165,17 +167,6 @@ fn read_commands(s: &State) -> Vec<SlashCommand> {
             commands::merge_commands(&harness, None)
         }
         _ => default,
-    }
-}
-
-fn read_prompts(s: &State) -> Vec<SavedPrompt> {
-    let Some(session) = s.session.as_ref() else {
-        // A fixture: one saved prompt lets the stills and scripts see the menu when no server exists.
-        return vec![SavedPrompt { id: "demo-review".into(), name: "review".into(), text: "Review {{file}} and list its risks\nwith one-line fixes".into(), updated_at: 0.0 }];
-    };
-    match session.saved_prompts() {
-        Ok(value) => value.get("prompts").and_then(|p| p.as_array()).map(|list| list.iter().filter_map(|entry| serde_json::from_value::<SavedPrompt>(entry.clone()).ok()).collect()).unwrap_or_default(),
-        Err(_) => Vec::new(),
     }
 }
 
@@ -238,17 +229,8 @@ fn complete(s: &mut State, _tx: &mut Tx) -> bool {
             // /side/&c through ui::send when the user then hits Enter again.
         }
         MenuItem::Prompt(prompt) => {
-            let text = prompt.text.clone();
-            s.draft = TextEdit::new(&text);
-            s.draft.focused = true;
-            // Select the first {{blank}} to type over, exactly the web's insertPrompt.
-            if let Some(blank) = prompt_blanks::blanks(&text).into_iter().next() {
-                let from = byte_caret(&text, blank.start);
-                let to = byte_caret(&text, blank.end);
-                s.draft.set_selection(from, to);
-            } else {
-                s.draft.set_caret(text.len());
-            }
+            // The whole draft becomes the prompt, its first {{blank}} selected (insertPrompt).
+            crate::prompt_ui::insert_picked(s, prompt);
             s.mention.dismissed = true;
         }
         MenuItem::File(path) => {
@@ -273,9 +255,10 @@ pub fn mention_menu(s: &State, layer: &mut Vec<El>) -> Option<El> {
     let mut body = col().key("mention-list").w_full().max_h(280.0).gap(2.0);
     if items.is_empty() {
         let message = match kind {
-            MenuKind::Prompt => "No saved prompts match.",
-            MenuKind::Mention => "No matching file.",
-            _ => "No matching command.",
+            MenuKind::Prompt if s.mention.prompts.is_none() => "Loading…".to_string(),
+            MenuKind::Prompt => format!("No saved prompt matches #{}", query_of(&s.draft.text, kind)),
+            MenuKind::Mention => "No matching file.".to_string(),
+            _ => "No matching command.".to_string(),
         };
         body = body.child(text(message).font(theme::small()).color(t.muted).px(12.0).py(8.0));
     } else {
@@ -302,11 +285,11 @@ pub fn mention_menu(s: &State, layer: &mut Vec<El>) -> Option<El> {
                     complete(s, tx);
                 })
                 .child(icon("lead", match item {
-                    MenuItem::Prompt(_) => icons::FILE,
+                    MenuItem::Prompt(_) => icons::PLAN,
                     MenuItem::File(_) => icons::FILE,
                     MenuItem::Command(c) if commands::is_skill(c) => icons::SPARK,
                     MenuItem::Command(_) => icons::RAYS,
-                }, 13.0, t.muted))
+                }, 13.0, if matches!(item, MenuItem::Prompt(_)) { t.accent } else { t.muted }))
                 .child(text(title).font(theme::small()).color(t.text))
                 .child(text(subtitle).font(theme::label()).color(t.muted).truncate().grow(1.0).min_w(0.0));
             body = body.child(row_el);
@@ -318,12 +301,15 @@ pub fn mention_menu(s: &State, layer: &mut Vec<El>) -> Option<El> {
         MenuKind::Prompt => "# saved prompts",
         MenuKind::Mention => "@ project files",
     };
-    let panel_body = col()
+    let mut panel_body = col()
         .key("mention-list-pad")
         .w_full()
         .px(4.0)
         .pb(8.0)
         .child(body);
+    if kind == MenuKind::Prompt {
+        panel_body = panel_body.child(ui::hairline(t)).child(crate::prompt_ui::manage_footer(s));
+    }
     let mut panel = col()
         .key("mention-menu")
         .role("listbox")
@@ -353,12 +339,3 @@ pub fn on_query_change(s: &mut State) {
     s.mention.index = 0;
 }
 
-/// Byte offset of the `utf16`-unit index within `text`, bounded at a char boundary (TextEdit bytes).
-fn byte_caret(text: &str, utf16: usize) -> usize {
-    let mut units = 0;
-    for (bytes, ch) in text.char_indices() {
-        if units >= utf16 { return bytes; }
-        units += ch.len_utf16();
-    }
-    text.len()
-}

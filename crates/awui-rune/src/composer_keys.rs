@@ -25,8 +25,9 @@ pub fn composer_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         // Shift+Enter starts a new list item rather than the editor's plain newline, as the web
         // `continueList` does. A plain Enter is the editor's submit and is left to it.
         Key::Enter if ev.mods.shift => continue_key(s),
-        // Tab on list lines indents / Shift+Tab outdents; otherwise the editor moves focus.
-        Key::Tab => indent_key(s, ev.mods.shift),
+        // Tab goes to a saved prompt's next blank (Shift+Tab back) before it indents a list,
+        // as the web's `nextBlank` leg does; otherwise the editor moves focus.
+        Key::Tab => blank_key(s, ev.mods.shift) || indent_key(s, ev.mods.shift),
         // Typing a real character ends a walk through the history (the web clears `recall`).
         Key::Text(_) | Key::Backspace | Key::Delete => {
             s.recall = None;
@@ -80,6 +81,22 @@ fn continue_key(s: &mut State) -> bool {
     let caret_utf16 = utf16_caret(&s.draft.text, s.draft.range().1);
     let Some(step) = continue_list(&s.draft.text, caret_utf16) else { return false };
     apply_text(s, &step.text, step.caret);
+    true
+}
+
+/// Select the next `{{blank}}` of a saved prompt (the web's Tab leg): forward from the
+/// selection's end, back from its start, wrapping at both ends. When the only blank found is
+/// the one already selected the key falls through to list indent, as the web's guard does.
+fn blank_key(s: &mut State, back: bool) -> bool {
+    let (from_b, to_b) = (s.draft.range().0, s.draft.range().1);
+    let from = utf16_caret(&s.draft.text, from_b);
+    let to = utf16_caret(&s.draft.text, to_b);
+    let at = if back { from } else { to };
+    let Some(blank) = awui_view::prompt_blanks::next_blank(&s.draft.text, at, back) else { return false };
+    if blank.start == from && blank.end == to { return false; }
+    let start = awui_view::strings::utf16_to_byte(&s.draft.text, blank.start);
+    let end = awui_view::strings::utf16_to_byte(&s.draft.text, blank.end);
+    s.draft.set_selection(start, end);
     true
 }
 
