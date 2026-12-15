@@ -77,11 +77,13 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
                     s.pair_phone.copied = Some(copy_url.clone());
                     tx.copy(copy_url.clone());
                 });
-            body = body.child(row().key(format!("pair-phone-url-{url}")).w_full().h(32.0).gap(12.0).center_y()
-                .child(text(url.clone()).font(theme::mono_small()).color(t.text).truncate().grow(1.0).min_w(0.0))
+            // The web's `.pair-url`: the address in a hover-fill mono chip (12 px, 6x8 padding, 8 radius),
+            // Copy at the right on the same row.
+            body = body.child(row().key(format!("pair-phone-url-{url}")).w_full().gap(8.0).center_y()
+                .child(row().grow(1.0).min_w(0.0).px(8.0).py(6.0).radius(8.0).fill(t.hover()).child(text(url.clone()).font(theme::mono_small()).color(t.text).truncate()))
                 .child(copy));
         }
         body = body.child(text("LAN addresses are plain HTTP: prefer Tailscale when you are away from home.").font(theme::label()).color(t.muted).wrap());
     }
-    Some(crate::dialog::shell(s, "pair-phone", "Pair a phone", 520.0, window, close, body))
+    Some(crate::dialog::shell(s, "pair-phone", "Pair a phone", 480.0, window, close, body))
 }

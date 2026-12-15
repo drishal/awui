@@ -78,7 +78,9 @@ fn pair_phone_dialog_shows_each_url_with_copy_and_the_username_note() {
     let title = by_text(&rt, "Pair a phone");
     // Header and body share the shell's 20 px inset: the URL column starts under the title.
     let first_url = by_text(&rt, "http://192.168.1.20:4783");
-    assert!((first_url.rect[0] - title.rect[0]).abs() < 1.0, "url column shares the title's left edge ({} vs {})", first_url.rect[0], title.rect[0]);
+    let first_row = by_key(&rt, "pair-phone-url-http://192.168.1.20:4783");
+    assert!((first_row.rect[0] - title.rect[0]).abs() < 1.0, "url row shares the title's left edge ({} vs {})", first_row.rect[0], title.rect[0]);
+    assert!((first_url.rect[0] - first_row.rect[0] - 8.0).abs() < 1.0, "the address sits 8 px inside its chip ({} vs {})", first_url.rect[0], first_row.rect[0]);
     assert!(first_url.rect[0] >= room.rect[0] + 12.0, "url text clears the card's left edge by the 12 px inset");
     let copies: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("pair-phone-copy-"))).collect();
     assert_eq!(copies.len(), 2, "one Copy button per URL");
