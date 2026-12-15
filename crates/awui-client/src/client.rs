@@ -322,6 +322,11 @@ impl Client {
     pub fn usage_report(&self, days: u32) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::usage_report(days), None))
     }
+
+    /// The usage report, re-read from the session files when `refresh` (the dialog's Refresh button).
+    pub fn usage_report_refreshed(&self, days: u32, refresh: bool) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::usage_report_refreshed(days, refresh), None))
+    }
     /// Read this chat's delegated tasks, unwrapped for the Active work view model.
     pub fn chat_tasks(&self, chat_id: &str) -> Result<Vec<DelegatedTask>, ClientError> {
         let response: api::DelegatedTasks = self.decode(self.execute(api::endpoints::chat_tasks(chat_id), None))?;
