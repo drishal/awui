@@ -12,10 +12,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AWUI_ORCH_MCP_SERVER } from "../../shared/awui-mcp.js";
+import { RENDER_TOOL_NAME } from "../../shared/render-tools.js";
 import { extractedExtensionPath } from "../embedded.js";
 import { ORCH_INSTRUCTIONS } from "../orchestration/tools.js";
-
-export const RENDER_TOOL_NAME = "render_html";
+export { RENDER_TOOL_NAME };
 
 let found: string | null | undefined;
 

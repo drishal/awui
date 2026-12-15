@@ -158,6 +158,10 @@
   "GET /api/push/key": {
     "status": 200
   },
+  "GET /api/render/tools": {
+    "status": 403,
+    "code": "bad_render_token"
+  },
   "GET /api/races": {
     "status": 200
   },
@@ -345,6 +349,10 @@
   "POST /api/orchestration/mcp": {
     "status": 401,
     "code": "bad_orch_token"
+  },
+  "POST /api/render/call": {
+    "status": 403,
+    "code": "bad_render_token"
   },
   "DELETE /api/pages/:kind/:ownerId/:renderId": {
     "status": 404,

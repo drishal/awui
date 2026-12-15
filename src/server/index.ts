@@ -238,7 +238,7 @@ async function main(): Promise<void> {
   const manager = new ChatManager();
   // Chats' render tools always post back over loopback, even when the server
   // also serves the LAN: the page stays on the machine the project is on.
-  manager.render = { baseUrl: `http://127.0.0.1:${config.port}` };
+  manager.render = { baseUrl: `http://127.0.0.1:${config.port}`, catalogueFile: path.join(config.stateDir, "render", "tools.json") };
   // The orchestration tools call back the same way, for the same reason. Its limits (and its
   // on/off switch) come from config.yml, read again as it changes, so `enabled: false` leaves the
   // next child spawned with no tools at all and every call answering orch_off.
