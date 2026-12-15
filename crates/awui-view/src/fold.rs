@@ -166,11 +166,11 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
                 change_files(item, &mut files, &mut totals, &mut shared);
                 for job in jobs_of(item) { jobs.push(job); }
             }
-            "thinking" => push_thought(&mut steps, item, string_at(item, "text"), &mut thought_counts),
+            "thinking" => push_thought(&mut steps, item, string_at(item, "text"), item.get("streaming").and_then(Value::as_bool).unwrap_or(false), &mut thought_counts),
             "assistant" => {
-                push_thought(&mut steps, item, string_at(item, "thinking"), &mut thought_counts);
+                push_thought(&mut steps, item, string_at(item, "thinking"), item.get("streaming").and_then(Value::as_bool).unwrap_or(false) && !visible(string_at(item, "text")), &mut thought_counts);
                 if Some(at) != answer_at && visible(string_at(item, "text")) {
-                    steps.push(Step::Thought { id: unique_thought_id(&mut thought_counts, format!("{}-reply", text_at(item, "id"))), text: bounded(string_at(item, "text"), MAX_THOUGHT), secs: 0.0 });
+                    steps.push(Step::Thought { id: unique_thought_id(&mut thought_counts, format!("{}-reply", text_at(item, "id"))), text: bounded(string_at(item, "text"), MAX_THOUGHT), took: None, streaming: false });
                 }
             }
             "request" => {
@@ -272,15 +272,63 @@ fn unique_thought_id(counts: &mut HashMap<String, usize>, base: String) -> Strin
     if *n == 1 { base } else { format!("{base}#{}", *n) }
 }
 
-fn push_thought(steps: &mut Vec<Step>, item: &Value, text: &str, counts: &mut HashMap<String, usize>) {
+fn push_thought(steps: &mut Vec<Step>, item: &Value, text: &str, streaming: bool, counts: &mut HashMap<String, usize>) {
     if !visible(text) {
         return;
     }
-    let secs = match (timestamp(item, "at"), timestamp(item, "endedAt")) {
-        (Some(start), Some(end)) => end.saturating_sub(start) as f32 / 1000.0,
-        _ => 0.0,
-    };
-    steps.push(Step::Thought { id: unique_thought_id(counts, format!("{}-thought", text_at(item, "id"))), text: bounded(text, MAX_THOUGHT), secs });
+    steps.push(Step::Thought { id: unique_thought_id(counts, format!("{}-thought", text_at(item, "id"))), text: bounded(text, MAX_THOUGHT), took: thought_took(timestamp(item, "at"), timestamp(item, "endedAt")), streaming });
+}
+
+/// How long a settled thought ran, once that is worth saying: under the web's floor
+/// (`tool-row.ts` `TOOK_AFTER_MS`, the same floor a call's row takes) a duration is noise.
+pub fn thought_took(at: Option<u64>, ended_at: Option<u64>) -> Option<String> {
+    let (at, ended_at) = (at?, ended_at?);
+    let ms = ended_at.saturating_sub(at) as f64;
+    (ms >= crate::tool_row::TOOK_AFTER_MS).then(|| duration(ms))
+}
+
+/// A thought's one-line summary (`Conversation.tsx` `summaryLine`): the first line with the markers
+/// its body renders as style taken out, and inline code kept as code so the folded line keeps its
+/// shape as it opens into the body's first line. With no code span it is one plain run.
+pub fn thought_summary(text: &str) -> Vec<crate::model::SummaryPart> {
+    use crate::model::SummaryPart;
+    let first = text.trim().lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    let cleaned: String = first.replace("**", "").replace("__", "");
+    // Split on `code` spans like the web's /(`[^`]+`)/: a span needs both backticks and a body.
+    let mut parts: Vec<SummaryPart> = Vec::new();
+    let mut rest = cleaned.as_str();
+    let mut saw_code = false;
+    loop {
+        let Some(open) = rest.find('`') else { break };
+        let Some(close_rel) = rest[open + 1..].find('`') else { break };
+        let close = open + 1 + close_rel;
+        if close == open + 1 {
+            // An empty `` pair is no span (the web's [^`]+): its backticks fall to the plain run.
+            rest = &rest[close + 1..];
+            parts.push(SummaryPart::Text(String::from("`")));
+            continue;
+        }
+        saw_code = true;
+        if open > 0 {
+            parts.push(SummaryPart::Text(rest[..open].to_string()));
+        }
+        parts.push(SummaryPart::Code(rest[open + 1..close].to_string()));
+        rest = &rest[close + 1..];
+    }
+    if !saw_code {
+        // No span matched: the web's split is one part and returns the line as it stands.
+        return vec![SummaryPart::Text(cleaned)];
+    }
+    if !rest.is_empty() {
+        parts.push(SummaryPart::Text(rest.replace('`', "")));
+    }
+    // Plain runs around a span keep their backticks stripped, as the web strips them per part.
+    for part in parts.iter_mut() {
+        if let SummaryPart::Text(run) = part {
+            *run = run.replace('`', "");
+        }
+    }
+    parts.into_iter().filter(|part| !matches!(part, SummaryPart::Text(run) if run.is_empty())).collect()
 }
 
 fn tool_call(item: &Value, workspace: &str) -> ToolCall {
@@ -1321,5 +1369,45 @@ mod tests {
         assert!(!call.target.starts_with(&"a".repeat(80)), "oversized args fall back to the bounded summary rather than panicking at a JSON boundary");
         assert_eq!(afterreply().turns[0].answer, "The answer comes first.\n\nThen the agent keeps working.\n");
         assert_eq!(interleaved().turns[0].answer, "Echo: interleaved\n\n- line 1 with **markdown**\n");
+    }
+
+    #[test]
+    fn thought_duration_hides_under_the_floor_and_words_past_it() {
+        assert_eq!(thought_took(Some(1000), Some(2200)), None, "1.2s is noise, as the web floors it");
+        assert_eq!(thought_took(Some(1000), Some(2500)).as_deref(), Some("2s"));
+        assert_eq!(thought_took(Some(1000), Some(66_000)).as_deref(), Some("1m 5s"));
+        assert_eq!(thought_took(None, Some(2500)), None);
+        assert_eq!(thought_took(Some(1000), None), None);
+    }
+
+    #[test]
+    fn a_settled_thought_carries_its_duration_and_a_streaming_one_its_streaming_flag() {
+        let folded = fold(&json!({"items":[
+            {"id":"u","kind":"user","text":"check it"},
+            {"id":"a1","kind":"assistant","text":"","thinking":"settled thought","streaming":false,"at":1000u64,"endedAt":3500u64},
+            {"id":"a2","kind":"assistant","text":"","thinking":"live thought","streaming":true,"at":1000u64,"endedAt":9000u64},
+            {"id":"t","kind":"tool","name":"read","category":"read","status":"done","args":"{}"},
+            {"id":"a3","kind":"assistant","text":"done","thinking":"","streaming":false}
+        ],"status":"idle","title":""}));
+        let steps = &folded.turns[0].process.as_ref().expect("process").steps;
+        let settled = steps.iter().find_map(|step| match step { Step::Thought { text, took, streaming, .. } if text == "settled thought" => Some((took.clone(), *streaming)), _ => None }).expect("settled thought");
+        assert_eq!(settled, (Some("3s".to_string()), false));
+        let live = steps.iter().find_map(|step| match step { Step::Thought { text, streaming, .. } if text == "live thought" => Some(*streaming), _ => None }).expect("live thought");
+        assert!(live, "a streaming thought with no text of its own reads itself out");
+    }
+
+    #[test]
+    fn thought_summary_keeps_inline_code_as_chips_and_strips_style_markers() {
+        use crate::model::SummaryPart;
+        // The web's own example: markers out, code kept, later lines never reached.
+        assert_eq!(
+            thought_summary("\n\nRender **markdown** and `summaryLine` now.\nSecond line stays."),
+            vec![SummaryPart::Text("Render markdown and ".to_string()), SummaryPart::Code("summaryLine".to_string()), SummaryPart::Text(" now.".to_string())]
+        );
+        assert_eq!(thought_summary("__bold__ and `x`"), vec![SummaryPart::Text("bold and ".to_string()), SummaryPart::Code("x".to_string())]);
+        assert_eq!(thought_summary("no code here"), vec![SummaryPart::Text("no code here".to_string())]);
+        // No span matches (one stray backtick): the line stands as it is, as the web's one-part split.
+        assert_eq!(thought_summary("a ` lone tick"), vec![SummaryPart::Text("a ` lone tick".to_string())]);
+        assert_eq!(thought_summary("   \n  "), vec![SummaryPart::Text(String::new())]);
     }
 }

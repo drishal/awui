@@ -1099,6 +1099,12 @@ fn user_text(m: &Message) -> String {
 /// Markdown builder, whose cache keys them, because a rendered document is a cached subtree that find's paint
 /// cannot reach from the row.
 pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, marks: Option<crate::find_ui::Marks<'_>>) -> El {
+    markdown_part_styled(s, i, j, src, streaming, marks, &crate::appearance_ui::markdown_style(s), crate::appearance_ui::scale_text(theme::body(), s.appearance.text_scale), s.theme.text)
+}
+
+/// [`markdown_part`] under a caller's own style (a thought's quieter size and ink, `.thought-body`):
+/// the blocks, pacing and find marks are the same, only the dress differs.
+pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming: bool, marks: Option<crate::find_ui::Marks<'_>>, style: &rune_kit::MarkdownStyle, tail_font: rune::TextStyle, tail_color: rune::Color) -> El {
     let t = &s.theme;
     let (blocks, tail) = feed::blocks(src, streaming);
     let mut body = col().w_full().gap(10.0);
@@ -1111,7 +1117,7 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
                         .reveal(if streaming { 0.18 } else { 0.0 }),
                 );
                 if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks)) { page = page.highlights(marks); }
-                page.render(&crate::appearance_ui::markdown_style(s)).key(format!("md-{i}-{j}-{k}"))
+                page.render(style).key(format!("md-{i}-{j}-{k}"))
             }
             Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines, streaming),
             Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
@@ -1121,8 +1127,8 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
         body = body.child(
             text(tail.as_str())
                 .key(format!("tail-{i}-{j}"))
-                .font(appearance_ui::scale_text(theme::body(), s.appearance.text_scale))
-                .color(t.text)
+                .font(tail_font)
+                .color(tail_color)
                 .wrap(),
         );
     }

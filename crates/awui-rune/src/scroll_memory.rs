@@ -191,7 +191,7 @@ fn same_process(a: Option<&crate::model::Process>, b: Option<&crate::model::Proc
                 && a.steps.len() == b.steps.len()
                 && a.steps.iter().zip(&b.steps).all(|(a, b)| match (a, b) {
                     (crate::model::Step::Tool(a), crate::model::Step::Tool(b)) => same_tool(a, b),
-                    (crate::model::Step::Thought { id: ai, text: at, secs: asecs }, crate::model::Step::Thought { id: bi, text: bt, secs: bsecs }) => ai == bi && at == bt && asecs.to_bits() == bsecs.to_bits(),
+                    (crate::model::Step::Thought { id: ai, text: at, took: ak, streaming: as_ }, crate::model::Step::Thought { id: bi, text: bt, took: bk, streaming: bs }) => ai == bi && at == bt && ak == bk && as_ == bs,
                     (crate::model::Step::Waiting { id: ai, text: at }, crate::model::Step::Waiting { id: bi, text: bt }) => ai == bi && at == bt,
                     (crate::model::Step::Settled { id: ai, text: at, approved: aa }, crate::model::Step::Settled { id: bi, text: bt, approved: ba }) => ai == bi && at == bt && aa == ba,
                     (crate::model::Step::Agents { id: ai, title: at, runs: ar, jobs: aj }, crate::model::Step::Agents { id: bi, title: bt, runs: br, jobs: bj }) => ai == bi && at == bt && aj == bj && same_agents(ar, br),

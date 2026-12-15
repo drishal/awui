@@ -203,14 +203,24 @@ pub struct AgentRun {
     pub computer: Option<(String, crate::computers::RunLink)>,
 }
 
+/// One run of a thought's folded one-line preview (`Conversation.tsx` `summaryLine`): plain words, or
+/// an inline-code span the preview draws as the same chip the opened body draws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SummaryPart {
+    Text(String),
+    Code(String),
+}
+
 /// A step inside a process card.
 #[derive(Clone, Debug)]
 pub enum Step {
     /// A delegation: "Ran 2 agents: scout, worker", opened onto one row per run.
     Agents { id: String, title: String, runs: Vec<AgentRun>, jobs: Vec<BackgroundJob> },
     Tool(ToolCall),
-    /// A thought between calls: a one-line preview, the whole text when opened.
-    Thought { id: String, text: String, secs: f32 },
+    /// A thought between calls: a one-line preview, the whole text when opened. `took` is the settled
+    /// duration in words (`Thought · 2s`), present only past the web's 1.5 s floor; a streaming thought
+    /// titles itself "Thinking" and carries no duration (`Conversation.tsx` `ThoughtRow`).
+    Thought { id: String, text: String, took: Option<String>, streaming: bool },
     /// A request still waiting on the person: an amber dot and what it asks ("Approval · read").
     Waiting { id: String, text: String },
     /// A request that was settled inside the run ("Approved: read README.md").
