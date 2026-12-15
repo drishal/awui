@@ -354,7 +354,7 @@ impl SettingRow {
 pub(crate) fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
     // The web's phone rule: a row whose control is not a switch stacks its words over a full-width
     // control (`controls.css` @media 640), instead of squeezing the words into a word-wide column.
-    if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::ui::narrow() {
         stack_row(t, key, label, hint, control, last)
     } else {
         inline_row(t, key, label, hint, control, last)
@@ -409,7 +409,7 @@ pub(crate) fn sync(s: &mut State) {
 
 /// A one-line field bound to the draft through `sync`.
 fn input(edit: &TextEdit, label: &str, placeholder: &str, width: f32, get: fn(&mut State) -> &mut TextEdit) -> TextInput {
-    let width = if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) { width.min(narrow_control_width()) } else { width };
+    let width = if crate::ui::narrow() { width.min(narrow_control_width()) } else { width };
     TextInput::new(edit).label(label.to_string()).placeholder(placeholder.to_string()).width(Some(width)).on_edit(get).on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
 }
 
@@ -515,7 +515,7 @@ pub(crate) fn segmented_fit(t: &Theme, key: &str, options: &[&str], chosen: usiz
 
 /// A fitted choice that can be read-only (a server setting the environment or a limited session owns).
 pub(crate) fn segmented_fit_enabled(t: &Theme, key: &str, options: &[&str], chosen: usize, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    let width = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed).then(narrow_control_width);
+    let width = crate::ui::narrow().then(narrow_control_width);
     segmented_enabled_width(t, key, options, chosen, width, enabled, on_pick)
 }
 

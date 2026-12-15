@@ -203,7 +203,7 @@ fn check_minutes_row(s: &State, editable: bool, last: bool) -> settings_ui::Sett
         .key("agent-check-minutes");
     let control = row().gap(6.0).center_y().child(input).child(text("minutes").font(theme::small()).color(t.muted));
     let hint = "Every so many minutes in the background. 0 is never: a page still asks when it loads.";
-    if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::ui::narrow() {
         return settings_ui::stack_row(t, "agent-check-every".into(), "Check the agents", hint, control, last);
     }
     let line = row()

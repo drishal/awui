@@ -158,7 +158,7 @@ fn base_select(s: &State, layer: &mut Vec<El>, editable: bool) -> El {
     let chosen = s.settings.add.base.clone().unwrap_or_else(|| offered.first().map(|(id, _)| id.clone()).unwrap_or_default());
     let options: Vec<rune_kit::SelectOption> = offered.iter().map(|(id, name)| rune_kit::SelectOption::new(id.clone(), name.clone())).collect();
     let current = offered.iter().find(|(id, _)| *id == chosen).map(|(_, name)| name.clone()).unwrap_or_else(|| chosen.clone());
-    let width = if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) { crate::settings_ui::narrow_control_width() } else { 240.0 };
+    let width = if crate::ui::narrow() { crate::settings_ui::narrow_control_width() } else { 240.0 };
     rune_kit::Select::options("instance-base", &options)
         .current_label(Some(current))
         .label("Harness to copy")
@@ -185,7 +185,7 @@ pub fn overlay(s: &State, layer: &mut Vec<El>) {
 }
 
 pub fn editor(s: &State, editable: bool) -> El {
-    let narrow = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed);
+    let narrow = crate::ui::narrow();
     let t = &s.theme;
     let offered = bases(s);
     let name_of = |id: &str| offered.iter().find(|(b, _)| b == id).map_or_else(|| id.to_string(), |(_, n)| n.clone());
