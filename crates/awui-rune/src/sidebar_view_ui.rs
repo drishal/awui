@@ -29,18 +29,7 @@ pub(crate) fn badge_sized(t: &crate::theme::Theme, name: &str, size: f32, radius
 /// A harness's hue: the accent token the server gave it (`HarnessStatus.accent`, by its place in the configured list), as this
 /// theme has it. The web's `--rare` and `--brown` have no Rune token, so they borrow the nearest hue the theme does have.
 pub(crate) fn harness_hue(s: &State, id: &str) -> Color {
-    let t = &s.theme;
-    match s.harnesses.iter().find(|h| h.id == id).map(|h| h.accent.as_str()) {
-        Some("link") => t.link,
-        Some("thinking") => t.thinking,
-        Some("orange") => t.orange,
-        Some("info") => t.info,
-        Some("ok") => t.ok,
-        Some("rare") => srgb_mix(t.warn, t.text, 0.1),
-        Some("brown") => srgb_mix(t.orange, t.text_2, 0.4),
-        Some("accent") => t.accent,
-        _ => t.muted,
-    }
+    crate::harness_mark::accent(&s.theme, s.harnesses.iter().find(|h| h.id == id).map(|h| h.accent.as_str()).unwrap_or(""))
 }
 
 /// The 28px avatar tile spanning both lines: the harness's mark on a 16% wash of its hue, the run as a pulsing ring in that hue,
