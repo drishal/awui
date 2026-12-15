@@ -7,7 +7,9 @@ use crate::ui::{icon, icons};
 
 pub fn search(s: &State) -> El {
     let t = &s.theme;
-    let input = TextInput::new(&s.nav.query).label("Search sessions").plain().width(None).placeholder(if crate::sidebar_ui::sidebar_width(s, rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0)) < 260.0 { "Search" } else { "Search sessions" })
+    // A phone's drawer is min(88vw, 340px), not the desktop clamped rail width.
+    let field_width = if crate::ui::narrow() { (crate::ui::window_width() * 0.88).min(340.0) } else { crate::sidebar_ui::sidebar_width(s, rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0)) };
+    let input = TextInput::new(&s.nav.query).label("Search sessions").plain().width(None).placeholder(if field_width < 260.0 { "Search" } else { "Search sessions" })
         .on_edit(|s: &mut State| { session_nav::edit_query(s); &mut s.nav.query })
         .on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
             if key.key != rune::Key::Escape && key.key != rune::Key::Enter { return false; }
