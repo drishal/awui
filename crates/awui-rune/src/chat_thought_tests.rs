@@ -79,9 +79,11 @@ fn turn_with_thoughts() -> Turn {
 fn a_settled_thought_titles_its_duration_previews_code_as_a_chip_and_opens_onto_markdown() {
     let mut rt = runtime_with(vec![turn_with_thoughts()]);
     settle(&mut rt, 10);
-    // The card starts shut; its own head opens it.
-    rt.click_by_role("button", "Worked for 3s, used 1 tool");
-    settle(&mut rt, 10);
+    // One call is its own card (`is-single`): no head over it, and its rows stand open.
+    assert!(
+        rt.elements().iter().all(|e| e.label.as_deref() != Some("Worked for 3s, used 1 tool")),
+        "a one-call fold draws no head"
+    );
     assert!(
         rt.elements().iter().any(|e| e.label.as_deref() == Some("Thought · 3s")),
         "the settled row carries its duration in the web's words"
@@ -102,7 +104,6 @@ fn a_settled_thought_titles_its_duration_previews_code_as_a_chip_and_opens_onto_
 fn a_streaming_thought_reads_itself_out_under_a_thinking_title() {
     let mut rt = runtime_with(vec![turn_with_thoughts()]);
     settle(&mut rt, 10);
-    rt.click_by_role("button", "Worked for 3s, used 1 tool");
     settle(&mut rt, 15);
     assert!(
         rt.elements().iter().any(|e| e.label.as_deref() == Some("Thinking")),

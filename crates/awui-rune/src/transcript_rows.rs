@@ -193,12 +193,15 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
 pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for process in turn.process.iter().chain(turn.work_after.iter()) {
-        let open = folds.contains(&format!("proc-{}", process.id)) || process.live;
-        std::hash::Hash::hash(&open, &mut hasher);
-        // A segmented turn's stretches open together under their seg keys; any of them moves the row.
+        // Openness and its `-shut` marker, as the card draws it (a click on a live fold shuts it).
+        std::hash::Hash::hash(&folds.contains(&format!("proc-{}", process.id)), &mut hasher);
+        std::hash::Hash::hash(&folds.contains(&format!("proc-{}-shut", process.id)), &mut hasher);
+        // A segmented turn's stretches open together under their seg keys; each moves the row.
         if process.steps.iter().any(|step| matches!(step, crate::model::Step::Reply { .. })) {
-            let seg_open = (0..process.steps.len() + 1).any(|n| folds.contains(&format!("proc-{}-seg{n}", process.id)));
-            std::hash::Hash::hash(&seg_open, &mut hasher);
+            for n in 0..process.steps.len() + 1 {
+                std::hash::Hash::hash(&folds.contains(&format!("proc-{}-seg{n}", process.id)), &mut hasher);
+                std::hash::Hash::hash(&folds.contains(&format!("proc-{}-seg{n}-shut", process.id)), &mut hasher);
+            }
         }
         for step in &process.steps {
             match step {

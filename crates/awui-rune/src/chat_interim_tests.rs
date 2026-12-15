@@ -67,8 +67,6 @@ fn a_model_switch_separates_the_turn_with_the_configured_name() {
 fn a_reply_stands_between_its_work_stretches_and_work_after_the_answer_folds_below_it() {
     let mut rt = runtime_with_snapshot(snapshot());
     settle(&mut rt, 12);
-    // Open the stretches through the first fold's head, as a person would; they move together.
-    rt.click_by_role("button", "Worked for 2s, used 1 tool");
     settle(&mut rt, 20);
     let seg0 = rect(&rt, "proc-process-u1-0-seg0").expect("first stretch draws");
     let interim = rect(&rt, "interim-a1-reply").expect("the reply draws as its own block");
@@ -76,8 +74,8 @@ fn a_reply_stands_between_its_work_stretches_and_work_after_the_answer_folds_bel
     assert!(seg0[1] + seg0[3] <= interim[1] + 1.0, "the reply follows its stretch (seg0 bottom {} vs reply top {})", seg0[1] + seg0[3], interim[1]);
     assert!(interim[1] + interim[3] <= seg1[1] + 1.0, "the next stretch follows the reply (reply bottom {} vs seg1 top {})", interim[1] + interim[3], seg1[1]);
     assert!(
-        rt.elements().iter().any(|e| e.label.as_deref() == Some("Used 1 tool")),
-        "a later settled stretch's head carries its counts alone, no duration"
+        rt.elements().iter().all(|e| e.label.as_deref() != Some("Used 1 tool")),
+        "each one-call stretch is its own single card: no head, counts or duration, over either"
     );
     let answer = rect(&rt, "ans-u1").expect("the answer draws");
     let after = rect(&rt, "proc-process-u1-0-after").expect("the work after the answer draws");

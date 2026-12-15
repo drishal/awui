@@ -33,7 +33,7 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         return segmented_card(s, t, p);
     }
     let key = format!("proc-{}", p.id);
-    let open = s.is_open(&key) || p.live;
+    let open = fold_open(s, &key, p.live);
     fold_card(s, t, &key, &p.label, &p.steps, p, open, &[key.clone()], None)
 }
 
@@ -78,7 +78,7 @@ fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
             }
             out = out.child(rows);
         } else if !segment.steps.is_empty() || live_seg {
-            let open = s.is_open(&seg_keys[n]) || live_seg;
+            let open = fold_open(s, &seg_keys[n], live_seg);
             // Only the first fold carries the duration; a settled later stretch's head is its counts.
             let label = if n == 0 || live_seg { p.label.as_str() } else { "" };
             out = out.child(fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, &seg_keys, Some(n)));
@@ -116,6 +116,11 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     } else {
         format!("{label}, used {count} {}", if count == 1 { "tool" } else { "tools" })
     };
+    // One call is its own card, live or settled (`is-single`): a head saying "Used 1 tool" over
+    // the row that says the same would only say it twice, so no head draws and the body stands open.
+    let single = steps.iter().filter(|step| matches!(step, Step::Tool(_) | Step::Agents { .. })).count() == 1
+        && steps.iter().all(|step| matches!(step, Step::Tool(_) | Step::Agents { .. } | Step::Thought { .. }));
+    let live_here = p.live && segment.map_or(true, |n| n >= split_segments(&p.steps, p.live).len() - 1);
     let mut head = row()
         .key(format!("{key}-head"))
         .w_full()
@@ -129,16 +134,29 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         .expanded(open)
         .focusable(true)
         .hover(th.hover());
-    if !p.live {
+    {
+        // Every key the head moves takes the wanted openness: opened through the open set (so
+        // find's and a call row's reveal, which insert there, still open), a live fold shut by
+        // hand through its `-shut` marker, which only its own head clears.
         let keys = toggle_keys.to_vec();
+        let last = split_segments(&p.steps, p.live).len() - 1;
+        let flags: Vec<bool> = (0..keys.len()).map(|i| p.live && segment.map_or(true, |_| i == last)).collect();
         head = head.on_press(move |st: &mut State, _tx: &mut rune::Tx| {
-            let open_all = keys.iter().any(|k| !st.is_open(k));
-            for k in &keys {
-                if open_all { st.open.insert(k.clone()); } else { st.open.remove(k); }
+            let open_all = keys.iter().zip(&flags).any(|(k, live)| !fold_open(st, k, *live));
+            for (k, _live) in keys.iter().zip(&flags) {
+                if open_all {
+                    st.open.insert(k.clone());
+                    st.open.remove(&format!("{k}-shut"));
+                } else {
+                    st.open.remove(k);
+                    st.open.insert(format!("{k}-shut"));
+                }
             }
         });
     }
-    if !open {
+    // The stack repeats the rows' glyphs, so an open settled fold hides it; a live one keeps it
+    // (the rows are still arriving), and a phone width has room for its words or its icons, not both.
+    if (!open || live_here) && crate::ui::window_width() >= 480.0 {
         head = head.child(match segment {
             None => kind_stack(s, t, p),
             Some(_) => seg_kind_stack(s, steps),
@@ -155,8 +173,24 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     if p.compacted() {
         head = head.child(compaction_chip(s));
     }
+    // The leading fold repeats the turn's change counts while it runs (the settled turn's file
+    // summary below says them again): `+3 −2` in the diff inks, at the head's own small size.
+    if segment.map_or(true, |n| n == 0) && (p.live || t.files.is_empty()) && !single {
+        let added: u32 = t.files.iter().map(|f| f.added).sum();
+        let removed: u32 = t.files.iter().map(|f| f.removed).sum();
+        if added + removed > 0 {
+            let stat_font = rune::TextStyle::new(12.0, 400.0).lh(16.0).mono();
+            let mut stat = row().key("change-counts").gap(4.0).center_y();
+            if added > 0 { stat = stat.child(text(format!("+{added}")).font(stat_font.clone()).color(th.ok)); }
+            if removed > 0 { stat = stat.child(text(format!("\u{2212}{removed}")).font(stat_font).color(th.danger)); }
+            head = head.child(stat);
+        }
+    }
     head = head.child(el().key("spacer").grow(1.0));
-    if p.live && segment.map_or(true, |n| n >= split_segments(&p.steps, p.live).len() - 1) {
+    if live_here && steps.iter().any(|step| matches!(step, Step::Waiting { .. })) {
+        // Held by a question, the head wears the still amber dot the request row wears, not the rays.
+        head = head.child(el().key("process-wait-dot").size(14.0, 14.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(th.warn)));
+    } else if live_here {
         // The run's one sign of life sits at the head's end, beside the chevron (the rows carry their own).
         head = head.child(working_rays(th, true));
     }
@@ -164,19 +198,49 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
 
     let style = crate::appearance_ui::tool_style(s);
     let line_skin = !matches!(style, awui_client::ToolStyle::Cards);
-    let mut card = col()
-        .key(key.to_string())
-        .w_full()
-        .growth(GrowthSpec::default())
-        .child(head);
+    let mut card = col().key(key.to_string()).w_full().growth(GrowthSpec::default());
+    if !single {
+        card = card.child(head);
+        if live_here && !open {
+            if let Some(pill) = live_thought_pill(s, t, key) {
+                card = card.child(pill);
+            }
+        }
+    }
     if !line_skin {
         card = card.radius(12.0).clip_rounded(12.0).fill(th.card()).border(1.0, th.hairline());
     }
     if matches!(style, awui_client::ToolStyle::Zen) {
         card = card.pl(13.0).child(el().absolute(2.0, 0.0).w(1.0).h_full().fill(th.hairline()));
     }
-    card = card.child(fold_body(s, key, open, None, || steps_body(s, t, p, steps, key, line_skin)));
+    card = card.child(fold_body(s, key, open || single, None, || steps_body(s, t, p, steps, key, line_skin)));
     card
+}
+
+/// A fold's openness: opened through the open set, shut only through its `-shut` marker, and
+/// otherwise following its default — a live fold starts open (the web's `open` follows
+/// `turn.live` until touched), a settled one starts shut.
+fn fold_open(s: &State, key: &str, live_default: bool) -> bool {
+    s.is_open(key) || (live_default && !s.is_open(&format!("{key}-shut")))
+}
+
+/// The shut live fold's one-line thought (`process-thought`): the newest thinking's first
+/// sentence under the head, so a closed card still says what the run is turning over.
+fn live_thought_pill(s: &State, t: &Turn, key: &str) -> Option<El> {
+    let th = &s.theme;
+    let thought = s.source.iter().find(|web| web.id == t.id).and_then(awui_view::turns::latest_thought)?;
+    Some(
+        row()
+            .key(format!("{key}-thought"))
+            .w_full()
+            .px(10.0)
+            .pb(8.0)
+            .gap(6.0)
+            .center_y()
+            .child(icon("spark", icons::SPARK, 12.0, th.thinking))
+            .child(text("Thought").font(rune::TextStyle::new(13.0, 500.0).lh(19.5).mono()).color(th.text_2))
+            .child(text(thought).font(theme::small()).color(th.muted).truncate().min_w(0.0).grow(1.0)),
+    )
 }
 
 /// A fold's steps: a run can hold hundreds of calls; mount its tail until the person asks for all
@@ -326,7 +390,8 @@ fn kind_stack(s: &State, t: &Turn, p: &Process) -> El {
     use awui_view::tool_kinds::{icon_stack, monogram, server_hue, tool_kinds, ToolKindChip};
     let th = &s.theme;
     let chips = match s.source.iter().find(|web| web.id == t.id) {
-        Some(web) => tool_kinds(&[web.process.as_slice(), web.work_after.as_slice()].concat()),
+        // The stack is this fold's own kinds; work after the answer has its own card and stack.
+        Some(web) => tool_kinds(&web.process),
         None => p.kinds().into_iter().map(|kind| {
             let category = match kind {
                 Kind::Read => "read", Kind::Search => "search", Kind::Web => "web", Kind::Edit => "edit", Kind::Write => "write",

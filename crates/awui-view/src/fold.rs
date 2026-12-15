@@ -250,9 +250,15 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
     let ended: Option<u64> = web.and_then(|turn| turn.ended_at).map(|at| at as u64)
         .or_else(|| rest.iter().filter_map(|item| timestamp(item, "endedAt").or_else(|| timestamp(item, "at"))).max());
     let seconds = started.and_then(|start| ended.map(|end| end.saturating_sub(start) as f64 / 1000.0)).unwrap_or(0.0);
-    let process_label = |steps: &[Step]| {
-        let waiting = steps.iter().any(|step| matches!(step, Step::Waiting { .. }));
-        if running && waiting { "Waiting for you".to_string() } else if running { "Working".to_string() } else { format!("Worked for {}", duration(seconds * 1000.0)) }
+    let process_label = |_steps: &[Step]| {
+        // A live fold's head is the working phase the web words it by (`working-phase.ts`):
+        // a waiting request, a running call's sentence, a streaming thought, else "Working".
+        // The phase's 600 ms hold is a drawing-clock concern, not the fold's.
+        if running {
+            web.map_or_else(|| "Working".to_string(), |turn| crate::working_phase::working_phase(turn, workspace))
+        } else {
+            format!("Worked for {}", duration(seconds * 1000.0))
+        }
     };
     let process = (!compact.is_empty()).then(|| Process { id: format!("process-{id}-{index}"), label: process_label(&compact), steps: compact, live: running });
     // The after-answer fold is a last stretch: the web gives it no duration word once settled,
@@ -1268,6 +1274,31 @@ mod tests {
         assert_eq!(notices[0].budget_bot.as_deref(), Some("bot-7"));
         assert_eq!(compaction_title(notices[0]), "Compacted conversation automatically");
         assert!(!is_compaction_notice(notices[1]), "a warning is never the divider, whatever it says");
+    }
+
+    #[test]
+    fn a_live_folds_label_is_the_working_phase_not_a_plain_working() {
+        let reading = fold(&json!({
+            "status": "running", "title": "live",
+            "items": [
+                {"kind":"user","id":"u1","text":"go","at":1000},
+                {"kind":"tool","id":"t1","name":"read","category":"read","status":"running","args":"{}","paths":["src/cache.ts"],"summary":"src/cache.ts","toolKind":"read","truncated":false,"output":"","at":1100}
+            ]}));
+        assert_eq!(reading.turns[0].process.as_ref().expect("live process").label, "Reading src/cache.ts");
+        let thinking = fold(&json!({
+            "status": "running", "title": "live",
+            "items": [
+                {"kind":"user","id":"u1","text":"go","at":1000},
+                {"kind":"assistant","id":"a1","text":"","thinking":"considering the cache","streaming":true,"at":1100}
+            ]}));
+        assert_eq!(thinking.turns[0].process.as_ref().expect("live process").label, "Thinking");
+        let waiting = fold(&json!({
+            "status": "running", "title": "live",
+            "items": [
+                {"kind":"user","id":"u1","text":"go","at":1000},
+                {"kind":"request","id":"r1","at":1100,"request":{"id":"r1","kind":"confirm","title":"Allow reading the cache","message":"The agent wants to read."}}
+            ]}));
+        assert_eq!(waiting.turns[0].process.as_ref().expect("live process").label, "Waiting for you");
     }
 
     #[test]
