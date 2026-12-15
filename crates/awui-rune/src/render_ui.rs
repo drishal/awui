@@ -334,22 +334,32 @@ pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
             .expanded(pin_open);
         tools = tools.child(crate::ripple::on(pin, &format!("render-pin-{}", render.id), 8.0, t.text, 0.12));
     }
-    tools = tools.child(el().grow(1.0));
+    // On a phone column the tools pack left with no spacer and no dimensions, and Open
+    // shrinks to its glyph (its name stays the accessible label): nothing is cut at the
+    // card's right inset and no label ellipsises mid-word.
+    let narrow_tools = crate::ui::window_width() < 500.0;
+    if !narrow_tools {
+        tools = tools.child(el().grow(1.0));
+    }
     if let Some(shot) = shot {
-        // The capture's dimensions are meta, not an action: on a phone column they give way
-        // first, so Refresh, Pin page and Open in browser keep their row.
-        if crate::ui::window_width() >= 500.0 {
+        if !narrow_tools {
             tools = tools.child(text(format!("{} × {}", shot.width, shot.height)).font(theme::label()).color(t.muted));
         }
         let base = s.session.as_ref().filter(|session| session.chat_id == chat_id).map(|session| session.base.trim_end_matches('/')).unwrap_or("");
         let open = PaneAction::Open { url: format!("{base}/api/images/{}", shot.image_id) };
-        let b = Button::new("Open in browser")
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .on_press(move |st: &mut State, tx: &mut rune::Tx| open.clone().run(st, tx))
-            .build(&s.kit)
-            .key(format!("render-open-{}", render.id));
-        tools = tools.child(crate::ripple::on(b, &format!("render-open-{}", render.id), 8.0, t.text, 0.12));
+        if narrow_tools {
+            let b = crate::ui::icon_button(format!("render-open-{}", render.id), icons::NEW_TAB, "Open in browser", t.muted, t)
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| open.clone().run(st, tx));
+            tools = tools.child(crate::ripple::on(b, &format!("render-open-{}", render.id), 8.0, t.text, 0.12));
+        } else {
+            let b = Button::new("Open in browser")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| open.clone().run(st, tx))
+                .build(&s.kit)
+                .key(format!("render-open-{}", render.id));
+            tools = tools.child(crate::ripple::on(b, &format!("render-open-{}", render.id), 8.0, t.text, 0.12));
+        }
     }
     column = column.child(tools);
     if pin_open && !targets.is_empty() {
@@ -685,6 +695,12 @@ mod tests {
             assert!(el.rect[0] >= preview.rect[0] && el.rect[0] + el.rect[2] <= preview.rect[0] + preview.rect[2] + 0.5, "{key} at {:?} leaves the card {:?}", el.rect, preview.rect);
         }
         assert!(!elements.iter().any(|e| e.text.as_deref() == Some("640 × 400")), "the dimensions give way at phone width");
+        // Open shrinks to its glyph on the phone: no worded button to clip at the inset, and
+        // the tools pack left instead of spacing across the row.
+        let open_el = elements.iter().find(|e| e.key.as_deref() == Some("render-open-page-a")).expect("the open control");
+        assert_eq!(open_el.label.as_deref(), Some("Open in browser"), "its accessible name keeps the words");
+        assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Open in browser")), "no worded label to cut mid-word");
+        assert!(open_el.rect[0] + open_el.rect[2] < preview.rect[0] + preview.rect[2] - 60.0, "the tools pack left: {:?} in {:?}", open_el.rect, preview.rect);
     }
 
     #[test]
