@@ -975,6 +975,8 @@ pub fn build_app(
         .route("/api/presence", post(presence))
         .route("/api/render", post(render_document))
         .route("/api/render/action", post(crate::render_routes::action))
+        .route("/api/render/call", post(crate::render_call::call))
+        .route("/api/render/tools", get(crate::render_call::tools))
         .route("/api/render/{id}", post(render_document))
         .route("/api/chats/{id}/messages", post(crate::computers::remote_chats::send_message))
         .route("/api/chats/{id}/fork",post(fork_chat))
