@@ -76,6 +76,26 @@ pub fn acp_test(id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/a
 pub fn theme() -> Req { Req::get("/api/theme") }
 /// The read-only base16/base24 library, shared with the web's theme chooser.
 pub fn themes() -> Req { Req::get("/api/themes") }
+/// POST an uploaded `.yml` (ThemeLibrary's Upload; `id` only for Undo's restore under the same id).
+pub fn theme_create_yaml(yaml: &str, id: Option<&str>) -> Result<Req, ApiError> {
+    let mut body = json!({ "yaml": yaml });
+    if let Some(id) = id { body["id"] = json!(id); }
+    Req::json(Method::Post, "/api/themes", &body)
+}
+/// POST a scheme the caller built (Duplicate's copy; `id` only for Undo's restore under the same id).
+pub fn theme_create_scheme(scheme: &crate::theme_list::ThemeSchemeInput, id: Option<&str>) -> Result<Req, ApiError> {
+    let mut body = serde_json::to_value(scheme).map_err(|error| ApiError::Decode(format!("request could not be encoded: {error}")))?;
+    if let Some(id) = id { body["id"] = json!(id); }
+    Req::json(Method::Post, "/api/themes", &body)
+}
+/// PUT the edited scheme; the id (its file name) stays.
+pub fn theme_update(id: &str, scheme: &crate::theme_list::ThemeSchemeInput) -> Result<Req, ApiError> {
+    Req::json(Method::Put, format!("/api/themes/{}", path_segment(id)), scheme)
+}
+/// DELETE one library file; the answer carries its YAML for Undo.
+pub fn theme_delete(id: &str) -> Req { Req::delete(format!("/api/themes/{}", path_segment(id))) }
+/// Export one library file as its normalized YAML text.
+pub fn theme_file(id: &str) -> Req { Req::get(format!("/api/themes/{}/file", path_segment(id))) }
 pub fn open_workspace(path: &str) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/workspaces/open", &json!({ "path": path })) }
 /// Folder names and allowed roots, through the server's confinement, never a local directory walk.
 pub fn browse_workspaces(path: Option<&str>) -> Req {
