@@ -237,9 +237,9 @@ pub fn rich() -> Turn {
 /// The checklist the status stack's Todos row holds.
 pub fn todos() -> Vec<Todo> {
     vec![
-        Todo { text: "Normalize each harness's diff".into(), done: true },
-        Todo { text: "Ship the diff view".into(), done: false },
-        Todo { text: "Tidy the tool cards".into(), done: false },
+        Todo { phase: None, text: "Normalize each harness's diff".into(), status: "completed".into(), done: true },
+        Todo { phase: None, text: "Ship the diff view".into(), status: "in_progress".into(), done: false },
+        Todo { phase: None, text: "Tidy the tool cards".into(), status: "pending".into(), done: false },
     ]
 }
 

@@ -607,7 +607,7 @@ fn read_todos(value: &Value) -> Vec<Todo> {
     value.as_array().into_iter().flatten().take(MAX_TODOS).filter_map(|entry| {
         let text = ["text", "content", "task"].iter().find_map(|key| entry.get(*key).and_then(Value::as_str)).filter(|text| !text.trim().is_empty())?;
         let status = entry.get("status").and_then(Value::as_str).unwrap_or_else(|| if entry.get("done").and_then(Value::as_bool).unwrap_or(false) { "completed" } else { "pending" });
-        Some(Todo { text: cut(text, MAX_THOUGHT), done: is_done(status) })
+        Some(Todo { phase: entry.get("phase").and_then(Value::as_str).map(str::trim).filter(|phase| !phase.is_empty()).map(str::to_string), text: cut(text, MAX_THOUGHT), status: status.to_string(), done: is_done(status) })
     }).collect()
 }
 

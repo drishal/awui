@@ -257,8 +257,37 @@ pub fn panel_stack(s: &State) -> Option<El> {
 
 /// How many things the stack holds (queued prompts, todos, the recap), or `None` when it has nothing to show or hide.
 fn status_count(s: &State) -> Option<usize> {
-    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + usize::from(!crate::chain_ui::steps(s).is_empty());
+    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!shown_background(s).is_empty()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + usize::from(!crate::chain_ui::steps(s).is_empty());
     (n > 0).then_some(n)
+}
+
+/// The web's phone shelf (`StatusStack.tsx`: `(max-width: 600px)`): cards start shut there.
+fn phone_stack() -> bool {
+    crate::ui::window_width() <= 600.0
+}
+
+/// A stack group's openness: picked open, or its default (`awui_view::status_stack`) until the
+/// person picks it shut — the `-shut` marker in the open set, as a live process fold does.
+fn group_open(s: &State, key: &str, default: bool) -> bool {
+    s.is_open(key) || (default && !s.is_open(&format!("{key}-shut")))
+}
+
+/// Pick a group's other state: open picks it, shut marks it, either way overriding the default.
+fn pick_group(s: &mut State, key: &str, open: bool) {
+    if open {
+        s.open.remove(key);
+        s.open.insert(format!("{key}-shut"));
+    } else {
+        s.open.remove(&format!("{key}-shut"));
+        s.open.insert(key.to_string());
+    }
+}
+
+/// The background jobs to show now, whole (`jobs.ts`'s `shownJobs` over the typed record):
+/// still running, and one that just ended, each as its full view with its widget intact.
+fn shown_background(s: &State) -> Vec<awui_view::jobs::JobView> {
+    let all = awui_view::jobs::chat_jobs(&s.chat_items);
+    awui_view::jobs::shown_jobs(&all, s.wall_now()).iter().map(awui_view::jobs::job_view).collect()
 }
 
 /// The stack's one hide/show control (`.stack-chip`): a pill centred in the band's solid part, just above the first card.
@@ -317,17 +346,22 @@ fn stack_card(s: &State, t: &Theme, key: &str) -> El {
         .growth(GrowthSpec::default())
 }
 
-/// The cards above the prompt: queued prompts first (they are what happens next), then the recap.
+/// The cards above the prompt, in the web's order (`StatusStack.tsx`): the delegated-run line,
+/// Background's full job cards, the queue, the chain, the Work recap, then Todos.
 fn status_stack(s: &State) -> Option<El> {
     let t = &s.theme;
     let recap = s.recap();
     let chain = crate::chain_ui::steps(s);
-    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() {
+    let background = shown_background(s);
+    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() && background.is_empty() {
         return None;
     }
     let mut stack = col().key("status-stack").w_full().max_w(ui::chat_col(s)).gap(6.0).growth(GrowthSpec::default());
     if let Some(jobs) = &s.jobs {
         stack = stack.child(stack_card(s, t, "jobs-card").child(jobs_row(s, jobs)));
+    }
+    if !background.is_empty() {
+        stack = stack.child(background_card(s, &background));
     }
     if !s.queued.is_empty() {
         let mut card = stack_card(s, t, "queue-card");
@@ -353,11 +387,11 @@ fn status_stack(s: &State) -> Option<El> {
     if !chain.is_empty() {
         stack = stack.child(chain_card(s, &chain));
     }
-    if !s.todos.is_empty() {
-        stack = stack.child(todos_card(s));
-    }
     if let Some(recap) = recap {
         stack = stack.child(recap_card(s, &recap));
+    }
+    if !s.todos.is_empty() {
+        stack = stack.child(todos_card(s));
     }
     Some(stack)
 }
@@ -394,9 +428,10 @@ fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
 /// is the one mono message, its diff counts small after it. A file row opens the file; any other row brings its turn
 /// into view with its run open, where the call it names is.
 fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
+    use awui_view::status_stack::{StackGroup, group_default_open};
     use awui_view::work_recap::EvidenceKind;
     let t = &s.theme;
-    let open = s.is_open("recap");
+    let open = group_open(s, "recap", group_default_open(StackGroup::Recap, phone_stack(), s.working));
     let head = row()
         .key("recap-head")
         .w_full()
@@ -409,7 +444,7 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
         .expanded(open)
         .focusable(true)
         .hover(t.hover())
-        .on_press(|st: &mut State| st.toggle("recap"))
+        .on_press(move |st: &mut State| pick_group(st, "recap", open))
         .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
         // The recap is evidence, not news: its head is quieter than the other groups' (weight 500, muted), as the web's is.
         .child(text("Work recap").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
@@ -483,11 +518,104 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
     card
 }
 
-/// The agent's checklist as one stack row ("Todos 1/3") that opens onto the items, done ones struck through.
-fn todos_card(s: &State) -> El {
+/// The Background group (`StatusStack.tsx`): the head names the group and how much of it runs;
+/// opened, each shown job stands as its full card (`job_ui`), one gap apart.
+fn background_card(s: &State, jobs: &[awui_view::jobs::JobView]) -> El {
+    use awui_view::status_stack::{StackGroup, background_meta, group_default_open};
     let t = &s.theme;
-    let open = s.is_open("todos");
-    let done = s.todos.iter().filter(|x| x.done).count();
+    let default = group_default_open(StackGroup::Background, phone_stack(), s.working);
+    let open = group_open(s, "background", default);
+    let running = jobs.iter().filter(|job| job.status == "running").count();
+    let head = row()
+        .key("background-head")
+        .w_full()
+        .h(34.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .role("button")
+        .label("Background")
+        .expanded(open)
+        .focusable(true)
+        .hover(t.hover())
+        .on_press(move |st: &mut State| pick_group(st, "background", open))
+        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
+        .child(text("Background").font(theme::small()).color(t.text_2))
+        .child(el().grow(1.0))
+        .child(text(background_meta(running)).font(theme::label()).color(t.muted));
+    let mut card = stack_card(s, t, "background-card").child(head);
+    if open {
+        let mut body = col()
+            .key("background-body")
+            .w_full()
+            .px(12.0)
+            .pb(10.0)
+            .gap(6.0)
+            .transition(Transition::opacity())
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        for job in jobs {
+            body = body.child(crate::job_ui::job_card(s, job, crate::job_ui::Variant::Full));
+        }
+        card = card.child(body);
+    }
+    card
+}
+
+/// One todo row's mark (`TodoTree.tsx`'s `TodoIcon`): a check when done; while the chat works an
+/// in-progress task turns, and at rest it wears the clock — started, not running now.
+fn todo_mark(s: &State, status: &str) -> El {
+    let t = &s.theme;
+    let slot = |child: El| el().key("todo-icon").size(18.0, 18.0).center().child(child);
+    if awui_view::todo_tree::is_done(status) {
+        slot(icon("todo-check", icons::CHECK, 13.0, t.ok))
+    } else if awui_view::todo_tree::is_active(status) {
+        if s.working {
+            let rays = icon("todo-running", icons::RAYS, 12.0, t.accent);
+            slot(if s.reduced { rays } else { rays.looping(rune::LoopSpec::rotation(2.6)) })
+        } else {
+            slot(icon("todo-stalled", icons::CLOCK, 13.0, t.muted))
+        }
+    } else {
+        slot(icon("todo-circle", icons::CIRCLE, 13.0, t.muted))
+    }
+}
+
+/// A job chip at a todo row's end (`TodoTree.tsx`'s `JobChip`): the job's id and state word,
+/// carrying that state's ink on a tinted ground.
+fn todo_job_chip(s: &State, job: &awui_view::jobs::ChatJob) -> El {
+    let t = &s.theme;
+    let (word, ink, glyph) = match job.status() {
+        "running" => ("running", t.info, icons::RAYS),
+        "done" => ("done", t.ok, icons::CHECK),
+        "failed" => ("failed", t.danger, icons::X),
+        "stopped" => ("stopped", t.danger, icons::X),
+        other => (other, t.muted, icons::X),
+    };
+    let mark = icon("todo-job-glyph", glyph, 10.0, ink);
+    let mark = if job.status() == "running" && !s.reduced { mark.looping(rune::LoopSpec::rotation(2.6)) } else { mark };
+    row()
+        .key(format!("todo-job-{}", job.id()))
+        .gap(4.0)
+        .center_y()
+        .shrink()
+        .radius(999.0)
+        .clip_rounded(999.0)
+        .help(format!("{}: {}", job.id(), awui_view::jobs::view_title(&awui_view::jobs::job_view(job)).unwrap_or(job.id())))
+        .fill(ink.alpha(0.14))
+        .px(7.0)
+        .py(1.0)
+        .child(mark)
+        .child(text(format!("{} · {}", job.id(), word)).font(theme::mono_small()).color(ink).truncate())
+}
+
+/// The agent's checklist as its phase tree (`TodoTree.tsx`): each phase a head with its progress
+/// ring, numeral, name and done/total, its tasks hanging under it, a task naming a background
+/// job carrying that job's chip. A finished phase folds itself away until picked.
+fn todos_card(s: &State) -> El {
+    use awui_view::status_stack::{StackGroup, group_default_open, phase_default_open};
+    let t = &s.theme;
+    let open = group_open(s, "todos", group_default_open(StackGroup::Todos, phone_stack(), s.working));
+    let done = s.todos.iter().filter(|x| awui_view::todo_tree::is_done(&x.status)).count();
     let head = row()
         .key("todos-head")
         .w_full()
@@ -500,7 +628,7 @@ fn todos_card(s: &State) -> El {
         .expanded(open)
         .focusable(true)
         .hover(t.hover())
-        .on_press(|st: &mut State| st.toggle("todos"))
+        .on_press(move |st: &mut State| pick_group(st, "todos", open))
         .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
         .child(text("Todos").font(theme::small()).color(t.text_2))
         .child(el().grow(1.0))
@@ -512,23 +640,134 @@ fn todos_card(s: &State) -> El {
             .w_full()
             .px(12.0)
             .pb(10.0)
-            .gap(6.0)
+            .gap(2.0)
             .transition(Transition::opacity())
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
-        for (i, todo) in s.todos.iter().enumerate() {
-            body = body.child(
-                row()
-                    .key(format!("todo-{i}"))
-                    .w_full()
-                    .gap(9.0)
-                    .center_y()
-                    .child(icon("box", if todo.done { icons::CHECK } else { icons::CIRCLE }, 13.0, if todo.done { t.ok } else { t.muted }))
-                    .child(text(todo.text.as_str()).font(theme::small()).color(if todo.done { t.muted } else { t.text }).truncate()),
-            );
+        let items: Vec<awui_view::todo_tree::TodoItem> = s.todos.iter().map(|todo| awui_view::todo_tree::TodoItem { phase: todo.phase.clone(), text: todo.text.clone(), status: todo.status.clone() }).collect();
+        let tree = awui_view::todo_tree::todo_tree(&items);
+        let all_jobs = awui_view::jobs::chat_jobs(&s.chat_items);
+        let known: std::collections::HashSet<String> = all_jobs.iter().map(|job| job.id().to_string()).collect();
+        let job_row = |text: &str| -> Vec<El> {
+            awui_view::todo_tree::job_ids_in(text, &known).iter().filter_map(|id| all_jobs.iter().find(|job| job.id() == id)).map(|job| todo_job_chip(s, job)).collect()
+        };
+        let todo_row = |index: usize, item: &awui_view::todo_tree::TodoItem| {
+            let finished = awui_view::todo_tree::is_done(&item.status);
+            let active = awui_view::todo_tree::is_active(&item.status);
+            let ink = if finished { t.muted } else if active { t.text } else { t.text_2 };
+            let font = if active && !finished { TextStyle::new(13.0, 500.0).lh(19.5) } else { theme::small() };
+            let mut r = row()
+                .key(format!("todo-row-{index}"))
+                .w_full()
+                .min_h(26.0)
+                .gap(6.0)
+                .center_y()
+                .child(todo_mark(s, &item.status))
+                .child(text(item.text.clone()).key(format!("todo-text-{index}")).font(font).color(ink).truncate().grow(1.0).min_w(0.0));
+            for chip in job_row(&item.text) {
+                r = r.child(chip);
+            }
+            r
+        };
+        let flat = tree.len() == 1 && tree[0].name.is_none();
+        let mut index = 0usize;
+        for (p, phase) in tree.iter().enumerate() {
+            if flat {
+                for item in &phase.items {
+                    body = body.child(todo_row(index, item));
+                    index += 1;
+                }
+                continue;
+            }
+            let total = phase.items.len();
+            let finished = phase.done == total;
+            let key = format!("todos-phase-{p}");
+            let phase_open = group_open(s, &key, phase_default_open(phase.done, total));
+            let mut head = row()
+                .key(format!("todo-phase-head-{p}"))
+                .w_full()
+                .min_h(26.0)
+                .px(8.0)
+                .gap(7.0)
+                .center_y()
+                .radius(8.0)
+                .role("button")
+                .label(format!("{}, {}/{}", phase.name.as_deref().unwrap_or("Other"), phase.done, total))
+                .expanded(phase_open)
+                .focusable(true)
+                .hover(t.hover())
+                .on_press(move |st: &mut State| pick_group(st, &key.clone(), phase_open))
+                .child(el().key(format!("todo-ring-{p}")).size(14.0, 14.0).radius(7.0).border(2.0, if finished { t.ok } else if phase.active { t.accent } else { t.muted.alpha(0.35) }).fill(if finished { t.ok.alpha(0.2) } else { t.accent.alpha(0.0) }).shrink().center()
+                    .child(if phase.active && !finished { el().key(format!("todo-ring-dot-{p}")).size(4.0, 4.0).radius(2.0).fill(t.accent) } else { el() }));
+            if let Some(numeral) = &phase.numeral {
+                head = head.child(text(numeral.clone()).font(TextStyle::new(13.0, 600.0).lh(19.5)).color(if finished { t.muted } else { t.accent }));
+            }
+            let name_font = TextStyle::new(13.0, 500.0).lh(19.5);
+            head = head.child(text(phase.name.clone().unwrap_or_else(|| "Other".into())).key(format!("todo-phase-name-{p}")).font(name_font).color(if finished { t.muted } else { t.text }).truncate().grow(1.0).min_w(0.0));
+            if tree.len() > 1 {
+                head = head.child(text(format!("{}/{}", phase.done, total)).font(theme::label()).color(t.muted));
+            }
+            head = head.child(el().size(12.0, 12.0).rotate(if phase_open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).motion(theme::SPRING).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)));
+            body = body.child(head);
+            if phase_open {
+                // The branch indent (15 px margin + 11 px padding in the web): the tasks hang
+                // under their phase, past its ring.
+                let mut branch = col().key(format!("todo-branch-{p}")).ml(26.0).pb(1.0).gap(0.0);
+                for item in &phase.items {
+                    branch = branch.child(todo_row(index, item));
+                    index += 1;
+                }
+                body = body.child(branch);
+            } else {
+                index += phase.items.len();
+            }
         }
         card = card.child(body);
     }
     card
+}
+
+/// The still's record (`status-todos` scenes): a working chat whose checklist runs in phases,
+/// one task naming the running background job whose widget the Background group draws whole.
+/// Job timestamps are patched to now, so the shown-jobs window holds whenever the still runs.
+pub fn scene_todos(s: &mut State, working: bool) {
+    let job = serde_json::json!({
+        "id": "bg_1", "kind": "shell", "status": "running", "label": "npm run test:e2e:fast",
+        "title": "Running the e2e suite", "startedAt": 1_700_000_000_000_u64,
+        "widget": {
+            "title": "e2e fast · 12 tests", "stage": "running shard 3",
+            "headline": {"text": "8", "label": "passed"},
+            "blocks": [
+                {"kind": "meter", "label": "tests done", "value": 0.75, "text": "9/12", "tone": "success"},
+                {"kind": "bars", "label": "shards", "items": [{"label": "unit", "value": 3, "text": "3"}, {"label": "e2e", "value": 6, "text": "6"}]},
+                {"kind": "text", "text": "waiting on shard 3"},
+            ],
+        },
+    });
+    let record = serde_json::json!({
+        "status": if working { "running" } else { "idle" }, "title": "Ship the diff view", "pending": [],
+        "items": [
+            {"kind": "user", "id": "u1", "text": "Ship the diff view", "at": 1_700_000_000_000_u64},
+            {"kind": "tool", "id": "call-todos", "name": "todo_write", "category": "other", "args": "{}", "status": "done", "output": "", "truncated": false, "summary": "", "paths": [], "at": 1_700_000_001_000_u64, "endedAt": 1_700_000_002_000_u64,
+             "facts": {"todos": [
+                 {"phase": "Build", "text": "Normalize each harness's diff", "status": "completed"},
+                 {"phase": "Build", "text": "Run the e2e suite as bg_1", "status": "in_progress"},
+                 {"phase": "Ship", "text": "Tag the release", "status": "pending"},
+             ]}},
+            {"kind": "tool", "id": "call-bash", "name": "bash", "category": "command", "args": "{\"command\":\"npm run test:e2e:fast\"}", "status": "done", "output": "Backgrounded as job bg_1.", "truncated": false, "summary": "", "paths": [], "at": 1_700_000_003_000_u64, "endedAt": 1_700_000_004_000_u64, "jobs": [job]},
+            {"kind": "assistant", "id": "a1", "text": "Suite is running in the background.", "at": 1_700_000_005_000_u64},
+        ],
+    });
+    s.load_record(&record.to_string());
+    let started = crate::wall_ms() - 60_000.0;
+    for item in s.chat_items.iter_mut() {
+        if let awui_view::turns::ChatItem::Tool(tool) = item {
+            if let Some(jobs) = tool.extra.get_mut("jobs").and_then(serde_json::Value::as_array_mut) {
+                for job in jobs.iter_mut() {
+                    job["startedAt"] = serde_json::json!(started as u64);
+                }
+            }
+        }
+    }
 }
 
 /// One queued prompt: a clock mark, the text, and (on hover) send-now and remove. The matched key is the
