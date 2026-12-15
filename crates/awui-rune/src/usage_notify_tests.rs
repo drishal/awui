@@ -97,6 +97,24 @@ fn a_top_chat_row_opens_its_chat_and_closes_the_dialog() {
 }
 
 #[test]
+fn settings_shows_the_test_button_only_while_notifications_are_on() {
+    let mut rt = runtime(1280.0, 800.0);
+    rt.update(|s, _tx| {
+        s.settings.open = true;
+        s.settings.section = crate::settings_ui::section_at("device");
+    });
+    settle(&mut rt, 12);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("notify-test")), "no test button while notifications are off");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("When a run finishes, fails, or asks for an answer.")), "the off status words draw");
+    rt.update(|s, _tx| {
+        s.prefs.set_flag("notify", true);
+    });
+    settle(&mut rt, 12);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("notify-test")), "the test button stands beside the switch while on");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("On, even with this window closed.")), "the on status words draw");
+}
+
+#[test]
 fn the_notify_and_chime_flags_gate_what_a_listing_may_say() {
     // Both off (the defaults): no OS note, no chime, whatever arrived.
     let mut rt = runtime(1280.0, 800.0);
