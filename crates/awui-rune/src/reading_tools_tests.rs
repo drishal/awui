@@ -19,6 +19,7 @@ fn turn(id: &str, prompt: &str, answer: &str) -> Turn {
         prompt: prompt.into(),
         time: "9:40".into(),
         process: None,
+        work_after: None,
         answer: answer.into(),
         files: Vec::new(),
         plan: None,

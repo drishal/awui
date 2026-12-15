@@ -851,7 +851,7 @@ impl App {
 
     /// Every process head is a target, including the currently streaming turn.
     fn process_heads(&self) -> Vec<String> {
-        self.folded.as_ref().map(|folded| folded.turns.iter().filter_map(|turn| turn.process.as_ref().map(|process| process.id.clone())).collect()).unwrap_or_default()
+        self.folded.as_ref().map(|folded| folded.turns.iter().flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())).map(|process| process.id.clone()).collect()).unwrap_or_default()
     }
 
     pub fn latest_process(&self) -> Option<String> { self.process_heads().last().cloned() }
@@ -859,7 +859,7 @@ impl App {
     pub fn process_ids(&self) -> Vec<String> {
         let Some(folded) = &self.folded else { return Vec::new() };
         let mut ids = Vec::new();
-        for process in folded.turns.iter().filter_map(|turn| turn.process.as_ref()) {
+        for process in folded.turns.iter().flat_map(|turn| turn.process.iter().chain(turn.work_after.iter())) {
             ids.push(process.id.clone());
             if !self.open.contains(&process.id) { continue; }
             ids.extend(process.steps.iter().filter_map(|step| match step {

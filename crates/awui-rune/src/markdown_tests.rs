@@ -13,7 +13,7 @@ fn markdown_state(answer: &str) -> State {
     s.player.no_stream = true;
     s.turns = vec![crate::model::Turn {
         id: "md".into(), prompt: "Show the Markdown".into(), time: "9:40 am".into(), answer: answer.into(),
-        plan: None, process: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None,
+        plan: None, process: None, work_after: None, running: false, answer_streaming: false, prompt_source: None, answer_error: None,
         ending: None, files: Vec::new(),
     }];
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:9", "md-fixture", serde_json::json!({"chatId":"md-fixture","harnessId":"fake","status":"idle","workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},"items":[],"pending":[],"capabilities":{}})));

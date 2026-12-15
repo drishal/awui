@@ -93,6 +93,21 @@ pub fn process_with_links(process: &Process, open: &HashSet<String>, width: usiz
                     }
                 }
             }
+            Step::Reply { text, .. } => {
+                // A reply between calls reads as prose, not grey process: its lines stand full width.
+                for line in crate::markdown::linked_rows(text, inner, Role::SurfaceText, links) {
+                    let mut content = vec![span(&format!("{branch} "), Role::SurfaceMuted)];
+                    content.extend(line);
+                    out.push((card_row(&fit(content, "", inner), width, None), None));
+                }
+            }
+            Step::Text { text, .. } => {
+                for line in crate::markdown::linked_rows(text, inner.saturating_sub(5), Role::SurfaceMuted, links) {
+                    let mut content = vec![span("   \u{2502} ", Role::SurfaceMuted)];
+                    content.extend(line);
+                    out.push((card_row(&fit(content, "", inner), width, None), None));
+                }
+            }
             Step::Agents { id, title, runs, .. } => {
                 out.push((card_row(&vec![span(&format!("{branch} {} {title}", crate::icons::AGENT.of(icons)), Role::SurfaceMuted)], width, None), Some(id.clone())));
                 for run in runs {

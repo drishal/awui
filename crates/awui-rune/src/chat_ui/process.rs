@@ -16,10 +16,96 @@ use super::tool::tool_row;
 /// The run's card: one head ("Worked for 1s · Used 8 tools"), a chevron that turns with the body's
 /// spring, and when open one row per call, edge to edge, divided by hairlines.
 pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
-    let th = &s.theme;
+    // A turn whose agent wrote back between calls draws in stretches (`SegmentedWork`): each
+    // stretch of work folds, then the reply after it, then the next stretch. Without a reply the
+    // one fold below is the whole run, exactly as before.
+    if p.steps.iter().any(|step| matches!(step, Step::Reply { .. })) {
+        return segmented_card(s, t, p);
+    }
     let key = format!("proc-{}", p.id);
     let open = s.is_open(&key) || p.live;
+    fold_card(s, t, &key, &p.label, &p.steps, p, open, &[key.clone()], None)
+}
 
+/// One stretch of work and the reply that follows it (the web's `WorkSegment`).
+struct Segment<'a> {
+    steps: &'a [Step],
+    reply: Option<&'a Step>,
+}
+
+fn split_segments(steps: &[Step], live: bool) -> Vec<Segment<'_>> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    for (i, step) in steps.iter().enumerate() {
+        if matches!(step, Step::Reply { .. }) {
+            segments.push(Segment { steps: &steps[start..i], reply: Some(step) });
+            start = i + 1;
+        }
+    }
+    if start < steps.len() || segments.is_empty() {
+        segments.push(Segment { steps: &steps[start..], reply: None });
+    } else if live {
+        // The run goes on after its reply: a live stretch with nothing in it yet owns the spinner.
+        segments.push(Segment { steps: &[], reply: None });
+    }
+    segments
+}
+
+fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
+    let key = format!("proc-{}", p.id);
+    let segments = split_segments(&p.steps, p.live);
+    let seg_keys: Vec<String> = segments.iter().enumerate().map(|(n, _)| format!("{key}-seg{n}")).collect();
+    let last = segments.len() - 1;
+    let mut out = col().key(key.clone()).w_full().growth(GrowthSpec::default()).gap(10.0);
+    for (n, segment) in segments.iter().enumerate() {
+        let live_seg = p.live && n == last && segment.reply.is_none();
+        let thought_only = !segment.steps.is_empty() && segment.steps.iter().all(|step| matches!(step, Step::Thought { .. }));
+        if thought_only && !live_seg {
+            // A stretch of thinking alone stands as its rows, unfolded into a card (`process-inline`).
+            let mut rows = col().key(format!("{key}-seg{n}-inline")).w_full().gap(1.0);
+            for step in segment.steps {
+                rows = rows.child(step_row(s, t, p, 0, step));
+            }
+            out = out.child(rows);
+        } else if !segment.steps.is_empty() || live_seg {
+            let open = s.is_open(&seg_keys[n]) || live_seg;
+            // Only the first fold carries the duration; a settled later stretch's head is its counts.
+            let label = if n == 0 || live_seg { p.label.as_str() } else { "" };
+            out = out.child(fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, &seg_keys, Some(n)));
+        }
+        if let Some(Step::Reply { id, text, streaming }) = segment.reply {
+            out = out.child(interim_reply(s, id, text, *streaming));
+        }
+    }
+    out
+}
+
+/// A reply between calls (`InterimReply`): the answer's Markdown, no actions, after its stretch.
+fn interim_reply(s: &State, id: &str, text: &str, streaming: bool) -> El {
+    let index = id.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize)) % 4096;
+    col()
+        .key(format!("interim-{id}"))
+        .w_full()
+        .child(crate::ui::markdown_part(s, index, 250, text, streaming, None))
+}
+
+/// One fold: the head ("Worked for 1s · Used 8 tools" on the first, its counts alone on a later
+/// settled stretch), a chevron that turns with the body's spring, and when open one row per step.
+/// `toggle_keys` are every fold the head moves together (a segmented turn's stretches share one
+/// open state, as the web's do); a lone fold moves only itself.
+#[allow(clippy::too_many_arguments)]
+fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Process, open: bool, toggle_keys: &[String], segment: Option<usize>) -> El {
+    let th = &s.theme;
+    let count = steps.iter().map(|step| match step {
+        Step::Tool(_) => 1,
+        Step::Agents { runs, .. } => runs.len(),
+        _ => 0,
+    }).sum::<usize>();
+    let head_label = if label.is_empty() {
+        format!("Used {} {}", count, if count == 1 { "tool" } else { "tools" })
+    } else {
+        format!("{label}, used {count} {}", if count == 1 { "tool" } else { "tools" })
+    };
     let mut head = row()
         .key(format!("{key}-head"))
         .w_full()
@@ -29,23 +115,31 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         .gap(10.0)
         .center_y()
         .role("button")
-        .label(format!("{}, used {} tools", p.label, p.tool_count()))
+        .label(head_label)
         .expanded(open)
         .focusable(true)
         .hover(th.hover());
     if !p.live {
-        let toggle_key = key.clone();
-        head = head.on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); });
+        let keys = toggle_keys.to_vec();
+        head = head.on_press(move |st: &mut State, _tx: &mut rune::Tx| {
+            let open_all = keys.iter().any(|k| !st.is_open(k));
+            for k in &keys {
+                if open_all { st.open.insert(k.clone()); } else { st.open.remove(k); }
+            }
+        });
     }
     if !open {
-        head = head.child(kind_stack(s, t, p));
+        head = head.child(match segment {
+            None => kind_stack(s, t, p),
+            Some(_) => seg_kind_stack(s, steps),
+        });
     }
-    head = head.child(text(p.label.as_str()).key("label").font(theme::heading()).color(th.text));
-    if p.tool_count() > 0 {
-        head = head.child(text(format!("·  Used {} {}", p.tool_count(), if p.tool_count() == 1 { "tool" } else { "tools" })).key("count").font(theme::small()).color(th.muted));
+    head = head.child(text(label).key("label").font(theme::heading()).color(th.text));
+    if count > 0 {
+        head = head.child(text(format!("·  Used {} {}", count, if count == 1 { "tool" } else { "tools" })).key("count").font(theme::small()).color(th.muted));
     }
     head = head.child(el().key("spacer").grow(1.0));
-    if p.live {
+    if p.live && segment.map_or(true, |n| n >= split_segments(&p.steps, p.live).len() - 1) {
         // The run's one sign of life sits at the head's end, beside the chevron (the rows carry their own).
         head = head.child(working_rays(th, true));
     }
@@ -54,7 +148,7 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     let style = crate::appearance_ui::tool_style(s);
     let line_skin = !matches!(style, awui_client::ToolStyle::Cards);
     let mut card = col()
-        .key(key.clone())
+        .key(key.to_string())
         .w_full()
         .growth(GrowthSpec::default())
         .child(head);
@@ -64,40 +158,104 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     if matches!(style, awui_client::ToolStyle::Zen) {
         card = card.pl(13.0).child(el().absolute(2.0, 0.0).w(1.0).h_full().fill(th.hairline()));
     }
-    card = card.child(fold_body(s, &key, open, None, || {
-        // A run can hold hundreds of calls; mount its tail until the person asks for all of
-        // them, so one open card never lays out a whole run on every frame.
-        let total = p.steps.len();
-        let all_key = format!("{key}-all");
-        let all = s.is_open(&all_key);
-        let start = if total > VISIBLE_STEPS && !all { total - VISIBLE_STEPS } else { 0 };
-        let mut body = col().key(format!("{key}-steps")).w_full().growth(GrowthSpec::default());
-        if start > 0 {
-            let toggle = all_key.clone();
-            let label = format!("Show {start} earlier {}", if start == 1 { "call" } else { "calls" });
-            body = body.child(hairline(th)).child(
-                row().key(format!("{key}-more")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label(label.clone()).focusable(true).hover(th.hover())
-                    .on_press(move |st: &mut State| st.toggle(&toggle))
-                    .child(icon("more", icons::CHEVRON_DOWN, 13.0, th.muted))
-                    .child(text(label).font(theme::label()).color(th.muted)),
-            );
-        }
-        for (i, step) in p.steps.iter().enumerate().skip(start) {
-            if !line_skin { body = body.child(hairline(th)); }
-            body = body.child(step_row(s, t, p, i, step));
-        }
-        if all && total > VISIBLE_STEPS {
-            let toggle = all_key.clone();
-            body = body.child(hairline(th)).child(
-                row().key(format!("{key}-fewer")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label("Show fewer calls").focusable(true).hover(th.hover())
-                    .on_press(move |st: &mut State| st.toggle(&toggle))
-                    .child(icon("fewer", icons::CHEVRON_DOWN, 13.0, th.muted))
-                    .child(text("Show fewer calls").font(theme::label()).color(th.muted)),
-            );
-        }
-        body
-    }));
+    card = card.child(fold_body(s, key, open, None, || steps_body(s, t, p, steps, key, line_skin)));
     card
+}
+
+/// A fold's steps: a run can hold hundreds of calls; mount its tail until the person asks for all
+/// of them, so one open card never lays out a whole run on every frame.
+fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, line_skin: bool) -> El {
+    let th = &s.theme;
+    let total = steps.len();
+    let all_key = format!("{key}-all");
+    let all = s.is_open(&all_key);
+    let start = if total > VISIBLE_STEPS && !all { total - VISIBLE_STEPS } else { 0 };
+    let mut body = col().key(format!("{key}-steps")).w_full().growth(GrowthSpec::default());
+    if start > 0 {
+        let toggle = all_key.clone();
+        let label = format!("Show {start} earlier {}", if start == 1 { "call" } else { "calls" });
+        body = body.child(hairline(th)).child(
+            row().key(format!("{key}-more")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label(label.clone()).focusable(true).hover(th.hover())
+                .on_press(move |st: &mut State| st.toggle(&toggle))
+                .child(icon("more", icons::CHEVRON_DOWN, 13.0, th.muted))
+                .child(text(label).font(theme::label()).color(th.muted)),
+        );
+    }
+    for (i, step) in steps.iter().enumerate().skip(start) {
+        if !line_skin { body = body.child(hairline(th)); }
+        body = body.child(step_row(s, t, p, i, step));
+    }
+    if all && total > VISIBLE_STEPS {
+        let toggle = all_key.clone();
+        body = body.child(hairline(th)).child(
+            row().key(format!("{key}-fewer")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label("Show fewer calls").focusable(true).hover(th.hover())
+                .on_press(move |st: &mut State| st.toggle(&toggle))
+                .child(icon("fewer", icons::CHEVRON_DOWN, 13.0, th.muted))
+                .child(text("Show fewer calls").font(theme::label()).color(th.muted)),
+        );
+    }
+    body
+}
+
+/// A stretch's icon stack from its own steps (the fallback `kind_stack` maps by kind, no record).
+fn seg_kind_stack(s: &State, steps: &[Step]) -> El {
+    use awui_view::tool_kinds::{icon_stack, ToolKindChip};
+    let th = &s.theme;
+    let mut chips: Vec<ToolKindChip> = Vec::new();
+    for step in steps {
+        let kind = match step {
+            Step::Tool(call) => Some(call.kind),
+            Step::Agents { .. } => Some(Kind::Agent),
+            _ => None,
+        };
+        let Some(kind) = kind else { continue };
+        let category = match kind {
+            Kind::Read => "read", Kind::Search => "search", Kind::Web => "web", Kind::Edit => "edit", Kind::Write => "write",
+            Kind::Command | Kind::Test => "command", Kind::Agent => "agent", Kind::Plan | Kind::Script | Kind::Mcp | Kind::Other => "other",
+        };
+        let chip = ToolKindChip { key: format!("{kind:?}"), category: category.into(), server: None, test: (kind == Kind::Test).then_some(true), plan: (kind == Kind::Plan).then_some(true), script: (kind == Kind::Script).then_some(true) };
+        if !chips.iter().any(|c| c.key == chip.key && c.server == chip.server) {
+            chips.push(chip);
+        }
+    }
+    let stack = icon_stack(&chips, 3);
+    let mut out = row().key("kinds").gap(1.0).center_y().transition(rune::Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
+    for (i, chip) in stack.shown.iter().enumerate() {
+        out = out.child(el().key(format!("k{i}")).size(18.0, 20.0).center().child(icon("g", chip_glyph(chip), 14.0, th.muted)));
+    }
+    if stack.more > 0 {
+        out = out.child(text(format!("+{}", stack.more)).key("more").font(rune::TextStyle::new(11.0, 500.0).lh(14.0)).color(th.muted).pl(3.0));
+    }
+    out
+}
+
+/// Prose inside a fold (`process-text`): thought size and ink, under the sentences' column.
+fn process_text(s: &State, id: &str, body: &str) -> El {
+    let th = &s.theme;
+    let style = crate::appearance_ui::markdown_style(s)
+        .text(th.text_2)
+        .body_font(crate::appearance_ui::scale_text(rune::TextStyle::new(13.0, 400.0).lh(21.06), s.appearance.text_scale))
+        .code_block_font(crate::appearance_ui::scale_text(theme::mono(), s.appearance.text_scale))
+        .code_block_text(th.text_2)
+        .plain_code_text(th.text_2);
+    let index = id.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize)) % 4096;
+    col()
+        .key(format!("text-{id}"))
+        .w_full()
+        .pl(30.0)
+        .pt(2.0)
+        .pb(4.0)
+        .child(crate::ui::markdown_part_styled(
+            s,
+            index,
+            251,
+            body,
+            false,
+            None,
+            &style,
+            crate::appearance_ui::scale_text(rune::TextStyle::new(13.0, 400.0).lh(21.06), s.appearance.text_scale),
+            th.text_2,
+        ))
 }
 
 /// An open run mounts at most this many step rows until asked for the rest.
@@ -210,5 +368,9 @@ fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
         Step::Agents { id, title, runs, .. } => agents_block(s, id, title, runs),
         Step::Waiting { id, text: body } => waiting_row(s, id, body),
         Step::Settled { id, text: body, approved } => settled_row(s, id, body, *approved, i),
+        // A reply is drawn by the segmented card between its stretches; one reaching a single
+        // fold (it cannot today) still reads as a reply, never as a thought.
+        Step::Reply { id, text, streaming } => interim_reply(s, id, text, *streaming),
+        Step::Text { id, text } => process_text(s, id, text),
     }
 }

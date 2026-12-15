@@ -143,6 +143,9 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         None => last_answer(rest),
     };
     let mut steps = Vec::new();
+    // Work after the answer folds below it, not above (`turns.ts` `workAfter`): items past the
+    // answer keep their own steps, and their prose is process text, never an interim reply.
+    let mut after_steps = Vec::new();
     // Thought/reply step ids derive from the item id, which a turn's assistant blocks can
     // share; occurrence suffixes keep each row's open state its own (see unique_thought_id).
     let mut thought_counts: HashMap<String, usize> = HashMap::new();
@@ -153,24 +156,33 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
     let latest_plan_item = rest.iter().filter(|item| kind_of(item) == "tool" && status_of(item) != Status::Failed).rev().find(|item| tool_plan(item).is_some()).cloned();
 
     for (at, item) in rest.iter().enumerate() {
+        let after_answer = answer_at.is_some_and(|answer| at > answer);
+        let list = if after_answer { &mut after_steps } else { &mut steps };
         match kind_of(item) {
             "tool" => {
                 if Some(item.clone()) == latest_plan_item {
                     plan = tool_plan(item);
                 }
                 if let Some(subagents) = item.get("subagents").filter(|value| value.get("runs").is_some()) {
-                    steps.push(agents_step(item, subagents));
+                    list.push(agents_step(item, subagents));
                 } else if !tool_kind(item).0.eq_ignore_ascii_case("plan") || plan.is_none() {
-                    steps.push(Step::Tool(tool_call(item, workspace)));
+                    list.push(Step::Tool(tool_call(item, workspace)));
                 }
                 change_files(item, &mut files, &mut totals, &mut shared);
                 for job in jobs_of(item) { jobs.push(job); }
             }
-            "thinking" => push_thought(&mut steps, item, string_at(item, "text"), item.get("streaming").and_then(Value::as_bool).unwrap_or(false), &mut thought_counts),
+            "thinking" => push_thought(list, item, string_at(item, "text"), item.get("streaming").and_then(Value::as_bool).unwrap_or(false), &mut thought_counts),
             "assistant" => {
-                push_thought(&mut steps, item, string_at(item, "thinking"), item.get("streaming").and_then(Value::as_bool).unwrap_or(false) && !visible(string_at(item, "text")), &mut thought_counts);
+                push_thought(list, item, string_at(item, "thinking"), item.get("streaming").and_then(Value::as_bool).unwrap_or(false) && !visible(string_at(item, "text")), &mut thought_counts);
                 if Some(at) != answer_at && visible(string_at(item, "text")) {
-                    steps.push(Step::Thought { id: unique_thought_id(&mut thought_counts, format!("{}-reply", text_at(item, "id"))), text: bounded(string_at(item, "text"), MAX_THOUGHT), took: None, streaming: false });
+                    // Before the answer a reply to the user closes its work stretch (`InterimReply`);
+                    // after it the prose belongs to the fold below as grey process text. Either way its
+                    // own thought already stands above it, in the stretch it closes.
+                    if after_answer {
+                        list.push(Step::Text { id: unique_thought_id(&mut thought_counts, format!("{}-text", text_at(item, "id"))), text: bounded(string_at(item, "text"), MAX_THOUGHT) });
+                    } else {
+                        list.push(Step::Reply { id: unique_thought_id(&mut thought_counts, format!("{}-reply", text_at(item, "id"))), text: bounded(string_at(item, "text"), MAX_THOUGHT), streaming: item.get("streaming").and_then(Value::as_bool).unwrap_or(false) });
+                    }
                 }
             }
             "request" => {
@@ -178,10 +190,10 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
                 if let Some(request) = item.get("request").filter(|_| item.get("outcome").is_none_or(Value::is_null)) {
                     let what = if string_at(request, "kind") == "confirm" || request.get("options").is_none() { "Approval" } else { "Question" };
                     let detail = Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("");
-                    steps.push(Step::Waiting { id: text_at(item, "id").to_string(), text: format!("{what} · {detail}") });
+                    list.push(Step::Waiting { id: text_at(item, "id").to_string(), text: format!("{what} · {detail}") });
                 } else if let Some(request) = item.get("request") {
                     let approved = item.get("outcome").and_then(Value::as_str).map(|outcome| outcome.to_ascii_lowercase().contains("approv")).unwrap_or(false);
-                    steps.push(Step::Settled { id: text_at(item, "id").to_string(), text: format!("{}: {}", if approved { "Approved" } else { "Answered" }, Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("")), approved });
+                    list.push(Step::Settled { id: text_at(item, "id").to_string(), text: format!("{}: {}", if approved { "Approved" } else { "Answered" }, Some(subject(request)).filter(|text| !text.is_empty()).or_else(|| request.get("title").and_then(Value::as_str)).unwrap_or("")), approved });
                 }
             }
             _ => {}
@@ -193,34 +205,26 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         }
     }
 
-    // Compact successive plan updates as the web fold does, retaining the newest id and state.
-    let mut compact = Vec::new();
-    for step in steps {
-        if let Some(Step::Tool(last)) = compact.last_mut()
-            && is_plan(last) && matches!(&step, Step::Tool(next) if is_plan(next)) {
-            *last = match step { Step::Tool(call) => call, _ => unreachable!() };
-            continue;
-        }
-        compact.push(step);
-    }
+    let compact = compact_plans(steps);
+    let compact_after = compact_plans(after_steps);
 
     // The web's clock (notices never stretch a turn) when it has one, else the items' own.
     let started: Option<u64> = web.and_then(|turn| turn.started_at).map(|at| at as u64)
         .or_else(|| prompt.and_then(|item| timestamp(item, "at")).or_else(|| rest.iter().find_map(|item| timestamp(item, "at"))));
     let ended: Option<u64> = web.and_then(|turn| turn.ended_at).map(|at| at as u64)
         .or_else(|| rest.iter().filter_map(|item| timestamp(item, "endedAt").or_else(|| timestamp(item, "at"))).max());
-    let process = if compact.is_empty() {
-        None
-    } else {
-        let seconds = started.and_then(|start| ended.map(|end| end.saturating_sub(start) as f64 / 1000.0)).unwrap_or(0.0);
-        let waiting = compact.iter().any(|step| matches!(step, Step::Waiting { .. }));
-        Some(Process {
-            id: format!("process-{id}-{index}"),
-            label: if running && waiting { "Waiting for you".to_string() } else if running { "Working".to_string() } else { format!("Worked for {}", duration(seconds * 1000.0)) },
-            steps: compact,
-            live: running,
-        })
+    let seconds = started.and_then(|start| ended.map(|end| end.saturating_sub(start) as f64 / 1000.0)).unwrap_or(0.0);
+    let process_label = |steps: &[Step]| {
+        let waiting = steps.iter().any(|step| matches!(step, Step::Waiting { .. }));
+        if running && waiting { "Waiting for you".to_string() } else if running { "Working".to_string() } else { format!("Worked for {}", duration(seconds * 1000.0)) }
     };
+    let process = (!compact.is_empty()).then(|| Process { id: format!("process-{id}-{index}"), label: process_label(&compact), steps: compact, live: running });
+    // The after-answer fold is a last stretch: the web gives it no duration word once settled,
+    // only its counts; while the run goes it carries the live phase like any last fold.
+    let work_after = (!compact_after.is_empty()).then(|| {
+        let label = if running { process_label(&compact_after) } else { String::new() };
+        Process { id: format!("process-{id}-{index}-after"), label, steps: compact_after, live: running }
+    });
     let answer_item = answer_at.and_then(|at| rest.get(at));
     let answer_streaming = answer_item.and_then(|item| item.get("streaming")).and_then(Value::as_bool).unwrap_or(false);
     let answer = answer_item.map(|item| {
@@ -235,6 +239,7 @@ fn fold_turn(id: String, group: &[Value], index: usize, running: bool, web: Opti
         prompt_source: prompt.and_then(|item| item.get("source")).and_then(Value::as_str).filter(|source| !source.is_empty()).map(str::to_string),
         time: prompt.map(clock).unwrap_or_default(),
         process,
+        work_after,
         answer,
         files: files.into_iter().map(|mut file| {
             if shared.contains(&format!("{}{}", file.dir, file.name)) {
@@ -874,6 +879,20 @@ fn match_kind(declared: &str, category: &str, name: &str) -> Kind {
 
 fn is_plan(call: &ToolCall) -> bool { call.kind == Kind::Plan }
 
+/// Compact successive plan updates as the web fold does, retaining the newest id and state.
+fn compact_plans(steps: Vec<Step>) -> Vec<Step> {
+    let mut compact = Vec::new();
+    for step in steps {
+        if let Some(Step::Tool(last)) = compact.last_mut()
+            && is_plan(last) && matches!(&step, Step::Tool(next) if is_plan(next)) {
+            *last = match step { Step::Tool(call) => call, _ => unreachable!() };
+            continue;
+        }
+        compact.push(step);
+    }
+    compact
+}
+
 
 
 fn status_of(item: &Value) -> Status {
@@ -1327,7 +1346,7 @@ mod tests {
         assert_eq!(diff.turns[0].process.as_ref().unwrap().tools().next().unwrap().diff.len(), MAX_DIFF_ROWS + 1);
         let chatting = interleaved();
         let steps = &chatting.turns[0].process.as_ref().unwrap().steps;
-        assert!(steps.iter().any(|step| matches!(step, Step::Thought { text, .. } if text == "this is reply block 1")));
+        assert!(steps.iter().any(|step| matches!(step, Step::Reply { text, .. } if text == "this is reply block 1")), "interim prose is a reply step, not a thought: {steps:?}");
     }
 
 
@@ -1369,6 +1388,34 @@ mod tests {
         assert!(!call.target.starts_with(&"a".repeat(80)), "oversized args fall back to the bounded summary rather than panicking at a JSON boundary");
         assert_eq!(afterreply().turns[0].answer, "The answer comes first.\n\nThen the agent keeps working.\n");
         assert_eq!(interleaved().turns[0].answer, "Echo: interleaved\n\n- line 1 with **markdown**\n");
+    }
+
+    #[test]
+    fn a_reply_between_calls_splits_the_work_and_work_after_the_answer_folds_below_it() {
+        let folded = fold(&json!({"items":[
+            {"id":"u","kind":"user","text":"do it in two parts"},
+            {"id":"t1","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["a.ts"]},
+            {"id":"a1","kind":"assistant","text":"First part done, now the second.","thinking":"plan the second part","streaming":false},
+            {"id":"t2","kind":"tool","name":"bash","category":"command","status":"done","args":"{}","summary":"make it so"},
+            {"id":"a2","kind":"assistant","text":"All done.\n\nBoth parts are complete now.","thinking":"","streaming":false},
+            {"id":"t3","kind":"tool","name":"read","category":"read","status":"done","args":"{}","paths":["b.ts"]}
+        ],"status":"idle","title":""}));
+        let turn = &folded.turns[0];
+        assert_eq!(turn.answer, "All done.\n\nBoth parts are complete now.\n");
+        let steps = &turn.process.as_ref().expect("process").steps;
+        let shapes: Vec<&str> = steps.iter().map(|step| match step {
+            Step::Tool(_) => "tool",
+            Step::Thought { .. } => "thought",
+            Step::Reply { .. } => "reply",
+            Step::Text { .. } => "text",
+            Step::Agents { .. } => "agents",
+            Step::Waiting { .. } => "waiting",
+            Step::Settled { .. } => "settled",
+        }).collect();
+        assert_eq!(shapes, ["tool", "thought", "reply", "tool"], "the reply's own thought closes its stretch: {steps:?}");
+        let after = &turn.work_after.as_ref().expect("work after").steps;
+        assert_eq!(after.len(), 1, "the read after the answer folds below it: {after:?}");
+        assert!(matches!(&after[0], Step::Tool(_)));
     }
 
     #[test]

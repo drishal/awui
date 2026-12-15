@@ -16,6 +16,7 @@ fn state() -> State {
         answer: "```bash\nprintf 'code block proof'\n```\n\n```rust\nfn main() {}\nlet x = 1;\n}\n```\n".into(),
         plan: None,
         process: None,
+        work_after: None,
         running: false,
         answer_streaming: false,
         prompt_source: None,

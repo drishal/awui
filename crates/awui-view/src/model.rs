@@ -221,6 +221,12 @@ pub enum Step {
     /// duration in words (`Thought · 2s`), present only past the web's 1.5 s floor; a streaming thought
     /// titles itself "Thinking" and carries no duration (`Conversation.tsx` `ThoughtRow`).
     Thought { id: String, text: String, took: Option<String>, streaming: bool },
+    /// A reply the agent wrote to the user between calls (`Conversation.tsx` `InterimReply`): the
+    /// answer's look, no actions. It closes the work stretch before it; the next stretch is a new fold.
+    Reply { id: String, text: String, streaming: bool },
+    /// Prose inside the work after the answer: grey process text at thought size, not a reply
+    /// (`Conversation.tsx` `process-text`).
+    Text { id: String, text: String },
     /// A request still waiting on the person: an amber dot and what it asks ("Approval · read").
     Waiting { id: String, text: String },
     /// A request that was settled inside the run ("Approved: read README.md").
@@ -314,6 +320,9 @@ pub struct Turn {
     pub prompt_source: Option<String>,
     pub time: String,
     pub process: Option<Process>,
+    /// The work after the answer, folded below it (`turns.ts` `workAfter`); `None` when the agent
+    /// called nothing after writing its reply.
+    pub work_after: Option<Process>,
     /// The answer as Markdown; it streams in, so it can be unfinished.
     pub answer: String,
     pub files: Vec<FileChange>,
