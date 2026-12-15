@@ -180,14 +180,17 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
             // 1-9 pick an option while the card holds focus (the web's card `onKeyDown`); typing elsewhere is untouched.
             let (key_id, options) = (id.clone(), choices.clone());
             let mut list = col().key("choice-list").w_full().gap(4.0).pt(4.0).on_key(move |st: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                if k.mods.ctrl || k.mods.cmd || k.mods.alt { return false; }
                 let rune::Key::Text(typed) = &k.key else { return false };
-                let Some(option) = typed.parse::<usize>().ok().filter(|n| (1..=9).contains(n)).and_then(|n| options.get(n - 1)) else { return false };
+                let Some(option) = awui_view::questions::digit_choice(typed, options.len()).and_then(|n| options.get(n)) else { return false };
                 st.fold_answer_with(&key_id, crate::session::Answer::Choice(option.clone()));
                 st.answer_request(&key_id, crate::session::Answer::Choice(option.clone()));
                 true
             });
-            for (i, c) in awui_view::questions::choices_of(&request).into_iter().enumerate() {
-                list = list.child(choice_row(th, &id, i, c));
+            let all = awui_view::questions::choices_of(&request);
+            let count = all.len();
+            for (i, c) in all.into_iter().enumerate() {
+                list = list.child(choice_row(th, &id, i, count, c));
             }
             // The card's foot: its key hints, then the way out of the question without an answer.
             col().w_full().child(list).child(crate::request_ui::question_foot(s, r))
@@ -264,7 +267,7 @@ fn decision_key(at: usize) -> impl Fn(&mut State, &rune::KeyEvent, &mut rune::Tx
 /// One option as the web's `.choice` draws it: a numbered key tile (1-9 pick it), the label in 14/600 with a
 /// "Recommended" pill, and the option's description under it. The recommended row wears the accent's edge and wash
 /// so the eye lands there first; "Other (type your own)" reads quieter, since it asks for more rather than answering.
-fn choice_row(th: &Theme, request_id: &str, i: usize, c: awui_view::questions::Choice) -> El {
+fn choice_row(th: &Theme, request_id: &str, i: usize, count: usize, c: awui_view::questions::Choice) -> El {
     let ink = if c.recommended { th.accent } else { th.muted };
     let key = el()
         .size(20.0, 20.0)
@@ -304,7 +307,21 @@ fn choice_row(th: &Theme, request_id: &str, i: usize, c: awui_view::questions::C
         .hover(th.hover())
         .motion(theme::PRESS)
         .press_scale(0.99)
-        .on_press(move |st: &mut State| st.answer_request(&id, crate::session::Answer::Choice(value.clone())))
+        // Picking a row folds the card first, as every other way of answering does; the fold's line
+        // is the record of the pick while the card sinks away.
+        .on_press({ let id = id.clone(); move |st: &mut State| {
+            st.fold_answer_with(&id, crate::session::Answer::Choice(value.clone()));
+            st.answer_request(&id, crate::session::Answer::Choice(value.clone()));
+        }})
+        // ↑↓ walk the rows with wrap (`ChoiceList`'s roving focus); the recommended row holds the
+        // focus on arrival, moved there by `request_ui::focus_front`.
+        .on_key(move |_st: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+            if k.mods.ctrl || k.mods.cmd || k.mods.alt { return false; }
+            let dir = match k.key { rune::Key::Down => 1, rune::Key::Up => -1, _ => return false };
+            let Some(next) = awui_view::questions::choice_step(Some(i), dir, count) else { return false; };
+            tx.focus(format!("choice-{next}"), true);
+            true
+        })
         .child(key)
         .child(body)
 }

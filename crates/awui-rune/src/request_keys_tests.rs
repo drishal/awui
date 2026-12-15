@@ -82,6 +82,60 @@ fn arrows_walk_between_deny_and_approve_from_the_autofocused_approve() {
     assert_eq!(focused_key(&rt).as_deref(), Some("btn-deny"));
 }
 
+fn question_state() -> State {
+    let mut s = State::new();
+    s.player.no_stream = true;
+    assert!(s.load_fixture("quiz"), "quiz fixture loads");
+    s
+}
+
+fn pressed(rt: &mut Runtime<State>, k: Key) {
+    rt.key(key(k));
+    settle(rt);
+}
+
+#[test]
+fn arrows_walk_the_choices_with_wrap_from_the_recommended_row() {
+    let mut rt = runtime(question_state());
+    // The recommended choice (the first row here) holds the focus when the card arrives.
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-0"), "the recommended choice takes focus");
+    pressed(&mut rt, Key::Down);
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-1"));
+    pressed(&mut rt, Key::Down);
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-2"));
+    pressed(&mut rt, Key::Down);
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-0"), "Down wraps to the first row");
+    pressed(&mut rt, Key::Up);
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-2"), "Up wraps to the last row");
+    // A modified arrow never moves the focus.
+    rt.key(KeyEvent { key: Key::Down, mods: Mods { ctrl: true, ..Default::default() } });
+    settle(&mut rt);
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-2"), "Ctrl+Down keeps the focus");
+}
+
+#[test]
+fn a_digit_answers_and_folds_the_card() {
+    let mut rt = runtime(question_state());
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-0"));
+    // Ctrl+2 names nothing: the card stays.
+    rt.key(KeyEvent { key: Key::Text("2".into()), mods: Mods { ctrl: true, ..Default::default() } });
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("req-q2")), "Ctrl+2 does not answer");
+    // Plain 2 picks GPUI, and the answered card folds to its one quiet line.
+    pressed(&mut rt, Key::Text("2".into()));
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("req-q2")), "the card is answered");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Chose \u{201c}GPUI\u{201d}: Which toolkit should the native client use? (1/2)")), "the fold names the pick: {:?}", rt.elements().iter().filter_map(|e| e.text.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn clicking_a_choice_answers_and_folds_the_card() {
+    let mut rt = runtime(question_state());
+    rt.click("choice-1");
+    settle(&mut rt);
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("req-q2")), "the card is answered by the click");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Chose \u{201c}GPUI\u{201d}: Which toolkit should the native client use? (1/2)")), "the click folds the card too");
+}
+
 #[test]
 fn answering_the_front_card_brings_the_next_one_forward() {
     let mut rt = runtime(queued_state());

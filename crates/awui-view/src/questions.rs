@@ -48,6 +48,32 @@ pub fn choices_of(request: &InteractionRequest) -> Vec<Choice> {
     }).collect()
 }
 
+/// The choice a question focuses on arrival (`ChoiceList`'s `first`): the first recommended one, else
+/// the first, so a list with no recommendation still opens on its first row.
+pub fn first_choice(choices: &[Choice]) -> usize {
+    choices.iter().position(|c| c.recommended).unwrap_or(0)
+}
+
+/// The choice an arrow key lands on (`ChoiceList`'s walk): one step in `dir` with wrap, so the ends of
+/// the list join. With no row focused the walk starts as the web's index arithmetic does: Down to the
+/// first row, Up to the second-to-last. An empty list walks nowhere.
+pub fn choice_step(current: Option<usize>, dir: i32, count: usize) -> Option<usize> {
+    if count == 0 { return None; }
+    let at = current.map(|c| c as i64).unwrap_or(-1);
+    let count = count as i64;
+    Some((at + dir as i64 + count).rem_euclid(count) as usize)
+}
+
+/// The choice a digit key picks (`1`–`9` name the first nine rows, as the card's number tiles do):
+/// the picked row's index, or none for any other key or a digit past the list.
+pub fn digit_choice(key: &str, count: usize) -> Option<usize> {
+    let mut chars = key.chars();
+    let digit = chars.next()?;
+    if chars.next().is_some() || !('1'..='9').contains(&digit) { return None; }
+    let index = digit as usize - '1' as usize;
+    (index < count).then_some(index)
+}
+
 /// The label without a trailing case-insensitive "(recommended)", allowing either side's JavaScript whitespace.
 fn recommended_label(value: &str) -> Option<String> {
     let end = crate::strings::trim_js_end(value).len();
@@ -78,6 +104,42 @@ mod tests {
             Choice { value: "Both (Recommended)".into(), label: "Both".into(), recommended: true, other: false, detail: Some("Shared".into()) },
             Choice { value: "Other (type your own)".into(), label: "Other (type your own)".into(), recommended: false, other: true, detail: None },
         ]);
+    }
+
+    fn choice(value: &str, recommended: bool) -> Choice {
+        Choice { value: value.into(), label: value.into(), recommended, other: false, detail: None }
+    }
+
+    #[test]
+    fn arrival_focus_is_the_first_recommended_else_the_first() {
+        assert_eq!(first_choice(&[choice("A", false), choice("B", true), choice("C", true)]), 1);
+        assert_eq!(first_choice(&[choice("A", false), choice("B", false)]), 0);
+        assert_eq!(first_choice(&[]), 0);
+    }
+
+    #[test]
+    fn arrows_walk_the_choices_and_wrap_at_both_ends() {
+        assert_eq!(choice_step(Some(0), 1, 3), Some(1));
+        assert_eq!(choice_step(Some(2), 1, 3), Some(0));
+        assert_eq!(choice_step(Some(0), -1, 3), Some(2));
+        assert_eq!(choice_step(Some(1), -1, 3), Some(0));
+        // No focus yet: Down takes the first row, Up the second-to-last, as the web's arithmetic does.
+        assert_eq!(choice_step(None, 1, 3), Some(0));
+        assert_eq!(choice_step(None, -1, 3), Some(1));
+        assert_eq!(choice_step(None, -1, 1), Some(0));
+        assert_eq!(choice_step(Some(0), 1, 0), None);
+    }
+
+    #[test]
+    fn digits_one_to_nine_pick_their_row_and_nothing_else() {
+        assert_eq!(digit_choice("1", 3), Some(0));
+        assert_eq!(digit_choice("3", 3), Some(2));
+        assert_eq!(digit_choice("4", 3), None);
+        assert_eq!(digit_choice("0", 3), None);
+        assert_eq!(digit_choice("9", 12), Some(8));
+        assert_eq!(digit_choice("10", 12), None);
+        assert_eq!(digit_choice("a", 3), None);
+        assert_eq!(digit_choice("", 3), None);
     }
 
     #[test]
