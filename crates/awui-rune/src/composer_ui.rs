@@ -4,8 +4,9 @@
 //! The composer is one 24 px-radius glass card: the message field on top, and under it a single row of
 //! controls: three ghost icons, the agent/model/effort group, the permission pill, then the context
 //! figure and the send. While a run is going the send turns into Stop, with Steer and Follow-up beside
-//! it, as the web's does. At the phone tier the group keeps its marks alone and permission and Send
-//! drop to a second row, so no control leaves the card. A queued prompt is a row of the status stack, not a chip inside the composer:
+//! it, as the web's does. At the phone tier the agent chip keeps its mark alone, the model ellipsises to
+//! its floor and the effort keeps its word, and permission and Send drop to a second row, so no control
+//! leaves the card and no chip stops naming its choice. A queued prompt is a row of the status stack, not a chip inside the composer:
 //! it can be edited, sent now or dropped, and when its turn starts its bubble flies from that row into
 //! the transcript (matched geometry), so the person sees which prompt was taken.
 
@@ -570,8 +571,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
 
     // The row never overflows: as the chat column narrows, what gives way is chosen by how much it says, not by where it sits.
     // Tier 0 shows everything; 1 drops the two extra attach buttons; 2 keeps the branch as a mark with no words, shows the
-    // permission as its shield alone and drops the context figure; 3 drops the branch; 4 drops the attach button, drops the
-    // agent chip's words and moves permission and Send onto their own row. The chips and Send never go.
+    // permission as its shield alone and drops the context figure; 3 drops the branch and the agent chip's words; 4 drops the
+    // attach button and moves permission and Send onto their own row. The model ellipsises to a floor and the effort keeps its
+    // word at every tier (the web's folded phone chip keeps the model sentence too), so the chips and Send never go.
     let tier = tier_for(ui::chat_width());
     let narrow = tier >= 4;
     let mut bar = row().key("composer-bar").w_full().h(40.0).gap(2.0).center_y();
@@ -673,8 +675,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
 
 /// How much of the composer's bar fits at a chat-column width, from the measured sizes of its parts (the chip group is about
 /// 330 px, the permission pill 110, the branch chip up to 160, the context figure 66, Send 50): 0 everything; 1 without the two extra
-/// attach buttons; 2 the permission as its shield, the branch as a mark, no context figure; 3 without the branch; 4 also without
-/// the attach button and the group's words, with permission and Send on their own row.
+/// attach buttons; 2 the permission as its shield, the branch as a mark, no context figure; 3 without the branch and with the
+/// agent chip as its mark alone; 4 also without the attach button, with permission and Send on their own row. The model word
+/// ellipsises toward `MODEL_MIN_W` and the effort word never shrinks, at any width.
 pub fn tier_for(width: f32) -> u8 {
     match width {
         w if w >= 1000.0 => 0,
@@ -718,14 +721,23 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
     Some(crate::ripple::on(r, "branch-chip", 10.0, t.text, 0.12))
 }
 
-/// The agent, model and effort as one group (`.chip-group`): a shared face, the model in the quiet ink
-/// and the effort in the firm one, each with its own chevron. At the phone tier the marks stay and the
-/// words go (the pickers still open, and the accessibility label keeps naming the choice), so the
-/// group's fixed width never pushes the card's send out.
+/// The model's word never ellipsises below this (about five characters and the "…" at the chip's
+/// face): below it a chip stops naming its choice, which is the defect the web's folded phone chip
+/// also guards (its box shrinks, then the chip, never to nothing).
+const MODEL_MIN_W: f32 = 52.0;
+
+/// How much of a segment's words draw: the agent's collapse to its mark first, the model's ellipsise
+/// to `MODEL_MIN_W`, the effort's never shrink (its words are short: low, medium, high).
+#[derive(Clone, Copy, PartialEq)]
+enum SegWords { Full, MarkOnly, Model, Effort }
+
+/// The agent, model and effort as one group (`.chip-group`, the web's `.composer-pill`): a shared face, the model in the quiet ink
+/// and the effort in the firm one, each with its own chevron. Narrow tiers spend the agent's words and the model's length (to
+/// the floor), never the effort's word or the model's name outright, so every chip keeps naming its choice and the group's
+/// width never pushes the card's send out.
 fn chip_group(s: &State, tier: u8) -> El {
     let t = &s.theme;
-    let marks = tier >= 4;
-    let seg = |key: &str, label: &str, value: &str, ink: Color, open: bool, lead: Option<Glyph>| {
+    let seg = |key: &str, label: &str, value: &str, ink: Color, open: bool, lead: Option<Glyph>, words: SegWords| {
         let mut r = row()
             .key(key.to_string())
             .role("button")
@@ -735,17 +747,19 @@ fn chip_group(s: &State, tier: u8) -> El {
             .h(36.0)
             .px(9.0)
             .gap(6.0)
+            .min_w(0.0)
             .center_y()
             .hover(t.active());
         if let Some(path) = lead {
             r = r.child(icon("lead", path, 14.0, t.accent));
         }
-        // The words give way first: at the phone tier the value keeps its accessibility text
-        // (the element's label names the choice) but draws invisibly at zero width.
-        let (ink_opacity, value_max) = if marks { (0.0, 0.0) } else { (1.0, 170.0) };
-        r = r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).truncate().min_w(0.0).max_w(value_max).opacity(ink_opacity))
-            .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted));
-        r
+        r = match words {
+            SegWords::MarkOnly => r,
+            SegWords::Full => r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).truncate().min_w(0.0).max_w(150.0)),
+            SegWords::Model => r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).min_w(MODEL_MIN_W).truncate().max_w(170.0)),
+            SegWords::Effort => r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink)),
+        };
+        r.child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
     };
     // The primary-agent chip is a harness setting, not a composer control: a harness that
     // declares no roles (Pi, omp, Awui) would only ever say "Harness default" here. The
@@ -758,16 +772,20 @@ fn chip_group(s: &State, tier: u8) -> El {
     let mut group = row()
         .key("chip-group")
         .h(36.0)
+        .min_w(0.0)
         .radius(10.0)
         .clip_rounded(10.0)
         .fill(t.hover());
     if roles {
-        group = group.child(seg("agent-chip", &crate::picker_ui::agent_chip_label(s), crate::picker_ui::agent_chip_text(s).as_str(), t.text, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent), Some(icons::SPARK)).on_press(|s: &mut State| {
+        // The agent's words are the first the group spends: from tier 3 its chip is the mark and
+        // chevron alone (the accessibility label still names the role), ahead of the model floor.
+        let agent_words = if tier >= 3 { SegWords::MarkOnly } else { SegWords::Full };
+        group = group.child(seg("agent-chip", &crate::picker_ui::agent_chip_label(s), crate::picker_ui::agent_chip_text(s).as_str(), t.text, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent), Some(icons::SPARK), agent_words).on_press(|s: &mut State| {
             if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
         }));
     }
     group
-        .child(seg("model-chip", "Model", s.model.as_str(), t.muted, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model), None)
+        .child(seg("model-chip", "Model", s.model.as_str(), t.muted, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model), None, SegWords::Model)
             .on_press(|s: &mut State| {
                 if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
             })
@@ -779,7 +797,7 @@ fn chip_group(s: &State, tier: u8) -> El {
                     _ => false,
                 }
             }))
-        .child(seg("effort-chip", "Effort", s.effort_label().as_str(), t.text, s.effort_open, None).on_press(|s: &mut State| s.pop(1)))
+        .child(seg("effort-chip", "Effort", s.effort_label().as_str(), t.text, s.effort_open, None, SegWords::Effort).on_press(|s: &mut State| s.pop(1)))
 }
 
 /// Whether the shown surface has a permission mode at all: the chat's declared capability
@@ -896,8 +914,9 @@ mod tests {
         assert!(tiers.windows(2).all(|p| p[0] <= p[1]));
     }
 
-    /// The phone tier's two rows hold every control inside a 390 px chat column: the chip group's
-    /// marks alone fit the first row and permission plus the 40 px Send fit the second, measured
+    /// The phone tier's two rows hold every control inside a 390 px chat column: the chip group (the
+    /// agent as a mark, the model ellipsised to its floor, the effort whole) fits the first row and
+    /// permission plus the 40 px Send fit the second, measured
     /// through the real layout solver (the composer mounts at the phone width, and every fixed
     /// control stays inside the card's padding box).
     #[test]
@@ -914,8 +933,8 @@ mod tests {
         rt.frame(0.0);
         for _ in 0..30 { rt.frame(1.0 / 120.0); }
         let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).unwrap_or_else(|| panic!("{key} has no layout"));
-        // The measured group is about 330 px wide; the marks-only group must fit the card's
-        // padding box at the phone width (390 - 2 * 20 dock inset - 2 * 16 card padding).
+        // The wide measured group is about 330 px; at the phone tier, with the agent collapsed and the
+        // model ellipsised, it must fit the card's padding box (390 - 2 * 20 dock inset - 2 * 16 card padding).
         let inner = 390.0 - 2.0 * 20.0 - 2.0 * 16.0;
         let group = rect("chip-group");
         assert!(group[2] <= inner, "chip group {} overflows the card's {} inner width", group[2], inner);
