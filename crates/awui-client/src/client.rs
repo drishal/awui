@@ -244,6 +244,29 @@ impl Client {
         self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))
     }
 
+    /// The typed file listing behind Go to file and the @mention picker: ranked and bounded by the server.
+    pub fn project_file_list(&self, workspace_id: &str, query: &str) -> Result<api::FileList, ClientError> {
+        self.decode(self.execute(api::endpoints::project_files(workspace_id, query), None))
+    }
+
+    /// A listed project file's bounded read: its size, lines, binary state and truncation.
+    pub fn project_file_view(&self, workspace_id: &str, path: &str) -> Result<api::FileView, ClientError> {
+        self.decode(self.execute(api::endpoints::project_file(workspace_id, path), None))
+    }
+
+    /// A listed raster image's exact bytes (at most 20 MiB), typed by the server rather than this transport.
+    pub fn project_media(&self, workspace_id: &str, path: &str) -> Result<Vec<u8>, ClientError> {
+        let response = self.execute(api::endpoints::project_media(workspace_id, path), None)?;
+        let (status, bytes) = read_bounded_response(response, api::endpoints::MAX_MEDIA_BYTES, "media body", 20)?;
+        if (200..300).contains(&status) { Ok(bytes) } else { Err(api::server_error(status, &bytes)) }
+    }
+
+    /// Add one new file through the raw upload route; the bytes reach the server unchanged.
+    pub fn project_upload(&self, workspace_id: &str, name: &str, bytes: &[u8], content_type: &str) -> Result<api::FileUpload, ClientError> {
+        let request = api::endpoints::project_upload(workspace_id, name, content_type, bytes)?;
+        self.decode(self.execute_raw(request))
+    }
+
     /// The project's managed Git checkouts; only folders that still exist are listed.
     pub fn worktrees(&self, workspace_id: &str) -> Result<Vec<api::worktree::WorktreeInfo>, ClientError> {
         Ok(self.decode::<api::worktree::WorktreeList>(self.execute(api::worktree::worktrees(workspace_id), None))?.worktrees)
@@ -957,7 +980,7 @@ impl Client {
         if id.len() > 256 { return Err(ClientError::Decode("image id exceeds 256 bytes".into())); }
         let request = api::Req { method: api::Method::Get, path: format!("/api/images/{}", api::path_segment(id)), body: None, query: Vec::new() };
         let response = self.execute(request, None)?;
-        let (status, bytes) = read_bounded_response(response, 5 * 1024 * 1024 + 16)?;
+        let (status, bytes) = read_bounded_response(response, 5 * 1024 * 1024 + 16, "image body", 5)?;
         if (200..300).contains(&status) { Ok(bytes) } else { Err(api::server_error(status, &bytes)) }
     }
 
@@ -994,6 +1017,25 @@ impl Client {
 
     pub(crate) fn execute(&self, request: api::Req, key: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
         self.execute_at(request, &self.inner.base, key)
+    }
+
+    /// Send one raw-body request: the upload route takes the file's own bytes, never a JSON string.
+    fn execute_raw(&self, request: api::RawReq) -> Result<ureq::http::Response<ureq::Body>, ClientError> {
+        let mut url = format!("{}{}", self.inner.base, request.path);
+        for (index, (name, value)) in request.query.iter().enumerate() {
+            url.push(if index == 0 { '?' } else { '&' });
+            url.push_str(&format!("{}={}", api::path_segment(name), api::path_segment(value)));
+        }
+        let mut outgoing = match request.method {
+            api::Method::Post => self.inner.agent.post(&url),
+            _ => return Err(ClientError::Decode("raw requests support POST only".into())),
+        }
+        .header("Accept", "application/json")
+        .header("Content-Type", &request.content_type);
+        if let Some(header) = &self.inner.header {
+            outgoing = outgoing.header(&header.name, &header.value);
+        }
+        outgoing.send(request.body.as_slice()).map_err(|error| ClientError::Transport(error.to_string()))
     }
 
     /// Send one request whose exact body bytes the caller already encoded, so an
@@ -1117,9 +1159,9 @@ fn receipt_id(bytes: [u8; 16]) -> String {
     key
 }
 
-fn read_bounded_response(mut response: ureq::http::Response<ureq::Body>, limit: u64) -> Result<(u16, Vec<u8>), ClientError> {
+fn read_bounded_response(mut response: ureq::http::Response<ureq::Body>, limit: u64, what: &str, bound_mib: u64) -> Result<(u16, Vec<u8>), ClientError> {
     let status = response.status().as_u16();
-    let bytes = response.body_mut().with_config().limit(limit).read_to_vec().map_err(|error| ClientError::Transport(format!("image body exceeds its 5 MiB bound or cannot be read: {error}")))?;
+    let bytes = response.body_mut().with_config().limit(limit).read_to_vec().map_err(|error| ClientError::Transport(format!("{what} exceeds its {bound_mib} MiB bound or cannot be read: {error}")))?;
     Ok((status, bytes))
 }
 

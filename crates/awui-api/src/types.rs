@@ -127,6 +127,39 @@ pub struct ProjectSearch {
     pub truncated: bool,
 }
 
+/// A project's file listing for the viewer's Go to file search and the @mention picker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileList {
+    pub files: Vec<String>,
+}
+
+/// One project file's bounded read (`file-view.ts`): the first 512 KB cut at a line, and no
+/// text for a binary file. `text: null` is binary; the extension never decides it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileView {
+    /// Relative to the project, with forward slashes.
+    pub path: String,
+    /// Bytes on disk, not only the bytes read.
+    pub size: u64,
+    /// Its text, or null for a binary file.
+    pub text: Option<String>,
+    pub binary: bool,
+    /// Only the first part was read (the viewer says so).
+    pub truncated: bool,
+    /// Lines in `text`.
+    pub lines: u64,
+}
+
+/// One raw upload's answer from the exclusive-create route.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileUpload {
+    pub path: String,
+    pub bytes: u64,
+}
+
 /// An epoch timestamp in milliseconds, or the time of an item's completion.
 pub type Timestamp = i64;
 
