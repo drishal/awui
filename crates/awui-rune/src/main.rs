@@ -27,6 +27,8 @@ mod tests;
 #[cfg(test)]
 mod composer_prompts_tests;
 #[cfg(test)]
+mod composer_keys_tests;
+#[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
 mod polish_settings_tests;
