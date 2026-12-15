@@ -1,6 +1,9 @@
 //! Tab-strip presentation and actions over the retained-session owner in `tab_state.rs`.
 //! Only small `Tab` records move for pin/order/history; readers are never cloned or duplicated.
-use rune::{Color, El, ScrollSpec, Transition, col, el, row, text};
+use std::sync::Arc;
+
+use awui_view::tab_order::{TabDrag, TabRect};
+use rune::{Anim, Color, Drag, El, KeyEvent, Phase, ScrollSpec, Transition, col, el, row, text};
 use crate::{State, theme, ui};
 use crate::ui::{icon, icon_button, icons};
 
@@ -8,6 +11,10 @@ use crate::ui::{icon, icon_button, icons};
 pub(crate) struct Controls {
     pub action: Option<String>,
     pub overflow: bool,
+    /// A pointer drag in progress on the tab at `drag.from` (shared `TabDrag` geometry), and the tab
+    /// keys in the order it began: a reorder from elsewhere makes the drag stale and it is dropped.
+    pub drag: Option<TabDrag>,
+    pub drag_keys: Vec<String>,
 }
 
 impl State {
@@ -103,10 +110,20 @@ pub fn strip(s: &State) -> El {
     let available = rune::memo::layout_with("tab-strip-wrap", |r| r[2]).unwrap_or(0.0);
     let required = tabs.iter().map(|tab| if tab.pinned == Some(true) { 160.0 } else { 220.0 }).sum::<f32>() + tabs.len().saturating_sub(1) as f32;
     let needs_overflow = available > 0.0 && (required > available || s.tab_lifecycle.has_closed_tab());
+    // Each tab's layout box (no drag offset), read while the view builds: the drag's slot geometry
+    // measures these, as the header row's drag does. Unmeasured tabs fall back to their stacked widths.
+    let mut fallback_left = 0.0;
+    let rects: Arc<[TabRect]> = Arc::from(tabs.iter().enumerate().map(|(index, tab)| {
+        let w = if tab.pinned == Some(true) { 160.0 } else { 220.0 };
+        let rect = rune::memo::layout_with(&format!("tab-{index}"), |r| TabRect { left: r[0] as f64, width: r[2] as f64 }).unwrap_or(TabRect { left: fallback_left as f64, width: w as f64 });
+        fallback_left += w + 1.0;
+        rect
+    }).collect::<Vec<_>>());
+    let drag = s.tab_controls.drag.as_ref().filter(|drag| drag.active);
     let mut widgets = Vec::new();
     for (index, tab) in tabs.iter().enumerate() {
         if index > 0 { widgets.push(el().w(1.0).h(ui::TAB_H).fill(t.hairline())); }
-        widgets.push(tab_widget(s, index, tab));
+        widgets.push(tab_widget(s, index, tab, &rects, drag));
     }
     let list = row().key("tab-list").h(ui::TAB_H).fill(t.surface).children(widgets);
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
@@ -206,23 +223,96 @@ fn all_tabs_menu(s: &State) -> El {
     rune_kit::popover::anchored(&s.kit, menu, "tab-overflow", rune_kit::Placement::RightStart, 8.0)
 }
 
-fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab) -> El {
+fn tab_widget(s: &State, index: usize, tab: &awui_view::tabs::Tab, rects: &Arc<[TabRect]>, drag: Option<&TabDrag>) -> El {
     let t = &s.theme;
     let pinned = tab.pinned == Some(true);
     let room = tab.room_id.is_some();
     let active = s.active_tab == index && (room || s.session.is_some() || s.opening.is_some() || s.is_draft_tab(index));
+    let lifted = drag.is_some_and(|d| d.from == index);
+    let offset = drag.map_or(0.0, |d| d.shift(index) as f32);
     let mut body = row().key(format!("tab-{index}")).w(if pinned { 160.0 } else { 220.0 }).h(ui::TAB_H)
         .pl(12.0).pr(10.0).gap(7.0).center_y().role("tab")
         .label(if pinned { format!("{}, pinned", tab.title) } else { tab.title.clone() })
         .focusable(true).expanded(active)
-        .fill(if active { t.bg } else { Color::TRANSPARENT }).hover(t.hover())
-        .on_press(move |s: &mut State| s.activate_tab(index));
-    body = if room {
-        body.child(icon("room-tab-mark", icons::ROOMS, 13.0, t.accent))
+        .fill(if lifted { t.card() } else if active { t.bg } else { Color::TRANSPARENT }).hover(t.hover())
+        // The lifted tab follows the pointer at once; the tabs it passes step aside on the spring
+        // (instant under reduced motion, which the runtime turns every spring into), and the drop
+        // lands in place when the class goes with the new order. Tree order never changes mid-drag.
+        .offset(offset, 0.0)
+        .offset_motion(if lifted { Anim::INSTANT } else { theme::SPRING_CURVE.into() })
+        .frame_motion(theme::SPRING_CURVE)
+        .motion(theme::SPRING)
+        .on_press(move |s: &mut State| s.activate_tab(index))
+        .on_key(|s: &mut State, key: &KeyEvent, tx: &mut rune::Tx| {
+            // Escape lets go of a drag without dropping it (the web strip's key handler).
+            if key.key == rune::Key::Escape && s.tab_controls.drag.is_some() {
+                s.tab_controls.drag = None;
+                s.tab_controls.drag_keys.clear();
+                tx.instant();
+                tx.cancel_pointer();
+                return true;
+            }
+            false
+        });
+    if lifted {
+        // The lifted face (`.session-tab.is-lifted`): card, floating shadow, 1.02x, above its neighbours.
+        body = body.scale(1.02).shadow(6.0, 16.0, t.bg.alpha(0.55)).paint_order(2);
+    }
+    let mut surface = row().key(format!("tab-drag-{index}")).grow(1.0).min_w(0.0).gap(7.0).center_y();
+    surface = if room {
+        surface.child(icon("room-tab-mark", icons::ROOMS, 13.0, t.accent))
     } else {
-        body.child(el().size(7.0, 7.0).radius(3.5).fill(if pinned { t.accent } else { t.muted.alpha(0.6) }))
+        surface.child(el().size(7.0, 7.0).radius(3.5).fill(if pinned { t.accent } else { t.muted.alpha(0.6) }))
     };
-    body = body.child(text(tab.title.clone()).font(theme::small()).color(if active { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
+    surface = surface.child(text(tab.title.clone()).font(theme::small()).color(if active || lifted { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
+    // The drag rides on the tab body itself, with its press (the header row's pattern): a press that
+    // lifts is the drag's, a press that does not is the tab's click. A press on the ✕ or the actions
+    // chevron (pressable children) keeps its own press and never starts a drag, as on the web.
+    if s.tab_lifecycle.state.tabs.len() > 1 {
+        let start_rects = rects.clone();
+        let drag_keys: Vec<String> = s.tab_lifecycle.state.tabs.iter().map(|tab| tab.key.clone()).collect();
+        let from = index;
+        body = body.on_drag(move |s: &mut State, d: &mut Drag, tx: &mut rune::Tx| match d.phase {
+            Phase::Down => {
+                if let Some(drag) = TabDrag::begin(&start_rects, drag_keys.len(), from) {
+                    s.tab_controls.drag = Some(drag);
+                    s.tab_controls.drag_keys = drag_keys.clone();
+                }
+            }
+            Phase::Move => {
+                if s.tab_controls.drag_keys != drag_keys { return; }
+                let Some(drag) = s.tab_controls.drag.as_mut().filter(|drag| drag.from == from) else { return };
+                drag.move_to(&s.tab_lifecycle.state.tabs, d.dx as f64);
+                tx.animated();
+            }
+            Phase::Up => {
+                let stale = s.tab_controls.drag_keys != drag_keys;
+                let Some(drag) = s.tab_controls.drag.take() else { return };
+                s.tab_controls.drag_keys.clear();
+                if !drag.active {
+                    // A press that never lifted is the tab's click; its own activation runs.
+                    return;
+                }
+                if d.cancelled() || stale || drag.from != from {
+                    // A cancelled or stale lift returns its tabs to rest at once, unsaved.
+                    tx.instant();
+                    return;
+                }
+                tx.animated();
+                if let Some((from, to)) = drag.finish() {
+                    let shown = s.tab_lifecycle.state.tabs.get(s.active_tab).map(|tab| tab.key.clone());
+                    s.tab_lifecycle.move_to(from, to);
+                    if let Some(at) = shown.and_then(|key| s.tab_lifecycle.state.tabs.iter().position(|tab| tab.key == key)) {
+                        s.tab_lifecycle.select_index(at);
+                    }
+                    s.sync_tab_projection();
+                    s.tab_lifecycle.save(&mut s.prefs);
+                    tx.focus(format!("tab-{to}"), true);
+                }
+            }
+        });
+    }
+    body = body.child(surface);
     let key = tab.key.clone();
     body = body.child(row().key(format!("tab-actions-anchor-{}", tab.key)).center()
         .child(icon("tab-actions-glyph", icons::CHEVRON_DOWN, 8.0, t.muted))
