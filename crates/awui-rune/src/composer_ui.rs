@@ -19,6 +19,32 @@ use crate::ui::{self, icon, icons};
 use crate::appearance_ui;
 use crate::State;
 
+/// The key a composer's text draft saves under: the session's stable native id while a chat is
+/// open, else the active start tab's own key (the keys capture and restore already use).
+fn draft_key(s: &State) -> Option<String> {
+    if let Some(session) = &s.session {
+        return Some(crate::tab_state::canonical(session));
+    }
+    let index = s.tab_lifecycle.active_index();
+    if s.tab_lifecycle.tab_is_draft(index) {
+        return s.tab_lifecycle.state.tabs.get(index).map(|tab| tab.key.clone()).filter(|key| !key.is_empty());
+    }
+    None
+}
+
+/// Save the composer's text where the web's effect saves it (`save(draftKey, text)` on every
+/// change), called from poll: a quit without a tab switch keeps the words, and a cleared
+/// composer (sent, stashed) forgets them, exactly as the web's storage does. Images and parked
+/// pastes stay in memory across tab switches only, as the web's draft maps do.
+pub(crate) fn save_draft_now(s: &mut State) {
+    let Some(key) = draft_key(s) else { return };
+    if s.prefs.tab_draft_is(&key, &s.draft.text) {
+        return;
+    }
+    let text = s.draft.text.clone();
+    s.prefs.set_tab_draft(&key, if text.trim().is_empty() { None } else { Some(&text) });
+}
+
 /// The band above the dock's first card, in points, as the web's `.conversation-wrap::after`: the transcript runs on under
 /// the dock and dissolves into the page over the band's top `FADE_H`, so it is gone before the "Show status" chip and the
 /// jump arrow that float in the band's solid part, and the page is solid behind every card.
@@ -958,6 +984,34 @@ mod tests {
             let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is missing"));
             assert!(e.opacity > 0.0 && !e.inert && !e.exiting, "{key} is not visible: opacity {}, inert {}, exiting {}", e.opacity, e.inert, e.exiting);
         }
+    }
+
+    /// The quit path: the draft is saved as it changes, with no tab-switch capture, so a
+    /// rebuilt window over the same prefs file brings the words back; clearing the composer
+    /// (a send, a stash) forgets them again, as the web's per-change save does.
+    #[test]
+    fn the_draft_saves_as_it_changes_without_a_tab_switch() {
+        let dir = std::env::temp_dir().join(format!("awui-rune-draft-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("prefs.json");
+        let mut s = crate::State::new();
+        s.prefs = crate::prefs::Prefs::at(path.clone());
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-1", serde_json::json!({
+            "chatId": "chat-1", "harnessId": "fake", "status": "idle", "title": "live",
+            "items": [], "pending": [], "capabilities": {}, "config": {},
+            "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+        })));
+        s.draft = rune::TextEdit::new("half-written");
+        save_draft_now(&mut s);
+        assert_eq!(crate::prefs::Prefs::at(path.clone()).tab_draft("chat-1").as_deref(), Some("half-written"), "saved with no capture call");
+        // Typing more moves the saved words; a cleared composer forgets them.
+        s.draft = rune::TextEdit::new("half-written, continued");
+        save_draft_now(&mut s);
+        assert_eq!(crate::prefs::Prefs::at(path.clone()).tab_draft("chat-1").as_deref(), Some("half-written, continued"));
+        s.draft = rune::TextEdit::new("");
+        save_draft_now(&mut s);
+        assert_eq!(crate::prefs::Prefs::at(path).tab_draft("chat-1"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A harness without a permission mode (Pi) must not draw the pill: the server

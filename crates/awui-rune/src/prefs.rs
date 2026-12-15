@@ -88,6 +88,16 @@ impl Prefs {
         self.values.get(&format!("draft.{id}")).and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_string)
     }
 
+    /// Whether the stored draft already is `text` (a whitespace-only draft stores nothing), so
+    /// the per-change save the web does on every keystroke writes only while the words moved.
+    pub fn tab_draft_is(&self, id: &str, text: &str) -> bool {
+        if id.is_empty() { return true; }
+        match self.values.get(&format!("draft.{id}")).and_then(Value::as_str) {
+            Some(stored) => stored == text,
+            None => text.trim().is_empty(),
+        }
+    }
+
     /// Remember a tab's draft whole, or forget it with `None` (a cleared composer must not
     /// resurrect old words). Over-long text is cut on save, never refused.
     pub fn set_tab_draft(&mut self, id: &str, text: Option<&str>) {
@@ -255,6 +265,18 @@ mod tests {
         prefs.set_tab_folds("chat-1", &folds);
         assert_eq!(Prefs::at(path).tab_folds("chat-1").len(), MAX_FOLDS);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tab_draft_is_matches_what_a_save_would_store() {
+        let mut prefs = Prefs::memory();
+        assert!(prefs.tab_draft_is("c1", ""), "nothing stored reads as an empty draft");
+        assert!(prefs.tab_draft_is("c1", "  "), "whitespace stores nothing either");
+        assert!(!prefs.tab_draft_is("c1", "words"));
+        prefs.set_tab_draft("c1", Some("words"));
+        assert!(prefs.tab_draft_is("c1", "words"));
+        assert!(!prefs.tab_draft_is("c1", ""));
+        assert!(!prefs.tab_draft_is("c1", "words "));
     }
 
     #[test]
