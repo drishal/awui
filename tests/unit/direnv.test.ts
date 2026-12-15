@@ -210,7 +210,7 @@ describe.skipIf(IS_WINDOWS)("spawn harness credentials", () => {
     const root = mkdtempSync(path.join(tmpdir(), "awui-spawn-tools-"));
     const proj = path.join(root, "proj");
     mkdirSync(proj);
-    const keys = ["AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_RENDER_TOKEN", "AWUI_RENDER_URL"] as const;
+    const keys = ["AWUI_ORCH_TOKEN", "AWUI_ORCH_URL", "AWUI_RENDER_TOKEN", "AWUI_RENDER_URL", "AWUI_ORCH_TOOLS_FILE"] as const;
     const saved = new Map(keys.map((key) => [key, process.env[key]]));
     try {
       // What a server started from another awui chat's shell carries.
@@ -218,7 +218,8 @@ describe.skipIf(IS_WINDOWS)("spawn harness credentials", () => {
       process.env.AWUI_ORCH_URL = "http://127.0.0.1:4783/api/orchestration";
       process.env.AWUI_RENDER_TOKEN = "ambient-render";
       process.env.AWUI_RENDER_URL = "http://127.0.0.1:4783/api/render";
-      const script = "printf '%s|%s|%s|%s' \"$AWUI_ORCH_TOKEN\" \"$AWUI_ORCH_URL\" \"$AWUI_RENDER_TOKEN\" \"$AWUI_RENDER_URL\"";
+      process.env.AWUI_ORCH_TOOLS_FILE = "/tmp/ambient/orchestration/tools.json";
+      const script = "printf '%s|%s|%s|%s|%s' \"$AWUI_ORCH_TOKEN\" \"$AWUI_ORCH_URL\" \"$AWUI_RENDER_TOKEN\" \"$AWUI_RENDER_URL\" \"$AWUI_ORCH_TOOLS_FILE\"";
       const run = (env?: NodeJS.ProcessEnv): Promise<string> => {
         const { promise, resolve, reject } = Promise.withResolvers<string>();
         const child = spawnHarness("sh", ["-c", script], { cwd: proj, ...(env ? { env } : {}) });
@@ -228,10 +229,10 @@ describe.skipIf(IS_WINDOWS)("spawn harness credentials", () => {
         child.once("close", () => resolve(stdout));
         return promise;
       };
-      // The chat's own token wins; the render pair it did not pass is gone, not inherited.
-      expect(await run({ AWUI_ORCH_TOKEN: "chat-orch", AWUI_ORCH_URL: "http://127.0.0.1:4796/api/orchestration" })).toBe("chat-orch|http://127.0.0.1:4796/api/orchestration||");
-      // No tool env at all: none of the server's tokens reaches the child.
-      expect(await run()).toBe("|||");
+      // The chat's own token wins; the render pair and catalogue it did not pass are gone, not inherited.
+      expect(await run({ AWUI_ORCH_TOKEN: "chat-orch", AWUI_ORCH_URL: "http://127.0.0.1:4796/api/orchestration" })).toBe("chat-orch|http://127.0.0.1:4796/api/orchestration|||");
+      // No tool env at all: none of the server's tokens or paths reaches the child.
+      expect(await run()).toBe("||||");
     } finally {
       for (const [key, value] of saved) {
         if (value === undefined) delete process.env[key];

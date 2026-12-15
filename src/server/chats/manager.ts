@@ -2,6 +2,8 @@
 // native session: `harnessId + nativeId -> chatId`. Another terminal or
 // process running the same harness is NOT locked out (documented in README).
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import type { ChatConfig, ChatLineage, DelegatedTaskView, InteractionRequest, LimitAccount, Plan, PushNote, SideChatSummary, WorkspaceInfo } from "../../shared/protocol.js";
 import { DeferredLiveChat } from "../harness/deferred.js";
 import type { HarnessAdapter, LiveChat } from "../harness/types.js";
@@ -11,6 +13,7 @@ import { prepareSpawnEnv } from "../direnv.js";
 import { noteChatDisposed, noteSessionOfChat } from "../overview-events.js";
 import { closeRenderPages } from "../render-browser.js";
 import type { NormalizerService } from "../normalizer/service.js";
+import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../orchestration/tools.js";
 
 const IDLE_DISPOSE_MS = 30 * 60_000;
 const REAP_INTERVAL_MS = 60_000;
@@ -46,6 +49,24 @@ export interface BotAttachment {
 
 function key(harnessId: string, nativeId: string): string {
   return `${harnessId}\u0000${nativeId}`;
+}
+
+/** Write the catalogue a Pi/omp extension registers synchronously at load, before the child starts. */
+function writeOrchestrationCatalogue(file: string): boolean {
+  try {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify({ tools: ORCH_TOOLS, instructions: ORCH_INSTRUCTIONS }), { mode: 0o600 });
+      renameSync(tmp, file);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Both tool families' variables as one environment for the spawn; nothing at all when neither is wired. */
@@ -86,9 +107,11 @@ export class ChatManager {
    * is). When set, every chat that may use them is spawned with its own token in
    * `AWUI_ORCH_URL`/`AWUI_ORCH_TOKEN`, stamped on the chat so a call names one chat.
    * `enabled` reads config.yml's switch at each spawn (index.ts), so turning it off leaves the
-   * next child with no tools at all instead of tools that answer orch_off.
+   * next child with no tools at all instead of tools that answer orch_off. `catalogueFile` is
+   * written before the spawn and passed as `AWUI_ORCH_TOOLS_FILE`, so Pi/omp register the tools
+   * synchronously at load rather than waiting for the fallback fetch.
    */
-  orchestration?: { baseUrl: string; enabled?: () => boolean };
+  orchestration?: { baseUrl: string; enabled?: () => boolean; catalogueFile?: string };
   /** Any chat finished a run, failed, or asks for an answer. */
   onNews?: (chat: Chat, kind: PushNote["kind"], body: string, request?: InteractionRequest) => void;
   /** A chat's chain reached a handoff step (Chat.onChainHandoff). */
@@ -236,7 +259,11 @@ export class ChatManager {
     const surface = this.orchestration;
     if (surface && (surface.enabled?.() ?? true) && (!adapter.capabilities.readOnlyHarness || opts?.dispatcher === true)) {
       const token = randomBytes(16).toString("hex");
-      tools.orchestration = { token, env: { AWUI_ORCH_TOKEN: token, AWUI_ORCH_URL: `${surface.baseUrl}/api/orchestration` } };
+      const catalogue = surface.catalogueFile && writeOrchestrationCatalogue(surface.catalogueFile) ? surface.catalogueFile : undefined;
+      tools.orchestration = {
+        token,
+        env: { AWUI_ORCH_TOKEN: token, AWUI_ORCH_URL: `${surface.baseUrl}/api/orchestration`, ...(catalogue ? { AWUI_ORCH_TOOLS_FILE: catalogue } : {}) },
+      };
       // Held for a minute: long enough for the child to start, short enough that a failed spawn leaves nothing.
       this.reservedOrch.set(token, Date.now() + 60_000);
       for (const [held, until] of this.reservedOrch) if (until <= Date.now()) this.reservedOrch.delete(held);

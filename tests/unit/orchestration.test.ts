@@ -3,7 +3,7 @@
 // bridges fetch, and the durable delegation behind it — a child chat with lineage, a
 // record in the state folder, the settle watcher, the caps, thread_read and thread_send, and the
 // wake ledger that reports a finished child back to a parent (coalesced, then delivered once).
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, afterEach, vi } from "vitest";
 import type { ChatItem, ChatSnapshot, DelegatedTaskView, Plan, PushNote, SessionsOverview, WorkspaceInfo } from "../../src/shared/protocol.js";
@@ -13,6 +13,7 @@ import { HarnessRegistry } from "../../src/server/harness/registry.js";
 import { Orchestrator } from "../../src/server/orchestration/orchestrator.js";
 import { DEFAULT_ORCHESTRATION_LIMITS } from "../../src/server/orchestration/limits.js";
 import { formatElapsed } from "../../src/server/orchestration/types.js";
+import { ORCH_INSTRUCTIONS, ORCH_TOOLS } from "../../src/server/orchestration/tools.js";
 import { Workspaces } from "../../src/server/workspaces.js";
 import { makeTestApp, openSse, signedIn, tempDir, type TestApp } from "../helpers/app.js";
 import { makeBot } from "../helpers/board.js";
@@ -59,6 +60,16 @@ describe("orchestration surface", () => {
     // The brief is the one required argument of a delegation; a wait names its tasks.
     expect(tools.find((tool) => tool.name === "delegate_task")?.parameters.required).toEqual(["brief"]);
     expect(tools.find((tool) => tool.name === "thread_wait")?.parameters.required).toEqual(["taskIds"]);
+  });
+
+  it("writes the orchestration catalogue before spawning and passes its path to the child", async () => {
+    const { app, token } = await setup();
+    const opened = app.fake.opened.find((entry) => entry.toolEnv?.AWUI_ORCH_TOKEN === token);
+    const file = opened?.toolEnv?.AWUI_ORCH_TOOLS_FILE;
+    expect(file).toBe(path.join(app.stateDir, "orchestration", "tools.json"));
+    const document = JSON.parse(readFileSync(file as string, "utf8")) as { tools: Array<{ name: string; description: string; parameters: unknown }>; instructions: string };
+    expect(document.tools).toEqual(ORCH_TOOLS);
+    expect(document.instructions).toBe(ORCH_INSTRUCTIONS);
   });
 
   it("answers a bad, absent, or expired token and nothing else", async () => {
@@ -471,7 +482,9 @@ describe("delegated tasks", () => {
   it("fails the call when the task record cannot be written", async () => {
     const { app, agent, token, chat } = await setup();
     // A file where the store's folder goes: every write fails, so nothing may report success.
+    // The spawn already wrote its catalogue here, so clear the folder before replacing it.
     mkdirSync(app.stateDir, { recursive: true });
+    rmSync(path.join(app.stateDir, "orchestration"), { recursive: true, force: true });
     writeFileSync(path.join(app.stateDir, "orchestration"), "");
     const before = app.manager.list().length;
     const res = await call(agent, token, "delegate_task", { brief: "should never start" });
