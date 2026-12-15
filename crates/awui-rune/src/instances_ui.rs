@@ -151,7 +151,41 @@ fn hint(t: &Theme, words: String) -> El {
 }
 
 /// The list and the add form, under the Instances row's words.
+/// The web's compact harness picker (`Select`, not a segmented control): eight built-ins cannot share one
+/// row on a phone. The overlay mounts on the window layer through `overlay` when the list is open.
+fn base_select(s: &State, layer: &mut Vec<El>, editable: bool) -> El {
+    let offered = bases(s);
+    let chosen = s.settings.add.base.clone().unwrap_or_else(|| offered.first().map(|(id, _)| id.clone()).unwrap_or_default());
+    let options: Vec<rune_kit::SelectOption> = offered.iter().map(|(id, name)| rune_kit::SelectOption::new(id.clone(), name.clone())).collect();
+    let current = offered.iter().find(|(id, _)| *id == chosen).map(|(_, name)| name.clone()).unwrap_or_else(|| chosen.clone());
+    let width = if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) { crate::settings_ui::narrow_control_width() } else { 240.0 };
+    rune_kit::Select::options("instance-base", &options)
+        .current_label(Some(current))
+        .label("Harness to copy")
+        .width(width)
+        .open_state(&s.settings.instance_base_select, |s: &mut State| &mut s.settings.instance_base_select)
+        .on_choose(move |s: &mut State, id: &str, _| {
+            if editable {
+                s.settings.add.base = Some(id.to_string());
+            }
+        })
+        .build(&s.kit, layer)
+}
+
+/// Publish the picker's listbox to the window layer while it is open (a local layer would close it).
+pub fn overlay(s: &State, layer: &mut Vec<El>) {
+    if !s.settings.open || s.settings.section != crate::settings_ui::section_at("agents") || bases(s).is_empty() || s.settings.draft.is_none() {
+        return;
+    }
+    let editable = s.settings.draft.as_ref().map(|draft| {
+        let view = draft.view();
+        view.server.launch_editable.unwrap_or(view.editable)
+    }).unwrap_or(false);
+    base_select(s, layer, editable);
+}
+
 pub fn editor(s: &State, editable: bool) -> El {
+    let narrow = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed);
     let t = &s.theme;
     let offered = bases(s);
     let name_of = |id: &str| offered.iter().find(|(b, _)| b == id).map_or_else(|| id.to_string(), |(_, n)| n.clone());
@@ -182,35 +216,30 @@ pub fn editor(s: &State, editable: bool) -> El {
                 .min_w(0.0)
                 .child(text(format!("{} · ", name_of(&e.row.of))).font(TextStyle::new(12.5, 400.0).lh(17.0)).color(t.muted))
                 .child(text(id.clone()).font(theme::mono_small()).color(t.muted));
-            list = list.child(
-                row()
-                    .key(format!("instance-{id}"))
-                    .role("listitem")
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    // Arriving rows settle in (the web's `settle-in`); a removed one leaves quickly.
-                    .transition(Transition::opacity())
-                    .transition_motion(theme::ENTER, theme::LEAVE)
-                    .child(mark(t, &e.row.of))
-                    .child(el().grow(1.0).min_w(0.0).child(field))
-                    .child(el().grow(1.0).min_w(0.0).child(of))
-                    .child(x),
-            );
+            let mut line = row()
+                .key(format!("instance-{id}"))
+                .role("listitem")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                // Arriving rows settle in (the web's `settle-in`); a removed one leaves quickly.
+                .transition(Transition::opacity())
+                .transition_motion(theme::ENTER, theme::LEAVE)
+                .child(mark(t, &e.row.of))
+                .child(el().grow(1.0).min_w(0.0).child(field));
+            // A phone hides the base/id column, as the web's `.instance-of { display: none }` does, so the
+            // name field keeps its room beside the remove button.
+            if !narrow {
+                line = line.child(el().grow(1.0).min_w(0.0).child(of));
+            }
+            list = list.child(line.child(x));
         }
         body = body.child(list);
     }
 
     if !offered.is_empty() {
         let chosen = s.settings.add.base.clone().unwrap_or_else(|| offered[0].0.clone());
-        let pick = offered.iter().position(|(id, _)| *id == chosen).unwrap_or(0);
-        let ids: Vec<String> = offered.iter().map(|(id, _)| id.clone()).collect();
-        let labels: Vec<&str> = offered.iter().map(|(_, n)| n.as_str()).collect();
-        let base_pick = crate::settings_ui::segmented(t, "instance-base", &labels, pick, move |s, i| {
-            if editable {
-                s.settings.add.base = ids.get(i).cloned();
-            }
-        });
+        let base_pick = base_select(s, &mut Vec::new(), editable);
         let ready = editable && !s.settings.add.name.text.trim().is_empty() && !s.settings.add.folder.text.trim().is_empty();
         let name = TextInput::new(&s.settings.add.name)
             .label("New instance name")
@@ -236,18 +265,23 @@ pub fn editor(s: &State, editable: bool) -> El {
             button = button.on_press(|s: &mut State| add(s));
         }
         let button = button.build(&s.kit).key("instance-add").opacity(if ready { 1.0 } else { 0.5 });
-        body = body.child(
-            col()
-                .key("instance-add-form")
-                .role("group")
-                .label("Add an instance")
-                .w_full()
-                .gap(6.0)
-                .pt(4.0)
-                // The picker hugs its choices, as the web's compact select does, rather than spanning the card.
+        let mut form = col()
+            .key("instance-add-form")
+            .role("group")
+            .label("Add an instance")
+            .w_full()
+            .gap(6.0)
+            .pt(4.0);
+        if narrow {
+            // On a phone the add form stacks: the picker, the name and the folder each get the row's width.
+            form = form.child(base_pick).child(name).child(folder).child(row().child(button));
+        } else {
+            // The picker hugs its choices, as the web's compact select does, rather than spanning the card.
+            form = form
                 .child(row().child(base_pick))
-                .child(row().w_full().gap(6.0).center_y().child(el().grow(1.0).min_w(0.0).child(name)).child(el().grow(1.3).min_w(0.0).child(folder)).child(button)),
-        );
+                .child(row().w_full().gap(6.0).center_y().child(el().grow(1.0).min_w(0.0).child(name)).child(el().grow(1.3).min_w(0.0).child(folder)).child(button));
+        }
+        body = body.child(form);
     }
 
     if let Some(issue) = issue(&s.settings.instances) {

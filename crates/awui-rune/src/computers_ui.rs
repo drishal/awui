@@ -438,6 +438,55 @@ pub(crate) fn accent_pill(t: &Theme, key: &str, words: &str, glyph: Option<crate
 /// The level pills with one face that glides to the chosen pill on the spring (the settings rail's face, in a row).
 pub(crate) fn level_pills(t: &Theme, key: &str, levels: &[ComputerLevel], chosen: ComputerLevel, editable: bool, pick: impl Fn(&mut State, ComputerLevel) + Clone + 'static) -> El {
     let at = levels.iter().position(|l| *l == chosen);
+    let pill_of = |i: usize, level: ComputerLevel, on: bool, width: f32| -> El {
+        let name = words::level_pill(level);
+        let item_key = format!("{key}-{i}");
+        let mut pill = row()
+            .key(item_key.clone())
+            .role("radio")
+            .label(name.to_string())
+            .checked(on)
+            .focusable(editable)
+            .w(width)
+            .h(28.0)
+            .radius(14.0)
+            .center()
+            .border(1.0, if on { Color::TRANSPARENT } else { t.hairline() })
+            .child(text(name.to_string()).font(theme::small()).color(if on { t.text } else { t.text_2 }).motion(theme::SPRING));
+        if editable && !on {
+            let pick = pick.clone();
+            pill = pill.hover(t.hover()).on_press(move |s: &mut State| pick(s, level));
+        }
+        crate::ripple::on(pill, &item_key, 14.0, t.text, 0.12)
+    };
+    if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+        // Two pills per row fit a phone's width; the chosen face lives in its own row.
+        let columns = levels.len().min(2).max(1);
+        let slot = ((crate::settings_ui::narrow_control_width() - LEVEL_GAP * (columns as f32 - 1.0)) / columns as f32).floor();
+        let mut outer = col().key(key.to_string()).role("radiogroup").gap(LEVEL_GAP).w_full();
+        for row_start in (0..levels.len()).step_by(columns) {
+            let mut row_el = row().gap(LEVEL_GAP).h(28.0).w_full();
+            if let Some(at) = at {
+                if at >= row_start && at < row_start + columns {
+                    row_el = row_el.child(
+                        el().key(format!("{key}-face"))
+                            .absolute(((at - row_start) as f32) * (slot + LEVEL_GAP), 0.0)
+                            .w(slot)
+                            .h(28.0)
+                            .radius(14.0)
+                            .fill(t.active())
+                            .border(1.0, t.hairline_strong())
+                            .motion(theme::SPRING),
+                    );
+                }
+            }
+            for (i, level) in levels.iter().copied().enumerate().skip(row_start).take(columns) {
+                row_el = row_el.child(pill_of(i, level, at == Some(i), slot));
+            }
+            outer = outer.child(row_el);
+        }
+        return outer;
+    }
     let mut group = row().key(key.to_string()).role("radiogroup").gap(LEVEL_GAP).center_y();
     if let Some(at) = at {
         group = group.child(
@@ -453,26 +502,7 @@ pub(crate) fn level_pills(t: &Theme, key: &str, levels: &[ComputerLevel], chosen
         );
     }
     for (i, level) in levels.iter().copied().enumerate() {
-        let on = at == Some(i);
-        let name = words::level_pill(level);
-        let item_key = format!("{key}-{i}");
-        let mut pill = row()
-            .key(item_key.clone())
-            .role("radio")
-            .label(name.to_string())
-            .checked(on)
-            .focusable(editable)
-            .w(LEVEL_SLOT)
-            .h(28.0)
-            .radius(14.0)
-            .center()
-            .border(1.0, if on { Color::TRANSPARENT } else { t.hairline() })
-            .child(text(name.to_string()).font(theme::small()).color(if on { t.text } else { t.text_2 }).motion(theme::SPRING));
-        if editable && !on {
-            let pick = pick.clone();
-            pill = pill.hover(t.hover()).on_press(move |s: &mut State| pick(s, level));
-        }
-        group = group.child(crate::ripple::on(pill, &item_key, 14.0, t.text, 0.12));
+        group = group.child(pill_of(i, level, at == Some(i), LEVEL_SLOT));
     }
     group
 }
@@ -483,26 +513,46 @@ fn this_computer(s: &State, data: &ComputersResponse) -> El {
     let me = &data.this_computer;
     let words_line = if s.computers.words.is_empty() { "No key yet: turn on linking to make one".to_string() } else { words::words_line(&s.computers.words) };
     let reach = match words::reachable_index(me.reachable_on.as_deref()) {
-        Some(i) => crate::settings_ui::segmented(t, "reachable-pick", &words::REACHABLE, i, |s, i| set_reachable(s, i)),
+        Some(i) => crate::settings_ui::segmented_fit(t, "reachable-pick", &words::REACHABLE, i, |s, i| set_reachable(s, i)),
         None => text(me.reachable_on.clone().unwrap_or_default()).font(theme::mono_small()).color(t.text_2),
     };
-    let identity = row()
-        .key("self-row")
-        .w_full()
-        .min_h(64.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(12.0)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(me.name.clone()).font(TextStyle::new(14.0, 500.0).lh(20.0)).color(t.text).truncate())
-                .child(text(words_line).font(theme::mono_small()).color(t.muted).truncate()),
-        )
-        .child(row().gap(10.0).center_y().child(text("Reachable on").font(theme::small()).color(t.muted)).child(reach));
+    let identity = if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+        col()
+            .key("self-row")
+            .w_full()
+            .min_h(64.0)
+            .px(16.0)
+            .py(10.0)
+            .gap(8.0)
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(me.name.clone()).font(TextStyle::new(14.0, 500.0).lh(20.0)).color(t.text).truncate())
+                    .child(text(words_line).font(theme::mono_small()).color(t.muted).truncate()),
+            )
+            .child(text("Reachable on").font(theme::small()).color(t.muted))
+            .child(reach)
+    } else {
+        row()
+            .key("self-row")
+            .w_full()
+            .min_h(64.0)
+            .px(16.0)
+            .py(10.0)
+            .gap(12.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(me.name.clone()).font(TextStyle::new(14.0, 500.0).lh(20.0)).color(t.text).truncate())
+                    .child(text(words_line).font(theme::mono_small()).color(t.muted).truncate()),
+            )
+            .child(row().gap(10.0).center_y().child(text("Reachable on").font(theme::small()).color(t.muted)).child(reach))
+    };
     let enabled = me.enabled;
     let linking = row()
         .key("linking-row")
@@ -664,9 +714,16 @@ fn advanced(s: &State, c: &Computer) -> El {
     if !open {
         return fold;
     }
-    let line = |key: String, name: &str, control: El| row().key(key).w_full().min_h(32.0).gap(12.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.text_2).grow(1.0).min_w(0.0)).child(control);
+    let narrow = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed);
+    let line = move |key: String, name: &str, control: El| {
+        if narrow {
+            col().key(key).w_full().gap(6.0).child(text(name.to_string()).font(theme::small()).color(t.text_2)).child(control)
+        } else {
+            row().key(key).w_full().min_h(32.0).gap(12.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.text_2).grow(1.0).min_w(0.0)).child(control)
+        }
+    };
     let harness_list: Vec<(String, String)> = s.settings.draft.as_ref().map(|d| d.view().harnesses.iter().filter(|h| h.enabled).map(|h| (h.id.clone(), h.name.clone())).collect()).unwrap_or_default();
-    let mut harnesses = row().key(format!("computer-{id}-harnesses")).role("group").label("Harnesses").gap(6.0).flex_wrap().center_y();
+    let mut harnesses = row().key(format!("computer-{id}-harnesses")).role("group").label("Harnesses").w_full().gap(6.0).flex_wrap().center_y();
     let all = c.grant.harnesses.is_empty();
     let hid = id.clone();
     harnesses = harnesses.child(chip(t, format!("computer-{id}-harness-all"), "Any", all, move |s: &mut State| grant(s, &hid, GrantPatch { harnesses: Some(Vec::new()), ..GrantPatch::default() })));
@@ -709,7 +766,7 @@ fn advanced(s: &State, c: &Computer) -> El {
             .child(line(
                 format!("computer-{id}-adv-ceiling"),
                 "Most its agents may do",
-                crate::settings_ui::segmented(t, &format!("computer-{id}-ceiling"), &["Default", "Read only", "Auto-edit"], ceiling, move |s, i| {
+                crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-ceiling"), &["Default", "Read only", "Auto-edit"], ceiling, narrow.then(|| crate::settings_ui::narrow_control_width() - 12.0), true, move |s, i| {
                     let to = [None, Some(ComputerCeiling::ReadOnly), Some(ComputerCeiling::AutoEdit)][i];
                     // `None` in a patch means "unchanged", so Default is the most this level allows: auto-edit.
                     grant(s, &cid, GrantPatch { ceiling: Some(to.unwrap_or(ComputerCeiling::AutoEdit)), ..GrantPatch::default() });
@@ -718,7 +775,7 @@ fn advanced(s: &State, c: &Computer) -> El {
             .child(line(
                 format!("computer-{id}-adv-max"),
                 "Agents at once",
-                crate::settings_ui::segmented(t, &format!("computer-{id}-max"), &["Any", "1", "2", "4", "8"], max, move |s, i| {
+                crate::settings_ui::segmented_enabled_width(t, &format!("computer-{id}-max"), &["Any", "1", "2", "4", "8"], max, narrow.then(|| crate::settings_ui::narrow_control_width() - 12.0), true, move |s, i| {
                     grant(s, &mid, GrantPatch { max_tasks: Some([None, Some(1), Some(2), Some(4), Some(8)][i]), ..GrantPatch::default() });
                 }),
             ))
@@ -759,44 +816,71 @@ fn computer_card(s: &State, c: &Computer, now: f64) -> El {
     let busy = running(c) > 0 && !changed;
     let menu = s.computers.menu.as_ref().filter(|(m, _)| *m == id).map(|(_, k)| *k);
     let tid = id.clone();
-    let mut header = row()
-        .key(format!("computer-{id}-head"))
-        .w_full()
-        .min_h(44.0)
-        .px(12.0)
-        .py(6.0)
-        .gap(8.0)
-        .center_y()
-        .role("button")
-        .label(format!("{name}, {}", words::level_chip(c.grant.level)))
-        .focusable(true)
-        .expanded(open)
-        .on_press(move |s: &mut State| s.computers.open = if s.computers.open.as_deref() == Some(tid.as_str()) { None } else { Some(tid.clone()) })
-        .child(icon(format!("computer-{id}-chevron"), if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 14.0, t.muted).motion(theme::SPRING))
-        .child(mark(s, &format!("computer-{id}-mark"), Some(words::dot_tone(c)), busy))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(name.clone()).font(theme::row_title()).color(t.text).truncate())
-                .child(text(words::state_line(c, running(c), now)).font(theme::label()).color(if changed { t.danger } else { t.muted }).truncate()),
-        );
+    let chevron = icon(format!("computer-{id}-chevron"), if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 14.0, t.muted).motion(theme::SPRING);
+    let mark_el = mark(s, &format!("computer-{id}-mark"), Some(words::dot_tone(c)), busy);
+    let narrow = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed);
+    let state_el = text(words::state_line(c, running(c), now)).font(theme::label()).color(if changed { t.danger } else { t.muted });
+    let state_el = if narrow { state_el.wrap() } else { state_el.truncate() };
+    let name_block = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(name.clone()).font(theme::row_title()).color(t.text).truncate())
+        .child(state_el);
+    let mut controls = row().gap(8.0).center_y();
     if changed {
         let uid = id.clone();
-        header = header.child(danger_pill(t, format!("computer-{id}-unlink"), "Unlink", move |s: &mut State| s.computers.unlink = Some(uid.clone())));
+        controls = controls.child(danger_pill(t, format!("computer-{id}-unlink"), "Unlink", move |s: &mut State| s.computers.unlink = Some(uid.clone())));
     } else {
         let lid = id.clone();
-        header = header.child(level_chip(t, format!("computer-{id}-level"), words::level_chip(c.grant.level), menu == Some(Menu::Level), move |s: &mut State| {
+        controls = controls.child(level_chip(t, format!("computer-{id}-level"), words::level_chip(c.grant.level), menu == Some(Menu::Level), move |s: &mut State| {
             s.computers.menu = if s.computers.menu == Some((lid.clone(), Menu::Level)) { None } else { Some((lid.clone(), Menu::Level)) };
         }));
     }
     let mid = id.clone();
-    header = header.child(
+    controls = controls.child(
         icon_button(format!("computer-{id}-more"), icons::MORE, &format!("{name} actions"), t.muted, t)
             .expanded(menu == Some(Menu::More))
             .on_press(move |s: &mut State| s.computers.menu = if s.computers.menu == Some((mid.clone(), Menu::More)) { None } else { Some((mid.clone(), Menu::More)) }),
     );
+    // A phone wraps the level chip and actions under the name, right-aligned (computers.css: "A phone wraps the
+    // controls under the text ... still right-aligned"), so the name and state line keep their room.
+    let header = if narrow {
+        let tid = id.clone();
+        col()
+            .key(format!("computer-{id}-head"))
+            .w_full()
+            .min_h(44.0)
+            .px(12.0)
+            .py(6.0)
+            .gap(6.0)
+            .role("button")
+            .label(format!("{name}, {}", words::level_chip(c.grant.level)))
+            .focusable(true)
+            .expanded(open)
+            .on_press(move |s: &mut State| s.computers.open = if s.computers.open.as_deref() == Some(tid.as_str()) { None } else { Some(tid.clone()) })
+            .child(row().w_full().gap(8.0).center_y().child(chevron).child(mark_el).child(name_block))
+            .child(row().w_full().justify_end().child(controls))
+    } else {
+        let tid = id.clone();
+        row()
+            .key(format!("computer-{id}-head"))
+            .w_full()
+            .min_h(44.0)
+            .px(12.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .role("button")
+            .label(format!("{name}, {}", words::level_chip(c.grant.level)))
+            .focusable(true)
+            .expanded(open)
+            .on_press(move |s: &mut State| s.computers.open = if s.computers.open.as_deref() == Some(tid.as_str()) { None } else { Some(tid.clone()) })
+            .child(chevron)
+            .child(mark_el)
+            .child(name_block)
+            .child(controls)
+    };
     let mut card = col()
         .key(format!("computer-{id}"))
         .role("listitem")

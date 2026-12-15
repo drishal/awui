@@ -1,0 +1,187 @@
+//! Layout proofs for the narrow Settings repairs: the shared footer keeps its 12 px inset and wraps
+//! long status words, every section stays inside the 390 px room, segmented controls fit and centre
+//! their labels, and the Agents default-order pill is reachable when the pane scrolls.
+use rune::Runtime;
+
+use crate::{State, settings_ui};
+
+fn runtime(mut s: State, width: f32, height: f32) -> Runtime<State> {
+    s.prefs = crate::prefs::Prefs::memory();
+    let mut rt = Runtime::new(s, crate::view, (width, height), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    rt
+}
+
+fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("missing element {key}"))
+}
+
+/// A settings state on one section with the sample draft, for geometry checks.
+fn section_state(key: &str) -> State {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_fixture("showcase");
+    s.settings.open = true;
+    s.settings.section = settings_ui::section_at(key);
+    s.settings.draft = Some(settings_ui::sample_draft());
+    match key {
+        "tools" => {
+            if let Some(d) = s.settings.draft.as_mut() {
+                d.values.normalizer_backend = awui_client::NormalizerBackend::CommandCodeJev;
+            }
+        }
+        "agents" => {
+            if let Some(d) = s.settings.draft.as_mut() {
+                d.move_harness(2, 1);
+                d.set_harness_enabled("grok", false);
+            }
+            s.settings.add.base = Some("codex".into());
+            s.settings.instances = crate::instances_ui::seed(&[awui_client::HarnessInstanceSettings { id: "codex-work".into(), of: "codex".into(), name: "Codex work".into(), ..Default::default() }]);
+        }
+        "acp" => {
+            s.settings.acp.add_open = true;
+            s.settings.acp.registry = Some(crate::settings_acp_registry());
+        }
+        "computers" => {
+            crate::computers_ui::set_data(&mut s, crate::fixture::computers());
+            if let Some(id) = s.computers.data.as_ref().and_then(|d| d.computers.first()).map(|c| c.id.clone()) {
+                s.computers.open = Some(id.clone());
+                s.computers.advanced.insert(id);
+            }
+        }
+        "connectors" => {
+            crate::scene_connectors(&mut s);
+            s.settings.section = settings_ui::section_at("connectors");
+            s.settings.draft = Some(settings_ui::sample_draft());
+        }
+        "invites" => {
+            s.invitations.loaded = true;
+            s.invitations.name = rune::TextEdit::new("Studio phone");
+            s.invitations.list = Some(awui_api::invite::InvitesReply {
+                invites: vec![awui_api::invite::Invite { id: "inv-b".into(), name: "Phone (read-only)".into(), grants: vec!["chat.read".into()], created_at: 2 }],
+                all: crate::invitations_ui::GRANT_LABEL.iter().map(|(id, _)| (*id).to_string()).collect(),
+            });
+            s.invitations.issued = Some("http://127.0.0.1:4783/login?invite=inv-b&key=shown-once".into());
+        }
+        "awui" => {
+            s.settings.awui = crate::awui_harness_ui::AwuiState::sample();
+        }
+        _ => {}
+    }
+    s.settings.reseed();
+    s
+}
+
+/// At 390 px every Settings section stays inside the dialog's room: no control, row or label runs past
+/// its right edge (the old segmented controls did, and fixed-width rows squeezed their words to one letter).
+#[test]
+fn every_settings_section_fits_the_390_wide_room() {
+    for key in ["device", "look", "layout", "tools", "agents", "acp", "connectors", "network", "computers", "access", "desktop", "invites", "awui"] {
+        let rt = runtime(section_state(key), 390.0, 844.0);
+        let elements = rt.elements();
+        let pane = elements.iter().find(|e| e.key.as_deref() == Some("settings-pane")).expect("settings pane");
+        let (lo, hi) = (pane.rect[0] + 12.0, pane.rect[0] + pane.rect[2] - 12.0);
+        for e in elements.iter().filter(|e| e.path.contains("/settings-pane/") && !e.exiting) {
+            // The scrolling content column itself spans the pane; everything inside it stays within the pane's 12 px padding.
+            if (e.rect[0] - pane.rect[0]).abs() < 0.6 && (e.rect[2] - pane.rect[2]).abs() < 0.6 {
+                continue;
+            }
+            assert!(
+                e.rect[0] >= lo - 0.6 && e.rect[0] + e.rect[2] <= hi + 0.6,
+                "{key}: element {:?} ({}) overflows the pane content horizontally: {:?} outside [{lo}, {hi}]",
+                e.key, e.role, e.rect
+            );
+        }
+    }
+}
+
+/// The shared Settings footer keeps its 12 px inset at 390 px, and a long status wraps inside the bar
+/// instead of pushing the Save pill onto the dialog's edge.
+#[test]
+fn settings_save_bar_keeps_its_12px_inset_and_wraps_long_words() {
+    let rt = runtime(section_state("network"), 390.0, 844.0);
+    let mut rt = rt;
+    let bar = rect_of(&rt, "settings-save");
+    let save = rect_of(&rt, "save-button");
+    let room = rect_of(&rt, "settings-room");
+    assert!(save[0] + save[2] <= room[0] + room[2], "Save stays inside the dialog: {save:?} in {room:?}");
+    let right_inset = bar[0] + bar[2] - (save[0] + save[2]);
+    assert!((right_inset - 12.0).abs() <= 1.0, "Save pill has the 12 px compact inset: {right_inset} (bar {bar:?}, save {save:?})");
+    let bar_path = rt.elements().into_iter().find(|x| x.key.as_deref() == Some("settings-save")).unwrap().path;
+    for e in rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{bar_path}/")) && !e.exiting) {
+        assert!(e.rect[0] >= bar[0] - 0.6 && e.rect[0] + e.rect[2] <= bar[0] + bar[2] + 0.6, "footer child {:?} stays inside the bar: {:?}", e.key, e.rect);
+    }
+    rt.update(|s, _| s.settings.refusal = Some("The server refused this save because the listening port is already taken by another process on this machine.".into()));
+    rt.frame(0.0);
+    let bar = rect_of(&rt, "settings-save");
+    let save = rect_of(&rt, "save-button");
+    let right_inset = bar[0] + bar[2] - (save[0] + save[2]);
+    assert!((right_inset - 12.0).abs() <= 1.0, "a long refusal still leaves the Save inset: {right_inset}");
+    let bar_path = rt.elements().into_iter().find(|x| x.key.as_deref() == Some("settings-save")).unwrap().path;
+    for e in rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{bar_path}/")) && !e.exiting) {
+        assert!(e.rect[0] >= bar[0] - 0.6 && e.rect[0] + e.rect[2] <= bar[0] + bar[2] + 0.6, "wrapped footer child {:?} stays inside the bar: {:?}", e.key, e.rect);
+    }
+}
+
+/// On the 390 px sheet every Appearance segmented control fits its row's width and every label sits
+/// centred inside its own button (the old fixed slots ran past the pane and clipped "Full").
+#[test]
+fn appearance_segments_fit_at_390_and_centre_their_labels() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    crate::appearance_scene::scene(&mut s, false, false);
+    let rt = runtime(s, 390.0, 844.0);
+    let elements = rt.elements();
+    for (group_key, labels) in [
+        ("width", vec!["Comfortable", "Wide", "Full"]),
+        ("density", vec!["Comfortable", "Compact"]),
+        ("sidebar", vec!["Separated", "Compact"]),
+        ("tools", vec!["Cards", "Lines", "Zen"]),
+        ("status", vec!["Automatic", "Context panel", "Composer"]),
+        ("font", vec!["Bundled", "System"]),
+    ] {
+        for (i, label) in labels.iter().enumerate() {
+            let button_key = format!("{group_key}-{i}");
+            let button = elements.iter().find(|e| e.key.as_deref() == Some(button_key.as_str()) && e.role == "button").unwrap_or_else(|| panic!("missing button {button_key}"));
+            let group = elements
+                .iter()
+                .filter(|e| e.key.as_deref() == Some(group_key) && e.role == "group")
+                .filter(|g| button.path.starts_with(&format!("{}/", g.path)))
+                .max_by_key(|g| g.path.len())
+                .unwrap_or_else(|| panic!("missing segmented group for {group_key}"));
+            assert!(button.rect[0] >= group.rect[0] + 1.0 && button.rect[0] + button.rect[2] <= group.rect[0] + group.rect[2] - 1.0, "{button_key} sits inside its group: {:?} in {:?}", button.rect, group.rect);
+            assert!(group.rect[0] + group.rect[2] <= 390.0, "{group_key} group fits the sheet: {:?}", group.rect);
+            let text = elements
+                .iter()
+                .filter(|e| e.role == "text" && e.text.as_deref() == Some(*label) && e.path.starts_with(&format!("{}/", button.path)))
+                .next()
+                .unwrap_or_else(|| panic!("missing label {label} inside {button_key}"));
+            assert!(!text.text_cut, "{label} is not truncated in {button_key}");
+            assert!(text.rect[0] >= button.rect[0] - 0.5 && text.rect[0] + text.rect[2] <= button.rect[0] + button.rect[2] + 0.5, "{label} fits inside {button_key}: text {:?} button {:?}", text.rect, button.rect);
+            let text_centre = text.rect[0] + text.rect[2] / 2.0;
+            let button_centre = button.rect[0] + button.rect[2] / 2.0;
+            assert!((text_centre - button_centre).abs() <= 1.0, "{label} is centred in {button_key}: text centre {text_centre}, button centre {button_centre}");
+        }
+    }
+}
+
+/// The Agents list's default-order pill is reachable when the pane scrolls: at 1280 and 390 it sits
+/// wholly inside the pane after scrolling to it, not clipped under the footer.
+#[test]
+fn default_order_pill_is_fully_reachable_when_scrolled() {
+    for (width, height) in [(1280.0, 800.0), (390.0, 844.0)] {
+        let mut rt = runtime(section_state("agents"), width, height);
+        rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "agent-default-order".to_string()));
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        let rt_elements = rt.elements();
+        let button = rt_elements.iter().find(|e| e.key.as_deref() == Some("agent-default-order")).expect("default-order pill").rect;
+        let pane = rt_elements.iter().find(|e| e.key.as_deref() == Some("settings-pane")).expect("settings pane").rect;
+        let visible = rt_elements.iter().find(|e| e.key.as_deref() == Some("agent-default-order")).expect("default-order pill").visible;
+        assert!(button[1] >= pane[1] - 0.6 && button[1] + button[3] <= pane[1] + pane[3] + 0.6, "at {width}: the pill is inside the pane after scrolling: {button:?} in {pane:?}");
+        assert!(visible[3] >= button[3] - 0.6, "at {width}: the pill's visible box is not clipped: visible {visible:?} vs {button:?}");
+        assert!(button[0] >= pane[0] && button[0] + button[2] <= pane[0] + pane[2], "at {width}: the pill fits horizontally");
+    }
+}

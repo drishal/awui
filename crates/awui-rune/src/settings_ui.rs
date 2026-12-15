@@ -95,6 +95,8 @@ pub struct SettingsState {
     pub acp: crate::acp_ui::AcpState,
     /// Settings → Awui harness: the last provider snapshot and the rows being edited (`awui_harness_ui`).
     pub awui: crate::awui_harness_ui::AwuiState,
+    /// The Agents section's "Harness to copy" select's open state (`instances_ui`).
+    pub instance_base_select: rune_kit::SelectState,
 }
 
 /// The draft's text values as the fields hold them. A list is one entry per line, as the web's textareas take it.
@@ -238,7 +240,7 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default() }
+        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default() }
     }
 }
 
@@ -350,6 +352,21 @@ impl SettingRow {
 /// A row: name and hint at the start, the control at the end, a hairline under all but the last. The hairline is the
 /// row's own last child, so a hint that wraps to a second line grows the row instead of running under the rule.
 pub(crate) fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
+    // The web's phone rule: a row whose control is not a switch stacks its words over a full-width
+    // control (`controls.css` @media 640), instead of squeezing the words into a word-wide column.
+    if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) {
+        stack_row(t, key, label, hint, control, last)
+    } else {
+        inline_row(t, key, label, hint, control, last)
+    }
+}
+
+/// A switch row keeps its control beside its words on a narrow sheet too (the web's `.form-row:has(.switch)`).
+pub(crate) fn toggle_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
+    inline_row(t, key, label, hint, control, last)
+}
+
+fn inline_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
     let line = row().w_full().min_h(ROW_H).px(16.0).py(10.0).gap(16.0).center_y().child(row_text(t, label, hint).grow(1.0).min_w(0.0)).child(control);
     SettingRow::new(label, hint, ruled(t, key, line, last))
 }
@@ -392,6 +409,7 @@ pub(crate) fn sync(s: &mut State) {
 
 /// A one-line field bound to the draft through `sync`.
 fn input(edit: &TextEdit, label: &str, placeholder: &str, width: f32, get: fn(&mut State) -> &mut TextEdit) -> TextInput {
+    let width = if crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed) { width.min(narrow_control_width()) } else { width };
     TextInput::new(edit).label(label.to_string()).placeholder(placeholder.to_string()).width(Some(width)).on_edit(get).on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
 }
 
@@ -466,16 +484,39 @@ fn switch(s: &State, key: &str, label: &str) -> El {
     })
 }
 
+/// The width a stacked Settings row's control has at the current window width: the compact rail takes 48 px,
+/// a mouse-width narrow sheet keeps the 240 px rail, and the pane and row paddings match `dialog` below.
+pub(crate) fn narrow_control_width() -> f32 {
+    let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(390.0);
+    let margin_x = if window_w < 560.0 { 16.0 } else { 64.0 };
+    let room = (window_w - margin_x).min(1100.0);
+    let compact = window_w < 744.0;
+    let rail = if compact { 48.0 } else { 240.0 };
+    let pane_pad = if compact { 12.0 } else { 28.0 };
+    (room - rail - 1.0 - pane_pad * 2.0 - 32.0).max(120.0)
+}
+
 /// A choice as joined pills: the chosen one on the raised face. One pill persists under the labels and its offset springs
-/// to the chosen slot (the web's `glide()` on `--spring-indicator`); slots share one width, sized to the longest label, so
-/// the offset is known without measuring. Reduce Motion lands it in place.
-/// Fill the row on a narrow Settings sheet. The known available width makes the sliding pill
-/// and all of its touch slots agree, while the ordinary side-by-side controls keep their sized form.
+/// to the chosen slot (the web's `glide()` on `--spring-indicator`). Slots share one width sized to the longest label, unless
+/// a width is known and the labels need more room than equal slots give: then each slot takes its label's share of the width,
+/// so every label fits inside its button and nothing runs past the row's end.
 pub(crate) fn segmented_width(t: &Theme, key: &str, options: &[&str], chosen: usize, width: Option<f32>, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     segmented_enabled_width(t, key, options, chosen, width, true, on_pick)
 }
+
 pub(crate) fn segmented(t: &Theme, key: &str, options: &[&str], chosen: usize, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     segmented_enabled_width(t, key, options, chosen, None, true, on_pick)
+}
+
+/// The same choice filling the stacked Settings row on a narrow sheet, where its available width is known.
+pub(crate) fn segmented_fit(t: &Theme, key: &str, options: &[&str], chosen: usize, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    segmented_fit_enabled(t, key, options, chosen, true, on_pick)
+}
+
+/// A fitted choice that can be read-only (a server setting the environment or a limited session owns).
+pub(crate) fn segmented_fit_enabled(t: &Theme, key: &str, options: &[&str], chosen: usize, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    let width = crate::ui::NARROW.load(std::sync::atomic::Ordering::Relaxed).then(narrow_control_width);
+    segmented_enabled_width(t, key, options, chosen, width, enabled, on_pick)
 }
 
 /// A segmented choice that can be read-only (a server setting the environment or a limited session owns):
@@ -484,16 +525,76 @@ pub(crate) fn segmented_enabled(t: &Theme, key: &str, options: &[&str], chosen: 
     segmented_enabled_width(t, key, options, chosen, None, enabled, on_pick)
 }
 
+/// A label's advance width at 13 px Inter, from glyph weights calibrated against the measured controls
+/// ("Command Code" is 100.25 px, "Comfortable" 77.4 px), with a pixel of slack so no label touches its pill edge.
+fn label_width(text: &str) -> f32 {
+    let advance = |c: char| match c {
+        ' ' | '.' | ',' | ':' | ';' | '!' => 250.0,
+        '|' => 240.0,
+        '-' => 330.0,
+        'i' | 'l' => 230.0,
+        'j' => 250.0,
+        'f' => 300.0,
+        'r' | 't' => 350.0,
+        's' | 'z' => 480.0,
+        'k' | 'c' | 'v' | 'x' | 'y' => 500.0,
+        'a' | 'e' => 520.0,
+        'b' | 'd' | 'g' | 'h' | 'n' | 'o' | 'p' | 'q' | 'u' => 540.0,
+        'm' => 810.0,
+        'w' => 720.0,
+        '0'..='9' => 540.0,
+        'A' => 620.0,
+        'B' | 'V' => 600.0,
+        'C' => 640.0,
+        'D' | 'H' | 'N' => 660.0,
+        'E' | 'T' => 540.0,
+        'F' | 'L' => 520.0,
+        'G' => 650.0,
+        'I' => 280.0,
+        'J' => 470.0,
+        'K' | 'X' => 580.0,
+        'M' => 800.0,
+        'O' | 'Q' => 680.0,
+        'P' | 'S' | 'Y' => 560.0,
+        'R' => 590.0,
+        'U' => 650.0,
+        'W' => 860.0,
+        'Z' => 550.0,
+        _ => 520.0,
+    };
+    text.chars().map(advance).sum::<f32>() * (13.0 / 1000.0 * 1.12) + 1.2
+}
+
 pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], chosen: usize, width: Option<f32>, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    let longest = options.iter().map(|o| o.chars().count()).max().unwrap_or(0) as f32;
-    let slot = (longest * 7.4 + 24.0).ceil();
-    let slot = width.map_or(slot, |width| (((width - 4.0) / options.len().max(1) as f32) / 4.0).floor() * 4.0);
-    let at = chosen.min(options.len().saturating_sub(1)) as f32;
+    let count = options.len().max(1);
+    let texts: Vec<f32> = options.iter().map(|name| label_width(name)).collect();
+    let widths: Vec<f32> = if let Some(width) = width {
+        let available = (width - 4.0).max(0.0);
+        let uniform = (available / count as f32 / 4.0).floor() * 4.0;
+        let widest = texts.iter().copied().fold(0.0f32, f32::max);
+        if widest + 2.0 <= uniform {
+            vec![uniform; options.len()]
+        } else {
+            let sum = texts.iter().sum::<f32>().max(1.0);
+            if sum <= available {
+                let pad = (available - sum) / count as f32;
+                texts.iter().map(|text| text + pad).collect()
+            } else {
+                texts.iter().map(|text| text * available / sum).collect()
+            }
+        }
+    } else {
+        let slot = texts.iter().copied().fold(0.0f32, f32::max).ceil() + 24.0;
+        vec![slot; options.len()]
+    };
+    let at = chosen.min(options.len().saturating_sub(1));
+    let offset: f32 = widths.iter().take(at).sum();
+    let chosen_width = widths.get(at).copied().unwrap_or(0.0);
     let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(0.0).radius(10.0).fill(t.hover());
     group = group.child(
         el().key(format!("{key}-pill"))
-            .absolute(2.0 + at * slot, 2.0)
-            .w(slot)
+            .absolute(2.0 + offset, 2.0)
+            .w(chosen_width)
             .h(28.0)
             .radius(8.0)
             .fill(t.raised())
@@ -503,7 +604,8 @@ pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], ch
     for (i, name) in options.iter().enumerate() {
         let pick = on_pick.clone();
         let item_key = format!("{key}-{i}");
-        let mut b = el().key(item_key.clone()).role("button").label(name.to_string()).focusable(enabled).w(slot).h(28.0).radius(8.0).center();
+        let width = widths.get(i).copied().unwrap_or(0.0);
+        let mut b = el().key(item_key.clone()).role("button").label(name.to_string()).focusable(enabled).w(width).h(28.0).radius(8.0).center();
         if enabled {
             b = b.on_press(move |s: &mut State| pick(s, i));
         } else {
@@ -512,7 +614,7 @@ pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], ch
         if i != chosen {
             b = b.hover(t.hover());
         }
-        b = b.child(text(name.to_string()).font(theme::body_medium_13()).color(if i == chosen { t.text } else { t.muted }).motion(theme::SPRING));
+        b = b.child(text(name.to_string()).font(theme::body_medium_13()).color(if i == chosen { t.text } else { t.muted }).truncate().min_w(0.0).motion(theme::SPRING));
         group = group.child(crate::ripple::on(b, &item_key, 8.0, t.text, 0.12));
     }
     group
@@ -562,7 +664,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 Button::new("Pair phone").variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| crate::pairing_ui::open(s)).build(&s.kit).key("pair-button"),
                 false,
             )];
-            rows.extend(DEVICE.iter().enumerate().map(|(i, f)| setting_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 1 == DEVICE.len())));
+            rows.extend(DEVICE.iter().enumerate().map(|(i, f)| toggle_row(t, format!("row-{}", f.0), f.1, f.2, switch(s, f.0, f.1), i + 1 == DEVICE.len())));
             rows
         }
         "look" => crate::appearance_ui::rows(s),
@@ -570,9 +672,9 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             let editable = view.editable && view.writable;
             let herdr_locked = !editable || view.env_overrides.iter().any(|name| name == "herdr");
             vec![
-                setting_row(t, "autocollapse".into(), "Fold the sidebar away in narrow windows", "It comes back as a drawer from the edge.", draft_switch(s, values.autocollapse_sidebar, "Fold the sidebar away in narrow windows", |d, on| d.values.autocollapse_sidebar = on), false),
-                setting_row(t, "status-bar".into(), "Status bar", "Off by default: a thin strip under the conversation with the connection, the folder, and the version. The header and this dialog say both already.", draft_switch(s, values.show_status_bar, "Status bar", |d, on| d.values.show_status_bar = on), false),
-                setting_row(t, "herdr".into(), "Work with herdr", "Mark the sessions open in its panes, and let atui in a pane report its chats.", draft_switch_enabled(s, values.herdr, "Work with herdr", !herdr_locked, |d, on| d.values.herdr = on), true),
+                toggle_row(t, "autocollapse".into(), "Fold the sidebar away in narrow windows", "It comes back as a drawer from the edge.", draft_switch(s, values.autocollapse_sidebar, "Fold the sidebar away in narrow windows", |d, on| d.values.autocollapse_sidebar = on), false),
+                toggle_row(t, "status-bar".into(), "Status bar", "Off by default: a thin strip under the conversation with the connection, the folder, and the version. The header and this dialog say both already.", draft_switch(s, values.show_status_bar, "Status bar", |d, on| d.values.show_status_bar = on), false),
+                toggle_row(t, "herdr".into(), "Work with herdr", "Mark the sessions open in its panes, and let atui in a pane report its chats.", draft_switch_enabled(s, values.herdr, "Work with herdr", !herdr_locked, |d, on| d.values.herdr = on), true),
             ]},
         "agents" => {
             // The launch editor is the machine's to edit; the list itself follows the form's own editable.
@@ -596,7 +698,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                     crate::roles_ui::editor(s, editable),
                     false,
                 )))
-                .chain(std::iter::once(setting_row(
+                .chain(std::iter::once(toggle_row(
                     t,
                     "delegate".into(),
                     "Agents delegate to other agents",
@@ -636,7 +738,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             let f = &s.settings.fields;
             let backend = values.normalizer_backend.clone();
             let mut rows = vec![
-                setting_row(
+                toggle_row(
                     t,
                     "normalizer".into(),
                     "Decide test cards with a model",
@@ -649,7 +751,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                     "normalizer-backend".into(),
                     "Backend",
                     egress(&backend),
-                    segmented(
+                    segmented_fit(
                         t,
                         "backend-pick",
                         &["Local", "Command Code", "Jev", "Workers AI"],
@@ -732,7 +834,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                         .child(input(&f.min_noul, "Minimum probability for the test question", "0.7", 72.0, |s| &mut s.settings.fields.min_noul).build(&s.kit).key("field-min-noul")),
                     false,
                 ),
-                setting_row(
+                toggle_row(
                     t,
                     "normalizer-cache".into(),
                     "Remember answers",
@@ -740,7 +842,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                     draft_switch(s, n.cache, "Remember answers", |d, on| d.values.normalizer_cache = on),
                     false,
                 ),
-                setting_row(
+                toggle_row(
                     t,
                     "normalizer-free".into(),
                     "Allow free text",
@@ -781,7 +883,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                     "host".into(),
                     "Listen on",
                     if everywhere { "Every network this machine is on (0.0.0.0); other devices sign in." } else { "This machine only (127.0.0.1): no sign-in needed here." },
-                    segmented_enabled(t, "host-pick", &["This machine", "All networks"], usize::from(everywhere), !field("host"), |s, i| {
+                    segmented_fit_enabled(t, "host-pick", &["This machine", "All networks"], usize::from(everywhere), !field("host"), |s, i| {
                         edit(s, |d| d.values.host = if i == 1 { awui_client::ListenHost::Everywhere } else { awui_client::ListenHost::Loopback });
                     }),
                     false,
@@ -811,7 +913,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 ),
             ];
             if has_password && !overridden("hasPassword") {
-                rows.push(setting_row(
+                rows.push(toggle_row(
                     t,
                     "remove-password".into(),
                     "Remove the password from config.yml",
@@ -828,7 +930,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             }
             rows
         }
-        "desktop" => vec![setting_row(
+        "desktop" => vec![toggle_row(
             t,
             "background".into(),
             "Keep running in the background",
@@ -1024,7 +1126,7 @@ fn rail(s: &State, compact: bool) -> El {
         .child(list)
 }
 
-fn save_bar(s: &State) -> El {
+fn save_bar(s: &State, compact: bool) -> El {
     let t = &s.theme;
     let st = &s.settings;
     // The Awui harness saves its own read-only chat providers, apart from the form's draft.
@@ -1052,10 +1154,10 @@ fn save_bar(s: &State) -> El {
             .key("settings-save")
             .w_full()
             .h(60.0)
-            .px(20.0)
-            .gap(12.0)
+            .px(if compact { 12.0 } else { 20.0 })
+            .gap(if compact { 8.0 } else { 12.0 })
             .center_y()
-            .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0))
+            .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
             .child(el().grow(1.0))
             .child(crate::ripple::on(add.build(&s.kit).key("awui-bar-add").opacity(if live { 1.0 } else { 0.45 }), "awui-bar-add", 8.0, t.text, 0.12))
             .child(crate::ripple::on(save.build(&s.kit).key("awui-bar-save").opacity(if live { 1.0 } else { 0.45 }), "awui-bar-save", 8.0, t.inverse_fg, 0.20));
@@ -1088,10 +1190,10 @@ fn save_bar(s: &State) -> El {
         .key("settings-save")
         .w_full()
         .h(60.0)
-        .px(20.0)
-        .gap(12.0)
+        .px(if compact { 12.0 } else { 20.0 })
+        .gap(if compact { 8.0 } else { 12.0 })
         .center_y()
-        .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0))
+        .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
         .child(el().grow(1.0))
         .child(
             row().key("settings-discard").child(crate::ripple::on(
@@ -1178,7 +1280,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .child(hairline(t))
         .child(body)
         .child(hairline(t))
-        .child(save_bar(s));
+        .child(save_bar(s, compact));
     col()
         .key("settings-scrim")
         .absolute(0.0, 0.0)
