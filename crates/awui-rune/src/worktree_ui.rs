@@ -359,9 +359,10 @@ fn config_card(s: &State) -> Option<El> {
     let t = &s.theme;
     let problem = config.problem.clone();
     let wants = if let Some(problem) = problem.clone() { problem } else { project_config_wants(config).unwrap_or_else(|| "asks for nothing yet".into()) };
-    let line = row().key("worktree-config-line").w_full().gap(6.0).center_y()
+    // The file name over what it asks for: a wrapped sentence beside a label centred its lines on a narrow window.
+    let line = col().key("worktree-config-line").w_full().gap(3.0)
         .child(text(config.file.clone()).font(TextStyle::new(12.0, 400.0).lh(16.0).mono()).color(t.text_2))
-        .child(text(wants).font(theme::small()).color(if problem.is_some() { t.danger } else { t.muted }).wrap().grow(1.0).min_w(0.0));
+        .child(text(wants).font(theme::small()).color(if problem.is_some() { t.danger } else { t.muted }).wrap());
     let mut card = col().key("worktree-config").w_full().padding(10.0).gap(8.0).radius(10.0).border(1.0, if config.problem.is_some() { t.warn.alpha(0.55) } else { t.hairline() }).child(line);
     if config.trusted {
         card = card.child(text(trust_label(config)).font(theme::label()).color(t.muted));
