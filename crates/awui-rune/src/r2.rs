@@ -27,6 +27,8 @@ pub enum Reply {
     Compare { chat_id: String, preview: bool, from: u64, to: End, result: Result<Value, String> },
     Restore { result: Result<Value, String>, fork: Result<Option<awui_api::ChatSnapshot>, String> },
     PutBack(Result<Value, String>),
+    /// The answer row's Fork from here: the forked chat's snapshot, opened on arrival.
+    Fork(Result<awui_api::ChatSnapshot, String>),
     Handover { handed: bool, result: Result<awui_api::ResumeCommand, String>, pick: awui_view::session_groups::ProjectSession },
     Reclaim(Result<Session, String>),
 
@@ -304,6 +306,13 @@ impl State {
                     (Err(error), _) => self.timeline.restore.error = Some(error),
                 }
             }
+            Reply::Fork(result) => match result {
+                Ok(snapshot) => self.open_work_chat(&snapshot.chat_id),
+                Err(error) => {
+                    let now = self.now;
+                    self.toasts.push("fork-failed", &format!("Could not fork from here: {error}"), crate::toasts::Kind::Danger, now);
+                }
+            },
             Reply::PutBack(result) => {
                 self.timeline.restore.busy = false;
                 match result { Ok(_) => { self.timeline.restore.undo = None; self.timeline.restore.receipt = Some("Your working tree is restored.".into()); }, Err(e) => self.timeline.restore.error = Some(e) }
@@ -388,6 +397,18 @@ impl State {
         self.ops.spawn(move |out| {
             let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.checkpoint_preview(&chat_id, turn).map_err(|e| e.to_string()));
             let _ = out.send(Reply::Compare { chat_id, preview: true, from: turn, to: awui_view::side::End::Now, result });
+        });
+    }
+
+    /// Fork the turn's own chat through this turn (`Fork from here`): the fork includes the
+    /// answer it was asked from, and opens as its own chat when the server answers.
+    pub(crate) fn fork_turn(&mut self, side: bool, through: u64) {
+        let Some(session) = (if side { self.side.session.as_ref() } else { self.session.as_ref() }) else { return };
+        let base = session.base.clone();
+        let id = session.chat_id.clone();
+        self.ops.spawn(move |out| {
+            let result = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.fork_chat(&id, through).map_err(|e| e.to_string()));
+            let _ = out.send(Reply::Fork(result));
         });
     }
 

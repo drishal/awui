@@ -55,6 +55,57 @@ fn has(rt: &Runtime<State>, key: &str) -> bool {
     rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
 }
 
+/// A runtime whose web turns are folded from a recorded snapshot, as a live chat's are.
+fn runtime_with_snapshot(capabilities: serde_json::Value) -> Runtime<State> {
+    let snapshot = json!({
+        "sessionId": "fake:chat-actions", "chatId": "chat-actions", "harnessId": "fake", "status": "idle",
+        "title": "chat actions", "capabilities": capabilities,
+        "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"},
+        "items": [
+            {"kind": "user", "id": "u1", "text": "do it"},
+            {"kind": "assistant", "id": "a1", "text": "The answer", "thinking": "", "streaming": false}
+        ],
+        "pending": []
+    });
+    let folded = awui_view::fold::fold(&snapshot);
+    let mut s = State::new();
+    s.player.no_stream = true;
+    s.ledger.merge(&mut s.turns_drawn, &folded.turns);
+    s.turns = folded.turns;
+    s.source = folded.source;
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chat-actions", snapshot));
+    crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
+    crate::FROM_END.with(|end| end.set(0.0));
+    Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0))
+}
+
+#[test]
+fn the_reply_menu_quotes_the_answer_into_the_draft_and_offers_fork_only_where_it_forks() {
+    let mut rt = runtime_with_snapshot(json!({"supportsFork": true}));
+    settle(&mut rt, 10);
+    rt.update(|s, _tx| s.turn_menu = Some((false, "u1".into())));
+    settle(&mut rt, 10);
+    for key in ["quote", "timing", "fork", "ask", "checkpoint"] {
+        assert!(has(&rt, key), "the reply menu offers {key}");
+    }
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Undo file changes from here")), "the restore row wears the web's words");
+
+    rt.click_by_role("button", "Quote in message");
+    settle(&mut rt, 4);
+    assert_eq!(rt.state.draft.text, "> The answer", "Quote in message puts the whole reply, quoted, in the draft");
+    assert!(rt.state.turn_menu.is_none(), "and closes the menu");
+}
+
+#[test]
+fn the_reply_menu_hides_fork_without_the_capability() {
+    let mut rt = runtime_with_snapshot(json!({}));
+    settle(&mut rt, 10);
+    rt.update(|s, _tx| s.turn_menu = Some((false, "u1".into())));
+    settle(&mut rt, 10);
+    assert!(!has(&rt, "fork"), "no Fork from here where the harness cannot fork");
+    assert!(has(&rt, "quote"), "Quote stays: it needs no capability");
+}
+
 #[test]
 fn a_quoted_prompt_draws_a_quote_block_links_and_the_source_badge() {
     let mut t = turn("u1", "> quoted words\nsee https://example.com/docs now", "Answer");
