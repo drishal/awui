@@ -49,7 +49,7 @@ pub fn html_render_title(title: Option<&str>) -> String {
 pub fn write_catalogue(path: &std::path::Path) -> Result<(), String> {
     let directory = path.parent().ok_or_else(|| "render catalogue has no folder".to_string())?;
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let tmp = path.with_extension(format!("json.{}.{:x}.tmp", std::process::id(), rand::random::<u64>()));
     std::fs::write(&tmp, CATALOGUE_JSON).map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {

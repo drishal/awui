@@ -391,10 +391,16 @@ impl AppState {
         self.chats().set_dispose_hook(std::sync::Arc::new(|chat_id| crate::render_browser::close_chat_pages(chat_id)));
         let render_tokens=self.inner.render_tokens.clone();
         let port=self.inner.options.config.port;
+        let render_catalogue=self.inner.options.config.state_dir.join("render").join("tools.json");
         self.chats().set_render_env_hook(std::sync::Arc::new(move |chat_id| {
             let token=rand::random::<[u8;32]>().iter().map(|byte|format!("{byte:02x}")).collect::<String>();
             if let Ok(mut tokens)=render_tokens.lock(){tokens.insert(token.clone(),chat_id.to_string());}
-            Some(vec![("AWUI_RENDER_TOKEN".into(),token),("AWUI_RENDER_URL".into(),format!("http://127.0.0.1:{port}/api/render/{chat_id}"))])
+            let mut env=vec![("AWUI_RENDER_TOKEN".into(),token),("AWUI_RENDER_URL".into(),format!("http://127.0.0.1:{port}/api/render"))];
+            match crate::render_tools::write_catalogue(&render_catalogue) {
+                Ok(())=>env.push(("AWUI_RENDER_TOOLS_FILE".into(),render_catalogue.to_string_lossy().into_owned())),
+                Err(error)=>eprintln!("awui render catalogue: {error}"),
+            }
+            Some(env)
         }));
         let Some(launch) = self.inner.orchestration.as_ref().cloned() else { return };
         let delegate=launch.clone();

@@ -449,7 +449,7 @@ impl PiAdapter {
         } else if let Some(dir) = self.session_override(cwd) { own.push(("PI_CODING_AGENT_SESSION_DIR".to_string(),dir.to_string_lossy().to_string())); }
         let mut env = crate::launch::child_env(&own);
         for (name,value) in options.tool_env.clone().unwrap_or_default() {
-            if !matches!(name.as_str(),"AWUI_RENDER_TOKEN"|"AWUI_RENDER_URL"|"AWUI_ORCH_TOKEN"|"AWUI_ORCH_URL"|"AWUI_ORCH_TOOLS_FILE") { continue }
+            if !matches!(name.as_str(),"AWUI_RENDER_TOKEN"|"AWUI_RENDER_URL"|"AWUI_RENDER_TOOLS_FILE"|"AWUI_ORCH_TOKEN"|"AWUI_ORCH_URL"|"AWUI_ORCH_TOOLS_FILE") { continue }
             if let Some(existing) = env.iter_mut().find(|(own,_)| own == &name) { existing.1 = value.clone(); } else { env.push((name.clone(),value.clone())); }
         }
         env
@@ -794,6 +794,34 @@ mod tests {
         assert_eq!(adapter.held_elsewhere("not-held").unwrap(),false);
         let missing=PiAdapter::with_parts("omp","omp",scratch.path.join("missing-omp").to_string_lossy().into_owned(),vec![],Default::default(),None);
         assert!(missing.held_elsewhere("actual-lease").is_err(),"an unavailable probe is not ownership proof");
+    }
+
+    #[test]
+    fn spawn_env_forwards_the_chats_render_catalogue_and_drops_inherited_tool_variables() {
+        let scratch = crate::testing::Scratch::new("pi-tool-env");
+        let adapter = PiAdapter::with_launch("pi", Some(&awui_core::user_config::LaunchSetting {
+            command: Some("pi".into()),
+            args: Vec::new(),
+            env: awui_core::user_config::EnvMap(vec![
+                ("AWUI_RENDER_TOOLS_FILE".into(), "/tmp/ambient/render.json".into()),
+                ("AWUI_ORCH_TOOLS_FILE".into(), "/tmp/ambient/orch.json".into()),
+                ("AWUI_RENDER_TOKEN".into(), "ambient".into()),
+            ]),
+        }));
+        let tool_env = vec![
+            ("AWUI_RENDER_URL".to_string(), "http://127.0.0.1:4783/api/render".to_string()),
+            ("AWUI_RENDER_TOKEN".to_string(), "r0ken".to_string()),
+            ("AWUI_RENDER_TOOLS_FILE".to_string(), "/tmp/chat/render/tools.json".to_string()),
+            ("AWUI_ORCH_TOOLS_FILE".to_string(), "/tmp/chat/orch/tools.json".to_string()),
+            ("NOT_A_TOOL".to_string(), "x".to_string()),
+        ];
+        let env = adapter.spawn_env(&scratch.path, &OpenChat { tool_env: Some(tool_env), ..Default::default() });
+        let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+        assert_eq!(get("AWUI_RENDER_TOOLS_FILE").as_deref(), Some("/tmp/chat/render/tools.json"));
+        assert_eq!(get("AWUI_RENDER_TOKEN").as_deref(), Some("r0ken"));
+        assert_eq!(get("AWUI_RENDER_URL").as_deref(), Some("http://127.0.0.1:4783/api/render"));
+        assert_eq!(get("AWUI_ORCH_TOOLS_FILE").as_deref(), Some("/tmp/chat/orch/tools.json"));
+        assert_eq!(get("NOT_A_TOOL"), None);
     }
 
     #[test]

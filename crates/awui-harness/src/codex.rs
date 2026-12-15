@@ -1182,7 +1182,7 @@ fn child_env(own: &awui_core::user_config::EnvMap, options: &OpenChat) -> Vec<(S
     env.retain(|(name, _)| !matches!(name.as_str(), "CODEX_THREAD_ID" | "CODEX_SANDBOX" | "CODEX_SANDBOX_NETWORK_DISABLED"));
     if let Some((_, originator)) = env.iter_mut().find(|(name, _)| name == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE") { *originator = "awui".to_string() } else { env.push(("CODEX_INTERNAL_ORIGINATOR_OVERRIDE".to_string(), "awui".to_string())) }
     for (name, value) in options.tool_env.clone().unwrap_or_default() {
-        if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE") { continue; }
+        if !matches!(name.as_str(), "AWUI_RENDER_URL" | "AWUI_RENDER_TOKEN" | "AWUI_RENDER_TOOLS_FILE" | "AWUI_ORCH_URL" | "AWUI_ORCH_TOKEN" | "AWUI_ORCH_TOOLS_FILE") { continue; }
         if let Some(existing) = env.iter_mut().find(|(key, _)| key == &name) { existing.1 = value; } else { env.push((name, value)); }
     }
     env
@@ -1210,6 +1210,31 @@ mod tests {
             while !predicate() { assert!(std::time::Instant::now() < deadline, "condition was not reached; state={}", std::fs::read_to_string(&self.state).unwrap_or_default()); tokio::time::sleep(Duration::from_millis(20)).await; }
         }
         async fn ready(&self, chat: &Box<dyn LiveChat>) { self.until(|| !chat.native_id().is_empty()).await; }
+    }
+
+    #[test]
+    fn child_env_keeps_the_chats_render_catalogue_and_drops_saved_tool_names() {
+        let own = awui_core::user_config::EnvMap(vec![
+            ("AWUI_RENDER_TOOLS_FILE".to_string(), "/tmp/ambient/render.json".to_string()),
+            ("AWUI_ORCH_TOOLS_FILE".to_string(), "/tmp/ambient/orch.json".to_string()),
+            ("AWUI_RENDER_TOKEN".to_string(), "ambient".to_string()),
+        ]);
+        let options = OpenChat {
+            tool_env: Some(vec![
+                ("AWUI_RENDER_URL".to_string(), "http://127.0.0.1:4783/api/render".to_string()),
+                ("AWUI_RENDER_TOKEN".to_string(), "r0ken".to_string()),
+                ("AWUI_RENDER_TOOLS_FILE".to_string(), "/tmp/chat/render/tools.json".to_string()),
+                ("AWUI_ORCH_TOOLS_FILE".to_string(), "/tmp/chat/orch/tools.json".to_string()),
+                ("NOT_A_TOOL".to_string(), "x".to_string()),
+            ]),
+            ..Default::default()
+        };
+        let env = child_env(&own, &options);
+        let get = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+        assert_eq!(get("AWUI_RENDER_TOOLS_FILE").as_deref(), Some("/tmp/chat/render/tools.json"));
+        assert_eq!(get("AWUI_ORCH_TOOLS_FILE").as_deref(), Some("/tmp/chat/orch/tools.json"));
+        assert_eq!(get("AWUI_RENDER_TOKEN").as_deref(), Some("r0ken"));
+        assert_eq!(get("NOT_A_TOOL"), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
