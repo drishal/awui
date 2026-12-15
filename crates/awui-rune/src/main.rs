@@ -67,8 +67,11 @@ mod code_actions_tests;
 mod markdown_tests;
 #[cfg(test)]
 mod tool_body_tests;
+#[cfg(test)]
+mod diff_tests;
 
 mod fixture;
+mod diff_ui;
 mod header_tools;
 #[cfg(test)]
 mod layout_rail_tests;
@@ -4285,6 +4288,68 @@ fn scene_record_tools_want(s: &mut State, light: bool, command: bool, web_only: 
     }
 }
 
+/// CHAT-06b stills: the recorded showcase edit (`show-1`: syntax colours, word
+/// marks, a gap row, numbered gutters) opened on its own call.
+fn scene_record_edit(s: &mut State, light: bool) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "show-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-show-1".to_string());
+                s.scene_into = Some(("transcript".into(), "call-show-1".into()));
+            }
+        }
+    }
+}
+
+/// CHAT-06b stills: a generated multi-file edit past the 400-line fold — an
+/// absolute hunk path under the workspace, word-marked pairs, syntax colours,
+/// one very long unbroken line, then a second file after a gap row.
+fn scene_edit_large(s: &mut State, light: bool, expanded: bool) {
+    use serde_json::json;
+    let mut lines = vec![
+        json!({"kind": "hunk", "text": "/home/example/project/src/big.ts"}),
+        json!({"kind": "ctx", "line": 98, "text": "import { listen } from \"./net\";"}),
+        json!({"kind": "del", "line": 99, "text": "const label = buildLabel(user, options);"}),
+        json!({"kind": "add", "line": 99, "text": "const label = buildLabel(user, options, locale);"}),
+        json!({"kind": "add", "line": 100, "text": format!("const digest = \"{}\";", "x".repeat(140))}),
+    ];
+    for n in 0..430u32 {
+        lines.push(json!({"kind": "ctx", "line": 101 + n, "text": format!("export const value{n} = {n};") }));
+    }
+    lines.push(json!({"kind": "gap", "text": ""}));
+    lines.push(json!({"kind": "hunk", "text": "crates/awui-rune/src/theme.rs"}));
+    lines.push(json!({"kind": "del", "line": 7, "text": "pub fn code_bg(theme: Theme) -> Color {"}));
+    lines.push(json!({"kind": "add", "line": 7, "text": "pub fn code_bg(theme: &Theme) -> Color {"}));
+    let record = json!({
+        "items": [
+            {"id": "u-big", "kind": "user", "text": "big edit"},
+            {"id": "big-1", "kind": "tool", "name": "edit", "category": "edit", "status": "done", "args": "{}", "paths": ["/home/example/project/src/big.ts"], "output": "Edited src/big.ts", "summary": "", "truncated": false, "diff": {"added": 433, "removed": 2, "lines": lines}},
+            {"id": "a-big", "kind": "assistant", "text": "Done."}
+        ],
+        "title": "big edit", "status": "idle", "pending": []
+    });
+    s.load_record(&record.to_string());
+    s.workspace_path = "/home/example/project".to_string();
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    if expanded {
+        s.open.insert("diff-big-1".to_string());
+    }
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "big-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-big-1".to_string());
+                s.scene_into = Some(("transcript".into(), "call-big-1".into()));
+            }
+        }
+    }
+}
+
 fn scene_classic_harness(s: &mut State) {
     s.sidebar_pref = Some(true);
     s.player.no_stream = true;
@@ -5046,6 +5111,12 @@ fn main() {
             ("tools-record-light", |s| scene_record_tools(s, true, false)),
             ("web-record", |s| scene_record_tools_want(s, false, false, true)),
             ("web-record-light", |s| scene_record_tools_want(s, true, false, true)),
+            // CHAT-06b: the recorded edit diff and a generated diff past the 400-line fold.
+            ("edit-record", |s| scene_record_edit(s, false)),
+            ("edit-record-light", |s| scene_record_edit(s, true)),
+            ("edit-large", |s| scene_edit_large(s, false, false)),
+            ("edit-large-light", |s| scene_edit_large(s, true, false)),
+            ("edit-large-open", |s| scene_edit_large(s, false, true)),
             ("ask", |s| {
                 s.load_fixture("ask");
             }),

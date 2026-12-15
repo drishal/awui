@@ -100,8 +100,15 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
             return command_body(s, c, item, &command);
         }
     }
-    if !c.diff.is_empty() {
-        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).child(crate::chat_ui::diff(&s.theme, &c.diff));
+    // The typed record's own lines carry gap rows and one gutter; the folded
+    // rows are the fallback when a call has no typed diff (`DiffView`).
+    let typed_diff = awui_view::diff_words::diff_lines_of(item);
+    if typed_diff.is_some() || !c.diff.is_empty() {
+        let diff_el = match &typed_diff {
+            Some(lines) => crate::diff_ui::tool_diff(s, item, lines),
+            None => crate::chat_ui::diff(&s.theme, &c.diff),
+        };
+        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).child(diff_el);
         if c.status == Status::Failed && !c.error.is_empty() {
             // A failed call's reason is in this body once, after its diff as the web's failure notes read.
             out = out.child(error_block(s, &c.error));

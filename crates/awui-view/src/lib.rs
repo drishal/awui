@@ -71,6 +71,7 @@ pub mod script_output;
 pub mod prompt_blanks;
 pub mod output_facts;
 pub mod tool_body_words;
+pub mod diff_words;
 pub mod harness_policy;
 pub mod harness_colors;
 pub mod tool_style;
