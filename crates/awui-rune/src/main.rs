@@ -477,6 +477,8 @@ struct State {
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
     shortcuts_open: bool,
+    /// The shortcut sheet's filter box (`ShortcutSheet.tsx`'s query): narrows the table by label or key.
+    shortcuts_query: TextEdit,
     /// The status stack is folded behind its "Show status" chip, and the pointer is over the dock (which shows the open chip).
     stack_hidden: bool,
     /// The pointer is over the open stack's chevron: the web keeps it out of sight until its own hover.
@@ -846,6 +848,7 @@ impl State {
             ctx_open: false,
             palette_open: false,
             shortcuts_open: false,
+            shortcuts_query: TextEdit::new(""),
             stack_hidden: false,
             chip_hover: false,
             stage_hover: false,
@@ -4044,7 +4047,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             if key.is_command('/') {
-                s.shortcuts_open = !s.shortcuts_open;
+                if s.shortcuts_open { crate::shortcuts_ui::close(s) } else { crate::shortcuts_ui::open(s) }
                 return true;
             }
             if crate::tab_browser::global_tab_chord(s, key) {
@@ -6080,6 +6083,26 @@ fn main() {
             ("shortcuts", |s| {
                 s.load_fixture("showcase");
                 s.shortcuts_open = true;
+            }),
+            ("shortcuts-filtered", |s| {
+                s.load_fixture("showcase");
+                crate::shortcuts_ui::open(s);
+                s.shortcuts_query = TextEdit::new("tab");
+                s.shortcuts_query.focused = true;
+            }),
+            ("shortcuts-light", |s| {
+                s.load_fixture("showcase");
+                s.shortcuts_open = true;
+                s.theme = theme::Theme::light();
+                s.kit = kit_for(&s.theme);
+            }),
+            ("shortcuts-filtered-light", |s| {
+                s.load_fixture("showcase");
+                crate::shortcuts_ui::open(s);
+                s.shortcuts_query = TextEdit::new("tab");
+                s.shortcuts_query.focused = true;
+                s.theme = theme::Theme::light();
+                s.kit = kit_for(&s.theme);
             }),
             ("github", |s| s.open_github()),
             ("github-tour", |s| {
