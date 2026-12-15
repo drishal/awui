@@ -304,6 +304,11 @@ impl Client {
     }
 
     /// A chat's harness-provided slash commands; merging with awui's own is the client's view model.
+    /// One delegated run's own transcript items, as the server folds them from the harness's file.
+    pub fn agent_transcript(&self, chat_id: &str, tool_id: &str, run_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::agent_transcript(chat_id, tool_id, run_id), None))
+    }
+
     pub fn chat_commands(&self, chat_id: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::chat_commands(chat_id), None))
     }
@@ -1347,6 +1352,25 @@ mod tests {
         });
         let answer = Client::new(format!("http://{addr}")).expect("client").chat_commands("chat/id").expect("command response");
         assert_eq!(answer["commands"][0]["name"], "review");
+        receive.join().expect("route tested");
+    }
+    #[test]
+    fn agent_transcript_reads_use_the_real_agents_route() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let server = TcpListener::bind("127.0.0.1:0").expect("test listener");
+        let addr = server.local_addr().expect("test address");
+        let receive = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().expect("request");
+            let mut data = [0; 1024];
+            let n = socket.read(&mut data).expect("request bytes");
+            let text = String::from_utf8_lossy(&data[..n]);
+            assert!(text.starts_with("GET /api/chats/chat%2Fid/tools/tool%2F1/agents/run%201 "), "every id is one escaped segment: {text}");
+            let body = r#"{"items":[{"kind":"user","id":"u1","text":"Brief"}]}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).expect("response");
+        });
+        let answer = Client::new(format!("http://{addr}")).expect("client").agent_transcript("chat/id", "tool/1", "run 1").expect("transcript response");
+        assert_eq!(answer["items"][0]["text"], "Brief");
         receive.join().expect("route tested");
     }
 

@@ -217,8 +217,12 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
                 crate::model::Step::Waiting { id, .. } | crate::model::Step::Settled { id, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("request-{id}")), &mut hasher);
                 }
-                crate::model::Step::Agents { id, .. } => {
+                crate::model::Step::Agents { id, runs, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("agents-{id}")), &mut hasher);
+                    // A run's own disclosure (`agents.rs`): opening it rebuilds the row.
+                    for i in 0..runs.len() {
+                        std::hash::Hash::hash(&folds.contains(&format!("run-{id}-{i}")), &mut hasher);
+                    }
                 }
                 crate::model::Step::Notice(notice) => {
                     std::hash::Hash::hash(&folds.contains(&format!("notice-{}", notice.id)), &mut hasher);
