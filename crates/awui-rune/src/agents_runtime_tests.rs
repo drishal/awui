@@ -96,6 +96,9 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
     let ids: Vec<String> = draft.view().harnesses.iter().map(|row| row.id.clone()).collect();
     assert_eq!(&ids[..3], ["pi", "claude", "omp"]);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("agent-default-order")), "a custom order offers the way back");
+    // The web-sized 570 px room puts the default-order pill below the fold at 1280x800.
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "agent-default-order".to_string()));
+    rt.frame(1.0 / 60.0);
     rt.click("agent-default-order");
     rt.frame(0.0);
     assert!(rt.state.settings.draft.as_ref().unwrap().patch().get("harnessOrder").is_none());
@@ -108,6 +111,8 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
         }
     });
     rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "agent-pi-switch".to_string()));
+    rt.frame(1.0 / 60.0);
     rt.click("agent-pi-switch");
     rt.frame(0.0);
     let pi = rt.state.settings.draft.as_ref().unwrap().view().harnesses.into_iter().find(|row| row.id == "pi").unwrap();
@@ -120,6 +125,8 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
     });
     rt.update(|s, _| { s.settings.fields.check_minutes = rune::TextEdit::new(""); });
     rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "agent-check-minutes".to_string()));
+    rt.frame(1.0 / 60.0);
     rt.click("agent-check-minutes");
     rt.key(rune::KeyEvent { key: rune::Key::Text("15".into()), mods: rune::Mods::default() });
     rt.frame(0.0);

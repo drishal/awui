@@ -983,6 +983,9 @@ pub fn section(s: &State) -> El {
                 .pt(10.0)
                 .gap(12.0)
                 .center_y()
+                // The web-size phone pane is narrower than the heading plus the pill; wrap the pill
+                // under the words instead of letting it run out of the card.
+                .flex_wrap()
                 .child(heading(t, "Linked computers"))
                 .child(el().grow(1.0))
                 .child(accent_pill(t, "link-a-computer", "Link a computer", Some(icons::PLUS), |s: &mut State| crate::pairing_ui::open(s))),
