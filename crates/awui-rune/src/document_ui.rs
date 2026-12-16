@@ -476,7 +476,7 @@ pub fn panel(s: &State, width: f32) -> El {
         }
         let mut row_body = row().key("document-body").w_full().grow(1.0).min_h(0.0);
         if !headings.is_empty() && width >= 340.0 {
-            let mut outline = col().key("document-outline").w(142.0).h_full().min_h(0.0).px(9.0).py(18.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false })
+            let mut outline = col().key("document-outline").w(if width < 420.0 { 108.0 } else { 142.0 }).h_full().min_h(0.0).px(9.0).py(18.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false })
                 .child(row().key("document-outline-title").gap(5.0).center_y().px(5.0).pb(12.0)
                     .child(icon("document-outline-mark", icons::SIDEBAR, 13.0, t.muted))
                     .child(text("In this document").font(theme::label()).color(t.muted)));

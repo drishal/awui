@@ -1350,7 +1350,7 @@ fn added_rows_viewer(s: &State, view: &awui_client::FileView, marks: &AddedMarks
         let marked = selection.is_some_and(|(a, b)| n >= a && n <= b);
         let num_ink = if marked { t.text } else if added { srgb_mix(t.ok, t.text, 0.2) } else { srgb_mix(t.code_bg(), t.muted, 0.75) };
         let line_tokens = tokens.as_ref().and_then(|all| all.get(i)).map(Vec::as_slice);
-        let code = crate::ui::code_line_el(t, line, line_tokens, font).selectable(true).wrap_anywhere();
+        let code = crate::ui::code_line_el(t, line, line_tokens, font).selectable(true).w_full().wrap_anywhere();
         let gutter_edge = if added { t.ok } else if marked { t.accent } else { Color::TRANSPARENT };
         let num_text = text(n.to_string()).key(format!("file-line-num-{n}")).font(font).color(num_ink);
         let gutter = row().key(format!("file-line-gutter-{n}")).w(gutter_w).min_h(20.8).pr(12.0).justify_end().items_start().border_sides([0.0, 2.0, 0.0, 0.0], gutter_edge)
