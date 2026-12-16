@@ -3,9 +3,10 @@
 #
 #   ./setup.sh            ask, then build awui-serve and awui-tui, link ~/.local/bin/awui, and enable
 #                         the user service (Linux)
-#   ./setup.sh --update   git pull, rebuild, relink, and restart the service when no chat is live
+#   ./setup.sh --update   git pull, rebuild, relink, restart the service, and rebuild awui-rune when installed
 #
-# The desktop client is awui-rune and ships as its own package: this script installs no desktop app.
+# The desktop client is awui-rune, its own cargo workspace: this script installs no desktop app, but
+# --update rebuilds and relinks it when ~/.local/bin/awui-rune (or awui-rune on PATH) exists.
 #
 # Inside a checkout with devenv (NixOS), every build runs in `devenv shell` for its Rust toolchain.
 # Elsewhere it needs Node 22.19+, npm, and a Rust toolchain.
@@ -65,6 +66,7 @@ check_prereqs() {
 }
 
 BIN="${AWUI_SERVE_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/release/awui-serve}"
+RUNE_BIN="$ROOT/crates/awui-rune/target/fast/awui-rune"
 
 # ---- the steps ----------------------------------------------------------------------------
 
@@ -74,6 +76,34 @@ build() {
   mkdir -p "$LOCAL_BIN"
   in_toolchain "npm ci --no-audit --no-fund && npm run build:binary"
   [ -x "$BIN" ] || die "the build wrote no native server at $BIN (set AWUI_SERVE_BIN if your cargo target dir is elsewhere)"
+}
+
+# The desktop client is a separate cargo workspace, so the server build never touches it. Rebuild it
+# only when the user has the client installed, so a server-only install needs no desktop toolchain.
+has_rune() { [ -e "$LOCAL_BIN/awui-rune" ] || command -v awui-rune >/dev/null 2>&1; }
+
+build_rune() {
+  has_rune || return 0
+  say "Building the desktop client (awui-rune)"
+  in_toolchain "cd crates/awui-rune && cargo build --profile fast"
+  [ -x "$RUNE_BIN" ] || die "the build wrote no desktop client at $RUNE_BIN"
+}
+
+# ~/.local/bin/awui-rune as a link to the freshly built client, like awui below.
+link_rune() {
+  has_rune || return 0
+  local link="$LOCAL_BIN/awui-rune"
+  mkdir -p "$LOCAL_BIN"
+  if [ -L "$link" ] && [ "$(readlink -f "$link")" = "$(readlink -f "$RUNE_BIN")" ]; then
+    say "$link already links to $RUNE_BIN"
+    return
+  fi
+  if [ -e "$link" ] && [ ! -L "$link" ]; then
+    mv -f "$link" "$link.bak"
+    warn "moved the copied $link aside to $link.bak"
+  fi
+  ln -sfn "$RUNE_BIN" "$link"
+  say "Linked $link → $RUNE_BIN"
 }
 
 # ~/.local/bin/awui as a link to this checkout's binary. A copied binary (an older `install service`
@@ -176,6 +206,8 @@ cmd_update() {
   git -C "$ROOT" pull --ff-only
   build
   link_awui
+  build_rune
+  link_rune
   restart_service
   path_hint
   say "Updated to $(git -C "$ROOT" log -1 --format='%h %s')"
