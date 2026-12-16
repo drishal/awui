@@ -17,7 +17,7 @@ use crate::model::RunState;
 use crate::feed::{self, Block, DiffKind, DiffLine, Message, Part, RowState};
 use crate::theme::{self, Theme};
 use crate::appearance_ui;
-use crate::{Approval, EFFORT_LABELS, EFFORT_STOPS, SCROLL_AT_MS, State, millis_now, pulse};
+use crate::{Approval, EFFORT_LABELS, SCROLL_AT_MS, State, millis_now, pulse};
 
 /// The sidebar's own width (`--sidebar-w`), the chat column's (`--chat-col`), the chat header's
 /// (`--header-h`) and the tab strip's (`--tab-h`).
@@ -1791,79 +1791,103 @@ fn ring_view(s: &State, size: f32, share: f32) -> El {
         )
 }
 
-/// The effort slider: the ported liquid engine, five stops, drag or click to move.
-pub(crate) const TRACK_W: f32 = 264.0;
+/// The effort slider's track: the web's 280 px popover less its 12 px sides (`.effort-pop`). The stops sit from
+/// the track's half height in (`--inset`), so the bead at either end stays inside the pill (`EFFORT_STOPS`).
+pub(crate) const TRACK_W: f32 = 256.0;
 
-pub(crate) fn effort_track(s: &State, stop: usize, label: &str, apply: fn(&mut State, usize)) -> El {
+/// The slider with its words, as the web's `EffortSlider` draws it: "Effort" quiet and the level bold on one
+/// 14 px line, "Faster" and "Smarter" over the two ends, then the track. Every host (the composer's popover, the
+/// start picker's footer, the spike card) draws this one body, so they cannot drift apart.
+pub(crate) fn effort_body(s: &State, stop: usize, count: usize, width: f32, title: &str, apply: fn(&mut State, usize)) -> El {
     let t = &s.theme;
-    let width = TRACK_W;
-    let cy = 15.0;
-    let stop = stop.min(4);
-    let g = effort::geometry(&s.effort, &EFFORT_STOPS, width, cy);
+    col()
+        .key("effort-body")
+        .w(width)
+        .child(
+            row()
+                .key("effort-head")
+                .w_full()
+                .center_y()
+                .gap(10.0)
+                .child(text("Effort").font(TextStyle::new(14.0, 400.0).lh(20.0)).color(t.muted))
+                .child(el().grow(1.0))
+                .child(text(title.to_string()).font(TextStyle::new(14.0, 600.0).lh(20.0)).color(t.text)),
+        )
+        .child(
+            // `.effort-ends`: 14 px above, 6 px over the track, in the muted 13 px of the web.
+            row()
+                .key("effort-ends")
+                .w_full()
+                .pt(14.0)
+                .pb(6.0)
+                .child(text("Faster").font(TextStyle::new(13.0, 400.0).lh(16.0)).color(t.muted))
+                .child(el().grow(1.0))
+                .child(text("Smarter").font(TextStyle::new(13.0, 400.0).lh(16.0)).color(t.muted)),
+        )
+        .child(effort_track(s, stop, count, width, apply))
+}
 
-    let mut stops = row().key("effort-stops").w_full().h(30.0).items_center();
-    for (i, stop) in EFFORT_STOPS.iter().enumerate() {
+/// The effort slider: the ported liquid engine, one stop per level, drag or click to move. The pill, its wash and its
+/// dots are clipped to the track's rounded ends; the neck and the bead are not, so the bead's shadow and hairline
+/// are whole at either end (the web's `.effort-liquid` and `.effort-thumb` sit outside the wash's clip too).
+pub(crate) fn effort_track(s: &State, stop: usize, count: usize, width: f32, apply: fn(&mut State, usize)) -> El {
+    let t = &s.theme;
+    let cy = 15.0;
+    let xs = crate::effort_stops(count, width);
+    let last = xs.len() - 1;
+    let stop = stop.min(last);
+    let g = effort::geometry(&s.effort, &xs, width, cy);
+    // `--effort-thumb-fill`: white on a light page, white with a touch of the thinking hue on a dark one.
+    let bead_fill = if t.raise_mix > 0.0 { theme::srgb_mix(Color::WHITE, t.thinking, 0.14) } else { Color::WHITE };
+    let hairline = Color::BLACK.alpha(0.16);
+
+    let mut stops = el().key("effort-stops").absolute(0.0, 0.0).w(width).h(30.0);
+    for (i, at) in xs.iter().enumerate() {
         let wet = g.wet.get(i).copied().unwrap_or(false);
-        stops = stops.child(
-            el()
-                .absolute(stop - 3.0, cy - 3.0)
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(if wet { t.accent } else { t.muted.alpha(0.5) }),
-        );
+        stops = stops.child(el().key(format!("effort-stop-{i}")).absolute(at - 2.5, cy - 2.5).size(5.0, 5.0).radius(2.5).fill(if wet { t.thinking } else { t.muted }));
     }
 
-    let mut liquid = el()
+    // The wash deepens toward the strong end, .22 to .42 of the thinking hue across the track; its rim is drawn
+    // at no opacity on the web, so it is not drawn here.
+    let wash = rune::ShapeGradient::linear([0.0, 0.0], [width, 0.0], [(0.0, t.thinking.alpha(0.22)), (1.0, t.thinking.alpha(0.42))]);
+    let liquid = el()
         .key("effort-liquid")
+        .absolute(0.0, 0.0)
         .w(width)
         .h(30.0)
         .clip_rounded(15.0)
-        .child(el().absolute(0.0, cy - 3.0).w(width).h(6.0).radius(3.0).fill(t.surface_2))
+        .child(el().key("effort-pill").absolute(0.0, 0.0).w(width).h(30.0).radius(15.0).fill(t.surface_2))
+        .child(el().key("effort-wash").absolute(0.0, 0.0).w(width).h(30.0).shape(Shape::new().fill_path_gradient(&Path::from_svg(&g.wash_body), wash)))
         .child(stops);
-    liquid = liquid.child(
-        el()
-            .key("effort-wash")
-            .absolute(0.0, 0.0)
-            .w(width)
-            .h(30.0)
-            .shape(
-                Shape::new()
-                    .fill_path(&Path::from_svg(&g.wash_body), t.accent.alpha(0.22))
-                    .stroke_path(&Path::from_svg(&g.wash_rim), 1.5, LineCap::Round, t.accent),
-            ),
-    );
-    if !g.neck.is_empty() {
-        liquid = liquid.child(
-            el()
-                .key("effort-neck")
-                .absolute(0.0, 0.0)
-                .w(width)
-                .h(30.0)
-                .shape(Shape::new().fill_path(&Path::from_svg(&g.neck), t.accent)),
-        );
-    }
-    liquid = liquid.child(
-        el()
-            .key("effort-bead")
-            .absolute(s.effort.thumb.x - 10.0 * g.sx, cy - 10.0 * g.sy)
-            .size(20.0 * g.sx, 20.0 * g.sy)
-            .radius(10.0)
-            .fill(t.text)
-            .shadow(8.0, 16.0, t.bg.alpha(0.55)),
-    );
 
-    let hit = el()
+    let (bw, bh) = (20.0 * g.sx, 24.0 * g.sy);
+    let radius = 10.0 * g.sx.min(g.sy);
+    // `.effort-thumb::after`: a quiet specular across the bead's upper left, at the web's .6 opacity.
+    let gloss = rune::ShapeGradient::linear_angle(108f32.to_radians(), [(0.0, Color::WHITE.alpha(0.36)), (0.38, Color::WHITE.alpha(0.072)), (0.54, Color::WHITE.alpha(0.0))]);
+    let bead = el()
+        .key("effort-bead")
+        .absolute(s.effort.thumb.x - bw / 2.0, cy - bh / 2.0)
+        .size(bw, bh)
+        .radius(radius)
+        .fill(bead_fill)
+        .border(0.75, hairline)
+        .shadow(1.0, 3.0, Color::BLACK.alpha(0.32))
+        .child(el().absolute(0.0, 0.0).size(bw, bh).shape(Shape::new().rounded_rect_gradient([0.0, 0.0, bw, bh], radius, gloss)));
+
+    let mut hit = el()
         .key("effort-hit")
         .w(width)
         .h(30.0)
         .role("slider")
         .label("Effort")
         .focusable(true)
-        .range_value(stop as f64, 0.0, 4.0)
+        .range_value(stop as f64, 0.0, last as f64)
         .range_step(1.0f64)
         .on_drag(move |s: &mut State, d: &mut Drag, _: &mut rune::Tx| {
-            let x = d.x.clamp(0.0, TRACK_W);
-            let target_stop = nearest_stop(x);
+            // The bead's centre never leaves the stops' span, as the web clamps it between the insets.
+            let xs = crate::effort_stops(count, width);
+            let x = d.x.clamp(xs[0], xs[last]);
+            let target_stop = nearest_stop(x, &xs);
             match d.phase {
                 Phase::Down => {
                     s.effort_dragging = true;
@@ -1872,7 +1896,7 @@ pub(crate) fn effort_track(s: &State, stop: usize, label: &str, apply: fn(&mut S
                 Phase::Up => {
                     s.effort_dragging = false;
                     s.effort.from = target_stop;
-                    s.effort.target = EFFORT_STOPS[target_stop];
+                    s.effort.target = xs[target_stop];
                     s.effort.armed = true;
                     apply(s, target_stop);
                     return;
@@ -1890,19 +1914,24 @@ pub(crate) fn effort_track(s: &State, stop: usize, label: &str, apply: fn(&mut S
                 rune::Key::Right => 1,
                 _ => return false,
             };
-            let next = (stop as i32 + step).clamp(0, 4) as usize;
+            let next = (stop as i32 + step).clamp(0, last as i32) as usize;
             if next != stop {
                 s.effort.from = stop;
-                s.effort.target = EFFORT_STOPS[next];
+                s.effort.target = crate::effort_stop_x(count, width, next);
                 s.effort.armed = true;
                 apply(s, next);
             }
             true
         })
-        .child(liquid)
-        .child(opacity_label(t, label, width));
-
-    el().w_full().h(34.0).child(hit)
+        .child(liquid);
+    if !g.neck.is_empty() {
+        // `.effort-neck`: the bead's own fill, its hairline stroked under it (`paint-order: stroke`).
+        let neck = Path::from_svg(&g.neck);
+        hit = hit.child(
+            el().key("effort-neck").absolute(0.0, 0.0).w(width).h(30.0).shape(Shape::new().stroke_path(&neck, 1.5, LineCap::Round, hairline).fill_path(&neck, bead_fill)),
+        );
+    }
+    hit.child(bead)
 }
 
 fn effort_card(s: &State) -> El {
@@ -1912,43 +1941,31 @@ fn effort_card(s: &State) -> El {
         .w_full()
         .radius(10.0)
         .padding(12.0)
-        .gap(10.0)
         .fill(t.card())
         .border(1.0, t.hairline())
-        .child(card_head(t, "Effort", s.effort_label().as_str()))
-        .child(effort_track(s, s.effort_last_stop, &s.effort_label(), State::set_effort_stop))
+        .child(effort_body(s, s.effort_last_stop, level_count(&s.levels), TRACK_W, &awui_view::model_label::level_title(&s.effort_label()), State::set_effort_stop))
 }
 
-fn opacity_label(t: &Theme, label: &str, width: f32) -> El {
-    row()
-        .key("effort-labels")
-        .absolute(0.0, 26.0)
-        .w(width)
-        .justify_between()
-        .child(text("none").font(theme::label()).color(t.faint()))
-        .child(text(label).font(theme::label()).color(t.accent))
-        .child(text("max").font(theme::label()).color(t.faint()))
+/// How many stops a level list gets: one per level, the five stand-in words for a harness that lists none.
+pub(crate) fn level_count(levels: &[String]) -> usize {
+    if levels.is_empty() { EFFORT_LABELS.len() } else { levels.len().max(2) }
 }
 
-/// The level a slider stop names across a harness's own level list.
+/// The level a slider stop names: the list's own level at that place, the stand-in word when it lists none.
 pub(crate) fn level_at(stop: usize, levels: &[String]) -> String {
-    if levels.is_empty() { return EFFORT_LABELS[stop.min(4)].to_string(); }
-    let n = levels.len();
-    let at = ((stop.min(4) * (n - 1)) as f32 / 4.0).round() as usize;
-    levels[at.min(n - 1)].clone()
+    if levels.is_empty() { return EFFORT_LABELS[stop.min(EFFORT_LABELS.len() - 1)].to_string(); }
+    levels[stop.min(levels.len() - 1)].clone()
 }
 
-/// The stop a level sits on, for opening a slider on an existing choice.
+/// The stop a level sits on, for opening a slider on an existing choice; the middle one for a level the list
+/// does not name.
 pub(crate) fn stop_for_level(level: Option<&str>, levels: &[String]) -> usize {
-    level.and_then(|level| levels.iter().position(|own| own == level)).map(|at| {
-        let n = levels.len().max(2);
-        ((at * 4) as f32 / (n - 1) as f32).round() as usize
-    }).unwrap_or(2).min(4)
+    level.and_then(|level| levels.iter().position(|own| own == level)).unwrap_or(level_count(levels) / 2)
 }
 
-fn nearest_stop(x: f32) -> usize {
+fn nearest_stop(x: f32, xs: &[f32]) -> usize {
     let mut best = (f32::MAX, 0);
-    for (i, stop) in EFFORT_STOPS.iter().enumerate() {
+    for (i, stop) in xs.iter().enumerate() {
         let d = (x - stop).abs();
         if d < best.0 {
             best = (d, i);

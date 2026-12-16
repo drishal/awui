@@ -44,6 +44,8 @@ mod pinned_page_tests;
 #[cfg(test)]
 mod fold_give_tests;
 #[cfg(test)]
+mod effort_slider_tests;
+#[cfg(test)]
 mod bot_team_tests;
 #[cfg(test)]
 mod room_members_tests;
@@ -355,8 +357,21 @@ pub(crate) fn millis_now_seconds() -> f64 { millis_now() as f64 / 1000.0 }
 /// Keep held unified rows stable while a pointer or keyboard action is still in progress.
 
 
-/// The effort track's five stop centres, in points, for a 260 pt-wide curve.
-const EFFORT_STOPS: [f32; 5] = [8.0, 69.0, 130.0, 191.0, 252.0];
+/// How far in the first and last stops sit: the 30 px track's half height (`.effort-track`'s `--inset`), so the
+/// bead at either end stays inside the pill.
+const EFFORT_INSET: f32 = 15.0;
+
+/// The slider's stop centres on a track `width` wide, one per level weakest first, spread evenly between the
+/// insets as the web's `stopX` spreads them. A list of one still draws two ends.
+fn effort_stops(count: usize, width: f32) -> Vec<f32> {
+    (0..count.max(2)).map(|i| effort_stop_x(count, width, i)).collect()
+}
+
+/// One stop's centre, the last one for an index past the end.
+fn effort_stop_x(count: usize, width: f32, stop: usize) -> f32 {
+    let last = count.max(2) - 1;
+    EFFORT_INSET + (width - EFFORT_INSET * 2.0) * stop.min(last) as f32 / last as f32
+}
 const EFFORT_LABELS: [&str; 5] = ["none", "low", "medium", "high", "max"];
 
 /// One approval card in the stack.
@@ -855,7 +870,7 @@ impl State {
         let (nav_reply_tx, nav_reply) = std::sync::mpsc::channel();
         let mut draft = TextEdit::new("");
         draft.focused = true;
-        let effort = effort::initial_state(EFFORT_STOPS[2], &EFFORT_STOPS);
+        let effort = effort::initial_state(effort_stop_x(EFFORT_LABELS.len(), crate::ui::TRACK_W, 2), &effort_stops(EFFORT_LABELS.len(), crate::ui::TRACK_W));
         // The demo's invented inbox goes through the same overview path a server's listing does.
         let demo = inbox::inbox(&inbox::demo_overview(&feed::inbox(300), wall_ms()), wall_ms());
         let rows = demo.rows.clone();
@@ -2074,11 +2089,13 @@ impl State {
         self.effort_open = which == 1 && !was[1];
         self.perm_open = which == 2 && !was[2];
         self.more_open = which == 3 && !was[3];
-        // The slider's bead follows the chat's own stop again after the start screen used it.
+        // The popover opens with its bead at rest on the chat's own stop, as the web's slider mounts on its value:
+        // the start picker's footer may have left it on another track's width and stop count.
         if self.effort_open {
-            self.effort.from = self.effort_last_stop.min(4);
-            self.effort.target = EFFORT_STOPS[self.effort_last_stop.min(4)];
-            self.effort.armed = true;
+            let (count, width) = (crate::ui::level_count(&self.levels), crate::ui::TRACK_W);
+            self.effort_last_stop = self.effort_last_stop.min(count - 1);
+            self.effort = effort::initial_state(effort_stop_x(count, width, self.effort_last_stop), &effort_stops(count, width));
+            self.effort.from = self.effort_last_stop;
         }
         // Another chip's popover replaces an open picker; the draft takes typing back.
         if self.picker.is_some() { self.draft.focused = true; }
@@ -2747,24 +2764,38 @@ impl State {
         }
         self.levels = config.get("thinkingLevels").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
         if let Some(level) = config.get("thinkingLevel").and_then(|l| l.as_str()) {
-            if let Some(at) = self.levels.iter().position(|l| l == level) {
-                let n = self.levels.len().max(2);
-                let stop = ((at * 4) as f32 / (n - 1) as f32).round() as usize;
+            // One stop per level, so the level's own place is its stop.
+            if let Some(stop) = self.levels.iter().position(|l| l == level) {
                 if !self.effort_dragging && stop != self.effort_last_stop {
-                    self.effort_last_stop = stop.min(4);
-                    self.effort.target = EFFORT_STOPS[self.effort_last_stop];
+                    self.effort_last_stop = stop;
+                    self.effort.target = effort_stop_x(self.levels.len(), crate::ui::TRACK_W, stop);
                     self.effort.armed = true;
                 }
             }
         }
     }
 
-    /// The level the effort slider's stop names, mapped across the harness's own levels.
+    /// The level the effort slider's stop names: one of the harness's own levels.
     fn effort_label(&self) -> String { crate::ui::level_at(self.effort_last_stop, &self.levels) }
+
+    /// How many stops the shared slider draws now: the start picker footer's own while it is open, else one per
+    /// level of this chat (the five stand-in words when the harness lists none).
+    fn effort_count(&self) -> usize {
+        if self.picker.as_ref().is_some_and(|p| p.host == crate::picker_ui::PickerHost::Start) {
+            return crate::picker_ui::start_stops(self).len();
+        }
+        crate::ui::level_count(&self.levels)
+    }
+
+    /// How wide the shared slider's track is now: the start picker footer's full width while it is open, else the
+    /// composer popover's.
+    fn effort_width(&self) -> f32 {
+        if self.picker.as_ref().is_some_and(|p| p.host == crate::picker_ui::PickerHost::Start) { crate::picker_ui::START_TRACK_W } else { crate::ui::TRACK_W }
+    }
 
     /// The shared slider settled on a chat stop: remember it and tell the harness.
     fn set_effort_stop(&mut self, stop: usize) {
-        self.effort_last_stop = stop.min(4);
+        self.effort_last_stop = stop.min(crate::ui::level_count(&self.levels) - 1);
         self.send_effort();
     }
 
@@ -4058,8 +4089,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The effort sim: fixed 1/120 s steps while the bead is moving.
     let steps = ((dt / f64::from(effort::STEP)).round() as usize).clamp(1, 8);
     if !effort::rested(&s.effort) {
+        let xs = effort_stops(s.effort_count(), s.effort_width());
         for _ in 0..steps {
-            effort::simulate(&mut s.effort, &EFFORT_STOPS, effort::STEP);
+            effort::simulate(&mut s.effort, &xs, effort::STEP);
         }
         changed = true;
         tx.wake_after(Duration::from_millis(8));
@@ -6848,6 +6880,8 @@ fn main() {
             ("card", |s| s.card_open = true),
             ("menu", |s| s.menu_open = true),
             ("effort-menu", |s| {
+                // The still names its scheme (`--light`, else dark), never the machine's own pref.
+                s.set_scheme(std::env::args().any(|arg| arg == "--light"));
                 s.load_fixture("showcase");
                 s.effort_open = true;
             }),

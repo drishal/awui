@@ -322,7 +322,7 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
     // The model and primary-role chips open the shared searchable picker (picker_ui.rs), not a flat list.
     if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model && p.host == crate::picker_ui::PickerHost::Start) {
         let source = crate::picker_ui::start_source(s);
-        let pop = crate::picker_ui::popup(&s.theme, "start-model-menu", "start-model", 440.0);
+        let pop = crate::picker_ui::popup(&s.theme, "start-model-menu", "start-model", crate::picker_ui::START_MENU_W);
         layer.push(crate::picker_ui::model_menu(s, &source, pop));
     }
     if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent && p.host == crate::picker_ui::PickerHost::Start) {
