@@ -27,6 +27,17 @@ pub fn call_item<'a>(s: &'a State, turn: &crate::model::Turn, call: &ToolCall) -
 
 pub(crate) fn args(item: &ToolItem) -> serde_json::Map<String, Value> { awui_view::output_facts::tool_args(&item.args) }
 
+/// An opened call's body inset under its sentence, per skin: cards under the
+/// 34 px sentence column, lines under theirs at 32 px, zen hanging 24 px into
+/// its line (38 px from the column edge, under the sentence's start).
+pub(crate) fn body_pl(s: &State) -> f32 {
+    match crate::appearance_ui::tool_style(s) {
+        awui_client::ToolStyle::Zen => 24.0,
+        awui_client::ToolStyle::Lines => 32.0,
+        _ => 34.0,
+    }
+}
+
 fn string_arg(args: &serde_json::Map<String, Value>, names: &[&str]) -> Option<String> {
     names.iter().find_map(|name| args.get(*name).and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_string))
 }
@@ -65,7 +76,7 @@ pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
         let images = crate::image_store::tool_images(item);
         // `.tool-images` sits inset like the body's own blocks, above them (8 px down, 12 px in).
         crate::image_store::thumbs(s, &format!("call-{}", item.id), &images, crate::ui::chat_col(s), crate::image_store::Place::Tool)
-            .map(|strip| col().key("tool-images").w_full().pl(34.0).pr(12.0).pt(8.0).child(strip))
+            .map(|strip| col().key("tool-images").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pt(8.0).child(strip))
     });
     let inner = body_inner(s, t, c);
     match thumbs {
@@ -88,7 +99,7 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     // A published page is body content, not a synthesized success tale under raw tool JSON.
     // The real owning chat ID, not the harness-native session id, scopes the server's page route.
     if let Some(render) = item.html_render.as_ref() {
-        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0)
+        let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0)
             .child(crate::render_ui::card(s, s.session.as_ref().map_or(t.id.as_str(), |session| session.chat_id.as_str()), render));
         out = out.child(generic_input(s, item));
         if c.status == Status::Failed && !c.error.is_empty() { out = out.child(error_block(s, &c.error)); }
@@ -99,7 +110,7 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     // (`Conversation.tsx`'s `watchedJobs`): the full progress lives with the composer.
     let jobs = awui_view::jobs::jobs_of_item(item);
     if !jobs.is_empty() {
-        return col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).pt(8.0).child(crate::job_ui::flat_jobs(s, &jobs));
+        return col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).pt(8.0).child(crate::job_ui::flat_jobs(s, &jobs));
     }
     if c.kind == Kind::Command || c.kind == Kind::Test {
         if let Some(command) = string_arg(&args(item), &["command", "cmd", "script", "code", "input"]) {
@@ -114,7 +125,7 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
             Some(lines) => crate::diff_ui::tool_diff(s, item, lines),
             None => crate::chat_ui::diff(&s.theme, &c.diff),
         };
-        let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).child(diff_el);
+        let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0).child(diff_el);
         if c.status == Status::Failed && !c.error.is_empty() {
             // A failed call's reason is in this body once, after its diff as the web's failure notes read.
             out = out.child(error_block(s, &c.error));
@@ -155,7 +166,7 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
             return todo_body(s, c, item, &entries);
         }
     }
-    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
+    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
     out = out.child(generic_input(s, item));
     if c.status == Status::Failed && !c.error.is_empty() {
         out = out.child(error_block(s, &c.error));
@@ -198,7 +209,7 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
     let description = string_arg(&item_args, &["description"]);
     // A failed test run's FAIL and × lines take the danger ink, as the web's Output colours them.
     let highlight = item.category == "command" && awui_view::output_facts::tool_facts(item).failed == Some(true);
-    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
+    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
     // The description is the head's prose with the chips beside it; neither belongs in the terminal.
     // Without a description the chips float at the terminal's top right (the web's `.term-meta`).
     if let Some(description) = description.as_deref() {
@@ -254,7 +265,7 @@ fn arg_chips_row(s: &State, chips: &[awui_view::tool_body_words::ArgChip]) -> El
 /// A body whose only extra over its output is an optional head row (a search keeps just the output:
 /// its sentence already named the pattern and the place).
 fn section_body(s: &State, item: &ToolItem, head: Option<El>) -> El {
-    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
+    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
     if let Some(head) = head {
         out = out.child(head);
     }
@@ -343,7 +354,7 @@ fn todo_body(s: &State, c: &ToolCall, item: &ToolItem, entries: &[awui_view::tod
         );
         drawn = true;
     }
-    let mut out = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0).child(card);
+    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0).child(card);
     if c.status == Status::Failed {
         let reason = if !c.error.is_empty() { c.error.as_str() } else { item.output.as_str() };
         if !reason.is_empty() {

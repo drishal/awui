@@ -115,6 +115,7 @@ mod tool_body_tests;
 #[cfg(test)]
 mod diff_tests;
 mod script_tests;
+mod skin_tests;
 #[cfg(test)]
 mod todo_plan_tests;
 #[cfg(test)]
@@ -4857,6 +4858,36 @@ fn scene_script_many(s: &mut State, light: bool) {
     }
 }
 
+/// CHAT-06c stills: the recorded showcase turn in one tool skin, its fold open
+/// on the edit call — the same state in Cards, Lines and Zen for comparison.
+fn scene_skin_showcase(s: &mut State, light: bool, style: awui_client::ToolStyle) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    s.appearance.tool_style = Some(style);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "show-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-show-1".to_string());
+                s.scene_into = Some(("transcript".into(), "call-show-1".into()));
+            }
+        }
+    }
+}
+
+/// CHAT-06c stills: a live run in the zen skin — the running call's rail
+/// segment lit beside its row, the head's clock still breathing.
+fn scene_skin_zen_running(s: &mut State, light: bool) {
+    s.turns = vec![crate::fixture::running()];
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    s.appearance.tool_style = Some(awui_client::ToolStyle::Zen);
+    s.open.insert("proc-p1".to_string());
+    s.scene_into = Some(("transcript".into(), "call-t3".into()));
+}
+
 /// CHAT-06b stills: a generated multi-file edit past the 400-line fold — an
 /// absolute hunk path under the workspace, word-marked pairs, syntax colours,
 /// one very long unbroken line, then a second file after a gap row.
@@ -6022,6 +6053,15 @@ fn main() {
             ("script-record-light", |s| scene_script_record(s, true)),
             ("script-many", |s| scene_script_many(s, false)),
             ("script-many-light", |s| scene_script_many(s, true)),
+            // CHAT-06c: the same recorded showcase turn in each tool skin.
+            ("skin-cards", |s| scene_skin_showcase(s, false, awui_client::ToolStyle::Cards)),
+            ("skin-cards-light", |s| scene_skin_showcase(s, true, awui_client::ToolStyle::Cards)),
+            ("skin-lines", |s| scene_skin_showcase(s, false, awui_client::ToolStyle::Lines)),
+            ("skin-lines-light", |s| scene_skin_showcase(s, true, awui_client::ToolStyle::Lines)),
+            ("skin-zen", |s| scene_skin_showcase(s, false, awui_client::ToolStyle::Zen)),
+            ("skin-zen-light", |s| scene_skin_showcase(s, true, awui_client::ToolStyle::Zen)),
+            ("skin-zen-running", |s| scene_skin_zen_running(s, false)),
+            ("skin-zen-running-light", |s| scene_skin_zen_running(s, true)),
             ("ask", |s| {
                 s.load_fixture("ask");
             }),

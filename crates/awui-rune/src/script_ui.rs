@@ -185,7 +185,7 @@ fn labelled(s: &State, key: &str, label: &str, content: String, ink: Color) -> E
 /// made, drawn by the shared diff renderer when the record carries one.
 pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
     let th = &s.theme;
-    let mut body = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
+    let mut body = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
     if item.status == "error" {
         body = body.border_sides([0.0, 0.0, 0.0, 2.0], th.danger.alpha(0.55));
     }
