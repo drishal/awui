@@ -238,15 +238,19 @@ impl PiChat {
     fn context_report(&self) -> Option<Vec<Value>> {
         let builtin = self.commands().iter().any(|command| command.get("name").and_then(Value::as_str) == Some("context") && command.get("source").and_then(Value::as_str) == Some("builtin"));
         if !builtin { return None }
-        self.method("prompt",json!({"message":"/context"})).ok()?;
-        // A command's output may arrive just after its acceptance answer.
-        for _ in 0..500 {
+        let answer = self.method("prompt",json!({"message":"/context"})).ok()?;
+        // A builtin runs locally and says so; anything else is a model turn and must not be read as a report.
+        if answer.get("agentInvoked").and_then(Value::as_bool) != Some(false) { return None }
+        // A command's output may arrive just after its acceptance answer; bounded, never a 5 s stall.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
             let text = self.fold.lock().ok()?.command_outputs.join("\n\n");
             if let Some(report) = parse_context_report(&text) {
                 if let Ok(mut fold) = self.fold.lock() { fold.command_outputs.clear(); }
                 return Some(report);
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            if std::time::Instant::now() >= deadline { return None }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         None
     }
