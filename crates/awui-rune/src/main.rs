@@ -39,6 +39,8 @@ mod dialogs_a_tests;
 #[cfg(test)]
 mod guest_share_tests;
 #[cfg(test)]
+mod pinned_page_tests;
+#[cfg(test)]
 mod bot_team_tests;
 #[cfg(test)]
 mod room_members_tests;
@@ -187,6 +189,7 @@ mod git_panel_ui;
 mod github_ui;
 mod review_threads_ui;
 mod render_ui;
+mod pinned_page_ui;
 mod image_store;
 mod image_tests;
 mod terminal_ui;
@@ -646,6 +649,8 @@ struct State {
     review_ui: review_threads_ui::ReviewState,
     review_rx: Option<std::sync::mpsc::Receiver<review_threads_ui::ReviewReply>>,
     render_ui: render_ui::RenderState,
+    /// The open pinned Team page's dialog (`pinned_page_ui.rs`).
+    pinned_page: pinned_page_ui::PinnedPageState,
     git_ui: git_panel_ui::GitUi,
     render_rx: Option<std::sync::mpsc::Receiver<((String, String), render_ui::RenderReply)>>,
     /// The transcripts' and composer's pictures: one bounded decode worker and cache keyed by the
@@ -1062,6 +1067,7 @@ impl State {
             worktree: worktree_ui::WorktreeState::default(),
             prompts: prompt_ui::PromptState::default(),
             guest_share: guest_ui::GuestShare::default(),
+            pinned_page: pinned_page_ui::PinnedPageState::default(),
             bot_memory: bot_memory_ui::BotMemoryState::default(),
             starter: starter_team_ui::StarterTeamState::default(),
             attachment_drafts: attachment_drafts::AttachmentDrafts::default(),
@@ -3338,6 +3344,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= prompt_ui::poll(s, tx);
     // The guest link dialog's reads and releases land here (guest_ui.rs).
     changed |= guest_ui::poll(s, tx);
+    // The pinned page dialog's share, revoke and unpin land here (pinned_page_ui.rs).
+    changed |= pinned_page_ui::poll(s, tx);
     // The bot editor Memory tab's reads and row operations land here (bot_memory_ui.rs).
     changed |= bot_memory_ui::poll(s, tx);
     // The starter team's model reads and creation land here (starter_team_ui.rs).
@@ -5918,6 +5926,8 @@ fn main() {
             ("rendered-page-shot", |s| crate::render_ui::scene(s, true)),
             ("rendered-page-light", |s| { crate::render_ui::scene(s, true); s.set_scheme(true); }),
             ("rendered-page-base16", |s| { crate::render_ui::scene(s, true); base16_ocean(s); }),
+            ("pinned-page", |s| crate::pinned_page_ui::scene(s)),
+            ("pinned-page-light", |s| { crate::pinned_page_ui::scene(s); s.set_scheme(true); }),
             ("composer-stash", |s| crate::stash_ui::scene(s)),
             ("composer-stash-base16", |s| { crate::stash_ui::scene(s); base16_ocean(s); }),
             ("composer-stash-note", |s| crate::stash_ui::scene_note(s)),

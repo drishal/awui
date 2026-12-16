@@ -69,8 +69,9 @@ pub enum RenderReply {
     Captured(Result<CaptureRef, String>),
     /// The image bytes, decoded into real pixels on the worker.
     Image(Result<Shot, String>),
-    /// A pin's answer: the label it pinned to, or the server's refusal in its own words.
-    Pinned(Result<String, String>),
+    /// A pin's answer: the label it pinned to and the pinned page the server answered
+    /// (the page the dialog opens), or the server's refusal in its own words.
+    Pinned(Result<(String, Option<serde_json::Value>), String>),
 }
 
 /// The capture answer's own shape, as `render_routes::preview` answers it.
@@ -114,7 +115,7 @@ impl RenderState {
             RenderReply::Pinned(result) => {
                 self.pin_busy = false;
                 match result {
-                    Ok(label) => {
+                    Ok((label, _)) => {
                         self.error = None;
                         self.pin_for = None;
                         self.note = Some(format!("Pinned to {label}"));
@@ -199,8 +200,11 @@ pub fn pin_targets(s: &State) -> Vec<awui_view::rendered_page::PinTarget> {
     awui_view::rendered_page::pin_targets(Some(bot), s.team.rooms.as_deref().unwrap_or(&[]))
 }
 
-/// Pin this chat's page to one bot or room target (`POST /api/pages`): one bounded call on a
-/// worker, folded by `receive` as `Pinned`. A capture already in flight keeps the receiver.
+/// Pin this chat's page to one bot or room target: first read the owner's pins, so a render
+/// that is already a version of a pin opens that page instead of duplicating it
+/// (`PageActionProvider`'s open), else `POST /api/pages`. One bounded worker, folded by
+/// `receive` as `Pinned`, which opens the answered page's dialog. A capture already in
+/// flight keeps the receiver.
 pub fn pin_page(s: &mut State, chat_id: &str, render_id: &str, target: awui_view::rendered_page::PinTarget) {
     if s.render_ui.pin_busy || s.render_ui.busy.is_some() || s.render_rx.is_some() { return; }
     let Some(session) = s.session.as_ref() else {
@@ -215,8 +219,21 @@ pub fn pin_page(s: &mut State, chat_id: &str, render_id: &str, target: awui_view
     let (tx, rx) = std::sync::mpsc::channel();
     s.render_rx = Some(rx);
     std::thread::spawn(move || {
-        let reply = match client.pin_page(target.kind, &target.id, &chat_id, &render_id) {
-            Ok(_) => RenderReply::Pinned(Ok(label)),
+        let reply = match client.team_pages(target.kind, &target.id) {
+            Ok(list) => {
+                let existing = list.get("pages").and_then(serde_json::Value::as_array)
+                    .and_then(|rows| rows.iter().find(|row| {
+                        row.get("versions").and_then(serde_json::Value::as_array)
+                            .is_some_and(|versions| versions.iter().any(|v| v.get("id").and_then(serde_json::Value::as_str) == Some(render_id.as_str())))
+                    }).cloned());
+                match existing {
+                    Some(page) => RenderReply::Pinned(Ok((label, Some(page)))),
+                    None => match client.pin_page(target.kind, &target.id, &chat_id, &render_id) {
+                        Ok(page) => RenderReply::Pinned(Ok((label, Some(page)))),
+                        Err(error) => RenderReply::Pinned(Err(error.to_string())),
+                    },
+                }
+            }
             Err(error) => RenderReply::Pinned(Err(error.to_string())),
         };
         let _ = tx.send((key, reply));
@@ -277,8 +294,19 @@ pub fn receive(s: &mut State) -> bool {
     let Some(rx) = &s.render_rx else { return false };
     match rx.try_recv() {
         Ok((key, reply)) => {
+            // A landed pin opens the answered page's dialog (`PageActionProvider`), but
+            // only when the reply still belongs to the page in flight.
+            let pinned_page = match &reply {
+                RenderReply::Pinned(Ok((_, Some(page)))) => Some(page.clone()),
+                _ => None,
+            };
             let changed = receive_state(&mut s.render_ui, (&key.0, &key.1), reply);
             s.render_rx = None;
+            if changed {
+                if let Some(page) = pinned_page {
+                    crate::pinned_page_ui::open_value(s, &page);
+                }
+            }
             changed
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => false,
@@ -638,12 +666,20 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
+            // First the owner's pins are read, so an already-pinned render opens instead
+            // of duplicating; with none pinned, the pin POST follows.
+            let (mut socket, _) = listener.accept().unwrap();
+            let text = request(&mut socket);
+            assert!(text.starts_with("GET /api/team-pages/bot/atlas "), "{text}");
+            let body = r#"{"pages":[]}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
             let (mut socket, _) = listener.accept().unwrap();
             let text = request(&mut socket);
             assert!(text.starts_with("POST /api/pages "), "{text}");
             let parsed: serde_json::Value = serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap()).unwrap();
             assert_eq!(parsed, serde_json::json!({"owner": {"kind": "bot", "id": "atlas"}, "chatId": "chat-a", "renderId": "page-a"}));
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+            let body = r#"{"owner":{"kind":"bot","id":"atlas"},"renderId":"page-a","title":"Quarterly chart","versions":[{"id":"page-a","title":"Quarterly chart","height":520,"at":1,"source":"chat"}],"createdAt":1,"updatedAt":1,"guests":[]}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
         });
         let state = bot_state(&base);
         let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &page()), (760.0, 560.0), rune::Env::new(true, 1.0));
@@ -665,6 +701,8 @@ mod tests {
         assert_eq!(runtime.state.render_ui.note.as_deref(), Some("Pinned to Atlas"));
         let texts = all_texts(&runtime);
         assert!(texts.iter().any(|text| text == "Pinned to Atlas"), "the note stands under the tools: {texts:?}");
+        // The answered page opens the pinned-page dialog (`PageActionProvider`).
+        assert_eq!(runtime.state.pinned_page.page.as_ref().map(|page| page.title.as_str()), Some("Quarterly chart"));
         server.join().unwrap();
     }
 
