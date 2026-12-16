@@ -7,7 +7,7 @@
 //! at thought size and ink (`.thought-body`), capped and scrolling inside, following the newest
 //! words while it streams.
 
-use rune::{El, GrowthSpec, col, el, row, text};
+use rune::{El, col, el, row, text};
 
 use crate::appearance_ui;
 use crate::theme;
@@ -73,7 +73,7 @@ pub(super) fn thought_row(s: &State, id: &str, body: &str, took: Option<&str>, s
     }
     head = head.child(fold_chevron(s, &key, open, true));
     let line = (driving && previewed).then(|| line(s, &key, &parts)).flatten();
-    let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
+    let mut r = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).child(head);
     r = r.fold_glide(crate::fold_give::spring(s, open));
     r = r.child(fold_body_filled(s, &key, open, Some((34.0, 12.0, 10.0)), line, || {
         // The body's words start under the summary's column (`.drow-body`'s 30px from the row's edge,

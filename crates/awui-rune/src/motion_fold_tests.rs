@@ -70,7 +70,10 @@ pub(crate) fn turn() -> Turn {
 }
 
 pub(crate) fn runtime(reduced: bool) -> rune::Runtime<crate::State> {
-    let turns = vec![turn()];
+    runtime_with(vec![turn()], reduced)
+}
+
+pub(crate) fn runtime_with(turns: Vec<Turn>, reduced: bool) -> rune::Runtime<crate::State> {
     let mut s = crate::State::new();
     s.ledger.merge(&mut s.turns_drawn, &turns);
     s.turns = turns;
@@ -372,5 +375,67 @@ fn reduced_motion_lands_every_fold_at_once() {
         let shut = press_and_sample(&mut rt, key, below, 0.0, 30);
         assert!(shut.iter().all(|f| f.body < 0.5), "{key} shuts in one frame: {shut:?}");
         assert!(shut.iter().all(|f| f.ride.is_none_or(|y| y.abs() < 0.01)), "{key} never rides: {shut:?}");
+    }
+}
+
+/// Every fold kind's frames as JSON (`FOLD_JSON_OUT`), for the evidence tables beside the web's sampled frames; asserts nothing.
+#[test]
+fn audit_json() {
+    let Ok(path) = std::env::var("FOLD_JSON_OUT") else { return };
+    let frames = |frames: Vec<Frame>| -> serde_json::Value {
+        frames.iter().enumerate().map(|(i, f)| serde_json::json!({
+            "t": i as f64 * FRAME * 1000.0, "h": f.body, "below": f.below, "chev": f.chev * 180.0,
+            "ride": f.ride, "opacity": f.opacity, "at": f.at, "preview": f.preview,
+        })).collect()
+    };
+    let mut out = serde_json::Map::new();
+    for reduced in [false, true] {
+        let tag = if reduced { "-reduced" } else { "" };
+        let mut rt = runtime(reduced);
+        out.insert(format!("process-open{tag}"), frames(press_and_sample(&mut rt, "proc-p1", "ans-u1", 0.0, 61)));
+        for (key, below) in FOLDS {
+            let kind = key.split('-').next().unwrap_or(key);
+            out.insert(format!("{kind}-open{tag}"), frames(press_and_sample(&mut rt, key, below, 0.0, 61)));
+            out.insert(format!("{kind}-close{tag}"), frames(press_and_sample(&mut rt, key, below, 0.0, 61)));
+        }
+        out.insert(format!("process-close{tag}"), frames(press_and_sample(&mut rt, "proc-p1", "ans-u1", 0.0, 61)));
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&serde_json::Value::Object(out)).unwrap()).unwrap();
+}
+
+/// A turn whose agent wrote back between calls draws in stretches (`SegmentedWork`), each its own card in a growth stack: a
+/// call opening inside the first stretch moves the card's bottom, and so the reply under it, on the call's own edge, never
+/// on the stack's growth spring behind it (which clipped the stretch's last rows mid-flight).
+#[test]
+fn a_call_in_a_stretch_moves_the_reply_under_it_in_step() {
+    let mut turn = turn();
+    if let Some(process) = &mut turn.process {
+        process.steps.truncate(2);
+        process.steps.push(Step::Reply { id: "r1".into(), text: "Between the calls.".into(), streaming: false });
+        process.steps.push(Step::Tool(ToolCall::new("t9", Kind::Read, "Read", "README.md")));
+    }
+    // One call in the stretch: its card has no head, and its rows stand open (`is-single`).
+    let mut rt = runtime_with(vec![turn], false);
+    let open = press_and_sample(&mut rt, "call-t0", "interim-r1", 0.0, 60);
+    let h = open.last().unwrap().body;
+    assert!(h > 20.0, "the call opens: {h}");
+    assert_follows("stretch call open: reply below", &open, |t| web_open(t, h), |f| f.below);
+    let shut = press_and_sample(&mut rt, "call-t0", "interim-r1", 0.0, 60);
+    assert_follows("stretch call shut: reply below", &shut, |t| web_close(t, h) - h, |f| f.below);
+}
+
+/// A thought's body is one column the whole way: its contents never change parent as a press starts or ends its glide, so no
+/// second copy stays behind on an exit fade while the line moves (Rune's reparented column is a new one).
+#[test]
+fn a_thought_glide_never_leaves_a_ghost_of_its_body() {
+    let mut rt = runtime(false);
+    press_and_sample(&mut rt, "proc-p1", "ans-u1", 0.0, 60);
+    let copies = |rt: &rune::Runtime<crate::State>| rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("thought-th1-unfurl")).count();
+    for _ in 0..2 {
+        press(&mut rt, "thought-th1");
+        for i in 0..60 {
+            rt.frame(FRAME);
+            assert!(copies(&rt) <= 1, "frame {i}: {} copies of the thought's body", copies(&rt));
+        }
     }
 }

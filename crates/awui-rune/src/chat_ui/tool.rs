@@ -1,6 +1,6 @@
 //! One tool call: its row, fact, monogram, output block, diff and the copy-text button shared with other panels.
 
-use rune::{Color, El, GrowthSpec, Transition, col, el, row, text};
+use rune::{Color, El, Transition, col, el, row, text};
 
 use crate::appearance_ui;
 use crate::model::{DiffKind, DiffRow, Kind, Process, Status, ToolCall, Turn};
@@ -202,7 +202,7 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
             });
     }
 
-    let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default());
+    let mut r = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s));
     if matching {
         // Exact find paints the matching row itself rather than merely washing its whole turn.
         r = r.radius(4.0).outline(1.0, 2.0, th.accent.alpha(0.55));

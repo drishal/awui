@@ -144,6 +144,8 @@ pub(crate) fn start(s: &mut State, key: &str, opening: bool, tx: &mut Tx) {
     let turn_from = s.gives.driving.get(key).map_or(if opening { 0.0 } else { 1.0 }, Drive::turn);
     let start = tx.clock();
     s.gives.driving.insert(key.to_string(), Drive { opening, start, at: 0.0, from, turn_from });
+    // Everything else the press moves reflows at once, as the web's page does around its one animated height.
+    tx.motion(Spring::NONE);
     tx.wake_at(start);
 }
 
@@ -167,7 +169,9 @@ pub(crate) fn tick(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         // preview shows again in this very frame, where its line stood).
         tx.instant();
     } else {
+        // The frame's edges are the drive's: the layout around them lands where it reflows, never on its own spring.
         tx.animated();
+        tx.motion(Spring::NONE);
     }
     if !s.gives.driving.is_empty() {
         // Due now: the next frame wakes the hook again.
@@ -186,6 +190,20 @@ pub(crate) fn spring(s: &State, open: bool) -> Spring {
     } else {
         theme::FOLD_CLOSE
     }
+}
+
+/// A transcript growth stack's glide: its rows land on their layout at once while a fold is driven (the driven edge is
+/// the motion, and a row easing behind it would clip what it holds or open a gap), else Rune's growth spring.
+pub(crate) fn growth(s: &State) -> rune::GrowthSpec {
+    let spec = rune::GrowthSpec::default();
+    if s.gives.active() { rune::GrowthSpec { spring: Spring::NONE, ..spec } } else { spec }
+}
+
+/// `el` as a row of a transcript growth stack: while a fold is driven it lands on its layout at once. A growth stack paces a
+/// row with no glide of its own at its streaming speed cap whatever the stack's spring, so a card or a reply under a driven
+/// fold would crawl behind its edge (clipping the card's last rows, or opening a gap above the reply).
+pub(crate) fn riding(s: &State, el: El) -> El {
+    if s.gives.active() { el.fold_glide(Spring::NONE) } else { el }
 }
 
 /// A driven body's height this frame (none when the fold is not driven).

@@ -1,6 +1,6 @@
 //! A run's process card: the head with its kind stack, the fold body, chevron, step rows and working rays.
 
-use rune::{El, GrowthSpec, LoopSpec, Transition, col, el, row, text};
+use rune::{El, LoopSpec, Transition, col, el, row, text};
 
 use crate::icons::Glyph;
 use crate::model::{Kind, Process, Step, Turn};
@@ -20,9 +20,9 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
     if t.prompt.is_empty() {
         // A preamble (what stands before any prompt: startup notices, or what a compaction kept)
         // draws its items plain, no fold and no head (`Conversation.tsx` `turn-preamble`).
-        let mut plain = col().key(format!("proc-{}", p.id)).w_full().growth(GrowthSpec::default());
+        let mut plain = col().key(format!("proc-{}", p.id)).w_full().growth(crate::fold_give::growth(s));
         for (i, step) in p.steps.iter().enumerate() {
-            plain = plain.child(step_row(s, t, p, i, step));
+            plain = plain.child(crate::fold_give::riding(s, step_row(s, t, p, i, step)));
         }
         return plain;
     }
@@ -66,7 +66,7 @@ fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
     let segments = split_segments(&p.steps, p.live);
     let seg_keys: Vec<String> = segments.iter().enumerate().map(|(n, _)| format!("{key}-seg{n}")).collect();
     let last = segments.len() - 1;
-    let mut out = col().key(key.clone()).w_full().growth(GrowthSpec::default()).gap(10.0);
+    let mut out = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).gap(10.0);
     for (n, segment) in segments.iter().enumerate() {
         let live_seg = p.live && n == last && segment.reply.is_none();
         let thought_only = !segment.steps.is_empty() && segment.steps.iter().all(|step| matches!(step, Step::Thought { .. }));
@@ -76,15 +76,15 @@ fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
             for step in segment.steps {
                 rows = rows.child(step_row(s, t, p, 0, step));
             }
-            out = out.child(rows);
+            out = out.child(crate::fold_give::riding(s, rows));
         } else if !segment.steps.is_empty() || live_seg {
             let open = fold_open(s, &seg_keys[n], live_seg);
             // Only the first fold carries the duration; a settled later stretch's head is its counts.
             let label = if n == 0 || live_seg { p.label.as_str() } else { "" };
-            out = out.child(fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, &seg_keys, Some(n)));
+            out = out.child(crate::fold_give::riding(s, fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, &seg_keys, Some(n))));
         }
         if let Some(Step::Reply { id, text, streaming }) = segment.reply {
-            out = out.child(interim_reply(s, id, text, *streaming));
+            out = out.child(crate::fold_give::riding(s, interim_reply(s, id, text, *streaming)));
         }
     }
     out
@@ -236,7 +236,7 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         fold_chevron(s, key, open, true)
     });
 
-    let mut card = col().key(key.to_string()).w_full().growth(GrowthSpec::default());
+    let mut card = col().key(key.to_string()).w_full().growth(crate::fold_give::growth(s));
     if !single {
         card = card.child(head);
         if line_skin && !zen {
@@ -324,7 +324,7 @@ fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, style
     let all_key = format!("{key}-all");
     let all = s.is_open(&all_key);
     let start = if total > VISIBLE_STEPS && !all { total - VISIBLE_STEPS } else { 0 };
-    let mut body = col().key(format!("{key}-steps")).w_full().growth(GrowthSpec::default());
+    let mut body = col().key(format!("{key}-steps")).w_full().growth(crate::fold_give::growth(s));
     if zen && !single {
         // The rail: the body's 1 px left border at 2 px, its lines hanging 11 px
         // in (`tool-card.css` zen geometry); a single call has no head to hang from.
@@ -346,7 +346,7 @@ fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, style
     for (i, step) in steps.iter().enumerate().skip(start) {
         // Cards and lines rule between rows; zen alone drops every hairline but its rail.
         if !zen { body = body.child(hairline(th)); }
-        body = body.child(step_row(s, t, p, i, step));
+        body = body.child(crate::fold_give::riding(s, step_row(s, t, p, i, step)));
     }
     if all && total > VISIBLE_STEPS {
         let toggle = all_key.clone();
@@ -490,8 +490,9 @@ fn fold_body_with(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32
     // The line glide (motion.css's `is-from`): the body's first line starts on the preview's words in the head above
     // and glides into place (or back), so the clip opens upward by the line's travel and its height, and the soft edge
     // reaches up with it. A box pinned over the body reaches that far up and pads back down, so nothing moves in the
-    // layout; the press goes through to the head while it overlaps (the web's `pointer-events: none`). A thought keeps
-    // that box for its whole press (`line` is only given then), so its contents never change parent mid-glide.
+    // layout; the press goes through to the head while it overlaps (the web's `pointer-events: none`). A filling body
+    // always has that box (in the flow when nothing glides), so its contents never change parent: a reparented column
+    // is a new one to Rune, and the old would stay behind on its exit fade while the new one glides.
     let glide = line.zip(crate::fold_give::line_share(s, key)).filter(|_| shown && driven.is_some());
     let rise = glide.map_or(0.0, |([_, dy, glyph], _)| ((-dy).max(0.0) + glyph).ceil());
     let height = driven.unwrap_or(if open { f32::NAN } else { 0.0 });
@@ -500,7 +501,7 @@ fn fold_body_with(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32
         .w_full()
         .h(height)
         .fold_glide(crate::fold_give::spring(s, open));
-    let mut reach = line.map(|_| {
+    let mut reach = fill.then(|| {
         let reach = col().key(format!("{key}-reach"));
         if rise > 0.0 {
             reach.pin(Some(0.0), Some(-rise), Some(0.0), Some(0.0)).pt(rise).clip_rounded(0.0)

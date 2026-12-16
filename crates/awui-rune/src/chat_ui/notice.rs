@@ -3,7 +3,7 @@
 //! Sizes are the web's (`conversation.css`): 13 px small text, a 7 px gap, 3 px block padding, the
 //! archive marker's 8 px bound and hairlines, at the chat column's own inset.
 
-use rune::{El, GrowthSpec, col, el, row, text};
+use rune::{El, col, el, row, text};
 
 use crate::appearance_ui;
 use crate::model::{Notice, Turn};
@@ -234,7 +234,7 @@ fn detail_row(s: &State, notice: &Notice, detail: &str, in_fold: bool) -> El {
         .child(el().w(14.0).h(14.0).child(icon("lead", level_icon(notice), 14.0, lead_ink)))
         .child(text(title).font(rune::TextStyle::new(13.0, 500.0).lh(19.5).mono()).color(th.text_2).truncate().min_w(0.0).grow(1.0));
     head = head.child(fold_chevron(s, &key, open, true));
-    let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
+    let mut r = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).child(head);
     r = r.fold_glide(crate::fold_give::spring(s, open));
     let markdown = notice.detail_markdown;
     let detail = detail.to_string();

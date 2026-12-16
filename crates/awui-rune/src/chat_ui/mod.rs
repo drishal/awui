@@ -10,7 +10,7 @@
 //! round its edge.
 
 use crate::icons::Glyph;
-use rune::{Color, El, GrowthSpec, Transition, col, el, text};
+use rune::{Color, El, Transition, col, el, text};
 
 use crate::appearance_ui;
 use crate::model::{Kind, Turn};
@@ -72,9 +72,9 @@ fn arrive() -> Transition {
 /// [`transcript_rows::element`] instead (Rune's index-built lazy rows); this eager column
 /// remains the demo transcript's own (`ui.rs::transcript`), whose turns have no record.
 pub fn turns(s: &State) -> El {
-    let mut col_ = col().key("turns").w_full().max_w(chat_col(s)).gap(appearance_ui::turn_gap(s)).growth(GrowthSpec::default());
+    let mut col_ = col().key("turns").w_full().max_w(chat_col(s)).gap(appearance_ui::turn_gap(s)).growth(crate::fold_give::growth(s));
     for turn_ in &s.turns {
-        col_ = col_.child(turn(s, turn_));
+        col_ = col_.child(crate::fold_give::riding(s, turn(s, turn_)));
     }
     col_.child(el().key("transcript-tail").w_full().h(8.0))
 }
@@ -104,28 +104,30 @@ fn turn(s: &State, t: &Turn) -> El {
         .key(format!("turn-{}", t.id))
         .w_full()
         .gap(appearance_ui::process_gap(s))
-        .growth(GrowthSpec::default())
-        .child(prompt(s, t));
+        .growth(crate::fold_give::growth(s))
+        .child(crate::fold_give::riding(s, prompt(s, t)));
+    // Each part rides a driven fold's edge (`fold_give::riding`): a fold inside one moves every part under it in step.
+    let ride = |part: El| crate::fold_give::riding(s, part);
     if let Some(p) = &t.process {
-        body = body.child(process_card(s, t, p));
+        body = body.child(ride(process_card(s, t, p)));
     }
     if let Some(plan) = &t.plan {
-        body = body.child(plan_card(s, t, plan));
+        body = body.child(ride(plan_card(s, t, plan)));
     }
     if !t.answer.is_empty() {
-        body = body.child(answer(s, t));
+        body = body.child(ride(answer(s, t)));
     }
     if let Some(p) = &t.work_after {
-        body = body.child(process_card(s, t, p));
+        body = body.child(ride(process_card(s, t, p)));
     }
     if !t.errors.is_empty() {
-        body = body.child(notice::error_rows(s, t));
+        body = body.child(ride(notice::error_rows(s, t)));
     }
     if !t.files.is_empty() && !t.running {
-        body = body.child(edit_summary(s, t));
+        body = body.child(ride(edit_summary(s, t)));
     }
     if !t.after.is_empty() {
-        body = body.child(notice::after_rows(s, t));
+        body = body.child(ride(notice::after_rows(s, t)));
     }
     // Find in chat: the turn that holds a match is ringed a little outside its box, the current one brightly and the others faintly.
     body = match crate::find_ui::wash(s, &t.id) {
