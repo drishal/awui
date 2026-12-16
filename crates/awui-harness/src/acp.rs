@@ -150,6 +150,9 @@ impl Default for AcpAdapter{fn default()->Self{Self::with_config("acp","ACP","")
 /// Discovery and listing run on the sidebar's request path; an agent that never answers `initialize` must cost seconds, not the
 /// transport's two-minute model-turn bound (a `dsh` that is not in ACP mode stalled every `/api/sessions` for 120 s).
 const LISTING_BOUND:std::time::Duration=std::time::Duration::from_secs(8);
+/// An ACP `session/prompt` answers only when the whole model turn ends; the transport's
+/// two-minute default cut off any longer turn as if the agent had finished.
+const TURN_BOUND: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 impl AcpAdapter{
     pub fn with_config(id:&str,name:&str,program:&str)->Self{Self{id:id.into(),display_name:name.into(),program:program.into(),args:vec![],env:vec![],auth_method:None,state_dir:None,home:None,live:Arc::new(Mutex::new(vec![])),listing:Arc::new(Mutex::new(None))}}
     pub fn from_agent(agent:&awui_core::user_config::AcpAgentDef,home:&Path,state_dir:&Path)->Self{
@@ -289,7 +292,7 @@ impl LiveChat for AcpChat{
             };
             { let mut held = shared.turn_id.lock().unwrap(); *held += 1; }
             shared.turn_open.store(true, Ordering::SeqCst);
-            let result = shared.client.call("session/prompt", json!({"sessionId":session,"prompt":blocks})).await;
+            let result = shared.client.call_with_timeout("session/prompt", json!({"sessionId":session,"prompt":blocks}), TURN_BOUND).await;
             match result {
                 Ok(value) => {
                     if value.get("stopReason").and_then(Value::as_str).is_some_and(|s| s != "end_turn" && s != "cancelled") {
