@@ -452,13 +452,11 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         body = body.child(list);
     }
     body = body.child(text("Pruning refuses a dirty tree. A missing managed folder is forgotten only from awui's list, never force-deleted.").font(theme::label()).color(t.muted).wrap());
-    col().key("worktree-scrim")
+    let scrim = col().key("worktree-scrim")
         .absolute(0.0, 0.0)
         .w(window.0)
         .h(window.1)
         .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
-        .backdrop_blur(6.0)
         .on_background_press(close)
         .child(
             col().key("worktree-room")
@@ -471,12 +469,13 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
                 .border(1.0, t.hairline())
                 .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
                 .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-                .transition(Transition::scale(0.96).combined(Transition::offset(0.0, 8.0)).combined(Transition::opacity()))
+                .transition(theme::dialog())
                 .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
                 .child(row().key("worktree-head").w_full().h(52.0).pl(20.0).pr(12.0).center_y().child(text(format!("Worktrees for {workspace_name}")).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(icon_button("worktree-close", icons::X, "Close", t.muted, t).on_press(close)))
                 .child(hairline(t))
                 .child(body),
-        )
+        );
+    crate::dialog::modal(scrim, "worktree", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }
 
 /// The stills' project: the same shapes a server answers with, never a local read.

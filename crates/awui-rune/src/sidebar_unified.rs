@@ -194,7 +194,7 @@ pub(crate) fn empty(s: &State) -> El {
 
 pub(crate) fn options_menu(s: &State) -> El {
     let t = &s.theme;
-    let mut menu = crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 244.0).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
+    let mut menu = crate::menus_ui::menu_up(crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 244.0)).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
     menu = menu.child(crate::menus_ui::item(t, "inbox-group".into(), "Group by project", "", grouped(s), |s| {
         s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(!grouped(s)));
         s.nav.unified_options = false;

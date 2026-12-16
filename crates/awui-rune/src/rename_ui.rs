@@ -89,19 +89,18 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .border(1.0, t.hairline())
         .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(Transition::opacity())
+        .transition(theme::dialog())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(row().key("rename-head").w_full().h(52.0).px(20.0).center_y().child(text("Rename chat").font(theme::title()).color(t.text)))
         .child(body)
         .child(actions);
-    col()
+    let scrim = col()
         .key("rename-scrim")
         .absolute(0.0, 0.0)
         .w(window.0)
         .h(window.1)
         .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
-        .backdrop_blur(6.0)
         .on_press(|s: &mut State| close(s))
-        .child(room)
+        .child(room);
+    crate::dialog::modal(scrim, "rename", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }

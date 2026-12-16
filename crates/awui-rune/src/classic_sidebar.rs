@@ -72,7 +72,7 @@ fn active_filter(s: &State) -> Vec<El> {
 /// Recent / Projects / Team lives beside the inline query, not inside the Filters dialog.
 pub fn view_menu(s: &State) -> El {
     let t = &s.theme;
-    let mut menu = crate::menus_ui::popup(t, "classic-view-menu", "view-menu", 180.0)
+    let mut menu = crate::menus_ui::menu_up(crate::menus_ui::popup(t, "classic-view-menu", "view-menu", 180.0))
         .role("menu").label("Sidebar view").focus_group()
         .on_escape(|s: &mut State, _tx| s.nav.view_menu = false);
     for view in session_nav::views(s) {

@@ -1442,21 +1442,20 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.settings.open = false)
         // The web's dialog-in: rise 18 px into place on the spring, no scale, so its
         // text stays sharp; out quick on the shut curve, retained by the kit.
-        .transition(Transition::offset(0.0, 18.0).combined(Transition::opacity()))
+        .transition(theme::dialog())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(col().key("settings-head-block").w_full().pt(16.0).pb(8.0).px(18.0).child(head))
         .child(body)
         .child(save_bar(s, phone));
-    col()
+    let scrim = col()
         .key("settings-scrim")
         .absolute(0.0, 0.0)
         .w(window.0)
         .h(window.1)
         .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
-        .backdrop_blur(6.0)
         .on_press(|s: &mut State| s.settings.open = false)
-        .child(room)
+        .child(room);
+    crate::dialog::modal(scrim, "settings", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }
 
 #[cfg(test)]

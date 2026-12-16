@@ -298,7 +298,7 @@ pub fn menu(s: &State) -> El {
             close_menu(s);
             tx.return_focus(anchor, true);
         })
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition(theme::pop_up())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(scrolled)
         .child(el().key("theme-manage-rule").w_full().h(1.0).fill(t.hairline()))

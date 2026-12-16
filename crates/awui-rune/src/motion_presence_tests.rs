@@ -1,0 +1,214 @@
+//! Popovers, dialogs, scrims, toasts and tabs enter and leave on the web's motion, frame by frame
+//! (`motion.css`: `pop-up`/`pop-down` and their `-leave`, `dialog-in`/`dialog-out`, `scrim-in`/`scrim-out`,
+//! `tab-in`; `toasts.css`'s `[data-leaving]`), sampled through real presses on the headless runtime at
+//! 120 Hz and compared with the web's keyframes at the same timestamps.
+//!
+//! The web: what you touch lands on `--spring` (0.38 s, the `linear()` stops, 1.055 at 45 %); leaving is
+//! `--dur-hover` (0.12 s) on `--ease-out` and never sprung. A popover settles 6 px from its anchor side while
+//! a clip uncovers it from that side; a dialog rises 18 px in and drops 8 px out; neither ever scales.
+
+use awui_view::session::Session;
+use rune::{Easing, Runtime};
+use serde_json::json;
+
+use crate::State;
+
+pub(crate) const FRAME: f64 = 1.0 / 120.0;
+
+/// `--spring` over `--dur-spring` at `t` seconds (overshoots to 1.055).
+pub(crate) fn spring(t: f64) -> f32 {
+    Easing::Piecewise(&crate::theme::SPRING_STOPS).eval(((t / 0.38) as f32).clamp(0.0, 1.0))
+}
+
+/// `--ease-out` over `d` seconds at `t`.
+pub(crate) fn ease_out(t: f64, d: f64) -> f32 {
+    crate::theme::EASE_OUT.eval(((t / d) as f32).clamp(0.0, 1.0))
+}
+
+/// A keyframe's opacity at progress `p`: CSS clamps an overshooting opacity to 1.
+fn shown(p: f32) -> f32 {
+    p.clamp(0.0, 1.0)
+}
+
+fn fixture(native: &str) -> Session {
+    Session::recorded("http://127.0.0.1:1", native, json!({
+        "chatId": native, "sessionId": native, "harnessId": "fake", "title": native, "status": "idle",
+        "workspace": {"id": "ws", "name": "local", "path": "/tmp/demo"}, "config": {}, "capabilities": {}, "items": [], "pending": []
+    }))
+}
+
+pub(crate) fn runtime(reduced: bool) -> Runtime<State> {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.reduced = reduced;
+    s.start.harnesses = vec![serde_json::from_value(json!({
+        "id": "fake", "displayName": "Fake", "available": true, "accent": "blue",
+        "capabilities": {"supportsProjectFolders": true, "supportsModelSelection": true, "supportsPermissionMode": true}
+    })).unwrap()];
+    s.start.harness = "fake".into();
+    s.start.workspace = Some(awui_client::Workspace { id: "ws".into(), name: "local".into(), path: "/tmp/demo".into(), direnv: None });
+    s.sessions.workspaces = vec![s.start.workspace.clone().unwrap()];
+    for native in ["fake:a", "fake:b"] {
+        s.adopt_native_session(fixture(native));
+    }
+    s.activate_tab(0);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    if reduced {
+        rt.set_system_reduced_motion(true);
+    }
+    for _ in 0..6 {
+        rt.frame(0.0);
+    }
+    settle(&mut rt);
+    rt
+}
+
+pub(crate) fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..80 {
+        rt.frame(FRAME);
+    }
+}
+
+/// One frame of `key`: its presented top, height, width and opacity.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shot {
+    pub y: f32,
+    pub x: f32,
+    pub w: f32,
+    pub h: f32,
+    pub opacity: f32,
+}
+
+/// Press `key` as a pointer does, from a settled frame: sample 0 is then the first frame after the one that handled
+/// the press, where the browser starts its animations (t = 0).
+pub(crate) fn press(rt: &mut Runtime<State>, key: &str) {
+    rt.settle_all();
+    rt.frame(FRAME);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+pub(crate) fn shots(rt: &mut Runtime<State>, key: &str, frames: usize) -> Vec<Option<Shot>> {
+    (0..frames).map(|_| {
+        rt.frame(FRAME);
+        rt.presented(key).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o })
+    }).collect()
+}
+
+/// `t | web | rune | err` for one value, and the largest error over the frames where Rune still draws it.
+///
+/// A presence transition's clock starts at the commit that handled the press, so Rune's first drawn frame is
+/// already one frame in, where the browser draws its t = 0 pose: sample `i` is the web at `(i + 1)` frames.
+pub(crate) fn table(name: &str, got: &[Option<Shot>], web: impl Fn(f64) -> f32, pick: impl Fn(&Shot) -> f32) -> (String, f32) {
+    let mut out = format!("{name}\n  t(ms)    web     rune    err\n");
+    let mut worst = 0.0f32;
+    for (i, s) in got.iter().enumerate() {
+        let t = (i + 1) as f64 * FRAME;
+        let w = web(t);
+        match s {
+            Some(s) => {
+                let r = pick(s);
+                worst = worst.max((w - r).abs());
+                out += &format!("  {:6.1} {:7.3} {:7.3} {:6.3}\n", t * 1000.0, w, r, r - w);
+            }
+            None => out += &format!("  {:6.1} {:7.3}    gone\n", t * 1000.0, w),
+        }
+    }
+    out += &format!("  max |err| {worst:.3}\n");
+    (out, worst)
+}
+
+/// Every family here sampled against the web: (name, report, largest error).
+pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    // A header menu (`menu-list`: pop-down, then pop-down-leave): 6 px from its anchor, never a scale.
+    press(rt, "head-tool-menu");
+    let open = shots(rt, "more-menu", 56);
+    settle(rt);
+    let rest = rt.presented("more-menu").expect("menu open").0;
+    add("menu open y", table("menu open: y - rest", &open, |t| -6.0 * (1.0 - spring(t)), |s| s.y - rest[1]));
+    add("menu open w", table("menu open: w - rest", &open, |_| 0.0, |s| s.w - rest[2]));
+    add("menu open opacity", table("menu open: opacity", &open, |t| shown(spring(t)), |s| s.opacity));
+    press(rt, "head-tool-menu");
+    let shut = shots(rt, "more-menu", 30);
+    add("menu shut y", table("menu shut: y - rest", &shut, |t| -6.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
+    add("menu shut opacity", table("menu shut: opacity", &shut, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
+    // A composer picker (`usePopupMorph`): 8 px toward its chip at 0.96 in 190 ms, back and out in 140 ms.
+    let glide = Easing::cubic(0.2, 0.0, 0.0, 1.0);
+    let g = move |t: f64, d: f64| glide.eval(((t / d) as f32).clamp(0.0, 1.0));
+    press(rt, "model-chip");
+    let open = shots(rt, "model-menu", 40);
+    settle(rt);
+    let rest = rt.presented("model-menu").expect("model menu open").0;
+    add("picker open y", table("picker open: y - rest", &open, |t| 8.0 * (1.0 - g(t, 0.19)), |s| s.y - rest[1]));
+    add("picker open opacity", table("picker open: opacity", &open, |t| 0.96 + 0.04 * g(t, 0.19), |s| s.opacity));
+    press(rt, "model-chip");
+    let shut = shots(rt, "model-menu", 30);
+    add("picker shut y", table("picker shut: y - rest", &shut, |t| 8.0 * g(t, 0.14), |s| s.y - rest[1]));
+    add("picker shut opacity", table("picker shut: opacity", &shut, |t| 1.0 - g(t, 0.14), |s| s.opacity));
+    // The shared dialog shell (`dialog-in` 18 px on the spring, `dialog-out` 8 px quick), and its scrim.
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.side_question.turn = Some(1));
+    let open: Vec<(Option<Shot>, Option<Shot>)> = (0..56).map(|_| {
+        rt.frame(FRAME);
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
+        (at("side-question-room"), at("side-question-dim"))
+    }).collect();
+    settle(rt);
+    let rest = rt.presented("side-question-room").expect("dialog open").0;
+    let (room, dim): (Vec<_>, Vec<_>) = open.into_iter().unzip();
+    add("dialog open y", table("dialog open: y - rest", &room, |t| 18.0 * (1.0 - spring(t)), |s| s.y - rest[1]));
+    add("dialog open w", table("dialog open: w - rest", &room, |_| 0.0, |s| s.w - rest[2]));
+    add("dialog open opacity", table("dialog open: opacity", &room, |t| shown(spring(t)), |s| s.opacity));
+    add("scrim open opacity", table("scrim open: opacity", &dim, |t| Easing::EASE.eval(((t / 0.22) as f32).min(1.0)), |s| s.opacity));
+    press(rt, "side-question-close");
+    let shut: Vec<(Option<Shot>, Option<Shot>)> = (0..30).map(|_| {
+        rt.frame(FRAME);
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
+        (at("side-question-room"), at("side-question-dim"))
+    }).collect();
+    let (room, dim): (Vec<_>, Vec<_>) = shut.into_iter().unzip();
+    add("dialog shut y", table("dialog shut: y - rest", &room, |t| 8.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
+    add("dialog shut opacity", table("dialog shut: opacity", &room, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
+    add("scrim shut opacity", table("scrim shut: opacity", &dim, |t| 1.0 - Easing::EASE_OUT.eval(((t / 0.12) as f32).min(1.0)), |s| s.opacity));
+    out
+}
+
+#[test]
+fn popovers_pickers_dialogs_and_scrims_follow_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    let checks = audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        // Opacity within 0.01 and positions within 0.05 px of the web at every frame (sub-pixel snapping aside).
+        let bound = if name.ends_with("opacity") { 0.01 } else { 0.05 };
+        assert!(*worst <= bound, "{name}: {worst} off the web (bound {bound})\n{report}");
+    }
+}
+
+#[test]
+fn reduced_motion_lands_popovers_and_dialogs_without_travel() {
+    let mut rt = runtime(true);
+    press(&mut rt, "head-tool-menu");
+    let open = shots(&mut rt, "more-menu", 30);
+    settle(&mut rt);
+    let rest = rt.presented("more-menu").expect("menu open").0;
+    assert!(open.iter().flatten().all(|s| (s.y - rest[1]).abs() < 0.01 && (s.w - rest[2]).abs() < 0.01), "the menu does not travel: {open:?}");
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.side_question.turn = Some(1));
+    let open = shots(&mut rt, "side-question-room", 30);
+    settle(&mut rt);
+    let rest = rt.presented("side-question-room").expect("dialog open").0;
+    assert!(open.iter().flatten().all(|s| (s.y - rest[1]).abs() < 0.01), "the dialog does not rise: {open:?}");
+    press(&mut rt, "side-question-close");
+    let shut = shots(&mut rt, "side-question-room", 30);
+    assert!(shut.iter().flatten().all(|s| (s.y - rest[1]).abs() < 0.01), "the dialog does not drop: {shut:?}");
+}

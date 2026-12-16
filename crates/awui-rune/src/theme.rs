@@ -7,7 +7,8 @@
 //! `EASE_OUT` is awui's `cubic-bezier(0.16, 1, 0.3, 1)` for what streams in and never springs.
 
 use rune::color::hex;
-use rune::{Color, Curve, Easing, Spring, TextStyle};
+use rune::{Color, Curve, Easing, Spring, TextStyle, Transition};
+use rune_motion::{Edge, Effect, Reveal, Vec2};
 
 /// awui's `--spring` as the browser runs it: the sampled `linear()` stops of
 /// `styles/motion.css`, pasted verbatim into a 0.38 s tween. This is the exact curve, and like
@@ -74,6 +75,65 @@ pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
 pub const LEAVE: Curve = Curve::tween(0.12, EASE_OUT);
 /// The jump arrow's `sink-out`: the same 0.12 s, on CSS `ease-in`, so it gathers speed as it drops.
 pub const SINK: Curve = Curve::tween(0.12, Easing::EASE_IN);
+/// A modal's scrim dims in over 0.22 s on CSS `ease` (`scrim-in`) and out on the quick clock on CSS
+/// `ease-out` (`scrim-out`).
+pub const SCRIM_IN: Curve = Curve::tween(0.22, Easing::EASE);
+pub const SCRIM_OUT: Curve = Curve::tween(0.12, Easing::EASE_OUT);
+
+/// A popover that opens downward (`menu-list`, the header and sidebar menus: `pop-down`): a clip
+/// uncovers it from its top edge, the one at its anchor, while it settles the last 6 px down into
+/// place and fades in. Never a scale: the web keeps the text sharp while it moves. It leaves the
+/// same way back (`pop-down-leave`).
+pub fn pop_down() -> Transition {
+    pop(Edge::Top, -6.0)
+}
+
+/// A popover that opens upward from the composer (`pop-up`): uncovered from its bottom edge,
+/// settling the last 6 px up.
+pub fn pop_up() -> Transition {
+    pop(Edge::Bottom, 6.0)
+}
+
+fn pop(edge: Edge, dy: f32) -> Transition {
+    // A hard edge, as the web's `clip-path: inset(...)`: the content is uncovered, not faded in under a ramp.
+    let clip = Effect { reveal: Some(Reveal { edge, feather: 0.0 }), ..Effect::IDENTITY };
+    let e = Effect { offset: Vec2::new(0.0, dy), opacity: 0.0, ..clip };
+    Transition { insertion: e, removal: e, ..Transition::opacity() }
+}
+
+/// A composer picker's glide (`model-morph.ts`'s `usePopupMorph`: the model, agent, effort and permission
+/// menus, and the start screen's): it opens from 8 px toward its chip at 0.96 opacity over 190 ms, and leaves
+/// back toward the chip and out over 140 ms, both on `cubic-bezier(.2, 0, 0, 1)`, never clipped or scaled.
+/// `dy` is the travel toward the chip: +8 for a menu standing above it.
+pub fn picker(dy: f32) -> Transition {
+    Transition {
+        insertion: Effect { offset: Vec2::new(0.0, dy), opacity: 0.96, ..Effect::IDENTITY },
+        removal: Effect { offset: Vec2::new(0.0, dy), opacity: 0.0, ..Effect::IDENTITY },
+        ..Transition::opacity()
+    }
+}
+/// `usePopupMorph`'s clocks.
+pub const PICK_IN: Curve = Curve::tween(0.19, Easing::cubic(0.2, 0.0, 0.0, 1.0));
+pub const PICK_OUT: Curve = Curve::tween(0.14, Easing::cubic(0.2, 0.0, 0.0, 1.0));
+
+/// A dialog (`dialog-in` / `dialog-out`): it rises 18 px into place as it fades in on the spring, and
+/// drops 8 px as it fades out on the quick exit. Never a scale.
+pub fn dialog() -> Transition {
+    Transition::asymmetric(
+        Transition::offset(0.0, 18.0).combined(Transition::opacity()),
+        Transition::offset(0.0, 8.0).combined(Transition::opacity()),
+    )
+}
+
+/// A phone's sheet (`rise-in` / `rise-leave`): up 8 px as it fades in, back down as it leaves.
+pub fn rise() -> Transition {
+    Transition::offset(0.0, 8.0).combined(Transition::opacity())
+}
+
+/// A dialog under 820 px (responsive.css's `.dialog[open]`): it rises 8 px in (`rise-in`) and still leaves on `dialog-out`.
+pub fn phone_dialog() -> Transition {
+    rise()
+}
 
 macro_rules! tokens {
     ($($name:ident: $hex:literal / $light:literal,)*) => {

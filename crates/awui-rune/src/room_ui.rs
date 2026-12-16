@@ -394,7 +394,7 @@ fn composer(s: &State) -> El {
     if let Some(range) = mention_range(&s.room_ui.draft.text, caret) {
         let matches = awui_view::room_mentions::match_members(&members, &range.query);
         if !matches.is_empty() {
-            let mut menu = col().key("room-mentions").w_full().max_w(360.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0,t.hairline()).shadow(16.0,28.0,t.bg.alpha(0.55)).transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE);
+            let mut menu = col().key("room-mentions").w_full().max_w(360.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0,t.hairline()).shadow(16.0,28.0,t.bg.alpha(0.55)).transition(theme::pop_up()).transition_motion(theme::SPRING_ANIM,theme::LEAVE);
             for member in matches.into_iter().take(6) {
                 let handle = member.handle.clone();
                 menu = menu.child(row().key(format!("mention-{}",member.id)).w_full().h(36.0).px(10.0).gap(8.0).radius(8.0).center_y().role("option").label(format!("Mention @{}",member.handle)).focusable(true).hover(t.hover()).child(text(format!("@{}",member.handle)).font(theme::body_medium_13()).color(t.text)).child(text(member.extra["name"].as_str().unwrap_or("")).font(theme::label()).color(t.muted)).on_press(move |s: &mut State| s.room_mention(&handle)));
@@ -520,10 +520,11 @@ pub fn editor_dialog(s: &State,window:(f32,f32))->El {
     }
     if let Some(error)=&editor.error {form=form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());}
     form=form.child(row().w_full().gap(8.0).child(el().grow(1.0)).child(crate::github_ui::button(s,"room-editor-cancel","Cancel",rune_kit::ButtonVariant::Ghost,|s: &mut State|s.room_ui.editor.open=false)).child(crate::github_ui::button(s,"room-editor-save",if editor.busy{"Saving"}else{"Save"},rune_kit::ButtonVariant::Contrast,save_room).opacity(if editor.busy{0.45}else{1.0})));
-    let card=col().key("room-editor").w(((window.0-64.0).clamp(340.0,540.0)).min((window.0-24.0).max(260.0))).max_h(window.1-64.0).radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0,t.hairline()).shadow(2.0,6.0,t.shadow_near()).shadow(16.0,40.0,t.shadow_far()).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.room_ui.editor.open=false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
+    let card=col().key("room-editor").w(((window.0-64.0).clamp(340.0,540.0)).min((window.0-24.0).max(260.0))).max_h(window.1-64.0).radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0,t.hairline()).shadow(2.0,6.0,t.shadow_near()).shadow(16.0,40.0,t.shadow_far()).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.room_ui.editor.open=false).transition(theme::dialog()).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
         .child(row().w_full().h(52.0).px(18.0).center_y().child(text(if editing{"Edit room"}else{"New room"}).font(theme::title()).color(t.text).grow(1.0).truncate()).child(icon_button("room-editor-close",icons::X,"Close room editor",t.muted,t).on_press(|s: &mut State|s.room_ui.editor.open=false)))
         .child(col().w_full().max_h((window.1-116.0).max(160.0)).scroll(rune::ScrollSpec{stick_bottom:false}).child(form));
-    col().key("room-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.40)).backdrop_blur(6.0).on_press(|s: &mut State|s.room_ui.editor.open=false).child(card)
+    let scrim = col().key("room-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().on_press(|s: &mut State|s.room_ui.editor.open=false).child(card);
+    crate::dialog::modal(scrim, "room-editor", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }
 
 /// The members drawer lives in `room_members_ui` (lead picker, roster policy,

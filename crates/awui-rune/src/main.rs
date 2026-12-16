@@ -282,6 +282,8 @@ mod poll_wake_tests;
 mod motion_flight_tests;
 #[cfg(test)]
 mod motion_pane_tests;
+#[cfg(test)]
+mod motion_presence_tests;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;
