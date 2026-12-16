@@ -45,6 +45,8 @@ mod room_members_tests;
 #[cfg(test)]
 mod routines_more_tests;
 #[cfg(test)]
+mod overflow_geometry_tests;
+#[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
 mod polish_settings_tests;
@@ -5508,6 +5510,8 @@ fn main() {
             ("room-new", |s| { crate::room_ui::open(s,"release"); crate::room_ui::new_room(s); s.room_ui.editor.name = rune::TextEdit::new("Design review"); s.room_ui.editor.drafts = vec![crate::team_ui::RoomDraftMember { bot_id: "atlas".into(), handle: rune::TextEdit::new("atlas"), can_lead: true }, crate::team_ui::RoomDraftMember { bot_id: "scout".into(), handle: rune::TextEdit::new("scout2"), can_lead: true }]; s.room_ui.editor.lead = "scout".into(); }),
             ("room-new-light", |s| { crate::room_ui::open(s,"release"); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); crate::room_ui::new_room(s); s.room_ui.editor.name = rune::TextEdit::new("Design review"); s.room_ui.editor.drafts = vec![crate::team_ui::RoomDraftMember { bot_id: "atlas".into(), handle: rune::TextEdit::new("atlas"), can_lead: true }, crate::team_ui::RoomDraftMember { bot_id: "scout".into(), handle: rune::TextEdit::new("scout2"), can_lead: true }]; s.room_ui.editor.lead = "scout".into(); }),
             ("routines-light", |s| { crate::routines_ui::open(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("routines-create-light", |s| { crate::team_ui::open_sidebar(s); crate::routines_ui::open(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.routines.creating = true; }),
+            ("room-light", |s| { crate::room_ui::open(s, "release"); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.appearance.show_status_bar = true; s.appearance.server_version = "0.0.3".into(); }),
             ("r2-side", scene_side),
             ("r2-timing", scene_timing),
             ("timing-0", scene_timing),
