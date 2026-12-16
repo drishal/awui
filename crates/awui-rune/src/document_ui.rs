@@ -298,7 +298,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
 
 fn seg_button(t: &crate::theme::Theme, key: &str, label: &str, selected: bool, set_source: bool) -> El {
     let mut button = row().key(key).role("button").label(label).focusable(true).checked(selected)
-        .h(28.0).px(10.0).radius(14.0).center_y()
+        .h(28.0).px(7.0).radius(14.0).center_y()
         .fill(if selected { t.surface } else { Color::TRANSPARENT })
         .hover(if selected { t.surface } else { t.hover() })
         .on_press(move |s: &mut State| doc_mut(s).source = set_source)
@@ -350,12 +350,16 @@ fn markdown_segments(s: &State, view: &awui_client::FileView) -> Vec<El> {
     }
     starts.dedup();
     let lines: Vec<&str> = source.split('\n').collect();
+    // A heading opens most segments: it takes the web's top margin (`.md h1-h4` 1.1em, h2 24px
+    // at the reader's 14px), except the document's first block, whose margin the web zeroes.
+    let level_at = |start: usize| headings.iter().find(|h| h.line - 1 == start).map(|h| h.level);
     let mut segments = Vec::new();
     for (seg, start) in starts.iter().enumerate() {
         let end = starts.get(seg + 1).copied().unwrap_or(lines.len());
         let segment = lines[*start..end.max(*start)].join("\n");
         if segment.trim().is_empty() && seg > 0 { continue; }
-        segments.push(col().key(format!("document-seg-{seg}")).w_full()
+        let margin = if seg == 0 { 0.0 } else if level_at(*start) == Some(2) { 24.0 } else if level_at(*start).is_some() { 16.0 } else { 10.0 };
+        segments.push(col().key(format!("document-seg-{seg}")).w_full().mt(margin)
             .child(crate::ui::markdown_part(s, 2048, seg, &segment, false, None)));
     }
     segments
@@ -393,7 +397,7 @@ pub fn panel(s: &State, width: f32) -> El {
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_file())
         .child(head)
         .child(col().key("document-search-wrap").w_full().px(12.0).pt(12.0).pb(7.0).gap(7.0).child(search_box)
-            .child(text("Markdown · Text · JSON · CSV · TSV").key("document-filters").font(theme::label()).color(t.muted)));
+            .child(text("Markdown · Text · JSON · CSV · TSV").key("document-filters").font(theme::label()).color(t.muted).pl(2.0)));
 
     let shown = visible(s);
     if !shown.is_empty() {
@@ -429,22 +433,31 @@ pub fn panel(s: &State, width: f32) -> El {
 
     if let (Some(p), Some(view)) = (&path, &view) {
         if doc.error.is_none() {
-            let mut meta = row().key("document-meta").w_full().px(14.0).pb(10.0).gap(8.0).center_y().flex_wrap()
+            let mut meta = row().key("document-meta").w_full().px(14.0).pb(10.0).gap(5.0).center_y().flex_wrap()
                 .child(text(format!("{} {}", kind.as_ref().map_or("Unsupported", |kind| kind.kind.as_str()), awui_view::document_reader::format_byte_count(view.size as f64))).key("document-meta-kind").font(theme::label()).color(t.muted));
             if view.truncated {
                 meta = meta.child(text(format!("First {}", awui_view::document_reader::format_byte_count(text_len as f64))).key("document-meta-first").font(theme::label()).color(t.muted));
             }
             if kind.as_ref().is_some_and(|kind| kind.format == awui_view::document_reader::DocumentFormat::Markdown) {
-                meta = meta.child(row().key("document-view-toggle").role("group").label("Document view").h(32.0).padding(2.0).gap(2.0).radius(16.0).fill(t.hover())
+                meta = meta.child(row().key("document-view-toggle").role("group").label("Document view").h(32.0).padding(1.0).gap(1.0).radius(16.0).fill(t.hover())
                     .child(seg_button(t, "document-preview-toggle", "Preview", !showing_source, false))
                     .child(seg_button(t, "document-source-toggle", "Source", showing_source, true)));
             }
-            meta = meta.child(crate::chat_ui::copy_text_button(s, "document-copy-path".into(), "Copy path", "Copied", p.clone()));
+            // Copy path and Mention at the toggle's own 28px height, hugging their words so the
+            // row (kind, toggle, copy, mention) fits the pane on one line at desktop width.
+            let copy_shown = s.copy_button_label("document-copy-path", "Copy path", "Copied");
+            let copy_path = p.clone();
+            meta = meta.child(row().key("text-document-copy-path").role("button").label(copy_shown.clone()).focusable(true).h(28.0).px(8.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
+                .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+                    let content = copy_path.clone();
+                    tx.copy_then(content, move |s: &mut State, result, _tx| s.copy_feedback("document-copy-path".into(), result.is_ok()));
+                })
+                .child(text(copy_shown).font(theme::small()).color(t.muted)));
             let mention_path = p.clone();
-            meta = meta.child(Button::new("Mention").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
+            meta = meta.child(row().key("document-mention").role("button").label("Mention").focusable(true).h(28.0).px(8.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
                 .help("Add this document to your message")
                 .on_press(move |s: &mut State| s.add_to_draft(&format!("@{mention_path}")))
-                .build(&s.kit).key("document-mention"));
+                .child(text("Mention").font(theme::small()).color(t.text_2)));
             body = body.child(meta).child(el().key("document-meta-rule").w_full().h(1.0).fill(t.hairline()));
         }
     }
@@ -476,10 +489,10 @@ pub fn panel(s: &State, width: f32) -> El {
         }
         let mut row_body = row().key("document-body").w_full().grow(1.0).min_h(0.0);
         if !headings.is_empty() && width >= 340.0 {
-            let mut outline = col().key("document-outline").w(if crate::ui::window_width() < 460.0 { 108.0 } else { 142.0 }).h_full().min_h(0.0).px(9.0).py(18.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false })
-                .child(row().key("document-outline-title").gap(5.0).center_y().px(5.0).pb(12.0)
+            let mut outline = col().key("document-outline").w(if crate::ui::window_width() < 460.0 { 108.0 } else { 142.0 }).h_full().min_h(0.0).px(12.0).py(18.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false })
+                .child(row().key("document-outline-title").gap(5.0).center_y().pb(12.0)
                     .child(icon("document-outline-mark", icons::SIDEBAR, 13.0, t.muted))
-                    .child(text("In this document").font(theme::label()).color(t.muted)));
+                    .child(text("In this document").font(theme::label()).color(t.muted).truncate().grow(1.0).min_w(0.0)));
             for (i, heading) in headings.iter().enumerate() {
                 let indent = 7.0 + (heading.level.saturating_sub(1) as f32) * 8.0;
                 outline = outline.child(row().key(format!("document-outline-{i}")).w_full().min_h(30.0).pl(indent).pr(7.0).py(5.0).radius(8.0).center_y()
