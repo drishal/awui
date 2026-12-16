@@ -320,6 +320,9 @@ impl DshAdapter {
 }
 
 struct Permission { wire: Value, options: HashMap<String, String> }
+/// What `usage()` has folded from the session log so far. Turns append zstd frames at the end,
+/// so a later read decodes only the bytes past this offset.
+struct UsageCache { file: PathBuf, zstd: bool, offset: u64, report: dsh_transcript::DshUsage }
 #[derive(Default)]
 struct Streamed { text: String, thinking: String }
 struct DshState {
@@ -330,7 +333,7 @@ struct DshState {
     tools: Mutex<HashMap<String, (String, Value)>>, kinds: Mutex<HashMap<String, String>>, open_tools: Mutex<HashSet<String>>,
     permissions: Mutex<HashMap<String, Permission>>, context: Mutex<Option<(f64, f64)>>,
     flow: AtomicBool, assistant_open: AtomicBool, streamed: Mutex<Streamed>, committed: Mutex<Option<Streamed>>, commit_at: Mutex<Option<Instant>>,
-    turn_open: AtomicBool, turn_error: Mutex<Option<String>>,
+    turn_open: AtomicBool, turn_error: Mutex<Option<String>>, usage_cache: Mutex<Option<UsageCache>>,
 }
 impl DshState {
     fn client(&self) -> Arc<Client> { self.connection.lock().unwrap().client.clone() }
@@ -451,7 +454,32 @@ impl DshState {
     fn usage(&self) -> Option<Value> {
         let id = self.native_id.lock().unwrap().clone();
         if id.is_empty() { return Some(HarnessUsage::default().to_json()) }
-        read_session(&self.agent, &self.cwd, &id).map(|(_, _, usage, _)| usage.to_json())
+        let mut cache = self.usage_cache.lock().unwrap();
+        if let Some(entry) = cache.as_mut() {
+            match std::fs::metadata(&entry.file).map(|meta| meta.len()) {
+                Ok(size) if size == entry.offset && size <= MAX_LOG => return Some(entry.report.usage.to_json()),
+                Ok(size) if size > entry.offset && size <= MAX_LOG => {
+                    if let Some(bytes) = read_prefix(&entry.file, entry.offset, size - entry.offset) {
+                        let text = if entry.zstd { dsh_transcript::decode_session_log(&bytes, 8 * 1024 * 1024) } else { String::from_utf8_lossy(&bytes).into_owned() };
+                        for event in dsh_transcript::events_from_text(&text) { entry.report.absorb(&event); }
+                        entry.offset = size;
+                        return Some(entry.report.usage.to_json());
+                    }
+                }
+                _ => {}
+            }
+            *cache = None;
+        }
+        let log = find_session(&self.agent, &self.cwd, &id)?;
+        if log.size > MAX_LOG {
+            return read_session(&self.agent, &self.cwd, &id).map(|(_, _, usage, _)| usage.to_json());
+        }
+        let events = read_log(&log)?;
+        let report = dsh_transcript::usage_from_events(&events);
+        let usage = report.usage.to_json();
+        let offset = std::fs::metadata(&log.file).map(|meta| meta.len()).unwrap_or(log.size);
+        *cache = Some(UsageCache { file: log.file, zstd: log.zstd, offset, report });
+        Some(usage)
     }
     fn answer_all(&self) {
         for (id, request) in self.permissions.lock().unwrap().drain().map(|(id, request)| (id, request)).collect::<Vec<_>>() {
@@ -644,7 +672,7 @@ impl Adapter for DshAdapter {
             native_id:Mutex::new(resume.unwrap_or_default().into()), connection:Mutex::new(connection.clone()), accepting:AtomicBool::new(false), ready:Notify::new(), ready_done:AtomicBool::new(false), ready_signal:Mutex::new(None), failed:Mutex::new(None), disposed:AtomicBool::new(false),
             events, cwd:cwd.to_path_buf(), agent:self.agent(), config:Mutex::new(json!({"model":null,"thinkingLevel":null,"models":[],"thinkingLevels":[]})), models:Mutex::new(ModelCatalog::default()), images:AtomicBool::new(false),
             tools:Mutex::new(HashMap::new()), kinds:Mutex::new(HashMap::new()), open_tools:Mutex::new(HashSet::new()), permissions:Mutex::new(HashMap::new()), context:Mutex::new(None),
-            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None),
+            flow:AtomicBool::new(false), assistant_open:AtomicBool::new(false), streamed:Mutex::new(Streamed::default()), committed:Mutex::new(None), commit_at:Mutex::new(None), turn_open:AtomicBool::new(false), turn_error:Mutex::new(None), usage_cache:Mutex::new(None),
         });
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         *state.ready_signal.lock().unwrap() = Some(ready_tx);
@@ -743,15 +771,6 @@ async fn drive(adapter: DshAdapter, state: Arc<DshState>, mut connection: Arc<Co
         break;
     }
     let client = state.client();
-    let folding = state.clone();
-    client.fold_answers(move |answer| {
-        if let Err(error) = answer {
-            *folding.turn_error.lock().unwrap() = Some(error.clone());
-            if folding.turn_open.load(Ordering::SeqCst) { folding.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:error }); }
-        }
-        // Complete here only for this turn. The ordinary call may still report its error afterward.
-        folding.complete_turn();
-    });
     let folding = state.clone();
     client.fold_frames(move |event| match event {
         In::Notify { method, params } if method == FLOW_METHOD => folding.on_flow(&params),
@@ -1058,6 +1077,7 @@ mod live {
         }
     }
 
+
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn acp_flow_streams_once_reconciles_messages_and_falls_back_once() {
         for (prompt, text, thinking) in [("paced hello","dsh says paced hello",""),("think about it","dsh says think about it","hmm"),("cut it","dsh says cut it","")] {
@@ -1097,4 +1117,54 @@ mod live {
         assert_eq!(scene.record("patches").len(),1);
         chat.dispose("done"); second.dispose("done");
     }
+
+    /// Every JSON-RPC response used to close the open turn: a config answer mid-run settled it.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_config_answer_during_a_turn_does_not_settle_it() {
+        let scene = Scene::new(&[("AWUI_DSH_FLOW","0")]);
+        let (live, mut events) = scene.adapter.open(None, scene.path(), OpenChat::default());
+        let session = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
+                    Some(HarnessEvent::Session { .. }) => return true,
+                    Some(_) => {}
+                    None => return false,
+                }
+            }
+        }).await;
+        assert!(matches!(session, Ok(true)), "the chat opens a session");
+        let slow = format!("slow {}", "x".repeat(200));
+        live.prompt(slow, None);
+        let started = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match events.recv().await {
+                    Some(HarnessEvent::AssistantDelta { .. }) => return true,
+                    Some(_) => {}
+                    None => return false,
+                }
+            }
+        }).await;
+        assert!(matches!(started, Ok(true)), "the slow turn started streaming");
+        assert!(live.set_config(&json!({"thinkingLevel":"low"})), "a config change is accepted");
+        scene.wait(|| scene.record("setConfig").len()==1, 3).await;
+        // The config response landed mid-turn; the turn is still streaming its 200 characters.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let mut settled = false;
+        while let Ok(event) = events.try_recv() {
+            if matches!(event, HarnessEvent::Settled) { settled = true; }
+        }
+        assert!(!settled, "a config response must not settle a running turn");
+        let end = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
+                    Some(HarnessEvent::Settled) => return true,
+                    Some(_) => {}
+                    None => return false,
+                }
+            }
+        }).await;
+        assert!(matches!(end, Ok(true)), "the real turn end settles it");
+        live.dispose();
+    }
 }
+

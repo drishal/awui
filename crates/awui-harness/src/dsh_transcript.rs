@@ -95,25 +95,34 @@ fn time(event:&Value)->Option<i64>{event.get("time").and_then(Value::as_i64)}
 pub fn first_prompt(events:&[Value])->Option<String>{events.iter().find(|event|event["type"]=="user/message").and_then(|event|event.get("data")).map(|data|block_text(data.get("content")).split_whitespace().take(80).collect::<Vec<_>>().join(" ")).filter(|text|!text.is_empty())}
 pub fn message_count(events:&[Value])->u64{events.iter().filter(|event|matches!(event["type"].as_str(),Some("user/message")|Some("assistant/message"))).count()as u64}
 
-#[derive(Default,Debug)]
-pub struct DshUsage{pub usage:crate::types::HarnessUsage,pub entries:Vec<Value>,pub last_tokens:Option<u64>,pub context_window:Option<u64>}
-pub fn usage_from_events(events:&[Value])->DshUsage{
-    let mut report=DshUsage::default();report.usage.cost=None;let mut last_model:Option<String>=None;
-    for event in events {
+#[derive(Default,Debug,Clone)]
+pub struct DshUsage{pub usage:crate::types::HarnessUsage,pub entries:Vec<Value>,pub last_tokens:Option<u64>,pub context_window:Option<u64>,last_model:Option<String>}
+impl DshUsage {
+    /// Fold one stored session event into the running totals, so an appended tail updates them.
+    pub fn absorb(&mut self, event:&Value) {
         match event["type"].as_str().unwrap_or("") {
-            "turn/start"=>report.usage.turns+=1,
-            "request/context"=>{let data=event.get("data").unwrap_or(&Value::Null);report.context_window=data.get("contextWindow").and_then(Value::as_u64).or(report.context_window);last_model=data.get("model").and_then(Value::as_str).map(str::to_string).or(last_model);}
+            "turn/start"=>self.usage.turns+=1,
+            "request/context"=>{
+                let data=event.get("data").unwrap_or(&Value::Null);
+                self.context_window=data.get("contextWindow").and_then(Value::as_u64).or(self.context_window);
+                self.last_model=data.get("model").and_then(Value::as_str).map(str::to_string).or_else(||self.last_model.clone());
+            }
             "assistant/message"=>{
-                let Some(usage)=event.get("data").and_then(|data|data.get("usage")).filter(|usage|usage.is_object())else{continue};
-                let model=event.get("data").and_then(|data|data.get("message")).and_then(|message|message.get("source")).and_then(|source|source.get("model")).and_then(Value::as_str).map(str::to_string).or(last_model.clone());last_model=model.clone();
+                let Some(usage)=event.get("data").and_then(|data|data.get("usage")).filter(|usage|usage.is_object()) else { return };
+                let model=event.get("data").and_then(|data|data.get("message")).and_then(|message|message.get("source")).and_then(|source|source.get("model")).and_then(Value::as_str).map(str::to_string).or_else(||self.last_model.clone());
+                self.last_model=model.clone();
                 let step=StepUsage{input:usage.get("inputTokens").and_then(Value::as_u64).unwrap_or(0),output:usage.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),cache_read:usage.get("cacheReadTokens").and_then(Value::as_u64).unwrap_or(0),cache_write:usage.get("cacheWriteTokens").and_then(Value::as_u64).unwrap_or(0),cost:None};
-                report.usage.add_turn(0,1,&step,None);
-                report.last_tokens=Some(usage.get("totalTokens").and_then(Value::as_u64).unwrap_or(step.input+step.cache_read+step.output));
-                report.entries.push(json!({"at":time(event).unwrap_or(0),"model":model,"input":step.input,"cachedInput":step.cache_read,"cacheWrite":step.cache_write,"output":step.output,"cost":Value::Null}));
+                self.usage.add_turn(0,1,&step,None);
+                self.last_tokens=Some(usage.get("totalTokens").and_then(Value::as_u64).unwrap_or(step.input+step.cache_read+step.output));
+                self.entries.push(json!({"at":time(event).unwrap_or(0),"model":model,"input":step.input,"cachedInput":step.cache_read,"cacheWrite":step.cache_write,"output":step.output,"cost":Value::Null}));
             }
             _=>{}
         }
     }
+}
+pub fn usage_from_events(events:&[Value])->DshUsage{
+    let mut report=DshUsage::default();report.usage.cost=None;
+    for event in events { report.absorb(event); }
     report
 }
 
