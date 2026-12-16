@@ -3,7 +3,7 @@
 //! chats, cache), a bar a day split by harness in its colour, the harnesses and models as bar rows, and the chats that used the
 //! most. Nothing here prices or sums anything: every figure is the report's, formatted the way `usage.ts` words it.
 
-use rune::{Align, Color, El, ScrollSpec, TextStyle, Transition, col, el, row, text};
+use rune::{Align, Color, El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
 use crate::theme::{self, Theme};
@@ -422,92 +422,24 @@ fn body(s: &State) -> El {
     column
 }
 
-/// The dialog's width at a window width: capped at 900, and never wider than the window it sits in.
-fn dialog_width(window_w: f32) -> f32 {
-    if window_w < 560.0 {
-        (window_w - 24.0).max(280.0)
-    } else {
-        (window_w - 64.0).clamp(520.0, 900.0)
-    }
-}
+/// The shared shell width: web Usage's 940 cap, clipped to a 32px window margin.
+fn dialog_width(window_w: f32) -> f32 { crate::dialog::width(940.0, (window_w, 800.0)) }
 
 /// The overlay: the dim, and the room over it.
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
-    let w = dialog_width(window.0);
-    let h = (window.1 - 64.0).clamp(320.0, 760.0);
     let refresh = icon_button("usage-refresh", icons::REFRESH, "Refresh usage", t.muted, t)
+        .size(28.0, 28.0)
         .label("Refresh usage · Refresh plan limits and usage")
         .on_press(|s: &mut State| s.refresh_usage());
-    let close = icon_button("usage-close", icons::X, "Close usage", t.muted, t).on_press(|s: &mut State| s.usage.open = false);
     let range = crate::settings_ui::segmented(t, "usage-range", &["7 days", "30 days", "90 days"], s.usage.range.min(2), |s, i| s.set_usage_range(i));
-    // At phone widths the range takes its own row under the title row, so Refresh and Close stay
-    // right-aligned beside the title instead of wrapping down the left edge.
-    let head = if w < 560.0 {
-        col()
-            .key("usage-head")
-            .w_full()
-            .child(
-                row()
-                    .key("usage-title-row")
-                    .w_full()
-                    .h(52.0)
-                    .px(20.0)
-                    .gap(12.0)
-                    .center_y()
-                    .child(text("Usage").font(theme::title()).color(t.text))
-                    .child(el().grow(1.0))
-                    .child(refresh)
-                    .child(close),
-            )
-            .child(row().key("usage-range-row").w_full().px(20.0).pb(12.0).justify_end().child(range))
-    } else {
-        row()
-            .key("usage-head")
-            .w_full()
-            .h(56.0)
-            .px(20.0)
-            .gap(12.0)
-            .center_y()
-            .child(text("Usage").font(theme::title()).color(t.text))
-            .child(el().grow(1.0))
-            .child(range)
-            .child(refresh)
-            .child(close)
-    };
-    let room = col()
-        .key("usage-room")
-        .w(w)
-        .h(h)
-        .radius(14.0)
-        .clip_rounded(14.0)
-        .fill(t.card())
-        .border(1.0, t.hairline())
-        .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
-        .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.usage.open = false)
-        .transition(Transition::opacity())
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .child(head)
-        .child(hairline(t))
-        .child(
-            col()
-                .key("usage-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(col().w_full().px(24.0).py(20.0).child(body(s))),
-        );
-    col()
-        .key("usage-scrim")
-        .absolute(0.0, 0.0)
-        .w(window.0)
-        .h(window.1)
-        .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
-        .backdrop_blur(6.0)
-        .on_press(|s: &mut State| s.usage.open = false)
-        .child(room)
+    let controls = row().key("usage-top").w_full().gap(12.0).center_y()
+        .child(range)
+        .child(refresh)
+        .child(if s.usage.loading { text("Reading sessions…").font(TextStyle::new(12.0, 400.0).lh(17.0)).color(t.muted) } else { el() });
+    let report = col().key("usage-body").w_full().px(4.0).pt(2.0).pb(18.0)
+        .child(col().w_full().gap(12.0).child(controls).child(body(s)));
+    crate::dialog::web_shell(s, "usage-dialog", "Usage", 940.0, window, |s: &mut State| s.usage.open = false, report)
 }
 
 /// A report the stills draw when no server is behind the window: two weeks of use by three harnesses.

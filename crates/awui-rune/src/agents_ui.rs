@@ -1,7 +1,7 @@
 //! Settings → Agents' harness list (`AgentList.tsx`, `settings.css`'s `.agent-*`): each harness in the
 //! dialog's order with its mark, name, status and switch, a grip's ↑/↓ to move it one place, Check again
 //! (the server's own probe, its answer applied to the row), and the gear that unfurls its launch. The
-//! first harness that is on and available is where awui starts, and its row says "Default". The check
+//! first harness that is on and available (else the first that is on) is where awui starts. The check
 //! interval below the list and "Use the default order" are the same draft as the rest of the form: Save
 //! sends `harnessOrder`, `harnessesOff` and `harnessCheckMinutes` together. A harness that is off is
 //! never started or probed; the last one on cannot be turned off, because a new page needs one to start in.

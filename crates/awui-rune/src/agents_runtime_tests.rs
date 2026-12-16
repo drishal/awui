@@ -230,7 +230,8 @@ fn save_sends_the_order_the_switch_and_the_check_minutes_as_the_web_does() {
     let mut rt = runtime(s);
     rt.update(|s, _| s.settings.section = 4);
     rt.frame(0.0);
-    rt.click("agent-omp-up");
+    rt.click("agent-omp-grip");
+    rt.key(rune::KeyEvent { key: rune::Key::Up, mods: rune::Mods::default() });
     rt.click("agent-claude-switch");
     rt.update(|s, _| {
         s.settings.fields.check_minutes = rune::TextEdit::new("15");
