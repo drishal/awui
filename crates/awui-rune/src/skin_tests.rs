@@ -65,6 +65,8 @@ fn zen_draws_24px_lines_on_the_rail_with_segments_and_no_status_column() {
     assert!(segments.iter().all(|seg| seg.opacity < 0.05), "resting segments are hidden: {:?}", segments.iter().map(|s| s.opacity).collect::<Vec<_>>());
     assert_eq!(by_key(&elements, "call-t1-chev").opacity, 0.0, "the resting chevron is hidden");
     assert!(!has_key(&elements, "status"), "zen has no status column");
+    let rules = elements.iter().filter(|e| e.rect[3] == 1.0 && e.fill == rt.state.theme.hairline() && e.rect[0] >= card.rect[0] && e.rect[1] >= card.rect[1] && e.rect[1] <= card.rect[1] + card.rect[3]).count();
+    assert_eq!(rules, 0, "zen drops every row hairline (its rail is a border, not a rule)");
     assert!(!has_key(&elements, "proc-p1-head-rule"), "zen has no head rule");
     assert!(!has_key(&elements, "kinds"), "zen shows no kind stack");
 }
@@ -135,6 +137,9 @@ fn lines_draws_the_flat_head_by_kind_counts_and_facts_behind_the_words() {
     // The flat head: 30 px, a hairline rule under it, no kind stack, no card face.
     assert_eq!(by_key(&elements, "proc-p1-head").rect[3], 30.0, "the lines head is 30 px");
     assert_eq!(by_key(&elements, "proc-p1-head-rule").rect[3], 1.0, "one hairline under the head");
+    // Lines keeps a hairline between rows (only zen drops them all).
+    let rules = elements.iter().filter(|e| e.rect[3] == 1.0 && e.fill == rt.state.theme.hairline() && e.rect[0] >= card.rect[0] && e.rect[1] >= card.rect[1] && e.rect[1] <= card.rect[1] + card.rect[3]).count();
+    assert!(rules >= 8, "row hairlines plus the head rule: {rules}");
     assert!(!has_key(&elements, "kinds"), "lines shows no kind stack");
     // The counts name what the run ran, by kind, first three with an ellipsis.
     assert_eq!(by_key(&elements, "count").text.as_deref(), Some("·  1 read, 1 search, 1 edit, …"));
