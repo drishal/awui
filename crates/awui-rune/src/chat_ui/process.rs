@@ -150,9 +150,13 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         let keys = toggle_keys.to_vec();
         let last = split_segments(&p.steps, p.live).len() - 1;
         let flags: Vec<bool> = (0..keys.len()).map(|i| p.live && segment.map_or(true, |_| i == last)).collect();
-        head = head.on_press(move |st: &mut State, _tx: &mut rune::Tx| {
+        head = head.on_press(move |st: &mut State, tx: &mut rune::Tx| {
             let open_all = keys.iter().zip(&flags).any(|(k, live)| !fold_open(st, k, *live));
-            for (k, _live) in keys.iter().zip(&flags) {
+            for (k, live) in keys.iter().zip(&flags) {
+                // Only a fold this press moves gives; a stretch already where it goes stays still.
+                if fold_open(st, k, *live) != open_all {
+                    crate::fold_give::start(st, k, open_all, tx);
+                }
                 if open_all {
                     st.open.insert(k.clone());
                     st.open.remove(&format!("{k}-shut"));
@@ -454,18 +458,23 @@ pub(super) fn chevron_zen(key: String, open: bool, t: &Theme) -> El {
 /// a plain child of the row — at its streaming velocity cap and tall folds would crawl.
 pub(super) fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
     let t = &s.theme;
+    // A pressed fold gives at both ends as the web's does (`fold_give`): opening, the body runs
+    // past its contents and settles back; shutting, it gives back up off the floor and lands.
     let mut body = col()
         .key(format!("{key}-body"))
         .w_full()
         .clip_rounded(12.0)
-        .h(if open { f32::NAN } else { 0.0 })
-        .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+        .h(if open { f32::NAN } else { crate::fold_give::rebound(s, key).unwrap_or(0.0) })
+        .fold_glide(crate::fold_give::spring(s, key, open));
     if open {
-        let mut inner = col().w_full().gap(5.0).transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE).transition_opacity_motion(theme::ENTER, theme::LEAVE);
+        let mut inner = col().key(crate::fold_give::unfurl_key(key)).w_full().gap(5.0).transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE).transition_opacity_motion(theme::ENTER, theme::LEAVE);
         if inset.is_none() {
             inner = inner.padding(10.0).pb(12.0);
         }
-        body = body.child(inner.child(contents()));
+        body = body.child(crate::fold_give::measured(inner.child(contents()), key));
+        if let Some(room) = crate::fold_give::overshoot(s, key) {
+            body = body.child(room);
+        }
     } else if let Some((x, y, w)) = inset {
         body = body.child(el().w(w).h(y).pl(x));
     }

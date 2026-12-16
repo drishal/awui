@@ -179,7 +179,11 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     } else {
         head_attrs(line.key(format!("{key}-head")))
     };
-    head = head.on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); });
+    head = head.on_press(move |st: &mut State, tx: &mut rune::Tx| {
+        st.toggle(&toggle_key);
+        let opening = st.is_open(&toggle_key);
+        crate::fold_give::start(st, &toggle_key, opening, tx);
+    });
     if zen {
         // The pointer (or the keyboard: focus-inclusive) resting on the line
         // lights its rail segment and slides its chevron in; leaving either
@@ -215,7 +219,8 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
             });
         }
     }
-    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    // The row glides with its body, on the spring its bounce is in (`fold_give`).
+    r = r.fold_glide(crate::fold_give::spring(s, &key, open));
     // The flat skins' bodies carry their own inset (tool_body's), so the fold
     // wrapper adds none of the card body's 10 px gutter.
     let body_inset = line_skin.then_some((0.0, 0.0, 0.0));

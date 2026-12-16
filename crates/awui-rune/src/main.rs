@@ -42,6 +42,8 @@ mod guest_share_tests;
 #[cfg(test)]
 mod pinned_page_tests;
 #[cfg(test)]
+mod fold_give_tests;
+#[cfg(test)]
 mod bot_team_tests;
 #[cfg(test)]
 mod room_members_tests;
@@ -240,6 +242,7 @@ mod find_exact;
 mod reading_scene;
 mod restore_notice;
 mod transcript_rows;
+mod fold_give;
 mod scroll_memory;
 mod tab_browser;
 #[cfg(test)]
@@ -456,6 +459,8 @@ struct State {
     form_rx: std::collections::HashMap<String, std::sync::mpsc::Receiver<request_ui::FormSource>>,
     /// Which folds are open, by key: a process card, a call, a thought.
     open: std::collections::HashSet<String>,
+    /// The folds a press is bouncing open or shut (`fold_give`), and each open body's last height.
+    gives: fold_give::Gives,
     /// Prompts waiting for the run to settle, in the order they will be sent.
     queued: Vec<Queued>,
     /// The live queue's two fields, for exact index operations and reversals back to the same server state.
@@ -889,6 +894,7 @@ impl State {
             request_drafts: request_ui::Drafts::default(),
             form_rx: std::collections::HashMap::new(),
             open: std::collections::HashSet::new(),
+            gives: Default::default(),
             queued: Vec::new(),
             queue: Default::default(),
             queue_busy: false,
@@ -3074,6 +3080,7 @@ impl State {
             revisions: self.ledger.as_slice(),
             starts: &self.ledger.starts,
             folds: &self.open,
+            gives: &self.gives,
             keys_version: self.ledger.keys_version(),
             find: find_ui::version(self),
             images_version: self.images.version(),
@@ -3399,6 +3406,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     s.scale_hint = tx.scale();
     let mut changed = false;
+    // A pressed fold's bounce moves on to its next phase (`fold_give`).
+    changed |= fold_give::tick(s, t, tx);
     if let Some(rx) = &s.bot_rx {
         let replies: Vec<team_ui::BotReply> = rx.try_iter().collect();
         for reply in replies { team_ui::apply_bot_reply(s, reply); changed = true; }
