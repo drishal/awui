@@ -43,6 +43,8 @@ mod bot_team_tests;
 #[cfg(test)]
 mod room_members_tests;
 #[cfg(test)]
+mod routines_more_tests;
+#[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
 mod polish_settings_tests;
