@@ -93,6 +93,8 @@ mod file_viewer_tests;
 #[cfg(test)]
 mod file_preview_tests;
 #[cfg(test)]
+mod document_tests;
+#[cfg(test)]
 mod project_search_tests;
 #[cfg(test)]
 mod line_mark_tests;
@@ -178,6 +180,7 @@ mod sidebar_ui;
 mod unified_sidebar;
 mod code_ui;
 mod file_preview_ui;
+mod document_ui;
 mod inbox;
 mod prefs;
 mod feed;
@@ -357,6 +360,7 @@ struct FileRead {
 /// One file or review pane at a time ensures every opener has a close and never overlaps the rail.
 enum FileOpen {
     File(code_ui::FilePane),
+    Document(document_ui::DocumentState),
     Review,
     Github,
     Terminal,
@@ -1784,6 +1788,27 @@ impl State {
             self.close_file();
         } else {
             self.open_file_list();
+        }
+    }
+
+    /// Open the document reader beside the chat (`document-bus.ts`): a picker, or the named document.
+    fn open_document(&mut self, path: Option<&str>) {
+        self.ctx_open = false;
+        self.file_rx = None;
+        self.file_request_chat = None;
+        code_ui::reset_for_file(self);
+        let workspace = self.session.as_ref().and_then(|session| session.file_client()).map(|(_, ws)| ws).unwrap_or_default();
+        self.file_open = Some(FileOpen::Document(document_ui::DocumentState::new(path.map(str::to_string), workspace)));
+        if path.is_some() {
+            document_ui::fetch_file(self);
+        }
+    }
+
+    fn toggle_document(&mut self) {
+        if matches!(self.file_open, Some(FileOpen::Document(_))) {
+            self.close_file();
+        } else {
+            self.open_document(None);
         }
     }
     /// The newest turn's evidence (`work-recap.ts`'s `buildComposerRecap` over the web's turns): its changed files, its
@@ -3495,6 +3520,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     changed |= code_ui::poll_viewer(s, tx);
     changed |= file_preview_ui::poll(s, tx);
+    changed |= document_ui::poll(s, tx);
 
     if let Some(rx) = &s.term_rx {
         match rx.try_recv() {
@@ -5830,6 +5856,12 @@ fn main() {
             ("file-hover", file_preview_ui::scene),
             ("file-hover-dark", |s| { file_preview_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("file-hover-light", |s| { file_preview_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("document", document_ui::scene),
+            ("document-dark", |s| { document_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("document-light", |s| { document_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("document-picker", document_ui::scene_picker),
+            ("document-picker-dark", |s| { document_ui::scene_picker(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("document-picker-light", |s| { document_ui::scene_picker(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("file-goto-dark2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("file-goto-light2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("project-search-dark", |s| { crate::project_search_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),

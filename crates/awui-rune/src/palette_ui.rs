@@ -214,7 +214,7 @@ fn run_command(s: &mut State, index: usize) {
                 s.close_tab(at);
             }
             Act::Beside => crate::open_beside(s),
-            Act::Document => s.toggle_file(),
+            Act::Document => s.toggle_document(),
             Act::Worktrees => crate::worktree_ui::open(s),
             Act::Terminal => s.open_terminal(),
             Act::GitHub => s.open_github(),

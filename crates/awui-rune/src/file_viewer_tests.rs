@@ -166,10 +166,14 @@ fn the_toolbar_stays_one_row_at_390_and_preview_hides_the_view_actions() {
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
-    for key in ["file-view-toggle", "file-facts", "file-wrap", "file-copy-code"] {
+    for key in ["file-view-toggle", "file-facts", "file-wrap", "file-copy-code", "file-read-beside", "file-mention"] {
         assert!(by_key(&elements, key).rect[0] + by_key(&elements, key).rect[2] <= 390.5, "Markdown Code view {key} fits 390");
     }
-    same_row(&elements, &["file-view-toggle", "file-facts", "file-wrap", "file-copy-code"]);
+    // A document file's toolbar wraps at phone width (the web's meta row wraps): the toggle and
+    // facts on the first row, the actions with Read beside chat and Mention on the second.
+    same_row(&elements, &["file-view-toggle", "file-facts"]);
+    same_row(&elements, &["file-wrap", "file-copy-code", "file-read-beside", "file-mention"]);
+    assert!(by_key(&elements, "file-wrap").rect[1] > by_key(&elements, "file-view-toggle").rect[1] + 20.0, "the actions row sits below the toggle row");
     rt.click("file-preview-toggle");
     rt.frame(0.0);
     let elements = rt.elements();
