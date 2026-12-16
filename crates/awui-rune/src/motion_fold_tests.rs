@@ -439,3 +439,36 @@ fn a_thought_glide_never_leaves_a_ghost_of_its_body() {
         }
     }
 }
+
+/// A request row inside a run (`Conversation.tsx` `RequestRow`, a `DisclosureRow` like a call's) unfurls and shuts on the
+/// same driven fold as a call: body, the row below and the chevron on the web's spring, shut keyframes and ride.
+#[test]
+fn a_request_row_folds_as_a_call_does() {
+    let mut t = turn();
+    let detail = "Run `rm -rf build`?\n\nThe command clears the build folder before a fresh build.\nline three\nline four\nline five".to_string();
+    if let Some(p) = t.process.as_mut() {
+        p.steps.insert(0, Step::Settled {
+            id: "q1".into(), text: "Run rm".into(), kind_word: "Approval".into(), title: "Run rm -rf build".into(),
+            outcome: "Approved".into(), detail, approved: true,
+        });
+    }
+    let mut rt = runtime_with(vec![t], false);
+    press_and_sample(&mut rt, "proc-p1", "ans-u1", 0.0, 60);
+    let open = press_and_sample(&mut rt, "request-q1", "call-t0", 0.0, 60);
+    let h = open.last().unwrap().body;
+    // The tables go to the captured output, for the evidence run (`--nocapture`).
+    println!("{}", table("request open: body", &open, |t| web_open(t, h), |f| f.body).0);
+    println!("{}", table("request open: chevron", &open, |t| web_chevron(t, true), |f| f.chev).0);
+    assert!(h > 20.0, "the request opens: {h}");
+    assert_follows("request open: body", &open, |t| web_open(t, h), |f| f.body);
+    assert_follows("request open: row below", &open, |t| web_open(t, h), |f| f.below);
+    assert_follows("request open: chevron", &open, |t| web_chevron(t, true), |f| f.chev);
+    let shut = press_and_sample(&mut rt, "request-q1", "call-t0", 0.0, 60);
+    println!("{}", table("request shut: body", &shut, |t| web_close(t, h), |f| f.body).0);
+    assert_follows("request shut: body", &shut, |t| web_close(t, h), |f| f.body);
+    assert_follows("request shut: row below", &shut, |t| web_close(t, h) - h, |f| f.below);
+    assert_follows("request shut: chevron", &shut, |t| web_chevron(t, false), |f| f.chev);
+    let ridden: Vec<Frame> = shut.iter().copied().take_while(|f| f.ride.is_some()).collect();
+    let worst = ridden.iter().enumerate().map(|(i, f)| (f.ride.unwrap() - web_ride(i as f64 * FRAME)).abs()).fold(0.0, f32::max);
+    assert!(ridden.len() >= 26 && worst <= 0.5, "the request's contents ride as the web's: {worst:.2} over {} frames", ridden.len());
+}

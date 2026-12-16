@@ -14,7 +14,7 @@ use crate::State;
 const DECISION_ROW_MIN: f32 = 295.0;
 
 use super::buttons::{Size, Tone, button, button_sized};
-use super::process::{chevron, fold_body};
+use super::process::{fold_body, fold_chevron};
 
 /// A request row's head and opened body (`Conversation.tsx` `RequestRow`, a `DisclosureRow`): the
 /// kind word, the summary line, the chevron, and underneath the whole ask as the web's `<pre>`
@@ -38,12 +38,17 @@ fn request_row(s: &State, id: &str, label: String, lead: El, title: String, ink:
         .expanded(open)
         .focusable(true)
         .hover(th.hover())
-        .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); })
+        .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+            // The web's `DisclosureRow` unfurls a request as it does a call: one driven fold, body and chevron on the same clock.
+            st.toggle(&toggle_key);
+            let opening = st.is_open(&toggle_key);
+            crate::fold_give::start(st, &toggle_key, opening, tx);
+        })
         .child(lead)
         .child(text(title).font(rune::TextStyle::new(13.0, 500.0).lh(19.5).mono()).color(ink));
-    head = head.child(summary).child(chevron(format!("{key}-chev"), open, th, true));
-    let mut r = col().key(key.clone()).w_full().child(head);
-    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    head = head.child(summary).child(fold_chevron(s, &key, open, true));
+    let mut r = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).child(head);
+    r = r.fold_glide(crate::fold_give::spring(s, open));
     r = r.child(fold_body(s, &key, open, Some((34.0, 12.0, 10.0)), || {
         col()
             .key(format!("{key}-body-scroll"))
