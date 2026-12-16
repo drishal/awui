@@ -6,7 +6,7 @@
 //! transcript opens in the sheet (`agent_transcript_ui`). The fold's runs still
 //! supply the linked-computer chip and line, which the record does not state.
 
-use rune::{El, GrowthSpec, col, el, row, text};
+use rune::{El, col, el, row, text};
 
 use crate::model::AgentRun;
 use crate::theme;
@@ -165,7 +165,7 @@ pub(super) fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) 
     } else {
         head.key(format!("{key}-head"))
     };
-    let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
+    let mut r = col().key(key.clone()).w_full().growth(crate::fold_give::growth(s)).child(head);
     r = r.fold_glide(crate::fold_give::spring(s, open));
     r = r.child(fold_body(s, &key, open, None, || {
         let mut group = col().key("group-content").w_full();
