@@ -178,9 +178,14 @@ fn harness_rows_are_inset_wells_with_keyboard_grips_and_a_cancellable_drag() {
     let after: Vec<String> = rt.state.settings.draft.as_ref().unwrap().view().harnesses.iter().map(|row| row.id.clone()).collect();
     assert_eq!(after.last().map(String::as_str), Some("pi"), "the grip reaches the web's End destination");
 
+    // The web-sized 570 px settings room leaves the launch button below the fold at 1280x800.
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "agent-pi-launch".to_string()));
+    rt.frame(1.0 / 60.0);
     rt.click("agent-pi-launch");
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("launch-pi")), "the inline editor opens in its own row");
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "agent-pi-launch".to_string()));
+    rt.frame(1.0 / 60.0);
     rt.click("agent-pi-launch");
     rt.frame(0.0);
     assert_eq!(rt.state.settings.launch_open, None, "the gear also closes it");
