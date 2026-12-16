@@ -391,10 +391,7 @@ impl Adapter for OpenCodeAdapter {
         };
         let directory = cwd.to_string_lossy().to_string();
         let catalog = retry_catalog(&conn,&directory,events.clone());
-        let record = resume.and_then(|id| conn.call("GET",&format!("/api/session/{id}"),None).ok()?.get("data").cloned()).unwrap_or_else(|| {
-            let fallback = catalog.get("defaultModel").unwrap_or(&Value::Null).clone();
-            json!({"agent":Value::Null,"model":{"providerID":fallback.get("model").and_then(Value::as_str).map(|key|key.split_once('/').map(|pair|pair.0).unwrap_or("")),"id":fallback.get("model").and_then(Value::as_str).map(|key|key.split_once('/').map(|pair|pair.1).unwrap_or("")) ,"variant":fallback.get("thinkingLevel")}})
-        });
+        let record = resume.and_then(|id| conn.call("GET",&format!("/api/session/{id}"),None).ok()?.get("data").cloned()).unwrap_or_else(|| fresh_record(&catalog));
         let prior = resume.map(|id| read_messages(&conn,id)).unwrap_or_default();
         let usage = messages::usage_totals(&prior);
         let session_id = resume.unwrap_or("").to_string();
@@ -463,6 +460,7 @@ fn reopen_requests(state:&Arc<ChatState>) {
 }
 
 // This is never constructed with state; it only keeps the broken-server opening notice honest.
+
 struct BrokenChat { session: String }
 impl LiveChat for BrokenChat { fn native_id(&self) -> String { self.session.clone() } fn prompt(&self,_:String,_:Option<&'static str>) {} fn stop(&self) {} }
 
@@ -702,6 +700,15 @@ fn publish_config_from(shared: Arc<ChatState>) {
     let config = messages::config_of(&record,&raw_models,&raw_agents,&Value::Null);
     let _ = shared.events.send(HarnessEvent::Config { config });
 }
+/// A new chat's record before OpenCode has one: the catalogue's default model as OpenCode accepts it.
+/// A model with no level carries no `variant` (OpenCode 2 refuses a null there with a 400, so every first prompt failed).
+fn fresh_record(catalog:&Value)->Value {
+    let fallback = catalog.get("defaultModel").unwrap_or(&Value::Null);
+    let level = fallback.get("thinkingLevel").and_then(Value::as_str);
+    let model = fallback.get("model").and_then(Value::as_str).and_then(|key|messages::reference_of(key,level)).unwrap_or(Value::Null);
+    json!({"agent":Value::Null,"model":model})
+}
+
 fn retry_catalog(connection:&Connection,cwd:&str,events:UnboundedSender<HarnessEvent>)->Value {
     let started = std::time::Instant::now();
     let mut error: String = "OpenCode's server did not become ready".to_string();
@@ -1017,6 +1024,16 @@ fn model_patch(chat:&OpenCodeChat,patch:&Value)->Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_chat_names_its_default_model_without_a_null_variant() {
+        let plain = fresh_record(&json!({"defaultModel":{"model":"opencode-go/mini","thinkingLevel":null}}));
+        assert_eq!(plain["model"], json!({"providerID":"opencode-go","id":"mini"}));
+        let levelled = fresh_record(&json!({"defaultModel":{"model":"opencode-go/mini","thinkingLevel":"high"}}));
+        assert_eq!(levelled["model"], json!({"providerID":"opencode-go","id":"mini","variant":"high"}));
+        // No default at all: no model, which the prompt body then leaves out for OpenCode to choose.
+        assert_eq!(fresh_record(&json!({"defaultModel":null}))["model"], Value::Null);
+    }
 
     /// One shared scripted server on an OS-chosen port, and the scratch folder it serves. Its pid
     /// is in the state file, so a test can end it and watch a chat survive the restart.
