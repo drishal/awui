@@ -297,9 +297,10 @@ async fn run_actor(
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     let handshake = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let socket = UnixStream::connect(&path)
-            .await
-            .map_err(|error| format!("the daemon socket did not connect: {error}"))?;
+        let socket = UnixStream::connect(&path).await.map_err(|error| match error.kind() {
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => NO_LISTENER.to_string(),
+            _ => format!("the daemon socket did not connect: {error}"),
+        })?;
         // The daemon upgrades a plain GET on its Unix socket: no host, no TLS, no origin.
         let request = "ws://localhost/".to_string().into_client_request()
             .map_err(|error| format!("the daemon handshake request is malformed: {error}"))?;
@@ -423,11 +424,19 @@ pub fn attach_socket(socket: &Path) -> Result<(Arc<SocketClient>, mpsc::Unbounde
     connect(socket)
 }
 
-/// Connect to the home's managed daemon, or `None` when the home has no control socket. A
-/// failed handshake is an error the caller reports, never a second writer process.
+/// A control socket nothing listens on: the daemon that made it has exited (its symlinked
+/// temp socket survives it), so there is no writer to race and the home has no daemon.
+const NO_LISTENER: &str = "the daemon socket has no listener";
+
+/// Connect to the home's managed daemon, or `None` when the home has no daemon: no control
+/// socket, or one left by a daemon that is gone. A failed handshake with a daemon that is
+/// there is an error the caller reports, never a second writer process.
 pub fn attach(home: &Path) -> Result<Option<(Arc<SocketClient>, mpsc::UnboundedReceiver<In>)>, String> {
     let Some(socket) = control_socket(home) else { return Ok(None) };
-    attach_socket(&socket).map(Some)
+    match attach_socket(&socket) {
+        Err(error) if error == NO_LISTENER => Ok(None),
+        other => other.map(Some),
+    }
 }
 
 #[cfg(test)]
@@ -740,6 +749,18 @@ mod tests {
         wait_for_close(&client).await;
         server.abort();
         let _ = server.await;
+    }
+
+    #[test]
+    fn a_socket_its_daemon_left_behind_is_no_daemon() {
+        let scratch = crate::testing::Scratch::new("codex-ws-stale");
+        let home = scratch.path.join("codex");
+        let dir = home.join("app-server-control");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The daemon exited: its socket file survives, and nothing listens on it.
+        drop(std::os::unix::net::UnixListener::bind(dir.join("app-server-control.sock")).unwrap());
+        assert!(control_socket(&home).is_some(), "the file is still a socket");
+        assert!(matches!(attach(&home), Ok(None)), "a stale socket falls back to the chat's own child");
     }
 
     #[test]
