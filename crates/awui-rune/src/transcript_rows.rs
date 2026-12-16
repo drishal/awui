@@ -223,19 +223,23 @@ pub(crate) fn fold_version(folds: &HashSet<String>, gives: &crate::fold_give::Gi
                 }
                 crate::model::Step::Thought { id, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("thought-{id}")), &mut hasher);
+                    std::hash::Hash::hash(&gives.phase(&format!("thought-{id}")), &mut hasher);
                 }
                 crate::model::Step::Waiting { id, .. } | crate::model::Step::Settled { id, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("request-{id}")), &mut hasher);
                 }
                 crate::model::Step::Agents { id, runs, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("agents-{id}")), &mut hasher);
+                    std::hash::Hash::hash(&gives.phase(&format!("agents-{id}")), &mut hasher);
                     // A run's own disclosure (`agents.rs`): opening it rebuilds the row.
                     for i in 0..runs.len() {
                         std::hash::Hash::hash(&folds.contains(&format!("run-{id}-{i}")), &mut hasher);
+                        std::hash::Hash::hash(&gives.phase(&format!("run-{id}-{i}")), &mut hasher);
                     }
                 }
                 crate::model::Step::Notice(notice) => {
                     std::hash::Hash::hash(&folds.contains(&format!("notice-{}", notice.id)), &mut hasher);
+                    std::hash::Hash::hash(&gives.phase(&format!("notice-{}", notice.id)), &mut hasher);
                     std::hash::Hash::hash(&folds.contains(&format!("notice-off-{}", notice.id)), &mut hasher);
                 }
                 _ => {}
@@ -245,6 +249,7 @@ pub(crate) fn fold_version(folds: &HashSet<String>, gives: &crate::fold_give::Gi
     // The turn's foot notices open and dismiss like steps do.
     for notice in turn.errors.iter().chain(&turn.after) {
         std::hash::Hash::hash(&folds.contains(&format!("notice-{}", notice.id)), &mut hasher);
+        std::hash::Hash::hash(&gives.phase(&format!("notice-{}", notice.id)), &mut hasher);
         std::hash::Hash::hash(&folds.contains(&format!("notice-off-{}", notice.id)), &mut hasher);
     }
     std::hash::Hasher::finish(&hasher)
@@ -288,9 +293,12 @@ pub(crate) fn element(s: &State) -> rune::El {
                 let key = part.inner_key(turn);
                 // Memo rows already carry their key: the row's outer node draws `key`, and the
                 // subtree inside it is exactly the eager card every surface already addresses.
-                rune::memo(format!("transcript-part-{:?}-{}", part, turn.id), version, || {
+                let row = rune::memo(format!("transcript-part-{:?}-{}", part, turn.id), version, || {
                     crate::chat_ui::part(s, turn, part).key(key)
-                }).arrives_whole()
+                }).arrives_whole();
+                // While a pressed fold moves (`fold_give`), its card's own height is the motion: every row
+                // lands on its layout at once, so the rows below ride the fold's edge as the web's reflow.
+                if s.gives.active() { row.fold_glide(rune::Spring::NONE) } else { row }
             })
         .virtual_rows_version(keys_version)
         .virtual_row_estimates(|s: &State, i| {

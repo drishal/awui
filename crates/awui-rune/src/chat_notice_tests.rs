@@ -28,7 +28,7 @@ fn runtime_with_snapshot_at(snapshot: serde_json::Value, width: f32) -> Runtime<
     })));
     crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
     crate::FROM_END.with(|end| end.set(0.0));
-    Runtime::new(s, crate::view, (width, 800.0), rune::Env::new(true, 1.0))
+    crate::fold_give::stepped(Runtime::new(s, crate::view, (width, 800.0), rune::Env::new(true, 1.0)))
 }
 
 fn settle(rt: &mut Runtime<State>, frames: usize) {

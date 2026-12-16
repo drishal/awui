@@ -231,9 +231,9 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     head = head.child(if zen {
         // Zen's one affordance: always shown, right behind the words, pointing
         // at them shut (turned a quarter) and down open.
-        chevron_zen(format!("{key}-chev"), open, th)
+        chevron_zen(s, key, open, th)
     } else {
-        chevron(format!("{key}-chev"), open, th, true)
+        fold_chevron(s, key, open, true)
     });
 
     let mut card = col().key(key.to_string()).w_full().growth(GrowthSpec::default());
@@ -424,7 +424,8 @@ fn process_text(s: &State, id: &str, body: &str) -> El {
 /// An open run mounts at most this many step rows until asked for the rest.
 const VISIBLE_STEPS: usize = 40;
 
-/// A chevron that turns on the quick fold spring (`fold-chevron`): a vector path rotated, never a scaled glyph.
+/// A chevron that turns as every `.fold-chevron` does, on `--spring` over `--dur-open` both ways (`FOLD_TURN`):
+/// a vector path rotated, never a scaled glyph.
 /// `down_when_closed` is the card's own (down closed, up open); a row's chevron is the same turn.
 pub(super) fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
     let ink = if quiet { t.muted.alpha(0.7) } else { t.text_2 };
@@ -432,49 +433,73 @@ pub(super) fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
         .key(key)
         .size(14.0, 14.0)
         .rotate(if open { std::f32::consts::PI } else { 0.0 })
-        .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
+        .rotate_motion(theme::FOLD_TURN)
         .child(icon("g", icons::CHEVRON_DOWN, 14.0, ink))
 }
 
-/// Zen's head chevron: always shown at 70% ink, turned a quarter toward the
-/// words while shut and straight down while open, on the same fold spring.
-pub(super) fn chevron_zen(key: String, open: bool, t: &Theme) -> El {
-    el()
-        .key(key)
-        .size(14.0, 14.0)
-        .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-        .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
-        .opacity(0.7)
-        .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted))
+/// [`chevron`] for the fold `fold` (its `{fold}-chev`): a press turns it frame by frame on the clock its
+/// body moves on (`fold_give::turn`), so head and body land together; any other change turns on `FOLD_TURN`.
+pub(super) fn fold_chevron(s: &State, fold: &str, open: bool, quiet: bool) -> El {
+    turned(s, fold, chevron(format!("{fold}-chev"), open, &s.theme, quiet), 0.0, std::f32::consts::PI)
 }
 
-/// A fold's body: the wrapper stays mounted while shut at zero height, so opening glides up
-/// from it and closing glides back down on its own spring, even inside a virtual row (whose
-/// measured height then follows the glide instead of snapping). The contents mount only while
-/// open and enter on the web's unfurl (a 10 px rise on `--spring`, a fade on the quick enter
-/// clock); closing unmounts them on the shut curve while the wrapper glides back. The parent
-/// must clip. The wrapper always glides: inside a step row the row carries its own fold glide
-/// too (both on the same spring, in parallel), or the row's stack would pace this wrapper —
-/// a plain child of the row — at its streaming velocity cap and tall folds would crawl.
+/// A fold chevron `chev` turned to its pressed fold's frame (between its `shut` and `open` angles), if one drives it.
+pub(super) fn turned(s: &State, fold: &str, chev: El, shut: f32, open: f32) -> El {
+    match crate::fold_give::turn(s, fold) {
+        Some(share) => chev.rotate(crate::fold_give::angle(shut, open, share)).rotate_motion(rune::Spring::NONE),
+        None => chev,
+    }
+}
+
+/// Zen's head chevron: always shown at 70% ink, turned a quarter toward the
+/// words while shut and straight down while open, on the same turn.
+pub(super) fn chevron_zen(s: &State, fold: &str, open: bool, t: &Theme) -> El {
+    let chev = el()
+        .key(format!("{fold}-chev"))
+        .size(14.0, 14.0)
+        .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+        .rotate_motion(theme::FOLD_TURN)
+        .opacity(0.7)
+        .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted));
+    turned(s, fold, chev, -std::f32::consts::FRAC_PI_2, 0.0)
+}
+
+/// A fold's body: the wrapper stays mounted while shut at zero height, so opening grows from it and
+/// closing comes back down to it, even inside a virtual row. A pressed head drives its height on the
+/// web's own curves (`fold_give`): opening, the contents mount whole at full strength and the moving
+/// edge uncovers them (`--spring`, running 5.5 % past and back); shutting, they stay mounted and ride
+/// 10 px up while the edge falls, gives and lands, and leave once it has. A fold moved any other way
+/// (find, a reveal, a restore) glides on the fold springs, its contents leaving on the quick exit.
+/// The parent must clip. The wrapper always glides: inside a step row the row carries its own fold glide too
+/// (both on the same spring, in parallel), or the row's stack would pace this wrapper — a plain child
+/// of the row — at its streaming velocity cap and tall folds would crawl.
 pub(super) fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
-    let t = &s.theme;
-    // A pressed fold gives at both ends as the web's does (`fold_give`): opening, the body runs
-    // past its contents and settles back; shutting, it gives back up off the floor and lands.
+    fold_body_with(s, key, open, inset, contents)
+}
+
+fn fold_body_with(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
+    let driven = crate::fold_give::height(s, key);
+    let shown = open || crate::fold_give::shutting(s, key);
     let mut body = col()
         .key(format!("{key}-body"))
         .w_full()
         .clip_rounded(12.0)
-        .h(if open { f32::NAN } else { crate::fold_give::rebound(s, key).unwrap_or(0.0) })
-        .fold_glide(crate::fold_give::spring(s, key, open));
-    if open {
-        let mut inner = col().key(crate::fold_give::unfurl_key(key)).w_full().gap(5.0).transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE).transition_opacity_motion(theme::ENTER, theme::LEAVE);
+        .h(driven.unwrap_or(if open { f32::NAN } else { 0.0 }))
+        .fold_glide(crate::fold_give::spring(s, open));
+    if shown {
+        // No fade and no rise as it mounts: the web's body mounts at its open style, and the moving edge
+        // is what uncovers it. Only a fold shut some other way lets its contents go on the quick exit.
+        let mut inner = col().key(crate::fold_give::unfurl_key(key)).w_full().gap(5.0)
+            .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+            .transition_motion(rune::Spring::NONE, theme::LEAVE)
+            .transition_opacity_motion(rune::Spring::NONE, theme::LEAVE);
+        if let Some(y) = crate::fold_give::ride(s, key) {
+            inner = inner.offset(0.0, y).offset_motion(rune::Spring::NONE);
+        }
         if inset.is_none() {
             inner = inner.padding(10.0).pb(12.0);
         }
         body = body.child(crate::fold_give::measured(inner.child(contents()), key));
-        if let Some(room) = crate::fold_give::overshoot(s, key) {
-            body = body.child(room);
-        }
     } else if let Some((x, y, w)) = inset {
         body = body.child(el().w(w).h(y).pl(x));
     }

@@ -15,7 +15,7 @@ use crate::State;
 use awui_view::computers::RunLink;
 use awui_view::subagent_words::{RunStatus, RunView, RunsInfo, done_count, first_line, meta, mode_word, named_run, parse_runs};
 
-use super::process::{chevron, fold_body};
+use super::process::{fold_body, fold_chevron};
 
 /// The typed runs for one delegation call, from the chat's own record.
 fn typed_info(s: &State, id: &str) -> Option<RunsInfo> {
@@ -114,7 +114,8 @@ pub(super) fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) 
     let typed = typed_info(s, id);
     let key = format!("agents-{id}");
     let any_running = typed.as_ref().is_some_and(|info| info.runs.iter().any(|run| run.status == RunStatus::Running)) || runs.iter().any(|run| !run.done);
-    let open = s.is_open(&key) || (any_running && typed.is_some());
+    let auto_open = any_running && typed.is_some();
+    let open = s.is_open(&key) || auto_open;
     let toggle_key = key.clone();
     let phone = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0) <= 640.0;
     // The head sentence is one truncating text (the web's tool-card prose); at a phone width the
@@ -142,14 +143,21 @@ pub(super) fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) 
     if !phone {
         line = line.child(text(format!("{done}/{total} done")).key("agents-done").font(theme::small()).color(th.muted));
     }
-    line = line.child(chevron(format!("{key}-chev"), open, th, true));
+    line = line.child(fold_chevron(s, &key, open, true));
     let head = line
         .role("button")
         .label(sentence)
         .expanded(open)
         .focusable(true)
         .hover(th.hover())
-        .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); });
+        .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+            let was = st.is_open(&toggle_key) || auto_open;
+            st.toggle(&toggle_key);
+            // A group held open by its running agents does not move: only a press that moves it drives it.
+            if (st.is_open(&toggle_key) || auto_open) != was {
+                crate::fold_give::start(st, &toggle_key, !was, tx);
+            }
+        });
     let head = if phone {
         col().key(format!("{key}-head")).w_full().child(head)
             .child(row().key("agents-done-line").w_full().justify_end().pr(12.0).pb(5.0)
@@ -158,7 +166,7 @@ pub(super) fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) 
         head.key(format!("{key}-head"))
     };
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
-    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    r = r.fold_glide(crate::fold_give::spring(s, open));
     r = r.child(fold_body(s, &key, open, None, || {
         let mut group = col().key("group-content").w_full();
         for (i, run) in runs.iter().enumerate() {
@@ -194,7 +202,7 @@ pub(super) fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) 
             if !phone && !facts.is_empty() {
                 head = head.child(text(facts.clone()).key("run-meta").font(theme::mono_small()).color(th.muted));
             }
-            head = head.child(chevron(format!("{run_key}-chev"), run_open, th, true));
+            head = head.child(fold_chevron(s, &run_key, run_open, true));
             let toggle = run_key.clone();
             let head = head
                 .role("button")
@@ -202,7 +210,11 @@ pub(super) fn agents_block(s: &State, id: &str, title: &str, runs: &[AgentRun]) 
                 .expanded(run_open)
                 .focusable(true)
                 .hover(th.hover())
-                .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle); });
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+                    st.toggle(&toggle);
+                    let opening = st.is_open(&toggle);
+                    crate::fold_give::start(st, &toggle, opening, tx);
+                });
             let mut run_row = col().key(format!("run-{i}")).w_full().pl(10.0).pr(12.0).hover(th.hover()).child(head);
             if phone && !facts.is_empty() {
                 // Under the task, starting on the chip/brief column (the row's 24 px past its
