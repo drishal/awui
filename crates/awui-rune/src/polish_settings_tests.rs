@@ -141,7 +141,7 @@ fn appearance_segments_fit_at_390_and_centre_their_labels() {
         ("sidebar", vec!["Separated", "Compact"]),
         ("tools", vec!["Cards", "Lines", "Zen"]),
         ("status", vec!["Automatic", "Context panel", "Composer"]),
-        ("font", vec!["Bundled", "System"]),
+        ("font", vec!["Inter", "System"]),
     ] {
         for (i, label) in labels.iter().enumerate() {
             let button_key = format!("{group_key}-{i}");

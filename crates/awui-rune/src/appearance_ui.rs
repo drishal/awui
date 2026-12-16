@@ -55,6 +55,15 @@ pub fn markdown_style(s: &State) -> rune_kit::MarkdownStyle {
         .code_block_font(code)
 }
 
+/// The device's progress-style choice (the web's browser-local `liquidEffects`, on by default):
+/// Liquid capillary and meniscus fills when on, plain bars when off. This is a look, not an
+/// accessibility switch: reduced motion (the OS setting or this window's own Reduce motion row)
+/// stills every transition independently of it, exactly as the web's `data-fluid-effects` and
+/// `prefers-reduced-motion` rules are separate.
+pub fn liquid(s: &State) -> bool {
+    s.prefs.flag_or("liquidEffects", true)
+}
+
 pub fn compact(s: &State) -> bool { matches!(s.appearance.density, Some(Density::Compact)) }
 pub fn sidebar_compact(s: &State) -> bool { matches!(s.appearance.sidebar_style, Some(SidebarStyle::Compact)) }
 pub fn tool_style(s: &State) -> ToolStyle { s.appearance.tool_style.clone().unwrap_or(ToolStyle::Cards) }
@@ -163,11 +172,19 @@ pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
         setting_row(s, "text-size".into(), "Chat text size", "The conversation and the composer; menus keep their size.", |_| scale_control(s)),
         segmented_row(s, "width", "Chat width", match values.chat_width { Some(ChatWidth::Wide) => "A 1400px column, for wide code and tables.".into(), Some(ChatWidth::Full) => "The whole pane, edge to edge.".into(), _ => "A 960px column, easy to read.".into() }, &["Comfortable", "Wide", "Full"], match values.chat_width { Some(ChatWidth::Wide) => 1, Some(ChatWidth::Full) => 2, _ => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.chat_width = (i > 0).then(|| [ChatWidth::Wide, ChatWidth::Full][i - 1].clone()))),
         segmented_row(s, "density", "Density", if matches!(values.density, Some(Density::Compact)) { "Tighter rows and gaps, with a mouse (touch keeps the larger sizes)." } else { "Room to breathe between rows." }.into(), &["Comfortable", "Compact"], usize::from(matches!(values.density, Some(Density::Compact))), |s, i| crate::settings_ui::edit(s, |draft| draft.values.density = (i == 1).then_some(Density::Compact))),
-        crate::settings_ui::toggle_row(t, "motion".into(), "Reduce motion", "Springs and folds become short fades. Also follows the system setting.", crate::controls::switch(s, "switch-reduce-motion".into(), s.reduced, "Reduce motion", |s: &mut State| s.reduced = !s.reduced), false),
+        segmented_row(s, "motion", "Motion", "Liquid capillary and progress fills on this device. System reduced motion keeps them still.".into(), &["Liquid", "Simple bars"], usize::from(!liquid(s)), |s, i| {
+            let on = i == 0;
+            s.prefs.set_flag("liquidEffects", on);
+        }),
+        // A native-only accessibility override, kept apart from the progress style above: the web
+        // follows only the OS's reduced-motion setting, and a window without that signal needs one.
+        crate::settings_ui::toggle_row(t, "reduce-motion".into(), "Reduce motion", "Springs and folds become short fades, whatever Motion is set to. Also follows the system setting.", crate::controls::switch(s, "switch-reduce-motion".into(), s.reduced, "Reduce motion", |s: &mut State| s.reduced = !s.reduced), false),
         segmented_row(s, "sidebar", "Sidebar", sidebar_hint.into(), &["Separated", "Compact"], usize::from(matches!(values.sidebar_style, Some(SidebarStyle::Compact))), |s, i| crate::settings_ui::edit(s, |draft| draft.values.sidebar_style = (i == 1).then_some(SidebarStyle::Compact))),
         segmented_row(s, "tools", "Tool calls", tool_hint.into(), &["Cards", "Lines", "Zen"], match values.tool_style.as_ref().unwrap_or(&ToolStyle::Cards) { ToolStyle::Cards => 0, ToolStyle::Lines => 1, ToolStyle::Zen => 2, ToolStyle::Other(_) => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.tool_style = match i { 1 => Some(ToolStyle::Lines), 2 => Some(ToolStyle::Zen), _ => None })),
         segmented_row(s, "status", "Status indicators", match values.status_place { Some(StatusPlace::Panel) => "Git, direnv, the queue, todos and jobs sit in the context panel on every screen; its button counts them while it is shut.", Some(StatusPlace::Composer) => "Git, direnv, the queue, todos and jobs sit above the composer on every screen, phones too.", _ => "Above the composer on a desk; in the context panel's sheet on a phone, where they would cost the conversation its height." }.into(), &["Automatic", "Context panel", "Composer"], match values.status_place { Some(StatusPlace::Panel) => 1, Some(StatusPlace::Composer) => 2, _ => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.status_place = match i { 1 => Some(StatusPlace::Panel), 2 => Some(StatusPlace::Composer), _ => None })),
-        segmented_row(s, "font", "Font", if values.font == Some(UiFont::System) { "This device's own system font, as other apps here use." } else { "Inter and JetBrains Mono, shipped with awui, so every device reads the same." }.into(), &["Bundled", "System"], usize::from(values.font == Some(UiFont::System)), |s, i| crate::settings_ui::edit(s, |draft| draft.values.font = (i == 1).then_some(UiFont::System))),
+        // The web's font choices are named Inter and System (`BUNDLED_FONT`); bundled means Inter
+        // and JetBrains Mono under the hood, exactly the config.yml `font: bundled` default.
+        segmented_row(s, "font", "Font", if values.font == Some(UiFont::System) { "This device's own system font, as other apps here use." } else { "Inter and JetBrains Mono, shipped with awui, so every device reads the same." }.into(), &["Inter", "System"], usize::from(values.font == Some(UiFont::System)), |s, i| crate::settings_ui::edit(s, |draft| draft.values.font = (i == 1).then_some(UiFont::System))),
     ]
 }
 

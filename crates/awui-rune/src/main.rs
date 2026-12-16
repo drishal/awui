@@ -5551,6 +5551,8 @@ fn main() {
             ("sidebar-recent", |s| scene_session_nav(s, "recent")),
             ("appearance-dark", |s| appearance_scene::scene(s, false, false)),
             ("appearance-lower-dark", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
+            // The Motion and Font rows, for the P17 progress-style and font-name captures.
+            ("appearance-font", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("font-1".into()); }),
             ("appearance-lower-light", |s| { appearance_scene::scene(s, true, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-lower-phone", |s| { appearance_scene::scene(s, false, false); s.scene_scroll = Some("status-1".into()); }),
             ("appearance-light", |s| appearance_scene::scene(s, true, false)),

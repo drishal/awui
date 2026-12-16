@@ -256,3 +256,62 @@ fn the_390_pixel_sheet_stacks_choice_controls_and_keeps_their_labels() {
         assert!(element.rect[0] >= 0.0 && element.rect[0] + element.rect[2] <= 390.0, "inside the sheet: {:?}", element.key);
     }
 }
+
+/// P17: the Motion row is a progress-style preference (device-local `liquidEffects`, on by
+/// default), kept apart from accessibility reduction. Flipping it writes the device pref, not
+/// the server's draft, and the simple track keeps its lit stops and bead without the wash.
+#[test]
+fn the_motion_row_is_a_progress_style_not_a_server_setting() {
+    let mut s = State::new();
+    s.prefs = Prefs::memory();
+    appearance_scene::scene(&mut s, false, false);
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(appearance_ui::liquid(&rt.state), "Liquid is the default");
+    assert!(!rt.state.settings.draft.as_ref().unwrap().dirty(), "the scene's draft starts clean");
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "motion-1".to_string()));
+    rt.frame(0.1);
+    rt.click_by_role("button", "Simple bars");
+    rt.frame(0.0);
+    assert!(!appearance_ui::liquid(&rt.state), "Simple bars turns the decoration off");
+    assert!(!rt.state.settings.draft.as_ref().unwrap().dirty(), "no config.yml key is written by the progress choice");
+    // The draft has other changes pending only when a real server field changed.
+    assert!(rt.state.prefs.flag_or("liquidEffects", true) == false, "the choice is remembered on this device");
+    rt.click_by_role("button", "Liquid");
+    rt.frame(0.0);
+    assert!(appearance_ui::liquid(&rt.state));
+    // Reduced motion is an independent accessibility switch: Liquid can be on while it is set.
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "switch-reduce-motion".to_string()));
+    rt.frame(0.1);
+    rt.click("switch-reduce-motion");
+    rt.frame(0.0);
+    assert!(rt.state.reduced);
+    assert!(appearance_ui::liquid(&rt.state), "Reduce motion does not change the progress style");
+}
+
+/// P17: Simple bars drops the wash, the meniscus and the neck from the effort track but keeps
+/// its lit stops and its bead; reduced-motion does not change that rendering decision.
+#[test]
+fn simple_bars_keeps_the_effort_stops_and_bead_without_the_wash() {
+    let mut s = State::new();
+    s.prefs = Prefs::memory();
+    s.prefs.set_flag("liquidEffects", false);
+    appearance_scene::scene(&mut s, false, false);
+    s.effort_open = true;
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(keys.iter().any(|k| k == "effort-fill"), "a plain fill stands in for the wash");
+    assert!(keys.iter().all(|k| k != "effort-wash"), "no liquid wash under Simple bars");
+    assert!(keys.iter().all(|k| k != "effort-neck"), "no meniscus neck under Simple bars");
+    assert!(keys.iter().any(|k| k == "effort-bead"), "the bead stays");
+    assert!(keys.iter().any(|k| k == "effort-stop-0"), "the stops stay");
+    let mut s2 = State::new();
+    s2.prefs = Prefs::memory();
+    appearance_scene::scene(&mut s2, false, false);
+    s2.effort_open = true;
+    let mut rt = rune::Runtime::new(s2, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(keys.iter().any(|k| k == "effort-wash"), "Liquid keeps the wash");
+}
