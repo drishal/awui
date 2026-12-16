@@ -2479,6 +2479,7 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
         // A cold session listing parses independent large logs. Keep blocking IO and parsing
         // off async workers, and do not make one harness's history wait for another's.
         let mut listings = tokio::task::JoinSet::new();
+        let mut opened = std::collections::HashMap::new();
         for adapter in state.adapters().iter().cloned() {
             let roots = roots.clone();
             listings.spawn_blocking(move || { let history = adapter.recent_sessions(&roots, 200); (adapter, history) });
@@ -2491,14 +2492,11 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
                     continue;
                 }
                 // The project is the session's own folder, which is the workspace a person
-                // opened. Without one, the row belongs to no project and is not listed.
+                // opened. Without one, the row belongs to no project and is not listed. It is
+                // opened, not only named: resume looks the row's `workspaceId` up among the opened
+                // workspaces, so a folder named here but never opened answered "unknown_workspace".
                 let Some(cwd) = session.cwd.as_deref() else { continue };
-                let Ok(real) = std::fs::canonicalize(cwd) else { continue };
-                let workspace = WorkspaceInfo {
-                    id: awui_core::workspaces::workspace_id(&real),
-                    path: real.to_string_lossy().to_string(),
-                    name: real.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(), direnv: None,
-                };
+                let Some(workspace) = crate::session_discovery::workspace_for(&state, &mut opened, cwd).await else { continue };
                 if !projects.iter().any(|project| project.id == workspace.id) {
                     projects.push(workspace.clone());
                 }
