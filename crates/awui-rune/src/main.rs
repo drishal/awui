@@ -6429,6 +6429,7 @@ fn main() {
             ("settings", |s| {
                 s.load_fixture("showcase");
                 s.settings.open = true;
+                s.appearance.server_version = "0.0.3".into();
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
@@ -6879,6 +6880,7 @@ fn main() {
                 s.load_fixture("showcase");
                 s.settings.open = true;
                 s.settings.detail = false;
+                s.appearance.server_version = "0.0.3".into();
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
