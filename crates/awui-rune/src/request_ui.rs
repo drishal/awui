@@ -17,7 +17,7 @@ use awui_view::model::{Request, RequestKind};
 use rune::{Color, El, TextEdit, Transition, col, el, row, text};
 use rune_kit::{TextArea, TextInput};
 
-use crate::chat_ui::{Tone, button};
+use crate::chat_ui::{Size, Tone, button_sized, sized_button_tx};
 use crate::session;
 use crate::theme::{self, Theme};
 use crate::ui::icon;
@@ -85,7 +85,10 @@ impl Drafts {
 /// field instead, so they take no button here.
 pub fn focus_front(s: &mut State, tx: &mut rune::Tx) {
     let Some(r) = s.requests.first().cloned() else {
-        if s.request_drafts.focused.take().is_some() { s.draft.focused = true; }
+        if s.request_drafts.focused.take().is_some() {
+            s.draft.focused = true;
+            tx.focus_when_shown("composer-input", true);
+        }
         return;
     };
     if s.request_drafts.focused.as_deref() == Some(r.id.as_str()) { return; }
@@ -270,7 +273,7 @@ pub fn input_body(s: &State, r: &Request) -> El {
                         .h(38.0)
                         .px(12.0)
                         .gap(6.0)
-                        .radius(10.0)
+                        .radius(8.0)
                         .center_y()
                         .border(1.0, th.danger.alpha(0.30))
                         .hover(th.danger.alpha(0.10))
@@ -279,13 +282,13 @@ pub fn input_body(s: &State, r: &Request) -> El {
                         .child(text("Stop").font(theme::label()).color(th.danger.alpha(0.85))),
                 )
                 .child(el().grow(1.0))
-                .child(button(th, "input-cancel", "Cancel", Tone::Outline, move |st: &mut State| {
+                .child(button_sized(th, "input-cancel", "Cancel", Tone::Outline, Size::Decision, move |st: &mut State| {
                     let request = st.requests.iter().find(|q| q.id == cancel_id).cloned();
                     if let Some(r) = request { st.fold_answer(&r, session::Answer::Cancel); }
                     st.answer_request(&cancel_id, session::Answer::Cancel);
                     st.request_drafts.answers.remove(&cancel_id);
                 }))
-                .child(crate::chat_ui::primary_tx(th, "input-submit", "Submit", move |st: &mut State, _tx: &mut rune::Tx| {
+                .child(sized_button_tx(th, "input-submit", "Submit", Tone::Primary, Size::Submit, move |st: &mut State, _tx: &mut rune::Tx| {
                     let Some(r) = st.requests.iter().find(|q| q.id == submit_id).cloned() else { return };
                     submit(st, &r);
                 })),
@@ -326,6 +329,7 @@ pub fn form_body(s: &State, r: &Request) -> El {
             .pt(4.0)
             .gap(8.0)
             .center_y()
+            .flex_wrap()
             .child(
                 row()
                     .key("req-form-stop")
@@ -335,7 +339,7 @@ pub fn form_body(s: &State, r: &Request) -> El {
                     .h(38.0)
                     .px(12.0)
                     .gap(6.0)
-                    .radius(10.0)
+                    .radius(8.0)
                     .center_y()
                     .border(1.0, th.danger.alpha(0.30))
                     .hover(th.danger.alpha(0.10))
@@ -344,14 +348,14 @@ pub fn form_body(s: &State, r: &Request) -> El {
                     .child(text("Stop").font(theme::label()).color(th.danger.alpha(0.85))),
             )
             .child(el().grow(1.0))
-            .child(text("Fill in the form, then Submit").font(theme::label()).color(th.muted))
+            .child(text("Fill in the form, then Submit").font(theme::label()).color(th.muted).wrap().min_w(120.0).shrink())
             .child(el().w(8.0))
-            .child(button(th, "form-cancel", "Dismiss", Tone::Quiet, move |st: &mut State| {
+            .child(button_sized(th, "form-cancel", "Dismiss", Tone::Quiet, Size::Quiet, move |st: &mut State| {
                 let request = st.requests.iter().find(|q| q.id == cancel_id).cloned();
                 if let Some(r) = request { st.fold_answer(&r, session::Answer::Cancel); }
                 st.answer_request(&cancel_id, session::Answer::Cancel);
             }))
-            .child(crate::chat_ui::primary_tx(th, "form-submit", "Submit", move |st: &mut State, _tx: &mut rune::Tx| {
+            .child(sized_button_tx(th, "form-submit", "Submit", Tone::Primary, Size::Submit, move |st: &mut State, _tx: &mut rune::Tx| {
                 let Some(r) = st.requests.iter().find(|q| q.id == submit_id).cloned() else { return };
                 submit(st, &r);
             })),
