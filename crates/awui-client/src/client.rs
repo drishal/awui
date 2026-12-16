@@ -379,6 +379,18 @@ impl Client {
     pub fn bots(&self) -> Result<Vec<Value>, ClientError> { self.decode(self.execute(api::endpoints::bots(), None)) }
     pub fn create_bot(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::create_bot(&body)?, None)) }
     pub fn patch_bot(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_bot(bot_id, &body)?, None)) }
+    pub fn delete_bot(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::delete_bot(bot_id), None)) }
+    /// One bot's memory rows, as the server holds them.
+    pub fn bot_memory(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::bot_memory(bot_id), None)) }
+    /// Apply one Memory-tab row operation; the answer carries the memory and its logged change.
+    pub fn bot_memory_row(&self, bot_id: &str, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::bot_memory_row(bot_id, &body)?, None)) }
+    /// Every accepted memory change for one bot, newest first.
+    pub fn bot_memory_changes(&self, bot_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::bot_memory_changes(bot_id), None)) }
+    /// Undo one accepted memory change, once; the answer is the memory as it stands.
+    pub fn undo_bot_memory_change(&self, bot_id: &str, change_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::undo_bot_memory_change(bot_id, change_id)?, None)) }
+    /// The global About you every bot's injection shares.
+    pub fn about_you(&self) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::about_you(), None)) }
+    pub fn save_about_you(&self, body: Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::save_about_you(&body)?, None)) }
     pub fn harness_models_raw(&self, harness_id: &str, workspace_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::harness_models_raw(harness_id, workspace_id), None)) }
 
     pub fn routines(&self) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::routines(), None)) }
