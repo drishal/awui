@@ -11,7 +11,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::process::{fold_body_filled, fold_chevron, working_rays};
+use super::process::{fold_body_filled, fold_chevron, spinner};
 
 /// The notice's ink by level (`.notice-error` / `.notice-warning` / the row's muted rest).
 fn level_ink(th: &Theme, notice: &Notice) -> rune::Color {
@@ -84,7 +84,7 @@ pub(crate) fn compaction_live(s: &State) -> El {
         .center_y()
         .role("status")
         .label("Compacting context…")
-        .child(working_rays(th, true))
+        .child(spinner(s, "spinner", 13.0, th.accent))
         .child(text("Compacting context…").font(appearance_ui::scale_text(theme::small(), s.appearance.text_scale)).color(th.accent))
 }
 

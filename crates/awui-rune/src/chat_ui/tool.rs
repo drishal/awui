@@ -8,7 +8,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::process::{fold_body, fold_chevron, is_single, turned, working_rays};
+use super::process::{fold_body, fold_chevron, is_single, turned};
 use super::prompt::copy_icon;
 use super::{kind_mark, looks_only};
 
@@ -47,8 +47,7 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     // The lead slot: a running flat row spins in its glyph's slot (zen's status
     // column is gone, so the glyph itself says it); otherwise the kind's mark.
     let lead = if line_skin && c.status == Status::Running && c.monogram.is_none() {
-        let spin = icon("lead", icons::RAYS, 13.0, th.muted);
-        if s.reduced { spin } else { spin.looping(rune::LoopSpec::rotation(2.6)) }
+        super::process::spinner(s, "lead", 13.0, th.muted)
     } else {
         match c.monogram {
             Some(m) => monogram(m, th),
@@ -133,7 +132,7 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     // (Zen draws none of it: the lead spins, the failure ink and the rail carry the state.)
     if !zen {
         let mark: El = match c.status {
-            Status::Running => working_rays(th, true),
+            Status::Running => super::process::spinner(s, "spinner", 14.0, th.muted),
             Status::Failed => icon("failed", icons::ALERT_CIRCLE, 12.0, th.muted).transition(rune::Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE),
             Status::Done => el(),
         };

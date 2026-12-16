@@ -193,4 +193,20 @@ fn a_script_with_nothing_else_draws_the_webs_fallbacks() {
     for i in 0..3 {
         assert!(has_key(&elements, &format!("script-pending-dot-{i}")), "pending dot {i} is drawn");
     }
+    // The dots wave as the web's `dot-wave` does: dim at rest, lit and 3 px up at 30 % of 1.1 s, each 0.15 s behind the last.
+    let rest = rt.presented("script-pending-dot-0").map(|(r, _)| r[1]).unwrap();
+    for _ in 0..60 { rt.frame(1.0 / 120.0); }
+    let samples: Vec<[(f32, f32); 3]> = (0..132).map(|_| {
+        rt.frame(1.0 / 120.0);
+        std::array::from_fn(|i| rt.presented(&format!("script-pending-dot-{i}")).map(|(r, o)| (r[1] - rest, o)).unwrap())
+    }).collect();
+    let peak = |i: usize| (0..samples.len()).max_by(|a, b| samples[*a][i].1.total_cmp(&samples[*b][i].1)).unwrap();
+    for i in 0..3 {
+        let (dy, o) = samples[peak(i)][i];
+        assert!(o > 0.99 && (dy + 3.0).abs() < 0.05, "dot {i} peaks lit and 3 px up: {o} at {dy}");
+        let low = samples.iter().map(|s| s[i].1).fold(1.0f32, f32::min);
+        assert!((low - 0.3).abs() < 0.01, "dot {i} rests at 0.3: {low}");
+    }
+    let lag = |a: usize, b: usize| (peak(b) as i64 - peak(a) as i64).rem_euclid(132);
+    assert!((lag(0, 1) - 18).abs() <= 1 && (lag(1, 2) - 18).abs() <= 1, "each dot 0.15 s behind: {} {}", lag(0, 1), lag(1, 2));
 }

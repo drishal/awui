@@ -226,7 +226,7 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         head = head.child(el().key("process-wait-dot").size(14.0, 14.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(th.warn)));
     } else if live_here {
         // The run's one sign of life sits at the head's end, beside the chevron (the rows carry their own).
-        head = head.child(working_rays(th, true));
+        head = head.child(working_rays(th));
     }
     head = head.child(if zen {
         // Zen's one affordance: always shown, right behind the words, pointing
@@ -610,10 +610,46 @@ fn chip_glyph(chip: &awui_view::tool_kinds::ToolKindChip) -> Glyph {
     }
 }
 
-/// The run's sign of life: eight rays that turn slowly (`rays`), still when motion is reduced.
-pub(super) fn working_rays(t: &Theme, spinning: bool) -> El {
-    let mark = crate::ui::icon("rays", icons::RAYS, 16.0, t.accent);
-    if spinning { mark.looping(LoopSpec::rotation(2.6)) } else { mark }
+/// The run's sign of life (`RaySpinner`, `.rays` in tool-card.css): eight rays that swell in a ring travelling round the circle
+/// without turning, each on the working clock (`ray-fade` over `--dur-pulse`: lit, 0.4 at half, lit again, ease-in-out each
+/// way) and each an eighth of it ahead of the one before. 14 px in the head's 16 px status slot, in the muted ink. Reduced
+/// motion leaves every ray lit.
+pub(super) fn working_rays(t: &Theme) -> El {
+    let mut rays = el().key("rays").size(16.0, 16.0).center();
+    let mut ring = el().size(14.0, 14.0);
+    for (k, ray) in RAY_PATHS.iter().enumerate() {
+        let shape = rune::Shape::new().view_box(16.0, 16.0).stroke_svg(ray, 1.5 * 14.0 / 16.0, rune::LineCap::Round, t.muted);
+        // A negative delay of k/8 of the clock on the web: this ray stands k/8 further on.
+        let fade = rune::Cycle { period: theme::PULSE_SECONDS as f32, phase: -(k as f32) / 8.0, stops: RAY_FADE, still: 1.0, fps: rune::Cycle::DISPLAY_RATE };
+        ring = ring.child(el().key(format!("ray-{k}")).absolute(0.0, 0.0).size(14.0, 14.0).shape(shape).looping(LoopSpec::cycle(fade)));
+    }
+    rays = rays.child(ring);
+    rays
+}
+
+/// `RaySpinner`'s eight rays, clockwise from the top (`icons.tsx`).
+const RAY_PATHS: [&str; 8] = ["M8 1.5v3", "M12.6 3.4l-2.1 2.1", "M14.5 8h-3", "M12.6 12.6l-2.1-2.1", "M8 14.5v-3", "M3.4 12.6l2.1-2.1", "M1.5 8h3", "M3.4 3.4l2.1 2.1"];
+
+/// `ray-fade` sampled every 1/32 of the loop (CSS `ease-in-out` down to 0.4 and back); a straight line between stops is within
+/// 0.0013 of the curve.
+const RAY_FADE: &[(f32, f32)] = &[
+    (0.0, 1.0), (0.03125, 0.9954), (0.0625, 0.9813), (0.09375, 0.9571), (0.125, 0.9225), (0.15625, 0.8779), (0.1875, 0.8243), (0.21875, 0.764),
+    (0.25, 0.7), (0.28125, 0.636), (0.3125, 0.5757), (0.34375, 0.5221), (0.375, 0.4775), (0.40625, 0.4429), (0.4375, 0.4187), (0.46875, 0.4046),
+    (0.5, 0.4), (0.53125, 0.4046), (0.5625, 0.4187), (0.59375, 0.4429), (0.625, 0.4775), (0.65625, 0.5221), (0.6875, 0.5757), (0.71875, 0.636),
+    (0.75, 0.7), (0.78125, 0.764), (0.8125, 0.8243), (0.84375, 0.8779), (0.875, 0.9225), (0.90625, 0.9571), (0.9375, 0.9813), (0.96875, 0.9954),
+    (1.0, 1.0),
+];
+
+/// A loading mark (`Spinner`, `.spinner` in tokens.css): a faint ring and a quarter arc that turns once every 0.8 s, linear.
+/// It is progress, not the working clock, so it keeps turning as the web's does; reduced motion holds it still.
+pub(crate) fn spinner(s: &State, key: &str, size: f32, color: rune::Color) -> El {
+    let width = 2.0 * size / 16.0;
+    let shape = rune::Shape::new()
+        .view_box(16.0, 16.0)
+        .stroke_svg("M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0", width, rune::LineCap::Round, color.alpha(0.25))
+        .stroke_svg("M8 2a6 6 0 0 1 6 6", width, rune::LineCap::Round, color);
+    let mark = el().key(key.to_string()).size(size, size).shape(shape);
+    if s.reduced { mark } else { mark.looping(LoopSpec::rotation(0.8)) }
 }
 
 fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
