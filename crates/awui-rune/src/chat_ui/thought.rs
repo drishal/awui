@@ -117,7 +117,7 @@ fn summary(th: &theme::Theme, key: &str, parts: &[awui_view::model::SummaryPart]
     let mut r = row().key(format!("{key}-summary")).grow(1.0).min_w(0.0).gap(6.0).center_y();
     for part in parts {
         r = match part {
-            awui_view::model::SummaryPart::Text(run) => r.child(text(run.clone()).font(theme::small()).color(th.text_2).truncate().min_w(0.0).grow(1.0)),
+            awui_view::model::SummaryPart::Text(run) => r.child(text(run.clone()).font(theme::small()).color(th.text_2).truncate().min_w(0.0).shrink()),
             awui_view::model::SummaryPart::Code(code) => r.child(
                 el().key("thought-code").px(CHIP_INSET - 1.0).py(1.0).radius(4.0).fill(th.code_bg()).border(1.0, th.hairline()).center()
                     .child(text(code.clone()).font(theme::mono_small()).color(th.text).truncate().min_w(0.0)),
