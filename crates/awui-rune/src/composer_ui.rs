@@ -19,6 +19,18 @@ use crate::ui::{self, icon, icons};
 use crate::appearance_ui;
 use crate::State;
 
+/// The composer input kit: the web's 15 px on a 1.5 line (scaled by the device text size), with
+/// the textarea's own padding set by the composer (`4px 2px`) rather than the kit's 8 px default.
+pub(crate) fn text_kit(s: &State) -> rune_kit::Kit {
+    let mut kit = s.kit.clone();
+    kit.metrics.text_area = Some(rune_kit::TextAreaMetrics {
+        style: appearance_ui::scale_text(TextStyle::new(15.0, 400.0).lh(22.5), s.appearance.text_scale),
+        padding: 0.0,
+    });
+    kit.metrics.text_area_min_height = Some(0.0);
+    kit
+}
+
 /// The key a composer's text draft saves under: the session's stable native id while a chat is
 /// open, else the active start tab's own key (the keys capture and restore already use).
 fn draft_key(s: &State) -> Option<String> {
@@ -62,22 +74,31 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     // Angle 0 runs bottom to top, so the solid part ends `FADE_H` below the dock's top edge (last frame's height).
     let dock_h = rune::memo::layout_with("dock", |r| r[3]).unwrap_or(150.0).max(SCRIM_H + 1.0);
     let solid = 1.0 - FADE_H / dock_h;
+    let phone = crate::ui::narrow();
     let mut dock = col()
         .key("dock")
         .w_full()
-        .px(20.0)
-        .pb(14.0)
+        .pl(if phone { 8.0 } else { 20.0 })
+        .pr(if phone { 8.0 } else { 28.0 })
+        .pb(if phone { 8.0 } else { 14.0 })
         .pt(SCRIM_H)
         .items_center()
         .linear_gradient(0.0, [(0.0, bg), (solid, bg), (1.0, bg.alpha(0.0))]);
-    // One card at a time, as the web's stack draws it: the front request's card, with the queued
-    // depth behind it and its count in the strip. Answering it brings the next one forward.
-    if let Some(first) = s.requests.first() {
-        dock = dock.child(crate::chat_ui::request_card(s, first, s.requests.len())).child(el().h(8.0));
+    // The web renders the status stack first (`Composer.tsx`'s StatusStack), then the approval in
+    // place of the composer card. The field and its draft stay in state, unsent and untouched, so
+    // answering the last request takes focus back to the same words and staged images.
+    let in_panel = status_in_panel(s);
+    let chip = status_count(s).filter(|_| !in_panel).map(|count| status_chip(s, count));
+    if !s.stack_hidden && !in_panel {
+        if let Some(stack) = status_stack(s) {
+            dock = dock.child(stack).child(el().h(6.0));
+        }
     }
     // The answered card's quiet last moment above the composer (ApprovalFolded), leaving on its own clock.
-    if let Some((folded, _)) = &s.request_drafts.folded {
-        dock = dock.child(crate::request_ui::folded_line(s, folded)).child(el().h(6.0));
+    if s.requests.is_empty() {
+        if let Some((folded, _)) = &s.request_drafts.folded {
+            dock = dock.child(crate::request_ui::folded_line(s, folded)).child(el().h(6.0));
+        }
     }
     if s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty() {
         dock = dock.child(ui::approvals_card(s));
@@ -94,15 +115,15 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(dialog) = crate::git_panel_ui::dialog(s) {
         layer.push(dialog);
     }
-    // In the panel, the stack and its hide chip leave the dock: the panel's slot draws the cards.
-    let in_panel = status_in_panel(s);
-    let chip = status_count(s).filter(|_| !in_panel).map(|count| status_chip(s, count));
-    if !s.stack_hidden && !in_panel {
-        if let Some(stack) = status_stack(s) {
-            dock = dock.child(stack).child(el().h(6.0));
-        }
+    // One card at a time, as the web's stack draws it: the front request's card, with the queued
+    // depth behind it and its count in the strip. Answering it brings the next one forward. The
+    // composer itself is not drawn while a request waits: the web replaces that card with the
+    // approval, so there is no second input or second Stop below it.
+    if let Some(first) = s.requests.first() {
+        dock = dock.child(crate::chat_ui::request_card(s, first, s.requests.len()));
+    } else {
+        dock = dock.child(composer(s, layer));
     }
-    dock = dock.child(composer(s, layer));
     match chip {
         Some(chip) => dock.child(chip),
         None => dock,
@@ -928,10 +949,15 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     // The solid tier is opaque when there is no blur, so text never shows through it.
     let glass = if sigma > 0.0 { t.dock().alpha(0.92) } else { t.dock() };
 
-    let field = TextInput::new(&s.draft).text_style(appearance_ui::scale_text(TextStyle::new(15.0, 400.0).lh(22.5), s.appearance.text_scale))
+    let input_kit = text_kit(s);
+    let field = rune_kit::TextArea::new(&s.draft)
         .label("Message")
         .plain()
         .width(None)
+        .rows(1)
+        .auto_grow(1, 12)
+        .max_height(260.0)
+        .wrap_anywhere()
         .placeholder(if crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { "This linked chat is read only." } else if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
         .on_edit(|s: &mut State| &mut s.draft)
         .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(if s.working && s.supports_steer() { crate::composer_send::SendMode::Steer } else { crate::composer_send::SendMode::Normal }, tx))
@@ -945,8 +971,11 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             // editor inserts the text as usual.
             crate::composer_images::handle_paste(s, content)
         })
-        .build(&s.kit)
-        .key("composer-input");
+        .on_focus_change(|s: &mut State, focused, _tx| s.draft.focused = focused)
+        .build(&input_kit)
+        .key("composer-input")
+        .px(2.0)
+        .py(4.0);
 
     // The row never overflows: as the chat column narrows, what gives way is chosen by how much it says, not by where it sits.
     // Tier 0 shows everything; 1 drops the two extra attach buttons; 2 keeps the branch as a mark with no words, shows the
@@ -967,7 +996,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         bar = bar.child(crate::stash_ui::button(s));
     }
     if !narrow { bar = bar.child(el().w(8.0)); }
-    bar = bar.child(chip_group(s, tier));
+    bar = bar.child(composer_pickers(s, tier));
     // The Steer / Follow-up segments with their leading pads, so the wide bar and the phone's
     // second row place them the same way.
     let mut working: Vec<El> = Vec::new();
@@ -995,7 +1024,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         actions = actions.child(el().grow(1.0).min_w(0.0)).child(send_button(s));
         col().key("composer-controls").w_full().gap(4.0).child(bar).child(actions)
     } else {
-        if permission { bar = bar.child(el().w(6.0)).child(permission_pill(s, tier >= 2)); }
+        if permission { bar = bar.child(el().w(2.0)).child(permission_pill(s, tier >= 2)); }
         if tier <= 2 {
             if let Some(chip) = branch_chip(s, tier >= 2) {
                 bar = bar.child(el().w(6.0)).child(chip);
@@ -1018,28 +1047,32 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let menu_anchor = crate::menus_ui::menus(s, layer);
     crate::stash_ui::menu(s, layer);
 
+    let focused = s.composer_focus || s.draft.focused;
     let mut card = col()
         .key("composer-card")
         .w_full()
         .max_w(ui::chat_col(s))
-        .gap(8.0)
-        .px(16.0)
-        .pt(if appearance_ui::compact(s) { 6.0 } else { 14.0 })
-        .pb(if appearance_ui::compact(s) { 5.0 } else { 10.0 })
-        .radius(24.0)
+        .gap(0.0)
+        .px(14.0)
+        .pt(if appearance_ui::compact(s) { 8.0 } else { 12.0 })
+        .pb(if appearance_ui::compact(s) { 7.0 } else { 10.0 })
+        .radius(20.0)
         .fill(glass)
         .backdrop_blur(sigma)
-        .border(1.0, t.hairline())
-        .shadow(10.0, 30.0, t.bg.alpha(0.5))
+        .border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() })
         // The composer accepts OS drops of image files (image chips) and other paths (@references).
         .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| crate::composer_images::drop_files(s, paths))
         .on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside)
-        .child(field)
-        .child(if crate::context_details::data(s).is_none() {
-            // The web keeps a large draft's estimate when no harness can supply a percentage.
-            s.context_data.as_ref().and_then(|data| data.draft.as_ref()).map_or_else(|| el(), |draft| text(draft.label.clone()).font(theme::label()).color(if draft.near { t.warn } else { t.muted }))
-        } else { el() })
-        .child(controls)
+        .child(field);
+    if crate::context_details::data(s).is_none() {
+        // The web keeps a large draft's estimate when no harness can supply a percentage.
+        if let Some(draft) = s.context_data.as_ref().and_then(|data| data.draft.as_ref()) {
+            card = card.child(text(draft.label.clone()).font(theme::label()).color(if draft.near { t.warn } else { t.muted }).mt(4.0));
+        }
+    }
+    let bar_top = if crate::ui::window_width() <= 600.0 { 2.0 } else { 6.0 };
+    card = card
+        .child(controls.mt(bar_top))
         .child(menu_anchor)
         .matched("start-card")
         .matched_motion(theme::SPRING_ANIM);
@@ -1055,7 +1088,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(note) = crate::stash_ui::note_line(s) {
         card = card.child(note);
     }
-    card
+    card = card.on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| s.composer_focus = within);
+    crate::ui::composer_surface(crate::ui::glass_rim(card, t), t, focused)
 }
 
 /// How much of the composer's bar fits at a chat-column width, from the measured sizes of its parts (the chip group is about
@@ -1091,7 +1125,7 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
         .h(36.0)
         .px(10.0)
         .gap(7.0)
-        .radius(10.0)
+        .radius(8.0)
         .center_y()
         .fill(t.hover())
         .hover(t.active())
@@ -1111,41 +1145,93 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
 /// also guards (its box shrinks, then the chip, never to nothing).
 const MODEL_MIN_W: f32 = 52.0;
 
-/// How much of a segment's words draw: the agent's collapse to its mark first, the model's ellipsise
-/// to `MODEL_MIN_W`, the effort's never shrink (its words are short: low, medium, high).
-#[derive(Clone, Copy, PartialEq)]
-enum SegWords { Full, MarkOnly, Model, Effort }
 
-/// The agent, model and effort as one group (`.chip-group`, the web's `.composer-pill`): a shared face, the model in the quiet ink
-/// and the effort in the firm one, each with its own chevron. Narrow tiers spend the agent's words and the model's length (to
-/// the floor), never the effort's word or the model's name outright, so every chip keeps naming its choice and the group's
-/// width never pushes the card's send out.
-fn chip_group(s: &State, tier: u8) -> El {
+/// The primary-agent trigger ahead of the composer pill (the web's `.agent-trigger`): a quiet trigger
+/// with no face of its own. Narrow tiers spend its words first, keeping its mark and chevron.
+fn agent_chip(s: &State, tier: u8) -> El {
     let t = &s.theme;
-    let seg = |key: &str, label: &str, value: &str, ink: Color, open: bool, lead: Option<Glyph>, words: SegWords| {
-        let mut r = row()
-            .key(key.to_string())
-            .role("button")
-            .label(label.to_string())
-            .focusable(true)
-            .expanded(open)
-            .h(36.0)
-            .px(9.0)
-            .gap(6.0)
-            .min_w(0.0)
-            .center_y()
-            .hover(t.active());
-        if let Some(path) = lead {
-            r = r.child(icon("lead", path, 14.0, t.accent));
+    let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent);
+    let mut chip = row()
+        .key("agent-chip")
+        .role("button")
+        .label(crate::picker_ui::agent_chip_label(s))
+        .focusable(true)
+        .expanded(open)
+        .h(32.0)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .shrink().min_w(0.0)
+        .max_w(230.0)
+        .center_y()
+        .fill(if open { t.active() } else { Color::TRANSPARENT })
+        .hover(t.active())
+        .on_press(|s: &mut State| {
+            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
+        })
+        .child(icon("lead", icons::SPARK, 14.0, t.accent));
+    if tier < 3 {
+        chip = chip.child(text(crate::picker_ui::agent_chip_text(s).as_str()).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0).max_w(150.0));
+    }
+    chip.child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
+}
+
+/// The chat's harness name, falling back to the capitalised harness id before bootstrap loads the list.
+fn harness_display_name(s: &State, id: &str) -> String {
+    s.harnesses.iter().find(|h| h.id == id).map(|h| h.display_name.clone()).unwrap_or_else(|| {
+        let mut chars = id.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => "Agent".into(),
         }
-        r = match words {
-            SegWords::MarkOnly => r,
-            SegWords::Full => r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).truncate().min_w(0.0).max_w(150.0)),
-            SegWords::Model => r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink).min_w(MODEL_MIN_W).truncate().max_w(170.0)),
-            SegWords::Effort => r.child(text(value.to_string()).font(theme::body_medium_13()).color(ink)),
-        };
-        r.child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
+    })
+}
+
+/// The harness chip that leads the chat's split pill (ComposerControls' HandoffChip): the chat harness's
+/// mark and name, opening the handoff target chooser. It keeps the pill's left outer corners and the
+/// hue wash on hover; a disposed chat or one with no other harness dims it.
+fn handoff_chip(s: &State) -> El {
+    let t = &s.theme;
+    let own = s.session.as_ref().and_then(|session| session.value["harnessId"].as_str()).unwrap_or("");
+    let harness = s.harnesses.iter().find(|h| h.id == own);
+    let name = harness_display_name(s, own);
+    let hue = harness.map_or(t.muted, |h| crate::harness_mark::accent(t, &h.accent));
+    let ink = theme::srgb_mix(hue, t.text, 0.20);
+    let mark = match harness {
+        Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink, "handoff-agent-mark"),
+        None => crate::start_extras_ui::fallback_mark_el(16.0, ink, "handoff-agent-mark"),
     };
+    let disposed = s.session.as_ref().is_some_and(|session| session.value["status"].as_str() == Some("disposed"));
+    let has_other = s.harnesses.is_empty() || s.harnesses.iter().any(|h| h.id != own && h.available && !h.capabilities.web_only);
+    let enabled = !disposed && has_other;
+    let mut chip = row()
+        .key("handoff-chip")
+        .role("button")
+        .label(format!("Hand off from {name} to another harness"))
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(32.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(7.0)
+        .shrink().min_w(32.0)
+        .max_w(180.0)
+        .center_y()
+        .fill(t.hover())
+        .hover(theme::srgb_mix(t.active(), hue, 0.17))
+        .on_press(|s: &mut State| { s.close_pops(); s.open_handoff_menu(); })
+        .child(mark)
+        .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    if !enabled { chip = chip.opacity(0.45); }
+    chip
+}
+
+/// The chat composer's picker row (the web's `.composer-pickers`): an optional primary-role trigger,
+/// then the joined pill of the harness, model and effort. The agent is a separate quiet trigger 6 px
+/// ahead of the pill, not a fourth segment inside it.
+fn composer_pickers(s: &State, tier: u8) -> El {
     // The primary-agent chip is a harness setting, not a composer control: a harness that
     // declares no roles (Pi, omp, Awui) would only ever say "Harness default" here. The
     // web hides it on the same capability and shows it on the start screen only when the
@@ -1154,35 +1240,69 @@ fn chip_group(s: &State, tier: u8) -> El {
         Some(session) => session.value["capabilities"]["supportsAgentSelection"].as_bool().unwrap_or(false),
         None => s.harnesses.iter().find(|harness| harness.id == s.start.harness).is_some_and(|harness| harness.capabilities.supports_agent_selection) && !s.start.catalog.agents.is_empty(),
     };
-    let mut group = row()
-        .key("chip-group")
-        .h(36.0)
+    let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 32.0).max(160.0)).unwrap_or(928.0);
+    let mut row = row().key("composer-pickers").gap(6.0).min_w(0.0).max_w(inner).shrink().center_y();
+    if roles { row = row.child(agent_chip(s, tier)); }
+    row.child(chip_group(s))
+}
+
+/// The joined chat pill (`.composer-pill` / `.chip-group`): the harness chip leads, then model and
+/// effort on the shared face with one height (32 px) and no fill of their own, each with its own
+/// chevron. The wrapper clips the outer corners; the seams stay square.
+fn chip_group(s: &State) -> El {
+    let t = &s.theme;
+    let model_open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model);
+    let effort_title = awui_view::model_label::level_title(&s.effort_label());
+    let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 32.0).max(160.0)).unwrap_or(928.0);
+    let mut group = row().key("chip-group").h(32.0).min_w(0.0).shrink().max_w(inner).radius(8.0).clip_rounded(8.0);
+    group = group.child(handoff_chip(s));
+    let model = row()
+        .key("model-chip")
+        .role("button")
+        .label("Model")
+        .focusable(true)
+        .expanded(model_open)
+        .h(32.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(6.0)
+        .shrink_by(20.0)
+        .min_w(MODEL_MIN_W + 36.0)
+        .center_y()
+        .fill(if model_open { t.active() } else { Color::TRANSPARENT })
+        .hover(t.active())
+        .on_press(|s: &mut State| {
+            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
+        })
+        .on_key(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            // Type-ahead: a letter on the focused chip opens the picker already searched.
+            if s.picker.is_some() { return false; }
+            match k.key {
+                rune::Key::Text(ref c) if c.chars().all(char::is_alphanumeric) && !k.mods.ctrl && !k.mods.cmd && !k.mods.alt => { s.open_model_picker(c); true }
+                _ => false,
+            }
+        })
+        .child(text(s.model.as_str()).font(theme::pill_small_label()).color(if model_open { t.text } else { t.text_2 }).min_w(MODEL_MIN_W).truncate().max_w(170.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if model_open { std::f32::consts::PI } else { 0.0 }).motion(if model_open { theme::SPRING } else { theme::FOLD_CLOSE }));
+    let effort = row()
+        .key("effort-chip")
+        .role("button")
+        .label("Effort")
+        .focusable(true)
+        .expanded(s.effort_open)
+        .h(32.0)
+        .pl(8.0)
+        .pr(8.0)
+        .gap(6.0)
         .min_w(0.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(t.hover());
-    if roles {
-        // The agent's words are the first the group spends: from tier 3 its chip is the mark and
-        // chevron alone (the accessibility label still names the role), ahead of the model floor.
-        let agent_words = if tier >= 3 { SegWords::MarkOnly } else { SegWords::Full };
-        group = group.child(seg("agent-chip", &crate::picker_ui::agent_chip_label(s), crate::picker_ui::agent_chip_text(s).as_str(), t.text, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent), Some(icons::SPARK), agent_words).on_press(|s: &mut State| {
-            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
-        }));
-    }
-    group
-        .child(seg("model-chip", "Model", s.model.as_str(), t.muted, s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model), None, SegWords::Model)
-            .on_press(|s: &mut State| {
-                if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
-            })
-            .on_key(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
-                // Type-ahead: a letter on the focused chip opens the picker already searched.
-                if s.picker.is_some() { return false; }
-                match k.key {
-                    rune::Key::Text(ref c) if c.chars().all(char::is_alphanumeric) && !k.mods.ctrl && !k.mods.cmd && !k.mods.alt => { s.open_model_picker(c); true }
-                    _ => false,
-                }
-            }))
-        .child(seg("effort-chip", "Effort", s.effort_label().as_str(), t.text, s.effort_open, None, SegWords::Effort).on_press(|s: &mut State| s.pop(1)))
+        .center_y()
+        .fill(if s.effort_open { t.active() } else { Color::TRANSPARENT })
+        .hover(t.active())
+        .on_press(|s: &mut State| s.pop(1))
+        .child(text(effort_title).font(theme::pill_small_label()).color(t.text))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if s.effort_open { std::f32::consts::PI } else { 0.0 }).motion(if s.effort_open { theme::SPRING } else { theme::FOLD_CLOSE }));
+    let settings = row().key("chip-group-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(model).child(effort);
+    group.child(settings)
 }
 
 /// Whether the shown surface has a permission mode at all: the chat's declared capability
@@ -1200,25 +1320,39 @@ fn permission_supported(s: &State) -> bool {
     }
 }
 
+/// Whether the chat's current permission mode is flagged cautious (the web's is-caution warn wash).
+fn permission_caution(s: &State) -> bool {
+    s.session.as_ref()
+        .and_then(|session| session.value["config"]["permissionModes"].as_array())
+        .and_then(|modes| modes.iter().find(|mode| mode["id"].as_str() == Some(s.permission.as_str())))
+        .and_then(|mode| mode["caution"].as_bool())
+        .unwrap_or(false)
+}
+
 fn permission_pill(s: &State, compact: bool) -> El {
     let t = &s.theme;
-    row()
+    let caution = permission_caution(s);
+    let open = s.perm_open;
+    let mut chip = row()
         .key("permission-chip")
         .role("button")
         .label("Permission mode")
-        .expanded(s.perm_open)
+        .expanded(open)
         .on_press(|s: &mut State| s.pop(2))
         .focusable(true)
-        .h(36.0)
-        .px(10.0)
-        .gap(7.0)
-        .radius(10.0)
+        .h(32.0)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(6.0)
+        .radius(8.0)
         .center_y()
-        .fill(t.hover())
-        .hover(t.active())
-        .child(icon("shield", icons::SHIELD, 14.0, t.ok))
-        .child(if compact { el() } else { text(s.permission.clone()).font(theme::body_medium_13()).color(t.text) })
-        .child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted))
+        .fill(if caution { t.warn.alpha(0.16) } else if open { t.active() } else { t.hover() })
+        .hover(if caution { t.warn.alpha(0.16) } else { t.active() })
+        .child(icon("shield", icons::SHIELD, 14.0, if caution { t.warn } else { t.ok }))
+        .child(if compact { el() } else { text(s.permission.clone()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0) })
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }));
+    if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
+    chip
 }
 
 /// Steer / Follow-up: the two ways to speak while a run is going, outlined and joined. Inert when the
@@ -1258,30 +1392,61 @@ fn context_figure(s: &State) -> Option<El> {
         .child(text(format!("{:.0}%", data.percent().round())).font(theme::label()).color(data.ink(&s.theme))))
 }
 
-/// Send, or Stop while a run is going: a 40 px round button, the accent with an up arrow, or the danger
-/// ring with a square. It springs on press and leaves an ink ripple from the press point.
+/// Send, or Stop while a run is going: a 40 px round button, the accent with an up arrow, the
+/// danger wash with a square, or the disabled quiet face (muted glyph on the hover surface).
 fn send_button(s: &State) -> El {
     let t = &s.theme;
-    let btn = el()
-        .key("composer-send")
-        .role("button")
-        .label(if s.working { "Stop" } else { "Send" })
-        .focusable(true)
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .motion(theme::PRESS)
-        .press_scale(0.94)
-        .center();
     if s.working {
+        let status = s.session.as_ref().and_then(|sess| sess.value.get("status")).and_then(|v| v.as_str());
+        let stopping = status == Some("stopping");
+        let btn = el()
+            .key("composer-send")
+            .role("button")
+            .label("Stop the agent")
+            .disabled(stopping)
+            .focusable(!stopping)
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .motion(theme::PRESS)
+            .press_scale(0.94)
+            .center();
+        if stopping {
+            return btn
+                .fill(t.hover())
+                .hover(t.hover())
+                .child(icon("sending", icons::RAYS, 14.0, t.muted).looping(rune::LoopSpec::rotation(2.6)));
+        }
         let b = btn
-            .fill(t.danger.alpha(0.16))
-            .border(1.0, t.danger.alpha(0.6))
+            .fill(t.danger.alpha(0.30))
+            .hover(t.danger.alpha(0.40))
+            .border(1.0, t.danger.alpha(0.55))
             .on_press(|st: &mut State| st.stop_run())
-            .child(icon("stop", icons::STOP, 16.0, t.danger));
+            .child(icon("stop", icons::STOP, 14.0, t.danger));
         crate::ripple::on(b, "composer-send", 20.0, t.danger, 0.30)
     } else {
+        let value = crate::composer_send::image_only_text(&s.draft.text, &s.composer.refs);
+        let closed = s.session.as_ref().and_then(|sess| sess.value.get("status")).and_then(|v| v.as_str()) == Some("disposed");
+        let disabled = value.is_empty() || s.draft.text.len() > crate::composer_send::MAX_MESSAGE_CHARS || s.composer.sending || closed;
+        let btn = el()
+            .key("composer-send")
+            .role("button")
+            .label("Send")
+            .disabled(disabled)
+            .focusable(!disabled)
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .motion(theme::PRESS)
+            .press_scale(0.94)
+            .center();
+        if disabled {
+            return btn
+                .fill(t.hover())
+                .hover(t.hover())
+                .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.muted));
+        }
         let b = btn
             .fill(t.accent)
+            .hover(t.accent_hover)
             .on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
             .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
         crate::ripple::on(b, "composer-send", 20.0, t.accent_fg, 0.30)
@@ -1320,11 +1485,12 @@ mod tests {
         let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).unwrap_or_else(|| panic!("{key} has no layout"));
         // The wide measured group is about 330 px; at the phone tier, with the agent collapsed and the
         // model ellipsised, it must fit the card's padding box (390 - 2 * 20 dock inset - 2 * 16 card padding).
-        let inner = 390.0 - 2.0 * 20.0 - 2.0 * 16.0;
+        let (send, card) = (rect("composer-send"), rect("composer-card"));
+        // Card side padding is 14 px on the web after P09.
+        let inner = card[2] - 28.0;
         let group = rect("chip-group");
         assert!(group[2] <= inner, "chip group {} overflows the card's {} inner width", group[2], inner);
-        let (send, card) = (rect("composer-send"), rect("composer-card"));
-        assert!(send[0] >= card[0] + 16.0 && send[0] + send[2] <= card[0] + card[2] - 16.0, "send {:?} leaves the card {:?}", send, card);
+        assert!(send[0] >= card[0] + 14.0 && send[0] + send[2] <= card[0] + card[2] - 14.0, "send {:?} leaves the card {:?}", send, card);
         // The second row exists and carries permission and Send; the first row carries the group.
         let (bar, actions) = (rect("composer-bar"), rect("composer-actions-narrow"));
         assert!(actions[1] > bar[1], "the second row sits below the first: {:?} then {:?}", bar, actions);

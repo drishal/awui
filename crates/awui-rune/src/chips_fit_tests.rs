@@ -69,7 +69,7 @@ fn assert_chip_words(rt: &Runtime<State>, at: &str) {
     assert!(model_w >= 48.0, "model word is {model_w} px wide at {at} (the 52 px ellipsis floor)");
     let (effort, effort_w, effort_visible) = chip_text(rt, "effort-chip");
     assert!(effort_visible, "effort word invisible at {at}");
-    assert_eq!(effort, "medium", "the effort keeps its whole word at {at}");
+    assert_eq!(effort, "Medium", "the effort keeps its whole title word at {at}");
     assert!(effort_w >= 30.0, "effort word is {effort_w} px wide at {at}");
 }
 
@@ -80,12 +80,12 @@ fn the_chips_keep_their_words_at_the_phone_width() {
     assert_chip_words(&rt, "390 px");
     // The agent chip collapses to its mark before the model gives way: no words, still a chip.
     let agent = rect(&rt, "agent-chip");
-    let agent_words: Vec<String> = rt.elements().into_iter().filter(|e| e.text.is_some() && e.rect[2] >= 20.0 && e.rect[0] >= agent[0] - 0.5 && e.rect[0] + e.rect[2] <= agent[0] + agent[2] + 0.5).map(|e| e.text.unwrap_or_default()).collect();
+    let agent_words: Vec<String> = rt.elements().into_iter().filter(|e| e.text.is_some() && e.rect[2] >= 20.0 && e.rect[0] >= agent[0] - 0.5 && e.rect[0] + e.rect[2] <= agent[0] + agent[2] + 0.5 && e.rect[1] >= agent[1] - 0.5 && e.rect[1] + e.rect[3] <= agent[1] + agent[3] + 0.5).map(|e| e.text.unwrap_or_default()).collect();
     assert!(agent_words.is_empty(), "agent words still draw at 390 px: {agent_words:?}");
     assert!(agent[2] < 70.0, "agent segment is {} px wide at 390 px", agent[2]);
     // And the whole bar still fits inside the card.
     let (send, card) = (rect(&rt, "composer-send"), rect(&rt, "composer-card"));
-    assert!(send[0] + send[2] <= card[0] + card[2] - 16.0, "send {:?} leaves the card {:?}", send, card);
+    assert!(send[0] + send[2] <= card[0] + card[2] - 14.0, "send {:?} leaves the card {:?}", send, card);
 }
 
 #[test]

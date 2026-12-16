@@ -80,17 +80,23 @@ macro_rules! tokens {
             $(pub $name: Color,)*
             /// `--raise-mix`: how much of the text colour lifts a raised surface (0 light, 0.16 dark).
             pub raise_mix: f32,
+            /// `--hairline-mix`: how much of the text colour a hairline takes (22% light, 13% dark).
+            pub hairline_mix: f32,
+            /// How far `--card` mixes toward `--bg` (24% light so surface keeps 76%, 38% dark so it keeps 62%).
+            pub card_mix: f32,
+            /// Whether this is the light polarity (controls the glass specular and hairline steps).
+            pub light: bool,
         }
 
         impl Theme {
             /// awui's dark scheme (`:root[data-theme="dark"]`).
             pub fn dark() -> Theme {
-                Theme { $($name: hex_or($hex),)* raise_mix: 0.16 }
+                Theme { $($name: hex_or($hex),)* raise_mix: 0.16, hairline_mix: 0.13, card_mix: 0.38, light: false }
             }
 
             /// awui's light scheme (the `:root` base of `tokens.css`).
             pub fn light() -> Theme {
-                Theme { $($name: hex_or($light),)* raise_mix: 0.0 }
+                Theme { $($name: hex_or($light),)* raise_mix: 0.0, hairline_mix: 0.22, card_mix: 0.24, light: true }
             }
         }
     };
@@ -110,8 +116,10 @@ tokens! {
     accent_hover: "#a3c4ff" / "#2f5fcc",
     link: "#8ab6ff" / "#2f5fcc",
     danger: "#f87171" / "#c81e1e",
+    danger_hover: "#fca5a5" / "#a51818",
     warn: "#f7ad31" / "#b45309",
     ok: "#4ed17e" / "#15803d",
+    ok_hover: "#86efac" / "#116432",
     info: "#5ccfe6" / "#0e7490",
     thinking: "#b69cff" / "#6d4fc2",
     orange: "#fb923c" / "#c2410c",
@@ -177,8 +185,10 @@ impl Theme {
         pick("--accent-hover", &mut t.accent_hover);
         pick("--link", &mut t.link);
         pick("--danger", &mut t.danger);
+        pick("--danger-hover", &mut t.danger_hover);
         pick("--warn", &mut t.warn);
         pick("--ok", &mut t.ok);
+        pick("--ok-hover", &mut t.ok_hover);
         pick("--info", &mut t.info);
         pick("--thinking", &mut t.thinking);
         pick("--orange", &mut t.orange);
@@ -194,13 +204,15 @@ impl Theme {
     }
 
     /// A hairline: awui mixes `--text` at 13 % (`--hairline-mix`).
+    /// A hairline: awui mixes `--text` at `--hairline-mix` (13 % dark, 22 % light).
     pub fn hairline(&self) -> Color {
-        self.text.alpha(0.13)
+        self.text.alpha(self.hairline_mix)
     }
 
     /// A firmer edge: awui's `--hairline-strong` mixes `--text` at 21 %.
+    /// A firmer edge: awui's `--hairline-strong` mixes `--text` 8 points above `--hairline-mix`.
     pub fn hairline_strong(&self) -> Color {
-        self.text.alpha(0.21)
+        self.text.alpha((self.hairline_mix + 0.08).min(1.0))
     }
 
     /// A row's hover wash (`--hover`: `--text` at 6 % over what is under it).
@@ -214,8 +226,9 @@ impl Theme {
     }
 
     /// An in-page card: 62 % of the surface over the page (`--card`).
+    /// An in-page card: `--card-mix` of the surface over the page (62 % dark, 76 % light).
     pub fn card(&self) -> Color {
-        srgb_mix(self.surface, self.bg, 0.38)
+        srgb_mix(self.surface, self.bg, self.card_mix)
     }
 
     /// A code panel's fill (`--code-bg`: 45 % of `--surface-2` over the page).
@@ -231,6 +244,27 @@ impl Theme {
     /// The raised surface a card or a dock sits on (`--raised`: `--text` at 16 % over the surface).
     pub fn raised(&self) -> Color {
         srgb_mix(self.surface, self.text, self.raise_mix)
+    }
+
+    /// The top-edge specular of a glass surface (`--glass-specular`): white at 45 % light, 7 % dark.
+    pub fn glass_rim_top(&self) -> Color {
+        Color::WHITE.alpha(if self.light { 0.45 } else { 0.07 })
+    }
+
+    /// The leading-edge specular of a glass rim (`--glass-rim-lead`: 30 % of the top in light, 50 % dark).
+    pub fn glass_rim_lead(&self) -> Color {
+        let top = if self.light { 0.45 } else { 0.07 };
+        Color::WHITE.alpha(top * if self.light { 0.30 } else { 0.50 })
+    }
+
+    /// The near layer of `--shadow-float` (black at 20 % light, 40 % dark).
+    pub fn shadow_near(&self) -> Color {
+        Color::p3(0.0, 0.0, 0.0).alpha(if self.light { 0.2 } else { 0.4 })
+    }
+
+    /// The far layer of `--shadow-float` (black at 28 % light, 56 % dark).
+    pub fn shadow_far(&self) -> Color {
+        Color::p3(0.0, 0.0, 0.0).alpha(if self.light { 0.28 } else { 0.56 })
     }
 
     /// The glass dock's face (`--dock-face`: 70 % of the raised surface over a card).
@@ -290,6 +324,14 @@ pub fn mono_small() -> TextStyle {
 /// A composer chip's label: 13 at the medium weight.
 pub fn body_medium_13() -> TextStyle {
     TextStyle::new(13.0, 500.0).lh(18.0)
+}
+/// A composer pill trigger (the web's `.pill-trigger`): 13 at 500 on the 1.5 line.
+pub fn pill_label() -> TextStyle {
+    TextStyle::new(13.0, 500.0).lh(19.5)
+}
+/// The joined pill's model or level trigger (the web's `.composer-pill-settings .pill-trigger`): 12.5 at 500.
+pub fn pill_small_label() -> TextStyle {
+    TextStyle::new(12.5, 500.0).lh(18.75)
 }
 /// A mono target in a call row (`.tool-target`: 12.5 at 550) and the quieter mono of what was only looked at.
 pub fn mono_target() -> TextStyle {
@@ -377,5 +419,41 @@ mod server_tests {
     fn no_scheme_leaves_the_built_in_alone() {
         let t = Theme::light().with_server(&awui_client::ServerTheme::default());
         assert_eq!(t.bg, Theme::light().bg);
+    }
+
+    #[test]
+    fn scheme_derived_mixes_match_tokens_css() {
+        let dark = Theme::dark();
+        assert!((dark.hairline().a - 0.13).abs() < 1e-6, "dark hairline 13%");
+        assert!((dark.hairline_strong().a - 0.21).abs() < 1e-6, "dark strong 21%");
+        assert_eq!(dark.card(), srgb_mix(dark.surface, dark.bg, 0.38), "dark card 62% surface");
+        let light = Theme::light();
+        assert!((light.hairline().a - 0.22).abs() < 1e-6, "light hairline 22%");
+        assert!((light.hairline_strong().a - 0.30).abs() < 1e-6, "light strong 30%");
+        assert_eq!(light.card(), srgb_mix(light.surface, light.bg, 0.24), "light card 76% surface");
+        assert!((dark.glass_rim_top().a - 0.07).abs() < 1e-6 && (dark.glass_rim_lead().a - 0.035).abs() < 1e-6, "dark glass rim 7%/3.5%");
+        assert!((light.glass_rim_top().a - 0.45).abs() < 1e-6 && (light.glass_rim_lead().a - 0.135).abs() < 1e-6, "light glass rim 45%/13.5%");
+    }
+
+    #[test]
+    fn base16_polarity_picks_the_scheme_mixes() {
+        let light_scheme = awui_client::ServerTheme {
+            source: "library".into(), polarity: Some("light".into()),
+            vars: [("--bg", "#101010"), ("--surface", "#202020"), ("--text", "#eeeeee")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
+        };
+        let light = Theme::dark().with_server(&light_scheme);
+        assert_eq!(light.bg, hex("#101010").unwrap());
+        assert!((light.hairline().a - 0.22).abs() < 1e-6, "a light base16 scheme keeps the light hairline");
+        assert_eq!(light.card(), srgb_mix(light.surface, light.bg, 0.24), "a light base16 scheme keeps the 76% card");
+        let dark_scheme = awui_client::ServerTheme {
+            source: "library".into(), polarity: Some("dark".into()),
+            vars: [("--bg", "#101010"), ("--surface", "#202020"), ("--text", "#eeeeee")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
+        };
+        let dark = Theme::light().with_server(&dark_scheme);
+        assert_eq!(dark.bg, hex("#101010").unwrap());
+        assert!((dark.hairline().a - 0.13).abs() < 1e-6, "a dark base16 scheme keeps the dark hairline");
+        assert_eq!(dark.card(), srgb_mix(dark.surface, dark.bg, 0.38), "a dark base16 scheme keeps the 62% card");
     }
 }

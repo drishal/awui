@@ -166,7 +166,7 @@ fn hero_wash(t: &Theme) -> El {
 /// One hero example. The button only fills the draft; nothing spawns until the separate Send button.
 fn example(t: &Theme, at: usize, example: String) -> El {
     let pressed = example.clone();
-    el().key(format!("start-example-{at}")).role("button").label(example.clone()).focusable(true).h(42.0).px(14.0).radius(10.0).center_y().fill(t.surface).border(1.0, t.hairline()).shadow(2.0, 7.0, t.bg.alpha(0.22)).hover(t.active()).on_press(move |s: &mut State| { s.draft = TextEdit::new(&pressed); s.draft.focused = true; }).child(text(example).font(theme::small()).color(t.text_2))
+    el().key(format!("start-example-{at}")).role("button").label(example.clone()).focusable(true).h(42.0).px(14.0).radius(10.0).center_y().fill(t.surface).border(1.0, t.hairline()).shadow(2.0, 7.0, t.bg.alpha(0.22)).hover(t.active()).on_press(move |s: &mut State| { s.draft = TextEdit::new(&pressed); s.draft.focused = true; }).child(text(example).font(theme::body_medium_13()).color(t.text_2))
 }
 
 fn start_font(width: f32) -> f32 { (width / 960.0).clamp(0.72, 1.0) }
@@ -174,7 +174,70 @@ fn start_text_style(width: f32, base: f32, weight: f32) -> TextStyle {
     TextStyle::new(base * start_font(width), weight).lh((base * 1.34 * start_font(width)).round())
 }
 
+/// Whether the start screen's harness offers a model list for the joined pill.
+fn start_shows_model(s: &State) -> bool {
+    s.start.harnesses.iter().find(|h| h.id == s.start.harness).is_some_and(|h| h.capabilities.supports_model_selection) && !s.start.catalog.models.is_empty()
+}
+
+/// The joined composer pill (.composer-pill): the harness chip leads and the model settings follow with
+/// no seam. The wrapper clips the outer corners; the inner edges stay square so the two controls read as
+/// one object, the harness keeping its hue on hover and the model taking the active face.
+fn start_pill(s: &State) -> El {
+    let t = &s.theme;
+    let shows_model = start_shows_model(s);
+    let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
+    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(380.0) } else { 380.0 };
+    let mut group = row().key("start-pill").h(32.0).min_w(0.0).max_w(cap).radius(8.0).clip_rounded(8.0).shrink();
+    group = group.child(harness_chip(s));
+    if shows_model {
+        let settings = row().key("start-pill-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(start_model_chip(s));
+        group = group.child(settings);
+    }
+    group
+}
+
+/// The model half of the start pill (.composer-pill-settings .pill-trigger): 12.5 / 500 on the shared
+/// face, the first-child 10 px leading inset, no fill of its own and its own chevron.
+fn start_model_chip(s: &State) -> El {
+    let t = &s.theme;
+    let open = s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model);
+    let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), (!s.start.thinking.is_empty()).then_some(s.start.thinking.as_str()), "Default model"), s.start.loading);
+    let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
+    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(200.0) } else { 200.0 };
+    row()
+        .key("start-model")
+        .role("button")
+        .label(words.clone())
+        .focusable(true)
+        .expanded(open)
+        .h(32.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(6.0)
+        .shrink()
+        .min_w(0.0)
+        .max_w(cap)
+        .center_y()
+        .fill(if open { t.active() } else { Color::TRANSPARENT })
+        .hover(t.active())
+        .on_press(|s: &mut State| {
+            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
+        })
+        .on_key(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            // Type-ahead on the model chip: a letter opens the picker already searched (ModelPicker's trigger).
+            if s.picker.is_some() { return false; }
+            match k.key {
+                rune::Key::Text(ref c) if c.chars().all(char::is_alphanumeric) && !k.mods.ctrl && !k.mods.cmd && !k.mods.alt => { s.open_model_picker(c); true }
+                _ => false,
+            }
+        })
+        .child(text(words).font(theme::pill_small_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
+}
+
+/// A lone start pill (the role chooser): 32 px high, the web's .pill-trigger insets and medium 13 type.
 fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) -> El {
+    let t = &s.theme;
     let open = s.start.menu.as_deref() == Some(menu)
         || (menu == "model" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model))
         || (menu == "role" && s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent));
@@ -185,32 +248,50 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
     } else { label.clone() };
     let shown = if menu == "model" { &model_words } else { &label };
     // The cap never exceeds the controls row itself (the card width less Send and its gaps, floored
-    // like the row's own cap): at phone widths a fixed 170 would paint past the row's right edge.
+    // like the row's own cap): at phone widths a fixed 230 would paint past the row's right edge.
     let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
-    pill(format!("start-{key}"), shown, shown, true, open, &s.theme).max_w(if card_w < 640.0 { ((card_w - 88.0).max(160.0)).min(170.0) } else { 320.0 }).on_press(move |s: &mut State| {
-        if menu_owned == "model" {
-            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
-            return;
-        }
-        if menu_owned == "role" {
-            if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
-            return;
-        }
-        s.start.menu = if s.start.menu.as_deref() == Some(menu_owned.as_str()) { None } else { Some(menu_owned.clone()) };
-        s.close_pops();
-    }).on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
-        // Type-ahead on the model chip: a letter opens the picker already searched (ModelPicker's trigger).
-        if menu_key != "model" || s.picker.is_some() { return false; }
-        match k.key {
-            rune::Key::Text(ref c) if c.chars().all(char::is_alphanumeric) && !k.mods.ctrl && !k.mods.cmd && !k.mods.alt => { s.open_model_picker(c); true }
-            _ => false,
-        }
-    })
+    row()
+        .key(format!("start-{key}"))
+        .role("button")
+        .label(shown.clone())
+        .focusable(true)
+        .expanded(open)
+        .h(32.0)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if open { t.active() } else { t.hover() })
+        .hover(t.active())
+        .max_w(if card_w < 640.0 { (card_w - 88.0).max(160.0).min(230.0) } else { 230.0 })
+        .on_press(move |s: &mut State| {
+            if menu_owned == "model" {
+                if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Model) { crate::picker_ui::close(s); } else { s.open_model_picker(""); }
+                return;
+            }
+            if menu_owned == "role" {
+                if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent) { crate::picker_ui::close(s); } else { s.open_agent_picker(); }
+                return;
+            }
+            s.start.menu = if s.start.menu.as_deref() == Some(menu_owned.as_str()) { None } else { Some(menu_owned.clone()) };
+            s.close_pops();
+        })
+        .on_key(move |s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            if menu_key != "model" || s.picker.is_some() { return false; }
+            match k.key {
+                rune::Key::Text(ref c) if c.chars().all(char::is_alphanumeric) && !k.mods.ctrl && !k.mods.cmd && !k.mods.alt => { s.open_model_picker(c); true }
+                _ => false,
+            }
+        })
+        .child(text(shown).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
 }
 
-/// The harness chip (`HarnessMenu`'s chip): the agent's own mark in its hue, its name, then a chevron. A
+/// The harness chip (HarnessMenu's chip): the agent's own mark in its hue, its name, then a chevron. A
 /// harness with no mark (an ACP agent) wears its initial in the same 16 px tile. Opening it tints the face
-/// with the same hue, so the choice reads as the agent's, not as a generic pill.
+/// with the same hue, so the choice reads as the agent's, not as a generic pill. Joined to the model it
+/// keeps the left outer corners (the wrapper clips them) and its 10/8 leading/trailing insets.
 fn harness_chip(s: &State) -> El {
     let t = &s.theme;
     let harness = s.start.harnesses.iter().find(|h| h.id == s.start.harness);
@@ -222,6 +303,7 @@ fn harness_chip(s: &State) -> El {
         Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink, "start-agent-mark"),
         None => crate::start_extras_ui::fallback_mark_el(16.0, ink, "start-agent-mark"),
     };
+    let tint = theme::srgb_mix(t.active(), hue, 0.17);
     row()
         .key("start-agent")
         .role("button")
@@ -229,17 +311,50 @@ fn harness_chip(s: &State) -> El {
         .focusable(true)
         .expanded(open)
         .h(32.0)
-        .px(8.0)
+        .pl(10.0)
+        .pr(8.0)
         .gap(7.0)
-        .radius(8.0)
+        .shrink()
+        .min_w(0.0)
+        .max_w(180.0)
         .center_y()
-        .fill(if open { theme::srgb_mix(t.active(), hue, 0.15) } else { t.hover() })
-        .hover(theme::srgb_mix(t.active(), hue, 0.15))
-        .max_w({ let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0); if card_w < 640.0 { ((card_w - 88.0).max(160.0)).min(170.0) } else { 320.0 } })
+        .fill(if open { tint } else { t.hover() })
+        .hover(tint)
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("agent")).then(|| "agent".into()); s.close_pops(); })
         .child(mark)
-        .child(text(name).font(theme::small()).color(t.text).truncate().min_w(0.0).max_w(200.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
+        .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
+}
+
+/// The start permission chip (.pill-trigger + permission mark): the shield reads guarded (green) or
+/// cautious (warn wash and edge), then the mode word and its own chevron.
+fn start_permission_chip(s: &State) -> El {
+    let t = &s.theme;
+    let open = s.start.menu.as_deref() == Some("permission");
+    let caution = s.start.permission.as_deref().and_then(|id| s.start.catalog.permission_modes.iter().find(|m| m.id == id)).and_then(|m| m.caution).unwrap_or(false);
+    let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
+    let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(230.0) } else { 230.0 };
+    let mut chip = row()
+        .key("start-permission")
+        .role("button")
+        .label(s.start_permission_label())
+        .focusable(true)
+        .expanded(open)
+        .h(32.0)
+        .pl(12.0)
+        .pr(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .max_w(cap)
+        .fill(if caution { t.warn.alpha(0.16) } else if open { t.active() } else { t.hover() })
+        .hover(if caution { t.warn.alpha(0.16) } else { t.active() })
+        .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("permission")).then(|| "permission".into()); s.close_pops(); })
+        .child(icon("shield", icons::SHIELD, 14.0, if caution { t.warn } else { t.ok }))
+        .child(text(s.start_permission_label()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }));
+    if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
+    chip
 }
 
 /// One harness row (`HarnessMenu`'s option): its mark in its hue, its name, the reason it cannot be picked or
@@ -371,7 +486,7 @@ fn folder_chip(s: &State) -> El {
         Some(workspace) => crate::project_icon_ui::badge_el(s, Some(&workspace.id), &workspace.name, 16.0, 4.0, theme::monogram()),
         None => icon("folder", icons::FOLDER, 13.0, t.accent),
     };
-    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::small()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }));
     if open { chip = chip.fill(t.active()); }
     chip
 }
@@ -379,25 +494,43 @@ fn folder_chip(s: &State) -> El {
 /// The first prompt box and its configuration. A 20 px radius echoes the browser's composer face.
 pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
-    let input = rune_kit::TextInput::new(&s.draft)
+    let phone = crate::ui::narrow();
+    let text_kit = crate::composer_ui::text_kit(s);
+    let input = rune_kit::TextArea::new(&s.draft)
         .label("Message")
         .plain()
         .width(None)
+        .rows(2)
+        .auto_grow(2, 12)
+        .max_height(252.0)
+        .wrap_anywhere()
         .placeholder(format!("Ask {} to…", s.start_harness_name()))
         .on_edit(|s: &mut State| &mut s.draft)
         .on_submit(|s: &mut State, tx: &mut rune::Tx| { s.submit_start(); launch_first_prompt(s, tx); })
+        .on_focus_change(|s: &mut State, focused, _tx| s.draft.focused = focused)
         .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _tx| crate::composer_images::handle_start_paste(s, content))
-        .build(&s.kit)
-        .key("composer-input");
+        .build(&text_kit)
+        .key("composer-input")
+        .px(2.0)
+        .py(4.0);
     let mut blocked = start_send_blocked(&setup(s));
     if s.start.busy { blocked = Some("Starting the chat…".into()); }
-    let mut send = el().key("composer-send").role("button").label(if s.start.busy { "Starting chat" } else { "Send" }).focusable(true).size(40.0, 40.0).radius(20.0).center().motion(theme::PRESS).press_scale(0.94).opacity(if blocked.is_some() { 0.45 } else { 1.0 }).on_press(|s: &mut State, tx: &mut rune::Tx| { if !s.start.busy { s.submit_start(); launch_first_prompt(s, tx); } }).child(if s.start.busy { icon("sending", icons::RAYS, 16.0, t.accent_fg).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg) });
-    send = crate::ripple::on(send.fill(t.accent), "composer-send", 20.0, t.accent_fg, 0.30);
+    let disabled = blocked.is_some();
+    let (fill, ink, hover) = if disabled { (t.hover(), t.muted, t.hover()) } else { (t.accent, t.accent_fg, t.accent_hover) };
+    let mut send = el().key("composer-send").role("button").label("Send").disabled(disabled).focusable(!disabled).size(if phone { 44.0 } else { 40.0 }, if phone { 44.0 } else { 40.0 }).radius(if phone { 22.0 } else { 20.0 }).center().motion(theme::PRESS).press_scale(0.94).fill(fill).hover(hover)
+        .child(if s.start.busy { icon("sending", icons::RAYS, 16.0, ink).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, ink) });
+    if !disabled {
+        send = send.on_press(|s: &mut State, tx: &mut rune::Tx| { if !s.start.busy { s.submit_start(); launch_first_prompt(s, tx); } });
+        send = crate::ripple::on(send, "composer-send", if phone { 22.0 } else { 20.0 }, t.accent_fg, 0.30);
+    }
     let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
     // Content-sized, capped at the card's inner width less the send button and its gaps: the spacer beside
     // it is the row's only grow, so the chips keep one row while they fit (the web's bar) and wrap under
     // it only when the card is too narrow for them all.
-    let mut controls = row().key("start-controls").gap(4.0).min_w(0.0).max_w((width - 88.0).max(160.0)).items_start().flex_wrap();
+    // A phone's settings own the whole second row (composer-controls flex 0 0 100%);
+    // on the desk they stay content-sized beside the grown spacer and Send.
+    let mut controls = row().key("start-controls").gap(6.0).min_w(0.0).items_start().flex_wrap();
+    if phone { controls = controls.w_full().center_y(); } else { controls = controls.max_w((width - 88.0).max(160.0)); }
     // Where the chat starts leads the row once any computer is linked (G7): this computer or a linked one.
     controls = controls.children(crate::remote_ui::target_chip(s));
     // The web's start bar leads with the same Attach-images button a chat's composer has, and refuses it at
@@ -406,15 +539,31 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if !s.start.catalog.agents.is_empty() {
         controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
     }
-    controls = controls.child(harness_chip(s));
-    if s.start.harnesses.iter().find(|h| h.id == s.start.harness).is_some_and(|h| h.capabilities.supports_model_selection) && !s.start.catalog.models.is_empty() {
-        controls = controls.child(start_choice(s, "model", s.start.model_name.clone(), "model", t.muted));
-    }
+    controls = controls.child(start_pill(s));
     if !s.start.catalog.permission_modes.is_empty() {
-        controls = controls.child(start_choice(s, "permission", s.start_permission_label(), "permission", t.text));
+        controls = controls.child(start_permission_chip(s));
     }
     if s.start_project_scoped() { controls = controls.child(folder_chip(s)); }
-    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(8.0).px(16.0).pt(14.0).pb(10.0).radius(20.0).fill(t.dock()).border(1.0, if s.draft.focused { t.accent.alpha(0.32) } else { t.hairline() }).shadow(10.0, 30.0, t.bg.alpha(0.50)).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside).child(input).child(row().w_full().min_h(40.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)).child(menus(s, layer));
+    let focused = s.composer_focus || s.draft.focused;
+    // The phone card keeps the web's 8px 8px 6px 12px insets once Rune's own 1px border
+    // is counted, so the field starts at 20px and the chips wrap at the same 354px.
+    let (pad_l, pad_r, pad_t, pad_b) = if phone {
+        (12.0, 8.0, 8.0, 6.0)
+    } else if crate::appearance_ui::compact(s) {
+        (14.0, 14.0, 8.0, 7.0)
+    } else {
+        (14.0, 14.0, 12.0, 10.0)
+    };
+    let bar = if phone {
+        // Rune has no CSS order: draw Send first here. The web's phone bar pins it top right
+        // over a 44px touch target and lets the settings take the whole row underneath.
+        col().key("start-bar").w_full().mt(2.0).gap(6.0)
+            .child(row().w_full().h(44.0).justify_end().child(send))
+            .child(controls)
+    } else {
+        row().w_full().min_h(40.0).mt(6.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)
+    };
+    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(0.0).pl(pad_l).pr(pad_r).pt(pad_t).pb(pad_b).radius(20.0).fill(t.dock()).border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() }).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside).child(input).child(bar).child(menus(s, layer));
     if let Some(chips) = crate::composer_images::composer_chips(s) {
         card = card.child(chips);
     }
@@ -424,7 +573,8 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if s.composer.dragging {
         card = card.child(el().key("start-drop").absolute(0.0, 0.0).w_full().h_full().radius(20.0).center().fill(t.card().alpha(0.88)).child(text("Drop images to attach them").font(theme::small()).color(t.accent)));
     }
-    card
+    card = card.on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| s.composer_focus = within);
+    crate::ui::composer_surface(crate::ui::glass_rim(card, t), t, focused)
 }
 
 /// The complete no-chat screen: it replaces the demo's in-conversation placeholder, never sits inside the dock.
@@ -432,7 +582,12 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     let title = start_heading(&setup(s));
     let width = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(ui_col(s));
-    let display = start_text_style(width, 40.0, 600.0);
+    let phone = crate::ui::narrow();
+    // The web's phone hero fixes the display at 20/30 (responsive.css) and keeps the sentence's
+    // own 13.5/20.25; the desk still scales both with the column. A scaled 28px title rewraps the
+    // same words into two lines on a phone, which is the gap this branch closes.
+    let display = if phone { TextStyle::new(20.0, 600.0).lh(30.0) } else { start_text_style(width, 40.0, 600.0) };
+    let sub_style = if phone { TextStyle::new(13.5, 400.0).lh(20.25) } else { start_text_style(width, 13.5, 400.0) };
     let mut title_row = row().w_full().justify_center().items_center().flex_wrap();
     title_row = title_row.child(text(title.before.clone()).font(display).color(t.text).wrap());
     if let Some(project) = title.project {
@@ -442,18 +597,45 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
     if title.before.is_empty() {
         title_row = title_row.child(text(title.title.clone()).font(display).color(t.text).truncate());
     }
-    let mut head = col().key("start-heading").w_full().gap(8.0).items_center().child(title_row);
     let subtitle = if s.start_read_only() { "It reads, searches, and computes — it never edits your files." } else if s.start.workspace.is_some() { "It runs with its normal tools, as you, in this folder." } else { "Choose the folder it should work in." };
-    head = head.child(text(subtitle).font(start_text_style(width, 13.5, 400.0)).color(t.text_2));
+    let sub = text(subtitle).font(sub_style).color(t.text_2);
     let examples_row = row().key("start-examples").w_full().gap(10.0).justify_center().items_center().flex_wrap().children(awui_view::start_screen::start_examples(Some(&s.start.harness)).into_iter().enumerate().map(|(i, e)| example(t, i, e)));
-    col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(
-        col().key("start-inner").w_full().max_w(ui_col(s)).px(16.0).gap(15.0).items_center().justify_center()
-
-            .child(el().w_full().h(56.0).center().child(el().key("start-mark-stage").size(420.0, 280.0).child(hero_wash(t)).child(hero_grid(s).absolute(66.0, -4.0)).child(chevron_mark(t).absolute(182.0, 112.0))))
-            .child(head)
-            .child(examples_row)
+    let mut inner = col().key("start-inner").w_full().max_w(ui_col(s)).px(if phone { 8.0 } else { 16.0 }).gap(if phone { 0.0 } else { 15.0 }).items_center().justify_center().grow(if phone { 1.0 } else { 0.0 }).min_h(if phone { 0.0 } else { 0.0 });
+    if phone {
+        // The web's `.hero-inner` puts `margin-top: auto` on its first child and its composer:
+        // two equal shares of the free height, one above the mark and one above the box. The
+        // mark's wash and grid are absolutely behind a 56px box, so only 56px takes part in the
+        // split. The 30px top and 8px bottom convert Rune's 44px header into the web's 50px one
+        // plus the hero's 24px top padding and the composer's 8px floor inset.
+        let window_w = crate::ui::window_width();
+        let stage_w = (window_w * 0.92).min(420.0);
+        let mark = el().w_full().pb(16.0).child(
+            el().w_full().h(56.0).center().child(
+                el().key("start-mark-stage").size(stage_w, 280.0)
+                    .child(hero_wash(t).w(stage_w))
+                    .child(hero_grid(s).absolute((stage_w - awui_view::hero_grid::SHEET_SIZE as f32) * 0.5, -4.0))
+                    .child(chevron_mark(t).absolute((stage_w - 56.0) * 0.5, 112.0)),
+            ),
+        );
+        inner = inner
+            .justify_start()
+            .child(el().grow(1.0))
+            .child(mark)
+            .child(title_row.key("start-heading").px(8.0).pb(8.0))
+            .child(el().w_full().px(8.0).center().pb(18.0).child(sub.max_w(312.0)))
+            .child(examples_row.px(8.0).pb(16.0))
+            .child(el().grow(1.0))
+            .child(el().h(4.0))
             .child(composer(s, layer))
-    ).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
+            .pb(8.0);
+        col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().pt(30.0).child(inner)
+    } else {
+        let mut head = col().key("start-heading").w_full().gap(8.0).items_center().child(title_row).child(sub);
+        let mark = el().w_full().h(56.0).center().child(el().key("start-mark-stage").size(420.0, 280.0).child(hero_wash(t)).child(hero_grid(s).absolute(66.0, -4.0)).child(chevron_mark(t).absolute(182.0, 112.0)));
+        inner = inner.child(mark).child(head).child(examples_row).child(composer(s, layer));
+        col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(inner)
+    }
+    .transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
 }
 
 fn ui_col(s: &State) -> f32 { crate::ui::chat_col(s) + 8.0 }
@@ -940,7 +1122,7 @@ fn fixtures_allowed(live: bool) -> bool { !live }
 
 fn fixture_catalog() -> awui_client::ModelCatalog {
     awui_client::ModelCatalog {
-        models: vec![awui_client::ModelInfo { key: "pi/deepseek-v4.1-flash".into(), provider: "pi".into(), id: "deepseek-v4.1-flash".into(), name: "DeepSeek V4.1 Flash".into(), provider_name: Some("Pi".into()), reasoning: Some(true), vision: Some(true), levels: vec![], favorite: None, custom: None }],
+        models: vec![awui_client::ModelInfo { key: "pi/deepseek-v4.1-flash".into(), provider: "pi".into(), id: "deepseek-v4.1-flash".into(), name: "DeepSeek V4.1 Flash".into(), provider_name: None, reasoning: Some(true), vision: Some(true), levels: vec![], favorite: None, custom: None }],
         default_model: Some(awui_client::DefaultModel { model: "pi/deepseek-v4.1-flash".into(), thinking_level: Some("medium".into()) }),
         thinking_levels: vec!["low".into(), "medium".into(), "high".into()],
         agents: vec![],
@@ -1072,11 +1254,12 @@ mod tests {
         rt.frame(0.0);
         let attach = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-attach")).expect("the attach button is drawn");
         assert_eq!(attach.label.as_deref(), Some("Attach images"));
-        assert_eq!((attach.rect[2], attach.rect[3]), (28.0, 28.0), "it is the composer's own icon button");
+        assert_eq!((attach.rect[2], attach.rect[3]), (32.0, 32.0), "it is the composer's own 32 px icon button");
         rt.settle_all();
         rt.frame(0.0);
-        let send_opacity = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-send")).expect("the send button").opacity;
-        assert!(send_opacity(&rt) < 0.5, "an empty start cannot send");
+        let send = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-send")).expect("the send button");
+        assert!(send(&rt).disabled && !send(&rt).focusable, "an empty start cannot send");
+        assert_eq!(send(&rt).fill, rt.state.theme.hover(), "disabled Send uses the web's hover surface");
 
         rt.update(|s, _| crate::composer_images::add_image_from_bytes(s, "image/png", b"png-bytes", Some(4.0), Some(2.0)));
         rt.frame(0.0);

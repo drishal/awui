@@ -15,5 +15,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .child(text(if output.is_empty() { "No output yet".into() } else { format!("{} lines", output.split('\n').count()) }).font(theme::small()).color(s.theme.muted).grow(1.0))
         .child(crate::chat_ui::copy_text_button(s, format!("full-output-copy-{id}"), "Copy", "Copied", output.clone())));
     body = body.child(text(if output.is_empty() { " ".into() } else { output }).key("full-output-text").font(theme::mono()).color(s.theme.text_2).wrap());
-    Some(crate::dialog::shell(s, "output-full", &format!("Output · {title}"), (window.0 * 0.78).clamp(640.0, window.0 - 24.0), window, |s| s.output_full = None, body))
+    let max = (window.0 - 24.0).max(0.0);
+    let width = (window.0 * 0.78).clamp(max.min(640.0), max);
+    let trigger = format!("output-open-{id}");
+    Some(crate::dialog::shell(s, "output-full", &format!("Output · {title}"), width, window, |s| s.output_full = None, body).focus_return(trigger))
 }

@@ -446,7 +446,7 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     // At phone widths the stack takes the composer card's own edges, so the two columns line up.
     let composer = if phone { rune::memo::layout_with("composer-card", |r| (r[0], r[2])) } else { None };
     let width = match (pane, composer) {
-        (Some((_, pw)), Some((_, cw))) if phone => cw.min((pw - 24.0).max(0.0)),
+        (Some((_, pw)), Some((_, cw))) if phone => cw.min((pw - 16.0).max(0.0)),
         (Some((_, pw)), None) if phone => 420.0f32.min((pw - 32.0).max(0.0)),
         (Some((_, pw)), _) => WIDTH.min((pw - 24.0).max(0.0)),
         (None, _) => WIDTH,

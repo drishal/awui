@@ -429,6 +429,7 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         .pt(96.0)
         .items_center()
         .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.30))
+        .backdrop_blur(6.0)
         .on_press(|s: &mut State| close(s))
         .child(card)
 }

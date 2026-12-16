@@ -436,11 +436,11 @@ fn list_enabled(s: &State, key: &str, edit: &TextEdit, label: &str, placeholder:
 fn probe_control(s: &State) -> El {
     let t = &s.theme;
     let st = &s.settings;
-    let mut button = Button::new(if st.probing { "Testing…" } else { "Test" }).variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small);
+    let mut button = crate::ui::small_action(t, "probe-button", if st.probing { "Testing…" } else { "Test" }, crate::ui::SmallTone::Neutral, !st.probing, None);
     if !st.probing {
         button = button.on_press(|s: &mut State| s.test_normalizer());
     }
-    let mut out = col().key("probe").w_full().gap(6.0).child(row().child(button.build(&s.kit).key("probe-button")));
+    let mut out = col().key("probe").w_full().gap(6.0).child(row().child(button));
     // The web's line opens with ✓ or ✗; the embedded mono face has neither, so the mark is drawn as an icon.
     let mut lines: Vec<(Option<(Glyph, Color)>, String, Color)> = Vec::new();
     match &st.probe {
@@ -675,7 +675,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                 "pair".into(),
                 "Other devices",
                 "Open awui on a phone by scanning a code.",
-                Button::new("Pair phone").variant(ButtonVariant::Neutral).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| crate::pair_phone_ui::open(s)).build(&s.kit).key("pair-button"),
+                crate::ui::small_action(t, "pair-button", "Pair phone", crate::ui::SmallTone::Neutral, true, None).on_press(|s: &mut State| crate::pair_phone_ui::open(s)),
                 false,
             )];
             // Notifications carries its status words and, while on, the test button beside the switch.
@@ -683,14 +683,10 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             let mut notify_control = rune::row().key("notify-control").gap(8.0).center_y();
             if notify_on {
                 notify_control = notify_control.child(
-                    Button::new("Send a test")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(rune_kit::ControlSize::Small)
+                    crate::ui::small_action(t, "notify-test", "Send a test", crate::ui::SmallTone::Ghost, true, None)
                         .on_press(|_s: &mut State| {
                             crate::desktop::notify(vec![("awui".to_string(), "Test notification".to_string())]);
-                        })
-                        .build(&s.kit)
-                        .key("notify-test"),
+                        }),
                 );
             }
             notify_control = notify_control.child(switch(s, "notify", "Notifications"));
@@ -1179,14 +1175,25 @@ fn save_bar(s: &State, compact: bool) -> El {
             (String::new(), t.muted)
         };
         let live = awui.snapshot.is_some() && !awui.busy;
-        let mut add = Button::new("Add provider").variant(ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small).leading(icon("plus", icons::PLUS, 12.0, t.text_2));
+        let mut add = crate::ui::small_action(t, "awui-bar-add", "Add provider", crate::ui::SmallTone::Ghost, live, Some(icons::PLUS));
         if live {
             add = add.on_press(|s: &mut State| s.settings.awui.add_provider());
         }
-        let mut save = Button::new(if awui.busy { "Saving" } else { "Save providers" }).variant(ButtonVariant::Contrast);
-        if live {
+        let failed = awui.error.is_some();
+        let saved = awui.saved && !awui.busy && !failed;
+        let save_tone = if failed { crate::ui::SmallTone::Failed } else if saved { crate::ui::SmallTone::Saved } else { crate::ui::SmallTone::Primary };
+        let save_label = if awui.busy { "Saving…" } else if failed { "Couldn't save" } else if saved { "Saved" } else { "Save" };
+        let save_lead = if saved { Some(icons::CHECK) } else { None };
+        let save_clickable = live && !saved;
+        let save_enabled = live || awui.busy || saved || failed;
+        let mut save = crate::ui::small_action(t, "awui-bar-save", save_label, save_tone, save_enabled, save_lead).w(109.0);
+        if save_clickable {
             save = save.on_press(|s: &mut State| s.save_awui_settings());
+        } else if awui.busy || saved {
+            save = save.aria_disabled(true);
         }
+        let add = if live { crate::ripple::on(add, "awui-bar-add", 8.0, t.text, 0.12) } else { add };
+        let save = if save_clickable { crate::ripple::on(save, "awui-bar-save", 8.0, t.bg, 0.20) } else { save };
         return row()
             .key("settings-save")
             .w_full()
@@ -1196,8 +1203,8 @@ fn save_bar(s: &State, compact: bool) -> El {
             .center_y()
             .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
             .child(el().grow(1.0))
-            .child(crate::ripple::on(add.build(&s.kit).key("awui-bar-add").opacity(if live { 1.0 } else { 0.45 }), "awui-bar-add", 8.0, t.text, 0.12))
-            .child(crate::ripple::on(save.build(&s.kit).key("awui-bar-save").opacity(if live { 1.0 } else { 0.45 }), "awui-bar-save", 8.0, t.inverse_fg, 0.20));
+            .child(add)
+            .child(save);
     }
     let dirty = st.dirty();
     let blocked = st.issue();
@@ -1223,6 +1230,33 @@ fn save_bar(s: &State, compact: bool) -> El {
         ("Changes apply when you save.".to_string(), t.muted)
     };
     let ready = editable && dirty && !st.saving && blocked.is_none();
+    let discard_enabled = editable && dirty && !st.saving;
+    let mut discard = crate::ui::small_action(t, "discard-button", "Discard", crate::ui::SmallTone::Ghost, discard_enabled, None);
+    if discard_enabled {
+        discard = discard.on_press(|s: &mut State| {
+            if let Some(d) = s.settings.draft.as_mut() {
+                d.discard();
+            }
+            s.settings.reseed();
+            s.settings.refusal = None;
+            s.settings.saved = false;
+        });
+    }
+    let discard = if discard_enabled { crate::ripple::on(discard, "discard-button", 8.0, t.text, 0.12) } else { discard };
+    let failed = st.refusal.is_some();
+    let saved = st.saved && !dirty && !st.saving;
+    let save_tone = if st.saving || !failed && !saved { crate::ui::SmallTone::Primary } else if failed { crate::ui::SmallTone::Failed } else { crate::ui::SmallTone::Saved };
+    let save_label = if st.saving { "Saving…" } else if failed { "Couldn't save" } else if saved { "Saved" } else { "Save" };
+    let save_lead = if saved { Some(icons::CHECK) } else { None };
+    let save_clickable = !st.saving && !saved && ready;
+    let save_enabled = save_clickable || st.saving || saved;
+    let mut save = crate::ui::small_action(t, "save-button", save_label, save_tone, save_enabled, save_lead).w(109.0);
+    if save_clickable {
+        save = save.on_press(|s: &mut State| s.save_settings());
+    } else if st.saving || saved {
+        save = save.aria_disabled(true);
+    }
+    let save = if save_clickable { crate::ripple::on(save, "save-button", 8.0, t.bg, 0.20) } else { save };
     row()
         .key("settings-save")
         .w_full()
@@ -1232,39 +1266,8 @@ fn save_bar(s: &State, compact: bool) -> El {
         .center_y()
         .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
         .child(el().grow(1.0))
-        .child(
-            row().key("settings-discard").child(crate::ripple::on(
-                Button::new("Discard")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut State| {
-                        if let Some(d) = s.settings.draft.as_mut() {
-                            d.discard();
-                        }
-                        s.settings.reseed();
-                        s.settings.refusal = None;
-                        s.settings.saved = false;
-                    })
-                    .build(&s.kit)
-                    .key("discard-button")
-                    .opacity(if dirty { 1.0 } else { 0.0 }),
-                "discard-button",
-                8.0,
-                t.text,
-                0.12,
-            )),
-        )
-        .child(crate::ripple::on(
-            Button::new(if st.saving { "Saving" } else if st.saved && !dirty { "Saved" } else { "Save" })
-                .variant(ButtonVariant::Contrast)
-                .on_press(|s: &mut State| s.save_settings())
-                .build(&s.kit)
-                .key("save-button")
-                .opacity(if ready || st.saved { 1.0 } else { 0.45 }),
-            "save-button",
-            8.0,
-            t.inverse_fg,
-            0.20,
-        ))
+        .child(row().key("settings-discard").child(discard))
+        .child(save)
 }
 
 /// The overlay: the dim, and the room over it.
@@ -1305,11 +1308,11 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .key("settings-room")
         .w(w)
         .h(h)
-        .radius(16.0)
-        .clip_rounded(16.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
         .fill(t.card())
-        .border(1.0, t.hairline_strong())
-        .shadow(16.0, 48.0, Color::p3(0.0, 0.0, 0.0).alpha(0.45))
+        .border(1.0, t.hairline())
+        .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.settings.open = false)
         // The web's dialog-in: rise 18 px into place on the spring, no scale, so its
         // text stays sharp; out quick on the shut curve, retained by the kit.
@@ -1326,7 +1329,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .w(window.0)
         .h(window.1)
         .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.30))
+        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
+        .backdrop_blur(6.0)
         .on_press(|s: &mut State| s.settings.open = false)
         .child(room)
 }

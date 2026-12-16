@@ -19,8 +19,8 @@ use crate::{State, icons, theme, ui};
 const LIFT_PX: f32 = 5.0;
 /// The row's icon gap (`header.css`'s `.head-group` gap: 4px).
 const TOOL_GAP: f32 = 4.0;
-/// Icon button side (Rune's 28 px `icon_button` scale).
-const TOOL_SIZE: f32 = 28.0;
+/// Icon button side (the web `.chat-header .icon-btn`: 32 px, glyph 16).
+const TOOL_SIZE: f32 = 32.0;
 /// The web's `SPLIT_QUERY`: the chat-beside tool appears from this window width.
 const SPLIT_MIN_W: f32 = 1180.0;
 

@@ -55,7 +55,9 @@ fn at_phone_width_the_decisions_and_subject_stay_inside_the_card() {
     // The subject line wraps inside its box instead of running out of the card's right edge.
     let subject = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("The fake agent wants to read README.md")).unwrap_or_else(|| panic!("subject drawn"));
     assert!(subject.rect[0] + subject.rect[2] <= card[0] + card[2] - 12.0, "subject stays inside the card: {:?}", subject.rect);
-    assert!(subject.rect[2] < 285.0, "subject wrapped to the box width: {:?}", subject.rect);
+    // A phone without the standing rail gives the request card the full column: the subject
+    // still wraps inside the card's insets instead of using a fixed 285px desktop share.
+    assert!(subject.rect[2] < card[2] - 40.0, "subject wrapped inside the card: {:?} card {:?}", subject.rect, card);
 }
 
 #[test]
@@ -164,4 +166,65 @@ fn answering_the_front_card_brings_the_next_one_forward() {
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("req-sheet-1-q2")), "one sheet now stands behind it");
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("req-sheet-2-q2")), "no second sheet remains");
     assert_eq!(text_of(&rt, "req-more").as_deref(), Some("1 more"));
+}
+
+fn front_card(rt: &Runtime<State>) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.role == "group" && e.key.as_deref().is_some_and(|k| k.starts_with("req-")) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("front request card drawn"))
+}
+
+#[test]
+fn a_pending_request_replaces_the_input_and_hands_focus_back_after_the_last_answer() {
+    let mut s = queued_state();
+    s.draft = rune::TextEdit::new("keep these unsent words");
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("composer-input")), "the request card replaces the input");
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("composer-card")), "no second composer card sits below the request");
+    let stack = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("status-stack")).map(|e| e.rect).unwrap_or_else(|| panic!("status stack drawn"));
+    let card = front_card(&rt);
+    assert!(stack[1] + stack[3] <= card[1] + 1.0, "status comes before the request, as the web's StatusStack does: {stack:?} {card:?}");
+    rt.update(|s, tx| {
+        let ids: Vec<String> = s.requests.iter().map(|r| r.id.clone()).collect();
+        for id in ids { s.answer_request(&id, crate::session::Answer::Approve); }
+        // The poll's focus hand-back, applied when the last card leaves.
+        crate::request_ui::focus_front(s, tx);
+    });
+    assert!(rt.state.draft.focused, "focus_front hands focus back to the unsent draft");
+    for _ in 0..20 { rt.frame(0.0); }
+    assert!(rt.state.requests.is_empty(), "every request is answered");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-input")), "the input returns once the last answer lands");
+    assert!(rt.state.draft.focused, "the composer takes focus back after the last answer");
+    assert_eq!(rt.state.draft.text, "keep these unsent words", "the unsent words survive the request");
+}
+
+#[test]
+fn at_phone_width_the_request_rests_on_the_floor_without_a_second_stop() {
+    let rt = runtime_at(queued_state(), 390.0, 844.0);
+    let card = front_card(&rt);
+    assert!((card[0] - 8.0).abs() <= 1.0 && (card[2] - 374.0).abs() <= 1.0, "the card fills the phone gutter: {card:?}");
+    assert!((card[1] + card[3] - 836.0).abs() <= 1.5, "the card rests on the floor: {card:?}");
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("composer-input")), "no input below a waiting request on a phone");
+    let stop = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("req-stop")).map(|e| e.rect).unwrap_or_else(|| panic!("the request's one Stop"));
+    assert!(stop[1] >= card[1] && stop[1] + stop[3] <= card[1] + card[3] + 1.0, "the only Stop belongs to the card: {stop:?} {card:?}");
+}
+
+#[test]
+fn denying_a_request_folds_it_and_brings_the_input_back() {
+    let mut rt = runtime(queued_state());
+    rt.click("btn-deny");
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("req-q2")), "the next queued card comes forward");
+    assert!(rt.state.request_drafts.folded.is_some(), "the denied card is kept as a quiet fold while the next one leads");
+    rt.update(|s, _| { let ids: Vec<String> = s.requests.iter().map(|r| r.id.clone()).collect(); for id in ids { s.answer_request(&id, crate::session::Answer::Approve); } });
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("folded-"))), "the fold returns as a quiet line once no request waits");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-input")), "the field returns with no requests left");
+}
+
+#[test]
+fn stopping_from_the_request_keeps_the_card_and_does_not_add_a_second_stop() {
+    let mut rt = runtime(queued_state());
+    rt.click("req-stop");
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("btn-approve")), "a stop waits for the harness to settle the request, so the card stays");
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("composer-input")), "no composer Stop appears under it");
 }

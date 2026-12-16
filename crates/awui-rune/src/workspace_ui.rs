@@ -213,18 +213,18 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .role("dialog")
         .label("Choose a project folder")
         .w(width)
-        .radius(16.0)
-        .clip_rounded(16.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
         .fill(t.card())
-        .border(1.0, t.hairline_strong())
-        .shadow(16.0, 48.0, Color::p3(0.0, 0.0, 0.0).alpha(0.45))
+        .border(1.0, t.hairline())
+        .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
         .transition(Transition::scale(0.96).combined(Transition::offset(0.0, 8.0)).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(row().key("workspace-head").w_full().h(52.0).pl(20.0).pr(12.0).center_y().child(text("Choose a project folder").font(theme::title()).color(t.text)).child(el().grow(1.0)).child(icon_button("workspace-close", icons::X, "Close", t.muted, t).on_press(close)))
         .child(hairline(t))
         .child(body);
-    col().key("workspace-scrim").absolute(0.0, 0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0, 0.0, 0.0).alpha(0.30)).on_background_press(close).child(room)
+    col().key("workspace-scrim").absolute(0.0, 0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40)).backdrop_blur(6.0).on_background_press(close).child(room)
 }
 
 /// The stills' fictional local server has the same read-only listing shape as a confined root.
