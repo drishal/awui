@@ -98,6 +98,8 @@ mod header_identity_tests;
 #[cfg(test)]
 mod toasts_tests;
 #[cfg(test)]
+mod prompt_bubble_parity_tests;
+#[cfg(test)]
 mod usage_notify_tests;
 #[cfg(test)]
 mod palette_tests;

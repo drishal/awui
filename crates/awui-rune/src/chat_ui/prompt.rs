@@ -9,6 +9,13 @@ use crate::theme::{self, Theme};
 use crate::ui::{chat_col, icon, icons};
 use crate::State;
 
+/// The thread-width share a prompt's column takes (web `.bubble-stack`: `min(72%, 560px)`).
+const STACK_SHARE: f32 = 0.72;
+/// The stack's fixed ceiling (web `.bubble-stack`) and the bubble's own body cap (the old
+/// native 640, kept inside the stack the web sizes).
+const STACK_CAP: f32 = 560.0;
+const BODY_CAP: f32 = 640.0;
+
 use super::buttons::{Tone, button};
 
 /// The prompt's bubble, right-aligned, and under it the meta row: when it was sent and what you can
@@ -49,7 +56,7 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
     // The prompt's own pictures, numbered, above the bubble they came with; the count line says
     // how many the server no longer lists, exactly as the web's `bubble-images` does.
     let (images, image_count) = crate::image_store::prompt_images(s, &t.id);
-    let mut stack = col().w_full().gap(4.0);
+    let mut stack = col().key(format!("bubble-stack-{}", t.id)).items_end().max_w(stack_width(s)).gap(4.0);
     if let Some(thumbs) = crate::image_store::thumbs(s, &t.id, &images, chat_col(s), crate::image_store::Place::Prompt) { stack = stack.child(thumbs); }
     let stack = if let Some(edit) = s.transcript.editing.as_ref().filter(|edit| edit.id == t.id) {
         stack = stack.child(bubble).child(prompt_editor(s, edit));
@@ -60,12 +67,55 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
         if let Some(count) = crate::image_store::count_line(s, &t.id, &images, image_count) { stack = stack.child(row().w_full().justify_end().child(count)); }
         stack.child(meta)
     };
+    // The part's root spans the thread (the web's `.turn-prompt` flex row) and its key is what the
+    // virtual row's rename addresses; the stack inside hugs right at its own capped width.
+    let part = row().key(format!("prompt-part-{}", t.id)).w_full().justify_end().child(stack);
     // The model changed with this turn: the separator stands over its prompt, inside the prompt's
     // own row, so the virtual and eager columns draw it in the same place.
     match &t.model_switch {
-        Some(model) => col().key(format!("prompt-part-{}", t.id)).w_full().child(model_switch_row(s, model)).child(stack),
-        None => stack,
+        Some(model) => col().w_full().child(model_switch_row(s, model)).child(part),
+        None => part,
     }
+}
+
+/// The prompt column's width: the web `.bubble-stack` takes 72 % of the thread's inner box with a
+/// 560 px ceiling (`min(72%, 560px)`). The thread is the measured `turns` column (the transcript's
+/// capped width without its 20 px side padding); before the first layout has measured it, the
+/// chat column stands in.
+fn stack_width(s: &State) -> f32 {
+    let thread = rune::memo::layout_with("turns", |r| r[2]).unwrap_or_else(|| (chat_col(s) - 40.0).max(0.0));
+    (thread * STACK_SHARE).min(STACK_CAP).max(0.0)
+}
+
+/// The bubble's four corners (web `.bubble`): r-xl all around but the bottom-right, which takes
+/// the web's r-xs so the corner nearest the speaker's hand squares off.
+pub(crate) fn prompt_bubble_corners() -> [f32; 4] {
+    [14.0, 14.0, 4.0, 14.0]
+}
+
+/// The bubble's face pieces (web `.bubble`): the raised mix of the bubble tint into `--raised`,
+/// the inset top highlight at `--hairline-mix + 6 %` of the text, and the shallow 1 px/2 px drop
+/// shadow at half the scheme's shadow strength.
+pub(crate) fn bubble_face(t: &Theme) -> (rune::Color, rune::el::Shadow, rune::el::Shadow) {
+    let fill = theme::srgb_mix(t.bubble(), t.raised(), 0.55);
+    let strength = if t.light { 0.2 } else { 0.4 };
+    let highlight = rune::el::Shadow {
+        x: 0.0,
+        y: 1.0,
+        blur: 0.0,
+        spread: 0.0,
+        color: t.text.alpha((t.hairline_mix + 0.06).clamp(0.0, 1.0)),
+        inset: true,
+    };
+    let shadow = rune::el::Shadow {
+        x: 0.0,
+        y: 1.0,
+        blur: 2.0,
+        spread: 0.0,
+        color: rune::Color::p3(0.0, 0.0, 0.0).alpha(strength * 0.5),
+        inset: false,
+    };
+    (fill, highlight, shadow)
 }
 
 /// Where the model changes between turns: a hairline, the new model's configured name, a hairline
@@ -104,14 +154,15 @@ fn prompt_bubble(s: &State, t: &Turn) -> El {
             .key(format!("reaction-{}", t.id))
             .role("text")
             .label(t.prompt.trim().to_string())
-            .max_w(640.0)
+            .max_w(BODY_CAP)
             .px(12.0)
             .py(6.0)
             .radius(999.0)
             .fill(th.bubble())
             .child(text(t.prompt.trim()).font(rune::TextStyle::new(20.0, 400.0).lh(24.0)).color(th.text));
     }
-    let mut body = col().key(format!("bubble-{}", t.id)).max_w(640.0).px(16.0).py(10.0).radius(14.0).fill(th.bubble()).border(1.0, th.hairline_strong()).gap(6.0);
+    let (face, highlight, shadow) = bubble_face(th);
+    let mut body = col().key(format!("bubble-{}", t.id)).max_w(BODY_CAP).px(16.0).py(10.0).corners(prompt_bubble_corners()).fill(face).border(1.0, th.hairline_strong()).gap(6.0).box_shadow(highlight).box_shadow(shadow);
     for (i, part) in awui_view::prompt_parts::quote_parts(&t.prompt).iter().enumerate() {
         if part.quote {
             body = body.child(
