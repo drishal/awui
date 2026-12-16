@@ -229,6 +229,31 @@ pub fn fav_row_pose(s: &State, fav_index: usize) -> Option<(f32, bool, Arc<[Stri
     Some((shift_for(drag, fav_index), fav_index == drag.from, Arc::from(drag.favorites.clone())))
 }
 
+/// Proof scene (`start-extras-menu`): the start screen with the harness menu open, the current
+/// harness a custom agent with no built-in mark, so the chip and its row wear the fallback glyph.
+pub fn scene_harness_menu(s: &mut State) {
+    crate::start_ui::scene(s);
+    let mut custom = crate::start_ui::fixture_harness();
+    custom.id = "acp-thing".into();
+    custom.display_name = "Thing".into();
+    s.start.harnesses.push(custom);
+    s.start.harness = "acp-thing".into();
+    s.start.menu = Some("agent".into());
+}
+
+/// Proof scene (`start-extras-favourites`): the start model picker with three favourites, the
+/// rows the drag reorders.
+pub fn scene_favourites(s: &mut State) {
+    crate::picker_ui::scene_model_picker(s);
+    s.start.model_prefs.insert("pi".into(), awui_view::model_prefs::ModelPrefs {
+        favorites: vec!["pi/deepseek-v4.1-flash".into(), "anthropic/claude-opus-4.6".into(), "opencode-go/gpt-5.5".into()],
+        hidden: vec![], custom: vec![],
+    });
+    crate::picker_ui::close(s);
+    s.start.model = Some("pi/deepseek-v4.1-flash".into());
+    s.open_model_picker("");
+}
+
 /// Row styling helpers shared with `model_row`: the lifted row's offset motion follows the
 /// pointer at once; every other order change glides on the spring (still under reduced motion).
 pub fn offset_motion(lifted: bool) -> Anim { if lifted { Anim::INSTANT } else { theme::SPRING_CURVE.into() } }
