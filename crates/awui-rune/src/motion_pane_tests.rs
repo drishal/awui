@@ -53,15 +53,24 @@ fn settle(rt: &mut Runtime<State>, frames: usize) {
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
     opacity: f32,
     inert: bool,
 }
 
-/// One frame of `key`: its presented left edge and opacity, and whether the kit holds it inert.
+/// One frame of `key`: its presented rect and opacity, and whether the kit holds it inert.
 fn sample_one(rt: &Runtime<State>, key: &str) -> Option<Sample> {
     let (rect, opacity) = rt.presented(key)?;
     let inert = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map_or(false, |e| e.inert);
-    Some(Sample { x: rect[0], opacity, inert })
+    Some(Sample { x: rect[0], y: rect[1], w: rect[2], h: rect[3], opacity, inert })
+}
+
+fn pointer_click(rt: &mut Runtime<State>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
 }
 
 fn sample(rt: &mut Runtime<State>, key: &str, frames: usize) -> Vec<Option<Sample>> {
@@ -152,4 +161,127 @@ fn reduced_motion_lands_the_panes_at_once() {
     let gone = sample(&mut rt, "file-slot", 16);
     assert!(gone.iter().filter_map(|s| *s).all(|s| (s.x - term_x).abs() < 0.5), "no travelling frame under reduced motion (terminal out): {gone:?}");
     assert!(gone.iter().take(4).any(|s| s.is_none()) || gone[15].is_none(), "the pane is gone within frames under reduced motion: {gone:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Row 61: menus and dialogs stay mounted through their exit, inert while they
+// go, so a click on a departing popover or dialog hits nothing.
+
+/// The shared close: retained through several frames, fading and inert throughout,
+/// gone once the exit settles. Returns the exit samples.
+fn assert_retained_exit(rt: &mut Runtime<State>, key: &str, what: &str) -> Vec<Option<Sample>> {
+    let samples = sample(rt, key, 24);
+    let present: Vec<Sample> = samples.iter().filter_map(|s| *s).collect();
+    assert!(present.len() >= 4, "{what}: stays mounted through its exit: {samples:?}");
+    assert!(present.iter().all(|s| s.inert), "{what}: inert while leaving, so no click can hit it: {present:?}");
+    assert!(present[0].opacity < 0.99, "{what}: the exit fades from the first frame: {present:?}");
+    assert!(present.windows(2).all(|p| p[1].opacity <= p[0].opacity + 0.01), "{what}: the exit only fades: {present:?}");
+    assert!(samples.iter().any(|s| s.is_none()), "{what}: gone once the exit settles: {samples:?}");
+    samples
+}
+
+#[test]
+fn a_dialog_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.update(|s, _| s.side_question.turn = Some(1));
+    rt.frame(0.0);
+    let opened = sample(&mut rt, "side-question-room", 30);
+    settle(&mut rt, 10);
+    let settled = sample_one(&rt, "side-question-room").expect("dialog settled open");
+    let opens: Vec<Sample> = opened.iter().filter_map(|s| *s).collect();
+    assert!(opens.len() >= 10, "the dialog is presented through its entrance: {opens:?}");
+    assert!(opens[0].opacity < 0.5, "the dialog rises in faded, not cut in: {opens:?}");
+    assert!(opens[0].w < settled.w - 3.0, "the dialog pops in from its anchor scale: {opens:?} settled w {}", settled.w);
+    assert!((opens[opens.len() - 1].opacity - 1.0).abs() < 0.01, "the dialog settles whole: {opens:?}");
+
+    rt.click("side-question-close");
+    // A pointer click on the departing close button, mid-exit, must land nowhere.
+    let exiting = sample(&mut rt, "side-question-room", 3);
+    assert!(exiting.iter().all(|s| s.is_some_and(|s| s.inert)), "the dialog is inert while leaving: {exiting:?}");
+    let (cx, cy) = (896.0, 322.0);
+    pointer_click(&mut rt, cx, cy);
+    assert!(rt.state.side_question.turn.is_none(), "the mid-exit click did not reopen or strand the dialog");
+    let rest = sample(&mut rt, "side-question-room", 20);
+    let present: Vec<Option<Sample>> = exiting.into_iter().chain(rest).collect();
+    assert!(present.iter().filter(|s| s.is_some()).count() >= 6, "the dialog stays through its exit despite the click: {present:?}");
+    assert!(present.iter().any(|s| s.is_none()), "the dialog is gone once its exit settles: {present:?}");
+    assert!(rt.presented("side-question-scrim").is_none(), "the scrim leaves with the dialog");
+}
+
+#[test]
+fn a_menu_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.click("head-tool-menu");
+    let opened = sample(&mut rt, "more-menu", 30);
+    settle(&mut rt, 10);
+    let opens: Vec<Sample> = opened.iter().filter_map(|s| *s).collect();
+    assert!(opens.len() >= 8, "the menu is presented through its pop-in: {opens:?}");
+    assert!(opens[0].opacity < 0.8, "the menu pops in faded, not cut in: {opens:?}");
+    assert!(opens[0].w < opens[opens.len() - 1].w - 2.0, "the menu pops from its anchor scale: {opens:?}");
+
+    rt.click("head-tool-menu");
+    let exiting = sample(&mut rt, "more-menu", 3);
+    assert!(exiting.iter().all(|s| s.is_some_and(|s| s.inert)), "the menu is inert while leaving: {exiting:?}");
+    if let Some((rect, _)) = rt.presented("more-settings") {
+        pointer_click(&mut rt, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    }
+    assert!(!rt.state.settings.open, "the mid-exit click on a departing row opened nothing");
+    let rest = sample(&mut rt, "more-menu", 20);
+    let present: Vec<Option<Sample>> = exiting.into_iter().chain(rest).collect();
+    assert!(present.iter().any(|s| s.is_none()), "the menu is gone once its exit settles: {present:?}");
+}
+
+#[test]
+fn the_settings_dialog_stays_mounted_through_its_exit() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.update(|s, _| s.open_settings());
+    rt.frame(0.0);
+    let opened = sample(&mut rt, "settings-room", 30);
+    settle(&mut rt, 10);
+    let opens: Vec<Sample> = opened.iter().filter_map(|s| *s).collect();
+    assert!(opens.len() >= 10, "settings is presented through its entrance: {opens:?}");
+    assert!(opens[0].opacity < 0.5, "settings rises in faded, not cut in: {opens:?}");
+    rt.click("settings-close");
+    assert_retained_exit(&mut rt, "settings-room", "settings close");
+    assert!(!rt.state.settings.open, "the close button shut settings");
+}
+
+#[test]
+fn the_agent_transcript_sheet_slides_in_and_stays_through_its_exit() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.update(|s, _| {
+        s.agent_panel = Some(crate::agent_transcript_ui::Panel {
+            chat_id: "fake:a".into(), tool_id: "call-1".into(), run_id: "r1".into(),
+            title: "scout".into(), agent: "scout".into(), model: None,
+            status: awui_view::subagent_words::RunStatus::Done,
+            facts: Vec::new(), turns: Vec::new(), error: None, loading: false, fetched_at: 0.0,
+        });
+    });
+    rt.frame(0.0);
+    let opened = sample(&mut rt, "run-panel-sheet", 34);
+    settle(&mut rt, 10);
+    let settled = settled_x(&rt, "run-panel-sheet");
+    assert_slide_in(&opened, settled, "agent sheet open");
+    rt.click("run-panel-close");
+    // Under a removed scrim parent the kit retains the sheet's fade and inertness
+    // (its presented rect does not travel, as with a shell dialog's scale exit);
+    // the slide-in above is the sheet's travelled leg.
+    assert_retained_exit(&mut rt, "run-panel-sheet", "agent sheet close");
+    assert!(rt.state.agent_panel.is_none(), "the close button shut the sheet");
+}
+
+#[test]
+fn reduced_motion_lands_a_dialog_at_once() {
+    let mut rt = runtime(true, 1280.0, 800.0);
+    rt.update(|s, _| s.side_question.turn = Some(1));
+    rt.frame(0.0);
+    let opened = sample(&mut rt, "side-question-room", 4);
+    settle(&mut rt, 10);
+    let settled = sample_one(&rt, "side-question-room").expect("dialog settled open");
+    assert!(opened.iter().all(|s| s.is_some_and(|s| (s.w - settled.w).abs() < 1.0 && (s.x - settled.x).abs() < 1.0)),
+        "no travelling frame under reduced motion (dialog in): {opened:?}");
+    rt.click("side-question-close");
+    let gone = sample(&mut rt, "side-question-room", 16);
+    assert!(gone.iter().filter_map(|s| *s).all(|s| (s.w - settled.w).abs() < 1.0), "the dialog does not shrink away under reduced motion: {gone:?}");
+    assert!(gone[15].is_none(), "the dialog is gone within frames under reduced motion: {gone:?}");
 }
