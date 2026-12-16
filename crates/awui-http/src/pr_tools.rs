@@ -55,7 +55,9 @@ impl PrOperationTools {
         if !self.answers.lock().await.contains_key(id){return false}
         let owned=chat.pending_requests().iter().any(|request|request["id"]==id);
         if !owned{return false}
-        *self.answers.lock().await.get_mut(id).expect("checked key")=answer.clone();self.wake.notify_waiters();true
+        // Looked up again under this lock: the waiting call can time out and take its slot between the two locks.
+        match self.answers.lock().await.get_mut(id){Some(slot)=>*slot=answer.clone(),None=>return false}
+        self.wake.notify_waiters();true
     }
     pub async fn call(&self,chat:Arc<Chat>,name:&str,args:Value)->Result<ToolOutput,OrchestrationError>{
         if name=="ci_rerun"{return self.rerun(chat,args).await}
