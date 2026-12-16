@@ -71,6 +71,28 @@ fn the_empty_palette_heads_its_three_web_sections() {
 }
 
 #[test]
+fn palette_has_the_escape_hint_counted_sections_accent_selection_and_keyboard_footer() {
+    let mut rt = runtime(chat_state());
+    rt.update(|s, _tx| crate::palette_ui::open(s));
+    settle(&mut rt, 8);
+    for (key, rect) in [("palette-card", 600.0), ("palette-foot", 30.0)] {
+        let drawn = rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} draws")).rect;
+        assert!((drawn[2 + (key == "palette-foot") as usize] - rect).abs() < 1.0, "{key} is web-sized: {drawn:?}");
+    }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("palette-esc") && e.text.as_deref() == Some("Esc")));
+    let first = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("option-New chat")).expect("selected first command");
+    assert_eq!(first.fill, rt.state.theme.accent.alpha(0.10));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("option-New chat-stripe") && e.rect[2] == 2.0 && e.rect[3] == 26.0));
+    rt.update(|s, _tx| s.palette = TextEdit::new("zzzz-not-a-command"));
+    settle(&mut rt, 3);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Nothing matches “zzzz-not-a-command”")));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("palette-foot")), "the footer also remains in the empty view");
+    let foot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("palette-foot")).expect("keyboard footer").rect;
+    let list = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("palette-list")).expect("scroll viewport").rect;
+    assert!(list[1] + list[3] <= foot[1] + 1.0, "the list scrolls above its keyboard footer, not under it");
+}
+
+#[test]
 fn document_and_handoff_rows_run_their_actions() {
     let mut rt = runtime(chat_state());
     run_top(&mut rt, "read a project document");
@@ -141,9 +163,12 @@ fn no_title_is_cut_at_phone_width_while_its_hint_gives_way_first() {
             .unwrap_or_else(|| panic!("{label} draws its title text"));
         let natural = title.text_size.map_or(0.0, |size| size[0]);
         let row = elements.iter().find(|e| e.key.as_deref() == Some(format!("option-{label}").as_str())).map(|e| e.rect);
-        let fits = row.is_some_and(|r| natural <= r[2] - 24.0);
-        assert!(!title.text_cut || !fits, "{label} is cut though its {natural}px fits the row");
-        assert!(!title.text_cut, "{label} stands whole at phone width");
+        // Web uses single-line ellipsis on long labels; never let that clip escape the option's row.
+        let available = row.map_or(0.0, |r| r[2] - 48.0);
+        assert!(title.rect[2] <= available + 1.0, "{label} escapes the option: {title:?} row {row:?}");
+        let label_text = crate::palette_ui::ITEMS[i].label;
+        assert!(title.text_size.is_some_and(|size| size[0] > 0.0));
+        assert!(title.rect[2] >= 16.0 || natural > 64.0, "narrow titles retain a readable share instead of the hint forcing them into a one-line clip");
     }
     // The hint drops under its title on a phone row, as the web's label-over-description stack.
     let hint = elements

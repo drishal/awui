@@ -304,7 +304,7 @@ pub(crate) fn keycap(label: &str, t: &Theme) -> El {
 fn option(s: &State, pos: usize, i: usize, chosen: bool, stacked: bool) -> El {
     let t = &s.theme;
     let it = &ITEMS[i];
-    let mut keys = row().gap(3.0).center_y();
+    let mut keys = row().w(72.0).gap(3.0).center_y().justify_end();
     for k in it.keys {
         keys = keys.child(keycap(k, t));
     }
@@ -317,32 +317,19 @@ fn option(s: &State, pos: usize, i: usize, chosen: bool, stacked: bool) -> El {
     let words = if stacked {
         col().grow(1.0).min_w(0.0).gap(1.0).child(title.w_full()).child(hint.w_full())
     } else {
-        row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(title).child(hint)
+        col().grow(1.0).min_w(0.0).gap(1.0).child(title).child(hint)
     };
-    let mut r = row()
-        .key(format!("option-{}", it.label))
-        .w_full()
-        .h(40.0)
-        .px(10.0)
-        .gap(10.0)
-        .radius(8.0)
-        .center_y()
-        .role("option")
-        .label(it.label)
-        .focusable(false)
-        .hover(t.hover())
-        .on_press(move |s: &mut State| run(s, pos))
-        .child(icon("g", it.glyph, 16.0, if chosen { t.text_2 } else { t.muted }))
-        .child(words)
-        .child(keys);
+    let mut r = row().key(format!("option-{}", it.label)).w_full().h(48.0).px(8.0).gap(8.0).radius(8.0).center_y().role("option").label(it.label).focusable(false).hover(t.hover()).on_press(move |s: &mut State| run(s, pos)).child(icon("g", it.glyph, 16.0, if chosen { t.text_2 } else { t.muted })).child(words).child(keys);
     if chosen {
-        r = r.fill(t.active());
+        r = r.fill(t.accent.alpha(0.10)).child(el().key(format!("option-{}-stripe", it.label)).absolute(0.0, 11.0).size(2.0, 26.0).radius(2.0).fill(t.accent));
     }
     r
 }
 
-fn section_head(label: &str, t: &Theme, first: bool) -> El {
-    row().key(format!("head-{label}")).w_full().px(8.0).pt(if first { 4.0 } else { 10.0 }).pb(4.0).child(text(label.to_string()).font(TextStyle::new(11.0, 500.0).lh(14.0)).color(t.muted))
+fn section_head(label: &str, count: usize, t: &Theme, first: bool) -> El {
+    row().key(format!("head-{label}")).w_full().px(8.0).pt(if first { 4.0 } else { 10.0 }).pb(4.0).gap(6.0)
+        .child(text(label.to_string()).font(TextStyle::new(11.0, 500.0).lh(14.0)).color(t.muted))
+        .child(text(count.to_string()).key(format!("head-{label}-count")).font(TextStyle::new(11.0, 400.0).lh(14.0)).color(t.muted))
 }
 
 /// The whole overlay: the dim, and the card centred 96 px down.
@@ -355,7 +342,7 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         .label("Search commands")
         .plain()
         .width(None)
-        .placeholder("Search actions, sessions, models…")
+        .placeholder("Search commands, sessions, models…")
         .on_edit(|s: &mut State| &mut s.palette)
         // Up and Down walk the list instead of moving the caret in a one-line field.
         .on_key(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| key(s, &k.key))
@@ -365,26 +352,18 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         })
         .build(&s.kit)
         .key("palette-input");
-    let search = row()
-        .key("palette-search")
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(10.0)
-        .center_y()
-        .child(icon("g", icons::SEARCH, 16.0, t.muted))
-        .child(el().grow(1.0).child(field));
+    let search = row().key("palette-search").w_full().px(14.0).py(12.0).gap(10.0).center_y().child(icon("g",icons::SEARCH,15.0,t.muted)).child(el().grow(1.0).child(field)).child(el().key("palette-esc-badge").px(6.0).py(1.0).radius(4.0).border(1.0,t.hairline_strong()).center().child(text("Esc").key("palette-esc").font(TextStyle::new(11.0,400.0).lh(13.0)).color(t.muted)));
 
-    let mut list = col().key("palette-list").w_full().px(6.0).pb(28.0).max_h(440.0).scroll(ScrollSpec { stick_bottom: false });
+    let mut list = col().key("palette-list").w_full().px(6.0).pb(28.0).max_h(477.0).scroll(ScrollSpec { stick_bottom: false });
     if len(s) == 0 {
-        list = list.child(row().w_full().h(40.0).px(10.0).center_y().child(text("Nothing matches").font(TextStyle::new(13.0, 400.0).lh(18.0)).color(t.muted)));
+        list = list.child(row().w_full().h(40.0).px(10.0).center_y().child(text(format!("Nothing matches “{}”", s.palette.text.trim())).font(TextStyle::new(13.0, 400.0).lh(18.0)).color(t.muted)));
     }
     let mut last: Option<&str> = None;
     for (pos, &i) in found.iter().enumerate() {
         let section = ITEMS[i].section;
-        // A query ranks across sections, so the heads belong to the browse view alone.
-        if s.palette.text.trim().is_empty() && last != Some(section) {
-            list = list.child(section_head(section, t, last.is_none()));
+        // A query can move a row into a new block: its head changes to that block and counts this result set.
+        if last != Some(section) {
+            list = list.child(section_head(section, found.iter().filter(|&&i| ITEMS[i].section == section).count(), t, last.is_none()));
             last = Some(section);
         }
         list = list.child(option(s, pos, i, pos == sel, window.0 <= 480.0));
@@ -404,7 +383,7 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
 
     // The web's card is 600px (`banners-dialogs.css`), but never wider than the window minus
     // its gutters: at phone widths a fixed 600px card ran off both edges.
-    let card_w = (window.0 - 24.0).clamp(200.0, 600.0);
+    let card_w = (window.0 - 32.0).clamp(200.0, 600.0);
     let card = col()
         .key("palette-card")
         .w(card_w)
@@ -419,7 +398,8 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(search)
         .child(el().w_full().h(1.0).fill(t.hairline()))
-        .child(list);
+        .child(list)
+        .child(keyboard_foot(t));
 
     col()
         .key("palette-scrim")
@@ -432,6 +412,20 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         .backdrop_blur(6.0)
         .on_press(|s: &mut State| close(s))
         .child(card)
+}
+
+fn foot_cap(label: &'static str, t: &Theme) -> El {
+    row().key(format!("palette-foot-key-{label}")).min_w(16.0).h(18.0).px(4.0).radius(4.0).center().fill(t.text.alpha(0.04)).border(1.0, t.hairline_strong())
+        .child(text(label).font(TextStyle::new(10.5, 500.0).lh(13.0)).color(t.muted))
+}
+
+/// `.palette-foot`: this keyboard help remains visible even when a query has no results.
+fn keyboard_foot(t: &Theme) -> El {
+    row().key("palette-foot").w_full().h(30.0).px(14.0).gap(14.0).center_y()
+        .child(el().w_full().absolute(0.0, 0.0).h(1.0).fill(t.hairline()))
+        .child(row().gap(4.0).center_y().child(foot_cap("↑", t)).child(foot_cap("↓", t)).child(text("move").font(TextStyle::new(11.5, 400.0).lh(16.0)).color(t.muted)))
+        .child(row().gap(4.0).center_y().child(foot_cap("↵", t)).child(text("run").font(TextStyle::new(11.5, 400.0).lh(16.0)).color(t.muted)))
+        .child(row().gap(4.0).center_y().child(foot_cap("esc", t)).child(text("close").font(TextStyle::new(11.5, 400.0).lh(16.0)).color(t.muted)))
 }
 
 #[cfg(test)]
