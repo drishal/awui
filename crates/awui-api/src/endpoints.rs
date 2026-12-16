@@ -460,6 +460,18 @@ pub fn pin_page(owner_kind: &str, owner_id: &str, chat_id: &str, render_id: &str
     Req::json(Method::Post, "/api/pages".to_string(), &json!({"owner":{"kind":owner_kind,"id":owner_id},"chatId":chat_id,"renderId":render_id}))
 }
 
+/// One bot or room's pinned pages (`GET /api/team-pages/:kind/:ownerId`); the answer is `{pages: [...]}`.
+pub fn team_pages(owner_kind: &str, owner_id: &str) -> Result<Req, ApiError> {
+    if !matches!(owner_kind, "bot" | "room") { return Err(ApiError::Decode("unknown page owner".into())); }
+    Ok(Req::get(format!("/api/team-pages/{}/{}", path_segment(owner_kind), path_segment(owner_id))))
+}
+
+/// Unpin one page from its bot or room; the server counts that pin's guest links as revoked (`DELETE /api/pages/:kind/:ownerId/:renderId`).
+pub fn unpin_page(owner_kind: &str, owner_id: &str, render_id: &str) -> Result<Req, ApiError> {
+    if !matches!(owner_kind, "bot" | "room") { return Err(ApiError::Decode("unknown page owner".into())); }
+    Ok(Req::delete(format!("/api/pages/{}/{}/{}", path_segment(owner_kind), path_segment(owner_id), path_segment(render_id))))
+}
+
 /// A chat's pinned review comments.
 pub fn review_threads(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/review-threads", path_segment(chat_id))) }
 /// Pin a comment at a changed line detected by the shared review rules.
