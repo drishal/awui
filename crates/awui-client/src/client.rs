@@ -475,6 +475,17 @@ impl Client {
     pub fn create_room(&self, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::create_room(body)?, None)) }
     pub fn patch_room(&self, room_id: &str, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_room(room_id, body)?, None)) }
     pub fn patch_member(&self, room_id: &str, member_id: &str, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::patch_member(room_id, member_id, body)?, None)) }
+    pub fn add_member(&self, room_id: &str, body: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::add_member(room_id, body)?, None)) }
+    pub fn remove_member(&self, room_id: &str, member_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::remove_member(room_id, member_id), None)) }
+    pub fn reset_member(&self, room_id: &str, member_id: &str) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::reset_member(room_id, member_id)?, None)) }
+
+    /// The room's Markdown transcript, as text (bounded like every other body).
+    pub fn room_export(&self, room_id: &str) -> Result<String, ClientError> {
+        let response = self.execute(api::endpoints::room_export(room_id), None)?;
+        let (status, bytes) = read_bounded_response(response, 10 * 1024 * 1024, "room export", 10)?;
+        if !(200..300).contains(&status) { return Err(api::server_error(status, &bytes)); }
+        String::from_utf8(bytes).map_err(|_| ClientError::Decode("the room export was not UTF-8".into()))
+    }
 
     pub fn side_chats(&self, chat_id: &str) -> Result<Vec<SideChat>, ClientError> {
         let response: api::SideChats = self.decode(self.execute(api::endpoints::side_chats(chat_id), None))?;
