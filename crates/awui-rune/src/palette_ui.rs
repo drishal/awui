@@ -157,7 +157,7 @@ pub fn matches(s: &State, query: &str) -> Vec<usize> {
 
 /// `encodeURIComponent` (`chat-link.ts`): unreserved marks stay, everything else is
 /// percent-encoded by UTF-8 byte.
-fn encode_component(key: &str) -> String {
+pub(crate) fn encode_component(key: &str) -> String {
     let mut out = String::with_capacity(key.len());
     for &byte in key.as_bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
