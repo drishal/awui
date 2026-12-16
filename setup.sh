@@ -4,6 +4,9 @@
 #   ./setup.sh            ask, then build awui-serve and awui-tui, link ~/.local/bin/awui, and enable
 #                         the user service (Linux)
 #   ./setup.sh --update   git pull, rebuild, relink, restart the service, and rebuild awui-rune when installed
+#   ./setup.sh --debug    build the debug profile instead of release (with install or --update)
+#
+# Builds are release unless --debug is given.
 #
 # The desktop client is awui-rune, its own cargo workspace: this script installs no desktop app, but
 # --update rebuilds and relinks it when ~/.local/bin/awui-rune (or awui-rune on PATH) exists.
@@ -39,8 +42,25 @@ ask() {
 }
 
 usage() {
-  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
 }
+
+# ---- the arguments -----------------------------------------------------------------------
+
+MODE=install
+DEBUG=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --update) MODE=update ;;
+    --debug) DEBUG=1 ;;
+    -h | --help) usage; exit 0 ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
 
 # ---- the toolchain ----------------------------------------------------------------------
 
@@ -65,8 +85,14 @@ check_prereqs() {
   version_at_least "$(node -p 'process.versions.node')" 22.19.0 || die "Node $(node -p 'process.versions.node') is too old: 22.19+ is needed"
 }
 
-BIN="${AWUI_SERVE_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/release/awui-serve}"
-RUNE_BIN="$ROOT/crates/awui-rune/target/fast/awui-rune"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+if [ "$DEBUG" = 1 ]; then
+  BIN="${AWUI_SERVE_BIN:-$TARGET_DIR/debug/awui-serve}"
+  RUNE_BIN="$ROOT/crates/awui-rune/target/debug/awui-rune"
+else
+  BIN="${AWUI_SERVE_BIN:-$TARGET_DIR/release/awui-serve}"
+  RUNE_BIN="$ROOT/crates/awui-rune/target/release/awui-rune"
+fi
 
 # ---- the steps ----------------------------------------------------------------------------
 
@@ -74,7 +100,11 @@ RUNE_BIN="$ROOT/crates/awui-rune/target/fast/awui-rune"
 build() {
   say "Installing dependencies and building the native package"
   mkdir -p "$LOCAL_BIN"
-  in_toolchain "npm ci --no-audit --no-fund && npm run build:binary"
+  if [ "$DEBUG" = 1 ]; then
+    in_toolchain "npm ci --no-audit --no-fund && npm run build:binary -- --binary '$BIN'"
+  else
+    in_toolchain "npm ci --no-audit --no-fund && npm run build:binary"
+  fi
   [ -x "$BIN" ] || die "the build wrote no native server at $BIN (set AWUI_SERVE_BIN if your cargo target dir is elsewhere)"
 }
 
@@ -84,8 +114,10 @@ has_rune() { [ -e "$LOCAL_BIN/awui-rune" ] || command -v awui-rune >/dev/null 2>
 
 build_rune() {
   has_rune || return 0
+  local profile="--release"
+  [ "$DEBUG" = 1 ] && profile=""
   say "Building the desktop client (awui-rune)"
-  in_toolchain "cd crates/awui-rune && cargo build --profile fast"
+  in_toolchain "cd crates/awui-rune && cargo build $profile"
   [ -x "$RUNE_BIN" ] || die "the build wrote no desktop client at $RUNE_BIN"
 }
 
@@ -213,12 +245,8 @@ cmd_update() {
   say "Updated to $(git -C "$ROOT" log -1 --format='%h %s')"
 }
 
-case "${1:-}" in
-  "") cmd_install ;;
-  --update) cmd_update ;;
-  -h | --help) usage ;;
-  *)
-    usage >&2
-    exit 2
-    ;;
-esac
+if [ "$MODE" = update ]; then
+  cmd_update
+else
+  cmd_install
+fi
