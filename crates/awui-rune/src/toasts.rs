@@ -321,7 +321,7 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32
         .pr(6.0)
         .gap(10.0)
         .center_y()
-        .radius(14.0)
+        .radius(12.0)
         .fill(t.dock().alpha(0.92))
         // Glass like the composer's (the web's `--notice-face`), and gated the same way: no blur while the page moves.
         .backdrop_blur(sigma)
@@ -338,8 +338,10 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32
         .opacity_motion(if leaving { theme::LEAVE } else { theme::ENTER })
         .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        // The 3 px rule in the card's meaning, on the front card only: the ones behind are depth, not a louder notice.
-        .child(el().key("rule").absolute(0.0, 10.0).w(3.0).h(CARD_H - 20.0).radius(1.5).fill(if slot == 0 { rule(t, toast.kind) } else { rune::Color::TRANSPARENT }));
+        // The 3 px rule in the card's meaning, full height at the card's left edge like the web's
+        // `.toast::before` (inset 0 auto 0 0): its rounded ends ride the card's own corners, and
+        // only the front card carries it — the ones behind are depth, not a louder notice.
+        .child(el().key("rule").absolute(0.0, 0.0).w(3.0).h(CARD_H).radius(12.0).fill(if slot == 0 { rule(t, toast.kind) } else { rune::Color::TRANSPARENT }));
     // A card behind is the stack's depth, not a second notice to read: in the browser the front card's glass blurs it,
     // here its words fade out under the front card and come back as the stack fans out.
     let mut words = row()
