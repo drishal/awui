@@ -282,6 +282,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.usage.open {
         frame = frame.child(crate::usage_ui::dialog(s, cx.window_size()));
     }
+    if s.dashboard.open {
+        frame = frame.child(crate::dashboard_ui::dialog(s, cx.window_size()));
+    }
     if let Some(face) = crate::pair_phone_ui::dialog(s, cx.window_size()) {
         frame = frame.child(face);
     }
@@ -348,6 +351,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.palette_open {
         frame = frame.child(crate::palette_ui::palette(s, cx.window_size()));
     }
+    crate::dashboard_ui::menus(s, &mut layer, cx.window_size());
     if s.nav.browse {
         frame = frame.child(match s.nav.scope { crate::session_nav::Scope::Sessions => crate::browse_ui::dialog(s, cx.window_size()), crate::session_nav::Scope::Project => crate::project_search_ui::dialog(s, cx.window_size()) });
     }
