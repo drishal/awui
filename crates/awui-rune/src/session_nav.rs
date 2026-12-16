@@ -127,17 +127,24 @@ pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, 
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
+    // Each listed session finds its row through one index, not a scan of every row: with ~700
+    // sessions the scans (and a re-filtered overview per row in the classic list) made this
+    // quadratic, and it runs on every redraw.
+    let mut row_of: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(s.rows.len());
+    // The first row with an id wins, as the scan it replaces found it.
+    for (index, row) in s.rows.iter().enumerate() { row_of.entry(row.id.as_str()).or_insert(index); }
+    let row_index = |id: &str| row_of.get(id).copied();
     if unified_sidebar::enabled(s) && s.nav.project_focus.is_none() && s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.hide.is_empty() && s.nav.query.text.is_empty() {
         return s.items.iter().filter_map(|item| match *item {
             crate::inbox::SidebarItem::GroupHead { group: group_index, count } => Some(ListItem::Group(group_index, count)),
-            crate::inbox::SidebarItem::Session(row_index) => { let row = s.inbox.rows.get(row_index)?; s.rows.iter().position(|canonical| canonical.id == row.id).map(ListItem::Session) }
+            crate::inbox::SidebarItem::Session(inbox_row) => { let row = s.inbox.rows.get(inbox_row)?; row_index(&row.id).map(ListItem::Session) }
         }).collect();
     }
     let listed = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
         for row in recent(s) {
-            match row { RecentRow::Divider { label, count, shown, .. } => out.push(ListItem::RecentDivider(label, count, shown)), RecentRow::Session { s: session, .. } => if let Some(row) = s.rows.iter().position(|row| row.id == session.id) { out.push(ListItem::Session(row)); } }
+            match row { RecentRow::Divider { label, count, shown, .. } => out.push(ListItem::RecentDivider(label, count, shown)), RecentRow::Session { s: session, .. } => if let Some(row) = row_index(&session.id) { out.push(ListItem::Session(row)); } }
         }
         let hidden = recent_hidden(s);
         if hidden > 0 { out.push(ListItem::ShowMore(hidden)); }
@@ -149,12 +156,14 @@ pub fn items(s: &State) -> Vec<ListItem> {
             match row {
                 awui_view::sidebar_nav::SidebarRow::Project { workspace, count, current, .. } => out.push(ListItem::Project(workspace.id.clone(), count, current)),
                 awui_view::sidebar_nav::SidebarRow::Section { id, count, .. } => { let section = match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }; out.push(ListItem::Group(section, count)); },
-                awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => if let Some(row) = s.rows.iter().position(|row| row.id == session.id) { out.push(ListItem::Session(row)); },
+                awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => if let Some(row) = row_index(&session.id) { out.push(ListItem::Session(row)); },
             }
         }
     } else {
+        let shown = filtered(s);
+        let shown: std::collections::HashSet<&str> = shown.sessions.iter().map(|session| session.id.as_str()).collect();
         for (index, section) in listed.sections.iter().enumerate() {
-            let rows = section.iter().filter(|index| s.rows.get(**index).is_some_and(|row| filtered(s).sessions.iter().any(|session| session.id == row.id))).collect::<Vec<_>>();
+            let rows = section.iter().filter(|index| s.rows.get(**index).is_some_and(|row| shown.contains(row.id.as_str()))).collect::<Vec<_>>();
             if rows.is_empty() { continue; }
             out.push(ListItem::Group(index, rows.len()));
             if !s.folded[index] { out.extend(rows.into_iter().map(|index| ListItem::Session(*index))); }
