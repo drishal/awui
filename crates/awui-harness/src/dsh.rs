@@ -14,6 +14,9 @@ use crate::types::*;
 
 const READY: Duration = Duration::from_secs(60);
 const PROBE: Duration = Duration::from_secs(15);
+/// A DSH `session/prompt` answers only when the whole model turn ends; the transport's
+/// two-minute default cut off any longer turn as if the agent had finished.
+const TURN_BOUND: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_LOG: u64 = 32 * 1024 * 1024;
 const HEAD: u64 = 128 * 1024;
 const FLOW_METHOD: &str = "_acp-flow/assistant_stream";
@@ -510,7 +513,7 @@ impl LiveChat for DshChat {
             };
             *state.turn_error.lock().unwrap() = None;
             state.turn_open.store(true, Ordering::SeqCst);
-            let result = state.client().call("session/prompt", json!({"sessionId":state.native_id.lock().unwrap().clone(),"prompt":blocks})).await;
+            let result = state.client().call_with_timeout("session/prompt", json!({"sessionId":state.native_id.lock().unwrap().clone(),"prompt":blocks}), TURN_BOUND).await;
             if let Err(error) = result {
                 let last = state.turn_error.lock().unwrap().take();
                 if last.as_deref() != Some(error.as_str()) { state.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: error }); }
