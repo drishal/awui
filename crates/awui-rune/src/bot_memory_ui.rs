@@ -131,8 +131,11 @@ impl Section {
             Section::Worklog => "Dated one-liners. Newest go first when the 6 KB cap bites; pin one to keep it.",
         }
     }
-    fn placeholder(self) -> String {
+    fn placeholder(self, narrow: bool) -> String {
         match self {
+            // At phone width the web's full example would be cut mid-glyph by the
+            // field's padding; ellipsise it inside the padding instead.
+            Section::Worklog if narrow => "2026-12-02: decided X…".into(),
             Section::Worklog => "2026-12-02: decided X because Y".into(),
             other => format!("New {}", other.kind()),
         }
@@ -335,8 +338,11 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
 }
 
 fn small_button(s: &State, key: String, label: &str, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
+    // The web's `btn btn-ghost btn-small`: a small padded button. Rune's ghost is
+    // borderless and invisible as a control at rest, so the outline small button
+    // carries the same affordance here.
     Button::new(label.to_string())
-        .variant(ButtonVariant::Ghost)
+        .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Small)
         .disabled(disabled)
         .on_press(act)
@@ -344,14 +350,24 @@ fn small_button(s: &State, key: String, label: &str, disabled: bool, act: impl F
         .key(key)
 }
 
-fn input(s: &State, key: &str, label: &str, edit: &TextEdit, placeholder: &str, on_edit: impl Fn(&mut State) -> &mut TextEdit + 'static) -> El {
-    let t = &s.theme;
-    let mut field = rune_kit::TextInput::new(edit).plain().label(label.to_string()).width(None).placeholder(placeholder.to_string()).on_edit(on_edit).build(&s.kit);
-    field = field.key(key.to_string());
-    row().key(format!("{key}-row")).w_full().min_h(36.0).px(10.0).radius(8.0).fill(t.hover()).border(1.0, t.hairline()).child(field)
+/// A row action in a fixed-width slot, so Edit/Pin/Forget align on their columns
+/// across every row (and the Add buttons share one column under the fields).
+fn action_button(s: &State, key: &str, label: &str, slot_w: f32, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
+    el().key(format!("{key}-slot")).w(slot_w).center()
+        .child(small_button(s, key.to_string(), label, disabled, act))
 }
 
-fn section_body(s: &State, kind: Section) -> El {
+fn input(s: &State, key: &str, label: &str, edit: &TextEdit, placeholder: &str, on_edit: impl Fn(&mut State) -> &mut TextEdit + 'static) -> El {
+    let t = &s.theme;
+    // A single-line field at the normal control height: the kit box is pinned to
+    // the row's 36 pt and centred in it, so the text sits mid-box (a bare
+    // min-height wrapper top-aligned the shorter kit box, leaving a void below).
+    let mut field = rune_kit::TextInput::new(edit).plain().label(label.to_string()).width(None).height(36.0).placeholder(placeholder.to_string()).on_edit(on_edit).build(&s.kit);
+    field = field.key(key.to_string());
+    row().key(format!("{key}-row")).w_full().h(36.0).px(10.0).radius(8.0).center_y().fill(t.hover()).border(1.0, t.hairline()).child(field)
+}
+
+fn section_body(s: &State, kind: Section, narrow: bool) -> El {
     let t = &s.theme;
     let busy = s.bot_memory.busy;
     let editing = s.bot_memory.editing;
@@ -372,14 +388,14 @@ fn section_body(s: &State, kind: Section) -> El {
             card = card.child(col().key(format!("bot-memory-row-edit-{index}")).w_full().gap(8.0)
                 .child(input(s, &edit_key, &format!("Edit {} {}", kind.kind(), index + 1), &s.bot_memory.edit_text, "", |s: &mut State| &mut s.bot_memory.edit_text))
                 .child(row().w_full().gap(6.0).center_y()
-                    .child(small_button(s, save_key, "Save", busy || empty, move |s: &mut State| save_edit(s, kind, index)))
-                    .child(small_button(s, cancel_key, "Cancel", busy, move |s: &mut State| s.bot_memory.editing = None))));
+                    .child(action_button(s, &save_key, "Save", 52.0, busy || empty, move |s: &mut State| save_edit(s, kind, index)))
+                    .child(action_button(s, &cancel_key, "Cancel", 60.0, busy, move |s: &mut State| s.bot_memory.editing = None))));
         } else {
             let (edit_label, pin_label, forget_label) = (format!("Edit {} {}", kind.kind(), index + 1), format!("Pin {} {} to Rules", kind.kind(), index + 1), format!("Forget {} {}", kind.kind(), index + 1));
             let row_text_owned = row_text.clone();
             let mut line = row().key(format!("bot-memory-row-{}-{index}", kind.kind())).w_full().gap(6.0).center_y()
                 .child(text(row_text.clone()).font(theme::small()).color(t.text).wrap().grow(1.0).min_w(0.0))
-                .child(small_button(s, format!("bot-memory-editbtn-{}-{index}", kind.kind()), "Edit", busy, move |s: &mut State| {
+                .child(action_button(s, &format!("bot-memory-editbtn-{}-{index}", kind.kind()), "Edit", 52.0, busy, move |s: &mut State| {
                     s.bot_memory.editing = Some((kind, index));
                     s.bot_memory.edit_text = TextEdit::new(&row_text_owned);
                 }));
@@ -387,11 +403,11 @@ fn section_body(s: &State, kind: Section) -> El {
             // The accessible name carries the web's aria-label; the visible word stays short.
             let _ = (edit_label, pin_label, forget_label);
             if kind != Section::Rule {
-                line = line.child(small_button(s, format!("bot-memory-pin-{}-{index}", kind.kind()), "Pin", busy, move |s: &mut State| {
+                line = line.child(action_button(s, &format!("bot-memory-pin-{}-{index}", kind.kind()), "Pin", 44.0, busy, move |s: &mut State| {
                     apply_row(s, kind, serde_json::json!({"op":"pin","kind":kind.kind(),"index":index}));
                 }));
             }
-            line = line.child(small_button(s, format!("bot-memory-forget-{}-{index}", kind.kind()), "Forget", busy, move |s: &mut State| {
+            line = line.child(action_button(s, &format!("bot-memory-forget-{}-{index}", kind.kind()), "Forget", 64.0, busy, move |s: &mut State| {
                 apply_row(s, kind, serde_json::json!({"op":"delete","kind":kind.kind(),"index":index}));
             }));
             card = card.child(line);
@@ -399,20 +415,20 @@ fn section_body(s: &State, kind: Section) -> El {
     }
     let draft_empty = s.bot_memory.drafts[kind.index()].text.trim().is_empty();
     card = card.child(row().key(format!("bot-memory-add-{}", kind.kind())).w_full().gap(8.0).center_y()
-        .child(input(s, &format!("bot-memory-new-{}", kind.kind()), &format!("New {}", kind.kind()), &s.bot_memory.drafts[kind.index()], &kind.placeholder(), move |s: &mut State| &mut s.bot_memory.drafts[kind.index()]).grow(1.0).min_w(0.0))
-        .child(small_button(s, format!("bot-memory-addbtn-{}", kind.kind()), "Add", busy || draft_empty, move |s: &mut State| add_row(s, kind))));
+        .child(input(s, &format!("bot-memory-new-{}", kind.kind()), &format!("New {}", kind.kind()), &s.bot_memory.drafts[kind.index()], &kind.placeholder(narrow), move |s: &mut State| &mut s.bot_memory.drafts[kind.index()]).grow(1.0).min_w(0.0))
+        .child(action_button(s, &format!("bot-memory-addbtn-{}", kind.kind()), "Add", 52.0, busy || draft_empty, move |s: &mut State| add_row(s, kind))));
     card
 }
 
 /// The Memory tab's body. The caller insets it like the bot form (the header's own
 /// 18 px sides, 12 px top, 16 px bottom), so no line sits on the header divider or
 /// the card's edge; each list card insets its rows by a further 12 px.
-pub fn body(s: &State) -> El {
+pub fn body(s: &State, narrow: bool) -> El {
     let t = &s.theme;
     let busy = s.bot_memory.busy;
     let mut out = col().key("bot-memory-body").w_full().gap(14.0);
     for kind in Section::ALL {
-        out = out.child(section_body(s, kind));
+        out = out.child(section_body(s, kind, narrow));
     }
     if let Some(error) = &s.bot_memory.error {
         out = out.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());
@@ -433,7 +449,7 @@ pub fn body(s: &State) -> El {
             line = line.child(text("undone").font(theme::label()).color(t.muted));
         } else {
             let id = change.id.clone();
-            line = line.child(small_button(s, format!("bot-memory-undo-{}", change.id), "Undo", busy, move |s: &mut State| undo(s, &id)));
+            line = line.child(action_button(s, &format!("bot-memory-undo-{}", change.id), "Undo", 56.0, busy, move |s: &mut State| undo(s, &id)));
         }
         changes_card = changes_card.child(line);
     }
@@ -476,5 +492,12 @@ mod tests {
         assert_eq!(change_words(&imported), "Imported: two rows");
         let long = "x".repeat(90);
         assert_eq!(change_words(&change("add", &long, None)).chars().count(), "Added preference: ".len() + 80);
+    }
+
+    #[test]
+    fn worklog_placeholder_ellipsises_at_phone_width() {
+        assert_eq!(Section::Worklog.placeholder(false), "2026-12-02: decided X because Y");
+        let narrow = Section::Worklog.placeholder(true);
+        assert!(narrow.ends_with('…') && narrow.chars().count() < Section::Worklog.placeholder(false).chars().count());
     }
 }

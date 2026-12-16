@@ -749,7 +749,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     // The Memory body carries the form's own insets (18 px sides, 12 px top, 16 px
     // bottom): nothing sits flush under the header or on the card's edge.
     let scroll_body = if draft.tab_memory && existing {
-        col().key("bot-memory-tab").w_full().px(18.0).pt(12.0).pb(16.0).child(crate::bot_memory_ui::body(s))
+        col().key("bot-memory-tab").w_full().px(18.0).pt(12.0).pb(16.0).child(crate::bot_memory_ui::body(s, window.0 < 520.0))
     } else { form };
     let room = col().key("bot-editor").w((window.0-64.0).clamp(340.0,660.0)).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx| s.team.editor.open = false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
         .child(row().key("bot-editor-head").w_full().h(52.0).px(18.0).gap(8.0).center_y().child(text(if existing {format!("Edit {name}")} else {"New bot".into()}).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(icon_button("bot-close",icons::X,"Close bot editor",t.muted,t).on_press(|s: &mut State| s.team.editor.open = false)))
