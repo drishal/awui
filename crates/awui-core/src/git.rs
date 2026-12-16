@@ -100,14 +100,26 @@ async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Optio
     if let Some(index)=options.index_file.as_ref() { command.env("GIT_INDEX_FILE",index); }
     command.args(hardened_args(program, args));
     let mut child = command.spawn().map_err(|error| Error { message: spawn_message(program, &error), code: None })?;
+    let deadline = tokio::time::Instant::now() + options.timeout;
     if let Some(input)=options.input {
         use tokio::io::AsyncWriteExt;
-        if let Some(mut stdin)=child.stdin.take(){stdin.write_all(&input).await.map_err(|error|Error {code:None,message:error.to_string()})?;}
+        // Under the same deadline: input larger than the pipe blocks for good if the child stops
+        // reading. Dropping `child` on the way out kills it (kill_on_drop).
+        if let Some(mut stdin)=child.stdin.take(){
+            match tokio::time::timeout_at(deadline, stdin.write_all(&input)).await {
+                Ok(written) => written.map_err(|error|Error {code:None,message:error.to_string()})?,
+                Err(_) => return Err(Error { message: format!("{} did not take its input in {:.0} s", program.display(), options.timeout.as_secs_f64()), code: None }),
+            }
+        }
     }
     // Output collection is itself a future, but it must not become additional stack inside a
     // caller's future. A JoinTask keeps its child and both readers bounded on the Tokio heap.
     let collecting = tokio::spawn(collect(child, options.max_output));
-    let collected = tokio::time::timeout(options.timeout, collecting).await;
+    let abort = collecting.abort_handle();
+    let collected = tokio::time::timeout_at(deadline, collecting).await;
+    // Dropping a JoinHandle detaches its task rather than ending it: abort it, so the task (and
+    // the child it owns, through kill_on_drop) goes when the deadline passes.
+    if collected.is_err() { abort.abort(); }
     match collected {
         Ok(Ok(Ok((status, stdout, stderr)))) if status.success() || status.code().is_some_and(|code| options.ok_exit.contains(&code)) => {
             Ok(Output { stdout, stderr, code: status.code() })
@@ -115,7 +127,7 @@ async fn run_command(program: &Path, cwd: &Path, args: &[String], options: Optio
         Ok(Ok(Ok((status, _, stderr)))) => Err(Error { message: failure_text(&String::from_utf8_lossy(&stderr), status.code()), code: status.code() }),
         Ok(Ok(Err(message))) => Err(Error { message, code: None }),
         Ok(Err(error)) => Err(Error { message: error.to_string(), code: None }),
-        // kill_on_drop reaps a timed-out direct child when the collection future is dropped.
+        // The aborted collection drops the child, and kill_on_drop ends it.
         Err(_) => Err(Error { message: format!("{} did not finish in {:.0} s", program.display(), options.timeout.as_secs_f64()), code: None }),
     }
 }
@@ -275,6 +287,33 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
         let result = run_gh(&program, &dir, &[], Options { timeout: Duration::from_millis(50), ..Default::default() }).await;
         assert!(result.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A timed-out tool is gone, not left running detached; and one that never reads its input
+    /// still answers by the deadline.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_timed_out_tool_is_killed_and_unread_input_is_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("awui-git-kill-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let program = dir.join("gh-stuck");
+        let pid_file = dir.join("pid");
+        std::fs::write(&program, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let result = run_gh(&program, &dir, &[], Options { timeout: Duration::from_millis(300), ..Default::default() }).await;
+        assert!(result.is_err());
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        let proc_entry = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while proc_entry.exists() && std::time::Instant::now() < deadline { tokio::time::sleep(Duration::from_millis(20)).await; }
+        assert!(!proc_entry.exists(), "the timed-out tool {pid} is still running");
+        // Input past the pipe's buffer to a tool that never reads it.
+        let started = std::time::Instant::now();
+        let result = run_gh(&program, &dir, &[], Options { timeout: Duration::from_millis(300), input: Some(vec![b'x'; 4 << 20]), ..Default::default() }).await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(3), "unread input held the call past its deadline");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
