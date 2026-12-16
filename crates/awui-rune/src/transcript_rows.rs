@@ -209,6 +209,9 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
                     std::hash::Hash::hash(&folds.contains(&format!("call-{}", call.id)), &mut hasher);
                     // A diff body's 400-line fold (`diff_ui.rs`): opening it rebuilds the row.
                     std::hash::Hash::hash(&folds.contains(&format!("diff-{}", call.id)), &mut hasher);
+                    // A script body's calls and source folds (`script_ui.rs`): opening either rebuilds the row.
+                    std::hash::Hash::hash(&folds.contains(&format!("script-calls-{}", call.id)), &mut hasher);
+                    std::hash::Hash::hash(&folds.contains(&format!("script-source-{}", call.id)), &mut hasher);
                     std::hash::Hash::hash(&call.has_body(), &mut hasher);
                 }
                 crate::model::Step::Thought { id, .. } => {

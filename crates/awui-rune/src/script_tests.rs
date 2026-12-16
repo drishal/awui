@@ -1,0 +1,196 @@
+//! Runtime proof for CHAT-06c's codemode script body (`ScriptBody.tsx`): the
+//! recorded `codemode` chat draws its four inner calls with state words, times
+//! and the ENOENT error; its 13-line source folds at ten behind "Show all 13
+//! lines" and opens from that button; console and the two returned values keep
+//! their sections. A generated script past both folds shows the newest eight
+//! calls behind "Show 4 earlier calls", the dropped note only once opened, the
+//! incomplete note, and its diff on the shared renderer. Empty, failed and
+//! running scripts with nothing else draw the web's three fallbacks.
+
+use rune::Runtime;
+
+use crate::State;
+
+fn by_key<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"))
+}
+
+fn by_text<'a>(elements: &'a [rune::ElementInfo], text: &str) -> &'a rune::ElementInfo {
+    elements.iter().find(|e| e.text.as_deref() == Some(text)).unwrap_or_else(|| panic!("\"{text}\" is drawn"))
+}
+
+fn has_key(elements: &[rune::ElementInfo], key: &str) -> bool {
+    elements.iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+fn has_text(elements: &[rune::ElementInfo], text: &str) -> bool {
+    elements.iter().any(|e| e.text.as_deref() == Some(text))
+}
+
+/// A record opened on its script call (`proc-…` and `call-…` in the open set).
+fn record_runtime(record: &str, call_id: &str) -> Runtime<State> {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_record(record);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == call_id)) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert(format!("call-{call_id}"));
+            }
+        }
+    }
+    Runtime::new(s, crate::view, (1280.0, 2400.0), rune::Env::new(true, 1.0))
+}
+
+const CODEMODE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/codemode.json"));
+
+#[test]
+fn the_recorded_script_draws_calls_source_fold_console_and_returns() {
+    let mut rt = record_runtime(CODEMODE, "fake-codemode-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    // Four inner calls, each named by its sentence and state word.
+    for i in 0..4 {
+        assert!(has_key(&elements, &format!("script-call-{i}")), "inner call {i} is drawn");
+    }
+    assert!(by_key(&elements, "script-call-0").label.as_deref().unwrap_or("").ends_with(", done"), "call 0 done: {:?}", by_key(&elements, "script-call-0").label);
+    assert!(by_key(&elements, "script-call-2").label.as_deref().unwrap_or("").ends_with(", failed"), "call 2 failed");
+    assert!(by_key(&elements, "script-call-3").label.as_deref().unwrap_or("").ends_with(", stopped"), "call 3 stopped");
+    // Times: milliseconds where quick, the word itself for the stopped call.
+    assert_eq!(by_key(&elements, "script-call-time-0").text.as_deref(), Some("42ms"));
+    assert_eq!(by_key(&elements, "script-call-time-2").text.as_deref(), Some("1ms"));
+    assert_eq!(by_key(&elements, "script-call-time-3").text.as_deref(), Some("stopped"));
+    // The failed read's reason, in the danger ink under its sentence.
+    let error = by_key(&elements, "script-call-error-2");
+    assert_eq!(error.text.as_deref(), Some("ENOENT: no such file or directory, open 'tests/unit/session-order.test.ts'"));
+    assert_eq!(error.text_color, Some(rt.state.theme.danger));
+    // The source: comment first, folded at ten lines of thirteen.
+    let first = by_key(&elements, "script-source-line-0");
+    assert_eq!(first.text.as_deref(), Some("// Find where the session list is sorted, then check its tests"));
+    assert!(has_key(&elements, "script-source-line-9"), "the tenth line is drawn");
+    assert!(!has_key(&elements, "script-source-line-10"), "the eleventh line waits behind the fold");
+    assert!(!has_text(&elements, "return [summary, \"done\"];"), "the last line waits behind the fold");
+    let more = by_key(&elements, "script-source-more");
+    assert_eq!(more.role, "button");
+    assert_eq!(more.label.as_deref(), Some("Show all 13 lines"));
+    // Console and returned values keep their sections; no Pi report header survives.
+    assert_eq!(by_text(&elements, "matches: 1").text_color, Some(rt.state.theme.text_2));
+    assert!(has_text(&elements, "1 of 2") && has_text(&elements, "2 of 2"), "both returned parts are numbered");
+    assert!(!elements.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Wall time"))), "Pi's report header is gone");
+
+    // The fold button opens the rest of the source.
+    rt.click_by_role("button", "Show all 13 lines");
+    assert!(rt.state.is_open("script-source-fake-codemode-1"), "the source fold opened");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(has_key(&elements, "script-source-line-12"), "every source line is drawn once opened");
+    assert!(has_text(&elements, "return [summary, \"done\"];"), "the last line is drawn once opened");
+}
+
+fn many_record() -> String {
+    use serde_json::json;
+    let calls: Vec<_> = (1..=12).map(|n| json!({
+        "id": format!("script-1/{n}"), "name": "read", "category": "read",
+        "args": format!("{{\"path\":\"src/file{n}.ts\"}}"), "summary": format!("src/file{n}.ts"),
+        "paths": [format!("src/file{n}.ts")], "status": "done", "durationMs": 4,
+    })).collect();
+    json!({
+        "items": [
+            {"id": "u-script", "kind": "user", "text": "run a script"},
+            {"id": "script-1", "kind": "tool", "name": "codemode", "category": "other", "toolKind": "script", "status": "done",
+             "args": "{\"code\":\"const a = 1;\\nreturn a;\"}", "paths": [], "output": "done", "summary": "", "truncated": false,
+             "script": {"calls": calls, "dropped": 5, "incomplete": true},
+             "diff": {"added": 1, "removed": 1, "lines": [
+                 {"kind": "hunk", "text": "src/a.ts"},
+                 {"kind": "del", "line": 3, "text": "const mode = \"old\";"},
+                 {"kind": "add", "line": 3, "text": "const mode = \"new\";"},
+             ]}},
+            {"id": "a-script", "kind": "assistant", "text": "Done."}
+        ],
+        "title": "script many", "status": "idle", "pending": []
+    }).to_string()
+}
+
+#[test]
+fn a_long_script_folds_calls_shows_dropped_and_incomplete_and_draws_its_diff() {
+    let mut rt = record_runtime(&many_record(), "script-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    // Newest eight calls: indexes 4..12. The four earlier wait behind the button.
+    assert!(!has_key(&elements, "script-call-0"), "the earliest call waits behind the fold");
+    assert!(!has_key(&elements, "script-call-3"), "the fourth call waits behind the fold");
+    assert!(has_key(&elements, "script-call-4"), "the ninth call is the first shown");
+    assert!(has_key(&elements, "script-call-11"), "the newest call is shown");
+    let more = by_key(&elements, "script-calls-more");
+    assert_eq!(more.role, "button");
+    assert_eq!(more.label.as_deref(), Some("Show 4 earlier calls"));
+    // The dropped note waits for the fold to open; the incomplete note does not.
+    assert!(!has_text(&elements, "5 earlier calls not kept"), "dropped waits behind the fold");
+    assert!(has_text(&elements, "Pi recorded only some of this script's calls"), "the incomplete note is drawn");
+    // The diff its edits made, on the shared renderer (hunk, gutter, marks).
+    assert!(has_key(&elements, "diff"), "the script diff block is drawn");
+    assert_eq!(by_key(&elements, "diff-text-2").text.as_deref(), Some("const mode = \"new\";"));
+
+    rt.click_by_role("button", "Show 4 earlier calls");
+    assert!(rt.state.is_open("script-calls-script-1"), "the calls fold opened");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(has_key(&elements, "script-call-0"), "every call is drawn once opened");
+    assert!(has_text(&elements, "5 earlier calls not kept"), "the dropped note appears once opened");
+}
+
+fn bare_script_record(status: &str, output: &str) -> String {
+    serde_json::json!({
+        "items": [
+            {"id": "u-bare", "kind": "user", "text": "bare script"},
+            {"id": "bare-1", "kind": "tool", "name": "codemode", "category": "other", "toolKind": "script", "status": status,
+             "args": "", "paths": [], "output": output, "summary": "", "truncated": false,
+             "script": {"calls": []}},
+            {"id": "a-bare", "kind": "assistant", "text": "Done."}
+        ],
+        "title": "bare script", "status": "idle", "pending": []
+    }).to_string()
+}
+
+#[test]
+fn a_script_with_nothing_else_draws_the_webs_fallbacks() {
+    // Done and empty: Returned "(nothing)".
+    let mut rt = record_runtime(&bare_script_record("done", ""), "bare-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert_eq!(by_text(&elements, "(nothing)").text_color, Some(rt.state.theme.muted));
+    assert!(has_text(&elements, "Returned"), "the empty fallback keeps its section word");
+
+    // Failed and wordless beyond its output: Error with the output, or "(no output)".
+    let mut rt = record_runtime(&bare_script_record("error", ""), "bare-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert_eq!(by_text(&elements, "(no output)").text_color, Some(rt.state.theme.danger));
+
+    let mut rt = record_runtime(&bare_script_record("error", "kaboom: the harness said no\n"), "bare-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(has_text(&elements, "kaboom: the harness said no"), "a failed script's own words draw as its error");
+
+    // Running and silent: the Output section with its three pending dots.
+    let mut rt = record_runtime(&bare_script_record("running", ""), "bare-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(has_text(&elements, "Output"), "the running fallback keeps its section word");
+    let pending = by_key(&elements, "script-pending");
+    assert_eq!(pending.label.as_deref(), Some("Running"));
+    for i in 0..3 {
+        assert!(has_key(&elements, &format!("script-pending-dot-{i}")), "pending dot {i} is drawn");
+    }
+}

@@ -115,6 +115,42 @@ fn is_marker(line: &str) -> bool {
 
 fn trim_newlines_end(text: &str) -> &str { text.trim_end_matches('\n') }
 
+/// Calls shown before "Show all": the newest, which is where a running script is (`ScriptBody.tsx`).
+pub const CALLS_SHOWN: usize = 8;
+/// Source lines shown before "Show all"; a script a line or two longer is shown whole.
+pub const SOURCE_SHOWN: usize = 10;
+
+/// How many calls the fold hides: none when the list fits nearly all of it, else all but the newest
+/// [`CALLS_SHOWN`]. Opening the fold (`all`) hides none.
+pub fn hidden_calls(total: usize, all: bool) -> usize {
+    if all || total <= CALLS_SHOWN + 2 { 0 } else { total - CALLS_SHOWN }
+}
+
+/// The fold button's words, exactly as the web draws them.
+pub fn earlier_calls_label(hidden: usize) -> String {
+    format!("Show {hidden} earlier {}", if hidden == 1 { "call" } else { "calls" })
+}
+
+/// The dropped-calls note, exactly as the web draws it.
+pub fn dropped_note(dropped: usize) -> String {
+    format!("{dropped} earlier {} not kept", if dropped == 1 { "call" } else { "calls" })
+}
+
+/// How many source lines are drawn: the first [`SOURCE_SHOWN`] while folded past a dozen.
+pub fn source_shown(total: usize, all: bool) -> usize {
+    if !all && total > SOURCE_SHOWN + 2 { SOURCE_SHOWN } else { total }
+}
+
+/// The source fold button's words, exactly as the web draws them.
+pub fn source_all_label(total: usize) -> String {
+    format!("Show all {total} lines")
+}
+
+/// A call's time: milliseconds where a script's quick reads live, else the span fold.
+pub fn call_time(ms: f64) -> String {
+    if ms < 1000.0 { format!("{}ms", ms.max(0.0).round()) } else { crate::turn_time::format_span(ms) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +171,24 @@ mod tests {
         let spaced = script_output_parts(" \tScript error: \n\n Error: no\nTool calls made before the failure: read\nnext");
         assert_eq!(spaced.error.as_deref(), Some("Error: nonext"));
         assert!(spaced.results.is_empty());
+    }
+
+    #[test]
+    fn folds_match_the_webs_words_and_counts() {
+        // Calls: ten fit whole, eleven hide three behind the newest eight.
+        assert_eq!(hidden_calls(10, false), 0);
+        assert_eq!(hidden_calls(11, false), 3);
+        assert_eq!(hidden_calls(11, true), 0);
+        assert_eq!(earlier_calls_label(1), "Show 1 earlier call");
+        assert_eq!(earlier_calls_label(3), "Show 3 earlier calls");
+        assert_eq!(dropped_note(1), "1 earlier call not kept");
+        assert_eq!(dropped_note(5), "5 earlier calls not kept");
+        // Source: twelve show whole, thirteen fold to ten.
+        assert_eq!(source_shown(12, false), 12);
+        assert_eq!(source_shown(13, false), 10);
+        assert_eq!(source_shown(13, true), 13);
+        assert_eq!(source_all_label(13), "Show all 13 lines");
+        assert_eq!(call_time(41.7), "42ms");
+        assert_eq!(call_time(1204.0), crate::turn_time::format_span(1204.0));
     }
 }

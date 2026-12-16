@@ -114,6 +114,7 @@ mod markdown_tests;
 mod tool_body_tests;
 #[cfg(test)]
 mod diff_tests;
+mod script_tests;
 #[cfg(test)]
 mod todo_plan_tests;
 #[cfg(test)]
@@ -223,6 +224,7 @@ mod turn_actions;
 mod second_opinion_ui;
 mod prompt_actions;
 mod tool_body;
+mod script_ui;
 mod output_ui;
 mod code_ui_actions;
 mod markdown_ui;
@@ -4799,6 +4801,62 @@ fn scene_record_edit(s: &mut State, light: bool) {
     }
 }
 
+/// CHAT-06c stills: the recorded codemode script (`fake-codemode-1`: four inner
+/// calls, a 13-line source behind its fold, console and two returned values).
+fn scene_script_record(s: &mut State, light: bool) {
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/codemode.json")));
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "fake-codemode-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-fake-codemode-1".to_string());
+                s.scene_into = Some(("transcript".into(), "call-fake-codemode-1".into()));
+            }
+        }
+    }
+}
+
+/// CHAT-06c stills: a generated script past every fold — twelve inner calls
+/// (eight shown), five dropped, an incomplete record, and the diff its edits
+/// made on the shared renderer.
+fn scene_script_many(s: &mut State, light: bool) {
+    use serde_json::json;
+    let calls: Vec<_> = (1..=12).map(|n| json!({
+        "id": format!("script-1/{n}"), "name": "read", "category": "read",
+        "args": format!("{{\"path\":\"src/file{n}.ts\"}}"), "summary": format!("src/file{n}.ts"),
+        "paths": [format!("src/file{n}.ts")], "status": "done", "durationMs": 4,
+    })).collect();
+    let record = json!({
+        "items": [
+            {"id": "u-script", "kind": "user", "text": "run a script"},
+            {"id": "script-1", "kind": "tool", "name": "codemode", "category": "other", "toolKind": "script", "status": "done",
+             "args": "{\"code\":\"const a = await tools.read({ path: \\\"src/a.ts\\\" });\\nreturn a;\"}", "paths": [], "output": "<console_output>\nhello from the script\n</console_output>\ndone", "summary": "", "truncated": false,
+             "script": {"calls": calls, "dropped": 5, "incomplete": true},
+             "diff": {"added": 1, "removed": 1, "lines": [
+                 {"kind": "hunk", "text": "src/a.ts"},
+                 {"kind": "del", "line": 3, "text": "const mode = \"old\";"},
+                 {"kind": "add", "line": 3, "text": "const mode = \"new\";"},
+             ]}},
+            {"id": "a-script", "kind": "assistant", "text": "Done."}
+        ],
+        "title": "script many", "status": "idle", "pending": []
+    });
+    s.load_record(&record.to_string());
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "script-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-script-1".to_string());
+                s.scene_into = Some(("transcript".into(), "call-script-1".into()));
+            }
+        }
+    }
+}
+
 /// CHAT-06b stills: a generated multi-file edit past the 400-line fold — an
 /// absolute hunk path under the workspace, word-marked pairs, syntax colours,
 /// one very long unbroken line, then a second file after a gap row.
@@ -5959,6 +6017,11 @@ fn main() {
             // CHAT-06b: a proposed plan as full Markdown (headings, prose, lists, a fence, a link).
             ("plan-record", |s| scene_plan_record(s, false)),
             ("plan-record-light", |s| scene_plan_record(s, true)),
+            // CHAT-06c: a codemode script's calls, folded source, diff and output.
+            ("script-record", |s| scene_script_record(s, false)),
+            ("script-record-light", |s| scene_script_record(s, true)),
+            ("script-many", |s| scene_script_many(s, false)),
+            ("script-many-light", |s| scene_script_many(s, true)),
             ("ask", |s| {
                 s.load_fixture("ask");
             }),
