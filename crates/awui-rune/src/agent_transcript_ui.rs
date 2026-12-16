@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use awui_view::model::Turn;
 use awui_view::subagent_words::{RunStatus, RunView, meta, named_run};
-use rune::{Color, El, col, el, row, text};
+use rune::{Color, El, Transition, col, el, row, text};
 use serde_json::Value;
 
 use crate::theme::{self, Theme};
@@ -207,7 +207,12 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 .child(text("Still running — refreshing").font(theme::small()).color(t.muted)),
         );
     }
+    // A right-edge sheet: it lands from its edge on the open spring and leaves quick and
+    // never sprung (the web's pane motion), retained and inert through its exit like
+    // every other dialog; without the transition it unmounted on the state flip.
     let sheet = col().key("run-panel-sheet").w(width).h_full().fill(t.bg).border(1.0, t.hairline_strong())
+        .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(head)
         .child(el().key("run-panel-rule").w_full().h(1.0).fill(t.hairline()))
         .child(body);
