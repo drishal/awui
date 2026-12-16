@@ -60,6 +60,8 @@ pub struct TranscriptRows<'a> {
     pub starts: &'a [u32],
     /// The fold keys this chat has open (`ScrollMemory`), for row memo versions.
     pub folds: &'a HashSet<String>,
+    /// The folds a press is bouncing (`fold_give`): a phase change moves the row's glides.
+    pub gives: &'a crate::fold_give::Gives,
     /// The chat's identity epoch: a replaced record or a reorder re-keys every row.
     pub keys_version: u64,
     /// The find bar's own epoch (`find_ui::version`): the query, its open state, and the current occurrence. A row
@@ -127,7 +129,7 @@ impl<'a> TranscriptRows<'a> {
     /// A status-clock tick or another chat's fold never versions this row.
     pub(crate) fn row_version(&self, turn_index: usize, part: Part) -> u64 {
         let turn = &self.turns[turn_index];
-        let fold_bits = fold_version(&self.folds, turn);
+        let fold_bits = fold_version(self.folds, self.gives, turn);
         let base = self.revisions.get(turn_index).copied().unwrap_or(0);
         // One hasher over independent words; wrapping keeps it cheap and total.
         let retry_bits = u64::from(part == Part::Answer && self.retry_sent == Some(turn.id.as_str()));
@@ -190,16 +192,18 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
 
 /// Hash only the disclosure state of the folds this turn's row draws, in a deterministic order,
 /// so a sidebar fold or another chat's card never versions this row's memo.
-pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
+pub(crate) fn fold_version(folds: &HashSet<String>, gives: &crate::fold_give::Gives, turn: &Turn) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for process in turn.process.iter().chain(turn.work_after.iter()) {
         // Openness and its `-shut` marker, as the card draws it (a click on a live fold shuts it).
         std::hash::Hash::hash(&folds.contains(&format!("proc-{}", process.id)), &mut hasher);
+        std::hash::Hash::hash(&gives.phase(&format!("proc-{}", process.id)), &mut hasher);
         std::hash::Hash::hash(&folds.contains(&format!("proc-{}-shut", process.id)), &mut hasher);
         // A segmented turn's stretches open together under their seg keys; each moves the row.
         if process.steps.iter().any(|step| matches!(step, crate::model::Step::Reply { .. })) {
             for n in 0..process.steps.len() + 1 {
                 std::hash::Hash::hash(&folds.contains(&format!("proc-{}-seg{n}", process.id)), &mut hasher);
+                std::hash::Hash::hash(&gives.phase(&format!("proc-{}-seg{n}", process.id)), &mut hasher);
                 std::hash::Hash::hash(&folds.contains(&format!("proc-{}-seg{n}-shut", process.id)), &mut hasher);
             }
         }
@@ -207,6 +211,7 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
             match step {
                 crate::model::Step::Tool(call) => {
                     std::hash::Hash::hash(&folds.contains(&format!("call-{}", call.id)), &mut hasher);
+                    std::hash::Hash::hash(&gives.phase(&format!("call-{}", call.id)), &mut hasher);
                     // A diff body's 400-line fold (`diff_ui.rs`): opening it rebuilds the row.
                     std::hash::Hash::hash(&folds.contains(&format!("diff-{}", call.id)), &mut hasher);
                     // A script body's calls and source folds (`script_ui.rs`): opening either rebuilds the row.
@@ -344,7 +349,7 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let revisions = vec![1u64; 2000];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 0, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 0, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
         assert_eq!(rows.row_count(), 5001, "five thousand parts plus the tail");
 
         // Every even turn is [Prompt, Process, Answer]; every odd one [Prompt, Answer].
@@ -394,21 +399,21 @@ mod tests {
         let ledger = crate::scroll_memory::TurnLedger::receive(&turns);
         let mut revisions = vec![7u64; 3];
         let folds = std::collections::HashSet::new();
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
         let before = rows.row_version(1, Part::Answer);
 
         // An unrelated turn's revision does not version this row.
         revisions[0] = 8;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
         assert_eq!(rows.row_version(1, Part::Answer), before);
 
         // This turn's revision does.
         revisions[1] = 9;
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 3, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
 
         // The chat's identity epoch versions every row.
-        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, keys_version: 4, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
+        let rows = TranscriptRows { turns: &turns, revisions: &revisions, starts: &ledger.starts, folds: &folds, gives: &crate::fold_give::Gives::default(), keys_version: 4, find: 0, images_version: 0, code_actions: 0, retry_sent: None, opinions_version: 0 };
         assert_ne!(rows.row_version(1, Part::Answer), before);
     }
 
