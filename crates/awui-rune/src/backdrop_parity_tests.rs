@@ -69,7 +69,7 @@ fn shared_and_independent_dialog_scrims_are_40_percent_with_six_px_blur() {
     let rt = rendered(s);
     let (a, blur) = scrim(&rt, "usage-scrim");
     assert!((a - 0.40).abs() < 1e-6 && (blur - 6.0).abs() < 1e-6, "usage scrim 40% + 6 px: {a}, {blur}");
-    check_float_shadow(&rt, "usage-room", 0.4, 0.56);
+    check_float_shadow(&rt, "usage-dialog-room", 0.4, 0.56);
 
     let mut s = base();
     crate::dashboard_ui::open(&mut s);

@@ -193,6 +193,8 @@ mod connectors_ui;
 mod shortcuts_ui;
 mod limits_ui;
 mod usage_ui;
+#[cfg(test)]
+mod usage_parity_tests;
 mod dashboard_ui;
 #[cfg(test)]
 mod dashboard_tests;
@@ -787,6 +789,8 @@ struct State {
     more_open: bool,
     /// A held pointer gesture on the header icon row; only its release commits `headerOrder`.
     header_drag: Option<header_tools::HeaderDrag>,
+    /// A held Agents-row grip; its release applies the draft's new order, its Escape cancels.
+    agent_drag: Option<agents_ui::HarnessDrag>,
     /// The folded sidebar rail's list of the sessions behind one of its counts (needs you, or working), while it is open.
     rail_peek: Option<feed::RowState>,
     /// The effort and permission popovers, each anchored to its chip (one open at a time).
@@ -1082,6 +1086,7 @@ impl State {
             menu_open: false,
             more_open: false,
             header_drag: None,
+            agent_drag: None,
             rail_peek: None,
             effort_open: false,
             perm_open: false,

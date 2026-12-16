@@ -66,19 +66,7 @@ fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 }
 
 #[test]
-fn at_phone_width_close_stays_on_the_title_row_and_the_range_drops_below() {
-    let mut rt = runtime(390.0, 844.0);
-    open_sample_usage(&mut rt);
-    let close = rect_of(&rt, "usage-close");
-    let refresh = rect_of(&rt, "usage-refresh");
-    let range = rect_of(&rt, "usage-range");
-    let room = rect_of(&rt, "usage-room");
-    // Refresh and Close share the title row at its top-right: same row as each other, above the range.
-    assert!((close[1] - refresh[1]).abs() < 2.0, "refresh and close share a row: refresh {refresh:?} close {close:?}");
-    assert!(close[1] < range[1], "close sits on the title row, the range below it: close {close:?} range {range:?}");
-    assert!((close[0] + close[2] - (room[0] + room[2] - 20.0)).abs() < 2.0, "close is right-aligned inside the room's 20px inset: close {close:?} room {room:?}");
-    assert!((refresh[0] + refresh[2] - (close[0] - 12.0)).abs() < 2.0, "refresh stands 12px left of close: refresh {refresh:?} close {close:?}");
-}
+fn at_phone_width_close_stays_on_the_title_row_and_refresh_shares_the_range_row() { let mut rt = runtime(390.0, 844.0); open_sample_usage(&mut rt); let close = rect_of(&rt,"usage-dialog-close"); let refresh = rect_of(&rt,"usage-refresh"); let range = rect_of(&rt,"usage-range"); let room = rect_of(&rt,"usage-dialog-room"); assert!((range[1]-refresh[1]).abs() <= 3.0, "refresh and range share a row: refresh {refresh:?} range {range:?}"); assert!(close[1] < range[1], "close stands above the range row: close {close:?} range {range:?}"); assert!((close[0]+close[2]-(room[0]+room[2]-20.0)).abs() < 2.0, "close is at the dialog right inset: close {close:?} room {room:?}"); assert!(refresh[0] < close[0], "refresh is beside range, not in the title: refresh {refresh:?} close {close:?}"); }
 
 #[test]
 fn the_activity_toggle_keeps_its_natural_width_right_aligned() {
@@ -121,7 +109,7 @@ fn heatmap_arrows_step_between_days_and_the_metric_toggle_reshades() {
 fn a_top_chat_row_opens_its_chat_and_closes_the_dialog() {
     let mut rt = runtime(1280.0, 800.0);
     open_sample_usage(&mut rt);
-    rt.update(|_s, tx| tx.scroll_into_view_in("usage-scroll", "top-0".to_string()));
+    rt.update(|_s, tx| tx.scroll_into_view_in("usage-dialog-scroll", "top-0".to_string()));
     settle(&mut rt, 8);
     rt.click_by_role("button", "Open Port the Settings dialog to Rune");
     settle(&mut rt, 12);
