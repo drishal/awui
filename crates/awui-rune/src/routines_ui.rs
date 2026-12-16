@@ -561,10 +561,11 @@ pub fn dialog(s: &State, window: (f32,f32))->El {
     }
     body=body.child(create_card(s));
     body=body.child(text("Runs are owned by the server, with no window open.").font(theme::label()).color(t.muted).wrap());
-    let card=col().key("routines").w(((window.0-64.0).clamp(340.0,720.0)).min((window.0-24.0).max(260.0))).max_h(window.1-64.0).radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0,t.hairline()).shadow(2.0,6.0,t.shadow_near()).shadow(16.0,40.0,t.shadow_far()).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.routines.open=false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
+    let card=col().key("routines").w(((window.0-64.0).clamp(340.0,720.0)).min((window.0-24.0).max(260.0))).max_h(window.1-64.0).radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0,t.hairline()).shadow(2.0,6.0,t.shadow_near()).shadow(16.0,40.0,t.shadow_far()).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.routines.open=false).transition(theme::dialog()).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
         .child(row().w_full().h(52.0).px(18.0).center_y().child(text("Routines").font(theme::title()).color(t.text)).child(el().grow(1.0)).child(icon_button("routines-refresh",icons::REFRESH,"Refresh routines",t.muted,t).on_press(refresh)).child(icon_button("routines-close",icons::X,"Close routines",t.muted,t).on_press(|s: &mut State|s.routines.open=false)))
         .child(col().key("routines-scroll").w_full().max_h((window.1-116.0).max(180.0)).scroll(rune::ScrollSpec{stick_bottom:false}).child(body));
-    col().key("routines-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.40)).backdrop_blur(6.0).on_press(|s: &mut State|s.routines.open=false).child(card)
+    let scrim = col().key("routines-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().on_press(|s: &mut State|s.routines.open=false).child(card);
+    crate::dialog::modal(scrim, "routines", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }
 
 #[cfg(test)]

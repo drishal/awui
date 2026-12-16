@@ -239,7 +239,7 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
     let all = entries(s);
     let nothing_to_stash = awui_view::strings::trim_js(&s.draft.text).is_empty() && s.composer.images.is_empty();
     let empty = awui_view::strings::trim_js(&s.draft.text).is_empty();
-    let mut m = crate::menus_ui::popup(t, "stash-menu", "stash", 340.0).role("menu").label("Stash");
+    let mut m = crate::menus_ui::menu_up(crate::menus_ui::popup(t, "stash-menu", "stash", 340.0)).role("menu").label("Stash");
     m = m.child(action_row(t, "stash-this-draft", icons::STASH, "Stash this draft", "Alt+S", !nothing_to_stash, |s: &mut State| stash_now(s)));
     m = m.child(action_row(t, "stash-as-prompt", icons::PLAN, "Save the draft as a prompt\u{2026}", "", !empty, |s: &mut State| save_as_prompt(s)));
     if all.is_empty() {

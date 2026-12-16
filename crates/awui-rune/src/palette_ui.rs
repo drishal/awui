@@ -394,24 +394,23 @@ pub fn palette(s: &State, window: (f32, f32)) -> El {
         .border(1.0, t.hairline_strong())
         .shadow(16.0, 40.0, Color::p3(0.0, 0.0, 0.0).alpha(0.45))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(Transition::opacity().combined(Transition::offset(0.0, 6.0)))
+        .transition(theme::dialog())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(search)
         .child(el().w_full().h(1.0).fill(t.hairline()))
         .child(list)
         .child(keyboard_foot(t));
 
-    col()
+    let scrim = col()
         .key("palette-scrim")
         .absolute(0.0, 0.0)
         .w(window.0)
         .h(window.1)
         .pt(96.0)
         .items_center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.30))
-        .backdrop_blur(6.0)
         .on_press(|s: &mut State| close(s))
-        .child(card)
+        .child(card);
+    crate::dialog::modal(scrim, "palette", window, Color::p3(0.0, 0.0, 0.0).alpha(0.30))
 }
 
 fn foot_cap(label: &'static str, t: &Theme) -> El {

@@ -23,7 +23,7 @@ pub fn filters(s: &State) -> El {
         .on_press(|_s: &mut State| {})
         .role("dialog").label("Filters")
         .on_escape(|s: &mut State, _tx| s.nav.filters_open = false)
-        .transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(theme::pop_down()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(text("View").font(theme::label()).color(t.muted));
     for view in [SidebarView::Recent, SidebarView::Projects, SidebarView::Team] {
         body = body.child(chip(format!("view-{}", view.as_str()), match view { SidebarView::Recent => "Recent", SidebarView::Projects => "Projects", SidebarView::Team => "Team" }.into(), s.nav.view == view, t, move |s| session_nav::choose_view(s, view)));
@@ -88,7 +88,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
     let unread = session.unread.unwrap_or(false);
     let archived = session.archived.unwrap_or(false);
     let busy = s.nav.busy_ids.contains(&session.id);
-    let mut list = col().key("session-actions").w(250.0).radius(12.0).px(12.0).py(8.0).fill(t.dock()).border(1.0, t.hairline_strong()).gap(2.0).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(|s: &mut State, _tx| s.nav.row_menu = None).transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    let mut list = col().key("session-actions").w(250.0).radius(12.0).px(12.0).py(8.0).fill(t.dock()).border(1.0, t.hairline_strong()).gap(2.0).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(|s: &mut State, _tx| s.nav.row_menu = None).transition(theme::pop_down()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
     // The web's order (`Sidebar.tsx`'s RowMenu): every way out first, then the marks, then organise,
     // then Archive — a hairline between groups. Beside needs a main chat to sit beside; the bot row
     // needs the session tagged with a bot whose profiles have arrived; Reclaim needs the handover lock.
@@ -179,7 +179,9 @@ pub fn preview(s: &State) -> Option<El> {
     let index = s.nav.hover?;
     let data = session_nav::hover_card(s)?;
     let t = &s.theme;
-    let mut card = col().key("session-preview-card").w(300.0).self_start().radius(12.0).px(12.0).py(10.0).gap(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).role("tooltip").label(format!("Preview of {}", data.title)).hover_passes_below().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
+    let mut card = col().key("session-preview-card").w(300.0).self_start().radius(12.0).px(12.0).py(10.0).gap(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).role("tooltip").label(format!("Preview of {}", data.title)).hover_passes_below()
+        // `session-card`'s `fade-in 0.14s ease-out`; the web unmounts it at once.
+        .transition(Transition::opacity()).transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(text(data.title).font(theme::row_title()).color(t.text).truncate())
         .child(text(data.subtitle).font(theme::label()).color(t.accent));
     if let Some(turns) = data.turns { card = card.child(text(turns).font(theme::label()).color(t.muted)); }

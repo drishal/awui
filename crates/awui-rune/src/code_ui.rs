@@ -1090,8 +1090,9 @@ fn goto_menu(s: &State) -> Option<El> {
         .anchored("file-goto-box".to_string(), Side::Bottom, Align::Start, 6.0)
         .w(width).pt(4.0).pb(4.0).radius(10.0).clip_rounded(10.0).fill(t.card()).border(1.0, t.hairline_strong()).shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close_search(s))
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        // `.viewer-goto-list`: `fade-in 0.12s ease-out`, and gone at once.
+        .transition(Transition::opacity())
+        .transition_motion(rune::Curve::tween(0.12, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(rows))
 }
 

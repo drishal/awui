@@ -1,4 +1,5 @@
-//! Shared native modal shell: scrim, card, focusable close, spring entrance, fast exit.
+//! Shared native modal shell: scrim, card, focusable close, the web's `dialog-in` on the spring and
+//! `dialog-out` on the quick exit, with the scrim's own `scrim-in` (`modal`).
 //! The outer layer owns dismissal; the card absorbs clicks so content never dismisses accidentally.
 //!
 //! The anatomy follows the web's `Dialog.tsx` and final `banners-dialogs.css`:
@@ -46,13 +47,47 @@ fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), c
     let room = col().key(format!("{key}-room")).w(width.clamp(280.0, (window.0 - 32.0).max(280.0))).max_h(max_h)
         .radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0, t.hairline())
         .on_press(|_s: &mut State| {}).on_escape({ let close = close.clone(); move |s: &mut State, _tx| close(s) })
-        .transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(if window.0 < 820.0 { theme::phone_dialog() } else { theme::dialog() }).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(scroll);
     let room = crate::ui::float_shadow(room, t);
-    col().key(format!("{key}-scrim")).absolute(0.0, 0.0).w(window.0).h(window.1).center().fill(rune::Color::BLACK.alpha(0.40)).backdrop_blur(6.0)
+    let scrim = col().key(format!("{key}-scrim")).absolute(0.0, 0.0).w(window.0).h(window.1).center()
         .role("dialog").label(title.to_string())
         .modal(false, { let close = close.clone(); move |s: &mut State| close(s) })
-        .on_press(close).child(room)
+        .on_press(close).child(room);
+    modal(scrim, key, window, rune::Color::BLACK.alpha(0.40))
+}
+
+/// The window's layer modals mount into (`ui::view`'s root declares it), so a dialog and its dim are two
+/// overlays side by side, each with its own entrance and exit, as the web's `<dialog>` and its `::backdrop`.
+pub const MODALS: &str = "modals";
+
+/// A modal's motion, as the web's `<dialog>` and its `::backdrop` run it: `scrim` is the full-window
+/// layer that holds the dialog (its layout, role, modal and press-outside handlers, and the card); this
+/// moves its dim and blur into a layer of their own under it and gives the holder the dialog's exit.
+///
+/// The card rises 18 px in on the spring and drops 8 px out on the quick exit (`dialog-in`, `dialog-out`), while
+/// the scrim dims in over 0.22 s on `ease` (`scrim-in`) and out over 0.12 s on `ease-out` (`scrim-out`). Rune plays
+/// only a removed node's own exit (what it holds rides it), so both go into the window's modal layer as portals
+/// of a still owner: there each leaves on its own curve. The holder enters still, so the card's own entrance plays.
+pub fn modal(scrim: El, key: &str, window: (f32, f32), dim: rune::Color) -> El {
+    let leave = Transition::offset(0.0, 8.0).combined(Transition::opacity());
+    modal_as(scrim, key, window, dim, 6.0, (leave, theme::LEAVE), (theme::SCRIM_IN, theme::SCRIM_OUT))
+}
+
+/// `modal` with a modal's own exit and dim clocks: a sheet that leaves through its edge (the run panel's
+/// `is-closing`) or a backdrop that fades on its own curve. `leave` is the holder's removal and its curve,
+/// `dim_motion` the dim's in and out; `blur` is the dim's backdrop blur (0 for none).
+pub fn modal_as(scrim: El, key: &str, window: (f32, f32), dim: rune::Color, blur: f32, leave: (Transition, rune::Curve), dim_motion: (rune::Curve, rune::Curve)) -> El {
+    // The holder covers the window over it and takes a press outside the card, so the dim needs no handler.
+    let mut layer = el().key(format!("{key}-dim")).absolute(0.0, 0.0).w(window.0).h(window.1).fill(dim)
+        .transition(Transition::opacity()).transition_motion(dim_motion.0, dim_motion.1)
+        .transition_opacity_motion(dim_motion.0, dim_motion.1);
+    if blur > 0.0 {
+        layer = layer.backdrop_blur(blur);
+    }
+    let held = Transition::asymmetric(Transition::identity(), leave.0);
+    let holder = scrim.transition(held).transition_motion(theme::SPRING_ANIM, leave.1);
+    el().key(format!("{key}-modal")).absolute(0.0, 0.0).size(0.0, 0.0).portal(MODALS, layer).portal(MODALS, holder)
 }
 
 pub fn choice(s: &State, key: String, label: &str, hint: &str, selected: bool, disabled: bool, choose: impl Fn(&mut State) + 'static) -> El {

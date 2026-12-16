@@ -585,7 +585,8 @@ fn agent_row(s: &State, index: usize, active: usize, label: &str, desc: &str, cu
 // ------------------------------------------------------------------ shared face
 
 /// The popover face both pickers share with the other composer menus (menus_ui's `popup`, widened to the
-/// model-picker.css width): anchored above the chip, raised, hairlined, sprung in and quick out.
+/// model-picker.css width): anchored above the chip, raised, hairlined, gliding in from 8 px toward the chip and
+/// back out (`theme::picker`, the web's `usePopupMorph`).
 pub fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
     col()
         .key(key.to_string())
@@ -598,8 +599,8 @@ pub fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
         .border(1.0, t.hairline())
         .shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(theme::picker(8.0))
+        .transition_motion(theme::PICK_IN, theme::PICK_OUT)
 }
 
 // ------------------------------------------------------------------ sources and actions

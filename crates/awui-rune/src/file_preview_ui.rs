@@ -134,7 +134,7 @@ pub fn preview(s: &State) -> Option<El> {
     let mut card = col().key("file-preview-card").w_full().self_start().radius(10.0).clip_rounded(10.0).fill(t.card()).border(1.0, t.hairline_strong())
         .shadow(8.0, 24.0, t.bg.alpha(0.55))
         .role("tooltip").label(format!("Preview of {}", view.path)).hover_passes_below()
-        .transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(Transition::opacity()).transition_motion(theme::ENTER, rune::Anim::INSTANT)
         .child(row().key("file-preview-head").w_full().px(12.0).pt(8.0).pb(6.0).gap(12.0).center_y()
             .child(text(view.path.clone()).key("file-preview-path").font(theme::mono_target()).color(t.text).truncate().grow(1.0).min_w(0.0))
             .child(text(meta(&view)).key("file-preview-meta").font(theme::label()).color(t.muted)))

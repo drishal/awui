@@ -207,24 +207,24 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 .child(text("Still running — refreshing").font(theme::small()).color(t.muted)),
         );
     }
-    // A right-edge sheet: it lands from its edge on the open spring and leaves quick and
-    // never sprung (the web's pane motion), retained and inert through its exit like
-    // every other dialog; without the transition it unmounted on the state flip.
+    // A right-edge sheet (subagents.css's `.run-panel-sheet`): it slides 40 px in from its edge over 0.26 s
+    // eased out (`panel-in`), and leaves the same 40 px on CSS `ease-in` over 0.18 s (`is-closing`), retained and
+    // inert through its exit like every other dialog; its backdrop fades in over 0.2 s and out over 0.18 s on `ease`.
     let sheet = col().key("run-panel-sheet").w(width).h_full().fill(t.bg).border(1.0, t.hairline_strong())
-        .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(Transition::offset(40.0, 0.0).combined(Transition::opacity()))
+        .transition_motion(rune::Curve::tween(0.26, theme::EASE_OUT), rune::Curve::tween(0.18, rune::Easing::EASE_IN))
         .child(head)
         .child(el().key("run-panel-rule").w_full().h(1.0).fill(t.hairline()))
         .child(body);
-    Some(
-        row().key("run-panel-scrim").absolute(0.0, 0.0).w(window.0).h(window.1).justify_end()
-            .role("dialog")
-            .label(format!("Transcript of {}", panel.run_id))
-            .fill(Color::BLACK.alpha(0.35))
-            .modal(false, |s: &mut State| close(s))
-            .on_press(|s: &mut State| close(s))
-            .child(sheet),
-    )
+    let scrim = row().key("run-panel-scrim").absolute(0.0, 0.0).w(window.0).h(window.1).justify_end()
+        .role("dialog")
+        .label(format!("Transcript of {}", panel.run_id))
+        .modal(false, |s: &mut State| close(s))
+        .on_press(|s: &mut State| close(s))
+        .child(sheet);
+    let leave = (Transition::offset(40.0, 0.0).combined(Transition::opacity()), rune::Curve::tween(0.18, rune::Easing::EASE_IN));
+    let fade = (rune::Curve::tween(0.2, rune::Easing::EASE), rune::Curve::tween(0.18, rune::Easing::EASE));
+    Some(crate::dialog::modal_as(scrim, "run-panel", window, Color::BLACK.alpha(0.35), 0.0, leave, fade))
 }
 
 /// The reply channel a panel fetch rides (held on `State`).

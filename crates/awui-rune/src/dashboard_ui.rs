@@ -222,7 +222,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>, window: (f32, f32)) {
         .shadow(16.0, 28.0, t.bg.alpha(0.55))
         .scroll(ScrollSpec { stick_bottom: false })
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition(theme::pop_down())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
     let options = match kind {
         FilterKind::Project => project_options(s),
@@ -680,7 +680,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
         .on_press(|_s: &mut State| {})
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(Transition::scale(0.98).combined(Transition::opacity()))
+        .transition(theme::dialog())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(head)
         .child(hairline(t))
@@ -694,16 +694,15 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
                 // filters close-pushes right inside that inset, never on its edge.
                 .child(col().key("dashboard-body").w_full().px(12.0).py(12.0).gap(12.0).child(filters).child(board)),
         );
-    col()
+    let scrim = col()
         .key("dashboard-scrim")
         .absolute(0.0, 0.0)
         .w(window.0)
         .h(window.1)
         .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
-        .backdrop_blur(6.0)
         .on_press(|s: &mut State| close(s))
-        .child(room)
+        .child(room);
+    crate::dialog::modal(scrim, "dashboard", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }
 
 

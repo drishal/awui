@@ -193,7 +193,10 @@ fn a_dialog_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
     let opens: Vec<Sample> = opened.iter().filter_map(|s| *s).collect();
     assert!(opens.len() >= 10, "the dialog is presented through its entrance: {opens:?}");
     assert!(opens[0].opacity < 0.5, "the dialog rises in faded, not cut in: {opens:?}");
-    assert!(opens[0].w < settled.w - 3.0, "the dialog pops in from its anchor scale: {opens:?} settled w {}", settled.w);
+    // The web's `dialog-in`: 18 px up into place on the spring, never a scale.
+    assert!(opens.iter().all(|s| (s.w - settled.w).abs() < 0.01), "the dialog never scales: {opens:?} settled w {}", settled.w);
+    assert!(opens[0].y > settled.y + 12.0, "the dialog rises into place from 18 px below: {opens:?} settled y {}", settled.y);
+    assert!(opens.iter().any(|s| s.y < settled.y - 0.3), "the rise overshoots a little on the spring: {opens:?}");
     assert!((opens[opens.len() - 1].opacity - 1.0).abs() < 0.01, "the dialog settles whole: {opens:?}");
 
     rt.click("side-question-close");
@@ -208,7 +211,7 @@ fn a_dialog_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
     // `dialog-out` is 0.12 s on `--ease-out`: visible for its first few 60 Hz frames, retired once it has faded out.
     assert!(present.iter().filter(|s| s.is_some()).count() >= 3, "the dialog stays through its exit despite the click: {present:?}");
     assert!(present.iter().any(|s| s.is_none()), "the dialog is gone once its exit settles: {present:?}");
-    assert!(rt.presented("side-question-scrim").is_none(), "the scrim leaves with the dialog");
+    assert!(rt.presented("side-question-scrim").is_none() && rt.presented("side-question-dim").is_none(), "the scrim leaves with the dialog");
 }
 
 #[test]
@@ -220,7 +223,10 @@ fn a_menu_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
     let opens: Vec<Sample> = opened.iter().filter_map(|s| *s).collect();
     assert!(opens.len() >= 8, "the menu is presented through its pop-in: {opens:?}");
     assert!(opens[0].opacity < 0.8, "the menu pops in faded, not cut in: {opens:?}");
-    assert!(opens[0].w < opens[opens.len() - 1].w - 2.0, "the menu pops from its anchor scale: {opens:?}");
+    // The web's `pop-down`: it settles the last 6 px down from its anchor while a clip uncovers it, never a scale.
+    let rest = opens[opens.len() - 1];
+    assert!(opens.iter().all(|s| (s.w - rest.w).abs() < 0.01), "the menu never scales: {opens:?}");
+    assert!(opens[0].y < rest.y - 3.0, "the menu settles down from its anchor: {opens:?}");
 
     rt.click("head-tool-menu");
     let exiting = sample(&mut rt, "more-menu", 3);
@@ -267,7 +273,11 @@ fn the_agent_transcript_sheet_slides_in_and_stays_through_its_exit() {
     let opened = sample(&mut rt, "run-panel-sheet", 34);
     settle(&mut rt, 10);
     let settled = settled_x(&rt, "run-panel-sheet");
-    assert_slide_in(&opened, settled, "agent sheet open");
+    // subagents.css's `panel-in`: 40 px in from the edge over 0.26 s on `--ease-out`, so it never runs past its slot.
+    let xs: Vec<f32> = opened.iter().filter_map(|s| s.map(|s| s.x)).collect();
+    assert!(xs[0] > settled + 20.0, "agent sheet open: the first frame still travels in from 40 px out: {xs:?} settled {settled}");
+    assert!(xs.windows(2).all(|w| w[1] <= w[0] && w[1] >= settled - 0.01), "agent sheet open: eased in, never past its slot: {xs:?}");
+    assert!((xs[xs.len() - 1] - settled).abs() < 0.5, "agent sheet open: the sheet settles in its slot: {xs:?}");
     rt.click("run-panel-close");
     // Under a removed scrim parent the kit retains the sheet's fade and inertness
     // (its presented rect does not travel, as with a shell dialog's scale exit);

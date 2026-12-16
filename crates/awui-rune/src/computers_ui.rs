@@ -1012,7 +1012,7 @@ fn popup(t: &Theme, key: &str, anchor: String, width: f32) -> El {
         .border(1.0, t.hairline())
         .shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.computers.menu = None)
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition(theme::pop_down())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
 }
 

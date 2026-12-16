@@ -240,7 +240,7 @@ pub fn target_menu(s: &State, layer: &mut Vec<El>) {
         .key("start-computer-menu").role("menu").label("Start on").anchored("start-computer".to_string(), Side::Top, Align::Start, 8.0)
         .w(300.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.remote.target_menu = false)
-        .transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        .transition(theme::picker(8.0)).transition_motion(theme::PICK_IN, theme::PICK_OUT);
     let this_note = here.unwrap_or_else(|| "here".to_string());
     menu = menu.child(target_item(s, "start-computer-here".into(), "This computer", &this_note, None, s.remote.target.is_none(), true));
     for (i, computer) in computers(s).iter().enumerate() {
@@ -283,7 +283,7 @@ pub fn presence_menu(s: &State, layer: &mut Vec<El>) {
     let mut menu = col().key("computer-presence-menu").role("menu").label(format!("{name} actions"))
         .anchored(format!("presence-{id}"), Side::Top, Align::Start, 8.0).w(240.0).padding(6.0).gap(2.0).radius(12.0)
         .fill(s.theme.raised()).border(1.0, s.theme.hairline()).on_escape(|s: &mut State, _tx| s.remote.presence = None)
-        .transition(Transition::scale(0.96).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        .transition(theme::pop_up()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
     let filtering = s.remote.filter.as_deref() == Some(id.as_str());
     let filter_label = if filtering { "Show all computers' sessions".to_string() } else { format!("Show {name}'s sessions") };
     menu = menu.child(presence_action(s, "filter", &filter_label, move |s| {

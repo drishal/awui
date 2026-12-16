@@ -205,7 +205,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
         .on_press(|_s: &mut State| {})
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(Transition::opacity())
+        .transition(theme::dialog())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(
             row()
@@ -220,16 +220,15 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         )
         .child(hairline(t))
         .child(body);
-    col()
+    let scrim = col()
         .key("shortcuts-scrim")
         .absolute(0.0, 0.0)
         .w(window.0)
         .h(window.1)
         .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
-        .backdrop_blur(6.0)
         .on_press(|s: &mut State| close(s))
-        .child(room)
+        .child(room);
+    crate::dialog::modal(scrim, "shortcuts", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
 }
 
 #[cfg(test)]

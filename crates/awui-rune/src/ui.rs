@@ -255,7 +255,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.spike_open {
         body = body.child(spike_panel(s));
     }
-    let mut frame = col().key("root").w_full().h_full().fill(t.bg).child(body)
+    let mut frame = col().key("root").w_full().h_full().fill(t.bg).overlay_target(crate::dialog::MODALS).child(body)
         .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| sync_sidebar_window(s, width));
     if narrow {
         frame = frame.child(sidebar_sheet(s, shown, window_w));
@@ -529,7 +529,7 @@ fn rail_peek(s: &State, which: RowState) -> El {
         .border(1.0, t.hairline())
         .shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition(theme::pop_down())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(list)
 }

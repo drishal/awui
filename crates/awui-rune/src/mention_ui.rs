@@ -345,8 +345,8 @@ pub fn mention_menu(s: &State, layer: &mut Vec<El>) -> Option<El> {
         .fill(t.dock())
         .border(1.0, t.hairline())
         .shadow(8.0, 24.0, t.bg.alpha(0.55))
-        .transition(rune::Transition::offset(0.0, 6.0).combined(rune::Transition::opacity()))
-        .transition_motion(theme::ENTER, theme::LEAVE)
+        .transition(theme::pop_up())
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(row().w_full().h(30.0).px(12.0).center_y().child(text(header_text).font(theme::label()).color(t.muted)))
         .child(ui::hairline(t))
         .child(panel_body);

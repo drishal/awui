@@ -1,8 +1,8 @@
 //! The composer's popovers: the model list, the effort slider and the permission modes, each anchored
 //! above its own chip.
 //!
-//! A popover pops from its anchor (scale 0.96 and a fade on awui's spring) and leaves quickly; Escape or a
-//! choice closes it. They share one face (`--raised` with the hairline and the menu shadow) and one row
+//! A picker glides in from 8 px toward its chip and leaves back toward it (the web's `usePopupMorph`), and
+//! a menu list unclips from its anchor (`pop-down`); neither scales. Escape or a choice closes it. They share one face (`--raised` with the hairline and the menu shadow) and one row
 //! (`menu-list`: 36 px, an 8 px radius, a hover wash, the current choice washed in the accent with a
 //! check), so a new menu is a list of rows and nothing else. The effort popover holds the liquid slider,
 //! the one control here that is not a list.
@@ -14,7 +14,8 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-/// The popover face: raised, hairlined, shadowed, anchored above `chip` and aligned to its start.
+/// The popover face: raised, hairlined, shadowed, anchored above `chip` and aligned to its start, gliding
+/// as the web's composer pickers do (`theme::picker`). A menu list built on it takes `theme::pop_up` instead.
 pub(crate) fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
     col()
         .key(key.to_string())
@@ -27,8 +28,14 @@ pub(crate) fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
         .border(1.0, t.hairline())
         .shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(theme::picker(8.0))
+        .transition_motion(theme::PICK_IN, theme::PICK_OUT)
+}
+
+/// A menu list (`menu-list`) built on the popover face above its anchor: it unclips upward from the anchor and
+/// settles 6 px (`pop-up`, as the stash and "Then" menus), and furls back down into it (`pop-up-leave`).
+pub(crate) fn menu_up(el: El) -> El {
+    el.transition(theme::pop_up()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
 }
 
 /// One menu row: the label, a quiet note after it, and a check on the current choice.
@@ -114,7 +121,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
             .border(1.0, t.hairline())
             .shadow(16.0, 28.0, t.bg.alpha(0.55))
             .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
-            .transition(Transition::scale(0.96).combined(Transition::opacity()))
+            .transition(theme::pop_down())
             .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
         if crate::ui::header_narrow() {
             m = m

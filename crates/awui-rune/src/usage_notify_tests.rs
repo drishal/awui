@@ -66,7 +66,7 @@ fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 }
 
 #[test]
-fn at_phone_width_close_stays_on_the_title_row_and_refresh_shares_the_range_row() { let mut rt = runtime(390.0, 844.0); open_sample_usage(&mut rt); let close = rect_of(&rt,"usage-dialog-close"); let refresh = rect_of(&rt,"usage-refresh"); let range = rect_of(&rt,"usage-range"); let room = rect_of(&rt,"usage-dialog-room"); assert!((range[1]-refresh[1]).abs() <= 3.0, "refresh and range share a row: refresh {refresh:?} range {range:?}"); assert!(close[1] < range[1], "close stands above the range row: close {close:?} range {range:?}"); assert!((close[0]+close[2]-(room[0]+room[2]-20.0)).abs() < 2.0, "close is at the dialog right inset: close {close:?} room {room:?}"); assert!(refresh[0] < close[0], "refresh is beside range, not in the title: refresh {refresh:?} close {close:?}"); }
+fn at_phone_width_close_stays_on_the_title_row_and_refresh_shares_the_range_row() { let mut rt = runtime(390.0, 844.0); open_sample_usage(&mut rt); let close = rect_of(&rt,"usage-dialog-close"); let refresh = rect_of(&rt,"usage-refresh"); let range = rect_of(&rt,"usage-range"); let room = rect_of(&rt,"usage-dialog-room"); assert!((range[1]-refresh[1]).abs() <= 3.0, "refresh and range share a row: refresh {refresh:?} range {range:?}"); assert!(close[1] < range[1], "close stands above the range row: close {close:?} range {range:?}"); assert!((close[0]+close[2]-(room[0]+room[2]-18.0)).abs() < 1.0, "close is at the web dialog's 18 px right inset: close {close:?} room {room:?}"); assert!(refresh[0] < close[0], "refresh is beside range, not in the title: refresh {refresh:?} close {close:?}"); }
 
 #[test]
 fn the_activity_toggle_keeps_its_natural_width_right_aligned() {

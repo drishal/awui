@@ -267,7 +267,7 @@ pub fn bar(s: &State) -> Option<El> {
         .border(1.0, t.hairline_strong())
         .shadow(8.0, 24.0, Color::p3(0.0, 0.0, 0.0).alpha(0.35))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(Transition::opacity())
+        .transition(theme::pop_down())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(icon("find-mark", icons::SEARCH, 14.0, t.muted))
         .child(field)
