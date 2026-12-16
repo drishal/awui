@@ -104,3 +104,32 @@ fn reduced_motion_lands_an_arriving_row_at_once() {
     let got = arrive(&mut rt, vec![Step::Tool(ToolCall::new("t9", Kind::Read, "Read", "src/main.rs"))], "call-t9", 4);
     assert!(got.iter().all(|(dy, o)| dy.abs() < 0.01 && (o - 1.0).abs() < 0.001), "reduced motion: {got:?}");
 }
+
+/// The lead glyph of `call` (its key is shared by every row's lead, so it is found by its row's path).
+fn lead_of(rt: &rune::Runtime<crate::State>, call: &str) -> Option<(f32, f32)> {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("lead") && e.path.contains(&format!("{call}/"))).map(|e| (e.scale, e.opacity))
+}
+
+#[test]
+fn a_call_seen_running_pops_its_glyph_in_as_the_webs_icon_in() {
+    let mut rt = runtime(false);
+    // The call runs on screen, then settles while the turn goes on.
+    let mut call = ToolCall::new("t9", Kind::Read, "Read", "src/main.rs");
+    call.status = crate::model::Status::Running;
+    arrive(&mut rt, vec![Step::Tool(call)], "call-t9", 40);
+    rt.update(|st: &mut crate::State, tx: &mut rune::Tx| {
+        tx.instant();
+        if let Some(Step::Tool(c)) = st.turns[0].process.as_mut().and_then(|p| p.steps.last_mut()) {
+            c.status = crate::model::Status::Done;
+        }
+        st.ledger.merge(&mut st.turns_drawn, &st.turns);
+    });
+    let spring = rune::Easing::cubic(0.34, 1.4, 0.64, 1.0);
+    for i in 0..44 {
+        rt.frame(if i == 0 { 0.0 } else { FRAME });
+        let (scale, opacity) = lead_of(&rt, "call-t9").expect("the settled call draws its glyph");
+        let e = spring.eval(((i as f64 * FRAME / 0.32) as f32).clamp(0.0, 1.0));
+        assert!((scale - (0.4 + 0.6 * e)).abs() < 0.01, "frame {i}: scale {scale:.4} vs the web's {:.4}", 0.4 + 0.6 * e);
+        assert!((opacity - e.min(1.0)).abs() < 0.01, "frame {i}: opacity {opacity:.4} vs the web's {:.4}", e.min(1.0));
+    }
+}

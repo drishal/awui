@@ -49,10 +49,12 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     let lead = if line_skin && c.status == Status::Running && c.monogram.is_none() {
         super::process::spinner(s, "lead", 13.0, th.muted)
     } else {
-        match c.monogram {
+        let mark = match c.monogram {
             Some(m) => monogram(m, th),
             None => icon("lead", path, if zen { 13.0 } else { 14.0 }, ink),
-        }
+        };
+        // Seen running, the glyph pops in as the spinner gives way (the card's and zen's; the flat lines skin has no pop).
+        if line_skin && !zen { mark } else { crate::arrivals::pop(s, &c.id, zen, mark) }
     };
     let lead_box = if zen { 16.0 } else if line_skin { 20.0 } else { 14.0 };
     let quiet = looks_only(c.kind);

@@ -13,10 +13,14 @@
 //! its own transitions would mount them still. This draws the same keyframes from the frame's clock
 //! instead: the poll hook notes what is new after the frame's data has landed (`tick`), and each new
 //! row's offset and opacity follow the curve until it lands (`arrive`). Reduced motion notes nothing.
+//!
+//! A call seen running pops its glyph in when the spinner gives way (`.tool-row.is-live:not([data-status="running"])`'s
+//! `icon-in`: from nothing, 0.4 of its size and turned −30°, over 0.32 s on `--ease-spring` for a card, 0.38 s on `--spring`
+//! for zen's bare lead; the flat lines skin has no pop). The same clock draws it (`pop`).
 
 use std::collections::{HashMap, HashSet};
 
-use awui_view::model::{Step, Turn};
+use awui_view::model::{Status, Step, Turn};
 use rune::{Easing, El, Spring, Tx};
 
 use crate::State;
@@ -80,22 +84,33 @@ struct Fresh {
 pub(crate) struct Arrivals {
     chat: Option<Option<String>>,
     turns: HashSet<String>,
+    /// Turns read last frame because they ran: a call that settles with its turn is still seen settling.
+    live_turns: HashSet<String>,
     known: HashSet<String>,
     fresh: HashMap<String, Fresh>,
+    /// Calls seen running while the chat was on screen (the web's `is-live`, fixed at mount).
+    running: HashSet<String>,
+    /// Calls that settled while on screen, popping their glyph in, with the turn that holds them.
+    pops: HashMap<String, (f64, String)>,
     now: f64,
 }
+
+/// How long a settled call's glyph pops: the longer of the two (`--dur-spring`, zen's).
+const POP: f64 = 0.38;
 
 impl Arrivals {
     /// Where a turn's arriving rows are (each one's time in whole milliseconds), so its transcript row
     /// rebuilds once a frame while one lands and never otherwise.
     pub(crate) fn phase(&self, turn: &str) -> u64 {
-        self.fresh.iter().filter(|(_, f)| f.turn == turn).fold(0u64, |acc, (id, f)| {
-            let ms = ((self.now - f.at).max(0.0) * 1000.0) as u64;
+        let rows = self.fresh.iter().filter(|(_, f)| f.turn == turn).map(|(id, f)| (id, f.at));
+        let pops = self.pops.iter().filter(|(_, (_, t))| t == turn).map(|(id, (at, _))| (id, *at));
+        rows.chain(pops).fold(0u64, |acc, (id, at)| {
+            let ms = ((self.now - at).max(0.0) * 1000.0) as u64;
             acc.wrapping_add(ms.wrapping_mul(31).wrapping_add(id.len() as u64 + 1))
         })
     }
 
-    /// Whether any row is landing now.
+    /// Whether any row is landing now (a popping glyph moves no layout, so it is not counted).
     pub(crate) fn active(&self) -> bool {
         !self.fresh.is_empty()
     }
@@ -108,14 +123,20 @@ impl Arrivals {
         if switched {
             self.chat = Some(chat.map(str::to_string));
             self.turns.clear();
+            self.live_turns.clear();
             self.known.clear();
             self.fresh.clear();
+            self.running.clear();
+            self.pops.clear();
         }
         let mut added: Vec<(String, String, Entrance)> = Vec::new();
+        let mut settled: Vec<(String, String)> = Vec::new();
         for turn in turns {
-            // A settled turn that was already here gains nothing; only a running one, or one new to the chat, is read.
+            // A settled turn that was already here gains nothing; only a running one, one that ran last frame, or one new
+            // to the chat is read.
             let new_turn = self.turns.insert(turn.id.clone());
-            if !new_turn && !turn.running {
+            let ran = if turn.running { !self.live_turns.insert(turn.id.clone()) } else { self.live_turns.remove(&turn.id) };
+            if !new_turn && !turn.running && !ran {
                 continue;
             }
             for step in turn.process.iter().chain(turn.work_after.iter()).flat_map(|p| p.steps.iter()) {
@@ -126,9 +147,22 @@ impl Arrivals {
                         added.push((id.to_string(), turn.id.clone(), Entrance::of(step)));
                     }
                 }
+                if let Step::Tool(call) = step {
+                    if call.status == Status::Running {
+                        self.running.insert(call.id.clone());
+                    } else if self.running.remove(&call.id) {
+                        settled.push((call.id.clone(), turn.id.clone()));
+                    }
+                }
             }
         }
         self.fresh.retain(|_, f| clock - f.at < f.entrance.from().1);
+        self.pops.retain(|_, (at, _)| clock - *at < POP);
+        if !reduced {
+            for (id, turn) in settled {
+                self.pops.insert(id, (clock, turn));
+            }
+        }
         if added.len() > BULK {
             self.fresh.clear();
         } else if !reduced {
@@ -136,7 +170,7 @@ impl Arrivals {
                 self.fresh.insert(id, Fresh { at: clock, turn, entrance });
             }
         }
-        self.active()
+        self.active() || !self.pops.is_empty()
     }
 }
 
@@ -160,8 +194,29 @@ pub(crate) fn arrive(s: &State, id: &str, row: El) -> El {
     row.offset(0.0, dy * (1.0 - e)).opacity(e).offset_motion(Spring::NONE).opacity_motion(Spring::NONE)
 }
 
+/// A settled call's lead glyph `mark`, popping in if it settled on screen just now: the card's on `--ease-spring` over 0.32 s,
+/// zen's on `--spring` over `--dur-spring` (`icon-in` from nothing, 0.4 of its size, turned −30°).
+pub(crate) fn pop(s: &State, id: &str, zen: bool, mark: El) -> El {
+    let arrivals = &s.gives.arrivals;
+    let Some((at, _)) = arrivals.pops.get(id) else { return mark };
+    let t = arrivals.now - at;
+    let e = if zen {
+        Easing::Piecewise(&theme::SPRING_STOPS).eval(((t / POP) as f32).clamp(0.0, 1.0))
+    } else {
+        EASE_SPRING.eval(((t / 0.32) as f32).clamp(0.0, 1.0))
+    };
+    mark.scale(0.4 + 0.6 * e)
+        .rotate((-30f32).to_radians() * (1.0 - e))
+        .opacity(e.min(1.0))
+        .scale_motion(Spring::NONE)
+        .rotate_motion(Spring::NONE)
+        .opacity_motion(Spring::NONE)
+}
+
 /// `--ease-out`.
 const EASE_OUT: Easing = theme::EASE_OUT;
+/// `--ease-spring`.
+const EASE_SPRING: Easing = Easing::cubic(0.34, 1.4, 0.64, 1.0);
 
 #[cfg(test)]
 mod tests {
