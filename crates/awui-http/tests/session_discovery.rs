@@ -139,9 +139,15 @@ fn tool(id: &str, category: &str, status: &str, path: &str) -> Value {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(false).await
+}
+
+/// `unopened` adds a session in a folder inside the roots that nothing opens first: the shape of a
+/// server just started, whose listing finds sessions in projects not opened since.
+async fn fixture_with(unopened: bool) -> Fixture {
     let root = Temporary::new("awui-session-discovery");
     let outside = Temporary::new("awui-session-outside");
-    for dir in ["one", "two", "home", "state"] {
+    for dir in ["one", "two", "three", "home", "state"] {
         std::fs::create_dir_all(root.0.join(dir)).unwrap();
     }
     let env = Env::from_pairs(&[
@@ -173,15 +179,20 @@ async fn fixture() -> Fixture {
     transcripts.insert("probe-s1".to_string(), s1_transcript);
     transcripts.insert("probe-s2".to_string(), vec![user("u1", "other project word"), answer("a1", "ok", "probe/other")]);
     transcripts.insert("probe-hidden".to_string(), vec![user("u1", "hidden word")]);
+    let mut rows = vec![
+        row("probe-s1", "Native report", &ws1.path, now - 1_000),
+        row("probe-s2", "Other project", &ws2.path, now - 2_000),
+        row("probe-hidden", "Hidden native", &ws1.path, now - 500),
+        row("probe-outside", "Removed project", outside.0.to_str().unwrap(), now - 100),
+    ];
+    if unopened {
+        transcripts.insert("probe-s3".to_string(), vec![user("u1", "unopened project"), answer("a1", "ok", "probe/three")]);
+        rows.push(row("probe-s3", "Unopened project", root.0.join("three").to_str().unwrap(), now - 3_000));
+    }
     let probe = Arc::new(ProbeAdapter {
         id: "probe",
         display_name: "Probe",
-        rows: vec![
-            row("probe-s1", "Native report", &ws1.path, now - 1_000),
-            row("probe-s2", "Other project", &ws2.path, now - 2_000),
-            row("probe-hidden", "Hidden native", &ws1.path, now - 500),
-            row("probe-outside", "Removed project", outside.0.to_str().unwrap(), now - 100),
-        ],
+        rows,
         transcripts,
         hidden: ["probe-hidden".to_string()].into_iter().collect(),
         acp: false,
@@ -542,4 +553,29 @@ async fn the_routes_keep_their_refusals_and_ignore_an_unknown_browse_workspace()
         body(session_discovery::sessions_search(State(app.state.clone()), request("/api/sessions/search")).await).await.0,
         StatusCode::BAD_REQUEST
     );
+}
+
+/// A server just started has opened no project yet. The listing names each session's folder as its
+/// `workspaceId`; resuming by that id once answered 404 "unknown_workspace" (the listing named the
+/// folder but never opened it), so the native clients could open only sessions in folders opened
+/// since the start. The listing now opens what it names, as the reference's `workspaceFor` does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listed_session_in_a_folder_not_yet_opened_resumes_by_its_listed_workspace() {
+    let app = fixture_with(true).await;
+    let (status, listed) = body(app.router.clone().oneshot(request("/api/sessions")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = listed["sessions"].as_array().unwrap().iter().find(|row| row["id"] == "probe:probe-s3").cloned().expect("the unopened folder's session is listed");
+    let workspace = row["workspaceId"].as_str().unwrap().to_string();
+    assert!(listed["workspaces"].as_array().unwrap().iter().any(|w| w["id"] == workspace.as_str()), "its project is listed");
+
+    let mut resume = request("/api/chats/resume");
+    *resume.method_mut() = axum::http::Method::POST;
+    resume.headers_mut().insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
+    let payload = serde_json::to_vec(&json!({"harnessId":"probe","workspaceId":workspace,"sessionId":"probe:probe-s3"})).unwrap();
+    resume.headers_mut().insert(axum::http::header::CONTENT_LENGTH, payload.len().into());
+    let (head, _) = resume.into_parts();
+    let (status, opened) = body(app.router.clone().oneshot(Request::from_parts(head, Body::from(payload))).await.unwrap()).await;
+    assert_eq!(status, StatusCode::CREATED, "{opened}");
+    assert_eq!(opened["sessionId"], "probe:probe-s3");
+    assert_eq!(opened["workspace"]["id"], workspace.as_str());
 }

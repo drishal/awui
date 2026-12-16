@@ -205,7 +205,7 @@ fn available_adapter(state: &AppState, id: &str) -> Result<Arc<dyn Adapter>, Res
 
 /// A workspace opened for one row, cached per folder so a native listing does not resolve the
 /// same project once per session (the reference caches its `workspaceFor` the same way).
-async fn workspace_for(
+pub(crate) async fn workspace_for(
     state: &AppState,
     cache: &mut HashMap<String, Option<WorkspaceInfo>>,
     cwd: &str,
