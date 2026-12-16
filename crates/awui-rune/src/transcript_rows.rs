@@ -229,6 +229,7 @@ pub(crate) fn fold_version(folds: &HashSet<String>, gives: &crate::fold_give::Gi
                 }
                 crate::model::Step::Waiting { id, .. } | crate::model::Step::Settled { id, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("request-{id}")), &mut hasher);
+                    std::hash::Hash::hash(&gives.phase(&format!("request-{id}")), &mut hasher);
                 }
                 crate::model::Step::Agents { id, runs, .. } => {
                     std::hash::Hash::hash(&folds.contains(&format!("agents-{id}")), &mut hasher);
