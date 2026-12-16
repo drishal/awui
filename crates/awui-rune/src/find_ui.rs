@@ -262,7 +262,7 @@ pub fn bar(s: &State) -> Option<El> {
         .pr(6.0)
         .gap(6.0)
         .center_y()
-        .radius(12.0)
+        .radius(10.0)
         .fill(t.dock())
         .border(1.0, t.hairline_strong())
         .shadow(8.0, 24.0, Color::p3(0.0, 0.0, 0.0).alpha(0.35))

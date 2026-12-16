@@ -315,3 +315,21 @@ fn a_stepped_hit_never_sits_under_the_find_card() {
     assert_eq!(rt.state.find_hit, Some(Target::Answer { turn_id: "u5".into() }));
     check(&mut rt, "the last hit by wrapping backwards");
 }
+
+#[test]
+fn the_find_card_takes_the_web_r_md_radius() {
+    // `find.css` .find-bar: `border-radius: var(--r-md)` — 10 px, not the dock's 12.
+    let turns = vec![
+        turn("u0", "Find the needle here", "No match in this reply"),
+        turn("u1", "Second ask", "The needle is here."),
+    ];
+    let mut rt = runtime_with(turns, (1280.0, 800.0));
+    settle(&mut rt, 12);
+    rt.update(|s, _tx| {
+        find_ui::open(s);
+        s.find.text = TextEdit::new("needle");
+    });
+    settle(&mut rt, 6);
+    let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("find-card")).expect("the find card draws");
+    assert_eq!(card.radius, 10.0, "the find card falls back to the web's r-md 10 px");
+}
