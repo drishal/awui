@@ -194,6 +194,8 @@ fn estimate_of(turn: &Turn, part: Part) -> f32 {
 /// so a sidebar fold or another chat's card never versions this row's memo.
 pub(crate) fn fold_version(folds: &HashSet<String>, gives: &crate::fold_give::Gives, turn: &Turn) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // A run's rows still landing (`arrivals`) move the row once a frame.
+    std::hash::Hash::hash(&gives.arrivals.phase(&turn.id), &mut hasher);
     for process in turn.process.iter().chain(turn.work_after.iter()) {
         // Openness and its `-shut` marker, as the card draws it (a click on a live fold shuts it).
         std::hash::Hash::hash(&folds.contains(&format!("proc-{}", process.id)), &mut hasher);
@@ -298,7 +300,7 @@ pub(crate) fn element(s: &State) -> rune::El {
                 }).arrives_whole();
                 // While a pressed fold moves (`fold_give`), its card's own height is the motion: every row
                 // lands on its layout at once, so the rows below ride the fold's edge as the web's reflow.
-                if s.gives.active() { row.fold_glide(rune::Spring::NONE) } else { row }
+                if s.gives.landing() { row.fold_glide(rune::Spring::NONE) } else { row }
             })
         .virtual_rows_version(keys_version)
         .virtual_row_estimates(|s: &State, i| {

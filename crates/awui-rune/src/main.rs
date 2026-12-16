@@ -44,6 +44,8 @@ mod pinned_page_tests;
 #[cfg(test)]
 mod motion_fold_tests;
 #[cfg(test)]
+mod motion_arrival_tests;
+#[cfg(test)]
 mod effort_slider_tests;
 #[cfg(test)]
 mod bot_team_tests;
@@ -260,6 +262,7 @@ mod find_exact;
 mod reading_scene;
 mod restore_notice;
 mod transcript_rows;
+mod arrivals;
 mod fold_give;
 mod scroll_memory;
 mod tab_browser;
@@ -4237,6 +4240,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.overlay && !s.streaming() {
         tx.wake_after(Duration::from_millis(200));
     }
+    // Last, once the frame's data has landed: what a run brought while the chat is on screen slides in (`arrivals`).
+    changed |= arrivals::tick(s, t, tx);
     changed
 }
 

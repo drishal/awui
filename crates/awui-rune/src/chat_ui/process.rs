@@ -84,7 +84,7 @@ fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
             out = out.child(crate::fold_give::riding(s, fold_card(s, t, &seg_keys[n], label, segment.steps, p, open, &seg_keys, Some(n))));
         }
         if let Some(Step::Reply { id, text, streaming }) = segment.reply {
-            out = out.child(crate::fold_give::riding(s, interim_reply(s, id, text, *streaming)));
+            out = out.child(crate::fold_give::riding(s, crate::arrivals::arrive(s, id, interim_reply(s, id, text, *streaming))));
         }
     }
     out
@@ -345,7 +345,7 @@ fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, style
     }
     for (i, step) in steps.iter().enumerate().skip(start) {
         // Cards and lines rule between rows; zen alone drops every hairline but its rail.
-        if !zen { body = body.child(hairline(th)); }
+        if !zen { body = body.child(crate::fold_give::riding(s, hairline(th))); }
         body = body.child(crate::fold_give::riding(s, step_row(s, t, p, i, step)));
     }
     if all && total > VISIBLE_STEPS {
@@ -617,6 +617,11 @@ pub(super) fn working_rays(t: &Theme, spinning: bool) -> El {
 }
 
 fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
+    // A row the run brought while the chat is on screen slides in (`arrivals`).
+    crate::arrivals::arrive(s, crate::arrivals::step_id(step), step_body(s, t, p, i, step))
+}
+
+fn step_body(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
     match step {
         Step::Tool(call) => tool_row(s, t, p, call),
         Step::Thought { id, text: body, took, streaming } => thought_row(s, id, body, took.as_deref(), *streaming),

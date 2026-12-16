@@ -113,6 +113,8 @@ impl Drive {
 pub(crate) struct Gives {
     driving: HashMap<String, Drive>,
     heights: HashMap<String, f32>,
+    /// The run's rows landing as they arrive (`arrivals`): transcript motion the poll hook steps, as it steps the folds.
+    pub(crate) arrivals: crate::arrivals::Arrivals,
 }
 
 impl Gives {
@@ -125,6 +127,13 @@ impl Gives {
     /// Whether any fold is driven now.
     pub(crate) fn active(&self) -> bool {
         !self.driving.is_empty()
+    }
+
+    /// Whether the transcript's layout lands at once this frame: a fold is driven, or a run's row is arriving. The web
+    /// reflows at once around both (an arriving row takes its height in one frame and only its paint moves), so no glide
+    /// of Rune's may ease the rows, a settled body's edge or a card's height after them.
+    pub(crate) fn landing(&self) -> bool {
+        self.active() || self.arrivals.active()
     }
 }
 
@@ -183,7 +192,7 @@ pub(crate) fn tick(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 /// The spring a fold's glides ride: none while any fold is driven (each edge is its layout, which the
 /// drive moves), else the open spring opening and the shut one shutting (a fold find or a restore moves).
 pub(crate) fn spring(s: &State, open: bool) -> Spring {
-    if s.gives.active() {
+    if s.gives.landing() {
         Spring::NONE
     } else if open {
         theme::SPRING
@@ -192,18 +201,18 @@ pub(crate) fn spring(s: &State, open: bool) -> Spring {
     }
 }
 
-/// A transcript growth stack's glide: its rows land on their layout at once while a fold is driven (the driven edge is
-/// the motion, and a row easing behind it would clip what it holds or open a gap), else Rune's growth spring.
+/// A transcript growth stack's glide: its rows land on their layout at once while a fold is driven or a row arrives (the
+/// driven edge or the arriving row's paint is the motion, and a row easing behind it would clip what it holds or open a gap), else Rune's growth spring.
 pub(crate) fn growth(s: &State) -> rune::GrowthSpec {
     let spec = rune::GrowthSpec::default();
-    if s.gives.active() { rune::GrowthSpec { spring: Spring::NONE, ..spec } } else { spec }
+    if s.gives.landing() { rune::GrowthSpec { spring: Spring::NONE, ..spec } } else { spec }
 }
 
-/// `el` as a row of a transcript growth stack: while a fold is driven it lands on its layout at once. A growth stack paces a
+/// `el` as a row of a transcript growth stack: while a fold is driven or a row arrives it lands on its layout at once. A growth stack paces a
 /// row with no glide of its own at its streaming speed cap whatever the stack's spring, so a card or a reply under a driven
 /// fold would crawl behind its edge (clipping the card's last rows, or opening a gap above the reply).
 pub(crate) fn riding(s: &State, el: El) -> El {
-    if s.gives.active() { el.fold_glide(Spring::NONE) } else { el }
+    if s.gives.landing() { el.fold_glide(Spring::NONE) } else { el }
 }
 
 /// A driven body's height this frame (none when the fold is not driven).
@@ -294,6 +303,9 @@ pub(crate) fn measured(contents: El, key: &str) -> El {
 /// pressed fold would hold its first frame.
 #[cfg(test)]
 pub(crate) fn stepped(mut rt: rune::Runtime<State>) -> rune::Runtime<State> {
-    rt.poll = Some(|s: &mut State, t: f64, tx: &mut Tx| tick(s, t, tx));
+    rt.poll = Some(|s: &mut State, t: f64, tx: &mut Tx| {
+        let folds = tick(s, t, tx);
+        crate::arrivals::tick(s, t, tx) | folds
+    });
     rt
 }
