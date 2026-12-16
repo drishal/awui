@@ -760,7 +760,8 @@ mod tests {
         // The daemon exited: its socket file survives, and nothing listens on it.
         drop(std::os::unix::net::UnixListener::bind(dir.join("app-server-control.sock")).unwrap());
         assert!(control_socket(&home).is_some(), "the file is still a socket");
-        assert!(matches!(attach(&home), Ok(None)), "a stale socket falls back to the chat's own child");
+        let attached = attach(&home);
+        assert!(matches!(attached, Ok(None)), "a stale socket falls back to the chat's own child: {:?}", attached.as_ref().err());
     }
 
     #[test]
