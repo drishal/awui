@@ -275,6 +275,15 @@ pub fn header(s: &State) -> El {
     head.child(el().grow(1.0)).children(actions)
 }
 
+/// The room column's width: the chat column's cap clamped to this pane, so a
+/// phone pane never centres a 960px column wider than itself (the chat
+/// transcript clamps its scroller the same way). Falls back to the cap until
+/// the centre box has been laid out once.
+fn room_col_width(s: &State) -> f32 {
+    let cap = crate::ui::chat_col(s);
+    rune::memo::layout_with("centre", |r| r[2]).map_or(cap, |w| cap.min(w.max(0.0)))
+}
+
 pub fn body(s: &State) -> El {
     let t = &s.theme;
     let mut result = col().key("room-view").w_full().grow(1.0).min_h(0.0).items_center();
@@ -282,17 +291,17 @@ pub fn body(s: &State) -> El {
         return result.child(text(s.room_ui.error.as_deref().unwrap_or("Opening the room…").to_string()).font(theme::small()).color(t.muted).py(24.0));
     };
     if let Some(topic) = room.room["topic"].as_str().filter(|topic| !topic.is_empty()) {
-        result = result.child(text(topic.to_string()).font(theme::small()).color(t.muted).w_full().max_w(crate::ui::chat_col(s)).px(16.0).py(6.0));
+        result = result.child(text(topic.to_string()).font(theme::small()).color(t.muted).w_full().min_w(0.0).max_w(room_col_width(s)).px(12.0).py(6.0).wrap());
     }
-    let mut transcript = col().key("room-transcript").w_full().max_w(crate::ui::chat_col(s)).gap(18.0).growth(GrowthSpec::default());
+    let mut transcript = col().key("room-transcript").w_full().min_w(0.0).max_w(crate::ui::chat_col(s)).gap(18.0).growth(GrowthSpec::default());
     let queued: Vec<&str> = room.queued.iter().filter_map(|turn| turn["id"].as_str()).collect();
     for record in &room.records {
         if record["kind"].as_str() == Some("user") && queued.contains(&record["turnId"].as_str().unwrap_or("")) { continue; }
         transcript = match record["kind"].as_str() {
-            Some("user") => transcript.child(user_message(t, record, room)),
+            Some("user") => transcript.child(user_message(t, record, room, room_col_width(s))),
             Some("bot_run") if record["consultOf"].is_null() => transcript.child(run_card(s, record, room)),
             Some("consultation") => transcript.child(consultation(s, record, room)),
-            Some("notice") => transcript.child(row().key(format!("notice-{}", value(record,"id"))).w_full().gap(8.0).child(icon("notice", icons::INFO, 14.0, t.warn)).child(text(value(record,"text").to_string()).font(theme::small()).color(t.text_2).wrap())),
+            Some("notice") => transcript.child(row().key(format!("notice-{}", value(record,"id"))).w_full().min_w(0.0).gap(8.0).child(icon("notice", icons::INFO, 14.0, t.warn)).child(text(value(record,"text").to_string()).font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))),
             _ => transcript,
         };
     }
@@ -301,22 +310,22 @@ pub fn body(s: &State) -> El {
             .child(row().gap(8.0).center_y().child(icon("live-rays",icons::RAYS,12.0,t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("A bot is working…").font(theme::heading()).color(t.text)));
         for item in live["items"].as_array().into_iter().flatten() {
             if item["kind"].as_str() == Some("assistant") { card = card.child(Markdown::new(value(item,"text")).build(&s.kit).key(format!("live-reply-{}",value(item,"id")))); }
-            if item["kind"].as_str() == Some("tool") { card = card.child(text(value(item,"summary").to_string()).font(theme::small()).color(t.text_2).wrap()); }
+            if item["kind"].as_str() == Some("tool") { card = card.child(text(value(item,"summary").to_string()).font(theme::small()).color(t.text_2).wrap().min_w(0.0)); }
         }
         transcript = transcript.child(card);
     }
-    result = result.child(col().key("room-scroll").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: true }).px(16.0).py(14.0).child(transcript));
+    result = result.child(col().key("room-scroll").w_full().max_w(room_col_width(s)).grow(1.0).min_h(0.0).items_center().scroll(rune::ScrollSpec { stick_bottom: true }).px(12.0).py(14.0).child(transcript));
     for turn in &room.queued {
         let id = value(turn, "id").to_string();
-        result = result.child(row().key(format!("queued-{id}")).w_full().max_w(crate::ui::chat_col(s)).px(16.0).py(6.0).gap(8.0).center_y().child(text("Queued").font(theme::label()).color(t.accent)).child(text(value(turn,"text").to_string()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(crate::github_ui::button(s, &format!("queue-cancel-{id}"), "Cancel", rune_kit::ButtonVariant::Ghost, move |s| s.room_stop(Some(id.clone())))));
+        result = result.child(row().key(format!("queued-{id}")).w_full().min_w(0.0).max_w(room_col_width(s)).px(12.0).py(6.0).gap(8.0).center_y().child(text("Queued").font(theme::label()).color(t.accent)).child(text(value(turn,"text").to_string()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(crate::github_ui::button(s, &format!("queue-cancel-{id}"), "Cancel", rune_kit::ButtonVariant::Ghost, move |s| s.room_stop(Some(id.clone())))));
     }
     if !room.pending.is_empty() {
         let pending = &room.pending[0];
         let request = &pending["request"];
         let id = value(pending, "id").to_string();
-        result = result.child(col().key("room-approval").w_full().max_w(crate::ui::chat_col(s)).px(16.0).py(10.0).gap(8.0)
+        result = result.child(col().key("room-approval").w_full().min_w(0.0).max_w(room_col_width(s)).px(12.0).py(10.0).gap(8.0)
             .child(text("A bot is waiting for you").font(theme::heading()).color(t.warn))
-            .child(text(format!("{}\n{}", value(request,"title"), value(request,"description"))).font(theme::small()).color(t.text_2).wrap())
+            .child(text(format!("{}\n{}", value(request,"title"), value(request,"description"))).font(theme::small()).color(t.text_2).wrap().w_full().min_w(0.0))
             .child(row().gap(8.0).justify_end()
                 .child(crate::github_ui::button(s, "room-deny", "Deny", rune_kit::ButtonVariant::Outline, { let id = id.clone(); move |s| s.room_answer(id.clone(), serde_json::json!("deny")) }))
                 .child(crate::github_ui::button(s, "room-approve", "Approve", rune_kit::ButtonVariant::Contrast, move |s| s.room_answer(id.clone(), serde_json::json!("approve"))))));
@@ -324,11 +333,11 @@ pub fn body(s: &State) -> El {
     result.child(composer(s))
 }
 
-fn user_message(t: &Theme, record: &serde_json::Value, room: &RoomState) -> El {
+fn user_message(t: &Theme, record: &serde_json::Value, room: &RoomState, col_width: f32) -> El {
     let mentions = record["mentions"].as_array().into_iter().flatten().filter_map(|id| id.as_str()).filter_map(|id| awui_view::room_state::find_member(Some(&room.room), id)).map(|member| format!("@{}", value(&member,"handle"))).collect::<Vec<_>>().join(" ");
     col().key(format!("user-{}", value(record,"id"))).w_full().gap(3.0)
-        .child(row().w_full().justify_end().child(col().max_w(640.0).px(16.0).py(10.0).radius(14.0).fill(t.bubble()).border(1.0,t.hairline_strong()).child(text(value(record,"text").to_string()).font(theme::body()).color(t.text).wrap())))
-        .child(row().w_full().justify_end().child(text(if mentions.is_empty() { "to the lead".into() } else { mentions }).font(theme::label()).color(t.muted)))
+        .child(row().w_full().min_w(0.0).justify_end().child(col().max_w(640.0f32.min((col_width - 24.0).max(0.0))).min_w(0.0).px(16.0).py(10.0).radius(14.0).fill(t.bubble()).border(1.0,t.hairline_strong()).child(text(value(record,"text").to_string()).font(theme::body()).color(t.text).wrap().w_full().min_w(0.0))))
+        .child(row().w_full().justify_end().child(text(if mentions.is_empty() { "to the lead".into() } else { mentions }).font(theme::label()).color(t.muted).min_w(0.0)))
 }
 
 fn member(room: &RoomState, id: &str) -> serde_json::Value { awui_view::room_state::find_member(Some(&room.room), id).unwrap_or_default() }
@@ -348,13 +357,13 @@ fn run_card(s: &State, record: &serde_json::Value, room: &RoomState) -> El {
                 let key = format!("room-tool-{}",value(item,"id"));
                 let open = s.is_open(&key);
                 let row_ = row().key(format!("{key}-head")).w_full().min_h(36.0).px(10.0).radius(10.0).gap(8.0).center_y().role("button").label(value(item,"summary").to_string()).expanded(open).focusable(true).fill(t.card()).hover(t.hover()).on_press(move |s: &mut State| s.toggle(&key)).child(icon("tool",icons::TOOL,14.0,t.muted)).child(text(value(item,"summary").to_string()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(icon("chev",icons::CHEVRON_DOWN,12.0,t.muted));
-                if open { card.child(col().w_full().child(row_).child(text(value(item,"output").to_string()).font(theme::mono_small()).color(t.text_2).wrap().px(12.0).py(8.0)).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)) } else { card.child(row_) }
+                if open { card.child(col().w_full().child(row_).child(text(value(item,"output").to_string()).font(theme::mono_small()).color(t.text_2).wrap().min_w(0.0).px(12.0).py(8.0)).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)) } else { card.child(row_) }
             }
             _ => card,
         };
     }
-    if let Some(error) = record["error"].as_str() { card = card.child(text(error.to_string()).font(theme::small()).color(t.danger).wrap()); }
-    if status == "running" && record["items"].as_array().is_none_or(Vec::is_empty) { card = card.child(text("Waiting for the first output…").font(theme::small()).color(t.muted)); }
+    if let Some(error) = record["error"].as_str() { card = card.child(text(error.to_string()).font(theme::small()).color(t.danger).wrap().w_full().min_w(0.0)); }
+    if status == "running" && record["items"].as_array().is_none_or(Vec::is_empty) { card = card.child(text("Waiting for the first output…").font(theme::small()).color(t.muted).min_w(0.0)); }
     card
 }
 
@@ -368,7 +377,7 @@ fn consultation(s: &State, record: &serde_json::Value, room: &RoomState) -> El {
     let mut body = col().key(format!("consult-{id}")).w_full().radius(10.0).fill(t.card()).border(1.0,t.hairline())
         .child(row().w_full().h(36.0).px(10.0).gap(8.0).center_y().role("button").label(format!("{} asked {}",value(&from,"name"),value(&to,"name"))).expanded(open).focusable(true).hover(t.hover()).on_press(move |s: &mut State| { if !s.room_ui.open_consults.remove(&id) { s.room_ui.open_consults.insert(id.clone()); } }).child(icon("consult-chevron",icons::CHEVRON_DOWN,12.0,t.muted).rotate(if open { 0.0 } else { -90f32.to_radians() }).motion(theme::SPRING)).child(text(format!("{} asked {}",value(&from,"name"),value(&to,"name"))).font(theme::small()).color(t.text_2).grow(1.0).truncate()).child(text(status).font(theme::label()).color(if status == "answered" { t.ok } else { t.accent })));
     if open {
-        body = body.child(col().w_full().px(12.0).pb(10.0).gap(8.0).child(text(value(record,"question").to_string()).font(theme::small()).color(t.muted).wrap()).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE));
+        body = body.child(col().w_full().px(12.0).pb(10.0).gap(8.0).child(text(value(record,"question").to_string()).font(theme::small()).color(t.muted).wrap().min_w(0.0)).transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE));
         for run in room.records.iter().filter(|run| run["consultOf"].as_str() == Some(value(record,"id"))) { body = body.child(col().w_full().px(12.0).pb(10.0).child(run_card(s, run, room))); }
     }
     body
@@ -380,7 +389,7 @@ fn composer(s: &State) -> El {
     let members = members(room);
     let resolved = resolve_mentions(&s.room_ui.draft.text, &members);
     let field = TextInput::new(&s.room_ui.draft).label("Message the room").plain().width(None).placeholder("Message the lead, or @mention another bot…").on_edit(|s: &mut State| &mut s.room_ui.draft).on_submit(|s: &mut State, _tx: &mut rune::Tx| s.room_send()).build(&s.kit).key("room-input");
-    let mut out = col().key("room-composer").w_full().max_w(crate::ui::chat_col(s)).px(16.0).pb(12.0).gap(6.0);
+    let mut out = col().key("room-composer").w_full().min_w(0.0).max_w(room_col_width(s)).px(12.0).pb(12.0).gap(6.0);
     let caret = caret_from_bytes_for(s);
     if let Some(range) = mention_range(&s.room_ui.draft.text, caret) {
         let matches = awui_view::room_mentions::match_members(&members, &range.query);
@@ -511,7 +520,7 @@ pub fn editor_dialog(s: &State,window:(f32,f32))->El {
     }
     if let Some(error)=&editor.error {form=form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());}
     form=form.child(row().w_full().gap(8.0).child(el().grow(1.0)).child(crate::github_ui::button(s,"room-editor-cancel","Cancel",rune_kit::ButtonVariant::Ghost,|s: &mut State|s.room_ui.editor.open=false)).child(crate::github_ui::button(s,"room-editor-save",if editor.busy{"Saving"}else{"Save"},rune_kit::ButtonVariant::Contrast,save_room).opacity(if editor.busy{0.45}else{1.0})));
-    let card=col().key("room-editor").w((window.0-64.0).clamp(340.0,540.0)).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.room_ui.editor.open=false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
+    let card=col().key("room-editor").w(((window.0-64.0).clamp(340.0,540.0)).min((window.0-24.0).max(260.0))).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.room_ui.editor.open=false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
         .child(row().w_full().h(52.0).px(18.0).center_y().child(text(if editing{"Edit room"}else{"New room"}).font(theme::title()).color(t.text).grow(1.0).truncate()).child(icon_button("room-editor-close",icons::X,"Close room editor",t.muted,t).on_press(|s: &mut State|s.room_ui.editor.open=false)))
         .child(col().w_full().max_h((window.1-116.0).max(160.0)).scroll(rune::ScrollSpec{stick_bottom:false}).child(form));
     col().key("room-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.30)).on_press(|s: &mut State|s.room_ui.editor.open=false).child(card)

@@ -323,13 +323,13 @@ fn routine(s: &State, routine: &Routine, index: usize) -> El {
             .child(crate::github_ui::button(s,&format!("routine-edit-{id}"),"Edit",rune_kit::ButtonVariant::Outline,move |s: &mut State|start_edit(s,&edit_routine)))
             .child(crate::github_ui::button(s,&format!("routine-run-{id}"),"Run now",rune_kit::ButtonVariant::Outline,{let id=id.clone();move |s: &mut State|run_now(s,id.clone())}))
             .child(icon_button(format!("routine-delete-{id}"),icons::X,&format!("Delete {name}"),t.muted,t).on_press({let id=id.clone();move |s: &mut State|delete(s,id.clone())})))
-            .child(text(facts).font(theme::label()).color(t.muted).wrap())
+            .child(text(facts).font(theme::label()).color(t.muted).wrap().w_full().min_w(0.0))
     ]).key(format!("routine-card-{index}"));
     if let Some(halted)=routine["halted"].as_str().filter(|halted|!halted.is_empty()) {
         card=card.child(row().w_full().px(12.0).pb(6.0).child(text(halted.to_string()).font(theme::small()).color(t.danger).wrap().grow(1.0).min_w(0.0)));
     }
     if let Some(precheck)=routine["precheck"].as_str().filter(|precheck|!precheck.is_empty()) {
-        card=card.child(row().w_full().px(12.0).pb(6.0).child(text(format!("precheck: {precheck}")).font(theme::label()).color(t.muted).wrap()));
+        card=card.child(row().w_full().px(12.0).pb(6.0).child(text(format!("precheck: {precheck}")).font(theme::label()).color(t.muted).wrap().grow(1.0).min_w(0.0)));
     }
     if routine["hook"].is_object() {
         let origin=s.base.as_deref().unwrap_or_default().trim_end_matches('/');
@@ -496,7 +496,7 @@ fn create_card(s: &State) -> El {
         .child(col().w_full().gap(5.0).child(text("Harness").font(theme::label()).color(t.muted)).child(choices(s,"harness",&draft.harness.text,s.team.harnesses.iter().filter(|harness|harness.available).map(|harness|(harness.id.clone(),harness.display_name.clone())).collect(),set_routine_harness)))
         .child(col().w_full().gap(5.0).child(text("Project").font(theme::label()).color(t.muted)).child(choices(s,"workspace",&draft.workspace.text,s.routines.projects.clone(),set_routine_workspace)))
     );
-    let mut kinds=row().w_full().gap(4.0);
+    let mut kinds=row().w_full().gap(4.0).wrap();
     for kind in ["daily","weekdays","weekly","hourly","cron","once"] {
         let chosen=draft.kind==kind;
         kinds=kinds.child(row().key(format!("routine-kind-{kind}")).h(30.0).px(8.0).radius(8.0).center_y().role("button").label(kind).focusable(true).fill(if chosen {t.accent.alpha(0.14)} else {Color::TRANSPARENT}).hover(t.hover()).on_press(move |s: &mut State|s.routines.kind=kind.into()).child(text(kind).font(theme::label()).color(if chosen {t.accent} else {t.text_2})));
@@ -516,7 +516,7 @@ fn create_card(s: &State) -> El {
     }
     else if draft.kind=="once" {form=form.child(field(s,"once","Once at","2026-12-31T09:00",&draft.once,|draft|&mut draft.once,false).px(14.0).pb(10.0));}
     else {
-        let mut row_=row().w_full().gap(10.0).px(14.0).pb(10.0);
+        let mut row_=row().w_full().gap(10.0).wrap().px(14.0).pb(10.0);
         row_ = row_.child(text("Hour").font(theme::label()).color(t.muted).center_y()).child(stepper(s,"hour",&draft.hour.text,0,23,1,|s,value| s.routines.hour.text = value));
         row_ = row_.child(text("Minute").font(theme::label()).color(t.muted).center_y()).child(stepper(s,"minute",&draft.minute.text,0,59,5,|s,value| s.routines.minute.text = value));
         if draft.kind=="hourly" { row_ = row_.child(text("every hour").font(theme::label()).color(t.muted).center_y()); }
@@ -528,10 +528,10 @@ fn create_card(s: &State) -> El {
         .child(col().w_full().gap(5.0).child(text("Post into a room").font(theme::label()).color(t.muted)).child(choices(s,"room",&draft.room.text,std::iter::once((String::new(),"Open a chat".into())).chain(s.team.rooms.clone().unwrap_or_default().into_iter().filter(|room|!room.archived).map(|room|(room.id,room.name))).collect(),set_routine_room)))
         .child(field(s,"precheck","Precheck (optional)","A command that may skip a due run",&draft.precheck,|draft|&mut draft.precheck,false))
         .child(field(s,"timezone","Timezone (optional)","Europe/Berlin; empty uses the server's default",&draft.timezone,|draft|&mut draft.timezone,false))
-        .child(row().key("routine-stops").w_full().gap(10.0).wrap()
-            .child(field(s,"until","Runs until","2026-12-31",&draft.until,|draft|&mut draft.until,false).grow(1.0).min_w(140.0))
-            .child(field(s,"max-runs","At most this many runs","no limit",&draft.max_runs,|draft|&mut draft.max_runs,false).grow(1.0).min_w(140.0))
-            .child(field(s,"grace","Grace minutes","no limit",&draft.grace,|draft|&mut draft.grace,false).grow(1.0).min_w(140.0)))
+        .child(col().key("routine-stops").w_full().gap(10.0)
+            .child(field(s,"until","Runs until","2026-12-31",&draft.until,|draft|&mut draft.until,false))
+            .child(field(s,"max-runs","At most this many runs","no limit",&draft.max_runs,|draft|&mut draft.max_runs,false))
+            .child(field(s,"grace","Grace minutes","no limit",&draft.grace,|draft|&mut draft.grace,false)))
         .child(row().w_full().gap(8.0).center_y().child(crate::controls::switch(s,"routine-hook-on".into(),draft.hook_on,"Start on a webhook",|s: &mut State|s.routines.hook_on=!s.routines.hook_on)).child(text("Start on a webhook too").font(theme::small()).color(t.text)))
         .child(if draft.hook_on { col().w_full().gap(10.0)
             .child(field(s,"hook-header","Webhook header","x-github-event",&draft.hook_header,|draft|&mut draft.hook_header,false))
@@ -548,7 +548,7 @@ fn create_card(s: &State) -> El {
 
 pub fn dialog(s: &State, window: (f32,f32))->El {
     let t=&s.theme;
-    let mut body=col().key("routines-body").w_full().px(18.0).pb(18.0).gap(10.0);
+    let mut body=col().key("routines-body").w_full().px(18.0).pt(12.0).pb(18.0).gap(10.0);
     if let Some(error)=&s.routines.error {body=body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());}
     match &s.routines.list {
         None=>body=body.child(text("Loading routines…").font(theme::small()).color(t.muted).py(12.0)),
@@ -561,7 +561,7 @@ pub fn dialog(s: &State, window: (f32,f32))->El {
     }
     body=body.child(create_card(s));
     body=body.child(text("Runs are owned by the server, with no window open.").font(theme::label()).color(t.muted).wrap());
-    let card=col().key("routines").w((window.0-64.0).clamp(340.0,720.0)).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.routines.open=false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
+    let card=col().key("routines").w(((window.0-64.0).clamp(340.0,720.0)).min((window.0-24.0).max(260.0))).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx|s.routines.open=false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
         .child(row().w_full().h(52.0).px(18.0).center_y().child(text("Routines").font(theme::title()).color(t.text)).child(el().grow(1.0)).child(icon_button("routines-refresh",icons::REFRESH,"Refresh routines",t.muted,t).on_press(refresh)).child(icon_button("routines-close",icons::X,"Close routines",t.muted,t).on_press(|s: &mut State|s.routines.open=false)))
         .child(col().key("routines-scroll").w_full().max_h((window.1-116.0).max(180.0)).scroll(rune::ScrollSpec{stick_bottom:false}).child(body));
     col().key("routines-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.30)).on_press(|s: &mut State|s.routines.open=false).child(card)
