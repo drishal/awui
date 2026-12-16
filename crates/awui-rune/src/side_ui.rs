@@ -1,6 +1,6 @@
 //! The work-pane side chat: a second live Session, not an alias of the main chat.
 //! Its state is folded from that session alone. The work-pane's shared width and resizer apply unchanged.
-use rune::{El, LoopSpec, TextEdit, TextStyle, col, el, row, text};
+use rune::{El, GrowthSpec, LoopSpec, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::*;
 use serde_json::Value;
 use crate::theme::{self, Theme};
@@ -216,42 +216,62 @@ fn stop_or_send(s: &mut State) {
 
 fn view_turn(s: &State, turn: &awui_view::model::Turn, i: usize) -> El {
     let t = &s.theme;
-    let mut card = col().key(format!("side-turn-{i}")).w_full().px(8.0).gap(8.0);
+    // No column gap: each block carries its own top margin (the fold wrappers keep
+    // their 8 px only while open), so a shut fold settles at the folded height.
+    let mut card = col().key(format!("side-turn-{i}")).w_full().px(8.0).clip_rounded(8.0).growth(GrowthSpec::default());
+    let mut spaced = false;
     if !turn.prompt.is_empty() {
         let bubble = col().padding(12.0).radius(18.0).fill(t.raised()).border(1.0, t.hairline()).child(text(turn.prompt.clone()).font(theme::body()).color(t.text).wrap());
         card = card.child(row().w_full().justify_end().child(bubble));
+        spaced = true;
     }
     if let Some(process) = &turn.process {
         if !process.steps.is_empty() {
             let key = process.id.clone();
             let open = s.side.process_open.contains(&key);
             let label = process.label.clone();
-            let header = row().w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(8.0).fill(t.surface).border(1.0, t.hairline())
+            let mut header = row().w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(8.0).fill(t.surface).border(1.0, t.hairline())
                 .role("button").label(label.clone()).focusable(true)
                 .on_press(move |s: &mut State| {
                     if !s.side.process_open.remove(&key) { s.side.process_open.insert(key.clone()); }
                 })
-                .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("side-process-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
+                .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }).child(icon("side-process-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
                 .child(text(label).font(theme::label()).color(if process.live { t.ok } else { t.muted }));
+            if spaced { header = header.mt(8.0); }
             card = card.child(header);
+            spaced = true;
+            // The steps wrapper stays mounted while shut at zero height (chat_ui's
+            // `fold_body`): the run grows open on the spring and glides shut on the
+            // shut curve, retained and clipped, instead of snapping.
+            let mut wrap = col().key("side-process-steps").w_full().clip_rounded(8.0)
+                .h(if open { f32::NAN } else { 0.0 })
+                .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
             if open {
+                let mut steps = col().w_full().pt(8.0).gap(8.0)
+                    .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+                    .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+                    .transition_opacity_motion(theme::ENTER, theme::LEAVE);
                 for step in &process.steps {
                     if let awui_view::model::Step::Thought { text: thought, .. } = step {
-                        card = card.child(text(thought.clone()).font(theme::label()).color(t.thinking).wrap());
+                        steps = steps.child(text(thought.clone()).font(theme::label()).color(t.thinking).wrap());
                     }
                 }
                 for call in process.tools() {
-                    card = card.child(tool_row(s, call, i));
+                    steps = steps.child(tool_row(s, call, i));
                 }
+                wrap = wrap.child(steps);
             }
+            card = card.child(wrap);
         }
     }
     if !turn.answer.is_empty() {
-        card = card.child(crate::ui::markdown_part(s, i, 250, &turn.answer, turn.running, None));
+        let mut answer = crate::ui::markdown_part(s, i, 250, &turn.answer, turn.running, None);
+        if spaced { answer = answer.mt(8.0); }
+        card = card.child(answer);
         let turn_id = turn.id.clone();
         let more = crate::ui::icon_button(format!("side-turn-more-{i}"), icons::MORE, "More actions for this reply", t.muted, t)
             .on_press(move |s: &mut State| s.turn_menu = Some((true, turn_id.clone())));
-        card = card.child(row().gap(5.0).child(more));
+        card = card.child(row().gap(5.0).mt(8.0).child(more));
     }
     card
 }
@@ -272,15 +292,24 @@ fn tool_row(s: &State, call: &awui_view::model::ToolCall, i: usize) -> El {
     let header = row().w_full().gap(7.0).center_y().hover(t.hover()).role("button").label(call.target.clone()).expanded(open).focusable(true)
         .on_press(move |s: &mut State| { if !s.side.tool_open.remove(&key) { s.side.tool_open.insert(key.clone()); } })
         .child(chevron).child(label).child(target).child(fact);
-    let mut card = col().key(format!("side-tool-{i}")).w_full().px(10.0).py(7.0).gap(5.0).radius(8.0).fill(t.surface).border(1.0, t.hairline()).child(header);
+    let mut card = col().key(format!("side-tool-{i}")).w_full().px(10.0).py(7.0).radius(8.0).clip_rounded(8.0).fill(t.surface).border(1.0, t.hairline()).growth(GrowthSpec::default()).child(header);
+    // The details wrapper stays mounted while shut at zero height (chat_ui's
+    // `fold_body`): opening grows it on the spring, closing glides back down on the
+    // shut curve with the contents retained and clipped, instead of snapping shut.
+    let mut wrap = col().key("side-tool-details").w_full().clip_rounded(8.0)
+        .h(if open { f32::NAN } else { 0.0 })
+        .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     if open {
-        let mut details = col().key("side-tool-details").w_full().gap(5.0).transition(rune::Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        let mut details = col().w_full().pt(5.0).gap(5.0)
+            .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            .transition_opacity_motion(theme::ENTER, theme::LEAVE);
         if !call.error.is_empty() { details = details.child(text(call.error.clone()).font(theme::mono_small()).color(if call.status == awui_view::model::Status::Failed { t.danger } else { t.muted }).wrap()); }
         if !call.diff.is_empty() { details = details.child(crate::chat_ui::diff(t, &call.diff)); }
         if !call.output.is_empty() { details = details.child(crate::chat_ui::output_block(t, &call.output)); }
-        card = card.child(details);
+        wrap = wrap.child(details);
     }
-    card
+    card.child(wrap)
 }
 
 fn side_request(s: &State, request: &awui_view::model::Request, i: usize) -> El {
