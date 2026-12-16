@@ -4,12 +4,14 @@
 // load (their alt text and URL show instead). Code blocks get a header (language,
 // Wrap, Copy), and Run on a one-line shell block in a finished answer; a mermaid
 // fence is drawn as a diagram instead (MermaidDiagram.tsx).
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ClassAttributes, type HTMLAttributes } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import type { Element as HastElement } from "hast";
 import type { PluggableList } from "unified";
 import remarkGfm from "remark-gfm";
 import { isMermaidFence } from "../mermaid.js";
 import { streamTail } from "../stream-tail.js";
+import { fadeStreamingWords } from "../stream-fade.js";
 import { revealCut, revealStep } from "../stream-pace.js";
 import { motionOff } from "../morph.js";
 import { CodeBlock } from "./CodeBlock.js";
@@ -116,17 +118,25 @@ function usePacedText(text: string, streaming: boolean): string {
 }
 
 function MarkdownImpl({ text, allowRun = false, streaming = false }: { text: string; allowRun?: boolean; streaming?: boolean }) {
-  const parts = useMemo(() => withCode(allowRun, streaming), [allowRun, streaming]);
+  // This mount opens at the stream's start. After a reload, a turn that was already streaming draws in full.
+  const [live] = useState(streaming);
+  const parts = useMemo(() => {
+    const base = withCode(allowRun, streaming);
+    // Only a live stream's marked words need the neutral wrapper. Older wrappers stay in their ordinal slot,
+    // so react-markdown's span key is stable even as the helper drops the class from an older word.
+    return live ? { ...base, span: ({ node: _node, ...props }: ClassAttributes<HTMLSpanElement> & HTMLAttributes<HTMLSpanElement> & { node?: HastElement }) => <span {...props} /> } : base;
+  }, [allowRun, streaming, live]);
   // While it streams, the frame holds back (or closes) the marker it is part-way through: a token of a bold
   // span must not draw its "**", and a bold word should arrive bold rather than plain until the closer comes.
   const paced = usePacedText(text, streaming);
   const shown = streaming ? streamTail(paced) : paced;
+  const fade = useMemo<PluggableList>(() => streaming && live && !motionOff() ? [[() => fadeStreamingWords]] : [], [streaming, live]);
   return (
     <div className="md">
       {/* No rehype-raw: without it react-markdown has no path from markdown to
           elements, so an agent's `<details>` or `<script>` comes out escaped
           rather than being dropped (an answer quoting a tag used to lose it). */}
-      <ReactMarkdown remarkPlugins={REMARK} skipHtml={false} urlTransform={safeUrl} components={parts}>
+      <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={fade} skipHtml={false} urlTransform={safeUrl} components={parts}>
         {shown}
       </ReactMarkdown>
     </div>

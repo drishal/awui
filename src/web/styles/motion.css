@@ -68,6 +68,12 @@
   }
 }
 
+/* Only the newest words in a live Markdown block wear this marker (stream-fade.ts). It is opacity alone,
+   never a transform, so the reading line and a selection keep their shape as older markers unwrap. */
+.stream-word {
+  animation: fade-in var(--dur-enter) var(--ease-out);
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;
