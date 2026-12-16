@@ -212,6 +212,8 @@ pub(crate) fn fold_version(folds: &HashSet<String>, turn: &Turn) -> u64 {
                     // A script body's calls and source folds (`script_ui.rs`): opening either rebuilds the row.
                     std::hash::Hash::hash(&folds.contains(&format!("script-calls-{}", call.id)), &mut hasher);
                     std::hash::Hash::hash(&folds.contains(&format!("script-source-{}", call.id)), &mut hasher);
+                    // The zen skin's hover-lit segment and chevron (`tool.rs`): resting there rebuilds the row.
+                    std::hash::Hash::hash(&folds.contains(&format!("zen-hover-{}", call.id)), &mut hasher);
                     std::hash::Hash::hash(&call.has_body(), &mut hasher);
                 }
                 crate::model::Step::Thought { id, .. } => {

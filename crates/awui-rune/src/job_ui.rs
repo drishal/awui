@@ -294,7 +294,7 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
                 if let Some(output) = &job.output {
                     if let Some(progress) = awui_view::output_facts::test_progress(output) {
                         // The card's 14 px left padding plus this 8 px is the web's 22 px column.
-                        card = card.child(crate::chat_ui::test_meter_at(s, &progress, (8.0, 0.0, 4.0, 0.0)));
+                        card = card.child(crate::chat_ui::test_meter_at(s, &progress, (8.0, 0.0, 4.0, 0.0), status == "running"));
                     }
                 }
             }

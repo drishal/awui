@@ -8,106 +8,242 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::process::{chevron, fold_body, working_rays};
+use super::process::{chevron, fold_body, is_single, working_rays};
 use super::prompt::copy_icon;
 use super::{kind_mark, looks_only};
 
 /// One call: lead glyph | verb + target | fact | chevron. A running row wears the rule and the tint;
 /// a failed one a danger glyph and, opened, its reason.
-pub(super) fn tool_row(s: &State, t: &Turn, _p: &Process, c: &ToolCall) -> El {
+/// The failure ink (`--tool-fail-ink`): danger at 60% toward the muted ink.
+pub(crate) fn fail_ink(t: &Theme) -> Color {
+    theme::srgb_mix(t.danger, t.muted, 0.4)
+}
+
+pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
     let th = &s.theme;
     let key = format!("call-{}", c.id);
     let open = s.is_open(&key);
-    let (path, ink) = kind_mark(c.kind, th);
-    // The lead is always the kind's own mark; liveness and failure are the row's end, never its lead.
-    let lead = match c.monogram {
-        Some(m) => monogram(m, th),
-        None => icon("lead", path, if matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) { 13.0 } else { 14.0 }, ink),
+    // The three skins (`tool-card.css`): cards keep their held row; lines take the
+    // flat 20 px lead slot and facts behind the words; zen is one 24 px line hung
+    // from the rail, its chevron absent until the pointer, the keyboard or an open
+    // body finds it, and no status column at all.
+    let style = crate::appearance_ui::tool_style(s);
+    let zen = matches!(style, awui_client::ToolStyle::Zen);
+    let line_skin = !matches!(style, awui_client::ToolStyle::Cards);
+    let hovered = zen && s.is_open(&format!("zen-hover-{}", c.id));
+    let (path, kind_ink) = kind_mark(c.kind, th);
+    let failed = c.status == Status::Failed;
+    let ink = if zen {
+        if failed {
+            fail_ink(th)
+        } else if hovered || open {
+            kind_ink
+        } else {
+            th.muted
+        }
+    } else {
+        kind_ink
     };
+    // The lead slot: a running flat row spins in its glyph's slot (zen's status
+    // column is gone, so the glyph itself says it); otherwise the kind's mark.
+    let lead = if line_skin && c.status == Status::Running && c.monogram.is_none() {
+        let spin = icon("lead", icons::RAYS, 13.0, th.muted);
+        if s.reduced { spin } else { spin.looping(rune::LoopSpec::rotation(2.6)) }
+    } else {
+        match c.monogram {
+            Some(m) => monogram(m, th),
+            None => icon("lead", path, if zen { 13.0 } else { 14.0 }, ink),
+        }
+    };
+    let lead_box = if zen { 16.0 } else if line_skin { 20.0 } else { 14.0 };
     let quiet = looks_only(c.kind);
     let matching = s.find_hit.as_ref().is_some_and(|hit| matches!(hit, crate::find_exact::Target::Call { call_id, .. } if call_id == &c.id));
     // One truncating text (the web's `.tool-sentence`): at a phone width the whole sentence
     // ellipsises once, never word by word; the fact beside it gives way first (`fact_text`).
-    let sentence = sentence_text(c, th, quiet);
-    // At a phone width the fact drops under the sentence, right-aligned (the web's
-    // `max-width: 640px` tool-head rule): the sentence keeps the row's whole first line.
+    let sentence = sentence_text(c, th, quiet, zen, line_skin, hovered || open);
+    // At a phone width a card's fact drops under the sentence, right-aligned (the web's
+    // `max-width: 640px` tool-head rule); the flat skins keep theirs behind the words.
     let phone = rune::memo::layout_with("root", |r| r[2]).unwrap_or(1280.0) <= 640.0;
+    let row_min_h = if zen {
+        if phone { 44.0 } else { 24.0 }
+    } else if line_skin {
+        // The flat row pitch (`--drow-h` 26, 22 compact, plus 6); a thumb keeps 44 px.
+        if phone { 44.0 } else if appearance_ui::compact(s) { 28.0 } else { 32.0 }
+    } else {
+        appearance_ui::tool_row_height(s)
+    };
     let mut line = row()
         .w_full()
-        .min_h(appearance_ui::tool_row_height(s))
-        .pl(10.0)
-        .pr(12.0)
-        .py(5.0)
-        .gap(10.0)
+        .min_h(row_min_h)
+        .pl(if zen { 6.0 } else if line_skin { 2.0 } else { 10.0 })
+        .pr(if zen { 6.0 } else if line_skin { 2.0 } else { 12.0 })
+        .py(if zen { 0.0 } else if line_skin { 3.0 } else { 5.0 })
+        .gap(if zen { 8.0 } else { 10.0 })
         .center_y()
-        .child(el().w(14.0).h(14.0).child(lead))
+        .child(el().w(lead_box).h(lead_box).center().child(lead))
         .child(sentence);
-    if c.status == Status::Running && !matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) {
+    if zen {
+        // The head reaches 6 px back toward the rail for its hover wash.
+        line = line.ml(-6.0).mr(-6.0);
+    }
+    if c.status == Status::Running && !zen {
         // The harness rule: 2 px down the head's left edge. It rides inside the head row;
         // as a column sibling its height reserved a blank band above the meter/body.
-        line = line.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(appearance_ui::tool_row_height(s)).fill(th.accent));
+        // Zen drops the rule and the tint: its rail segment says it.
+        line = line.child(el().key("rule").absolute(0.0, 0.0).w(2.0).h(row_min_h).fill(th.accent));
     }
-    if !phone && !c.fact.is_empty() {
-        line = line.child(fact_text(c, th));
+    if zen && !is_single(&p.steps) {
+        // The rail segment, drawn on the rail itself: centred on the body's
+        // 1 px border at 2 px (6 px behind the head's reached-back edge),
+        // 5 px short of the line's ends. It pops on the spring as it lights:
+        // accent under the pointer, the accent breathing while the call runs,
+        // the failure ink once failed, quiet muted while open. It rides in the
+        // head row (an absolute child of the row overlays; in the column it
+        // would reserve its height in the stack and push the body down).
+        let (seg_fill, seg_opacity) = if c.status == Status::Running {
+            (th.accent, 1.0)
+        } else if failed {
+            (fail_ink(th), 1.0)
+        } else if hovered {
+            (th.accent, 1.0)
+        } else if open {
+            (th.muted, 0.55)
+        } else {
+            (th.accent, 0.0)
+        };
+        let mut segment = el().key("zen-segment").absolute(-6.0, 5.0).w(3.0).h((row_min_h - 10.0).max(0.0)).radius(1.5).fill(seg_fill).opacity(seg_opacity).motion(theme::SPRING);
+        if c.status == Status::Running && !s.reduced {
+            segment = segment.looping(crate::pulse());
+        }
+        line = line.child(segment);
+    }
+    if line_skin && (!phone || zen) && !c.fact.is_empty() {
+        // Lines and zen: the facts follow the words, a gap apart, never pushed right.
+        line = line.child(fact_text(c, th, zen));
+    }
+    if line_skin && !zen {
+        // The status column stays on the right (`margin-left: auto` in the line skin).
+        line = line.child(el().grow(1.0));
+    }
+    if !phone && !line_skin && !c.fact.is_empty() {
+        line = line.child(fact_text(c, th, false));
     }
     // The status column: a turning mark while it runs, one small muted mark once it failed, nothing when done.
     // A fixed 14 px slot, so every row's chevron keeps one column whatever its status is.
-    if !matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) {
-        line = line.child(el().key("status").size(14.0, 14.0).center().child(match c.status {
+    // (Zen draws none of it: the lead spins, the failure ink and the rail carry the state.)
+    if !zen {
+        let mark: El = match c.status {
             Status::Running => working_rays(th, true),
-            Status::Failed => icon("failed", icons::ALERT_CIRCLE, 12.0, th.muted),
+            Status::Failed => icon("failed", icons::ALERT_CIRCLE, 12.0, th.muted).transition(rune::Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE),
             Status::Done => el(),
-        }));
+        };
+        line = line.child(el().key("status").size(14.0, 14.0).center().child(mark));
     }
-    line = line.child(chevron(format!("{key}-chev"), open, th, true));
+    if zen {
+        // No status column, so the chevron keeps the row's right edge in its own slot;
+        // it slides in on the spring (4 px) pointing at the words, and turns down open.
+        // A finger has no hover to find it by, so a phone keeps it shown.
+        let show = open || hovered || phone;
+        if line_skin {
+            line = line.child(el().grow(1.0));
+        }
+        let slide = if show || s.reduced { 0.0 } else { -4.0 };
+        line = line.child(
+            el().key(format!("{key}-chev"))
+                .size(14.0, 14.0)
+                .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+                .offset(slide, 0.0)
+                .opacity(if show { 0.7 } else { 0.0 })
+                .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
+                .child(icon("g", icons::CHEVRON_DOWN, 14.0, th.muted)),
+        );
+    } else {
+        line = line.child(chevron(format!("{key}-chev"), open, th, true));
+    }
     // Every row opens, as the web's do: a call with no output yet shows its own sentence in full.
     let toggle_key = key.clone();
-    let head_attrs = |head: El| head.role("button").label(format!("{} {}", c.verb, c.target)).expanded(open).focusable(true).hover(th.hover());
-    let mut head = if phone {
+    let head_attrs = |head: El| {
+        let head = head.role("button").label(format!("{} {}", c.verb, c.target)).expanded(open).focusable(true);
+        // Every skin's head washes on hover; zen's wash is rounded like its line.
+        if zen { head.radius(8.0).hover(th.hover()) } else { head.hover(th.hover()) }
+    };
+    // Only a card's fact drops under the sentence at a phone width; the flat
+    // skins keep theirs behind the words on the one line.
+    let mut head = if phone && !line_skin {
         let mut head = col().key(format!("{key}-head")).w_full().child(line);
         if !c.fact.is_empty() {
             // The counts line: right-aligned on the head's own 12 px inset, under the sentence.
-            head = head.child(row().key("fact-line").w_full().justify_end().pr(12.0).pb(5.0).child(fact_text(c, th)));
+            head = head.child(row().key("fact-line").w_full().justify_end().pr(12.0).pb(5.0).child(fact_text(c, th, false)));
         }
         head_attrs(head)
     } else {
         head_attrs(line.key(format!("{key}-head")))
     };
     head = head.on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); });
+    if zen {
+        // The pointer (or the keyboard: focus-inclusive) resting on the line
+        // lights its rail segment and slides its chevron in; leaving either
+        // lets both settle back. Stored as a hover fold key so the row memo
+        // rebuilds exactly for this row (`fold_version`).
+        let hover_key = format!("zen-hover-{}", c.id);
+        let hover_in = hover_key.clone();
+        head = head
+            .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut rune::Tx| {
+                if inside { st.open.insert(hover_in.clone()); } else { st.open.remove(&hover_in); }
+            })
+            .on_focus_change(move |st: &mut State, focused: bool, _tx: &mut rune::Tx| {
+                if focused { st.open.insert(hover_key.clone()); } else { st.open.remove(&hover_key); }
+            });
+    }
 
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default());
     if matching {
         // Exact find paints the matching row itself rather than merely washing its whole turn.
         r = r.radius(4.0).outline(1.0, 2.0, th.accent.alpha(0.55));
     }
-    if !matches!(crate::appearance_ui::tool_style(s), awui_client::ToolStyle::Zen) && c.status == Status::Running {
+    if !zen && c.status == Status::Running {
         r = r.fill(th.accent.alpha(0.06));
     }
     r = r.child(head);
     // A running test command that announced its total shows how far it has got under its row (web `TestMeter`).
     if c.status == Status::Running && matches!(c.kind, Kind::Command | Kind::Test) {
         if let Some(progress) = awui_view::output_facts::test_progress(&c.output) {
-            r = r.child(test_meter(s, &progress));
+            r = r.child(if zen {
+                test_meter_at(s, &progress, (24.0, 6.0, 2.0, 8.0), true)
+            } else {
+                test_meter(s, &progress)
+            });
         }
     }
     r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
-    r = r.child(fold_body(s, &key, open, None, || crate::tool_body::body(s, t, c)));
+    // The flat skins' bodies carry their own inset (tool_body's), so the fold
+    // wrapper adds none of the card body's 10 px gutter.
+    let body_inset = line_skin.then_some((0.0, 0.0, 0.0));
+    r = r.child(fold_body(s, &key, open, body_inset, || crate::tool_body::body(s, t, c)));
     r
 }
 
 /// The row's sentence as one rich text: verb in the small sans, target in mono (bolder unless the
 /// call is only looked at), tail and a failure's first reason line muted. One element, so it
 /// truncates as a whole at a phone width instead of each piece shrinking on its own.
-fn sentence_text(c: &ToolCall, th: &Theme, quiet: bool) -> El {
-    let ink = if quiet { th.text_2 } else { th.text };
+fn sentence_text(c: &ToolCall, th: &Theme, quiet: bool, zen: bool, flat: bool, wake: bool) -> El {
+    // Zen's sentence: the verb quiet, its subject a step firmer, both waking one
+    // step under the pointer or while open; no weight anywhere.
+    let (ink, target_ink, target_bold) = if zen {
+        if wake { (th.text_2, th.text, false) } else { (th.muted, th.text_2, false) }
+    } else if quiet {
+        (th.text_2, th.text_2, false)
+    } else {
+        (th.text, th.text, true)
+    };
     let mut content = c.verb.clone();
     let mut spans: Vec<rune::Span> = Vec::new();
     if !c.target.is_empty() {
         let start = content.len() + 1;
         content.push(' ');
         content.push_str(&c.target);
-        let span = rune::Span::new(start, content.len()).mono().size(12.5).color(ink);
-        spans.push(if quiet { span } else { span.weight(550.0) });
+        let span = rune::Span::new(start, content.len()).mono().size(12.5).color(target_ink);
+        spans.push(if target_bold { span.weight(550.0) } else { span });
     }
     if !c.tail.is_empty() {
         let start = content.len() + 1;
@@ -119,21 +255,31 @@ fn sentence_text(c: &ToolCall, th: &Theme, quiet: bool) -> El {
         let start = content.len() + 1;
         content.push(' ');
         content.push_str(c.error.lines().next().unwrap_or(""));
-        spans.push(rune::Span::new(start, content.len()).color(th.muted));
+        // Zen carries the reason in the failure ink; the other skins keep it muted.
+        spans.push(rune::Span::new(start, content.len()).color(if zen { fail_ink(th) } else { th.muted }));
     }
-    // Basis 0 with grow 1 (the web's `flex: 1 1 0`): the sentence takes the leftover space
-    // and never shrinks by its content width, so the fact (`flex: 0 1 auto`) gives way first.
-    rune::rich(content, spans).key("sentence").font(theme::small()).color(ink).truncate().w(0.0).grow(1.0).min_w(0.0)
+    let mut text = rune::rich(content, spans).key("sentence").font(theme::small()).color(ink).truncate().min_w(0.0);
+    if flat {
+        // The flat skins' sentence is content-sized and shrinks first (`flex: 0 1 auto`):
+        // the facts behind it keep their width, the words follow them.
+        text = text.shrink();
+    } else {
+        // Basis 0 with grow 1 (the web's `flex: 1 1 0`): the sentence takes the leftover space
+        // and never shrinks by its content width, so the fact (`flex: 0 1 auto`) gives way first.
+        text = text.w(0.0).grow(1.0);
+    }
+    text
 }
 
 /// A running test command's progress under its row (web `TestMeter.tsx`, `tool-card.css`): the count of
 /// done over announced, the failures as their own red stretch at the end of the fill, and the test running now.
 pub(crate) fn test_meter(s: &State, progress: &awui_view::output_facts::TestProgress) -> El {
-    test_meter_at(s, progress, (40.0, 14.0, 2.0, 9.0))
+    test_meter_at(s, progress, (40.0, 14.0, 2.0, 9.0), true)
 }
 
 /// The web's `TestMeter` at a caller's insets (a tool row's, or a job card's 22 px column).
-pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestProgress, insets: (f32, f32, f32, f32)) -> El {
+/// While it runs, a sheen sweeps the fill on the working clock (still in reduced motion).
+pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestProgress, insets: (f32, f32, f32, f32), running: bool) -> El {
     let th = &s.theme;
     let total = progress.total;
     let done = progress.done.min(total);
@@ -155,8 +301,13 @@ pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestP
     }
     meter = meter.child(top);
     // The fill is the passed share; what failed sits at its end, so the bar reads green, then red, then the rest.
+    let mut fill = el().key("test-meter-fill").h(6.0).grow((share - fail_share).max(0.0)).fill(th.ok);
+    if running && !s.reduced {
+        // The running sheen: the fill breathes on the working pulse clock.
+        fill = fill.looping(crate::pulse());
+    }
     let mut track = row().key("test-meter-track").role("progressbar").label(format!("Tests: {words}")).w_full().h(6.0).radius(3.0).clip_rounded(3.0).fill(th.hover())
-        .child(el().key("test-meter-fill").h(6.0).grow((share - fail_share).max(0.0)).fill(th.ok));
+        .child(fill);
     if fail_share > 0.0 {
         track = track.child(el().key("test-meter-fail").h(6.0).grow(fail_share).fill(th.danger));
     }
@@ -168,19 +319,27 @@ pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestP
     meter
 }
 
-/// A row's number on the right. A diff's "+3 −2" is two colours; every other fact is one quiet string.
-fn fact_text(c: &ToolCall, t: &Theme) -> El {
+/// A row's number beside its sentence. A diff's "+3 −2" is two colours; every other fact is one quiet string.
+/// Zen's facts sit a step smaller behind the words, its diff counts muted toward the ink.
+fn fact_text(c: &ToolCall, t: &Theme, zen: bool) -> El {
     // The fact truncates before the sentence does (the web phone rule: counts give way, the
     // sentence is the subject): it may shrink to nothing, the sentence keeps its wide column.
     if c.fact.starts_with('+') || c.fact.starts_with('−') {
-        let mut r = row().key("fact").gap(6.0).center_y().min_w(0.0).shrink_by(4.0);
+        let mut r = row().key("fact").gap(if zen { 6.0 } else { 6.0 }).center_y().min_w(0.0).shrink_by(4.0);
         for part in c.fact.split(' ') {
-            let ink = if part.starts_with('+') { t.ok } else { t.danger };
+            let ink = if zen {
+                if part.starts_with('+') { theme::srgb_mix(t.ok, t.muted, 0.25) } else { theme::srgb_mix(t.danger, t.muted, 0.25) }
+            } else if part.starts_with('+') {
+                t.ok
+            } else {
+                t.danger
+            };
             r = r.child(text(part).font(theme::mono_small_plain()).color(ink).truncate().min_w(0.0));
         }
         return r;
     }
-    text(c.fact.as_str()).key("fact").font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink_by(4.0)
+    let font = if zen { rune::TextStyle::new(12.0, 400.0).lh(18.0) } else { theme::small() };
+    text(c.fact.as_str()).key("fact").font(font).color(t.muted).truncate().min_w(0.0).shrink_by(4.0)
 }
 
 /// An MCP server's mark: its monogram on a tile.

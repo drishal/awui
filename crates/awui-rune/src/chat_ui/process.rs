@@ -118,22 +118,31 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     };
     // One call is its own card, live or settled (`is-single`): a head saying "Used 1 tool" over
     // the row that says the same would only say it twice, so no head draws and the body stands open.
-    let single = steps.iter().filter(|step| matches!(step, Step::Tool(_) | Step::Agents { .. })).count() == 1
-        && steps.iter().all(|step| matches!(step, Step::Tool(_) | Step::Agents { .. } | Step::Thought { .. }));
+    let single = is_single(steps);
     let live_here = p.live && segment.map_or(true, |n| n >= split_segments(&p.steps, p.live).len() - 1);
+    // The three skins (`tool-card.css`): the card's held head, the line skin's
+    // flat rule-under head, and zen's 26 px head with its chevron behind the words.
+    let style = crate::appearance_ui::tool_style(s);
+    let zen = matches!(style, awui_client::ToolStyle::Zen);
+    let line_skin = !matches!(style, awui_client::ToolStyle::Cards);
+    let head_h = if zen { 26.0 } else if line_skin { 30.0 } else { (40.0 * s.appearance.text_scale).round() };
     let mut head = row()
         .key(format!("{key}-head"))
         .w_full()
-        .h((40.0 * s.appearance.text_scale).round())
-        .pl(10.0)
-        .pr(12.0)
-        .gap(10.0)
+        .h(head_h)
+        .pl(if zen { 0.0 } else if line_skin { 2.0 } else { 10.0 })
+        .pr(if zen { 0.0 } else if line_skin { 2.0 } else { 12.0 })
+        .pb(if line_skin && !zen { 5.0 } else { 0.0 })
+        .gap(if zen { 6.0 } else { 10.0 })
         .center_y()
         .role("button")
         .label(head_label)
         .expanded(open)
-        .focusable(true)
-        .hover(th.hover());
+        .focusable(true);
+    if !line_skin {
+        // Only the card's head takes a hover wash; the flat heads change ink instead.
+        head = head.hover(th.hover());
+    }
     {
         // Every key the head moves takes the wanted openness: opened through the open set (so
         // find's and a call row's reveal, which insert there, still open), a live fold shut by
@@ -156,7 +165,7 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     }
     // The stack repeats the rows' glyphs, so an open settled fold hides it; a live one keeps it
     // (the rows are still arriving), and a phone width has room for its words or its icons, not both.
-    if (!open || live_here) && crate::ui::window_width() >= 480.0 {
+    if !line_skin && (!open || live_here) && crate::ui::window_width() >= 480.0 {
         head = head.child(match segment {
             None => kind_stack(s, t, p),
             Some(_) => seg_kind_stack(s, steps),
@@ -166,11 +175,25 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         // The label is the head's one shrinking text (`process-label` ellipsises on the web):
         // the counts, the Compacted chip and the chevron keep their widths, and the chevron
         // stays pinned at the head's right inset however long the label runs.
-        head = head.child(text(label).key("label").font(theme::heading()).color(th.text).truncate().min_w(0.0).shrink());
+        let label_ink = if zen { th.text_2 } else { th.text };
+        let label_font = if zen { rune::TextStyle::new(13.0, 500.0).lh(19.5) } else { theme::heading() };
+        let mut label_el = text(label).key("label").font(label_font).color(label_ink).truncate().min_w(0.0).shrink();
+        if live_here && line_skin && !s.reduced {
+            // The flat heads' one live motion: a slow sheen breathing over the
+            // label on the working clock (the web's label shimmer), still in reduced motion.
+            label_el = label_el.looping(crate::pulse());
+        }
+        head = head.child(label_el);
     }
     if count > 0 {
         // A later settled stretch carries no duration word, and no dot before its counts either.
-        let words = format!("Used {} {}", count, if count == 1 { "tool" } else { "tools" });
+        // Cards count tools; the flat skins name what the run ran, by kind
+        // (`countSummary`: "3 reads, 1 edit, 2 commands").
+        let words = if line_skin {
+            line_counts(s, t, steps)
+        } else {
+            format!("Used {} {}", count, if count == 1 { "tool" } else { "tools" })
+        };
         head = head.child(text(if label.is_empty() { words } else { format!("·  {words}") }).key("count").font(theme::small()).color(th.muted));
     }
     if p.compacted() {
@@ -189,7 +212,11 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
             head = head.child(stat);
         }
     }
-    head = head.child(el().key("spacer").grow(1.0));
+    if !zen {
+        // Cards and lines pin the chevron (and the live mark) to the head's right
+        // edge; zen's chevron stays right behind its words, so no spacer draws.
+        head = head.child(el().key("spacer").grow(1.0));
+    }
     if live_here && steps.iter().any(|step| matches!(step, Step::Waiting { .. })) {
         // Held by a question, the head wears the still amber dot the request row wears, not the rays.
         head = head.child(el().key("process-wait-dot").size(14.0, 14.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(th.warn)));
@@ -197,13 +224,21 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         // The run's one sign of life sits at the head's end, beside the chevron (the rows carry their own).
         head = head.child(working_rays(th, true));
     }
-    head = head.child(chevron(format!("{key}-chev"), open, th, true));
+    head = head.child(if zen {
+        // Zen's one affordance: always shown, right behind the words, pointing
+        // at them shut (turned a quarter) and down open.
+        chevron_zen(format!("{key}-chev"), open, th)
+    } else {
+        chevron(format!("{key}-chev"), open, th, true)
+    });
 
-    let style = crate::appearance_ui::tool_style(s);
-    let line_skin = !matches!(style, awui_client::ToolStyle::Cards);
     let mut card = col().key(key.to_string()).w_full().growth(GrowthSpec::default());
     if !single {
         card = card.child(head);
+        if line_skin && !zen {
+            // The line skin's head rule (`border-bottom`): one hairline under the words.
+            card = card.child(el().key(format!("{key}-head-rule")).w_full().h(1.0).fill(th.hairline()));
+        }
         if live_here && !open {
             if let Some(pill) = live_thought_pill(s, t, key) {
                 card = card.child(pill);
@@ -213,11 +248,40 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     if !line_skin {
         card = card.radius(12.0).clip_rounded(12.0).fill(th.card()).border(1.0, th.hairline());
     }
-    if matches!(style, awui_client::ToolStyle::Zen) {
-        card = card.pl(13.0).child(el().absolute(2.0, 0.0).w(1.0).h_full().fill(th.hairline()));
-    }
-    card = card.child(fold_body(s, key, open || single, None, || steps_body(s, t, p, steps, key, line_skin)));
+    // The flat skins' bodies carry their own gutter (steps_body's), so the fold
+    // wrapper adds none; the rail zen hangs its lines from is the body's own
+    // left border in steps_body, never a line beside the head.
+    let body_inset = line_skin.then_some((0.0, 0.0, 0.0));
+    card = card.child(fold_body(s, key, open || single, body_inset, || steps_body(s, t, p, steps, key, style, single)));
     card
+}
+
+/// One call is its own card, live or settled (`is-single`): a head saying "Used
+/// 1 tool" over the row that says the same would only say it twice.
+pub(super) fn is_single(steps: &[Step]) -> bool {
+    steps.iter().filter(|step| matches!(step, Step::Tool(_) | Step::Agents { .. })).count() == 1
+        && steps.iter().all(|step| matches!(step, Step::Tool(_) | Step::Agents { .. } | Step::Thought { .. }))
+}
+
+/// The flat skins' head counts (`countSummary` over the turn's own categories,
+/// first three with an ellipsis): each call by its recorded category, a
+/// delegation as one delegation. Falls back to the drawn kinds with no record.
+fn line_counts(s: &State, t: &Turn, steps: &[Step]) -> String {
+    let mut counts: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    for step in steps {
+        match step {
+            Step::Tool(call) => {
+                let category = crate::tool_body::call_item(s, t, call).map_or_else(|| match call.kind {
+                    Kind::Read => "read", Kind::Search => "search", Kind::Web => "web", Kind::Edit => "edit", Kind::Write => "write",
+                    Kind::Command | Kind::Test => "command", Kind::Agent => "agent", Kind::Plan | Kind::Script | Kind::Mcp | Kind::Other => "other",
+                }, |item| item.category.as_str());
+                *counts.entry(category.to_string()).or_insert(0.0) += 1.0;
+            }
+            Step::Agents { .. } => *counts.entry("agent".to_string()).or_insert(0.0) += 1.0,
+            _ => {}
+        }
+    }
+    awui_view::turns::count_summary(&counts)
 }
 
 /// A fold's openness: opened through the open set, shut only through its `-shut` marker, and
@@ -248,18 +312,28 @@ fn live_thought_pill(s: &State, t: &Turn, key: &str) -> Option<El> {
 
 /// A fold's steps: a run can hold hundreds of calls; mount its tail until the person asks for all
 /// of them, so one open card never lays out a whole run on every frame.
-fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, line_skin: bool) -> El {
+fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, style: awui_client::ToolStyle, single: bool) -> El {
     let th = &s.theme;
+    let zen = matches!(style, awui_client::ToolStyle::Zen);
+    let line_skin = !matches!(style, awui_client::ToolStyle::Cards);
     let total = steps.len();
     let all_key = format!("{key}-all");
     let all = s.is_open(&all_key);
     let start = if total > VISIBLE_STEPS && !all { total - VISIBLE_STEPS } else { 0 };
     let mut body = col().key(format!("{key}-steps")).w_full().growth(GrowthSpec::default());
+    if zen && !single {
+        // The rail: the body's 1 px left border at 2 px, its lines hanging 11 px
+        // in (`tool-card.css` zen geometry); a single call has no head to hang from.
+        body = body.ml(2.0).mr(-2.0).pl(11.0).pt(2.0).pb(6.0).border_sides([0.0, 0.0, 0.0, 1.0], th.hairline());
+    } else if line_skin {
+        body = body.pt(4.0);
+    }
+    let more_px = if zen { 6.0 } else if line_skin { 2.0 } else { 12.0 };
     if start > 0 {
         let toggle = all_key.clone();
         let label = format!("Show {start} earlier {}", if start == 1 { "call" } else { "calls" });
         body = body.child(hairline(th)).child(
-            row().key(format!("{key}-more")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label(label.clone()).focusable(true).hover(th.hover())
+            row().key(format!("{key}-more")).w_full().h(36.0).px(more_px).gap(8.0).center_y().role("button").label(label.clone()).focusable(true).hover(th.hover())
                 .on_press(move |st: &mut State| st.toggle(&toggle))
                 .child(icon("more", icons::CHEVRON_DOWN, 13.0, th.muted))
                 .child(text(label).font(theme::label()).color(th.muted)),
@@ -272,7 +346,7 @@ fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, line_
     if all && total > VISIBLE_STEPS {
         let toggle = all_key.clone();
         body = body.child(hairline(th)).child(
-            row().key(format!("{key}-fewer")).w_full().h(36.0).px(12.0).gap(8.0).center_y().role("button").label("Show fewer calls").focusable(true).hover(th.hover())
+            row().key(format!("{key}-fewer")).w_full().h(36.0).px(more_px).gap(8.0).center_y().role("button").label("Show fewer calls").focusable(true).hover(th.hover())
                 .on_press(move |st: &mut State| st.toggle(&toggle))
                 .child(icon("fewer", icons::CHEVRON_DOWN, 13.0, th.muted))
                 .child(text("Show fewer calls").font(theme::label()).color(th.muted)),
@@ -355,6 +429,18 @@ pub(super) fn chevron(key: String, open: bool, t: &Theme, quiet: bool) -> El {
         .rotate(if open { std::f32::consts::PI } else { 0.0 })
         .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
         .child(icon("g", icons::CHEVRON_DOWN, 14.0, ink))
+}
+
+/// Zen's head chevron: always shown at 70% ink, turned a quarter toward the
+/// words while shut and straight down while open, on the same fold spring.
+pub(super) fn chevron_zen(key: String, open: bool, t: &Theme) -> El {
+    el()
+        .key(key)
+        .size(14.0, 14.0)
+        .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+        .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
+        .opacity(0.7)
+        .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted))
 }
 
 /// A fold's body: the wrapper stays mounted while shut at zero height, so opening glides up

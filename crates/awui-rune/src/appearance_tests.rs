@@ -219,7 +219,8 @@ fn sidecompact_and_tool_style_change_actual_geometry_and_transcript_structure() 
     let process = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|key| key.starts_with("proc-"))).expect("process");
     assert_eq!(process.fill, rune::Color::TRANSPARENT);
     let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("call-show-2-head")).expect("tool row");
-    assert_eq!(row.rect[3], 30.0);
+    // Zen's line is its fixed 24 px recipe (`tool-card.css`), compact density or not.
+    assert_eq!(row.rect[3], 24.0);
     rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", "slot-0".to_string()));
     for _ in 0..3 { rt.frame(1.0 / 60.0); }
     let sidebar = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|key| key.starts_with("session-") && !key.contains("menu") && !key.contains("rows") && !key.contains("list"))).expect("session row");

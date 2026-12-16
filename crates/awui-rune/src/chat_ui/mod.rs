@@ -35,7 +35,7 @@ use prompt::prompt;
 
 #[allow(unused_imports)] // kept at its old `crate::chat_ui::*` path for callers
 pub(crate) use prompt::{copy_icon, copy_icon_h};
-pub(crate) use tool::{copy_text_button, diff, output_actions, output_block, output_block_styled, output_block_with_action, output_wrap, term_cursor, test_meter_at};
+pub(crate) use tool::{copy_text_button, diff, fail_ink, output_actions, output_block, output_block_styled, output_block_with_action, output_wrap, term_cursor, test_meter_at};
 #[allow(unused_imports)] // `button_tx` is kept at its old `crate::chat_ui::*` path for callers
 pub use buttons::{Tone, button, button_tx, primary_tx};
 pub use request::request_card;
