@@ -1206,7 +1206,8 @@ fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, render
         actions = actions.child(viewer_copy_icon(s, "file-copy-code", icons::COPY, "Copy code", view.text.clone().unwrap_or_default()));
     }
     // The web's changed chip: this chat's edits to this file, with its totals.
-    if let Some(marks) = added_marks(s, &view.path) {
+    let changed_marks = added_marks(s, &view.path);
+    if let Some(marks) = &changed_marks {
         let badge = format!("+{} −{}", marks.added, marks.removed);
         actions = actions.child(row().key("file-changed-chip").role("text").label(format!("Changed in this chat, {} additions, {} deletions", marks.added, marks.removed)).help("The lines this chat's edits added are marked")
             .h(28.0).px(10.0).radius(8.0).center_y().gap(6.0).fill(srgb_mix(t.surface, t.ok, 0.13))
@@ -1222,7 +1223,7 @@ fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, render
             .build(&s.kit).key("file-read-beside"));
     }
     actions = actions.child(mention_button(s, file));
-    if width >= 560.0 || !beside {
+    if width >= 560.0 || (!beside && changed_marks.is_none()) {
         return row().key("file-toolbar").w_full().h(40.0).px(12.0).gap(8.0).center_y()
             .child(left).child(el().grow(1.0))
             .child(row().key("file-view-right").gap(4.0).center_y().child(facts_el).child(actions));

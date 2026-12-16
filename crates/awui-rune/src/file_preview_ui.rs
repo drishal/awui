@@ -144,7 +144,7 @@ pub fn preview(s: &State) -> Option<El> {
     } else if shown_text.as_deref() == Some("") {
         card = card.child(text("Empty file").key("file-preview-note").font(theme::small()).color(t.muted).px(12.0).pt(8.0).pb(6.0));
     } else {
-        let mut code = col().key("file-preview-code").w_full().px(12.0).pt(6.0).pb(6.0);
+        let mut code = col().key("file-preview-code").w_full().px(12.0).pt(6.0).pb(10.0);
         for (i, line) in first.iter().enumerate() {
             let line = if line.is_empty() { " ".to_string() } else { line.clone() };
             code = code.child(text(line).key(format!("file-preview-line-{i}")).font(theme::mono_small_plain()).color(t.text_2).truncate());
