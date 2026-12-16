@@ -602,26 +602,60 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             .child(text(kind.word().to_string()).font(theme::small()).color(t.text_2))
             .child(pill(kind.anchor(), &format!("{}: {words}", kind.word()), &words, true, s.dashboard.filter_menu == Some(kind), t).on_press(move |s: &mut State| toggle_filter(s, kind)))
     };
-    let mut filters = row()
-        .key("dashboard-filters")
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .wrap()
-        .child(filter(FilterKind::Project))
-        .child(filter(FilterKind::Bot))
-        .child(filter(FilterKind::Pr));
-    if !s.dashboard.prs_read && s.dashboard.pr != "any" {
-        filters = filters.child(text("Reading each project's pull request…".to_string()).key("dashboard-pr-reading").font(theme::small()).color(t.muted));
-    }
-    filters = filters.child(
-        Button::new("Close")
-            .variant(ButtonVariant::Outline)
-            .control_size(ControlSize::Small)
-            .on_press(|s: &mut State| close(s))
-            .build(&s.kit)
-            .key("dashboard-close"),
-    );
+    let close_button = Button::new("Close")
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut State| close(s))
+        .build(&s.kit)
+        .key("dashboard-close");
+    // On a phone the three filters stack one per row (their pills truncating inside the
+    // row) with Close at the pull-request row's right end, so nothing overflows the
+    // dialog; on a desk they share one wrapping row and Close pushes to its right edge.
+    let filters = if stacked {
+        let wide_filter = |kind: FilterKind| {
+            let words = current_words(s, kind);
+            row()
+                .key(format!("dashboard-filter-row-{kind:?}").to_lowercase())
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(text(kind.word().to_string()).font(theme::small()).color(t.text_2).w(100.0))
+                .child(el().grow(1.0).min_w(0.0).child(pill(kind.anchor(), &format!("{}: {words}", kind.word()), &words, true, s.dashboard.filter_menu == Some(kind), t).w_full().on_press(move |s: &mut State| toggle_filter(s, kind))))
+        };
+        let mut rows = col()
+            .key("dashboard-filters")
+            .w_full()
+            .gap(8.0)
+            .child(wide_filter(FilterKind::Project))
+            .child(wide_filter(FilterKind::Bot))
+            .child(
+                row()
+                    .key("dashboard-filter-row-pr-close")
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(wide_filter(FilterKind::Pr).grow(1.0))
+                    .child(close_button),
+            );
+        if !s.dashboard.prs_read && s.dashboard.pr != "any" {
+            rows = rows.child(text("Reading each project's pull request…".to_string()).key("dashboard-pr-reading").font(theme::small()).color(t.muted));
+        }
+        rows
+    } else {
+        let mut filters = row()
+            .key("dashboard-filters")
+            .w_full()
+            .gap(16.0)
+            .center_y()
+            .wrap()
+            .child(filter(FilterKind::Project))
+            .child(filter(FilterKind::Bot))
+            .child(filter(FilterKind::Pr));
+        if !s.dashboard.prs_read && s.dashboard.pr != "any" {
+            filters = filters.child(text("Reading each project's pull request…".to_string()).key("dashboard-pr-reading").font(theme::small()).color(t.muted));
+        }
+        filters.child(el().key("dashboard-filters-gap").grow(1.0).min_w(0.0)).child(close_button)
+    };
 
     // The web's dialog is `min(1100px, 100vw - 32px)`; the shared dialog shell's 16 px
     // radius and spring entrance carry it here too.
@@ -638,7 +672,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let room = col()
         .key("dashboard-room")
         .w(width)
-        .h((window.1 - 48.0).clamp(240.0, 760.0))
+        .max_h((window.1 - 36.0).max(200.0))
         .radius(16.0)
         .clip_rounded(16.0)
         .fill(t.card())
@@ -654,8 +688,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             col()
                 .key("dashboard-scroll")
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
+                .max_h((window.1 - 140.0).max(72.0))
                 .scroll(ScrollSpec { stick_bottom: false })
                 // Body insets: 12 px on every side, the shared container rule; the
                 // filters close-pushes right inside that inset, never on its edge.
@@ -672,6 +705,27 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .child(room)
 }
 
+
+/// An ISO UTC stamp for the still's relative times (the view crate's own formatter is
+/// crate-private, so the fixture formats its minutes-ago offsets here).
+fn iso_utc(ms: f64) -> String {
+    let secs = (ms / 1000.0) as i64;
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (hour, min, sec) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
 /// A busy board for the stills: an asking card, a working parent with a delegated child
 /// and a PR badge, a bot's done card, and a waiting room. No server behind the window.
 pub fn sample(s: &mut State) {
@@ -679,12 +733,13 @@ pub fn sample(s: &mut State) {
     use awui_client::{ChatStatus, Workspace};
 
     let ws = |id: &str, name: &str| Workspace { id: id.into(), path: format!("/{id}"), name: name.into(), direnv: None };
-    let at = |clock: &str| format!("2026-12-16T{clock}Z");
-    let base = |id: &str, harness: &str, title: &str, workspace: &str, clock: &str| ProjectSession {
+    let now = crate::wall_ms();
+    let at = |minutes_ago: f64| iso_utc(now - minutes_ago * 60_000.0);
+    let base = |id: &str, harness: &str, title: &str, workspace: &str, minutes_ago: f64| ProjectSession {
         id: id.into(),
         harness_id: harness.into(),
         title: title.into(),
-        updated_at: Some(at(clock)),
+        updated_at: Some(at(minutes_ago)),
         workspace_id: workspace.into(),
         ..Default::default()
     };
@@ -694,27 +749,27 @@ pub fn sample(s: &mut State) {
             ProjectSession {
                 asking: Some(true),
                 agent_status: Some(AgentStatusLine { state: AgentStatusState::Blocked, comment: "waiting on you".into(), at: 1 }),
-                ..base("s-ask", "claude", "Approve the migration plan", "ws1", "09:41:00")
+                ..base("s-ask", "claude", "Approve the migration plan", "ws1", 24.0)
             },
             ProjectSession {
                 status: Some(ChatStatus::Running),
                 live_chat_id: Some("c-busy".into()),
                 agent_status: Some(AgentStatusLine { state: AgentStatusState::Working, comment: "building the board".into(), at: 1 }),
-                ..base("s-busy", "pi", "Port the dashboard board", "ws1", "09:52:00")
+                ..base("s-busy", "pi", "Port the dashboard board", "ws1", 13.0)
             },
             ProjectSession {
                 status: Some(ChatStatus::Running),
                 live_chat_id: Some("c-kid".into()),
                 origin: Some("agent".into()),
                 lineage: Some(ChatLineage { task_id: "t1".into(), parent_chat_id: "c-busy".into(), host: Some("lab-vm-3".into()), ..Default::default() }),
-                ..base("s-kid", "codex", "Draft the card layout", "ws1", "09:54:00")
+                ..base("s-kid", "codex", "Draft the card layout", "ws1", 11.0)
             },
             ProjectSession {
                 bot: Some("atlas".into()),
-                agent_status: Some(AgentStatusLine { state: AgentStatusState::Review, comment: "ready for review".into(), at: 1 }),
-                ..base("s-bot", "claude", "Write the release notes", "ws2", "08:15:00")
+                agent_status: Some(AgentStatusLine { state: AgentStatusState::Review, comment: "notes drafted".into(), at: 1 }),
+                ..base("s-bot", "claude", "Write the release notes", "ws2", 110.0)
             },
-            base("s-done", "opencode", "Fix the flaky align guard", "ws1", "07:30:00"),
+            base("s-done", "opencode", "Fix the flaky align guard", "ws1", 155.0),
         ],
         ..Default::default()
     };
@@ -767,13 +822,13 @@ pub fn sample(s: &mut State) {
         })
         .collect();
     s.harnesses = s.team.harnesses.clone();
-    let preview = |id: &str, clock: &str, answer: &str| {
-        let key = awui_view::session_preview::preview_key(id, Some(&at(clock)));
+    let preview = |id: &str, minutes_ago: f64, answer: &str| {
+        let key = awui_view::session_preview::preview_key(id, Some(&at(minutes_ago)));
         (key, Some(awui_view::session_preview::SessionPreview { prompt: Some("…".into()), answer: Some(answer.into()), turns: 2.0, model: None, files: vec![] }))
     };
     s.nav.previews = vec![
-        preview("s-busy", "09:52:00", "Columns are wired; the cards still need their preview lines."),
-        preview("s-ask", "09:41:00", "The plan is ready — approve it and the migration starts."),
+        preview("s-busy", 13.0, "Columns are wired; the cards still need their preview lines."),
+        preview("s-ask", 24.0, "The plan is ready — approve it and the migration starts."),
     ];
     s.dashboard.prs = BTreeMap::from([(
         "ws1".to_string(),

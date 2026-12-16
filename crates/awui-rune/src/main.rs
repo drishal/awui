@@ -6175,9 +6175,10 @@ fn main() {
                 s.settings.reseed();
             }),
             ("usage", |s| s.open_usage()),
-            ("dashboard", |s| { crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; }),
+            ("dashboard", |s| { s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; }),
             ("dashboard-light", |s| { s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; }),
             ("dashboard-empty", |s| { crate::dashboard_ui::open(s); }),
+            ("dashboard-filter", |s| { s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; s.dashboard.filter_menu = Some(crate::dashboard_ui::FilterKind::Project); }),
             ("usage-dark", |s| {
                 s.theme = theme::Theme::dark();
                 s.kit = kit_for(&s.theme);
