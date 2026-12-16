@@ -335,11 +335,11 @@ class OpenCodeChat implements LiveChat {
         this.inbox.delete(str(d.inboxID));
         this.usage.turns += 1;
         this.emitQueue();
-        this.emit({ type: "user_message", text: item.text, ...(item.images ? { imageCount: item.images } : {}) });
         if (!this.running) {
           this.running = true;
           this.emit({ type: "busy" });
         }
+        this.emit({ type: "user_message", text: item.text, interjected: item.delivery === "steer", ...(item.images ? { imageCount: item.images } : {}) });
         return;
       }
       case "session.step.started": {

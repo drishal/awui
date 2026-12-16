@@ -137,12 +137,26 @@ struct State {
     settled_turns: std::collections::BTreeSet<String>,
     compact_done: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
     queue: Vec<String>,
+    steering: Vec<PendingSteer>,
     usage: Option<Value>,
     context: Option<(u64, u64)>,
     /// Accumulated drafts by Codex item id. Only visible text opens a row.
     drafts: HashMap<String, (String, String, bool)>,
 }
+
+struct PendingSteer {
+    id: String,
+    turn: String,
+    text: String,
+}
+
 impl State {
+    fn queue_event(&self) -> HarnessEvent {
+        HarnessEvent::Queue {
+            steering: self.steering.iter().map(|entry| entry.text.clone()).collect(),
+            follow_up: self.queue.clone(),
+        }
+    }
     fn config(&self) -> Value {
         let levels = self.models.iter().find(|model| model.get("key").and_then(Value::as_str) == self.model.as_deref())
             .or_else(|| self.models.iter().find(|model| model.get("id").and_then(Value::as_str) == self.model.as_deref()))
@@ -263,8 +277,11 @@ impl LiveChat for CodexChat {
     }
     fn stop(&self) {
         let (id, turn, running) = self.state.lock().map(|state| (state.thread.clone(), state.turn.clone(), state.running)).unwrap_or_default();
-        if let Ok(mut state) = self.state.lock() { state.queue.clear(); }
-        let _ = self.events.send(HarnessEvent::Queue { steering: Vec::new(), follow_up: Vec::new() });
+        if let Ok(mut state) = self.state.lock() {
+            state.queue.clear();
+            state.steering.clear();
+            let _ = self.events.send(state.queue_event());
+        }
         let client = Arc::clone(&self.client); let events = self.events.clone();
         tokio::spawn(async move {
             if id.is_empty() { return; }
@@ -278,10 +295,7 @@ impl LiveChat for CodexChat {
         });
     }
     fn steer(&self, text: String) -> bool {
-        let turn = self.state.lock().ok().and_then(|state| state.turn.clone());
-        let Some(expected) = turn else { return false; };
-        self.call("turn/steer", json!({ "expectedTurnId": expected, "input": [{ "type": "text", "text": text, "text_elements": [] }] }), true);
-        true
+        self.steer_with_images(text, Vec::new())
     }
     fn follow_up(&self, text: String) -> bool { self.call("thread/queue/add", json!({ "input": [{ "type": "text", "text": text, "text_elements": [] }], "clientUserMessageId": crate::chats::uuid_v4() }), true); true }
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
@@ -367,12 +381,28 @@ impl LiveChat for CodexChat {
         self.call("turn/start", fields, true);
     }
     fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool {
-        let expected = self.state.lock().ok().and_then(|state| state.turn.clone());
-        let Some(expected) = expected else { return false };
-
+        let id = crate::chats::uuid_v4();
+        let (thread, turn) = {
+            let Ok(mut state) = self.state.lock() else { return false };
+            let Some(turn) = state.turn.clone() else { return false };
+            state.steering.push(PendingSteer { id: id.clone(), turn: turn.clone(), text: text.clone() });
+            let _ = self.events.send(state.queue_event());
+            (state.thread.clone(), turn)
+        };
         let input = user_input(text, &images);
-        self.call("turn/steer", json!({ "expectedTurnId": expected, "input": input }), true);
-        true
+        match crate::jsonrpc::block_on(self.client.call(
+            "turn/steer", json!({ "threadId": thread, "expectedTurnId": turn, "input": input }),
+        )) {
+            Ok(_) => true,
+            Err(text) => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.steering.retain(|entry| entry.id != id);
+                    let _ = self.events.send(state.queue_event());
+                }
+                let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text });
+                false
+            }
+        }
     }
     fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool {
 
@@ -447,8 +477,10 @@ fn qid_from_request(id: &str) -> String {
 async fn refresh_queue(client: &Arc<Transport>, state: &Arc<Mutex<State>>, events: &UnboundedSender<HarnessEvent>, id: &str) {
     let Ok(list) = client.call("thread/queue/list", json!({ "threadId": id })).await else { return; };
     let queue = list.get("data").and_then(Value::as_array).into_iter().flatten().map(|entry| entry.get("input").and_then(Value::as_array).into_iter().flatten().filter_map(|input| input.get("text").and_then(Value::as_str)).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")).collect::<Vec<_>>();
-    if let Ok(mut state) = state.lock() { state.queue = queue.clone(); }
-    let _ = events.send(HarnessEvent::Queue { steering: Vec::new(), follow_up: queue });
+    if let Ok(mut state) = state.lock() {
+        state.queue = queue;
+        let _ = events.send(state.queue_event());
+    }
 }
 fn interaction(id: String, kind: &str, title: String, message: String, options: Option<Vec<String>>, details: Option<Vec<String>>) -> InteractionRequest {
     InteractionRequest { id, kind: kind.to_string(), title, message: bounded(&message, 2000), options, option_details: details, secret: None, created_at: now_ms() }
@@ -515,6 +547,9 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                 let turn = params.get("turn").unwrap_or(&Value::Null);
                 let id = string_field(turn.get("id"));
                 if state.settled_turns.contains(&id) { return false; }
+                let pending = state.steering.len();
+                state.steering.retain(|entry| !id.is_empty() && entry.turn != id);
+                if pending != state.steering.len() { folded.push(state.queue_event()); }
                 if id.is_empty() || state.turn.as_ref().is_none_or(|current| current == &id) {
                     state.running = false;
                     state.turn = None;
@@ -540,7 +575,13 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                         let text = content.iter().filter_map(|row| row.get("text").and_then(Value::as_str)).filter(|row| !row.is_empty()).collect::<Vec<_>>().join("\n");
                         let images = content.iter().filter(|row| matches!(row.get("type").and_then(Value::as_str), Some("image" | "localImage"))).count();
                         if !state.running { state.running = true; folded.push(HarnessEvent::Busy); }
-                        folded.push(HarnessEvent::UserMessage { text, image_count: (images > 0).then_some(images as u32), images: Vec::new(), source: None, interjected: false });
+                        let turn = string_field(params.get("turnId"));
+                        let at = state.steering.iter().position(|entry| entry.turn == turn && entry.text == text);
+                        if let Some(at) = at {
+                            state.steering.remove(at);
+                            folded.push(state.queue_event());
+                        }
+                        folded.push(HarnessEvent::UserMessage { text, image_count: (images > 0).then_some(images as u32), images: Vec::new(), source: None, interjected: at.is_some() });
                     }
                     Some("reasoning" | "agentMessage") if !id.is_empty() => { state.drafts.insert(id, Default::default()); }
                     Some("commandExecution") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "shell".to_string(), args: json!({ "command": crate::codex_transcript::shell_command(&string_field(item.get("command"))), "cwd": string_field(item.get("cwd")) }) }),
@@ -1071,7 +1112,7 @@ impl Adapter for CodexAdapter {
     }
     fn capabilities(&self) -> Capabilities {
         let supports_html_render = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/render-html-mcp.mjs").is_file();
-        Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render, supports_queue_edit: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
+        Capabilities { supports_steer: true, supports_follow_up: true, supports_thinking_level: true, supports_compact: true, supports_extensions: false, supports_interactive_requests: true, supports_rename: true, supports_model_selection: true, supports_fork: true, supports_branches: false, supports_read_only_open: true, read_only_harness: false, supports_account_selection: false, supports_handoff: false, supports_rewind: false, supports_html_render, supports_queue_edit: true, read_only_steering: true, supports_permission_mode: true, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: true, supports_project_folders: true, web_only: false, jobs_survive_restart: false }
     }
     fn recent_sessions(&self, roots: &[PathBuf], limit: usize) -> Vec<SessionRow> {
         let Ok(listed) = self.probe_call("thread/list", json!({ "limit": limit, "sortKey": "updated_at" })) else { return Vec::new(); };

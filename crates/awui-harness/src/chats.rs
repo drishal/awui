@@ -108,6 +108,13 @@ impl Status {
 }
 
 #[derive(Debug)]
+struct PendingSteerImages {
+    request: String,
+    text: String,
+    images: Vec<Value>,
+}
+
+#[derive(Debug)]
 struct State {
     status: Status,
     items: Vec<Value>,
@@ -137,7 +144,8 @@ struct State {
     pending: Vec<Value>,
     /// The prompt this chat just sent, waiting for a harness that echoes it back. ACP agents do
     /// (Grok's own does), and the echo must not become a second row: the person said it once.
-    expected_echo: Option<String>,
+    expected_echo: Option<(String, String)>,
+    steer_images: Vec<PendingSteerImages>,
     /// Matching prompts already published from send(), as text. An echo of the same user item must
     /// not send a second `item` frame; a later harness session replay must still reveal its prompt.
     published_prompts: std::collections::BTreeSet<String>,
@@ -510,10 +518,24 @@ impl Chat {
                     return Err((409, "not_running"));
                 }
                 self.checkpoint_before(text).await;
-                if !self.live.steer_with_images(text.to_string(), images.clone()) {
+                let image_request = if images.is_empty() {
+                    None
+                } else {
+                    let request = uuid_v4();
+                    if let Ok(mut state) = self.state.lock() {
+                        if state.steer_images.len() == 8 { state.steer_images.remove(0); }
+                        state.steer_images.push(PendingSteerImages {
+                            request: request.clone(), text: text.to_string(), images: images.clone(),
+                        });
+                    }
+                    Some(request)
+                };
+                if !self.live.steer_with_images(text.to_string(), images) {
+                    if let Some(request) = image_request && let Ok(mut state) = self.state.lock() {
+                        state.steer_images.retain(|entry| entry.request != request);
+                    }
                     return Err((400, "unsupported"));
                 }
-                self.attach_images_to_user(text, images, true);
                 Ok(())
             }
             "followUp" => {
@@ -524,10 +546,9 @@ impl Chat {
                     return Err((409, "not_running"));
                 }
                 self.checkpoint_before(text).await;
-                if !self.live.follow_up_with_images(text.to_string(), images.clone()) {
+                if !self.live.follow_up_with_images(text.to_string(), images) {
                     return Err((400, "unsupported"));
                 }
-                self.attach_images_to_user(text, images, false);
                 Ok(())
             }
             "stopAndSend" => {
@@ -718,7 +739,7 @@ impl Chat {
             // send() owns this prompt's arrival. The harness's echo is its own user item and is
             // not filtered: the first prompt may arrive only this way, and a same-text later
             // turn must still appear. When images arrived, the echo keeps them on that item.
-            state.expected_echo = Some(text.to_string());
+            state.expected_echo = Some((id.clone(), text.to_string()));
             let mut item = serde_json::json!({
                 "kind": "user",
                 "id": id,
@@ -746,40 +767,6 @@ impl Chat {
         // a harness that knows the window reports it at the prompt, as the reference's does.
         self.refresh_context();
         self.live.prompt_with_images(text.to_string(), source, images);
-    }
-
-    /// Images belong to a real prompt. A queued mode takes a second user turn without sending it
-    /// to the harness early; the target's fake queue drains it like any other prompt.
-    fn attach_images_to_user(&self, text: &str, images: Vec<Value>, interjected: bool) {
-        if images.is_empty() { return; }
-        // Queued follow-ups open their own ordinary turn. Only a steer has a current interjected
-        // echo; never retrofit an older ordinary user bubble that happens to carry the same text.
-        let item = self.state.lock().ok().and_then(|mut state| {
-            let at = state.items.iter().rposition(|item| item.get("kind").and_then(Value::as_str) == Some("user")
-                && item.get("text").and_then(Value::as_str) == Some(text)
-                && item.get("interjected").and_then(Value::as_bool) == Some(interjected))?;
-            let row = state.items.get_mut(at)?;
-            row["images"] = Value::Array(images.clone());
-            row["imageCount"] = Value::from(images.len());
-            Some(row.clone())
-        });
-        if let Some(item) = item {
-            // A copied item leaves the locked state before publication can read it through
-            // `edit_item`: broadcasting while locked deadlocks this same thread.
-            self.publish(json!({ "type": "item", "item": item }));
-            return;
-        }
-        // Queued image refs arrive with Hermes's subsequent ordinary prompt, not a synthetic
-        // interjection made just to show the attachment.
-        if !interjected { return; }
-        if let Ok(mut state) = self.state.lock() {
-            state.next_item += 1;
-            let id = format!("{}-i{}-attachments", self.chat_id, state.next_item);
-            let item = json!({"kind":"user","id":id,"text":text,"at":now_ms(),"imageCount":images.len(),"images":images,"interjected":interjected});
-            state.items.push(item.clone());
-            drop(state);
-            self.publish(json!({"type":"item","item":item}));
-        }
     }
 
     /// Replace the prompt at `turn` (1-based among the user's prompts) and everything after it:
@@ -1587,99 +1574,63 @@ impl Chat {
 
     fn apply_event(&self, event: HarnessEvent) {
         let chat_id = self.chat_id.clone();
-        // A harness echoes the prompt it was given; the echo is not a second thing said. The wait
-        // ends when the *conversation* moves on (an answer, a call, a notice) — not on a
-        // bookkeeping event: a handshake names the session just before the echo arrives, and
-        // clearing on that would record every prompt twice.
-        let moves_on = matches!(
-            event,
-            HarnessEvent::AssistantStart { .. }
-                | HarnessEvent::ToolStart { .. }
-                | HarnessEvent::Notice { .. }
-        );
-        if moves_on && let Ok(mut state) = self.state.lock() {
-            state.expected_echo = None;
-        }
         match event {
             HarnessEvent::UserMessage {
                 text,
                 image_count,
                 source,
-                images,
+                mut images,
                 interjected,
             } => {
-                if let Some(at) = self.state.lock().ok().and_then(|state| state.stream_item) {
-                    if let Some(item) = self.edit_item(at, |item| { item["streaming"] = json!(false); item["endedAt"] = json!(now_ms()); }) { self.publish(json!({ "type": "item", "item": item })); }
-                    if let Ok(mut state) = self.state.lock() { state.stream_item = None; state.current_model = None; }
-                }
-                // send() recorded an outgoing prompt. A matching echo is its one arrival: publish
-                // that exact item, because the StartScreen hands its box to the conversation when
-                // it arrives. It is never appended again, but the event is not suppressed either.
-                // A future turn with a different expected text makes its own user item below.
-                let (echoed, id, existing) = {
+                let (item, finished) = {
                     let Ok(mut state) = self.state.lock() else { return };
-                    // A steer/queue's original local item keeps attachment references; this is
-                    // its one interjected echo, not a second user message carrying only text.
-                    if interjected {
-                        // Interjections own a new or current interjected row; older plain prompts
-                        // sharing the text are never reassigned to this newer steer.
-                        if let Some(at) = state.items.iter().rposition(|item| item.get("kind").and_then(Value::as_str) == Some("user")
-                            && item.get("text").and_then(Value::as_str) == Some(text.as_str())
-                            && item.get("interjected").and_then(Value::as_bool) == Some(true)
-                        ) {
-                            let item = {
-                                let existing = state.items.get_mut(at).unwrap();
-                                existing["interjected"] = json!(true);
-                                if let Some(count) = image_count {
-                                    existing["imageCount"] = json!(count);
-                                }
-                                if !images.is_empty() {
-                                    existing["images"] = serde_json::Value::Array(images.clone());
-                                }
-                                existing.clone()
-                            };
-                            // The ordinary send() echo is a different pending message. A steer
-                            // must not consume it by having the same prompt text.
-                            drop(state);
-                            self.publish(json!({ "type": "item", "item": item }));
-                            return;
-                        }
-                    }
-                    let expected = state.expected_echo.take();
-                    // An echo of this chat's pending send is appended only if the harness reports
-                    // the turn itself; reducing all later queued text to this echo duplicates it.
-                    let echoed = interjected || expected.as_deref() == Some(text.as_str());
-                    let already = if echoed && !interjected {
-                        state.items.last().cloned().filter(|item| {
-                            item.get("kind").and_then(|kind| kind.as_str()) == Some("user")
-                                && item.get("text").and_then(Value::as_str) == Some(text.as_str())
+                    // The opening echo can arrive after a tool or assistant frame. Merge it
+                    // into the original row without interrupting the answer now on screen.
+                    // OpenCode uses steer delivery for its initial inbox entry too.
+                    let opening = state.expected_echo.as_ref().is_some_and(|(_, expected)| {
+                        let pi = matches!(self.harness_id.as_str(), "pi" | "omp" | "awui");
+                        (!interjected || self.harness_id == "opencode") && (expected == &text || pi)
+                    });
+                    let existing = if opening {
+                        let (id, _) = state.expected_echo.take().unwrap();
+                        state.items.iter().rposition(|item| item["id"] == id)
+                    } else {
+                        None
+                    };
+                    let finished = if existing.is_none() && let Some(at) = state.stream_item.take() {
+                        state.current_model = None;
+                        state.items.get_mut(at).map(|item| {
+                            item["streaming"] = json!(false);
+                            item["endedAt"] = json!(now_ms());
+                            item.clone()
                         })
                     } else {
                         None
                     };
-                    let extra_id = already.is_none();
-                    if extra_id {
-                        state.next_item += 1;
+                    if existing.is_none()
+                        && let Some(count) = image_count.filter(|count| *count > 0)
+                        && let Some(at) = state.steer_images.iter().position(|entry|
+                            entry.text == text && entry.images.len() == count as usize)
+                    {
+                        let entry = state.steer_images.remove(at);
+                        if images.is_empty() { images = entry.images; }
                     }
-                    let next = already
-                        .as_ref()
-                        .and_then(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
-                        .unwrap_or_else(|| item_id(&chat_id, state.next_item));
-                    (echoed, next, already)
+                    let mut item = if let Some(at) = existing {
+                        state.items[at].clone()
+                    } else {
+                        state.next_item += 1;
+                        json!({ "kind": "user", "id": item_id(&chat_id, state.next_item), "text": text, "at": now_ms() })
+                    };
+                    if interjected && existing.is_none() { item["interjected"] = json!(true); }
+                    if let Some(count) = image_count { item["imageCount"] = json!(count); }
+                    if !images.is_empty() { item["images"] = Value::Array(images); }
+                    if let Some(source) = source { item["source"] = json!(source); }
+                    if let Some(at) = existing { state.items[at] = item.clone(); }
+                    else { state.items.push(item.clone()); }
+                    (item, finished)
                 };
-                let mut item = existing.unwrap_or_else(|| json!({ "kind": "user", "id": id, "text": text, "at": now_ms() }));
-                if interjected { item["interjected"] = json!(true); }
-                if let Some(count) = image_count {
-                    item["imageCount"] = json!(count);
-                }
-                if !images.is_empty() {
-                    item["images"] = serde_json::Value::Array(images);
-                }
-                if let Some(source) = source {
-                    item["source"] = json!(source);
-                }
-                if !echoed || interjected {
-                    self.push_item(item.clone());
+                if let Some(finished) = finished {
+                    self.publish(json!({ "type": "item", "item": finished }));
                 }
                 self.publish(json!({ "type": "item", "item": item }));
             }
@@ -2258,7 +2209,7 @@ impl Chat {
             }
             HarnessEvent::Busy => {
                 if let Ok(mut state) = self.state.lock()
-                    && state.status == Status::Starting
+                    && matches!(state.status, Status::Starting | Status::Idle)
                 {
                     state.status = Status::Running;
                     state.run_started_at = Some(now_ms());
@@ -2274,6 +2225,8 @@ impl Chat {
                     state.status = Status::Idle;
                     state.run_started_at = None;
                     state.stream_item = None;
+                    state.expected_echo = None;
+                    state.steer_images.clear();
                 }
                 self.refresh_context();
                 self.refresh_usage();
@@ -3134,6 +3087,7 @@ impl Chats {
                 context_history: Vec::new(),
                 pending: Vec::new(),
                 expected_echo: None,
+                steer_images: Vec::new(),
                 published_prompts: std::collections::BTreeSet::new(),
                 usage: None,
                 continue_at: None,

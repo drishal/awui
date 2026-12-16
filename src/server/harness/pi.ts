@@ -998,10 +998,23 @@ class PiLiveChat implements LiveChat {
   }
 
   async steer(text: string, images?: ImageAttachment[]): Promise<void> {
-    await this.live.command("steer", {
+    const rpc = this.live;
+    const fields = {
       message: text,
       ...(images?.length ? { images: images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType })) } : {}),
-    });
+    };
+    if (text.startsWith("/")) {
+      // Pi's steer rejects extension commands. Prompt would execute them immediately.
+      const name = text.slice(1).split(" ", 1)[0];
+      const data = await rpc.command<Obj>("get_commands").catch(() => null);
+      if (!Array.isArray(data?.commands) || data.commands.some((c) => isObj(c) && c.name === name && (c.source === "extension" || c.source === undefined))) {
+        await rpc.command("steer", fields);
+        return;
+      }
+    }
+    // Pi decides whether to join the current turn or start the next one at submission.
+    // The queue-only steer command can succeed after the turn ends and leave the text waiting.
+    await rpc.command("prompt", { ...fields, streamingBehavior: "steer" });
   }
 
   async followUp(text: string, images?: ImageAttachment[]): Promise<void> {

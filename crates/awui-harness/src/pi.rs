@@ -97,9 +97,28 @@ impl LiveChat for PiChat {
         wake.notify_all();
         self.rpc.kill();
     }
-    fn steer(&self, text: String) -> bool { self.message(text,"steer") }
+    fn steer(&self, text: String) -> bool { self.steer_with_images(text, Vec::new()) }
     fn follow_up(&self, text: String) -> bool { self.message(text,"follow_up") }
-    fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool { image_fields(text,&images).ok().is_some_and(|fields|self.method("steer",fields).is_ok()) }
+    fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool {
+        let Ok(mut fields) = image_fields(text.clone(), &images) else { return false };
+        if self.omp {
+            return self.method("steer", fields).is_ok();
+        }
+        if let Some(command) = text.strip_prefix('/') {
+            // Pi's steer rejects extension commands. Prompt would execute them immediately.
+            let name = command.split(' ').next().unwrap_or_default();
+            let commands = self.method("get_commands", json!({})).ok();
+            let use_steer = commands.as_ref().and_then(|data| data["commands"].as_array()).is_none_or(|commands| {
+                commands.iter().any(|command| command["name"] == name && command["source"].as_str().unwrap_or("extension") == "extension")
+            });
+            if use_steer {
+                return self.method("steer", fields).is_ok();
+            }
+        }
+        // Let Pi choose between steering the current turn and starting the next one.
+        fields["streamingBehavior"] = json!("steer");
+        self.method("prompt", fields).is_ok()
+    }
     fn follow_up_with_images(&self, text: String, images: Vec<Value>) -> bool { image_fields(text,&images).ok().is_some_and(|fields|self.method("follow_up",fields).is_ok()) }
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
         if self.omp { self.remove_queued(); } else if self.method("clear_queue",json!({})).is_err() { return false }
@@ -480,7 +499,9 @@ impl PiAdapter {
                 if let Some(state) = record.get("data") && let Ok(mut fold) = shared.lock() { return fold.state_event(state); }
             }
             let events = shared.lock().map(|mut fold| fold.record(record,omp)).unwrap_or_default();
-            events.into_iter().filter(|event| !matches!(event,HarnessEvent::UserMessage { .. }) && !matches!(event,HarnessEvent::ToolImages { tool_call_id, .. } if tool_call_id.is_empty())).collect()
+            events.into_iter().filter(|event|
+                !matches!(event, HarnessEvent::ToolImages { tool_call_id, .. } if tool_call_id.is_empty())
+            ).collect()
             },sender);
             if let Some(rpc) = supervisor.upgrade()
                 && !rpc.is_closed()
@@ -531,6 +552,7 @@ impl Adapter for PiAdapter {
             supports_extensions: extension("render-html.ts"), supports_interactive_requests: true, supports_rename: true, supports_model_selection: true,
             supports_fork: !self.is_awui(), supports_branches: !self.is_awui(), supports_read_only_open: true, read_only_harness: self.is_awui(), supports_account_selection: self.is_omp(),
             supports_handoff: !self.is_awui(), supports_rewind: !self.is_awui() && extension("rewind-to.ts"), supports_html_render: extension("render-html.ts"), supports_queue_edit: true,
+            read_only_steering: false,
             supports_permission_mode: false, supports_thinking_default: false, supports_agent_selection: false, supports_resume_command: false, supports_project_folders: !self.is_awui(), web_only: self.is_awui(), jobs_survive_restart: false,
         }
     }
@@ -968,10 +990,51 @@ mod tests {
             } else {
                 let commands = std::fs::read_to_string(state).unwrap().lines().filter_map(|line|serde_json::from_str::<Value>(line).ok().and_then(|row|row.get("commands").cloned())).filter(|command|matches!(command["type"].as_str(),Some("prompt"|"steer"|"follow_up"))).collect::<Vec<_>>();
                 assert_eq!(commands.len(),3);
-                assert_eq!(commands.iter().map(|command|command["type"].as_str()).collect::<Vec<_>>(),vec![Some("prompt"),Some("steer"),Some("follow_up")]);
+                assert_eq!(commands.iter().map(|command|command["type"].as_str()).collect::<Vec<_>>(),vec![Some("prompt"),Some("prompt"),Some("follow_up")]);
+                assert_eq!(commands[1]["streamingBehavior"], "steer");
                 assert!(commands.iter().all(|command|command["images"]==json!([image])));
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pi_steer_that_reaches_an_idle_harness_starts_one_turn() {
+        let scratch = crate::testing::Scratch::new("pi-late-steer");
+        let commands = scratch.path.join("commands.jsonl");
+        let config = awui_core::user_config::LaunchSetting {
+            command: Some("node".into()),
+            args: vec![fixture("fake-pi.mjs")],
+            env: awui_core::user_config::EnvMap(vec![
+                ("PI_CODING_AGENT_DIR".into(), scratch.path.join("agent").to_string_lossy().into_owned()),
+                ("FAKE_PI_STATE".into(), commands.to_string_lossy().into_owned()),
+            ]),
+        };
+        let adapter = PiAdapter::with_launch("pi", Some(&config));
+        let chats = crate::chats::Chats::new();
+        let chat = chats.create_bare(&adapter, awui_core::workspaces::WorkspaceInfo {
+            id: "w".into(), path: scratch.path.to_string_lossy().into_owned(), name: "scratch".into(), direnv: None,
+        }, false);
+        chat.send("finish before steer");
+        assert!(chat.send_mode("/fixture-action", "steer").await.is_err());
+        let image = json!({"type": "image", "data": PNG, "mimeType": "image/png"});
+        chat.send_mode_with_images("slow correction", "steer", vec![image]).await.unwrap();
+        let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let snapshot = chat.snapshot();
+                let prompts: Vec<_> = snapshot["items"].as_array().unwrap().iter()
+                    .filter(|item| item["kind"] == "user" && item["text"] == "slow correction").collect();
+                if snapshot["status"] == "running" && prompts.iter().any(|item| item["images"].is_array()) {
+                    assert_eq!(prompts.len(), 1);
+                    assert_eq!(prompts[0]["imageCount"], 1);
+                    assert!(prompts[0].get("interjected").is_none());
+                    assert_eq!(snapshot["queue"]["steering"], json!([]));
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await;
+        assert!(delivered.is_ok(), "Pi did not start a turn for the late steer: {}\n{}", chat.snapshot(), std::fs::read_to_string(commands).unwrap_or_default());
+        chat.dispose("test");
     }
 
     #[test]

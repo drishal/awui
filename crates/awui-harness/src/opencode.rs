@@ -60,7 +60,7 @@ struct ChatState {
     delegations: Mutex<std::collections::HashMap<String, String>>,
     forms: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     todos: Mutex<Vec<TodoItem>>,
-    inbox: Mutex<std::collections::HashMap<String,(String,String)>>,
+    inbox: Mutex<Vec<(String, String, String)>>,
 
     /// Forms whose cards were answered or withdrawn elsewhere (the harness's own reply
     /// event, a stop): their field cards close without a second answer, and a re-created
@@ -300,7 +300,7 @@ impl Adapter for OpenCodeAdapter {
             supports_interactive_requests:true, supports_rename:true, supports_model_selection:true,
             supports_fork:true, supports_branches:false, supports_read_only_open:false, read_only_harness:false,
             supports_account_selection:false, supports_handoff:false, supports_rewind:true,
-            supports_html_render:crate::opencode_tools::render_available(), supports_queue_edit:true, supports_permission_mode:false,
+            supports_html_render:crate::opencode_tools::render_available(), supports_queue_edit:true, read_only_steering:false, supports_permission_mode:false,
             supports_agent_selection:true, supports_resume_command:false, jobs_survive_restart:false,
             supports_project_folders:true, web_only:false,
         }
@@ -410,7 +410,7 @@ impl Adapter for OpenCodeAdapter {
         let state = Arc::new(ChatState {
             server:Arc::clone(&self.server),cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
             creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),
-            todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(std::collections::HashMap::new()),
+            todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(Vec::new()),
             tokens:Mutex::new(usage.input+usage.cache_read+usage.cache_write+usage.output),
             streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(answered),disposed:std::sync::atomic::AtomicBool::new(false),
             tool_env: options.tool_env.unwrap_or_default(),
@@ -595,10 +595,10 @@ impl LiveChat for OpenCodeChat {
     fn replace_queue(&self, steering: &[String], follow_up: &[String]) -> bool {
         let Some(conn)=self.shared.conn() else { return false };
         let id=self.wait_identity();
-        let queued=self.shared.inbox.lock().map(|inbox|inbox.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let queued=self.shared.inbox.lock().map(|inbox|inbox.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>()).unwrap_or_default();
         for inbox_id in queued {
             let _=conn.call("DELETE",&format!("/api/session/{id}/inbox/{inbox_id}"),None);
-            if let Ok(mut inbox)=self.shared.inbox.lock() { inbox.remove(&inbox_id); }
+            if let Ok(mut inbox)=self.shared.inbox.lock() { inbox.retain(|(id, _, _)| id != &inbox_id); }
         }
         for text in steering { self.send(text.clone(),Some("steer")); }
         for text in follow_up { self.send(text.clone(),Some("queue")); }
@@ -916,20 +916,30 @@ fn start_events(shared:Arc<ChatState>) {
                 if kind=="session.created" {continue}
                 let now=chrono_now();
                 if kind=="session.inbox.enqueued" || kind=="session.inbox.delivered" {
+                    let Some(id) = data.get("inboxID").and_then(Value::as_str) else { continue };
                     let mut inbox = shared.inbox.lock().unwrap_or_else(|error|error.into_inner());
-                    if kind=="session.inbox.delivered" {
-                        inbox.remove(data.get("inboxID").and_then(Value::as_str).unwrap_or(""));
-                    } else if let Some(id)=data.get("inboxID").and_then(Value::as_str) {
-                        let text=data.get("item").and_then(|item|item.get("payload")).and_then(|payload|payload.get("text")).and_then(Value::as_str).unwrap_or("");
-                        let delivery=data.get("item").and_then(|item|item.get("delivery")).and_then(Value::as_str).unwrap_or("steer").to_string();
-                        inbox.insert(id.to_string(),(text.to_string(),delivery));
-                    }
-                    let mut steering = inbox.values().filter(|(_,delivery)|delivery=="steer").map(|(text,_)|text.clone()).collect::<Vec<_>>();
-                    steering.sort();
-                    let mut follow_up=inbox.values().filter(|(_,delivery)|delivery=="queue").map(|(text,_)|text.clone()).collect::<Vec<_>>();
-                    follow_up.sort();
+                    let delivered = if kind == "session.inbox.delivered" {
+                        inbox.iter().position(|(known, _, _)| known == id).map(|at| inbox.remove(at))
+                    } else {
+                        let item = &data["item"];
+                        if item["type"] != "user" { continue }
+                        if !inbox.iter().any(|(known, _, _)| known == id) {
+                            let text = item["payload"]["text"].as_str().unwrap_or_default();
+                            let delivery = item["delivery"].as_str().unwrap_or_default();
+                            inbox.push((id.to_string(), text.to_string(), delivery.to_string()));
+                        }
+                        None
+                    };
+                    let steering = inbox.iter().filter(|(_, _, mode)| mode == "steer").map(|(_, text, _)| text.clone()).collect();
+                    let follow_up = inbox.iter().filter(|(_, _, mode)| mode == "queue").map(|(_, text, _)| text.clone()).collect();
+                    drop(inbox);
                     let _=shared.events.send(HarnessEvent::Queue { steering,follow_up });
-                    if kind=="session.inbox.delivered" {let _=shared.events.send(HarnessEvent::Busy);}
+                    if let Some((_, text, delivery)) = delivered {
+                        let _ = shared.events.send(HarnessEvent::Busy);
+                        let _ = shared.events.send(HarnessEvent::UserMessage {
+                            text, image_count: None, images: Vec::new(), source: None, interjected: delivery == "steer",
+                        });
+                    }
                     continue;
                 }
                 if kind=="session.model.selected" || kind=="session.agent.selected" {
@@ -1204,7 +1214,7 @@ mod tests {
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
             server:Arc::new(Server::default()),
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(Vec::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
@@ -1248,6 +1258,24 @@ mod tests {
     }
 
     #[test] fn location_encoding_never_leaves_spaces() { assert!(!location_query("/tmp/space dir").contains(' ')); }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_steer_moves_from_the_native_inbox_to_the_transcript() {
+        let scene = Scene::new("opencode-steer");
+        let chat = scene.chat(Some(Vec::new()));
+        chat.send("slow please");
+        until(|| chat.items().iter().any(|item| item["kind"] == "assistant")).await;
+        chat.send_mode("also this", "steer").await.unwrap();
+        until(|| chat.snapshot()["queue"]["steering"] == json!(["also this"])).await;
+        assert!(!chat.items().iter().any(|item| item["text"] == "also this"));
+        until(|| chat.items().iter().any(|item| item["text"] == "also this")).await;
+        let users: Vec<_> = chat.items().into_iter().filter(|item| item["kind"] == "user").collect();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[1]["text"], "also this");
+        assert_eq!(users[1]["interjected"], true);
+        assert_eq!(chat.snapshot()["queue"]["steering"], json!([]));
+        chat.dispose("test");
+    }
 
     /// Two chats share the one server but not the tools: the neighbour's bridge is refused on this
     /// chat's session by its own deny, and no card is raised for it.

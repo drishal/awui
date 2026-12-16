@@ -41,6 +41,8 @@ export interface HarnessCapabilities {
   supportsHtmlRender: boolean;
   /** Queued steering and follow-up messages can be taken back and replaced (edited, removed) before they run. */
   supportsQueueEdit: boolean;
+  /** In-flight steers are visible, and only follow-ups can be edited. */
+  readOnlySteering?: boolean;
   /** The harness has permission modes (how much it asks before acting), switchable at any time, mid-run too (Claude Code). */
   supportsPermissionMode: boolean;
   /** A saved session can be resumed in the harness's own CLI from a terminal, by a command the server gives ("Copy resume command"). */

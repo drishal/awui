@@ -356,6 +356,7 @@ class EventReducer {
   /** This run's own prompt has echoed; a later user_message while the run goes is an interjection.
    *  The Chat resets it when a run starts (its setStatus). */
   runPromptSeen = false;
+  steeringEcho?: string;
   /**
    * Sends waiting to be echoed that are not the user's own (delegation briefs, wakes, a
    * released guest message); each names the next user_message's provenance. Bounded, so a
@@ -446,7 +447,9 @@ class EventReducer {
       case "user_message": {
         this.finishStreaming();
         // A steer echoes mid-run as an interjection. A queued follow-up opens a fresh prompt once the harness drains it.
-        const interjected = this.runPromptSeen && this.expectedMessage?.mode === "steer" && !event.command;
+        const interjected = this.runPromptSeen && !event.command && (event.interjected ??
+          (this.steeringEcho === event.text || (this.expectedMessage?.mode === "steer" && this.expectedMessage.text === event.text)));
+        this.steeringEcho = undefined;
         this.runPromptSeen = true;
         if (!event.command) this.expectedMessage = undefined;
         // The oldest pending non-user mark names this one (a delegation brief, a wake
@@ -692,6 +695,8 @@ class EventReducer {
         }
         break;
       case "queue":
+        this.steeringEcho = this.queue.steering.length === event.queue.steering.length + 1 &&
+          event.queue.steering.every((text, index) => text === this.queue.steering[index + 1]) ? this.queue.steering[0] : undefined;
         this.queue = { steering: [...event.queue.steering], followUp: [...event.queue.followUp] };
         this.emit({ type: "queue", queue: this.queue });
         break;
@@ -1624,13 +1629,20 @@ export class Chat implements CheckpointHost {
     const caps = this.adapter.capabilities;
     const busy = this.status === "running" || this.status === "stopping" || this.status === "compacting";
     switch (mode) {
-      case "steer":
+      case "steer": {
         if (!caps.supportsSteer) throw new ChatError(400, "unsupported", "This harness cannot steer");
         if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is running to steer");
         await this.checkpoints?.beforePrompt(text);
-        this.reducer.expectedMessage = { text, mode };
-        await this.live.steer(text, images);
+        const expected = { text, mode };
+        this.reducer.expectedMessage = expected;
+        try {
+          await this.live.steer(text, images);
+        } catch (error) {
+          if (this.reducer.expectedMessage === expected) this.reducer.expectedMessage = undefined;
+          throw error;
+        }
         return;
+      }
       case "followUp":
         if (!caps.supportsFollowUp) throw new ChatError(400, "unsupported", "This harness has no follow-up queue");
         if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is running to follow");

@@ -988,6 +988,7 @@ export function Composer({
         todos={chat.todos}
         notice={chat.extensionStatus[`${chat.harnessId}:status`] ?? null}
         onEditQueue={editQueue}
+        readOnlySteering={caps.readOnlySteering ?? false}
         chain={chat.chain}
         chainPaused={chat.chainPaused}
         harnessName={name}

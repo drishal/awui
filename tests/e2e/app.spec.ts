@@ -546,6 +546,10 @@ test("steer and follow-up while running, shown in the status stack", async ({ pa
   await expect(page.getByTestId("queue-row").filter({ hasText: "then summarize" })).toBeVisible();
   await box.fill("focus on tests");
   await page.getByRole("button", { name: "Steer" }).click();
+  const steering = page.getByTestId("queue-row").filter({ hasText: "focus on tests" });
+  await expect(steering).toContainText("Steering");
+  expect((await steering.boundingBox())!.y).toBeLessThan((await box.boundingBox())!.y);
+  await expect(prompts(page)).toHaveText(["slow work"]);
   await expect(status(page)).toHaveText("Idle", { timeout: 20_000 });
   // The steer is an ordinary bubble, in the order it reached the agent.
   await expect(prompts(page)).toHaveText(["slow work", "focus on tests", "then summarize"]);

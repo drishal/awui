@@ -13,6 +13,8 @@ pub struct PiFold {
     pub models: Option<Vec<Value>>,
     pub levels: Option<Vec<String>>,
     pub queue: (Vec<String>, Vec<String>),
+    /// Pi removes a queued steer just before its user message starts.
+    steering_echo: Option<String>,
     pub forms: HashMap<String, String>,
     pub pending: HashSet<String>,
     /// Extension widgets have a bounded high water mark, just as every other harness payload.
@@ -76,7 +78,10 @@ impl PiFold {
                 if event.get("sessionSettled").and_then(Value::as_bool) == Some(true) { out.push(HarnessEvent::Settled); }
                 out
             }
-            "agent_start" => vec![HarnessEvent::Busy],
+            "agent_start" => {
+                self.steering_echo = None;
+                vec![HarnessEvent::Busy]
+            }
             "session_info_changed" if omp => {
                 if let Some(name) = event.get("name").and_then(Value::as_str) {
                     self.title = Some(name.to_string());
@@ -92,7 +97,9 @@ impl PiFold {
                         let count = message.get("content").and_then(Value::as_array).map_or(0, |blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count()) as u32;
                         // Every image block is turned into an id. Valid base64 is stored; an opaque reference stays opaque.
                         let images = user_image_refs(message.get("content"));
-                        vec![HarnessEvent::UserMessage { text: text_of(message.get("content")), image_count: Some(count), images, source: None, interjected: false }]
+                        let text = text_of(message.get("content"));
+                        let interjected = self.steering_echo.take().as_deref() == Some(text.as_str());
+                        vec![HarnessEvent::UserMessage { text, image_count: Some(count), images, source: None, interjected }]
                     }
                     "custom" => {
                         let mut reports = (message.get("customType").and_then(Value::as_str) == Some("async-result")).then(|| crate::pi_jobs::task_reports(message)).unwrap_or_default();
@@ -194,6 +201,10 @@ impl PiFold {
             "queue_update" => {
                 let steering = strings(event.get("steering"));
                 let follow_up = strings(event.get("followUp"));
+                self.steering_echo = match self.queue.0.split_first() {
+                    Some((first, rest)) if rest == steering => Some(first.clone()),
+                    _ => None,
+                };
                 self.queue = (steering.clone(), follow_up.clone());
                 vec![HarnessEvent::Queue { steering, follow_up }]
             }
@@ -345,6 +356,24 @@ pub fn model_info(model: &Value, omp: bool) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_family_delivers_each_steer_when_it_leaves_the_queue() {
+        for omp in [false, true] {
+            let mut fold = PiFold::default();
+            let echo = json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"same steer"}]}});
+            let queued = |steering: &[&str]| json!({"type":"queue_update","steering":steering,"followUp":[]});
+            assert_eq!(fold.record(&queued(&["same steer", "same steer"]), omp), vec![
+                HarnessEvent::Queue { steering: vec!["same steer".into(), "same steer".into()], follow_up: vec![] },
+            ]);
+            for remaining in [&["same steer"][..], &[][..]] {
+                fold.record(&queued(remaining), omp);
+                assert!(matches!(fold.record(&echo, omp).as_slice(), [HarnessEvent::UserMessage { interjected: true, .. }]));
+            }
+            fold.record(&json!({"type":"agent_start"}), omp);
+            assert!(matches!(fold.record(&echo, omp).as_slice(), [HarnessEvent::UserMessage { interjected: false, .. }]));
+        }
+    }
 
     #[test]
     fn nested_partial_progress_keeps_its_own_output_and_details() {

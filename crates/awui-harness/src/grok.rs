@@ -641,7 +641,7 @@ impl Adapter for GrokAdapter {
             supports_steer:false, supports_follow_up:false, supports_thinking_level:true, supports_compact:false, supports_extensions:false,
             supports_interactive_requests:true, supports_rename:false, supports_model_selection:true, supports_fork:false, supports_branches:false,
             supports_read_only_open:false, read_only_harness:false, supports_account_selection:false, supports_handoff:false, supports_rewind:false,
-            supports_html_render:render, supports_queue_edit:false, supports_permission_mode:false, supports_thinking_default:false,
+            supports_html_render:render, supports_queue_edit:false, read_only_steering:false, supports_permission_mode:false, supports_thinking_default:false,
             supports_agent_selection:false, supports_resume_command:true, jobs_survive_restart:false, supports_project_folders:true, web_only:false,
         }
     }
