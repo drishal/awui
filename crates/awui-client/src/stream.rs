@@ -100,6 +100,10 @@ impl ChatStream {
 
     fn reconnect(&mut self, tx: &mpsc::Sender<StreamEvent>, stopped: &AtomicBool, error: Option<ClientError>) {
         self.reader = None;
+        // Until a reopen succeeds this stream is ended, so `run` backs off and retries. Left false
+        // after a failed reopen (a decode error or a dead heartbeat, then the server unreachable),
+        // `next_event` answered an idle `Ok(None)` forever: a busy thread and a chat that never came back.
+        self.eof = true;
         if stopped.load(Ordering::Relaxed) { return; }
         if let Some(error) = error && tx.send(StreamEvent::Error(error)).is_err() { return; }
         let StreamEvent::Reconnecting { delay } = self.core.reconnect(rand::random()) else { unreachable!() };
@@ -245,6 +249,35 @@ mod tests {
         stop.stop();
         worker.join().unwrap();
         assert_eq!(decoded, ["snapshot", "item"]);
+    }
+
+    #[test]
+    fn a_failed_reopen_backs_off_and_retries_instead_of_spinning() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (hold_tx, hold_rx) = mpsc::channel::<std::net::TcpStream>();
+        let worker = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut header = [0; 4096];
+            let _ = socket.read(&mut header).unwrap();
+            // A frame the decoder refuses, on a connection that stays open: the reconnect starts from an error, not an EOF.
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nid: 1\nevent: chat\ndata: not-json\n\n").unwrap();
+            hold_tx.send(socket).unwrap();
+            // The listener goes with this thread, so every reopen is refused.
+        });
+        let (events, stop) = spawn_chat_stream(format!("http://{address}"), "chat", None);
+        worker.join().unwrap();
+        let _held = hold_rx.recv().unwrap();
+        let mut reconnecting = 0;
+        while reconnecting < 3 {
+            match events.recv_timeout(Duration::from_secs(5)) {
+                Ok(StreamEvent::Reconnecting { .. }) => reconnecting += 1,
+                Ok(StreamEvent::Finished) => panic!("the stream gave up"),
+                Ok(_) => {}
+                Err(_) => panic!("the stream went quiet after {reconnecting} reconnect(s): a failed reopen must retry"),
+            }
+        }
+        stop.stop();
     }
 
     #[test]

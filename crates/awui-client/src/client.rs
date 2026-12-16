@@ -1150,7 +1150,10 @@ impl Client {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(DEFAULT_TIMEOUT))
-            .timeout_per_read(None)
+            // The server sends a heartbeat every 20 s. A read that waits past the dead-heartbeat
+            // bound has lost its peer (a sleep, a dropped route) without a FIN, and without this
+            // deadline it would block forever, so the heartbeat check after it could never run.
+            .timeout_per_read(Some(Duration::from_millis(awui_api::HEARTBEAT_DEAD_MS)))
             .input_buffer_size(128 * 1024)
             .build()
             .into();
