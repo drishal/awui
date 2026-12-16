@@ -218,15 +218,14 @@ fn harness_chip(s: &State) -> El {
     let open = s.start.menu.as_deref() == Some("agent");
     let hue = harness.map_or(t.muted, |h| crate::harness_mark::accent(t, &h.accent));
     let ink = theme::srgb_mix(hue, t.text, 0.20);
-    let mut mark = el().key("start-agent-mark").size(16.0, 16.0);
-    mark = match harness.and_then(|h| crate::harness_mark::mark(&h.id)) {
-        Some(pixels) => mark.pixels_fit(&pixels, rune::SurfaceFit::Fit).pixels_tint(ink),
-        None => mark.center().child(text(name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default()).font(TextStyle::new(10.5, 600.0).lh(14.0)).color(ink)),
+    let mark = match harness {
+        Some(h) => crate::start_extras_ui::harness_mark_el(h, 16.0, ink, "start-agent-mark"),
+        None => crate::start_extras_ui::fallback_mark_el(16.0, ink, "start-agent-mark"),
     };
     row()
         .key("start-agent")
         .role("button")
-        .label(name.clone())
+        .label("Agent for this chat".to_string())
         .focusable(true)
         .expanded(open)
         .h(32.0)
@@ -251,11 +250,7 @@ fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El
     let blocked = !h.available;
     let hue = crate::harness_mark::accent(t, &h.accent);
     let ink = theme::srgb_mix(hue, t.text, 0.20);
-    let mut mark = el().key("mark").size(17.0, 17.0);
-    mark = match crate::harness_mark::mark(&h.id) {
-        Some(pixels) => mark.pixels_fit(&pixels, rune::SurfaceFit::Fit).pixels_tint(ink),
-        None => mark.center().child(text(h.display_name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default()).font(TextStyle::new(11.0, 600.0).lh(14.0)).color(ink)),
-    };
+    let mark = crate::start_extras_ui::harness_mark_el(h, 17.0, ink, "mark");
     let meta = if blocked { h.reason.clone().unwrap_or_else(|| "Not available".into()) } else { h.version.clone().or_else(|| h.version_detail.clone()).unwrap_or_default() };
     let id = h.id.clone();
     let mut row = row()
@@ -407,9 +402,7 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     controls = controls.children(crate::remote_ui::target_chip(s));
     // The web's start bar leads with the same Attach-images button a chat's composer has, and refuses it at
     // the per-message cap.
-    controls = controls.child(icon_button("start-attach", icons::IMAGE, "Attach images", t.muted, t)
-        .opacity(if s.composer.images.len() >= crate::composer_send::MAX_IMAGES { 0.45 } else { 1.0 })
-        .on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx)));
+    controls = controls.child(crate::start_extras_ui::attach_button(s));
     if !s.start.catalog.agents.is_empty() {
         controls = controls.child(start_choice(s, "role", s.start_agent_label(), "role", t.text));
     }
