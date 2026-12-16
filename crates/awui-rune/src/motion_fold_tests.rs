@@ -250,7 +250,7 @@ fn assert_follows(name: &str, frames: &[Frame], web: impl Fn(f64) -> f32, pick: 
 }
 
 /// The fold families pressed open and shut, each against the web's unfurl, shut, chevron and ride. `below` is the row under it.
-const FOLDS: [(&str, &str); 1] = [("call-t0", "thought-th1")];
+const FOLDS: [(&str, &str); 2] = [("call-t0", "thought-th1"), ("thought-th1", "notice-n1")];
 
 #[test]
 fn every_pressed_fold_opens_on_the_web_spring() {
@@ -306,6 +306,54 @@ fn every_pressed_fold_shuts_on_the_web_keyframes() {
     let h = shut[0].body;
     assert_follows("process shut: body", &shut, |t| web_close(t, h), |f| f.body);
     assert_follows("process shut: chevron", &shut, |t| web_chevron(t, false), |f| f.chev);
+}
+
+/// A thought's folded line expands into its body and furls back (`Collapse.tsx`'s `from` and `anchor`): the body's first
+/// line starts on the preview's words, rides `--spring` home, and runs back up to them on the shut's clock.
+#[test]
+fn a_thought_line_glides_between_its_preview_and_its_body() {
+    let mut rt = runtime(false);
+    press_and_sample(&mut rt, "proc-p1", "ans-u1", 0.0, 60);
+    let shut_preview = rt.presented("thought-th1-summary").map(|(r, _)| [r[0], r[1] + r[3] / 2.0]).expect("a folded thought shows its preview");
+    let open = press_and_sample(&mut rt, "thought-th1", "notice-n1", 0.0, 60);
+    let rest = open.last().unwrap().at.unwrap();
+    let start = open[0].at.unwrap();
+    let travel = [start[0] - rest[0], start[1] - rest[1]];
+    // It starts on the preview: its words' column (the scroll's 34 px) on the preview's left, its first line's centre on the preview's.
+    let lh = 21.06;
+    assert!((start[0] + 34.0 - shut_preview[0]).abs() < 1.0, "the line starts at the preview's left: {start:?} against {shut_preview:?}");
+    assert!((start[1] + lh / 2.0 - shut_preview[1]).abs() < 1.0, "the line starts on the preview's centre: {start:?} against {shut_preview:?}");
+    assert!(travel[0] > 20.0 && travel[1] < -10.0, "the preview sits right of and above the body's first line: {travel:?}");
+    let spring = |t: f64| 1.0 - rune::Easing::Piecewise(&crate::theme::SPRING_STOPS).eval(((t / 0.38) as f32).clamp(0.0, 1.0));
+    for axis in 0..2 {
+        assert_follows(&format!("thought open: line {axis}"), &open, |t| travel[axis] * spring(t), |f| f.at.unwrap()[axis] - rest[axis]);
+    }
+    // The preview hides while the line stands for it.
+    assert!(open.iter().all(|f| f.preview.is_none_or(|p| p[2] < 1e-3)), "the preview hides while open: {open:?}");
+    let shut = press_and_sample(&mut rt, "thought-th1", "notice-n1", 0.0, 60);
+    let furl = |t: f64| (rune::Easing::cubic(0.0, 0.0, 0.58, 1.0).eval(((t / 0.26) as f32).clamp(0.0, 1.0)) / 0.72).min(1.0);
+    // The body leaves at the web's 330 ms: hidden behind the line through the 325 ms frame, the preview shows from the 333 ms one.
+    let mounted: Vec<Frame> = shut.iter().copied().take_while(|f| f.at.is_some() && f.preview.is_some_and(|p| p[2] < 1e-3)).collect();
+    assert_eq!(mounted.len(), 40, "the line stands for the preview until the body leaves at 330 ms: {shut:?}");
+    assert!(shut[40..].iter().all(|f| f.preview.is_some_and(|p| p[2] > 0.999)), "and the preview shows from then on: {shut:?}");
+    for axis in 0..2 {
+        let worst = mounted.iter().enumerate().map(|(i, f)| (f.at.unwrap()[axis] - rest[axis] - travel[axis] * furl(i as f64 * FRAME)).abs()).fold(0.0, f32::max);
+        assert!(worst <= 0.5, "the line furls back on the web's clock (axis {axis}, {worst:.2} pt off): {mounted:?}");
+    }
+    // Shown again as the body leaves, in the same place it was.
+    let after = shut.last().unwrap().preview.expect("the preview is back");
+    assert!(after[2] > 0.999 && (after[0] - shut_preview[0]).abs() < 0.5 && (after[1] - shut_preview[1]).abs() < 0.5, "the preview is back where it was: {after:?}");
+}
+
+/// A fill's soft edge: 26 px deep as an opening starts, gone as it lands (CSS `ease-out` over 380 ms); 26 px again as a shut ends (`ease-in` over 208 ms).
+#[test]
+fn a_filling_edge_runs_the_web_fade() {
+    use crate::fold_give::fill_at;
+    assert!((fill_at(0.0, true) - 26.0).abs() < 1e-3 && fill_at(0.38, true).abs() < 1e-3);
+    assert!(fill_at(0.0, false).abs() < 1e-3 && (fill_at(0.208, false) - 26.0).abs() < 1e-3);
+    // CSS ease-out at half its clock is 0.685 of the way; ease-in 0.315.
+    assert!((fill_at(0.19, true) - 26.0 * (1.0 - 0.6846)).abs() < 0.05, "{}", fill_at(0.19, true));
+    assert!((fill_at(0.104, false) - 26.0 * 0.3154).abs() < 0.05, "{}", fill_at(0.104, false));
 }
 
 /// Reduced motion: every fold lands on its layout at once, with no drive, overshoot, give, ride or turn.

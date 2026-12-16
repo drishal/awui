@@ -7,7 +7,9 @@
 //! then back. Shutting, it runs Collapse.tsx's keyframes under CSS `ease-out` over 260 ms: to nothing
 //! at 72 %, `min(8, 5 %)` px back up at 88 %, nothing again, and the body stays mounted until 330 ms.
 //! While it shuts, its contents ride 10 px up on `--ease-spring` over 220 ms at full strength; a fresh
-//! open neither fades nor rides them (a body mounted open starts at its open style).
+//! open neither fades nor rides them (a body mounted open starts at its open style). A thought or a
+//! notice also fills down (`fill`): its moving edge is a soft fade, 26 px deep as it starts opening
+//! and gone as it lands (`ease-out`, 380 ms), and 26 px deep again as it shuts (`ease-in`, 208 ms).
 //!
 //! Rune does the same: a pressed fold's body takes its height from these curves at the frame's
 //! clock (the poll hook steps it), and while any fold is driven every fold glide and the transcript's
@@ -34,12 +36,16 @@ pub(crate) const MOUNTED: f64 = 0.33;
 /// How far a shutting body's contents ride up, and over how long (`.collapse.is-unfurl > * > *`).
 const RIDE: f32 = 10.0;
 const RIDE_S: f64 = 0.22;
+/// How deep a filling body's moving edge fades (`Collapse.tsx`'s `FILL_FADE`), and how long its shut fade takes.
+const FILL_FADE: f32 = 26.0;
+const FILL_SHUT_S: f64 = SHUT * 0.8;
 /// The most a shut gives back up off the floor, and its share of a short body (`Collapse.tsx`'s `give`).
 const GIVE_MAX: f32 = 8.0;
 const GIVE_SHARE: f32 = 0.05;
 
-/// CSS's `ease-out` keyword (WAAPI's `easing: "ease-out"`), and `--ease-spring`.
+/// CSS's `ease-out` and `ease-in` keywords (WAAPI's `easing: "ease-out"`), and `--ease-spring`.
 const CSS_EASE_OUT: Easing = Easing::cubic(0.0, 0.0, 0.58, 1.0);
+const CSS_EASE_IN: Easing = Easing::cubic(0.42, 0.0, 1.0, 1.0);
 const EASE_SPRING: Easing = Easing::cubic(0.34, 1.4, 0.64, 1.0);
 
 /// `--spring` at `x` of its clock: the browser's sampled curve.
@@ -68,6 +74,15 @@ pub(crate) fn shut_height(t: f64, from: f32) -> f32 {
 /// A shutting body's contents' ride `t` seconds in (points, up is negative).
 pub(crate) fn ride_at(t: f64) -> f32 {
     -RIDE * EASE_SPRING.eval(((t / RIDE_S) as f32).clamp(0.0, 1.0))
+}
+
+/// How deep a filling body's moving edge fades `t` seconds into an opening or a shut (points).
+pub(crate) fn fill_at(t: f64, opening: bool) -> f32 {
+    if opening {
+        FILL_FADE * (1.0 - CSS_EASE_OUT.eval(((t / OPEN) as f32).clamp(0.0, 1.0)))
+    } else {
+        FILL_FADE * CSS_EASE_IN.eval(((t / FILL_SHUT_S) as f32).clamp(0.0, 1.0))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -204,9 +219,35 @@ pub(crate) fn angle(shut: f32, open: f32, share: f32) -> f32 {
     shut + (open - shut) * share
 }
 
+/// How far a thought's first line is from its place in the body this frame, as a share of the way to its folded
+/// preview (1 at the preview, 0 in place), while its fold is driven (`Collapse.tsx`'s `from` and `anchor`).
+/// Opening, it starts at the preview and rides `--spring` home over 0.38 s, past its place and back with the edge;
+/// shutting, it runs the open backwards on the shut's clock: up to the preview by 72 % (CSS `ease-out` over 260 ms),
+/// then held there until the body leaves.
+pub(crate) fn line_share(s: &State, key: &str) -> Option<f32> {
+    let d = s.gives.driving.get(key)?;
+    Some(if d.opening {
+        1.0 - spring_at(d.at / OPEN)
+    } else {
+        (CSS_EASE_OUT.eval(((d.at / SHUT) as f32).clamp(0.0, 1.0)) / 0.72).min(1.0)
+    })
+}
+
+/// Whether the fold `key` is driven by a press now (opening, shutting, or its chevron finishing its turn).
+pub(crate) fn driving(s: &State, key: &str) -> bool {
+    s.gives.driving.contains_key(key)
+}
+
 /// A shutting body's contents' ride this frame.
 pub(crate) fn ride(s: &State, key: &str) -> Option<f32> {
     s.gives.driving.get(key).filter(|d| !d.opening).map(|d| ride_at(d.at))
+}
+
+/// A filling body's soft edge this frame, as the share of its `height` the fade covers.
+pub(crate) fn fill(s: &State, key: &str, height: f32) -> Option<f32> {
+    let d = s.gives.driving.get(key)?;
+    let depth = fill_at(d.at, d.opening);
+    (depth > 0.01 && height > 0.5).then(|| (depth / height).min(1.0))
 }
 
 /// The key an open body's contents take, whose layout gives the height an opening grows to.
