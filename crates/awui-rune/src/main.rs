@@ -41,6 +41,8 @@ mod guest_share_tests;
 #[cfg(test)]
 mod bot_team_tests;
 #[cfg(test)]
+mod room_members_tests;
+#[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
 mod polish_settings_tests;
@@ -145,6 +147,8 @@ mod controls;
 mod find_ui;
 mod team_ui;
 mod room_ui;
+mod room_actions_ui;
+mod room_members_ui;
 mod routines_ui;
 mod rename_ui;
 mod compare_ui;
@@ -3844,6 +3848,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     if crate::theme_menu::poll(s, tx) {
+        changed = true;
+    }
+    if crate::room_actions_ui::poll(s, tx) {
         changed = true;
     }
     if let Some(rx) = &s.mcp_rx {

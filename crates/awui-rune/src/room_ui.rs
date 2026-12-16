@@ -9,7 +9,7 @@ use rune_kit::{Markdown, TextInput};
 
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons};
-use crate::team_ui::{RoomEditorState, RoomReply, RoomStream, room_snapshot, save_room, set_lead, set_member_enabled};
+use crate::team_ui::{RoomEditorState, RoomReply, RoomStream, room_snapshot, save_room};
 use crate::State;
 
 /// A room's speaker, question and consultation answer stay in the portable record's order.
@@ -19,8 +19,8 @@ pub fn sample() -> RoomState {
             "id": "release", "name": "Release room", "topic": "Review the native Team surfaces before the next build.",
             "workspaceId": "w", "workspaceName": "awui", "archived": false, "leadMemberId": "atlas",
             "members": [
-                {"id":"atlas","botId":"atlas","name":"Atlas","handle":"atlas","rank":0,"enabled":true,"canLead":true,"consulable":true,"consultants":["scout"],"accent":null,"harnessId":"pi","model":"deepseek-v4.1-flash","thinkingLevel":"medium","role":"lead"},
-                {"id":"scout","botId":"scout","name":"Scout","handle":"scout","rank":1,"enabled":true,"canLead":false,"consulable":true,"consultants":[],"accent":null,"harnessId":"claude","model":"sonnet-4.6","thinkingLevel":"high","role":"research"}
+                {"id":"atlas","botId":"atlas","name":"Atlas","handle":"atlas","rank":0,"enabled":true,"canLead":true,"consultable":true,"consultants":["scout"],"accent":null,"harnessId":"pi","model":"deepseek-v4.1-flash","thinkingLevel":"medium","role":"lead"},
+                {"id":"scout","botId":"scout","name":"Scout","handle":"scout","rank":1,"enabled":true,"canLead":false,"consultable":true,"consultants":[],"accent":null,"harnessId":"claude","model":"sonnet-4.6","thinkingLevel":"high","role":"research"}
             ],
             "budgets": {"maxDirectResponders":4,"maxInvocations":8,"queueMax":20}
         },
@@ -60,12 +60,29 @@ pub fn edit_room(s: &mut State) {
     let Some(room)=s.room_ui.state.clone() else{return};
     let budgets=awui_view::room_state::budgets_of(&room.room);
     let n=|key:&str|TextEdit::new(budgets[key].as_f64().map_or_else(String::new,|v|v.to_string()));
-    s.room_ui.editor=RoomEditorState {open:true,name:TextEdit::new(room.room["name"].as_str().unwrap_or("")),topic:TextEdit::new(room.room["topic"].as_str().unwrap_or("")),workspace:room.room["workspaceId"].as_str().unwrap_or("").into(),lead:room.room["leadMemberId"].as_str().unwrap_or("").into(),archived:room.room["archived"].as_bool().unwrap_or(false),direct:n("maxDirectResponders"),consults:n("maxConsultRequests"),invocations:n("maxInvocations"),per_member:n("maxInvocationsPerMember"),cost:n("maxCost"),..Default::default()};
+    s.room_ui.editor=RoomEditorState {open:true,creating:false,name:TextEdit::new(room.room["name"].as_str().unwrap_or("")),topic:TextEdit::new(room.room["topic"].as_str().unwrap_or("")),workspace:room.room["workspaceId"].as_str().unwrap_or("").into(),lead:room.room["leadMemberId"].as_str().unwrap_or("").into(),archived:room.room["archived"].as_bool().unwrap_or(false),direct:n("maxDirectResponders"),consults:n("maxConsultRequests"),invocations:n("maxInvocations"),per_member:n("maxInvocationsPerMember"),cost:n("maxCost"),..Default::default()};
 }
 
 pub fn new_room(s: &mut State) {
-    let ids=s.team.bots.clone().unwrap_or_default().into_iter().map(|bot|bot.id).collect();
-    s.room_ui.editor=RoomEditorState {open:true,members:ids,direct:rune::TextEdit::new("4"),consults:rune::TextEdit::new("4"),invocations:rune::TextEdit::new("8"),per_member:rune::TextEdit::new("3"),workspace:s.routines.projects.first().map(|project|project.0.clone()).unwrap_or_else(||"w".into()),..Default::default()};
+    s.room_ui.editor=RoomEditorState {open:true,creating:true,direct:rune::TextEdit::new("4"),consults:rune::TextEdit::new("4"),invocations:rune::TextEdit::new("8"),per_member:rune::TextEdit::new("3"),workspace:s.routines.projects.first().map(|project|project.0.clone()).unwrap_or_else(||"w".into()),..Default::default()};
+}
+
+/// Add one bot to a new room's drafts, handle from its name (the web's `add`).
+fn draft_add(s: &mut State, bot_id: String) {
+    if s.room_ui.editor.drafts.iter().any(|draft| draft.bot_id == bot_id) { return; }
+    let name = s.team.bots.as_ref().and_then(|bots| bots.iter().find(|bot| bot.id == bot_id)).map_or_else(|| bot_id.clone(), |bot| bot.name.clone());
+    s.room_ui.editor.drafts.push(crate::team_ui::RoomDraftMember { bot_id, handle: TextEdit::new(awui_view::room_mentions::handle_from(&name)), can_lead: true });
+}
+
+fn draft_move(s: &mut State, index: usize, dir: i32) {
+    let to = index as i32 + dir;
+    if to < 0 || to as usize >= s.room_ui.editor.drafts.len() { return; }
+    s.room_ui.editor.drafts.swap(index, to as usize);
+}
+
+fn draft_drop(s: &mut State, bot_id: &str) {
+    s.room_ui.editor.drafts.retain(|draft| draft.bot_id != bot_id);
+    if s.room_ui.editor.lead == bot_id { s.room_ui.editor.lead.clear(); }
 }
 
 pub fn open(s: &mut State, id: &str) {
@@ -96,6 +113,7 @@ pub fn open(s: &mut State, id: &str) {
     s.room_ui.error = None;
     if s.base.is_none() {
         s.room_ui.state = Some(sample());
+        crate::room_members_ui::seed_handles(s);
         s.room_ui.open_consults.insert("c1".into());
         return;
     }
@@ -114,8 +132,16 @@ pub fn open(s: &mut State, id: &str) {
 }
 
 pub fn apply(s: &mut State, reply: RoomReply) -> bool {
-    let seq = match &reply { RoomReply::Snapshot { seq, .. } | RoomReply::Event { seq, .. } | RoomReply::Failed { seq, .. } | RoomReply::Sent { seq, .. } | RoomReply::RoomEdited { seq, .. } | RoomReply::SentText { seq } => *seq };
+    let seq = match &reply { RoomReply::Snapshot { seq, .. } | RoomReply::Event { seq, .. } | RoomReply::Failed { seq, .. } | RoomReply::Sent { seq, .. } | RoomReply::RoomEdited { seq, .. } | RoomReply::Exported { seq, .. } | RoomReply::SentText { seq } => *seq };
     if seq != s.room_seq { return false; }
+    if let RoomReply::Exported { value, .. } = reply {
+        if s.room_ui.busy == Some("export") { s.room_ui.busy = None; }
+        match value {
+            Ok(export) => s.room_ui.export_wanted = Some(export),
+            Err(error) => s.room_ui.error = Some(error),
+        }
+        return true;
+    }
     if let RoomReply::RoomEdited { seq, value } = reply {
         if seq != s.room_seq { return false; }
         match value {
@@ -128,9 +154,10 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
                 s.room_ui.editor.open = false;
                 s.tab_lifecycle.room_named(&id, fresh.room["name"].as_str().unwrap_or("Room"));
                 s.room_ui.state = Some(fresh);
+                crate::room_members_ui::after_room(s);
                 s.sync_tab_projection();
             }
-            Err(error) => {s.room_ui.busy=None;s.room_ui.editor.busy=false;s.room_ui.editor.error=Some(error);}
+            Err(error) => {s.room_ui.busy=None;s.room_ui.editor.busy=false;s.room_ui.members.notice=Some(error.clone());s.room_ui.editor.error=Some(error);}
         }
         return true;
     }
@@ -143,6 +170,7 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
             let fresh = room_snapshot(snapshot);
             s.tab_lifecycle.room_named(&fresh.room_id, fresh.room["name"].as_str().unwrap_or("Room"));
             s.room_ui.state = Some(fresh);
+            crate::room_members_ui::after_room(s);
             s.sync_tab_projection();
             if let Some(base) = s.base.clone() {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -171,7 +199,7 @@ pub fn apply(s: &mut State, reply: RoomReply) -> bool {
         RoomReply::Sent { value: Ok(_), .. } => { s.room_ui.busy = None; }
         RoomReply::SentText { .. } => { s.room_ui.draft.text.clear(); s.room_ui.draft.focus = 0; s.room_ui.draft.anchor = 0; }
         RoomReply::Sent { value: Err(error), .. } => { s.room_ui.error = Some(error); s.room_ui.busy = None; }
-        RoomReply::RoomEdited { .. } => {},
+        RoomReply::RoomEdited { .. } | RoomReply::Exported { .. } => {},
     }
     true
 }
@@ -183,23 +211,33 @@ fn members(room: &RoomState) -> Vec<RoomMember> {
 
 pub fn caret_from_bytes_for(s: &State) -> usize { caret_from_bytes(&s.room_ui.draft.text, s.room_ui.draft.focus) }
 
-/// A header with the room's own facts, not the chat's Review and tool buttons.
+/// A header with the room's own facts, not the chat's Review and tool buttons:
+/// the project crumb and name, then the subtitle's status, bots and token spend
+/// with the Room tag (`RoomHeader.tsx`, `App.tsx`'s room header).
 pub fn header(s: &State) -> El {
     let t = &s.theme;
     let name = s.room_ui.state.as_ref().map_or("Opening room…", |room| value(&room.room, "name"));
-    let count = s.room_ui.state.as_ref().map_or(0, |room| room.room["members"].as_array().map_or(0, Vec::len));
-    let status = s.room_ui.state.as_ref().and_then(|room| room.active_turn.as_ref()).map_or("Idle", |turn| match value(turn, "state") { "waiting_for_user" => "Waiting for you", "running" => "Working", "stopping" => "Stopping", other => other });
-    row().key("room-header").w_full().h(44.0).px(12.0).gap(8.0).center_y()
+    let project = s.room_ui.state.as_ref().map_or("", |room| value(&room.room, "workspaceName"));
+    let (status, facts, archived) = crate::room_actions_ui::head_sub(s);
+    let mut head = row().key("room-header").w_full().h(44.0).px(12.0).gap(8.0).center_y()
         // No sidebar toggle here either (the sidebar's own header keeps it); the zero-size
         // stand-in keeps the header's node count — see ui.rs chat_header for why.
         .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)))
-        .child(text("awui").font(theme::small()).color(t.muted))
+        .child(text(if project.is_empty() { "awui" } else { project }).font(theme::small()).color(t.muted).truncate())
         .child(text("/").font(theme::small()).color(t.faint()))
-        .child(text(name.to_string()).font(theme::row_title()).color(t.text).truncate())
-        .child(text(format!("{status} · {count} bots")).font(theme::label()).color(if status == "Idle" { t.muted } else { t.accent }))
-        .child(el().grow(1.0))
-        .child(icon_button("room-members", icons::AGENTS, "Room members", t.muted, t).expanded(s.room_ui.members_open).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }))
+        .child(text(name.to_string()).font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink())
+        .child(text(status.clone()).font(theme::label()).color(if status == "Idle" { t.muted } else { t.accent }).truncate())
+        .child(text(facts).font(theme::label()).color(t.muted).truncate())
+        .child(row().key("room-tag").h(20.0).px(7.0).radius(10.0).center_y().fill(t.hover()).border(1.0, t.hairline()).child(text("Room").font(theme::label()).color(t.text_2)));
+    if archived {
+        head = head.child(row().key("room-archived-tag").h(20.0).px(7.0).radius(10.0).center_y().fill(t.warn.alpha(0.14)).border(1.0, t.warn.alpha(0.4)).child(text("Archived").font(theme::label()).color(t.warn)));
+    }
+    head.child(el().grow(1.0))
+        // The web's worded Members button (`btn-small room-members-open`), not a bare icon.
+        .child(row().key("room-members").h(28.0).px(9.0).gap(6.0).radius(8.0).center_y().role("button").label("Room members").expanded(s.room_ui.members_open).focusable(true).fill(if s.room_ui.members_open { t.active() } else { Color::TRANSPARENT }).hover(t.hover()).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }).child(icon("room-members-glyph", icons::AGENTS, 14.0, t.muted)).child(text("Members").font(theme::label()).color(t.text_2)))
         .child(icon_button("room-edit", icons::EDIT, "Edit room", t.muted, t).on_press(edit_room))
+        .child(icon_button("room-copy-link", icons::LINK, "Copy room link", t.muted, t).on_press(crate::room_actions_ui::copy_room_link))
+        .child(icon_button("room-export", icons::DOWNLOAD, "Export as Markdown", t.muted, t).on_press(crate::room_actions_ui::export_room))
         .child(icon_button("room-back", icons::CHEVRON_LEFT, "Back to chats", t.muted, t).on_press(leave))
 }
 
@@ -345,8 +383,8 @@ fn editor_field(s: &State,key:&str,label:&str,edit:&TextEdit,set:fn(&mut RoomEdi
 pub fn editor_dialog(s: &State,window:(f32,f32))->El {
     let t=&s.theme;
     let editor=&s.room_ui.editor;
-    let editing=s.room_ui.state.is_some();
-    let mut form=col().key("room-editor-form").w_full().px(18.0).pb(16.0).gap(12.0);
+    let editing=!editor.creating&&s.room_ui.state.is_some();
+    let mut form=col().key("room-editor-form").w_full().px(18.0).pt(12.0).pb(16.0).gap(12.0);
     form=form.child(editor_field(s,"name","Room name",&editor.name,|editor|&mut editor.name));
     form=form.child(editor_field(s,"topic","Topic",&editor.topic,|editor|&mut editor.topic));
     if !editing {
@@ -357,14 +395,78 @@ pub fn editor_dialog(s: &State,window:(f32,f32))->El {
             projects=projects.child(row().key(format!("room-project-{id}")).h(32.0).px(10.0).radius(8.0).center_y().role("button").label(format!("Use project {name}")).focusable(true).fill(if selected{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).hover(t.hover()).on_press(move |s: &mut State|s.room_ui.editor.workspace=id.clone()).child(text(name.clone()).font(theme::small()).color(if selected{t.accent}else{t.text_2})));
         }
         form=form.child(projects);
-        let mut list=col().w_full().gap(6.0).child(text("Members").font(theme::label()).color(t.muted));
-        for bot in s.team.bots.as_ref().unwrap_or(&Vec::new()) {
-            let selected=editor.members.contains(&bot.id);
-            let id=bot.id.clone();
-            list=list.child(row().key(format!("room-member-pick-{}",bot.id)).h(32.0).px(9.0).radius(8.0).center_y().role("button").label(format!("Include {} in room",bot.name)).focusable(true).fill(if selected{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).hover(t.hover()).on_press(move |s: &mut State| {if let Some(at)=s.room_ui.editor.members.iter().position(|member|member==&id){s.room_ui.editor.members.remove(at);}else{s.room_ui.editor.members.push(id.clone());}}).child(text(bot.name.clone()).font(theme::small()).color(if selected{t.accent}else{t.text_2})).child(el().grow(1.0)).child(icon("check",if selected{icons::CHECK}else{icons::PLUS},14.0,t.muted)));
+        // Draft members (web `RoomEditor`'s `room-drafts`): rank order, a handle
+        // field each, the lead marked, move up/down and remove per row.
+        let mut list=col().w_full().gap(8.0)
+            .child(text("Members").font(theme::label()).color(t.muted))
+            .child(text("In rank order. A message with no @mention goes to the lead; consultations are set in Members once the room exists.").font(theme::label()).color(t.muted).wrap());
+        let bots=s.team.bots.clone().unwrap_or_default();
+        if bots.is_empty() {
+            list=list.child(text("A room runs bots, and there are none yet. A bot is a harness, a model, and its instructions.").font(theme::label()).color(t.muted).wrap());
         }
+        if editor.drafts.is_empty() {
+            list=list.child(text("No members yet: add a bot below. The first one leads until you pick another.").font(theme::label()).color(t.muted).wrap());
+        }
+        let effective_lead=if editor.drafts.iter().any(|d|d.bot_id==editor.lead){editor.lead.clone()}else{editor.drafts.first().map(|d|d.bot_id.clone()).unwrap_or_default()};
+        let mut seen=std::collections::HashSet::new();
+        let mut duplicate:Option<String>=None;
+        let mut bad:Option<String>=None;
+        for d in &editor.drafts {
+            if !seen.insert(d.handle.text.to_lowercase()) && duplicate.is_none() { duplicate=Some(d.handle.text.clone()); }
+            if !crate::room_members_ui::handle_valid(&d.handle.text) && bad.is_none() { bad=Some(d.handle.text.clone()); }
+        }
+        for (i,draft) in editor.drafts.iter().enumerate() {
+            let bot=bots.iter().find(|bot|bot.id==draft.bot_id);
+            let bot_name=bot.map_or_else(||draft.bot_id.clone(),|bot|bot.name.clone());
+            let is_lead=draft.bot_id==effective_lead;
+            let bid=draft.bot_id.clone();
+            let mut row_card=col().key(format!("room-draft-{}",draft.bot_id)).w_full().gap(8.0).px(12.0).py(12.0).radius(10.0).fill(t.card()).border(1.0,t.hairline());
+            let mut head=row().key(format!("room-draft-head-{}",draft.bot_id)).w_full().gap(8.0).center_y()
+                .child(text(format!("{}",i+1)).font(theme::label()).color(t.muted))
+                .child(el().size(8.0,8.0).radius(4.0).fill(t.accent))
+                .child(text(bot_name.clone()).font(theme::heading()).color(t.text).truncate().min_w(0.0));
+            if let Some(bot)=bot { if !bot.harness_id.clone().unwrap_or_default().is_empty() { head=head.child(row().h(20.0).px(7.0).radius(10.0).center_y().fill(t.hover()).border(1.0,t.hairline()).child(text(bot.harness_id.clone().unwrap()).font(theme::label()).color(t.text_2))); } }
+            head=head.child(el().grow(1.0));
+            let lead_id=bid.clone();
+            head=head.child(row().key(format!("room-draft-lead-{}",draft.bot_id)).h(28.0).px(9.0).radius(8.0).center_y().role("button").label(format!("Make {bot_name} the lead")).focusable(true).fill(if is_lead{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).border(1.0,if is_lead{t.accent.alpha(0.5)}else{t.hairline()}).hover(t.hover()).on_press(move |s: &mut State|s.room_ui.editor.lead=lead_id.clone()).child(text("Lead").font(theme::label()).color(if is_lead{t.accent}else{t.text_2})));
+            head=head.child(icon_button(format!("room-draft-up-{}",draft.bot_id), icons::CHEVRON_UP, &format!("Move {bot_name} up"),t.muted,t).size(24.0,24.0).opacity(if i==0{0.4}else{1.0}).on_press(move |s: &mut State|draft_move(s,i,-1)));
+            head=head.child(icon_button(format!("room-draft-down-{}",draft.bot_id), icons::CHEVRON_DOWN, &format!("Move {bot_name} down"),t.muted,t).size(24.0,24.0).opacity(if i+1==editor.drafts.len(){0.4}else{1.0}).on_press(move |s: &mut State|draft_move(s,i,1)));
+            let drop_id=bid.clone();
+            head=head.child(icon_button(format!("room-draft-remove-{}",draft.bot_id), icons::X, &format!("Remove {bot_name} from the room"),t.muted,t).size(24.0,24.0).on_press(move |s: &mut State|draft_drop(s,&drop_id)));
+            row_card=row_card.child(head);
+            let edit=&draft.handle;
+            let field=rune_kit::TextInput::new(edit).plain().label(format!("Handle for {bot_name}")).width(None).height(36.0).placeholder("handle").on_edit(move |s: &mut State|&mut s.room_ui.editor.drafts[i].handle).build(&s.kit).key(format!("room-draft-handle-{}",draft.bot_id));
+            row_card=row_card.child(row().w_full().gap(8.0).center_y().child(text("@").font(theme::small()).color(t.muted)).child(row().min_h(36.0).px(10.0).radius(8.0).fill(t.hover()).border(1.0,t.hairline()).child(field).grow(1.0).min_w(0.0)));
+            list=list.child(row_card);
+        }
+        if let Some(handle)=&duplicate { list=list.child(text(format!("Two members cannot share the handle @{handle}.")).font(theme::small()).color(t.danger).wrap()); }
+        if let Some(handle)=&bad { list=list.child(text(format!("@{handle} is not a handle: 1–32 letters, digits, `_` or `-`.")).font(theme::small()).color(t.danger).wrap()); }
+        let mut picks=row().key("room-draft-picks").w_full().gap(6.0).wrap();
+        for bot in bots.iter().filter(|bot|!editor.drafts.iter().any(|d|d.bot_id==bot.id)) {
+            let bid=bot.id.clone();
+            let label=format!("{} · {}",bot.name,bot.harness_id.clone().unwrap_or_default());
+            picks=picks.child(row().key(format!("room-draft-add-{}",bot.id)).h(30.0).px(9.0).gap(6.0).radius(8.0).center_y().role("button").label(format!("Add {}",bot.name)).focusable(true).fill(Color::TRANSPARENT).border(1.0,t.hairline()).hover(t.hover()).on_press(move |s: &mut State|draft_add(s,bid.clone())).child(icon("draft-plus",icons::PLUS,12.0,t.muted)).child(text(label).font(theme::label()).color(t.text_2)));
+        }
+        picks=picks.child(row().key("room-draft-new-bot").h(30.0).px(9.0).gap(6.0).radius(8.0).center_y().role("button").label("New bot").focusable(true).fill(Color::TRANSPARENT).border(1.0,t.hairline()).hover(t.hover()).on_press(|s: &mut State|crate::team_ui::open_bot_editor(s,None)).child(icon("draft-new-plus",icons::PLUS,12.0,t.muted)).child(text("New bot").font(theme::label()).color(t.text_2)));
+        list=list.child(picks);
         form=form.child(list);
     } else {
+        // The lead picker (web `RoomEditor`'s existing-room Lead row): the
+        // members who can lead and are enabled, sent only when it changes.
+        let mut lead_card=col().key("room-editor-lead").w_full().gap(8.0)
+            .child(text("Lead").font(theme::label()).color(t.muted))
+            .child(text("Answers every message with no @mention.").font(theme::label()).color(t.muted).wrap());
+        let mut lead_chips=row().key("room-editor-lead-choices").w_full().gap(6.0).wrap();
+        if let Some(room)=s.room_ui.state.as_ref() {
+            for member in crate::room_members_ui::ordered_members(&room.room).iter().filter(|member|member["canLead"].as_bool().unwrap_or(false)&&member["enabled"].as_bool().unwrap_or(false)) {
+                let mid=value(member,"id").to_string();
+                let selected=editor.lead==mid;
+                let label=format!("{} (@{})",value(member,"name"),value(member,"handle"));
+                lead_chips=lead_chips.child(row().key(format!("room-editor-lead-{mid}")).h(30.0).px(9.0).radius(8.0).center_y().role("button").label(format!("Make {} the lead",value(member,"name"))).focusable(true).fill(if selected{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).border(1.0,if selected{t.accent.alpha(0.5)}else{t.hairline()}).hover(t.hover()).on_press(move |s: &mut State|s.room_ui.editor.lead=mid.clone()).child(text(label).font(theme::label()).color(if selected{t.accent}else{t.text_2})));
+            }
+        }
+        lead_card=lead_card.child(lead_chips);
+        form=form.child(lead_card);
         form=form.child(row().w_full().center_y().child(text("Archived room").font(theme::small()).color(t.text).grow(1.0)).child(crate::controls::switch(s,"room-archived".into(),editor.archived,"Archived room",|s: &mut State|s.room_ui.editor.archived=!s.room_ui.editor.archived)));
         form=form.child(text("Budgets").font(theme::heading()).color(t.text));
         form=form.child(editor_field(s,"direct","Direct responders (1–4)",&editor.direct,|editor|&mut editor.direct));
@@ -381,26 +483,9 @@ pub fn editor_dialog(s: &State,window:(f32,f32))->El {
     col().key("room-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.30)).on_press(|s: &mut State|s.room_ui.editor.open=false).child(card)
 }
 
-pub fn members_drawer(s: &State) -> El {
-    let t = &s.theme;
-    let mut body = col().key("room-members-drawer").w(300.0).h_full().fill(t.surface).border(1.0,t.hairline()).px(14.0).py(14.0).gap(10.0).transition(Transition::offset(16.0,0.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE);
-    body = body.child(row().w_full().center_y().child(text("Room members").font(theme::title()).color(t.text)).child(el().grow(1.0)).child(icon_button("room-members-close",icons::X,"Close members",t.muted,t).on_press(|s: &mut State| s.room_ui.members_open = false)));
-    for member in s.room_ui.state.as_ref().map(members).unwrap_or_default() {
-        let id=member.id.clone();
-        let lead=s.room_ui.state.as_ref().is_some_and(|room|room.room["leadMemberId"].as_str()==Some(member.id.as_str()));
-        let enabled=member.enabled;
-        let can_lead=member.extra["canLead"].as_bool().unwrap_or(false);
-        let mut card=col().key(format!("member-{}",member.id)).w_full().px(10.0).py(8.0).gap(3.0).radius(10.0).fill(t.card());
-        card=card.child(text(member.extra["name"].as_str().unwrap_or("").to_string()).font(theme::heading()).color(t.text));
-        card=card.child(text(format!("@{} · {}",member.handle,member.extra["role"].as_str().unwrap_or(""))).font(theme::label()).color(t.muted));
-        if can_lead && enabled {
-            card=card.child(row().w_full().h(28.0).px(6.0).radius(8.0).center_y().role("button").label(if lead{"Current lead".into()}else{format!("Make {} the lead",member.extra["name"].as_str().unwrap_or(""))}).focusable(true).fill(if lead{t.accent.alpha(0.14)}else{Color::TRANSPARENT}).hover(t.hover()).on_press({let id=id.clone();move |s: &mut State| set_lead(s,id.clone())}).child(text(if lead{"Lead"}else{"Make lead"}).font(theme::label()).color(if lead{t.accent}else{t.text_2})));
-        }
-        card=card.child(row().w_full().center_y().gap(8.0).child(text(if enabled{"Enabled"}else{"Disabled"}).font(theme::label()).color(t.text_2).grow(1.0)).child(crate::controls::switch(s,format!("member-enabled-{id}"),enabled,"Enable this bot",{let id=id.clone();move |s: &mut State|set_member_enabled(s,id.clone(),!enabled)})));
-        body = body.child(card);
-    }
-    body
-}
+/// The members drawer lives in `room_members_ui` (lead picker, roster policy,
+/// allowlists, add/remove/reset); this keeps its one call site in `ui.rs`.
+pub fn members_drawer(s: &State) -> El { crate::room_members_ui::drawer(s) }
 
 #[cfg(test)]
 mod tests {
