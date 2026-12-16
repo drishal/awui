@@ -95,6 +95,8 @@ mod file_preview_tests;
 #[cfg(test)]
 mod document_tests;
 #[cfg(test)]
+mod added_lines_tests;
+#[cfg(test)]
 mod project_search_tests;
 #[cfg(test)]
 mod line_mark_tests;
@@ -5862,6 +5864,9 @@ fn main() {
             ("document-picker", document_ui::scene_picker),
             ("document-picker-dark", |s| { document_ui::scene_picker(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("document-picker-light", |s| { document_ui::scene_picker(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
+            ("file-changed", code_ui::scene_changed),
+            ("file-changed-dark", |s| { code_ui::scene_changed(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
+            ("file-changed-light", |s| { code_ui::scene_changed(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("file-goto-dark2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),
             ("file-goto-light2", |s| { code_ui::scene_goto(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); }),
             ("project-search-dark", |s| { crate::project_search_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); }),

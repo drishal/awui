@@ -1279,7 +1279,7 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: b
 
 /// One code line: the web's token colours when the block is rich, otherwise plain text. Spaces
 /// stay in the tokens exactly as the highlighter scanned them.
-fn code_line_el(t: &Theme, line: &str, tokens: Option<&[awui_view::highlight::Token]>, font: TextStyle) -> El {
+pub(crate) fn code_line_el(t: &Theme, line: &str, tokens: Option<&[awui_view::highlight::Token]>, font: TextStyle) -> El {
     let Some(tokens) = tokens.filter(|tokens| !tokens.is_empty()) else {
         return text(line.to_string()).font(font).color(t.text);
     };

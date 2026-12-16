@@ -69,6 +69,69 @@ impl FilePane {
     }
 
     pub(crate) fn set_wrap(&mut self, wrap: bool) { self.doc.set_wrap(wrap); }
+
+    /// Mark a line range in the pane's own record (the web's marked line, set by its number press).
+    pub(crate) fn mark_lines(&mut self, start: u32, end: u32) {
+        let (start, end) = if start <= end { (start, end) } else { (end, start) };
+        self.doc.set_selection(Some(opencode_code_view::FileLineSelection { start, end }));
+    }
+
+    pub(crate) fn clear_mark(&mut self) {
+        self.doc.set_selection(None);
+    }
+}
+
+/// The lines this chat's edits added to one file, and its totals (`FileViewer.tsx`'s `addedLines`
+/// over `review.ts`'s `collectChanges`: done edit/write calls' diffs, by project-relative path).
+pub(crate) struct AddedMarks {
+    pub(crate) lines: Vec<u32>,
+    pub(crate) added: u64,
+    pub(crate) removed: u64,
+}
+
+pub(crate) fn added_marks(s: &State, want: &str) -> Option<AddedMarks> {
+    if !s.source.is_empty() {
+        let mut marks: Option<AddedMarks> = None;
+        for turn in &s.source {
+            for item in turn.process.iter().chain(turn.work_after.iter()) {
+                let awui_view::turns::ChatItem::Tool(tool) = item else { continue };
+                if !matches!(tool.category.as_str(), "edit" | "write") || tool.status != "done" {
+                    continue;
+                }
+                let Some(diff) = &tool.diff else { continue };
+                let raw = tool.paths.first().map_or(tool.summary.as_str(), String::as_str);
+                if awui_view::words::relative_path(raw, &s.workspace_path).as_ref() != want {
+                    continue;
+                }
+                let entry = marks.get_or_insert_with(|| AddedMarks { lines: Vec::new(), added: 0, removed: 0 });
+                entry.added += diff.added as u64;
+                entry.removed += diff.removed as u64;
+                for line in awui_view::diff_words::diff_lines_of(tool).unwrap_or_default() {
+                    if line.kind == awui_view::unified_diff::DiffKind::Add {
+                        if let Some(n) = line.line {
+                            if n > 0 && !entry.lines.contains(&(n as u32)) {
+                                entry.lines.push(n as u32);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(marks) = &mut marks {
+            marks.lines.sort_unstable();
+        }
+        return marks;
+    }
+    // A fixture turn's folded rows, in path order as `review_files` reads them.
+    for file in review_files(&s.turns) {
+        if path(&file.change) == want {
+            let mut lines: Vec<u32> = file.diff.iter().filter(|row| row.kind == DiffKind::Add && row.new > 0).map(|row| row.new).collect();
+            lines.sort_unstable();
+            lines.dedup();
+            return Some(AddedMarks { lines, added: file.change.added as u64, removed: file.change.removed as u64 });
+        }
+    }
+    None
 }
 
 /// The language the highlighter itself recognizes for a path (`opencode_code_view::lang_for_path`
@@ -1142,6 +1205,14 @@ fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, render
         actions = actions.child(wrap_button(s, file.wrap()));
         actions = actions.child(viewer_copy_icon(s, "file-copy-code", icons::COPY, "Copy code", view.text.clone().unwrap_or_default()));
     }
+    // The web's changed chip: this chat's edits to this file, with its totals.
+    if let Some(marks) = added_marks(s, &view.path) {
+        let badge = format!("+{} −{}", marks.added, marks.removed);
+        actions = actions.child(row().key("file-changed-chip").role("text").label(format!("Changed in this chat, {} additions, {} deletions", marks.added, marks.removed)).help("The lines this chat's edits added are marked")
+            .h(28.0).px(10.0).radius(8.0).center_y().gap(6.0).fill(srgb_mix(t.surface, t.ok, 0.13))
+            .child(text("Changed in this chat").font(TextStyle::new(12.0, 550.0).lh(16.0)).color(t.text))
+            .child(text(badge).key("file-changed-badge").font(theme::mono_small()).color(t.ok)));
+    }
     let beside = awui_view::document_reader::document_kind(&view.path).is_some();
     if beside {
         let beside_path = view.path.clone();
@@ -1252,6 +1323,67 @@ fn html_preview(s: &State, view: &awui_client::FileView) -> El {
             .child(text(source.to_string()).key("file-html-source").font(theme::mono()).color(t.text_2).wrap()))
 }
 
+/// The source rows for a file this chat changed (`FileViewer.tsx`'s `.vl` rows): a sticky-feeling
+/// number gutter whose added lines carry the ok edge and wash, the number pressing to mark the
+/// line for Mention. The code widget draws every other file; this view exists only where the
+/// chat's own diffs must show, and wraps long lines (the widget would scroll them sideways).
+fn added_rows_viewer(s: &State, view: &awui_client::FileView, marks: &AddedMarks) -> El {
+    let t = &s.theme;
+    let source = view.text.as_deref().unwrap_or("");
+    let source = source.strip_suffix('\n').unwrap_or(source);
+    let lines: Vec<&str> = if source.is_empty() { Vec::new() } else { source.split('\n').collect() };
+    let lang = opencode_code_view::lang_for_path(&view.path);
+    let tokens = (lines.len() <= 20_000).then(|| awui_view::highlight::highlight_lines(source, lang));
+    let font = TextStyle::new(13.0, 440.0).lh(20.8).mono();
+    let digits = lines.len().to_string().len().max(2);
+    let gutter_w = rune::text::measure("0", &[], font, None).0 * (digits as f32 + 2.0);
+    let selection = match &s.file_open {
+        Some(crate::FileOpen::File(file)) => file.selection_range(),
+        _ => None,
+    };
+    let total = lines.len() as u32;
+    let mut inner = col().key("file-added-rows").w_full().pt(8.0).pb(28.0);
+    for (i, line) in lines.iter().enumerate() {
+        let n = i as u32 + 1;
+        let added = marks.lines.contains(&n);
+        let marked = selection.is_some_and(|(a, b)| n >= a && n <= b);
+        let num_ink = if marked { t.text } else if added { srgb_mix(t.ok, t.text, 0.2) } else { srgb_mix(t.code_bg(), t.muted, 0.75) };
+        let line_tokens = tokens.as_ref().and_then(|all| all.get(i)).map(Vec::as_slice);
+        let code = crate::ui::code_line_el(t, line, line_tokens, font).selectable(true).wrap_anywhere();
+        let gutter_edge = if added { t.ok } else if marked { t.accent } else { Color::TRANSPARENT };
+        let num_text = text(n.to_string()).key(format!("file-line-num-{n}")).font(font).color(num_ink);
+        let gutter = row().key(format!("file-line-gutter-{n}")).w(gutter_w).min_h(20.8).pr(12.0).justify_end().items_start().border_sides([0.0, 2.0, 0.0, 0.0], gutter_edge)
+            .role("button").label(format!("Line {n}")).focusable(true)
+            // A press (pointer click or keyboard) marks the line, again clears it; a range a drag
+            // just made is left standing when the press that ends the drag lands.
+            .on_press(move |s: &mut State| {
+                if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
+                    match file.selection_range() {
+                        Some(range) if range == (n, n) => file.clear_mark(),
+                        Some((a, b)) if a != b => {}
+                        _ => file.mark_lines(n, n),
+                    }
+                }
+            })
+            .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
+                if d.phase == rune::Phase::Down {
+                    return;
+                }
+                if d.dy == 0.0 { return; }
+                let step = (d.dy / 20.8).round() as i64;
+                let end = (n as i64 + step).clamp(1, total.max(1) as i64) as u32;
+                if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() { file.mark_lines(n, end); }
+            })
+            .child(num_text);
+        inner = inner.child(row().key(format!("file-line-{n}")).w_full().min_h(20.8).items_start()
+            .fill(if marked { t.selection } else if added { srgb_mix(t.code_bg(), t.ok, 0.07) } else { Color::TRANSPARENT })
+            .child(gutter)
+            .child(el().key(format!("file-line-text-{n}")).grow(1.0).min_w(0.0).pl(14.0).pr(24.0).child(code)));
+    }
+    col().key("file-added-code").w_full().grow(1.0).min_h(0.0).fill(t.code_bg())
+        .scroll(ScrollSpec { stick_bottom: false }).child(inner)
+}
+
 pub(crate) fn file_panel(s: &State, width: f32, layer: &mut Vec<El>) -> El {
     let t = &s.theme;
     let head = file_header(s, width, layer);
@@ -1298,6 +1430,8 @@ pub(crate) fn file_panel(s: &State, width: f32, layer: &mut Vec<El>) -> El {
         }
     } else if view.binary {
         binary_message(t, view)
+    } else if let Some(marks) = added_marks(s, &view.path).filter(|marks| !marks.lines.is_empty()) {
+        added_rows_viewer(s, view, &marks)
     } else {
         source_viewer(s, &palette(t))
     };
@@ -1339,6 +1473,14 @@ pub(crate) fn scene_marked(s: &mut State) {
     if let Some(crate::FileOpen::File(file)) = s.file_open.as_mut() {
         file.doc.set_selection(Some(opencode_code_view::FileLineSelection { start: 3, end: 5 }));
     }
+}
+
+/// A file this chat edited (the recorded show-1 edit): its added lines carry the gutter edge
+/// and wash, and the toolbar names the change.
+pub(crate) fn scene_changed(s: &mut State) {
+    s.load_record(include_str!("../../../tests/fixtures/chats/showcase.json"));
+    let source = "// Server entry point.\nimport { once } from \"node:events\";\nimport { createServer } from \"node:http\";\n\nconst name = \"awui\";\n\nfunction start() {\n  const host = \"localhost\";\nimport { listen, log } from \"./net\";\n\nconst port = Number(process.env.PORT ?? 3000);\nconst host = \"localhost\";\nlisten(port, host);\nlog(`listening on ${host}:${port}`);\n}\nstart();\n";
+    s.open_file("src/server.ts", source);
 }
 
 /// The Markdown Preview toggle on, showing prose instead of source.
