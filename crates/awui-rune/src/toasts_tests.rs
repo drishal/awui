@@ -181,3 +181,27 @@ fn the_more_button_pins_the_stack_fanned_and_back() {
     settle(&mut rt, 4);
     assert!(!rt.state.toasts.pinned, "pressing again folds it back");
 }
+
+#[test]
+fn the_front_card_takes_the_web_r_lg_and_a_full_height_left_rule() {
+    // `toasts.css` .toast: `border-radius: var(--r-lg)` (12 px), and the `::before` rule runs the
+    // card's whole height at its left edge (inset 0 auto 0 0), rounded to the card's own corners.
+    let mut rt = runtime(1280.0, 800.0);
+    rt.update(|s, _tx| s.toasts.push("bg", "Background chat finished", Kind::Ok, 0.0));
+    settle(&mut rt, 12);
+    let id = rt.state.toasts.toasts[0].id.clone();
+    let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(format!("toast-{id}").as_str())).expect("the card draws");
+    assert_eq!(card.radius, 12.0, "the card falls back to the web's r-lg 12 px");
+    let rule = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rule")).expect("the rule draws");
+    let [x, y, w, h] = rule.rect;
+    assert_eq!((w, h), (3.0, 44.0), "the rule is 3 px wide and runs the card's full 44 px height, drew {w}x{h}");
+    assert!((x - card.rect[0]).abs() < 0.5 && (y - card.rect[1]).abs() < 0.5, "the rule hugs the card's left edge: rule {rule:?} card {card:?}");
+    assert_eq!(rule.fill.a, 1.0, "the front card's rule is painted (the web's ::before at full ink)");
+
+    // A card behind is depth: its rule drops out, as the web's `[data-slot]:not([data-slot="0"])` does.
+    rt.update(|s, _tx| s.toasts.push("bg-2", "Other chat finished", Kind::Warn, 1.0));
+    settle(&mut rt, 12);
+    let rules: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("rule")).collect();
+    let painted = rules.iter().filter(|r| r.fill.a > 0.5).count();
+    assert_eq!(painted, 1, "only the front card carries its rule; drew {}", rules.len());
+}
