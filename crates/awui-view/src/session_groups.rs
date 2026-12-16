@@ -378,7 +378,7 @@ pub fn snooze_options(now: f64, utc_offset_ms: f64) -> Vec<SnoozeOption> {
 }
 
 /// Tomorrow at nine as a `datetime-local` value in the supplied fixed offset.
-pub fn snooze_input_default(now: f64, utc_offset_ms: f64) -> String { local_snooze_input(at_nine(now, 1, utc_offset_ms) as f64, utc_offset_ms) }
+pub fn snooze_input_default(now: f64, utc_offset_ms: f64) -> String { local_datetime_input(at_nine(now, 1, utc_offset_ms) as f64, utc_offset_ms) }
 
 /// A local datetime input as epoch milliseconds, only while it is in the future.
 pub fn snooze_input_at(value: &str, now: f64, utc_offset_ms: f64) -> Option<i64> {
@@ -722,11 +722,14 @@ fn clock_words(ms: f64, offset_ms: f64) -> String {
     format!("{}:{minute:02} {}", if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "AM" } else { "PM" })
 }
 fn weekday(ms: f64, offset_ms: f64) -> &'static str { WEEKDAYS[civil_at(ms, offset_ms).week_day as usize] }
-fn local_snooze_input(ms: f64, offset_ms: f64) -> String {
+/// A `datetime-local` input's text for an instant, in a fixed UTC offset.
+pub fn local_datetime_input(ms: f64, offset_ms: f64) -> String {
     let date = civil_at(ms, offset_ms);
     format!("{:04}-{:02}-{:02}T{:02}:{:02}", date.year, date.month, date.day, ((ms + offset_ms) / 3_600_000.0).rem_euclid(24.0) as i64, ((ms + offset_ms) / 60_000.0).rem_euclid(60.0) as i64)
 }
-fn parse_local_datetime(value: &str, offset_ms: f64) -> Option<f64> {
+/// Parse a `datetime-local` input's text (`YYYY-MM-DDTHH:mm`) in a fixed UTC
+/// offset, rejecting impossible dates the way the input itself would.
+pub fn parse_local_datetime(value: &str, offset_ms: f64) -> Option<f64> {
     let (date, clock) = value.split_once('T')?;
     let mut date = date.split('-');
     let (year, month, day) = (date.next()?.parse::<i64>().ok()?, date.next()?.parse::<u32>().ok()?, date.next()?.parse::<i64>().ok()?);
@@ -928,14 +931,14 @@ pub(crate) mod tests {
         assert_eq!((civil.year, civil.month, civil.day, civil.week_day), (2026, 10, 9, 5));
         let choices = snooze_options(friday, 0.0);
         assert_eq!(choices[0].until as f64, friday + 3_600_000.0);
-        assert_eq!(local_snooze_input(choices[1].until as f64, 0.0), "2026-10-10T09:00");
-        assert_eq!(local_snooze_input(choices[2].until as f64, 0.0), "2026-10-12T09:00");
+        assert_eq!(local_datetime_input(choices[1].until as f64, 0.0), "2026-10-10T09:00");
+        assert_eq!(local_datetime_input(choices[2].until as f64, 0.0), "2026-10-12T09:00");
         let monday = days_from_civil(2026, 10, 12) as f64 * DAY_MS + 15.5 * 3_600_000.0;
-        assert_eq!(local_snooze_input(snooze_options(monday, 0.0)[2].until as f64, 0.0), "2026-10-19T09:00");
+        assert_eq!(local_datetime_input(snooze_options(monday, 0.0)[2].until as f64, 0.0), "2026-10-19T09:00");
         for (weekday, today, next) in [(5, 9, 12), (6, 10, 12), (0, 11, 12), (1, 12, 19), (2, 13, 19), (3, 14, 19), (4, 15, 19)] {
             let now = days_from_civil(2026, 10, today) as f64 * DAY_MS + 15.5 * 3_600_000.0;
             let until = snooze_options(now, 0.0)[2].until;
-            assert_eq!(local_snooze_input(until as f64, 0.0), format!("2026-10-{next:02}T09:00"), "weekday {weekday}");
+            assert_eq!(local_datetime_input(until as f64, 0.0), format!("2026-10-{next:02}T09:00"), "weekday {weekday}");
         }
         let utc = parse_utc_date("2026-10-21T15:00:00Z").unwrap();
         assert_eq!(parse_utc_date("2026-10-21T15:00:00.500Z"), Some(utc + 500.0));
