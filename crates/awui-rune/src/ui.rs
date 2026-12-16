@@ -1790,9 +1790,30 @@ fn tool_card(s: &State) -> El {
 }
 
 /// The liquid progress bar: a spring fill, a meniscus at its wet edge and a ring that swells.
+/// Settings → Appearance → Motion = Simple bars drops the meniscus but keeps the fill and its number
+/// (the web's `data-fluid-effects` rule: the decoration is off, the fill stays).
 fn liquid_card(s: &State) -> El {
     let t = &s.theme;
     let pct = (s.progress * 100.0).round();
+    let mut fill = el()
+        .key("bar-fill")
+        .h_full()
+        .w_frac(s.progress.clamp(0.0, 1.0))
+        .radius(6.0)
+        .fill(t.accent)
+        .motion(theme::SPRING)
+        .width_leads();
+    if crate::appearance_ui::liquid(s) {
+        fill = fill.child(
+            el()
+                .key("bar-meniscus")
+                .absolute(-0.0, -2.0)
+                .w(3.0)
+                .h(16.0)
+                .radius(2.0)
+                .fill(t.info.alpha(0.8)),
+        );
+    }
     let track = el()
         .key("bar-track")
         .w_full()
@@ -1800,25 +1821,7 @@ fn liquid_card(s: &State) -> El {
         .radius(6.0)
         .clip_rounded(6.0)
         .fill(t.surface_2)
-        .child(
-            el()
-                .key("bar-fill")
-                .h_full()
-                .w_frac(s.progress.clamp(0.0, 1.0))
-                .radius(6.0)
-                .fill(t.accent)
-                .motion(theme::SPRING)
-                .width_leads()
-                .child(
-                    el()
-                        .key("bar-meniscus")
-                        .absolute(-0.0, -2.0)
-                        .w(3.0)
-                        .h(16.0)
-                        .radius(2.0)
-                        .fill(t.info.alpha(0.8)),
-                ),
-        );
+        .child(fill);
     let ring = ring_view(s, 54.0, s.context);
     row()
         .key("liquid-card")
@@ -1927,6 +1930,7 @@ pub(crate) fn effort_track(s: &State, stop: usize, count: usize, width: f32, app
     let xs = crate::effort_stops(count, width);
     let last = xs.len() - 1;
     let stop = stop.min(last);
+    let liquid_style = crate::appearance_ui::liquid(s);
     let g = effort::geometry(&s.effort, &xs, width, cy);
     // `--effort-thumb-fill`: white on a light page, white with a touch of the thinking hue on a dark one.
     let bead_fill = if t.raise_mix > 0.0 { theme::srgb_mix(Color::WHITE, t.thinking, 0.14) } else { Color::WHITE };
@@ -1934,22 +1938,31 @@ pub(crate) fn effort_track(s: &State, stop: usize, count: usize, width: f32, app
 
     let mut stops = el().key("effort-stops").absolute(0.0, 0.0).w(width).h(30.0);
     for (i, at) in xs.iter().enumerate() {
-        let wet = g.wet.get(i).copied().unwrap_or(false);
+        // Liquid lights a dot as the wet front reaches it; Simple bars marks the chosen stop and
+        // everything under it, the same read without the animation (web's `.effort-stop.has-passed`).
+        let wet = if liquid_style { g.wet.get(i).copied().unwrap_or(false) } else { i <= stop };
         stops = stops.child(el().key(format!("effort-stop-{i}")).absolute(at - 2.5, cy - 2.5).size(5.0, 5.0).radius(2.5).fill(if wet { t.thinking } else { t.muted }));
     }
 
     // The wash deepens toward the strong end, .22 to .42 of the thinking hue across the track; its rim is drawn
     // at no opacity on the web, so it is not drawn here.
     let wash = rune::ShapeGradient::linear([0.0, 0.0], [width, 0.0], [(0.0, t.thinking.alpha(0.22)), (1.0, t.thinking.alpha(0.42))]);
-    let liquid = el()
+    let mut liquid = el()
         .key("effort-liquid")
         .absolute(0.0, 0.0)
         .w(width)
         .h(30.0)
         .clip_rounded(15.0)
-        .child(el().key("effort-pill").absolute(0.0, 0.0).w(width).h(30.0).radius(15.0).fill(t.surface_2))
-        .child(el().key("effort-wash").absolute(0.0, 0.0).w(width).h(30.0).shape(Shape::new().fill_path_gradient(&Path::from_svg(&g.wash_body), wash)))
-        .child(stops);
+        .child(el().key("effort-pill").absolute(0.0, 0.0).w(width).h(30.0).radius(15.0).fill(t.surface_2));
+    if liquid_style {
+        liquid = liquid.child(el().key("effort-wash").absolute(0.0, 0.0).w(width).h(30.0).shape(Shape::new().fill_path_gradient(&Path::from_svg(&g.wash_body), wash)));
+    } else {
+        // Simple bars: a plain fill up to the bead, no wash, no meniscus, no neck (the web's
+        // `data-fluid-effects`-off track keeps its pill, its lit stops and its bead alone).
+        let fill_w = s.effort.thumb.x.max(15.0);
+        liquid = liquid.child(el().key("effort-fill").absolute(0.0, 0.0).w(fill_w).h(30.0).radius(15.0).fill(t.thinking.alpha(0.30)));
+    }
+    liquid = liquid.child(stops);
 
     let (bw, bh) = (20.0 * g.sx, 24.0 * g.sy);
     let radius = 10.0 * g.sx.min(g.sy);
@@ -2015,7 +2028,7 @@ pub(crate) fn effort_track(s: &State, stop: usize, count: usize, width: f32, app
             true
         })
         .child(liquid);
-    if !g.neck.is_empty() {
+    if liquid_style && !g.neck.is_empty() {
         // `.effort-neck`: the bead's own fill, its hairline stroked under it (`paint-order: stroke`).
         let neck = Path::from_svg(&g.neck);
         hit = hit.child(

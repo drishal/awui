@@ -53,6 +53,11 @@ impl Prefs {
         self.values.get(key).and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// A flag whose default is on (the web's `liquidEffects`, which starts on until Simple is chosen).
+    pub fn flag_or(&self, key: &str, default: bool) -> bool {
+        self.values.get(key).and_then(Value::as_bool).unwrap_or(default)
+    }
+
     /// Remember a flag. A failed write keeps the choice for this run and is not an error the person must handle.
     pub fn set_flag(&mut self, key: &str, on: bool) {
         self.values.insert(key.to_string(), Value::Bool(on));

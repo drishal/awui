@@ -581,6 +581,29 @@ a literal colour.
 - **The effort slider's liquid:** the bead and its shadow share a transform. An analytic SVG neck must taper into the bead, not become a thin stick between two circles; its gap stays at most 22 px. The violet wash follows the bead by a bounded lag and reaches a stop before that stop turns violet. Ring only an actual bead-centre crossing, with at most two live animations per dot. `effort-spring.ts` and `effort-slider.spec.ts` own the geometry, containment, crossing, focus and fallback checks. Reduced motion and low-end coarse pointers use the static slider, including its selected-stop coloring. Test forced-colors strokes against the computed system `Highlight`, not a hard-coded RGB value.
 - **Work recap evidence rows:** each row is a `<button>` in the status dock, so it sets `appearance: none` and a transparent `background`: otherwise Chromium paints its own `ButtonFace` (a grey slab in dark mode, near-invisible in light), and a `background-image` wash only tints that slab. Hover replaces the face with `--hover`. The kind is the row's accessible word ("Issue: …", "Check: …"), never a repeated column of labels, and the name carries everything the row shows — a file's `+N −M`, and "Check failed" for a failed check, whose only visible difference from a pass is its mark's colour (WCAG 1.4.1) — with severity living on the leading 14 px mark alone: `--danger` alert for a failure, `--danger` flask for a failed check, `--ok` flask for a pass, the amber asking dot for a waiting question, and a `--muted-text` file glyph for an edit. A failed check is listed once: its own row carries the failure in its mark and its totals, followed by the failing test's first line ("1 passed · 1 failed · keeps the order of two lists"), so the recap never repeats it as an Issue (a turn's separate failures keep their own rows); failed checks come before passing ones, each in the order it ran, so the six-row cap cannot drop the red one. The message stays `--text-2` (12.5 px sans; 12 px mono for a path), so amber text never lands on a light surface.
 
+## 3a. Rune's documented differences from the web (Settings)
+
+The native Rune client matches the web's Settings room (outer bounds, rail, inset search,
+version footer, list/detail under 641 px, the Appearance card grid). These differences are
+intentional, and this is where they are recorded:
+
+- **Motion has two rows, not one.** The web offers only Motion = Liquid / Simple bars, a
+  browser-local progress-style preference. Rune carries the same row (device-local
+  `liquidEffects`, on by default, in its own prefs.json — never config.yml) and keeps a second
+  row, **Reduce motion**, as a native-only accessibility override for windows whose OS does not
+  report `prefers-reduced-motion`. The OS signal is honoured on its own in both clients; the two
+  switches never change each other. Simple bars drops the wash, meniscus and neck from the effort
+  slider and the liquid progress bar while keeping their lit stops, bead and numbers.
+- **The font choice is named Inter and System**, exactly the web's `BUNDLED_FONT` labels; the
+  underlying config.yml value is unchanged (`font: bundled`/`system`), so no migration exists.
+- The web's warn dot on a rail row whose section holds an invalid field is not drawn: Rune's
+  `issue()` does not map a reason to its section yet.
+- The pane's bottom fade (web `--pane-fade` mask) is not a Rune mask; rows clip at the edge.
+- The phone sheet keeps its cap height when a search leaves few sections (the web shrinks to its
+  content).
+- Rune has no `corner-shape: squircle`, so the dialog keeps the 14 px fallback radius (web: 18
+  only through the squircle enhancement).
+
 ## 4. See it without touching real chats
 
 The user's server (port 4783) holds their live chats: look at it, don't
