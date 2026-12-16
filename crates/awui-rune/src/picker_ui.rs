@@ -343,13 +343,12 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
                     .role("group")
                     .label("Thinking level")
                     .w_full()
-                    .px(12.0)
-                    .pt(10.0)
-                    .pb(8.0)
-                    .gap(6.0)
+                    // `.model-thinking`: 12 px over, 14 px at the sides and under, the slider's own words inside.
+                    .px(14.0)
+                    .pt(12.0)
+                    .pb(14.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline())
-                    .child(row().w_full().center_y().child(text("Effort").font(theme::small()).color(t.text)).child(el().grow(1.0)).child(text(label.clone()).font(theme::label()).color(t.muted)))
-                    .child(crate::ui::effort_track(s, stop, &label, set_start_thinking)),
+                    .child(crate::ui::effort_body(s, stop, stops.len(), START_TRACK_W, &label, set_start_thinking)),
             );
         }
     }
@@ -369,6 +368,11 @@ pub(crate) fn start_stops(s: &State) -> Vec<String> {
     std::iter::once(String::new()).chain(start_footer_levels(s)).collect()
 }
 
+/// The start screen's model popover width (`start_ui`'s `start-model-menu`).
+pub(crate) const START_MENU_W: f32 = 440.0;
+/// The footer's track fills the popover less the footer's 14 px sides, as the web's `.model-thinking` slider does.
+pub(crate) const START_TRACK_W: f32 = START_MENU_W - 28.0;
+
 /// A footer stop's words: no level at all is the model's own default (`startLevelTitle`).
 pub(crate) fn start_level_title(level: &str) -> String {
     if level.is_empty() { "Model default".into() } else { level_title(level) }
@@ -377,19 +381,20 @@ pub(crate) fn start_level_title(level: &str) -> String {
 /// Commit a footer stop as the start screen's own thinking level, on the shared slider's geometry.
 pub(crate) fn set_start_thinking(s: &mut State, stop: usize) {
     let stops = start_stops(s);
-    s.start.effort_stop = stop.min(4);
+    s.start.effort_stop = stop.min(stops.len().max(2) - 1);
     s.effort_last_stop = s.start.effort_stop;
     s.start.thinking = crate::ui::level_at(s.start.effort_stop, &stops);
 }
 
-/// Seat the shared slider's bead on the start screen's level when its picker opens.
+/// Seat the shared slider's bead at rest on the start screen's level when its picker opens, as the web's slider
+/// mounts on its value (the composer's popover may have left it on another track).
 pub(crate) fn sync_start_footer_effort(s: &mut State) {
     let stops = start_stops(s);
     let stop = crate::ui::stop_for_level(Some(&s.start.thinking), &stops);
     s.start.effort_stop = stop;
-    s.effort.from = s.effort_last_stop;
-    s.effort.target = crate::EFFORT_STOPS[stop];
-    s.effort.armed = true;
+    let xs = crate::effort_stops(stops.len(), START_TRACK_W);
+    s.effort = crate::effort::initial_state(xs[stop.min(xs.len() - 1)], &xs);
+    s.effort.from = stop;
 }
 
 /// The prefs-shaped list the compare order ranks (favorites marked, hidden apart, custom added).

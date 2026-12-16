@@ -75,19 +75,12 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
         layer.push(crate::picker_ui::agent_menu(s, &agents, current.as_deref(), false, pop));
     }
     if s.effort_open {
-        let label = s.effort_label();
-        let m = popup(t, "effort-menu", "effort-chip", crate::ui::TRACK_W + 36.0)
-            .padding(12.0)
-            .gap(10.0)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(text("Effort").font(theme::heading()).color(t.text))
-                    .child(el().grow(1.0))
-                    .child(text(label.clone()).font(theme::label()).color(t.muted)),
-            )
-            .child(crate::ui::effort_track(s, s.effort_last_stop, &label, State::set_effort_stop));
+        let title = awui_view::model_label::level_title(&s.effort_label());
+        // `.effort-pop`: 280 wide, 10 px over and under, 12 px at the sides.
+        let m = popup(t, "effort-menu", "effort-chip", crate::ui::TRACK_W + 24.0)
+            .px(12.0)
+            .py(10.0)
+            .child(crate::ui::effort_body(s, s.effort_last_stop, crate::ui::level_count(&s.levels), crate::ui::TRACK_W, &title, State::set_effort_stop));
         layer.push(m);
     }
     if s.perm_open {
