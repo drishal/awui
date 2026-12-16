@@ -299,28 +299,38 @@ fn read_frames(stdout: impl std::io::Read, pending: Arc<Pending>, frames: Unboun
 }
 
 /// One line, refusing to grow past the frame bound.
+/// One line, decoded as UTF-8 once it is whole. Pushing each byte as a `char` read the child's
+/// UTF-8 as Latin-1, so every non-ASCII character an agent wrote ("é", "—", an emoji) arrived
+/// garbled. A line past the cap comes back longer than `MAX_FRAME_CHARS`, which the caller
+/// refuses, rather than cut at the cap with its remainder read as further frames.
 pub(crate) fn read_bounded_line(reader: &mut impl BufRead, out: &mut String) -> std::io::Result<usize> {
-    let mut total = 0;
-    let mut byte = [0u8; 1];
-    loop {
-        let read = reader.read(&mut byte)?;
-        if read == 0 {
-            return Ok(total);
-        }
-        total += read;
-        if byte[0] == b'\n' {
-            return Ok(total);
-        }
-        if total > MAX_FRAME_CHARS {
-            return Ok(total);
-        }
-        out.push(byte[0] as char);
-    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let read = reader.by_ref().take(MAX_FRAME_CHARS as u64 + 1).read_until(b'\n', &mut bytes)?;
+    if bytes.last() == Some(&b'\n') { bytes.pop(); }
+    out.push_str(&String::from_utf8_lossy(&bytes));
+    Ok(read)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_read_as_utf8_and_an_overlong_one_is_refused_whole() {
+        let mut reader = std::io::BufReader::new("{\"text\":\"café — ✓ 🦀\"}\nnext\n".as_bytes());
+        let mut line = String::new();
+        read_bounded_line(&mut reader, &mut line).unwrap();
+        assert_eq!(line, "{\"text\":\"café — ✓ 🦀\"}");
+        line.clear();
+        read_bounded_line(&mut reader, &mut line).unwrap();
+        assert_eq!(line, "next");
+        let long = format!("{}\n", "x".repeat(MAX_FRAME_CHARS + 10));
+        let mut reader = std::io::BufReader::new(long.as_bytes());
+        line.clear();
+        read_bounded_line(&mut reader, &mut line).unwrap();
+        assert!(line.len() > MAX_FRAME_CHARS, "an overlong frame is seen as one, so the reader refuses it");
+    }
 
     /// A disposed chat keeps its client alive, so `kill` itself must reap: the child may not linger as a zombie.
     #[cfg(target_os = "linux")]

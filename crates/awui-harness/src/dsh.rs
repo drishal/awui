@@ -289,7 +289,7 @@ impl DshAdapter {
                         match crate::jsonrpc::read_bounded_line(&mut reader, &mut line) { Ok(0) | Err(_) => break, Ok(_) => {} }
                         if line.len() > 4096 { break }
                         let failed = line.contains("acp-flow (");
-                        if let Ok(mut text) = owned.text.lock() { text.push_str(&line); let len = text.len(); if len > 4000 { text.drain(..len - 4000); } }
+                        if let Ok(mut text) = owned.text.lock() { text.push_str(&line); let len = text.len(); if len > 4000 { let mut cut = len - 4000; while !text.is_char_boundary(cut) { cut += 1; } text.drain(..cut); } }
                         if failed { owned.failed.store(true, Ordering::SeqCst); owned.ready.notify_waiters(); break; }
                     }
                 });
