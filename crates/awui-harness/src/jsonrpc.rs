@@ -203,11 +203,16 @@ impl Client {
         stdin.flush().map_err(|error| error.to_string())
     }
 
+    /// Kill the child and reap it. A disposed chat can keep this client alive (its readers hold the `Arc`),
+    /// so waiting only in `Drop` left every killed child a zombie under the server for as long as that lasted.
+    /// The wait runs on its own thread: after SIGKILL it returns at once, but a caller here is often an async worker.
     pub fn kill(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(child) = guard.as_mut() {
-                let _ = child.kill();
-            }
+        let taken = self.child.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(mut child) = taken {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
         }
     }
 }
@@ -316,6 +321,33 @@ pub(crate) fn read_bounded_line(reader: &mut impl BufRead, out: &mut String) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disposed chat keeps its client alive, so `kill` itself must reap: the child may not linger as a zombie.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kill_reaps_the_child_while_the_client_is_still_held() {
+        let scratch = crate::testing::Scratch::new("jsonrpc-reap");
+        let pid_file = scratch.path.join("pid");
+        let script = format!("echo $$ > '{}'; exec cat", pid_file.display());
+        let (client, _incoming) = Client::spawn("sh", &["-c".to_string(), script], &scratch.path).unwrap();
+        let mut pid = String::new();
+        for _ in 0..200 {
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default().trim().to_string();
+            if !pid.is_empty() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!pid.is_empty(), "the child wrote its pid");
+        let proc_entry = std::path::PathBuf::from(format!("/proc/{pid}"));
+        client.kill();
+        // The client is still held here, as a disposed chat holds it; a killed but unreaped child keeps /proc/<pid> (state Z).
+        let mut gone = false;
+        for _ in 0..200 {
+            if !proc_entry.exists() { gone = true; break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(gone, "the killed child was reaped, not left a zombie (pid {pid})");
+        drop(client);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unexpected_child_exit_closes_pending_calls_and_reports_the_owner() {
