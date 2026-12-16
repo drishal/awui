@@ -89,6 +89,7 @@ export function StatusStack({
   todos,
   notice,
   onEditQueue,
+  readOnlySteering = false,
   chain = [],
   chainPaused = null,
   harnessName = (id) => id,
@@ -113,6 +114,7 @@ export function StatusStack({
   notice?: string | null;
   /** Put a changed queue in place of the harness's; given only where it can take its queue back. */
   onEditQueue?: (queue: QueueState) => Promise<boolean>;
+  readOnlySteering?: boolean;
   queue: QueueState;
   todos: TodoItem[];
   /** What runs after this run (the server's chain), and why it waits, if it does. */
@@ -431,7 +433,7 @@ export function StatusStack({
                     ) : (
                       <span className="stack-text">{q.t}</span>
                     )}
-                    {onEditQueue && !open ? (
+                    {onEditQueue && !open && !(readOnlySteering && q.k === "Steering") ? (
                       <span className="stack-actions">
                         <button type="button" className="icon-btn" aria-label={`Edit the queued ${q.k.toLowerCase()}`} onClick={() => setEditing({ k: q.k, i: q.i, original: q.t, draft: q.t })}>
                           <IconEdit size={12} />

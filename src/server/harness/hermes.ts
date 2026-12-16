@@ -1379,8 +1379,7 @@ class HermesLiveChat implements LiveChat {
       refusal = steerRefusal(error);
     }
     if (refusal === null) {
-      // `chat.ts` reads this echo as an interjection of the running turn, not a prompt of its own.
-      this.emit({ type: "user_message", text });
+      this.emit({ type: "user_message", text, interjected: true });
       return;
     }
     this.emit({ type: "notice", level: "warning", text: `Could not steer: ${refusal}. The message is queued as a follow-up.` });

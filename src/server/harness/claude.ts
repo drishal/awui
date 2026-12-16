@@ -634,12 +634,13 @@ class ClaudeLiveChat implements LiveChat {
       const images = Array.isArray(message.content) ? message.content.filter((b) => isObj(b) && b.type === "image").length : 0;
       const index = this.queued.findIndex((q) => q.uuid === frame.uuid);
       const fallback = index >= 0 ? index : this.queued.findIndex((q) => q.text === text);
+      const interjected = this.queued[fallback]?.mode === "steering";
       if (fallback >= 0) {
         this.queued.splice(fallback, 1);
         this.emitQueue();
       }
       this.running = true;
-      this.emit({ type: "user_message", text, ...(images ? { imageCount: images } : {}) });
+      this.emit({ type: "user_message", text, interjected, ...(images ? { imageCount: images } : {}) });
       this.emit({ type: "busy" });
       return;
     }

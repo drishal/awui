@@ -31,6 +31,18 @@ let nextToolCall = 0;
 const pendingUi = new Map();
 let aborted = false;
 let running = false;
+let releaseTurn;
+let activeRun;
+const steering = [];
+
+function queueSteer(command) {
+  steering.push(command);
+  showSteering();
+}
+
+function showSteering() {
+  out({ type: "queue_update", steering: steering.map((command) => command.message), followUp: [] });
+}
 
 function usage() {
   return { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -91,13 +103,17 @@ function remember(role, text) {
   rememberParent = id;
 }
 
-async function run(text) {
+async function run(text, images = []) {
   // A stop ends this run; the next prompt starts a fresh one.
   aborted = false;
   running = true;
   remember("user", text);
   out({ type: "agent_start" });
   out({ type: "turn_start" });
+  out({ type: "message_start", message: { role: "user", content: [{ type: "text", text }, ...images] } });
+  if (text === "finish before steer") {
+    await new Promise((resolve) => { releaseTurn = resolve; });
+  }
   out({ type: "message_start", message: { role: "assistant", content: [] } });
   if (text.includes("think")) {
     out({
@@ -111,12 +127,21 @@ async function run(text) {
     const uiId = "ask-1";
     const { promise, resolve } = Promise.withResolvers();
     pendingUi.set(uiId, resolve);
+    const toolGate = text === "ask during tool";
+    if (toolGate) out({ type: "tool_execution_start", toolCallId: "held", toolName: "bash", args: { command: "ls" } });
     out({ type: "extension_ui_request", id: uiId, method: "select", title: "Allow tool: bash", options: ["Approve", "Deny"] });
     const answer = await promise;
     pendingUi.delete(uiId);
     record("answers", answer);
+    if (toolGate) out({ type: "tool_execution_end", toolCallId: "held", toolName: "bash", result: { content: [{ type: "text", text: "file.txt" }] }, isError: aborted });
   }
-  if (!aborted && text.includes("tool")) await bashCall("ls");
+  if (!aborted && text.includes("tool") && text !== "ask during tool") await bashCall("ls");
+  while (!aborted && steering.length > 0) {
+    const { message, images = [] } = steering.shift();
+    showSteering();
+    remember("user", message);
+    out({ type: "message_start", message: { role: "user", content: [{ type: "text", text: message }, ...images] } });
+  }
   if (text.includes("fail")) {
     out({ type: "agent_end", messages: [], willRetry: false });
     out({ type: "agent_settled", aborted: false });
@@ -132,16 +157,28 @@ async function run(text) {
   running = false;
 }
 
+async function finishHeldTurn() {
+  if (!releaseTurn) return;
+  releaseTurn();
+  releaseTurn = undefined;
+  await activeRun;
+}
+
 const commands = {
   get_state: (id) => ({ id, type: "response", command: "get_state", success: true, data: { sessionId, sessionFile: null, model: { provider: "fake", id: "m1", reasoning: true }, thinkingLevel: "medium", isStreaming: running } }),
   get_available_models: (id) => ({ id, type: "response", command: "get_available_models", success: true, data: { models: [{ provider: "fake", id: "m1", name: "Fake m1", reasoning: true }, { provider: "fake", id: "m2", name: "Fake m2" }] } }),
   get_available_thinking_levels: (id) => ({ id, type: "response", command: "get_available_thinking_levels", success: true, data: { levels: ["low", "medium", "high"] } }),
-  get_commands: (id) => ({ id, type: "response", command: "get_commands", success: true, data: { commands: [] } }),
+  get_commands: (id) => ({ id, type: "response", command: "get_commands", success: true, data: { commands: [{ name: "fixture-action", source: "extension" }] } }),
   get_messages: (id) => ({ id, type: "response", command: "get_messages", success: true, data: { messages: [] } }),
+  get_entries: (id) => ({ id, type: "response", command: "get_entries", success: true, data: { entries: [] } }),
   get_session_stats: (id) => ({ id, type: "response", command: "get_session_stats", success: true, data: { userMessages: 0, assistantMessages: 0, tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, cost: 0 } }),
   // Pi's own queue frames: steering for this run, follow-ups for the next.
-  steer: (id, command) => {
-    out({ type: "queue_update", steering: [String(command.message ?? "")], followUp: [] });
+  steer: async (id, command) => {
+    if (command.message === "/fixture-action") {
+      return { id, type: "response", command: "steer", success: false, error: 'Extension command "/fixture-action" cannot be queued.' };
+    }
+    await finishHeldTurn();
+    queueSteer(command);
     return { id, type: "response", command: "steer", success: true, data: {} };
   },
   follow_up: (id, command) => {
@@ -149,16 +186,24 @@ const commands = {
     return { id, type: "response", command: "follow_up", success: true, data: {} };
   },
   clear_queue: (id) => {
-    out({ type: "queue_update", steering: [], followUp: [] });
+    steering.length = 0;
+    showSteering();
     return { id, type: "response", command: "clear_queue", success: true, data: {} };
   },
   set_thinking_level: (id) => ({ id, type: "response", command: "set_thinking_level", success: true, data: {} }),
   set_session_name: (id) => ({ id, type: "response", command: "set_session_name", success: true, data: {} }),
   compact: (id) => ({ id, type: "response", command: "compact", success: true, data: {} }),
-  prompt: (id, command) => {
+  prompt: async (id, command) => {
+    if (command.streamingBehavior === "steer") {
+      await finishHeldTurn();
+      if (running) {
+        queueSteer(command);
+        return { id, type: "response", command: "prompt", success: true, data: { disposition: "queued" } };
+      }
+    }
     // A successful response means the prompt was accepted, queued or handled — not that the
     // model finished; the events follow.
-    void run(String(command.message ?? ""));
+    activeRun = run(String(command.message ?? ""), command.images);
     return { id, type: "response", command: "prompt", success: true, data: { disposition: "started" } };
   },
   abort: (id) => {
@@ -174,7 +219,7 @@ const commands = {
 };
 
 const lines = readline.createInterface({ input: process.stdin });
-lines.on("line", (line) => {
+lines.on("line", async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   let command;
@@ -198,6 +243,6 @@ lines.on("line", (line) => {
     out({ id: command.id, type: "response", command: command.type, success: false, error: `Unknown command: ${command.type}` });
     return;
   }
-  out(handler(command.id, command));
+  out(await handler(command.id, command));
 });
 lines.on("close", () => process.exit(0));

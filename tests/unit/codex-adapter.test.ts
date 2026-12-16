@@ -250,7 +250,11 @@ describe("the codex adapter (scripted app-server)", () => {
   });
 
   it("steers into the active turn with its id as the precondition", async () => {
-    const { chat } = await openChat();
+    const { chat, live } = await openChat();
+    const queue: string[][] = [];
+    const unsubscribe = live.subscribe((event) => {
+      if (event.type === "queue") queue.push(event.queue.steering);
+    });
     await chat.send("slow reply please", "normal");
     await until(() => chat.snapshot().items.some((i) => i.kind === "assistant" && i.text.length > 0));
     await chat.send("make it shorter", "steer");
@@ -262,6 +266,9 @@ describe("the codex adapter (scripted app-server)", () => {
     expect(turnStarted).toBeDefined();
     await until(() => chat.status === "idle");
     expect(chat.snapshot().items.filter((i) => i.kind === "user").map((i) => i.kind === "user" && i.text)).toEqual(["slow reply please", "make it shorter"]);
+    expect(chat.snapshot().items.find((i) => i.kind === "user" && i.text === "make it shorter")).toMatchObject({ interjected: true });
+    expect(queue).toEqual([["make it shorter"], []]);
+    unsubscribe();
   });
 
   it("queues a follow-up in Codex's own queue and runs it as the next turn", async () => {

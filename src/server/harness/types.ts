@@ -138,7 +138,7 @@ export interface OpenChatRequest {
 
 /** Normalized events every adapter emits. */
 export type HarnessEvent =
-  | { type: "user_message"; text: string; imageCount?: number; images?: ImageRef[]; command?: true }
+  | { type: "user_message"; text: string; imageCount?: number; images?: ImageRef[]; command?: true; interjected?: boolean }
   | { type: "assistant_start"; model?: string }
   | { type: "assistant_delta"; field: "text" | "thinking"; delta: string }
   | { type: "assistant_end"; text: string; thinking: string; error?: string; usage?: StepUsage }

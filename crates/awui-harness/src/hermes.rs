@@ -2014,6 +2014,7 @@ impl Adapter for HermesAdapter {
             supports_rewind: true,
             supports_html_render: false,
             supports_queue_edit: false,
+            read_only_steering: false,
             supports_permission_mode: false,
             supports_thinking_default: false,
             supports_agent_selection: false,
@@ -2698,6 +2699,7 @@ mod tests {
         assert_eq!(recorded["submits"].as_array().unwrap().iter().filter(|submit|submit["type"] == "image").count(), 1, "one image upload precedes the steer");
         assert_eq!(recorded["steers"][0]["text"], "use this image in the current run", "the steer text also arrives: {recorded}");
         assert_eq!(recorded["steers"][0]["status"], "queued", "the steer was accepted: {recorded}");
+        assert!(wait_for(&chat, || chat.items().iter().any(|item| item["text"] == "use this image in the current run"), 2_000));
         let users: Vec<Value> = chat.items().into_iter().filter(|item| item["kind"] == "user").collect();
         assert_eq!(users.len(), 2, "only one interjection belongs to the steer: {users:?}");
         assert_eq!(users[0]["text"], "hold please");

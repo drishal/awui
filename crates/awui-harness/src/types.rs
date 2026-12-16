@@ -58,6 +58,9 @@ pub struct Capabilities {
     pub supports_html_render: bool,
     #[serde(rename = "supportsQueueEdit")]
     pub supports_queue_edit: bool,
+    /// Steers are observable in flight but cannot be edited individually.
+    #[serde(rename = "readOnlySteering", default, skip_serializing_if = "is_false")]
+    pub read_only_steering: bool,
     #[serde(rename = "supportsPermissionMode")]
     pub supports_permission_mode: bool,
     /// Empty thinkingLevel clears an override. Absent means unsupported, as the reference's fake.
@@ -99,6 +102,7 @@ impl Default for Capabilities {
             supports_rewind: true,
             supports_html_render: false,
             supports_queue_edit: true,
+            read_only_steering: false,
             // The stand-in offers the three modes below (`config.permissionModes`), so the
             // composer draws its picker; the reference's fake declares the same.
             supports_permission_mode: true,

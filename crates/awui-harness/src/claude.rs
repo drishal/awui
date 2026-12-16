@@ -656,11 +656,12 @@ impl Fold {
             let images = message.get("content").and_then(Value::as_array).map(|blocks| blocks.iter().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).count()).unwrap_or(0);
             let uuid = str_of(frame.get("uuid"));
             let mut queue = None;
+            let mut interjected = false;
             if let Ok(mut state) = self.state.lock() {
                 let at = state.queued.iter().position(|(id, _, _)| !uuid.is_empty() && *id == uuid)
                     .or_else(|| state.queued.iter().position(|(_, said, _)| *said == text));
                 if let Some(at) = at {
-                    state.queued.remove(at);
+                    interjected = state.queued.remove(at).2;
                     queue = Some(state.queue_event());
                 }
                 state.running = true;
@@ -673,7 +674,7 @@ impl Fold {
                 image_count: (images > 0).then_some(images as u32),
                 images: Vec::new(),
                 source: None,
-                interjected: false,
+                interjected,
             });
             self.emit(HarnessEvent::Busy);
             return;
@@ -1074,6 +1075,7 @@ impl Adapter for ClaudeAdapter {
             supports_rewind: false,
             supports_html_render: render_html_mcp_server().is_some(),
             supports_queue_edit: true,
+            read_only_steering: false,
             supports_permission_mode: true,
             supports_thinking_default: false,
             supports_agent_selection: false,

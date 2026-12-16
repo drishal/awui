@@ -350,6 +350,7 @@ class CodexLiveChat implements LiveChat {
   private running = false;
   private turnId: string | null = null;
   private queue: Array<{ id: string; text: string }> = [];
+  private steering: Array<{ text: string; turnId: string }> = [];
   /** Assistant rows in flight, by Codex item id: its own text and thinking so far. */
   private drafts = new Map<string, { text: string; thinking: string; started: boolean }>();
   /** Shell rows in flight, by item id: its output so far. */
@@ -495,10 +496,16 @@ class CodexLiveChat implements LiveChat {
         const turn = isObj(params.turn) ? params.turn : {};
         const status = str(turn.status);
         const error = isObj(turn.error) ? turn.error : null;
+        const turnId = str(turn.id) || this.turnId;
         this.turnId = null;
         this.running = false;
         this.drafts.clear();
         this.outputs.clear();
+        const pending = turnId ? this.steering.filter((entry) => entry.turnId !== turnId) : [];
+        if (pending.length !== this.steering.length) {
+          this.steering = pending;
+          this.emitQueue();
+        }
         if (status === "failed") this.emit({ type: "notice", level: "error", text: error ? str(error.message) || "Codex failed the run" : "Codex failed the run" });
         else if (status === "interrupted") this.emit({ type: "notice", level: "info", text: "Run stopped" });
         this.usage.turns += 1;
@@ -506,7 +513,7 @@ class CodexLiveChat implements LiveChat {
         return;
       }
       case "item/started":
-        if (isObj(params.item)) this.onItemStarted(params.item);
+        if (isObj(params.item)) this.onItemStarted(params.item, str(params.turnId));
         return;
       case "item/completed":
         if (isObj(params.item)) this.onItemCompleted(params.item);
@@ -582,18 +589,23 @@ class CodexLiveChat implements LiveChat {
     }
   }
 
-  private onItemStarted(item: Obj): void {
+  private onItemStarted(item: Obj, turnId: string): void {
     const id = str(item.id);
     switch (item.type) {
       case "userMessage": {
         const content = Array.isArray(item.content) ? item.content : [];
         const text = content.map((c) => (isObj(c) && typeof c.text === "string" ? c.text : "")).filter(Boolean).join("\n");
         const images = content.filter((c) => isObj(c) && (c.type === "image" || c.type === "localImage")).length;
+        const at = this.steering.findIndex((entry) => entry.turnId === turnId && entry.text === text);
+        if (at >= 0) {
+          this.steering.splice(at, 1);
+          this.emitQueue();
+        }
         if (!this.running) {
           this.running = true;
           this.emit({ type: "busy" });
         }
-        this.emit({ type: "user_message", text, ...(images > 0 ? { imageCount: images } : {}) });
+        this.emit({ type: "user_message", text, interjected: at >= 0, ...(images > 0 ? { imageCount: images } : {}) });
         return;
       }
       // A message's row starts with its first visible piece: Codex's reasoning
@@ -989,7 +1001,16 @@ class CodexLiveChat implements LiveChat {
     const rpc = this.live;
     const turnId = this.turnId;
     if (!turnId) throw new Error("Nothing is running to steer");
-    await rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, input: userInput(text, images) });
+    const entry = { text, turnId };
+    this.steering.push(entry);
+    this.emitQueue();
+    try {
+      await rpc.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, input: userInput(text, images) });
+    } catch (error) {
+      this.steering = this.steering.filter((queued) => queued !== entry);
+      this.emitQueue();
+      throw error;
+    }
   }
 
   /** Codex's own queue runs the message as the next turn once this one settles. */
@@ -1007,7 +1028,11 @@ class CodexLiveChat implements LiveChat {
       id: str(entry.id),
       text: (Array.isArray(entry.input) ? entry.input : []).map((i) => (isObj(i) ? str(i.text) : "")).filter(Boolean).join("\n"),
     }));
-    const queue: QueueState = { steering: [], followUp: this.queue.map((q) => q.text) };
+    this.emitQueue();
+  }
+
+  private emitQueue(): void {
+    const queue: QueueState = { steering: this.steering.map((entry) => entry.text), followUp: this.queue.map((q) => q.text) };
     this.emit({ type: "queue", queue });
   }
 
@@ -1017,7 +1042,7 @@ class CodexLiveChat implements LiveChat {
     const listed = await rpc.request<Obj>("thread/queue/list", { threadId: this.threadId }).catch(() => null);
     const ids = (listed && Array.isArray(listed.data) ? listed.data.filter(isObj) : []).map((entry) => str(entry.id)).filter(Boolean);
     for (const id of ids) await rpc.request("thread/queue/delete", { threadId: this.threadId, queuedSubmissionId: id }).catch(() => undefined);
-    for (const text of [...queue.steering, ...queue.followUp]) {
+    for (const text of queue.followUp) {
       await rpc.request("thread/queue/add", { threadId: this.threadId, input: userInput(text), clientUserMessageId: randomUUID() });
     }
     await this.refreshQueue();
@@ -1029,7 +1054,9 @@ class CodexLiveChat implements LiveChat {
     const listed = await rpc.request<Obj>("thread/queue/list", { threadId: this.threadId }).catch(() => null);
     const ids = (listed && Array.isArray(listed.data) ? listed.data.filter(isObj) : []).map((entry) => str(entry.id)).filter(Boolean);
     for (const id of ids) await rpc.request("thread/queue/delete", { threadId: this.threadId, queuedSubmissionId: id }).catch(() => undefined);
-    if (ids.length > 0) this.emit({ type: "queue", queue: { steering: [], followUp: [] } });
+    if (ids.length > 0) this.queue = [];
+    this.steering = [];
+    this.emitQueue();
     const turnId = this.turnId;
     if (turnId) await rpc.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => undefined);
     if (!this.running) this.emit({ type: "settled" });
@@ -1181,6 +1208,7 @@ export class CodexAdapter implements HarnessAdapter {
     supportsRewind: false,
     supportsHtmlRender: renderHtmlMcpServer() !== null,
     supportsQueueEdit: true,
+    readOnlySteering: true,
     supportsPermissionMode: true,
     supportsReadOnlyOpen: true,
     supportsResumeCommand: true,
