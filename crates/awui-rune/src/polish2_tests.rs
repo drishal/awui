@@ -200,7 +200,7 @@ fn the_terminal_pane_takes_the_phone_width() {
     // pane already did, and the chat column collapses behind it.
     let mut rt = runtime(terminal_state(), 390.0, 844.0);
     settle(&mut rt);
-    let slot = rect(&rt, "file-slot");
+    let slot = rect(&rt, "file-slot-terminal");
     assert!(slot[2] >= 389.0, "the terminal slot is {} px wide at 390 px, not the window", slot[2]);
     let pane = rect(&rt, "terminal-pane");
     assert!(pane[0] + pane[2] >= 378.0, "the pane card ends at {} px, short of the window's right edge minus its well", pane[0] + pane[2]);

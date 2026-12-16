@@ -131,13 +131,13 @@ fn the_context_pane_slides_in_from_its_edge_and_out_again() {
 fn the_work_slot_pane_slides_in_from_its_edge_and_out_again() {
     let mut rt = runtime(false, 1280.0, 800.0);
     rt.click("head-tool-terminal");
-    let opened = sample(&mut rt, "file-slot", 34);
+    let opened = sample(&mut rt, "file-slot-terminal", 34);
     settle(&mut rt, 10);
     assert!(matches!(rt.state.file_open, Some(crate::FileOpen::Terminal)), "the header button opened the terminal pane");
-    let settled = settled_x(&rt, "file-slot");
+    let settled = settled_x(&rt, "file-slot-terminal");
     assert_slide_in(&opened, settled, "terminal open");
     rt.click("close-terminal");
-    assert_slide_out(&mut rt, "file-slot", settled, "terminal close");
+    assert_slide_out(&mut rt, "file-slot-terminal", settled, "terminal close");
     assert!(rt.state.file_open.is_none(), "the close button shut the work slot");
 }
 
@@ -150,15 +150,15 @@ fn reduced_motion_lands_the_panes_at_once() {
     let settled = settled_x(&rt, "context-panel");
     assert!(opened.iter().all(|s| s.is_some_and(|s| (s.x - settled).abs() < 1.0)), "no travelling frame under reduced motion (context in): {opened:?}");
     rt.click("head-tool-terminal");
-    let term = sample(&mut rt, "file-slot", 6);
+    let term = sample(&mut rt, "file-slot-terminal", 6);
     settle(&mut rt, 10);
-    let term_x = settled_x(&rt, "file-slot");
+    let term_x = settled_x(&rt, "file-slot-terminal");
     assert!(term.iter().all(|s| s.is_some_and(|s| (s.x - term_x).abs() < 1.0)), "no travelling frame under reduced motion (terminal in): {term:?}");
     rt.click("close-terminal");
     // Reduced motion turns the travel off (the kit's gate shortens the fade itself, as it
     // does for every exit): the slot never leaves its settled edge and is gone within a
     // few frames, never sliding out.
-    let gone = sample(&mut rt, "file-slot", 16);
+    let gone = sample(&mut rt, "file-slot-terminal", 16);
     assert!(gone.iter().filter_map(|s| *s).all(|s| (s.x - term_x).abs() < 0.5), "no travelling frame under reduced motion (terminal out): {gone:?}");
     assert!(gone.iter().take(4).any(|s| s.is_none()) || gone[15].is_none(), "the pane is gone within frames under reduced motion: {gone:?}");
 }
@@ -241,6 +241,9 @@ fn the_settings_dialog_stays_mounted_through_its_exit() {
     let opens: Vec<Sample> = opened.iter().filter_map(|s| *s).collect();
     assert!(opens.len() >= 10, "settings is presented through its entrance: {opens:?}");
     assert!(opens[0].opacity < 0.5, "settings rises in faded, not cut in: {opens:?}");
+    let settled = sample_one(&rt, "settings-room").expect("settings settled open");
+    assert!(opens[0].y > settled.y + 8.0, "settings rises 18 px into place (the web's dialog-in): {opens:?} settled y {}", settled.y);
+    assert!(opens.iter().any(|s| s.y < settled.y - 0.3), "the rise overshoots a little on the spring: {opens:?}");
     rt.click("settings-close");
     assert_retained_exit(&mut rt, "settings-room", "settings close");
     assert!(!rt.state.settings.open, "the close button shut settings");
@@ -355,6 +358,119 @@ fn the_side_tool_and_process_folds_glide_with_retained_bodies() {
     let steps_shut_h = presented_h(&rt, "side-process-steps").unwrap_or(-1.0);
     assert!(steps_shut_h.abs() < 1.0, "the shut steps settle at zero height: {steps_shut_h}");
     assert!(intermediates_between(&closing_steps, 0.0, steps_open_h) >= 3, "the process steps glide shut: {closing_steps:?}");
+}
+
+fn turn_fixture(native: &str, streaming: bool) -> Session {
+    Session::recorded("http://127.0.0.1:1", native, json!({
+        "chatId": native, "sessionId": native, "harnessId": "fake", "title": native, "status": if streaming { "running" } else { "idle" },
+        "workspace": {"id": "ws", "name": "local", "path": "/tmp/demo"}, "config": {}, "capabilities": {},
+        "items": [
+            {"kind":"user","id":"u1","text":"hello","at":1796703001000_u64},
+            {"kind":"assistant","id":"a1","text":"Echo","streaming":streaming,"at":1796703002400_u64},
+        ],
+        "pending": []
+    }))
+}
+
+fn runtime_with_turns(streaming_b: bool, width: f32) -> Runtime<State> {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.start.workspace = Some(awui_client::Workspace { id: "ws".into(), name: "local".into(), path: "/tmp/demo".into(), direnv: None });
+    s.sessions.workspaces = vec![s.start.workspace.clone().unwrap()];
+    s.adopt_native_session(turn_fixture("fake:a", false));
+    s.adopt_native_session(turn_fixture("fake:b", streaming_b));
+    s.activate_tab(0);
+    let mut rt = Runtime::new(s, crate::view, (width, 800.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    for _ in 0..6 {
+        rt.frame(0.0);
+    }
+    settle(&mut rt, 40);
+    rt
+}
+
+#[test]
+fn a_tab_switch_fades_the_incoming_surface_when_idle() {
+    let mut rt = runtime_with_turns(false, 1280.0);
+    assert!(rt.presented("turns-fake:a").is_some(), "the first chat's surface is drawn");
+    rt.click("tab-1");
+    let mut incoming = Vec::new();
+    let mut outgoing = Vec::new();
+    for _ in 0..24 {
+        rt.frame(1.0 / 60.0);
+        incoming.push(sample_one(&rt, "turns-fake:b"));
+        outgoing.push(sample_one(&rt, "turns-fake:a"));
+    }
+    settle(&mut rt, 10);
+    assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:b", "the tab click switched chats");
+    let ins: Vec<Sample> = incoming.iter().filter_map(|s| *s).collect();
+    assert!(ins.len() >= 6, "the incoming surface is presented through its fade-in: {ins:?}");
+    assert!(ins[0].opacity < 0.9, "the incoming surface fades in, not cut in: {ins:?}");
+    assert!((ins[ins.len() - 1].opacity - 1.0).abs() < 0.05, "the incoming surface settles whole: {ins:?}");
+    let outs: Vec<Sample> = outgoing.iter().filter_map(|s| *s).collect();
+    assert!(!outs.is_empty() && outs.iter().all(|s| s.inert), "the outgoing surface leaves inert through its fade: {outs:?}");
+    assert!(rt.presented("turns-fake:a").is_none(), "the outgoing surface is gone once settled");
+}
+
+#[test]
+fn a_tab_switch_cuts_at_once_while_streaming_or_handheld() {
+    // Incoming chat streaming: no crossfade under live rows.
+    let mut rt = runtime_with_turns(true, 1280.0);
+    rt.click("tab-1");
+    let first = sample(&mut rt, "turns-fake:b", 3);
+    assert!(first.iter().all(|s| s.is_some_and(|s| s.opacity > 0.99)), "a streaming surface lands whole at once: {first:?}");
+    // The outgoing face keeps the exit fade it was built with (the kit retains exits
+    // under their own spec), but it is gone within its quick exit and never replays
+    // an entrance over the live rows.
+    let gone = sample(&mut rt, "turns-fake:a", 24);
+    assert!(gone[23].is_none(), "the outgoing surface is gone within its exit: {gone:?}");
+    // Handheld width: no fade either.
+    let mut rt = runtime_with_turns(false, 390.0);
+    // At phone width the tab strip's own press does not land in this fixture (the
+    // strip sits under the collapsed sidebar there); switch through the same
+    // activation the tab click calls.
+    rt.update(|s, _| s.activate_tab(1));
+    settle(&mut rt, 3);
+    assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:b", "handheld tab click switched (turns {})", rt.state.turns.len());
+    let first = sample(&mut rt, "turns-fake:b", 3);
+    assert!(first.iter().all(|s| s.is_some_and(|s| s.opacity > 0.99)), "a handheld surface lands whole at once: {first:?}");
+}
+
+#[test]
+fn swapping_the_work_panel_slides_the_new_pane_in_and_the_old_out() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.click("head-tool-terminal");
+    settle(&mut rt, 40);
+    assert!(matches!(rt.state.file_open, Some(crate::FileOpen::Terminal)), "terminal open");
+    let term_settled = settled_x(&rt, "file-slot-terminal");
+    // The header's GitHub button is not live beside the open terminal (the tool row
+    // hides it there), so swap through the same toggle it calls.
+    rt.update(|s, _| s.toggle_github());
+    rt.frame(0.0);
+    // The new pane slides in on the spring from its own edge.
+    let opened = sample(&mut rt, "file-slot-github", 34);
+    settle(&mut rt, 10);
+    assert!(matches!(rt.state.file_open, Some(crate::FileOpen::Github)), "github took the work slot");
+    assert_slide_in(&opened, settled_x(&rt, "file-slot-github"), "github swap-in");
+    // The old pane's exit has settled away by now (sampled live in the pane tests);
+    // here the swap itself is the proof: no terminal slot remains live.
+    assert!(rt.elements().into_iter().all(|e| !(e.key.as_deref() == Some("file-slot-terminal") && !e.exiting)), "no live terminal slot after the swap (settled x was {term_settled})");
+}
+
+#[test]
+fn the_dashboard_opens_and_leaves_through_its_exit() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.update(|s, _| s.dashboard.open = true);
+    rt.frame(0.0);
+    let opened = sample(&mut rt, "dashboard-room", 30);
+    settle(&mut rt, 10);
+    let opens: Vec<Sample> = opened.iter().filter_map(|s| *s).collect();
+    assert!(opens.len() >= 8, "the dashboard is presented through its entrance: {opens:?}");
+    assert!(opens[0].opacity < 0.8, "the dashboard rises in faded, not cut in: {opens:?}");
+    rt.click("dashboard-x");
+    assert_retained_exit(&mut rt, "dashboard-room", "dashboard close");
+    assert!(!rt.state.dashboard.open, "the close button shut the dashboard");
 }
 
 #[test]
