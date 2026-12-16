@@ -178,6 +178,17 @@ fn memory_tab_adds_edits_pins_forgets_undoes_and_saves_about_you() {
     rt.click("bot-tab-memory");
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("bot-memory-body")), "the Memory tab is drawn");
+    // The add field is a single-line control at the normal height, its kit box
+    // centred in the row — never a tall box with the text hugging the top.
+    {
+        let els = rt.elements();
+        let row = els.iter().find(|e| e.key.as_deref() == Some("bot-memory-new-rule-row")).expect("add row");
+        let field = els.iter().find(|e| e.key.as_deref() == Some("bot-memory-new-rule")).expect("add field");
+        assert!(row.rect[3] <= 37.0, "add row at control height: {:?}", row.rect);
+        let row_mid = row.rect[1] + row.rect[3] / 2.0;
+        let field_mid = field.rect[1] + field.rect[3] / 2.0;
+        assert!((row_mid - field_mid).abs() <= 3.0, "field centred in its row: row {:?} field {:?}", row.rect, field.rect);
+    }
 
     // Add a rule.
     rt.update(|s, _| s.bot_memory.drafts[0].text = "Ship small".into());

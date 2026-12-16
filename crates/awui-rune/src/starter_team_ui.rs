@@ -250,13 +250,15 @@ fn permission_input(s: &State, index: usize) -> El {
     let t = &s.theme;
     let role = s.starter.seats.get(index).map(|seat| role_name(&seat.role)).unwrap_or_default();
     let draft = &s.starter.permissions[index];
-    let mut input = rune_kit::TextInput::new(draft).plain().label(format!("Permission mode for {role}")).width(None).placeholder("Harness default".to_string())
+    // A single-line field at the normal control height, centred in its box (the
+    // kit box pinned to 36 pt, as the bot memory fields draw theirs).
+    let mut input = rune_kit::TextInput::new(draft).plain().label(format!("Permission mode for {role}")).width(None).height(36.0).placeholder("Harness default".to_string())
         .on_edit(move |s: &mut State| &mut s.starter.permissions[index]).build(&s.kit);
     input = input.key(format!("starter-permission-{index}"));
     col().key(format!("starter-permission-row-{index}")).w_full().gap(4.0)
         .child(text("Permission mode").font(theme::label()).color(t.muted))
         .child(text("The harness's own mode id, checked when the bot runs.").font(theme::label()).color(t.muted).wrap())
-        .child(row().w_full().min_h(36.0).px(10.0).radius(8.0).fill(t.hover()).border(1.0, t.hairline()).child(input))
+        .child(row().w_full().h(36.0).px(10.0).radius(8.0).center_y().fill(t.hover()).border(1.0, t.hairline()).child(input))
 }
 
 /// The starter-team dialog, or `None` while closed. The body carries the header's
