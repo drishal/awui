@@ -168,6 +168,9 @@ struct State {
     stopped: bool,
     /// The harness rejected a contend-while-running prompt before accepting a turn.
     rejected: bool,
+    /// The notice row a rejection wrote (its id and the harness's message), until the
+    /// adapter's own error notice for it arrives and words it instead of adding a second row.
+    rejection_notice: Option<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -2168,6 +2171,18 @@ impl Chat {
                     let Ok(mut state) = self.state.lock() else {
                         return;
                     };
+                    // The error notice that follows a rejection rewords the row the rejection wrote.
+                    if let Some((row_id, message)) = state.rejection_notice.take()
+                        && level == NoticeLevel::Error
+                        && text.contains(message.as_str())
+                        && let Some(row) = state.items.iter_mut().rev().find(|item| item.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                    {
+                        row["text"] = json!(text);
+                        let row = row.clone();
+                        drop(state);
+                        self.publish(json!({ "type": "item", "item": row }));
+                        return;
+                    }
                     state.next_item += 1;
                     item_id(&chat_id, state.next_item)
                 };
@@ -2205,13 +2220,19 @@ impl Chat {
                     {
                         state.items.pop();
                     }
+                    // The reason is written in the same step that makes the chat idle: a reader that
+                    // waits for idle (the headless CLI) must never see a quiet idle chat in between and
+                    // call the refused prompt a success. The adapter's own notice follows and rewords it.
+                    state.next_item += 1;
+                    let id = item_id(&chat_id, state.next_item);
+                    state.items.push(json!({ "kind": "notice", "id": id.clone(), "level": NoticeLevel::Error.as_str(), "text": message, "at": now_ms() }));
+                    state.rejection_notice = Some((id, message.clone()));
                     if !matches!(state.status, Status::Disposed | Status::Error) {
                         state.status = Status::Idle;
                         state.run_started_at = None;
                         state.rejected = true;
                     }
                 }
-                let _ = message;
                 self.publish(json!({ "type": "snapshot", "snapshot": self.snapshot() }));
                 self.publish(json!({ "type": "status", "status": "idle", "runStartedAt": Value::Null }));
             }
@@ -3128,6 +3149,7 @@ impl Chats {
                 quiet: false,
                 stopped: false,
                 rejected: false,
+                rejection_notice: None,
             }),
             log: Mutex::new(Log {
                 frames: std::collections::VecDeque::new(),
@@ -3504,6 +3526,30 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no normalizer decision landed");
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_prompt_is_never_idle_without_its_reason() {
+        let chats = Chats::new();
+        let chat = chats.create(&FakeAdapter::default(), workspace());
+        chat.mark_running();
+        chat.publish_orchestration_event(HarnessEvent::UserMessage { text: "hello".into(), image_count: None, images: Vec::new(), source: None, interjected: false });
+        chat.publish_orchestration_event(HarnessEvent::Rejected { message: "No API key found".into() });
+        // Between the rejection and the adapter's own notice, a reader waiting for idle already reads the reason.
+        assert_eq!(chat.status(), Status::Idle);
+        let notices = |chat: &Chat| chat.items().into_iter().filter(|item| item["kind"] == "notice").collect::<Vec<_>>();
+        let early = notices(&chat);
+        assert_eq!(early.len(), 1);
+        assert_eq!((early[0]["level"].as_str(), early[0]["text"].as_str()), (Some("error"), Some("No API key found")));
+        assert!(!chat.items().iter().any(|item| item["kind"] == "user"), "the refused prompt's row is taken back");
+        // The adapter's notice words the same row: one reason, not two.
+        chat.publish_orchestration_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: "Prompt rejected: No API key found".into() });
+        let after = notices(&chat);
+        assert_eq!(after.len(), 1);
+        assert_eq!((after[0]["id"].clone(), after[0]["text"].as_str()), (early[0]["id"].clone(), Some("Prompt rejected: No API key found")));
+        // A later, unrelated notice is its own row.
+        chat.publish_orchestration_event(HarnessEvent::Notice { level: NoticeLevel::Error, text: "No API key found".into() });
+        assert_eq!(notices(&chat).len(), 2);
     }
 
     #[tokio::test]
