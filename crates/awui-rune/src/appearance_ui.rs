@@ -82,7 +82,7 @@ fn scheme_entry(s: &State) -> Option<awui_client::ThemeEntry> {
 }
 
 /// The shared theme model gets an owned conversion of the wire entry; it never shares transport state.
-fn view_entries(list: &awui_client::ThemeList) -> Vec<awui_view::themes::ThemeEntry> {
+pub(crate) fn view_entries(list: &awui_client::ThemeList) -> Vec<awui_view::themes::ThemeEntry> {
     list.themes.iter().map(|entry| awui_view::themes::ThemeEntry {
         id: entry.id.clone(), name: entry.name.clone(), polarity: match entry.polarity { awui_client::ThemePolarity::Dark => awui_view::themes::Polarity::Dark, awui_client::ThemePolarity::Light => awui_view::themes::Polarity::Light },
         palette: entry.palette.clone(), vars: entry.vars.clone(), theme_color: entry.theme_color.clone(), fonts: awui_view::themes::ThemeFonts { sans: entry.fonts.sans.clone(), mono: entry.fonts.mono.clone() }, read_only: entry.read_only, problem: entry.problem.clone(),
@@ -99,6 +99,8 @@ fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
     let current = options.iter().find(|option| option.key == key).map(|option| option.label.clone()).unwrap_or_else(|| {
         if matches!(s.settings.draft.as_ref().and_then(|draft| draft.values.theme.as_ref()), Some(ThemeChoice::Base16)) { "theme.yml".into() } else { "System".into() }
     });
+    // The web's Select always reads "base16" for a library pick; the scheme's name is the row's hint.
+    let current = if matches!(s.settings.draft.as_ref().and_then(|draft| draft.values.theme.as_ref()), Some(ThemeChoice::Base16)) { "base16".to_string() } else { current };
     let options: Vec<SelectOption> = options.into_iter().map(|option| SelectOption::new(option.key, option.label)).collect();
     Select::options("theme-picker", &options)
         .current_label(Some(current))

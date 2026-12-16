@@ -374,6 +374,70 @@ pub fn swatch(s: &State, option: &awui_view::themes::ThemeOption) -> El {
     box_el
 }
 
+/// The web's `repeat(auto-fill, minmax(132px, 1fr))` for the scheme cards: as many 132 px
+/// tracks as fit with their 10 px gaps, then the free room shared evenly between them.
+pub(crate) fn scheme_grid(width: f32) -> (usize, f32) {
+    const MIN: f32 = 132.0;
+    const GAP: f32 = 10.0;
+    let cols = (((width + GAP) / (MIN + GAP)).floor() as usize).max(1);
+    let card = ((width - GAP * (cols - 1) as f32) / cols as f32).max(1.0);
+    (cols, card)
+}
+
+/// The card swatch (`ThemeSwatch` at `md`): the scheme as a miniature app, drawn from its own
+/// tokens — a sidebar, two text lines, the six status chips and a composer with an accent send.
+/// A broken scheme is the hatched face alone, never its palette. The whole preview is one
+/// [`Shape`], so every measure is a percentage of the card exactly as the web's CSS draws it.
+fn swatch_md(s: &State, entry: Option<&awui_client::ThemeEntry>, broken: bool, w: f32) -> El {
+    let t = &s.theme;
+    let h = (w * 9.0 / 16.0).round();
+    if broken {
+        let mut shape = rune::Shape::new().view_box(w, h).rect([0.0, 0.0, w, h], t.surface_2);
+        // The web's repeating 135° hatch: 6 px bands on a 12 px pitch, the two surfaces alternating.
+        let mut x = -h;
+        while x < w + h {
+            shape = shape.line([x, h], [x + h, 0.0], 6.0, rune::LineCap::Butt, t.surface);
+            x += 12.0;
+        }
+        return el().key("theme-swatch-broken").w(w).h(h).radius(8.0).border(1.0, t.hairline_strong()).clip_rounded(8.0).shape(shape);
+    }
+    let painted = entry.map_or_else(|| t.clone(), |entry| {
+        let base = view_entry_server_theme(&appearance_ui::view_entries(&ThemeList { themes: vec![entry.clone()], selected: None, writable: false, max: 0 })[0]);
+        let seed = match entry.polarity {
+            awui_client::ThemePolarity::Dark => Theme::dark(),
+            awui_client::ThemePolarity::Light => Theme::light(),
+        };
+        seed.with_server(&base)
+    });
+    let line = |shape: rune::Shape, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color| shape.rounded_rect([x, y, w, h], r, c);
+    let mut shape = rune::Shape::new().view_box(w, h).rect([0.0, 0.0, w, h], painted.bg);
+    // The sidebar: surface, three bars (the middle one accent), 9% top and 4% side padding.
+    let side_w = 0.28 * w;
+    shape = shape.rect([0.0, 0.0, side_w, h], painted.surface);
+    let bar_h = (0.06 * h).max(2.0);
+    for (i, ink) in [painted.text_2.alpha(0.55), painted.accent, painted.text_2.alpha(0.55)].into_iter().enumerate() {
+        shape = line(shape, 0.04 * w, 0.09 * w + i as f32 * (bar_h + 0.08 * h), side_w - 0.08 * w, bar_h, (bar_h / 2.0).min(2.0), ink);
+    }
+    // The two text lines and the six chips.
+    let main_x = side_w + 0.07 * w;
+    let main_w = w - side_w - 0.14 * w;
+    shape = line(shape, main_x, 0.09 * w, 0.82 * main_w, bar_h, (bar_h / 2.0).min(2.0), painted.text);
+    let y2 = 0.09 * w + bar_h + 0.07 * h;
+    shape = line(shape, main_x, y2, 0.56 * main_w, bar_h, (bar_h / 2.0).min(2.0), painted.text_2);
+    let chip_d = 0.125 * main_w;
+    let chips_y = y2 + bar_h + 0.07 * h;
+    for (i, ink) in [painted.danger, painted.warn, painted.ok, painted.info, painted.accent, painted.thinking].into_iter().enumerate() {
+        shape = shape.rounded_rect([main_x + i as f32 * (chip_d + 0.05 * main_w), chips_y, chip_d, chip_d], chip_d / 2.0, ink);
+    }
+    // The composer: surface-2 with the accent send at its right, bottom-aligned by margin-top:auto.
+    let input_h = 0.16 * h;
+    let input_y = h - 0.07 * w - input_h;
+    shape = line(shape, main_x, input_y, main_w, input_h, 3.0, painted.surface_2);
+    let send_d = 0.6 * input_h;
+    shape = shape.rounded_rect([main_x + main_w - 0.04 * main_w - send_d, input_y + (input_h - send_d) / 2.0, send_d, send_d], send_d / 2.0, painted.accent);
+    el().key("theme-swatch-md").w(w).h(h).radius(8.0).border(1.0, t.hairline_strong()).clip_rounded(8.0).shape(shape)
+}
+
 /// The frame loop's theme work: a finished menu save (apply or revert), a library write's
 /// answer, and the file dialogs a button press asked for.
 pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
@@ -731,10 +795,13 @@ pub fn library(s: &State) -> El {
     let busy = s.appearance.theme_lib_busy;
     let can_write = list.writable && s.settings.draft.as_ref().is_some_and(|draft| draft.editable());
     let full = list.max > 0 && list.themes.iter().filter(|entry| entry.id.is_some()).count() as u32 >= list.max;
-    let mut out = col().key("scheme-library").w_full().gap(6.0);
+    let mut out = col().key("scheme-library").w_full().gap(10.0);
     if list.themes.is_empty() {
         out = out.child(text("No schemes yet. Upload a base16 or base24 .yml, or make one.").font(theme::small()).color(t.muted).wrap());
     }
+    // The web's auto-fill card grid: the section's own width minus the card's two borders.
+    let (columns, card_w) = scheme_grid(crate::settings_ui::narrow_control_width() - 2.0);
+    let mut cards: Vec<El> = Vec::new();
     for entry in &list.themes {
         let key = awui_view::themes::scheme_key(entry.id.as_deref());
         let broken = entry.problem.as_ref().is_some_and(|problem| !problem.is_empty());
@@ -749,16 +816,9 @@ pub fn library(s: &State) -> El {
         } else {
             match entry.polarity { awui_client::ThemePolarity::Dark => "dark", awui_client::ThemePolarity::Light => "light" }.to_string()
         };
-        let mut swatches = row().key("scheme-chips").gap(3.0);
-        if broken {
-            // The broken swatch is the placeholder alone (web's hatched face), never its palette.
-            swatches = swatches.child(el().size(26.0, 16.0).radius(2.0).fill(t.surface_2));
-        }
-        for colour in ["base08", "base0A", "base0B", "base0C", "base0D", "base0E"].iter().filter_map(|chip| entry.palette.get(*chip)).filter_map(|value| rune::color::hex(value)).filter(|_| !broken) {
-            swatches = swatches.child(el().size(10.0, 16.0).radius(2.0).fill(colour));
-        }
         let id = entry.id.clone();
-        let pick = row().key(format!("scheme-{key}")).role("radio").label(name.clone()).checked(selected).focusable(!broken).w_full().min_h(38.0).px(12.0).py(6.0).gap(12.0).center_y().radius(8.0).border(1.0, if selected { t.accent } else { t.hairline() }).fill(if selected { t.active() } else { t.card() }).hover(if broken { t.card() } else { t.hover() });
+        // The whole tile is the radio (`theme-card-pick`): preview, name and note over the actions.
+        let pick = col().key(format!("scheme-{key}")).role("radio").label(name.clone()).checked(selected).focusable(!broken).w_full().px(6.0).pt(6.0).pb(4.0).gap(2.0);
         let pick = if broken {
             pick
         } else {
@@ -769,19 +829,18 @@ pub fn library(s: &State) -> El {
                 })
             })
         };
-        let mut row_el = pick
-            .child(swatches)
-            .child(text(name).font(theme::small()).color(if broken { t.muted } else { t.text }).truncate().grow(1.0).min_w(0.0));
-        if !crate::ui::narrow() {
-            row_el = row_el.child(text(note).font(theme::label()).color(if broken { t.danger } else { t.muted }));
-        }
+        let swatch = swatch_md(s, Some(entry), broken, (card_w - 12.0).max(24.0));
+        let pick = pick
+            .child(col().pb(2.0).child(swatch))
+            .child(text(name).font(rune::TextStyle::new(13.0, 500.0).lh(18.0)).color(if broken { t.muted } else { t.text }).truncate().min_w(0.0))
+            .child(text(note).font(rune::TextStyle::new(11.5, 400.0).lh(16.0)).color(if broken { t.danger } else { t.muted }).truncate().min_w(0.0));
         // Write actions (ThemeLibrary), in the web's order: Edit on an editable library file,
         // Duplicate and Export on every usable theme, Delete only on an editable file, never
         // on the theme in use. New, Duplicate and Edit open the theme editor.
         let entry = entry.clone();
-        let mut actions = row().key("scheme-actions").gap(2.0).center_y();
-        // Every row reserves all four action slots, filled or empty, so the buttons line up in
-        // the same columns on rows that carry only some of them, and a broken row keeps its
+        let mut actions = row().key("scheme-actions").px(4.0).pb(4.0).gap(2.0).center_y();
+        // Every card reserves all four action slots, filled or empty, so the buttons line up in
+        // the same columns on cards that carry only some of them, and a broken card keeps its
         // Delete in the Delete column.
         if !entry.read_only && entry.id.is_some() && !broken {
             let ed = entry.clone();
@@ -829,8 +888,26 @@ pub fn library(s: &State) -> El {
         } else {
             actions = actions.child(el().size(26.0, 26.0));
         }
-        row_el = row_el.child(actions);
-        out = out.child(row_el);
+        // The card: hairline and the r-md face; the chosen one carries the accent ring over the
+        // family's raised tint (the web's `is-chosen` 2 px ring and accent-10% face).
+        let face = if selected { theme::srgb_mix(t.accent, t.raised(), 0.10) } else { t.card() };
+        let card = col()
+            .key(format!("scheme-card-{key}"))
+            .w(card_w)
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .border(if selected { 2.0 } else { 1.0 }, if selected { t.accent } else { t.hairline() })
+            .fill(face)
+            .child(pick)
+            .child(actions);
+        cards.push(card);
+    }
+    for (row_index, row_cards) in cards.chunks(columns).enumerate() {
+        let mut grid_row = row().key(format!("scheme-grid-row-{row_index}")).w_full().gap(10.0);
+        for card in row_cards {
+            grid_row = grid_row.child(card.clone());
+        }
+        out = out.child(grid_row);
     }
     // The Upload bar (ThemeLibrary's): one action, then the library's own notes.
     let mut bar = row().key("scheme-upload-bar").gap(8.0).center_y();
@@ -859,4 +936,28 @@ pub fn library(s: &State) -> El {
         out = out.child(text(error.clone()).key("scheme-library-error").role("alert").font(theme::small()).color(t.danger).wrap());
     }
     out
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::scheme_grid;
+
+    #[test]
+    fn the_card_grid_is_the_webs_auto_fill() {
+        // The measured web grid at 1280x800: 5 columns of 160 in the 840 px library.
+        assert_eq!(scheme_grid(840.0), (5, 160.0));
+        // At 960x720 the library is 520 wide: 3 columns of 166.666...
+        let (cols, w) = scheme_grid(520.0);
+        assert_eq!(cols, 3);
+        assert!((w - (520.0 - 20.0) / 3.0).abs() < 0.001);
+        // At 641 the library is 201 wide: a single column, never squeezed below the window.
+        assert_eq!(scheme_grid(201.0), (1, 201.0));
+        // At 390 the phone library is 260 wide: one full-width card (the web's 260x234 tile).
+        assert_eq!(scheme_grid(260.0), (1, 260.0));
+        // Exactly two tracks fit at 274 (132 + 10 + 132), never three.
+        assert_eq!(scheme_grid(274.0).0, 2);
+        assert_eq!(scheme_grid(273.0).0, 1);
+        // An empty or degenerate pane still yields one card, not a division by zero.
+        assert_eq!(scheme_grid(0.0).0, 1);
+    }
 }

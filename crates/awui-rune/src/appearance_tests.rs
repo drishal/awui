@@ -136,6 +136,8 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
     rt.click_by_role("radio", "Ocean");
     rt.frame(0.1);
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.theme_scheme.as_deref(), Some("ocean"));
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "chat-text-scale".to_string()));
+    rt.frame(0.1);
     rt.click("chat-text-scale");
     rt.key(rune::KeyEvent { key: rune::Key::End, mods: rune::Mods::default() });
     for _ in 0..13 { rt.key(rune::KeyEvent { key: rune::Key::Left, mods: rune::Mods::default() }); }
@@ -248,7 +250,8 @@ fn the_390_pixel_sheet_stacks_choice_controls_and_keeps_their_labels() {
     let group = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("width")).expect("width choice");
     assert!(group.rect[2] > 190.0, "the choices use their row instead of covering its words: {group:?}");
     let trigger = rt.elements().into_iter().position(|e| e.key.as_deref() == Some("theme-picker-trigger")).expect("theme trigger");
-    assert!(rt.elements().into_iter().any(|e| e.parent == Some(trigger) && e.key.as_deref() == Some("value") && e.text.as_deref() == Some("Ocean")));
+    // The web's Select reads "base16" for a library pick; the scheme's name is the row's hint.
+    assert!(rt.elements().into_iter().any(|e| e.parent == Some(trigger) && e.key.as_deref() == Some("value") && e.text.as_deref() == Some("base16")));
     for element in rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| matches!(key, "width" | "density" | "sidebar") || key.ends_with("-head"))) {
         assert!(element.rect[0] >= 0.0 && element.rect[0] + element.rect[2] <= 390.0, "inside the sheet: {:?}", element.key);
     }

@@ -1076,6 +1076,8 @@ fn section(s: &State) -> El {
         .transition_opacity_motion(theme::ENTER, theme::LEAVE);
     body = body.child(text(name.to_string()).font(TextStyle::new(17.0, 600.0).lh(24.0)).color(t.text));
     match key {
+        // The web's Appearance form-note: what saving this section means on every device.
+        "look" => body = body.child(note(t, "Saved to config.yml for every device: it applies here at once, and on other devices at their next page load (atui at its next start).")),
         "network" => body = body.child(note(t, "Takes effect when the server restarts.")),
         "access" => body = body.child(note(t, "One per line. Takes effect when the server restarts.")),
         "invites" => body = body.child(note(t, "A limited sign-in can only do what its invitation names. Revoke to cut a session off at once.")),
