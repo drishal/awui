@@ -177,6 +177,8 @@ pub struct TeamState {
     pub sessions: Vec<ProjectSession>,
     pub harnesses: Vec<awui_client::HarnessStatus>,
     pub routines: Option<Vec<TeamRoutineInput>>,
+    /// Each bot's and room's pinned pages (`pinned_page_ui::team_rows`), read with this refresh.
+    pub pages: Vec<crate::pinned_page_ui::PinnedOwnerPages>,
     pub rooms_open: bool,
     pub archived_open: bool,
     /// The bot a row menu asked to show ("Open <bot> in Team"); its card carries the wash.
@@ -231,14 +233,16 @@ pub struct TeamRead {
     pub sessions: Vec<ProjectSession>,
     pub harnesses: Vec<awui_client::HarnessStatus>,
     pub routines: Option<Vec<TeamRoutineInput>>,
+    /// Each bot's and room's pinned pages, read beside the roster (`TeamPageList.tsx`).
+    pub pages: Vec<crate::pinned_page_ui::PinnedOwnerPages>,
     pub error: Option<String>,
 }
 
 pub fn read(base: &str) -> Result<TeamRead, String> {
     let client = awui_client::Client::new(base).map_err(|e| e.to_string())?;
     let sessions: SessionsOverview = crate::inbox::fetch(base)?;
-    let bots = client.bots().map_err(|e| e.to_string()).and_then(|values| values.into_iter().map(|value| serde_json::from_value(value).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>());
-    let rooms = client.rooms().map_err(|e| e.to_string()).and_then(|values| values.into_iter().map(|value| serde_json::from_value(value).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>());
+    let bots: Result<Vec<BotProfile>, String> = client.bots().map_err(|e| e.to_string()).and_then(|values| values.into_iter().map(|value| serde_json::from_value::<BotProfile>(value).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>());
+    let rooms: Result<Vec<RoomSummary>, String> = client.rooms().map_err(|e| e.to_string()).and_then(|values| values.into_iter().map(|value| serde_json::from_value::<RoomSummary>(value).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>());
     let harnesses = client.bootstrap().map(|boot| boot.harnesses).map_err(|e| e.to_string());
     let routine_values = client.routines().map(|value| value["routines"].as_array().cloned().unwrap_or_default()).map_err(|e| e.to_string());
     let mut errors = Vec::new();
@@ -253,12 +257,26 @@ pub fn read(base: &str) -> Result<TeamRead, String> {
         }
     }
     let error = errors.join(" · ");
+    // The pinned pages ride this read (`usePinnedPages`): one list per bot and per
+    // room, each keeping its own refusal rather than failing the whole roster.
+    let mut pages = Vec::new();
+    if let Ok(bots) = &bots {
+        for bot in bots.iter().filter(|bot| !bot.id.is_empty()) {
+            pages.push(crate::pinned_page_ui::read_owner(&client, "bot", &bot.id));
+        }
+    }
+    if let Ok(rooms) = &rooms {
+        for room in rooms {
+            pages.push(crate::pinned_page_ui::read_owner(&client, "room", &room.id));
+        }
+    }
     Ok(TeamRead {
         bots: bots.ok(),
         rooms: rooms.ok(),
         sessions: sessions.sessions,
         harnesses: harnesses.unwrap_or_default(),
         routines: Some(inputs),
+        pages,
         error: (!error.is_empty()).then_some(error),
     })
 }
@@ -279,6 +297,7 @@ impl TeamState {
         self.sessions = read.sessions;
         if !read.harnesses.is_empty() { self.harnesses = read.harnesses; }
         self.routines = read.routines;
+        self.pages = read.pages;
         self.error = read.error;
         self.loading = false;
         if self.rooms.as_ref().is_some_and(|rooms| !rooms.is_empty()) { self.rooms_open = true; }
@@ -295,7 +314,7 @@ impl TeamState {
             RoomSummary { id: "review".into(), name: "Design review".into(), lead_name: Some("Scout".into()), member_count: 2.0, status: "waiting".into(), pending_count: 1.0, last_activity_at: Some(2.0), ..Default::default() },
         ];
         let harnesses = [("pi","Pi"),("claude","Claude Code")].into_iter().map(|(id,name)| awui_client::HarnessStatus { id:id.into(),display_name:name.into(),available:true,capabilities:awui_client::HarnessCapabilities {supports_model_selection:true,supports_thinking_level:true,supports_permission_mode:true,supports_project_folders:true,..Default::default()},accent:"accent".into(),base_id:None,version:None,version_detail:None,reason:None,warnings:vec![],overrides:Default::default(),enabled:None,setup_command:None,icon:None }).collect();
-        TeamState { sidebar: true, bots: Some(bots), rooms: Some(rooms), harnesses, rooms_open: true, ..Default::default() }
+        TeamState { sidebar: true, bots: Some(bots), rooms: Some(rooms), harnesses, rooms_open: true, pages: crate::pinned_page_ui::sample_pages(), ..Default::default() }
     }
 }
 
@@ -355,6 +374,10 @@ pub fn sidebar(s: &State) -> El {
             let id = thread.session.id.clone();
             list = list.child(row().key(format!("thread-{}",thread.session.id)).w_full().pl(18.0).h(30.0).gap(6.0).center_y().role("button").label(format!("Open thread {}",thread.session.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| s.open_bot_thread(&id)).child(el().size(5.0,5.0).radius(2.5).fill(t.info)).child(text(thread.session.title.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(text(thread.harness_name.clone()).font(theme::label()).color(t.muted)));
         }
+        // The bot's pinned pages sit under its threads, before its routines (`BotPages`).
+        if !bot.deleted {
+            if let Some(rows) = crate::pinned_page_ui::team_rows(s, "bot", &bot.id) { list = list.child(rows); }
+        }
         for routine in &bot.routines {
             list = list.child(row().key(format!("team-routine-{}",routine.id)).w_full().pl(18.0).h(28.0).gap(6.0).center_y().role("button").label(format!("Routine {}",routine.name)).focusable(true).hover(t.hover()).on_press(|s: &mut State| crate::routines_ui::open(s)).child(icon("routine-icon",icons::CLOCK,12.0,t.muted)).child(text(routine.name.clone()).font(theme::label()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(text(routine.next_run_at.map_or_else(||"no further run".into(),|at|format!("next in {}",awui_view::words::format_span(at-crate::wall_ms())))).font(theme::label()).color(t.muted)));
         }
@@ -405,7 +428,12 @@ fn rooms_section(s: &State) -> El {
     if !open { return section; }
     let mut body = col().key("rooms-open").w_full().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
     if s.team.rooms.is_none() { body = body.child(text("Loading rooms…").font(theme::small()).color(t.muted).px(8.0).py(6.0)); }
-    for room in rooms.iter().filter(|room| !room.archived || s.team.archived_open) { body = body.child(room_row(s, room)); }
+    for room in rooms.iter().filter(|room| !room.archived || s.team.archived_open) {
+        // The room's pinned pages sit under its row (`RoomPageRows`).
+        let mut block = col().key(format!("room-block-{}", room.id)).w_full().child(room_row(s, room));
+        if let Some(rows) = crate::pinned_page_ui::team_rows(s, "room", &room.id) { block = block.child(rows); }
+        body = body.child(block);
+    }
     if archived > 0 {
         body = body.child(row().key("archived-rooms").w_full().h(32.0).px(8.0).gap(7.0).center_y().role("button").label(if s.team.archived_open { "Hide archived rooms".into() } else { format!("Show {archived} archived rooms") }).focusable(true).expanded(s.team.archived_open).hover(t.hover()).on_press(|s: &mut State| s.team.archived_open = !s.team.archived_open)
             .child(icon("archive-mark", icons::ARCHIVE, 13.0, t.muted)).child(text(if s.team.archived_open { "Hide archived rooms".into() } else { format!("{archived} archived") }).font(theme::label()).color(t.muted)));
