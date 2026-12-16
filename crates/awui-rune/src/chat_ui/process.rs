@@ -474,32 +474,80 @@ pub(super) fn chevron_zen(s: &State, fold: &str, open: bool, t: &Theme) -> El {
 /// (both on the same spring, in parallel), or the row's stack would pace this wrapper — a plain child
 /// of the row — at its streaming velocity cap and tall folds would crawl.
 pub(super) fn fold_body(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
-    fold_body_with(s, key, open, inset, contents)
+    fold_body_with(s, key, open, inset, false, None, contents)
 }
 
-fn fold_body_with(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, contents: impl FnOnce() -> El) -> El {
+/// [`fold_body`] for a disclosure that fills down (a thought, a notice): its moving edge is soft.
+/// `line` is a thought's folded preview against its body's first line (`[dx, dy, glyph height]`, preview less
+/// body): a pressed fold glides that line between the two (`Collapse.tsx`'s `from` and `anchor`).
+pub(super) fn fold_body_filled(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, line: Option<[f32; 3]>, contents: impl FnOnce() -> El) -> El {
+    fold_body_with(s, key, open, inset, true, line, contents)
+}
+
+fn fold_body_with(s: &State, key: &str, open: bool, inset: Option<(f32, f32, f32)>, fill: bool, line: Option<[f32; 3]>, contents: impl FnOnce() -> El) -> El {
     let driven = crate::fold_give::height(s, key);
     let shown = open || crate::fold_give::shutting(s, key);
+    // The line glide (motion.css's `is-from`): the body's first line starts on the preview's words in the head above
+    // and glides into place (or back), so the clip opens upward by the line's travel and its height, and the soft edge
+    // reaches up with it. A box pinned over the body reaches that far up and pads back down, so nothing moves in the
+    // layout; the press goes through to the head while it overlaps (the web's `pointer-events: none`). A thought keeps
+    // that box for its whole press (`line` is only given then), so its contents never change parent mid-glide.
+    let glide = line.zip(crate::fold_give::line_share(s, key)).filter(|_| shown && driven.is_some());
+    let rise = glide.map_or(0.0, |([_, dy, glyph], _)| ((-dy).max(0.0) + glyph).ceil());
+    let height = driven.unwrap_or(if open { f32::NAN } else { 0.0 });
     let mut body = col()
         .key(format!("{key}-body"))
         .w_full()
-        .clip_rounded(12.0)
-        .h(driven.unwrap_or(if open { f32::NAN } else { 0.0 }))
+        .h(height)
         .fold_glide(crate::fold_give::spring(s, open));
+    let mut reach = line.map(|_| {
+        let reach = col().key(format!("{key}-reach"));
+        if rise > 0.0 {
+            reach.pin(Some(0.0), Some(-rise), Some(0.0), Some(0.0)).pt(rise).clip_rounded(0.0)
+        } else {
+            reach.w_full()
+        }
+    });
+    if rise > 0.0 {
+        body = body.inert();
+    } else {
+        body = body.clip_rounded(12.0);
+    }
+    // A line furling back into its preview needs no fade: it is the one line still showing as the edge closes.
+    let fills = fill && !(glide.is_some() && !open);
+    if let (true, Some(h)) = (fills, driven) {
+        if let Some(edge) = crate::fold_give::fill(s, key, h + rise) {
+            match reach {
+                Some(r) if rise > 0.0 => reach = Some(r.mask_fade_y(0.0, edge)),
+                _ => body = body.mask_fade_y(0.0, edge),
+            }
+        }
+    }
     if shown {
         // No fade and no rise as it mounts: the web's body mounts at its open style, and the moving edge
         // is what uncovers it. Only a fold shut some other way lets its contents go on the quick exit.
-        let mut inner = col().key(crate::fold_give::unfurl_key(key)).w_full().gap(5.0)
-            .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
-            .transition_motion(rune::Spring::NONE, theme::LEAVE)
-            .transition_opacity_motion(rune::Spring::NONE, theme::LEAVE);
-        if let Some(y) = crate::fold_give::ride(s, key) {
-            inner = inner.offset(0.0, y).offset_motion(rune::Spring::NONE);
+        let mut inner = col().key(crate::fold_give::unfurl_key(key)).w_full().gap(5.0);
+        if let Some(([dx, dy, _], share)) = glide {
+            // The gliding line is the 10px ride's place: a line on its way to or from the preview never rides. It has no
+            // exit, so it goes as the body does (unmounted at 330 ms), in the frame the preview shows again in its place.
+            inner = inner.offset(dx * share, dy * share).offset_motion(rune::Spring::NONE);
+        } else {
+            inner = inner
+                .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+                .transition_motion(rune::Spring::NONE, theme::LEAVE)
+                .transition_opacity_motion(rune::Spring::NONE, theme::LEAVE);
+            if let Some(y) = crate::fold_give::ride(s, key) {
+                inner = inner.offset(0.0, y).offset_motion(rune::Spring::NONE);
+            }
         }
         if inset.is_none() {
             inner = inner.padding(10.0).pb(12.0);
         }
-        body = body.child(crate::fold_give::measured(inner.child(contents()), key));
+        let inner = crate::fold_give::measured(inner.child(contents()), key);
+        body = match reach {
+            Some(r) => body.child(r.child(inner)),
+            None => body.child(inner),
+        };
     } else if let Some((x, y, w)) = inset {
         body = body.child(el().w(w).h(y).pl(x));
     }
