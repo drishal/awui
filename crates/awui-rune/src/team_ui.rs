@@ -170,6 +170,12 @@ pub struct BotEditorState {
     pub harness_id: String,
     pub memory: bool,
     pub auto_worklog: bool,
+    /// Bots this one asks first, by id (the web's preferred delegates, at most 8).
+    pub preferred: Vec<String>,
+    /// Delete was pressed once and waits for its confirming press ("Delete?").
+    pub confirm_delete: bool,
+    /// The Memory tab is showing instead of the bot form.
+    pub tab_memory: bool,
     pub models: Option<Vec<(String, String)>>,
     pub error: Option<String>,
     pub busy: bool,
@@ -179,6 +185,8 @@ pub struct BotEditorState {
 pub enum BotReply {
     Models { seq: u64, value: Result<Vec<(String, String)>, String> },
     Saved { seq: u64, value: Result<serde_json::Value, String> },
+    Deleted { seq: u64, value: Result<(), String> },
+    StartedTask { seq: u64, value: Result<String, String> },
 }
 
 /// Everything one refresh reads; each optional list retains its last good value on a failed read.
@@ -251,7 +259,7 @@ impl TeamState {
             RoomSummary { id: "release".into(), name: "Release room".into(), lead_name: Some("Atlas".into()), member_count: 3.0, status: "running".into(), last_activity_at: Some(1.0), ..Default::default() },
             RoomSummary { id: "review".into(), name: "Design review".into(), lead_name: Some("Scout".into()), member_count: 2.0, status: "waiting".into(), pending_count: 1.0, last_activity_at: Some(2.0), ..Default::default() },
         ];
-        let harnesses = [("pi","Pi"),("claude","Claude Code")].into_iter().map(|(id,name)| awui_client::HarnessStatus { id:id.into(),display_name:name.into(),available:true,capabilities:awui_client::HarnessCapabilities {supports_model_selection:true,supports_thinking_level:true,supports_permission_mode:true,..Default::default()},accent:"accent".into(),base_id:None,version:None,version_detail:None,reason:None,warnings:vec![],overrides:Default::default(),enabled:None,setup_command:None,icon:None }).collect();
+        let harnesses = [("pi","Pi"),("claude","Claude Code")].into_iter().map(|(id,name)| awui_client::HarnessStatus { id:id.into(),display_name:name.into(),available:true,capabilities:awui_client::HarnessCapabilities {supports_model_selection:true,supports_thinking_level:true,supports_permission_mode:true,supports_project_folders:true,..Default::default()},accent:"accent".into(),base_id:None,version:None,version_detail:None,reason:None,warnings:vec![],overrides:Default::default(),enabled:None,setup_command:None,icon:None }).collect();
         TeamState { sidebar: true, bots: Some(bots), rooms: Some(rooms), harnesses, rooms_open: true, ..Default::default() }
     }
 }
@@ -296,11 +304,18 @@ pub fn sidebar(s: &State) -> El {
     list = list.child(bots_head);
     for bot in &model.bots {
         let detail = bot.capability.clone().unwrap_or_else(|| "Named agent".into());
-        list = list.child(col().key(format!("team-bot-{}", bot.id)).w_full().px(8.0).py(5.0).gap(2.0).radius(8.0).fill(if s.team.focus_bot.as_deref() == Some(bot.id.as_str()) { t.active() } else { rune::Color::TRANSPARENT })
+        let mut card = col().key(format!("team-bot-{}", bot.id)).w_full().px(8.0).py(5.0).gap(2.0).radius(8.0).fill(if s.team.focus_bot.as_deref() == Some(bot.id.as_str()) { t.active() } else { rune::Color::TRANSPARENT })
             .child(row().w_full().gap(6.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.accent)).child(text(bot.name.clone()).font(theme::row_title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(text(bot.role.clone().unwrap_or_default()).font(theme::label()).color(t.muted).truncate()))
             .child(text(detail).font(theme::label()).color(t.muted).truncate().pl(12.0))
-            .child(text(format!("{} · {}", bot.model.as_deref().map(awui_view::team::short_model).unwrap_or_else(|| "Harness default".into()), bot.spend)).font(theme::label()).color(t.muted).truncate().pl(12.0))
-            .child(row().w_full().pl(12.0).h(28.0).gap(6.0).center_y().role("button").label(format!("Edit {}",bot.name)).focusable(true).hover(t.hover()).on_press({let id=bot.id.clone();move |s: &mut State| crate::team_ui::open_bot_editor(s,Some(&id))}).child(icon("edit-bot",icons::EDIT,12.0,t.muted)).child(text("Edit bot").font(theme::label()).color(t.text_2))));
+            .child(text(format!("{} · {}", bot.model.as_deref().map(awui_view::team::short_model).unwrap_or_else(|| "Harness default".into()), bot.spend)).font(theme::label()).color(t.muted).truncate().pl(12.0));
+        // The card's one action, under the words: start a task as this bot (nothing
+        // for the deleted group, which has no profile to start).
+        if !bot.deleted && !bot.id.is_empty() {
+            let task_id = bot.id.clone();
+            card = card.child(row().key(format!("team-bot-start-{}",bot.id)).w_full().pl(12.0).h(28.0).gap(6.0).center_y().role("button").label(format!("Start a task with {}",bot.name)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| crate::team_ui::start_bot_task(s,&task_id)).child(icon("start-task-plus",icons::PLUS,11.0,t.muted)).child(text("Start a task").font(theme::label()).color(t.text_2)));
+        }
+        card = card.child(row().w_full().pl(12.0).h(28.0).gap(6.0).center_y().role("button").label(format!("Edit {}",bot.name)).focusable(true).hover(t.hover()).on_press({let id=bot.id.clone();move |s: &mut State| crate::team_ui::open_bot_editor(s,Some(&id))}).child(icon("edit-bot",icons::EDIT,12.0,t.muted)).child(text("Edit bot").font(theme::label()).color(t.text_2)));
+        list = list.child(card);
         for thread in &bot.threads {
             let id = thread.session.id.clone();
             list = list.child(row().key(format!("thread-{}",thread.session.id)).w_full().pl(18.0).h(30.0).gap(6.0).center_y().role("button").label(format!("Open thread {}",thread.session.title)).focusable(true).hover(t.hover()).on_press(move |s: &mut State| s.open_bot_thread(&id)).child(el().size(5.0,5.0).radius(2.5).fill(t.info)).child(text(thread.session.title.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(text(thread.harness_name.clone()).font(theme::label()).color(t.muted)));
@@ -308,6 +323,24 @@ pub fn sidebar(s: &State) -> El {
         for routine in &bot.routines {
             list = list.child(row().key(format!("team-routine-{}",routine.id)).w_full().pl(18.0).h(28.0).gap(6.0).center_y().role("button").label(format!("Routine {}",routine.name)).focusable(true).hover(t.hover()).on_press(|s: &mut State| crate::routines_ui::open(s)).child(icon("routine-icon",icons::CLOCK,12.0,t.muted)).child(text(routine.name.clone()).font(theme::label()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(text(routine.next_run_at.map_or_else(||"no further run".into(),|at|format!("next in {}",awui_view::words::format_span(at-crate::wall_ms())))).font(theme::label()).color(t.muted)));
         }
+    }
+    if s.team.bots.as_ref().is_some_and(|bots| bots.is_empty()) {
+        // The empty Team view's two ways in (`TeamList.tsx`): the one-step starter
+        // team, or a bot of your own. The awui note says why no chief can start here.
+        let awui = s.team.harnesses.iter().find(|harness| harness.id == "awui");
+        let mut empty = col().key("team-empty").w_full().px(8.0).py(8.0).gap(8.0)
+            .child(text("Bots are named agents on any of your harnesses. Bots on the Awui harness only read; bots on coding harnesses can edit.").font(theme::small()).color(t.muted).wrap());
+        if awui.is_none() || awui.is_some_and(|harness| !harness.available) {
+            let note = match awui {
+                None => "The Awui harness is not installed, so no chief of staff can run here. Set it up in Settings → Awui.".to_string(),
+                Some(harness) => format!("The Awui harness has no usable model here ({}), so no chief of staff can run. Set it up in Settings → Awui.", harness.reason.as_deref().unwrap_or("unavailable")),
+            };
+            empty = empty.child(text(note).font(theme::small()).color(t.muted).wrap());
+        }
+        empty = empty.child(row().key("team-empty-actions").w_full().gap(8.0).center_y()
+            .child(crate::github_ui::button(s, "team-starter", "Set up a starter team", rune_kit::ButtonVariant::Ghost, |s: &mut State| crate::starter_team_ui::open(s)))
+            .child(crate::github_ui::button(s, "team-empty-new-bot", "New bot", rune_kit::ButtonVariant::Ghost, |s: &mut State| crate::team_ui::open_bot_editor(s, None))));
+        list = list.child(empty);
     }
     if s.team.bots.is_none() { list = list.child(text("Loading bots…").font(theme::small()).color(t.muted).px(8.0).py(6.0)); }
     list = list.child(rooms_section(s));
@@ -386,6 +419,9 @@ pub fn open_bot_editor(s: &mut State, id: Option<&str>) {
         harness_id: harness,
         memory: profile.as_ref().and_then(|bot| bot.memory_enabled).unwrap_or(true),
         auto_worklog: profile.as_ref().and_then(|bot| bot.extra.get("autoAcceptWorklog")).and_then(|v| v.as_bool()).unwrap_or(false),
+        preferred: profile.as_ref().and_then(|bot| bot.extra.get("preferredBotIds")).and_then(|v| v.as_array()).map_or_else(Vec::new, |ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect()),
+        confirm_delete: false,
+        tab_memory: false,
         models: None,
         error: None,
         busy: false,
@@ -393,6 +429,8 @@ pub fn open_bot_editor(s: &mut State, id: Option<&str>) {
     };
     // The opening sequence increments before its catalog read; another click supersedes that reply.
     load_bot_models(s);
+    // An existing bot's Memory tab reads its rows at once, so the tab is warm when opened.
+    if let Some(id) = s.team.editor.id.clone() { crate::bot_memory_ui::open(s, &id); }
 
 }
 fn load_bot_models(s: &mut State) {
@@ -443,6 +481,7 @@ pub fn save_bot(s: &mut State) {
         "permissionMode": (!draft.permission.text.trim().is_empty()).then_some(draft.permission.text.trim()),
         "memoryEnabled": draft.memory,
         "autoAcceptWorklog": draft.auto_worklog,
+        "preferredBotIds": draft.preferred.iter().filter(|id| Some(*id) != draft.id.as_ref() && s.team.bots.as_ref().is_some_and(|bots| bots.iter().any(|bot| &bot.id == *id))).take(8).cloned().collect::<Vec<_>>(),
         "tone": if draft.tone.is_empty() { "plain" } else { &draft.tone },
         "maxCost": (!cost.is_empty()).then(|| cost.parse::<f64>().unwrap_or(0.0)),
         "maxInvocations": (!runs.is_empty()).then(|| runs.parse::<u64>().unwrap_or(0)),
@@ -481,8 +520,137 @@ pub fn apply_bot_reply(s: &mut State, reply: BotReply) {
                 Err(error) => s.team.editor.error = Some(error),
             }
         }
+        BotReply::Deleted { seq, value } if seq == s.team.editor.seq => {
+            s.team.editor.busy = false;
+            match value {
+                Ok(()) => {
+                    if let (Some(id), Some(bots)) = (s.team.editor.id.clone(), s.team.bots.as_mut()) { bots.retain(|bot| bot.id != id); }
+                    s.team.editor.open = false;
+                    s.team.editor.confirm_delete = false;
+                    refresh(s);
+                }
+                Err(error) => s.team.editor.error = Some(error),
+            }
+        }
+        BotReply::StartedTask { seq, value } if seq == s.team.editor.seq => {
+            s.team.editor.busy = false;
+            match value {
+                Ok(chat) => {
+                    let base = s.base.clone().unwrap_or_default();
+                    match crate::session::Session::open(&base, &chat) {
+                        Ok(opened) => {
+                            s.team.sidebar = false;
+                            s.adopt_native_session(opened);
+                            s.draft = TextEdit::new("");
+                            s.draft.focused = true;
+                        }
+                        Err(error) => { let now = s.now; s.toasts.push("bot-task-open-failed", &format!("Could not open the bot task: {error}"), crate::toasts::Kind::Danger, now); }
+                    }
+                }
+                Err(error) => { let now = s.now; s.toasts.push("bot-task-failed", &error, crate::toasts::Kind::Danger, now); }
+            }
+        }
         _ => {}
     }
+}
+
+/// Toggle one preferred delegate. At most eight may be picked, as the schema caps them.
+pub fn toggle_preferred(s: &mut State, id: &str) {
+    let preferred = &mut s.team.editor.preferred;
+    if let Some(at) = preferred.iter().position(|picked| picked == id) {
+        preferred.remove(at);
+    } else if preferred.len() < 8 {
+        preferred.push(id.to_string());
+    }
+}
+
+/// Start a task as this bot (`TeamList.tsx`'s card action, `App.tsx`'s startBotTask):
+/// its harness becomes the scope, its project is resolved from what this device
+/// knows (or opened from a recent folder), and the chat opens ready to type in.
+/// With no known project at all, the start screen's folder picker decides and the
+/// bot rides the first send (`start.bot`).
+pub fn start_bot_task(s: &mut State, bot_id: &str) {
+    let Some(bot) = s.team.bots.as_ref().and_then(|bots| bots.iter().find(|bot| bot.id == bot_id)).cloned() else { return };
+    let harness_id = bot.harness_id.clone().unwrap_or_default();
+    let harness = s.team.harnesses.iter().find(|harness| harness.id == harness_id).cloned();
+    if let Some(harness) = &harness {
+        if !harness.available {
+            let now = s.now;
+            let reason = harness.reason.as_deref().map(|reason| format!(": {reason}")).unwrap_or_default();
+            s.toasts.push("bot-task-unavailable", &format!("{} is not available{reason}", harness.display_name), crate::toasts::Kind::Danger, now);
+            return;
+        }
+    }
+    let project_scoped = harness.as_ref().is_none_or(|harness| harness.capabilities.supports_project_folders);
+    let used_workspace = s.team.sessions.iter().find(|session| session.harness_id == harness_id).and_then(|session| {
+        s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.id.clone())
+    });
+    let known_workspace = used_workspace
+        .or_else(|| s.start.workspace.as_ref().map(|workspace| workspace.id.clone()))
+        .or_else(|| s.session.as_ref().and_then(|session| session.value.pointer("/workspace/id")).and_then(|id| id.as_str()).map(str::to_string))
+        .or_else(|| s.sessions.workspaces.first().map(|workspace| workspace.id.clone()));
+    let recent = s.folders.recent.first().cloned().or_else(|| s.prefs.recent_workspaces().into_iter().next());
+    let Some(base) = s.base.clone() else {
+        // A fixture has no server to open a chat on; the start screen still names the bot.
+        s.show_start();
+        s.nav.harness = harness_id.clone();
+        s.start.harness = harness_id;
+        s.start.bot = Some(bot_id.to_string());
+        s.draft.focused = true;
+        return;
+    };
+    if known_workspace.is_none() && recent.is_none() && project_scoped {
+        // Nothing known to start in: the folder picker decides, and the bot's task follows its answer.
+        s.show_start();
+        s.nav.harness = harness_id.clone();
+        s.start.harness = harness_id;
+        s.start.bot = Some(bot_id.to_string());
+        crate::workspace_ui::open(s);
+        return;
+    }
+    s.team.editor.seq = s.team.editor.seq.wrapping_add(1);
+    let seq = s.team.editor.seq;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.bot_rx = Some(rx);
+    let bot_id = bot_id.to_string();
+    std::thread::spawn(move || {
+        let value = (|| {
+            let client = awui_client::Client::new(&base).map_err(|e| e.to_string())?;
+            let workspace_id = if !project_scoped {
+                let boot = client.bootstrap().map_err(|e| e.to_string())?;
+                client.open_workspace(&boot.home).map_err(|e| e.to_string())?.id
+            } else if let Some(id) = known_workspace {
+                id
+            } else if let Some(path) = recent {
+                client.open_workspace(&path).map_err(|e| e.to_string())?.id
+            } else {
+                return Err("The Awui harness has no home folder to start a task in".to_string());
+            };
+            let body = serde_json::json!({"harnessId": harness_id, "workspaceId": workspace_id, "botId": bot_id});
+            let chat = client.create_chat_with_key(&body, None).map_err(|e| e.to_string())?;
+            Ok(chat.chat_id)
+        })();
+        let _ = tx.send(BotReply::StartedTask { seq, value });
+    });
+}
+
+/// Delete this bot, after its confirming press. A bot a routine still runs as is
+/// refused by the server with the routine's name; that refusal stays in the form.
+pub fn delete_bot(s: &mut State) {
+    if !s.team.editor.confirm_delete {
+        s.team.editor.confirm_delete = true;
+        return;
+    }
+    if s.team.editor.busy { return; }
+    let (Some(base), Some(id)) = (s.base.clone(), s.team.editor.id.clone()) else { s.team.editor.error = Some("This fixture is read-only.".into()); return };
+    let seq = s.team.editor.seq;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.bot_rx = Some(rx);
+    s.team.editor.busy = true;
+    std::thread::spawn(move || {
+        let value = awui_client::Client::new(&base).map_err(|e| e.to_string()).and_then(|client| client.delete_bot(&id).map_err(|e| e.to_string())).map(|_| ());
+        let _ = tx.send(BotReply::Deleted { seq, value });
+    });
 }
 
 /// Label, description and input: Settings' form-card proportions, scaled to this dialog.
@@ -498,7 +666,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let draft = &s.team.editor;
     let existing = draft.id.is_some();
     let name = s.team.bots.as_ref().and_then(|bots| bots.iter().find(|bot| Some(&bot.id) == draft.id.as_ref()).map(|bot| bot.name.clone())).unwrap_or_default();
-    let mut form = col().key("bot-form").w_full().px(18.0).pb(16.0).gap(12.0);
+    let mut form = col().key("bot-form").w_full().px(18.0).pt(12.0).pb(16.0).gap(12.0);
     form = form.child(field(s,"name","Name","reviewer",&draft.name, |draft| &mut draft.name, false));
     if !existing {
         let mut harnesses = row().key("bot-harnesses").w_full().gap(6.0).items_center();
@@ -530,6 +698,22 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     if s.team.harnesses.iter().find(|harness| harness.id == draft.harness_id).is_some_and(|harness| harness.capabilities.supports_permission_mode) {
         form = form.child(field(s,"permission","Permission mode","Harness default",&draft.permission, |draft| &mut draft.permission, false));
     }
+    // Preferred delegates: bots this one asks first. A read-only bot is left out:
+    // it cannot host a delegated child, so it is not offered at all.
+    let delegable: Vec<&BotProfile> = s.team.bots.as_ref().map_or_else(Vec::new, |bots| bots.iter().filter(|bot| Some(&bot.id) != draft.id.as_ref() && !s.team.harnesses.iter().find(|harness| harness.id == bot.harness_id.as_deref().unwrap_or_default()).is_some_and(|harness| harness.capabilities.read_only_harness)).collect());
+    if !delegable.is_empty() {
+        let mut delegates = col().key("bot-preferred").w_full().gap(4.0)
+            .child(text("Preferred delegates").font(theme::label()).color(t.muted))
+            .child(text("Bots this one asks first. list_profiles names them first, marked preferred (at most 8). A read-only bot is left out: it cannot host a delegated child.").font(theme::label()).color(t.muted).wrap());
+        for bot in delegable {
+            let picked = draft.preferred.iter().any(|id| id == &bot.id);
+            let id = bot.id.clone();
+            delegates = delegates.child(row().key(format!("bot-preferred-{}", bot.id)).w_full().min_h(32.0).px(10.0).gap(10.0).radius(8.0).center_y().role("checkbox").label(format!("Preferred delegate {}", bot.name)).checked(picked).focusable(true).hover(t.hover()).fill(if picked { t.accent.alpha(0.10) } else { Color::TRANSPARENT }).on_press(move |s: &mut State| toggle_preferred(s, &id))
+                .child(el().size(15.0, 15.0).radius(4.0).border(1.0, if picked { t.accent } else { t.hairline_strong() }).center().child(if picked { el().size(7.0, 7.0).radius(2.0).fill(t.accent) } else { el() }))
+                .child(text(bot.name.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0)));
+        }
+        form = form.child(delegates);
+    }
     form = form.child(row().w_full().gap(12.0).center_y().child(text("Inject memory with every message").font(theme::small()).color(t.text).grow(1.0).min_w(0.0)).child(crate::controls::switch(s, "bot-memory".into(), draft.memory, "Inject memory with every message", |s: &mut State| s.team.editor.memory = !s.team.editor.memory)));
     form = form.child(row().w_full().gap(12.0).center_y().child(text("Auto-accept work-log lines").font(theme::small()).color(t.text).grow(1.0).min_w(0.0)).child(crate::controls::switch(s, "bot-worklog".into(), draft.auto_worklog, "Auto-accept work-log lines", |s: &mut State| s.team.editor.auto_worklog = !s.team.editor.auto_worklog)));
     let mut accents = row().w_full().gap(10.0).center_y().child(text("Accent").font(theme::label()).color(t.muted));
@@ -539,10 +723,38 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     form = form.child(accents);
     form = form.child(row().w_full().gap(10.0).child(field(s,"cost","Daily dollar cap","No cap",&draft.max_cost, |draft| &mut draft.max_cost, false).grow(1.0).min_w(0.0)).child(field(s,"runs","Daily runs cap","No cap",&draft.max_invocations, |draft| &mut draft.max_invocations, false).grow(1.0).min_w(0.0)));
     if let Some(error) = &draft.error { form = form.child(text(error.clone()).font(theme::small()).color(t.danger).wrap()); }
-    form = form.child(row().w_full().gap(8.0).child(el().grow(1.0)).child(crate::github_ui::button(s,"bot-cancel","Cancel",rune_kit::ButtonVariant::Ghost,|s: &mut State| s.team.editor.open = false)).child(crate::github_ui::button(s,"bot-save",if draft.busy {"Saving"} else {"Save bot"},rune_kit::ButtonVariant::Contrast,save_bot).opacity(if draft.name.text.trim().is_empty() || draft.busy {0.45} else {1.0})));
+    let mut actions = row().key("bot-actions").w_full().gap(8.0).center_y();
+    if existing {
+        // The web's ConfirmButton: `Delete <bot>`, then `Delete?` on the confirming press.
+        let delete_label = if draft.confirm_delete { "Delete?".to_string() } else { format!("Delete {name}") };
+        actions = actions.child(crate::github_ui::button(s, "bot-delete", &delete_label, rune_kit::ButtonVariant::Ghost, delete_bot));
+        if draft.confirm_delete {
+            actions = actions.child(crate::github_ui::button(s, "bot-delete-keep", "Keep bot", rune_kit::ButtonVariant::Ghost, |s: &mut State| s.team.editor.confirm_delete = false));
+        }
+    }
+    actions = actions.child(el().grow(1.0))
+        .child(crate::github_ui::button(s,"bot-cancel","Cancel",rune_kit::ButtonVariant::Ghost,|s: &mut State| s.team.editor.open = false))
+        .child(crate::github_ui::button(s,"bot-save",if draft.busy {"Saving"} else {"Save bot"},rune_kit::ButtonVariant::Contrast,save_bot).opacity(if draft.name.text.trim().is_empty() || draft.busy {0.45} else {1.0}));
+    form = form.child(actions);
+    // Bot / Memory tabs under the header; a new bot has no memory rows to show yet.
+    let tab_row = if existing {
+        let tab = |key: &str, label: &str, selected: bool, memory_tab: bool| {
+            row().key(format!("bot-tab-{key}")).h(32.0).px(12.0).radius(8.0).center_y().role("tab").label(label.to_string()).checked(selected).focusable(true).fill(if selected { t.accent.alpha(0.14) } else { Color::TRANSPARENT }).hover(t.hover()).on_press(move |s: &mut State| s.team.editor.tab_memory = memory_tab)
+                .child(text(label.to_string()).font(theme::label()).color(if selected { t.accent } else { t.text_2 }))
+        };
+        row().key("bot-editor-tabs").w_full().px(18.0).pt(12.0).gap(6.0).center_y()
+            .child(tab("bot", "Bot", !draft.tab_memory, false))
+            .child(tab("memory", "Memory", draft.tab_memory, true))
+    } else { row().key("bot-editor-tabs").w_full() };
+    // The Memory body carries the form's own insets (18 px sides, 12 px top, 16 px
+    // bottom): nothing sits flush under the header or on the card's edge.
+    let scroll_body = if draft.tab_memory && existing {
+        col().key("bot-memory-tab").w_full().px(18.0).pt(12.0).pb(16.0).child(crate::bot_memory_ui::body(s))
+    } else { form };
     let room = col().key("bot-editor").w((window.0-64.0).clamp(340.0,660.0)).max_h(window.1-64.0).radius(16.0).clip_rounded(16.0).fill(t.card()).border(1.0,t.hairline_strong()).shadow(16.0,48.0,Color::p3(0.0,0.0,0.0).alpha(0.45)).on_escape(|s: &mut State,_tx: &mut rune::Tx| s.team.editor.open = false).transition(Transition::scale(0.98).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM,theme::LEAVE)
         .child(row().key("bot-editor-head").w_full().h(52.0).px(18.0).gap(8.0).center_y().child(text(if existing {format!("Edit {name}")} else {"New bot".into()}).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(icon_button("bot-close",icons::X,"Close bot editor",t.muted,t).on_press(|s: &mut State| s.team.editor.open = false)))
-        .child(col().key("bot-editor-scroll").w_full().max_h((window.1-116.0).max(180.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(form));
+        .child(tab_row)
+        .child(col().key("bot-editor-scroll").w_full().max_h((window.1-116.0).max(180.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(scroll_body));
     col().key("bot-editor-scrim").absolute(0.0,0.0).w(window.0).h(window.1).center().fill(Color::p3(0.0,0.0,0.0).alpha(0.30)).on_press(|s: &mut State| s.team.editor.open = false).child(room)
 }
 

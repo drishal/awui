@@ -18,6 +18,8 @@ mod queue_ui;
 mod mention_ui;
 mod prompt_ui;
 mod guest_ui;
+mod bot_memory_ui;
+mod starter_team_ui;
 mod attachment_drafts;
 mod stash_ui;
 mod chain_ui;
@@ -36,6 +38,8 @@ mod keys_tests;
 mod dialogs_a_tests;
 #[cfg(test)]
 mod guest_share_tests;
+#[cfg(test)]
+mod bot_team_tests;
 #[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
@@ -750,6 +754,10 @@ struct State {
     prompts: prompt_ui::PromptState,
     /// The "Share as guest link" dialog (`guest_ui.rs`), from the header More menu.
     guest_share: guest_ui::GuestShare,
+    /// The open bot editor's Memory tab (`bot_memory_ui.rs`).
+    bot_memory: bot_memory_ui::BotMemoryState,
+    /// The "Set up a starter team" dialog (`starter_team_ui.rs`).
+    starter: starter_team_ui::StarterTeamState,
     /// Per-chat staged attachments remembered across tab switches (`attachment_drafts.rs`).
     attachment_drafts: attachment_drafts::AttachmentDrafts,
     worktree_rx: Option<std::sync::mpsc::Receiver<worktree_ui::Reply>>,
@@ -1024,6 +1032,8 @@ impl State {
             worktree: worktree_ui::WorktreeState::default(),
             prompts: prompt_ui::PromptState::default(),
             guest_share: guest_ui::GuestShare::default(),
+            bot_memory: bot_memory_ui::BotMemoryState::default(),
+            starter: starter_team_ui::StarterTeamState::default(),
             attachment_drafts: attachment_drafts::AttachmentDrafts::default(),
             worktree_rx: None,
             project_icon: project_icon_ui::ProjectIconState::default(),
@@ -3276,6 +3286,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= prompt_ui::poll(s, tx);
     // The guest link dialog's reads and releases land here (guest_ui.rs).
     changed |= guest_ui::poll(s, tx);
+    // The bot editor Memory tab's reads and row operations land here (bot_memory_ui.rs).
+    changed |= bot_memory_ui::poll(s, tx);
+    // The starter team's model reads and creation land here (starter_team_ui.rs).
+    changed |= starter_team_ui::poll(s, tx);
     changed |= agent_transcript_ui::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     s.request_data();
