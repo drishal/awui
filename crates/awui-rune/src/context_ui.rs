@@ -433,7 +433,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
             .key(format!("ctx-{id}-chev"))
             .size(14.0, 14.0)
             .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-            .motion(theme::SPRING)
+            .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
             .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted)),
     );
     let mut card = col()
@@ -445,18 +445,28 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         .border(1.0, t.hairline())
         .growth(GrowthSpec::default())
         .child(head);
+    // The fold body stays mounted while shut at zero height (chat_ui's `fold_body`, so
+    // both folds glide the same way): opening grows it on the spring, closing glides
+    // back down on the shut curve with the contents retained and clipped by the card,
+    // instead of the card snapping shut under a fading body.
+    let mut body = col()
+        .key(format!("ctx-{id}-body"))
+        .w_full()
+        .clip_rounded(12.0)
+        .h(if open { f32::NAN } else { 0.0 })
+        .fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
     if open {
-        card = card.child(
+        body = body.child(
             col()
-                .key(format!("ctx-{id}-body"))
                 .w_full()
-                .transition(Transition::opacity())
+                .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
                 .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+                .transition_opacity_motion(theme::ENTER, theme::LEAVE)
                 .child(hairline(t))
                 .child(rows),
         );
     }
-    card
+    card.child(body)
 }
 
 /// The rows' column inside a card's body: 3 px in, 2 px apart.

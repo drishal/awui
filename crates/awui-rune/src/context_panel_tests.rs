@@ -15,10 +15,10 @@ fn drawn(elements: &[rune::ElementInfo], key: &str) -> bool {
     elements.iter().any(|e| e.key.as_deref() == Some(key))
 }
 
-/// Drawn and not on its way out: a folding card's body stays mounted through its exit
-/// animation, so "folded" means no live body element.
+/// A folding card's body wrapper stays mounted while shut at zero height (so the fold
+/// glides both ways), so "open" means a non-zero body height, not mere presence.
 fn body_open(elements: &[rune::ElementInfo], key: &str) -> bool {
-    elements.iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    elements.iter().any(|e| e.key.as_deref() == Some(key) && e.rect[3] > 1.0)
 }
 
 fn texts(elements: &[rune::ElementInfo]) -> Vec<&str> {
@@ -57,18 +57,22 @@ fn sync(rt: &mut Runtime<State>) {
     rt.update(|s, _| crate::context_ui::sync_autopen(s));
     rt.frame(0.0);
     rt.frame(0.0);
+    // A fold glides on its spring from the height it had: let it land before reading height.
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
 }
 
 #[test]
 fn agents_start_folded_and_a_saved_fold_opens_them() {
     let mut rt = panel(state_with(&agent_record("done")));
     assert!(drawn(&rt.elements(), "ctx-agents-head"), "the agents card stands");
-    assert!(!drawn(&rt.elements(), "ctx-agents-body"), "agents start folded (web DEFAULT_OPEN)");
+    assert!(!body_open(&rt.elements(), "ctx-agents-body"), "agents start folded (web DEFAULT_OPEN)");
 
     let mut saved = state_with(&agent_record("done"));
     saved.prefs.set_value("context.folds", serde_json::json!({"agents": true}));
     let mut rt = panel(saved);
-    assert!(drawn(&rt.elements(), "ctx-agents-body"), "a saved open fold wins over the default");
+    assert!(body_open(&rt.elements(), "ctx-agents-body"), "a saved open fold wins over the default");
 }
 
 #[test]
@@ -79,7 +83,9 @@ fn a_running_agent_opens_the_agents_card_once_and_a_saved_close_blocks_it() {
     assert!(body_open(&rt.elements(), "ctx-agents-body"), "live work auto-opens the card once");
     // The person's fold then holds, and is saved whole.
     rt.click("ctx-agents-head");
-    rt.frame(0.0);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(!body_open(&rt.elements(), "ctx-agents-body"), "the person's fold closes it");
     assert_eq!(rt.state.prefs.value("context.folds")["agents"], serde_json::Value::Bool(false), "the fold is persisted");
     sync(&mut rt);

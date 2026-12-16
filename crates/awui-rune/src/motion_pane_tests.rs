@@ -270,6 +270,93 @@ fn the_agent_transcript_sheet_slides_in_and_stays_through_its_exit() {
     assert!(rt.state.agent_panel.is_none(), "the close button shut the sheet");
 }
 
+fn presented_h(rt: &Runtime<State>, key: &str) -> Option<f32> {
+    rt.presented(key).map(|(rect, _)| rect[3])
+}
+
+fn sample_h(rt: &mut Runtime<State>, key: &str, frames: usize) -> Vec<f32> {
+    (0..frames).map(|_| {
+        rt.frame(1.0 / 60.0);
+        presented_h(rt, key).unwrap_or(0.0)
+    }).collect()
+}
+
+/// Between `lo` and `hi` strictly, not at either settled end.
+fn intermediates_between(samples: &[f32], lo: f32, hi: f32) -> usize {
+    samples.iter().filter(|h| **h > lo + 3.0 && **h < hi - 3.0).count()
+}
+
+#[test]
+fn a_context_card_folds_with_height_growth_both_ways() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.click("expand-context");
+    settle(&mut rt, 40);
+    let open_h = presented_h(&rt, "ctx-usage").expect("usage card drawn");
+    assert!(presented_h(&rt, "ctx-usage-body").is_some_and(|h| h > 10.0), "usage starts open");
+    // Close: the card glides shut through intermediate heights, body retained meanwhile.
+    rt.click("ctx-usage-head");
+    let closing = sample_h(&mut rt, "ctx-usage", 40);
+    settle(&mut rt, 20);
+    let shut_h = presented_h(&rt, "ctx-usage").expect("folded card still drawn");
+    assert!(intermediates_between(&closing, shut_h, open_h) >= 4, "the card glides shut, no snap: {closing:?} open {open_h} shut {shut_h}");
+    assert!((presented_h(&rt, "ctx-usage-body").unwrap_or(-1.0)).abs() < 1.0, "the shut body settles at zero height");
+    // Open again on the spring.
+    rt.click("ctx-usage-head");
+    let opening = sample_h(&mut rt, "ctx-usage", 40);
+    settle(&mut rt, 20);
+    let reopened_h = presented_h(&rt, "ctx-usage").expect("reopened card drawn");
+    assert!((reopened_h - open_h).abs() < 1.5, "the card reopens to its settled height: {reopened_h} vs {open_h}");
+    assert!(intermediates_between(&opening, shut_h, open_h) >= 4, "the card grows open through intermediates: {opening:?}");
+}
+
+fn side_record() -> serde_json::Value {
+    json!({
+        "items": [
+            {"kind":"user","id":"u1","text":"delegate","at":1796703001000_u64},
+            {"kind":"tool","id":"call-1","name":"read","category":"read","args":"{\"path\":\"README.md\"}","status":"done","output":"done output","truncated":false,"summary":"Read README.md","paths":[],"at":1796703001100_u64,"endedAt":1796703002300_u64},
+            {"kind":"assistant","id":"a1","text":"Echo","streaming":false,"at":1796703002400_u64},
+        ],
+        "pending": [], "status": "idle", "title": "beside",
+    })
+}
+
+#[test]
+fn the_side_tool_and_process_folds_glide_with_retained_bodies() {
+    let mut rt = runtime(false, 1280.0, 800.0);
+    rt.update(|s, _| {
+        s.side.record(&side_record());
+        s.side.open = true;
+        let process_id = s.side.turns[0].process.as_ref().map(|p| p.id.clone());
+        let tool_id = s.side.turns[0].process.as_ref().and_then(|p| p.tools().next().map(|c| c.id.clone()));
+        if let Some(id) = process_id { s.side.process_open.insert(id); }
+        if let Some(id) = tool_id { s.side.tool_open.insert(id); }
+    });
+    settle(&mut rt, 40);
+    assert!(matches!(rt.state.side.open, true), "the side pane is open");
+    let tool_open_h = presented_h(&rt, "side-tool-0").expect("the side tool card is drawn");
+    assert!(presented_h(&rt, "side-tool-details").is_some_and(|h| h > 5.0), "the tool details start open: {:?}", presented_h(&rt, "side-tool-details"));
+
+    // Close the tool details through its header chevron: height glides, body retained.
+    rt.click("side-tool-chevron");
+    settle(&mut rt, 2);
+    let closing = sample_h(&mut rt, "side-tool-0", 40);
+    settle(&mut rt, 20);
+    let tool_shut_h = presented_h(&rt, "side-tool-0").expect("folded tool card still drawn");
+    assert!(tool_shut_h < tool_open_h - 10.0, "the tool card folded shut: {tool_shut_h} vs open {tool_open_h}");
+    assert!(intermediates_between(&closing, tool_shut_h, tool_open_h) >= 3, "the tool details glide shut, no snap: {closing:?}");
+
+    // Close the whole process fold the same way.
+    let steps_open_h = presented_h(&rt, "side-process-steps").unwrap_or(0.0);
+    assert!(steps_open_h > 5.0, "the process steps start open: {steps_open_h}");
+    rt.click("side-process-chevron");
+    settle(&mut rt, 2);
+    let closing_steps = sample_h(&mut rt, "side-process-steps", 40);
+    settle(&mut rt, 20);
+    let steps_shut_h = presented_h(&rt, "side-process-steps").unwrap_or(-1.0);
+    assert!(steps_shut_h.abs() < 1.0, "the shut steps settle at zero height: {steps_shut_h}");
+    assert!(intermediates_between(&closing_steps, 0.0, steps_open_h) >= 3, "the process steps glide shut: {closing_steps:?}");
+}
+
 #[test]
 fn reduced_motion_lands_a_dialog_at_once() {
     let mut rt = runtime(true, 1280.0, 800.0);
