@@ -304,8 +304,9 @@ fn swipe_drag(id: String) -> impl Fn(&mut State, &mut Drag, &mut rune::Tx) + 'st
 fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32, width: f32) -> El {
     let s = slot as f32;
     let (y, scale, mut opacity) = if fanned { (s * (CARD_H + GAP), 1.0, 1.0) } else { (s * 7.0, 1.0 - s * 0.05, 1.0 - s * 0.35) };
-    // A dismissed card sinks 10 px from its slot and fades (toasts.css's `[data-leaving]`), quick and never sprung,
-    // while the live cards behind it glide up into the gap.
+    // A dismissed card sinks 10 px from its slot and fades (toasts.css's `[data-leaving]`) on the card's own
+    // transition: the move on the spring, the fade over `--dur-enter` eased out, gone by the web's 180 ms
+    // `LEAVE_MS`; the live cards behind it glide up into the gap.
     let leaving = toast.leaving.is_some();
     let y = if leaving { y + 10.0 } else { y };
     if leaving {
@@ -331,11 +332,11 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32
         .offset(dx, y)
         .scale(scale)
         .opacity(opacity)
-        // While swiped the card follows the pointer at once; released short, the spring below
-        // carries it back; dismissed, it sinks out quick and never sprung.
-        .offset_motion(if leaving { theme::LEAVE.into() } else if dx != 0.0 { Anim::INSTANT } else { theme::SPRING_ANIM.into() })
+        // While swiped the card follows the pointer at once; released short, or dismissed, the spring
+        // below carries it (the web's one `transform` transition), and its fade is `--dur-enter`.
+        .offset_motion(if dx != 0.0 && !leaving { Anim::INSTANT } else { theme::SPRING_ANIM.into() })
         .scale_motion(theme::SPRING_ANIM)
-        .opacity_motion(if leaving { theme::LEAVE } else { theme::ENTER })
+        .opacity_motion(theme::ENTER)
         .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         // The 3 px rule in the card's meaning, full height at the card's left edge like the web's

@@ -108,7 +108,9 @@ fn assert_slide_out(rt: &mut Runtime<State>, key: &str, settled: f32, what: &str
     assert!(present[0].opacity < 0.99, "{what}: the exit fades from the first frame: {present:?}");
     assert!(present.iter().all(|s| s.inert), "{what}: the departing pane is inert, so no click can hit it: {present:?}");
     assert!(present[0].x > settled + 1.0, "{what}: the exit travels back out from the first frame: {present:?} settled {settled}");
-    assert!(present[present.len() - 1].x > present[0].x + 3.0, "{what}: the exit keeps travelling out: {present:?}");
+    // `pane-out`: 16 px out on `--ease-out` over `--dur-hover`, so most of the travel is in its first frames.
+    assert!(present.windows(2).all(|w| w[1].x >= w[0].x), "{what}: the exit keeps travelling out: {present:?}");
+    assert!(present[present.len() - 1].x > settled + 15.0, "{what}: the exit travels the web's 16 px: {present:?} settled {settled}");
     assert!(present.iter().all(|s| s.opacity < 1.0), "{what}: the exit only fades: {present:?}");
     assert!(samples.iter().any(|s| s.is_none()), "{what}: the pane is gone once its exit settles: {samples:?}");
 }
@@ -203,7 +205,8 @@ fn a_dialog_stays_mounted_through_its_exit_and_cannot_be_clicked_out_of_it() {
     assert!(rt.state.side_question.turn.is_none(), "the mid-exit click did not reopen or strand the dialog");
     let rest = sample(&mut rt, "side-question-room", 20);
     let present: Vec<Option<Sample>> = exiting.into_iter().chain(rest).collect();
-    assert!(present.iter().filter(|s| s.is_some()).count() >= 6, "the dialog stays through its exit despite the click: {present:?}");
+    // `dialog-out` is 0.12 s on `--ease-out`: visible for its first few 60 Hz frames, retired once it has faded out.
+    assert!(present.iter().filter(|s| s.is_some()).count() >= 3, "the dialog stays through its exit despite the click: {present:?}");
     assert!(present.iter().any(|s| s.is_none()), "the dialog is gone once its exit settles: {present:?}");
     assert!(rt.presented("side-question-scrim").is_none(), "the scrim leaves with the dialog");
 }

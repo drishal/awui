@@ -386,8 +386,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
 }
 
 /// The sidebar as the phone drawer over the chat in a narrow window (the web's `.sidebar` under 819 px): `min(88vw, 340px)` wide,
-/// sliding in over 0.16 s eased out (never sprung, as the web's `transform 0.16s ease`), with the float shadow, over a scrim that
-/// closes it. Closed, it waits just off the edge, out of every hit test and tab order.
+/// sliding in over 0.16 s on CSS `ease` (never sprung, as the web's `transform 0.16s ease`), with the float shadow, over a scrim that
+/// closes it (`fade-in 0.18s ease`, and gone at once with the web's `.backdrop.is-open`). Closed, it waits just off the edge, out of every hit test and tab order.
 fn sidebar_sheet(s: &State, shown: bool, window_w: f32) -> El {
     let w = (window_w * 0.88).min(340.0);
     let mut sheet = el()
@@ -396,7 +396,7 @@ fn sidebar_sheet(s: &State, shown: bool, window_w: f32) -> El {
         .w(w)
         .h_full()
         .offset(if shown { 0.0 } else { -(w + 12.0) }, 0.0)
-        .offset_motion(rune::Curve::tween(0.16, theme::EASE_OUT))
+        .offset_motion(rune::Curve::tween(0.16, rune::Easing::EASE))
         .shadow(8.0, 28.0, Color::p3(0.0, 0.0, 0.0).alpha(0.38));
     if shown {
         sheet = sheet.child(crate::sidebar_ui::sidebar_at(s, w)).clip_rounded(0.0);
@@ -411,7 +411,7 @@ fn sidebar_sheet(s: &State, shown: bool, window_w: f32) -> El {
                 .h_full()
                 .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
                 .transition(Transition::opacity())
-                .transition_motion(theme::ENTER, theme::LEAVE)
+                .transition_motion(rune::Curve::tween(0.18, rune::Easing::EASE), rune::Anim::INSTANT)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| { s.drawer_open = false; s.sidebar_pref = None; tx.return_focus("drawer-open", true); }),
         );
     }
@@ -738,8 +738,11 @@ fn jump(s: &State, stage_w: f32, y: f32) -> El {
         .absolute((stage_w - right - 32.0).max(0.0), y)
         .opacity(if s.stage_hover { 1.0 } else { 0.0 })
         .opacity_motion(rune::Curve::tween(0.12, theme::EASE_OUT))
-        .transition(Transition::offset(0.0, 14.0).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(Transition::asymmetric(
+            Transition::offset(0.0, 14.0).combined(Transition::opacity()),
+            Transition::offset(0.0, 8.0).combined(Transition::opacity()),
+        ))
+        .transition_motion(theme::SPRING_ANIM, theme::SINK)
         .child(crate::ripple::on(button, "jump", 16.0, t.text, 0.12))
 }
 
