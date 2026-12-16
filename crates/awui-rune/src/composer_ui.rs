@@ -377,6 +377,7 @@ fn status_stack(s: &State) -> Option<El> {
     }
     if !s.queued.is_empty() {
         let mut card = stack_card(s, t, "queue-card");
+        let hint = if s.queue.steering.is_empty() { "Sent after the current run" } else { "Waiting for the agent" };
         card = card.child(
             row()
                 .w_full()
@@ -388,7 +389,7 @@ fn status_stack(s: &State) -> Option<El> {
                 .child(text(format!("{}", s.queued.len())).font(theme::label()).color(t.muted))
                 // The hint gives way first: in the context panel's narrower column it ends in an ellipsis, never past the card.
                 .child(el().grow(1.0))
-                .child(text("Sent in order as each run settles").font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink()),
+                .child(text(hint).font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink()),
         );
         for (i, q) in s.queued.iter().enumerate() {
             let body = if s.queue_edit.is_some() && matches!(&s.queue_edit,Some(edit) if edit.steering==q.steering && s.index_for_edit(edit)==Some(i)) { crate::queue_ui::editor(s) } else { queue_row(s, q, i) };
@@ -813,10 +814,16 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let edit_text = q.text.clone();
     let body = text(q.text.clone()).font(theme::small()).color(t.text).truncate().grow(1.0);
     let label = format!("Edit the queued {kind}");
-    let textarea = body.role("button").label(label).focusable(true).on_press(move |s: &mut State| s.edit_queued(&edit_text, steering));
+    let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
+        && !(steering && session.capability("readOnlySteering")));
+    let body = if editable {
+        body.role("button").label(label).focusable(true).on_press(move |s: &mut State| s.edit_queued(&edit_text, steering))
+    } else {
+        body
+    };
     row()
         .key(format!("queued-{}-{index}",q.id))
-        .matched(format!("prompt-{}",q.id))
+        .matched(crate::queue_ui::motion_key(&s.queued, index))
         .matched_motion(theme::SPRING_ANIM)
         .w_full()
         .min_h(36.0)
@@ -826,9 +833,9 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .hover(t.hover())
         .child(icon("lead", icons::CLOCK, 14.0, t.muted))
         .child(text(if q.steering { "Steering" } else { "Follow-up" }).font(theme::label()).color(t.faint()))
-        .child(textarea)
-        .child(small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)))
-        .child(small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)))
+        .child(body)
+        .child(if editable { small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)) } else { el() })
+        .child(if editable { small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)) } else { el() })
         .child(if s.queue_busy { icon("queue-pending", icons::CLOCK, 12.0, t.muted) } else { el() })
 }
 

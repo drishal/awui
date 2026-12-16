@@ -482,6 +482,7 @@ struct State {
     gives: fold_give::Gives,
     /// Prompts waiting for the run to settle, in the order they will be sent.
     queued: Vec<Queued>,
+    queue_arrivals: std::collections::HashMap<String, String>,
     /// The live queue's two fields, for exact index operations and reversals back to the same server state.
     queue: awui_api::QueueState,
     /// The one queue edit being made; all other queued controls stay read-only until the server confirms it.
@@ -915,6 +916,7 @@ impl State {
             open: std::collections::HashSet::new(),
             gives: Default::default(),
             queued: Vec::new(),
+            queue_arrivals: Default::default(),
             queue: Default::default(),
             queue_busy: false,
             queue_rx: None,
@@ -2706,13 +2708,20 @@ impl State {
         if self.queue_edit.as_ref().is_some_and(|edit| !self.message_waits_for_edit(edit)) { self.move_lost_queue_draft_to_composer(); }
         let Some(session) = &self.session else { return };
         // Another chat's pictures are a new mount: the store forgets them, and the viewer closes.
-        if self.images_chat.as_deref() != Some(session.chat_id.as_str()) {
+        let same_chat = self.images_chat.as_deref() == Some(session.chat_id.as_str());
+        if !same_chat {
             self.images.clear();
             self.image_viewer = None;
             self.images_chat = Some(session.chat_id.clone());
             self.images_sync_at = 0.0;
         }
         let folded = fold::fold(&session.value);
+        let queued = queue_ui::rows(&folded.queue);
+        self.queue_arrivals = if same_chat {
+            queue_ui::arrivals(&self.queued, &queued, &self.turns, &folded.turns)
+        } else {
+            Default::default()
+        };
         // The ledger compares the snapshot over the turns currently drawn: an appended turn
         // only gets new keys, a changed turn bumps its own revision, and a replaced or
         // reordered record re-keys every row (a jump target from the old list is forgotten).
@@ -2734,7 +2743,7 @@ impl State {
         self.compacting = folded.compacting;
         // The queue changes on its own event too, so the redraw must not wait for a snapshot.
         self.queue = folded.queue;
-        self.queued = queue_ui::rows(&self.queue);
+        self.queued = queued;
         self.context_data = Some(context_details::ContextData::from_value(&session.value, &self.draft.text, self.wall_now()));
         self.clear_turn_retry_if_settled();
         self.load_opinions_if_new_chat();

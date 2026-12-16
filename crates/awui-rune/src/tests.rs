@@ -493,7 +493,7 @@ fn enter_steers_the_running_turn_instead_of_defaulting_to_follow_up() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     s.session = Some(crate::session::Session::recorded(&base, "working", serde_json::json!({
         "chatId":"working", "harnessId":"fake", "status":"running", "title":"alive",
-        "items": [], "pending": [], "capabilities": {"supportsSteer":true,"supportsFollowUp":true},
+        "items": [], "pending": [], "capabilities": {"supportsSteer":true,"supportsFollowUp":true,"supportsQueueEdit":true,"readOnlySteering":true},
         "config": {}, "workspace": {"id":"ws","path":"/workspace/demo","name":"demo"}
     })));
     s.apply_session();
@@ -515,6 +515,35 @@ fn enter_steers_the_running_turn_instead_of_defaulting_to_follow_up() {
     assert!(rt.state.draft.text.is_empty());
     assert!(rt.state.working, "Steer keeps the run active; no follow-up queue substitutes for it");
     server.join().unwrap();
+
+    let queue = serde_json::json!({"type":"queue","queue":{"steering":["Correct its course"],"followUp":[]}});
+    rt.update(|s, _| {
+        session::apply(&mut s.session.as_mut().unwrap().value, &serde_json::from_value(queue).unwrap());
+        s.apply_session();
+    });
+    rt.frame(0.1);
+    let elements = rt.elements();
+    let waiting = elements.iter().find(|e| e.text.as_deref() == Some("Correct its course")).unwrap();
+    let composer = elements.iter().find(|e| e.key.as_deref() == Some("composer-input")).unwrap();
+    assert!(waiting.target[1] < composer.target[1], "waiting steer is above the composer");
+    assert!(!elements.iter().any(|e| e.label.as_deref() == Some("Edit the queued steering")));
+    assert!(rt.state.turns.is_empty());
+
+    let motion = crate::queue_ui::motion_key(&rt.state.queued, 0);
+    rt.update(|s, _| {
+        for event in [
+            serde_json::json!({"type":"queue","queue":{"steering":[],"followUp":[]}}),
+            serde_json::json!({"type":"item","item":{"kind":"user","id":"delivered","text":"Correct its course","interjected":true}}),
+        ] {
+            session::apply(&mut s.session.as_mut().unwrap().value, &serde_json::from_value(event).unwrap());
+        }
+        s.apply_session();
+    });
+    rt.frame(1.0);
+    assert!(rt.state.queued.is_empty());
+    assert_eq!(rt.state.turns[0].prompt, "Correct its course");
+    assert_eq!(rt.state.queue_arrivals.get("delivered"), Some(&motion));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("bubble-delivered")));
 }
 
 #[test]

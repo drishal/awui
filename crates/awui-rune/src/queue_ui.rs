@@ -7,6 +7,8 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextArea};
 
 use crate::{Queued, State, theme};
 use awui_api::QueueState;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub enum QueueAction { Replace, Promote(String) }
 
@@ -22,6 +24,32 @@ pub fn rows(queue: &QueueState) -> Vec<Queued> {
     let mut next: Vec<Queued> = queue.steering.iter().enumerate().map(|(i, text)| Queued { id: format!("steering-{i}"), text: text.clone(), steering: true }).collect();
     next.extend(queue.follow_up.iter().enumerate().map(|(i, text)| Queued { id: format!("follow-up-{i}"), text: text.clone(), steering: false }));
     next
+}
+
+/// Count equal rows from the end so the remaining rows keep their motion keys
+/// when the first of several identical steers is delivered.
+pub fn motion_key(rows: &[Queued], index: usize) -> String {
+    let row = &rows[index];
+    let copies = rows[index + 1..].iter().filter(|later| later.text == row.text && later.steering == row.steering).count();
+    let mut hash = DefaultHasher::new();
+    (row.text.as_str(), row.steering, copies).hash(&mut hash);
+    format!("queued-prompt-{}", hash.finish())
+}
+
+pub fn arrivals(
+    before: &[Queued], after: &[Queued], old_turns: &[crate::model::Turn], new_turns: &[crate::model::Turn],
+) -> HashMap<String, String> {
+    if before.is_empty() { return HashMap::new(); }
+    let remaining: HashSet<_> = (0..after.len()).map(|i| motion_key(after, i)).collect();
+    let old_ids: HashSet<_> = old_turns.iter().map(|turn| turn.id.as_str()).collect();
+    let mut removed: Vec<_> = before.iter().enumerate().filter_map(|(i, row)| {
+        let key = motion_key(before, i);
+        (!remaining.contains(&key)).then_some((row.text.trim(), key))
+    }).collect();
+    new_turns.iter().filter(|turn| !old_ids.contains(turn.id.as_str())).filter_map(|turn| {
+        let at = removed.iter().position(|(text, _)| *text == turn.prompt.trim())?;
+        Some((turn.id.clone(), removed.remove(at).1))
+    }).collect()
 }
 
 /// One whole-queue replace, or a text that ran while its edit was open. Blank means Remove.
