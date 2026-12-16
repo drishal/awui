@@ -90,7 +90,8 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("agent-pi-default")), "the first harness on and available says it is where awui starts");
 
-    rt.click("agent-claude-up");
+    rt.click("agent-claude-grip");
+    rt.key(rune::KeyEvent { key: rune::Key::Up, mods: rune::Mods::default() });
     rt.frame(0.0);
     let draft = rt.state.settings.draft.as_ref().unwrap();
     let ids: Vec<String> = draft.view().harnesses.iter().map(|row| row.id.clone()).collect();
@@ -117,7 +118,7 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
     rt.frame(0.0);
     let pi = rt.state.settings.draft.as_ref().unwrap().view().harnesses.into_iter().find(|row| row.id == "pi").unwrap();
     assert!(pi.enabled, "the last on cannot be turned off");
-    assert!(rt.elements().iter().any(|element| element.text.as_deref().is_some_and(|text| text.contains("One agent always stays on"))));
+    assert!(!rt.elements().into_iter().find(|element| element.key.as_deref() == Some("agent-pi-switch")).expect("last switch drawn").focusable, "the last enabled switch cannot be focused");
 
     // The check interval is the form's own draft value, saved as a number.
     rt.update(|s, _| {
@@ -133,6 +134,56 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
     let draft = rt.state.settings.draft.as_ref().unwrap();
     assert_eq!(draft.harness_check_minutes, "15");
     assert_eq!(draft.patch()["harnessCheckMinutes"], json!(15));
+}
+
+#[test]
+fn harness_rows_are_inset_wells_with_keyboard_grips_and_a_cancellable_drag() {
+    let mut rt = runtime(settings_state("http://127.0.0.1:1"));
+    rt.update(|s, _| s.settings.section = 4);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let by_key = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn")).rect;
+    let ordered: Vec<String> = rt.state.settings.draft.as_ref().unwrap().view().harnesses.iter().take(2).map(|row| row.id.clone()).collect();
+    let first = by_key(&format!("agent-{}-row", ordered[0]));
+    let second = by_key(&format!("agent-{}-row", ordered[1]));
+    assert!((second[1] - (first[1] + first[3]) - 4.0).abs() < 1.0, "separated inset wells: {first:?} {second:?}");
+    assert!(first[0] > by_key("agent-list-row")[0] + 12.0, "the list is inset in its form row");
+    assert_eq!(&by_key("agent-pi-grip")[2..], &[24.0, 36.0]);
+    assert_eq!(&by_key("agent-pi-check")[2..], &[32.0, 32.0]);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|text| text.starts_with("The harnesses awui offers"))), "the full web introduction stays above the list");
+
+    let before: Vec<String> = rt.state.settings.draft.as_ref().unwrap().view().harnesses.iter().map(|row| row.id.clone()).collect();
+    let grip = by_key("agent-claude-grip");
+    let first_grip = by_key("agent-pi-grip");
+    let (x, y) = (grip[0] + grip[2] / 2.0, grip[1] + grip[3] / 2.0);
+    let drag_y = first_grip[1] + first_grip[3] / 2.0 - 1.0;
+    let lift = |rt: &mut Runtime<State>| { rt.pointer_down(x, y); rt.pointer_move(x, drag_y); rt.frame(0.0); };
+    lift(&mut rt);
+    assert_eq!(rt.state.agent_drag.as_ref().map(|drag| drag.to), Some(0));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.pointer_up(x, drag_y);
+    rt.frame(0.0);
+    let after: Vec<String> = rt.state.settings.draft.as_ref().unwrap().view().harnesses.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(after, before, "Escape releases without changing the order");
+
+    lift(&mut rt);
+    rt.pointer_up(x, drag_y);
+    rt.frame(0.0);
+    let after: Vec<String> = rt.state.settings.draft.as_ref().unwrap().view().harnesses.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(&after[..3], ["claude", "pi", "omp"], "a real pointer drag reorders the list");
+
+    rt.click("agent-pi-grip");
+    rt.key(rune::KeyEvent { key: rune::Key::End, mods: rune::Mods::default() });
+    rt.frame(0.0);
+    let after: Vec<String> = rt.state.settings.draft.as_ref().unwrap().view().harnesses.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(after.last().map(String::as_str), Some("pi"), "the grip reaches the web's End destination");
+
+    rt.click("agent-pi-launch");
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("launch-pi")), "the inline editor opens in its own row");
+    rt.click("agent-pi-launch");
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.launch_open, None, "the gear also closes it");
 }
 
 #[test]
