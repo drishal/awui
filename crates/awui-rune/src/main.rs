@@ -3358,10 +3358,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.mention_seed = seed;
         mention_ui::on_query_change(s);
     }
-    // On fixtures with no server, the load is a no-op; on live sessions it hits the cache or fetches once.
-    mention_ui::load_when_open(s);
     pair_phone_ui::poll(s);
     let mut changed = false;
+    // On fixtures with no server this is a no-op; on live sessions it hits the cache or reads once, off this thread.
+    changed |= mention_ui::poll(s, tx);
     if s.opening.is_some() && start_ui::opening_finished(s, t) {
         s.opening = None;
         changed = true;
