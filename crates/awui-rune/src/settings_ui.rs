@@ -754,8 +754,7 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
             // The launch editor is the machine's to edit; the list itself follows the form's own editable.
             let editable = view.server.launch_editable.unwrap_or(view.editable);
             let launch_editable = editable;
-            crate::agents_ui::agent_rows(s, view.editable && view.writable, launch_editable)
-                .into_iter()
+            std::iter::once(crate::agents_ui::agent_list(s, view.editable && view.writable, launch_editable))
                 .chain(std::iter::once(stack_row(
                     t,
                     "instances-row".into(),
