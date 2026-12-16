@@ -348,7 +348,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let busy = s.pinned_page.busy.is_some();
     let version = s.pinned_page.version.min(page.versions.len() - 1);
     let current = &page.versions[version];
-    let mut body = col().key("pinned-page-body").w_full().px(20.0).pt(12.0).pb(20.0).gap(14.0);
+    let mut body = col().key("pinned-page-body").w_full().px(18.0).pb(18.0).gap(12.0);
     body = body.child(text(format!("{} page", owner_words(&page.owner_kind))).font(theme::label()).color(t.muted));
     // The version bar (`PageVersionFrame`): Previous and Next keep the web's
     // disabled rules — no version before the first, none after the newest.
@@ -398,9 +398,9 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     }
     body = body.child(
         row().key("pinned-page-actions").w_full().gap(8.0).center_y()
+            .child(rune::el().key("pinned-page-actions-grow").grow(1.0).min_w(0.0))
             .child(small_button(s, "pinned-page-unpin".to_string(), "Unpin page", ButtonVariant::Danger, busy, unpin))
-            .child(small_button(s, "pinned-page-share".to_string(), "Share as guest link", ButtonVariant::Outline, busy, share))
-            .child(rune::el().key("pinned-page-actions-grow").grow(1.0).min_w(0.0)),
+            .child(small_button(s, "pinned-page-share".to_string(), "Share as guest link", ButtonVariant::Outline, busy, share)),
     );
     if !page.guests.is_empty() {
         body = body.child(text("Guest links").font(theme::label()).color(t.muted));
@@ -418,9 +418,9 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     body = body.child(
         row().key("pinned-page-close-row").w_full().gap(8.0).center_y()
             .child(rune::el().key("pinned-page-close-grow").grow(1.0).min_w(0.0))
-            .child(small_button(s, "pinned-page-close".to_string(), "Close", ButtonVariant::Ghost, false, close)),
+            .child(small_button(s, "pinned-page-done".to_string(), "Close", ButtonVariant::Ghost, false, close)),
     );
-    Some(dialog::shell(s, "pinned-page", &page.title, 560.0, window, close, body))
+    Some(dialog::web_shell(s, "pinned-page", &page.title, 960.0, window, close, body))
 }
 
 /// The still's page (`pinned-page` scene): an open dialog over a bot chat, its

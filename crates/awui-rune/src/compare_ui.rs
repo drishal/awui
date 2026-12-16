@@ -5,7 +5,7 @@
 //! what failed. Nothing merges by itself, and a press repeated after a lost answer reuses the request's idempotency key.
 
 use awui_api::{CompareChoice, CompareRequest, compare_name_ok};
-use rune::{Color, El, TextEdit, Transition, col, el, row, text};
+use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextArea, TextInput};
 
 use crate::theme::{self, Theme};
@@ -114,7 +114,8 @@ fn notice(t: &Theme, key: String, words: String) -> El {
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
     let c = &s.compare;
-    let mut body = col().key("compare-body").w_full().px(20.0).pb(16.0).gap(12.0).child(
+    let workspace = s.session.as_ref().and_then(|x| x.value.get("workspace")).and_then(|w| w.get("name")).and_then(serde_json::Value::as_str).unwrap_or("this project");
+    let mut body = col().key("compare-body").w_full().px(18.0).pb(18.0).gap(12.0).child(
         text("Each selected agent gets a new worktree and its own chat. Review and adopt the result later; nothing merges automatically.").font(theme::small()).color(t.muted).wrap(),
     );
     if let Some(error) = &c.error {
@@ -155,17 +156,24 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             col().w_full().gap(4.0).child(text("Prompt").font(theme::label()).color(t.muted)).child(
                 TextArea::new(&c.prompt).label("Prompt").width(None).auto_grow(5, 12).placeholder("What every agent should do").on_edit(|s: &mut State| &mut s.compare.prompt).build(&s.kit).key("compare-prompt"),
             ),
-        )
-        .child(text("If one agent cannot start, the others keep their worktrees. Its failure appears here; all started chats stay available.").font(theme::label()).color(t.muted).wrap());
+        );
     let n = c.chosen.len();
     let go = if c.busy { format!("Creating {n} worktrees…") } else { format!("Compare {n} agents") };
+    // The web's `.dialog-actions`: normal flow inside the dialog body (not sticky), right aligned,
+    // primary first then Cancel as CompareDialog renders them.
     let actions = row()
         .key("compare-actions")
         .w_full()
-        .px(20.0)
-        .pb(18.0)
+        .pt(4.0)
         .gap(8.0)
         .child(el().grow(1.0))
+        .child(crate::ripple::on(
+            Button::new(go).variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.start_compare()).build(&s.kit).key("compare-go").opacity(if ready(c) || c.busy { 1.0 } else { 0.45 }),
+            "compare-go",
+            8.0,
+            t.inverse_fg,
+            0.20,
+        ))
         .child(crate::ripple::on(
             // While it runs, closing leaves the tasks going in the background; nothing is cancelled.
             Button::new(if c.busy { "Keep tasks in background" } else { "Cancel" }).variant(ButtonVariant::Ghost).on_press(|s: &mut State| close(s)).build(&s.kit).key("compare-cancel"),
@@ -173,43 +181,11 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             8.0,
             t.text,
             0.12,
-        ))
-        .child(crate::ripple::on(
-            Button::new(go).variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.start_compare()).build(&s.kit).key("compare-go").opacity(if ready(c) || c.busy { 1.0 } else { 0.45 }),
-            "compare-go",
-            8.0,
-            t.inverse_fg,
-            0.20,
         ));
-    let workspace = s.session.as_ref().and_then(|x| x.value.get("workspace")).and_then(|w| w.get("name")).and_then(serde_json::Value::as_str).unwrap_or("this project");
-    let room = col()
-        .key("compare-room")
-        .w((window.0 - 64.0).clamp(320.0, 560.0))
-        .max_h(window.1 - 64.0)
-        .radius(14.0)
-        .clip_rounded(14.0)
-        .fill(t.card())
-        .border(1.0, t.hairline())
-        .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
-        .on_press(|_s: &mut State| {})
-        .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(Transition::scale(0.98).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .child(row().key("compare-head").w_full().h(52.0).px(20.0).center_y().child(text(format!("Compare agents in {workspace}")).font(theme::title()).color(t.text).truncate()))
-        // The body scrolls inside whatever the window leaves after the head and the actions, so a long prompt never pushes
-        // the buttons off screen; it is as tall as its content until then.
-        .child(col().key("compare-scroll").w_full().max_h((window.1 - 64.0 - 52.0 - 70.0).max(160.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
-        .child(actions);
-    col()
-        .key("compare-scrim")
-        .absolute(0.0, 0.0)
-        .w(window.0)
-        .h(window.1)
-        .center()
-        .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.40))
-        .backdrop_blur(6.0)
-        .on_press(|s: &mut State| close(s))
-        .child(room)
+    body = body
+        .child(actions)
+        .child(text("If one agent cannot start, the others keep their worktrees. Its failure appears here; all started chats stay available.").font(theme::label()).color(t.muted).wrap());
+    crate::dialog::web_shell(s, "compare", &format!("Compare agents in {workspace}"), 640.0, window, close, body)
 }
 
 #[cfg(test)]

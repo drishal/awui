@@ -357,7 +357,7 @@ pub(crate) fn question(s: &State, window: (f32, f32)) -> Option<El> {
     } else {
         "This harness cannot enforce read-only. The side chat is instructed to change nothing and may ask for approvals. Nothing is added to this conversation."
     };
-    let mut body = col().w_full().px(20.0).py(16.0).gap(14.0)
+    let mut body = col().w_full().px(18.0).pb(18.0).gap(10.0)
         .child(text(description).font(theme::small()).color(t.muted).wrap())
         .child(TextInput::new(&s.side_question.text).label("Question about this turn").placeholder("Why did it choose that approach?").width(None)
             .on_edit(|s: &mut State| &mut s.side_question.text).on_submit(|s: &mut State, _tx| s.ask_about_turn()).build(&s.kit).key("side-question-input"));
@@ -365,7 +365,7 @@ pub(crate) fn question(s: &State, window: (f32, f32)) -> Option<El> {
         body = body.child(text(error.clone()).font(theme::small()).color(t.danger).wrap());
     }
     body = body.child(crate::dialog::foot(s, close_question, if s.side_question.busy { "Asking…".into() } else { "Ask".into() }, !s.side_question.busy && !s.side_question.text.text.trim().is_empty(), crate::State::ask_about_turn));
-    Some(crate::dialog::shell(s, "side-question", &format!("Ask about turn {turn}"), 580.0, window, close_question, body))
+    Some(crate::dialog::web_shell(s, "side-question", &format!("Ask about turn {turn}"), 480.0, window, close_question, body))
 }
 
 fn close_question(s: &mut State) {

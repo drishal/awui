@@ -73,7 +73,7 @@ pub(crate) fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let ask = s.opinion_ask.as_ref()?;
     let t = &s.theme;
     let offered = others(s);
-    let mut body = col().key("second-opinion-form").w_full().px(20.0).py(16.0).gap(12.0)
+    let mut body = col().key("second-opinion-form").w_full().px(18.0).pb(18.0).gap(10.0)
         .child(text("The turn goes to another harness as the first prompt of an ordinary chat in this project, which opens beside this one. It reviews and changes nothing.").font(theme::small()).color(t.muted).wrap());
     if offered.is_empty() {
         body = body.child(crate::dialog::choice(s, "opinion-harness-none".to_string(), "No other harness is available", "", true, true, |_| {}));
@@ -96,5 +96,5 @@ pub(crate) fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     }
     let busy = ask.busy;
     body = body.child(crate::dialog::foot(s, close, if busy { "Asking…".into() } else { "Ask".into() }, !busy && !offered.is_empty(), crate::State::ask_opinion));
-    Some(crate::dialog::shell(s, "second-opinion", &format!("Second opinion · turn {}", ask.turn), 580.0, window, close, body))
+    Some(crate::dialog::web_shell(s, "second-opinion", &format!("Second opinion · turn {}", ask.turn), 480.0, window, close, body))
 }
