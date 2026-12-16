@@ -2283,7 +2283,8 @@ where
             jobs.spawn(async move { (id, read(folder).await) });
         }
         let Some(done) = jobs.join_next().await else { break };
-        let (id, value) = done.expect("checkout task must not panic");
+        // A read that panicked costs its own project's checkouts, never the whole listing.
+        let Ok((id, value)) = done else { continue };
         if let Some(value) = value {
             out.insert(id, value);
         }
