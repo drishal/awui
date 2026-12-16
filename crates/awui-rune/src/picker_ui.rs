@@ -132,6 +132,14 @@ pub struct PickerState {
     pub host: PickerHost,
     /// Bumped on each refresh so a late reply never clears a newer refresh's spinner.
     pub refresh_seq: u64,
+    /// A favourite-row drag in progress (start_extras_ui.rs), while the pointer travels.
+    pub fav_drag: Option<crate::start_extras_ui::FavDrag>,
+    /// The favourite row keyboard/hover last put the cursor on (start_extras_ui.rs): the search
+    /// editor resets `active` on caret moves, so Alt+Up/Down reads this instead.
+    pub fav_cursor: Option<usize>,
+    /// The query text the last real text edit saw: a caret-only move (Alt+Up in the editor)
+    /// fires `on_edit` with the same text and must not reset the active row.
+    pub query_seen: String,
 }
 
 /// A background chat refresh's answer, joined with the seq it was started under.
@@ -143,7 +151,7 @@ pub struct RefreshReply {
 
 impl PickerState {
     pub fn new(kind: PickKind, host: PickerHost) -> PickerState {
-        PickerState { kind, query: TextEdit::new(""), active: 0, comparing: false, show_hidden: false, refreshing: false, prefs_error: None, host, refresh_seq: 0 }
+        PickerState { kind, query: TextEdit::new(""), active: 0, comparing: false, show_hidden: false, refreshing: false, prefs_error: None, host, refresh_seq: 0, fav_drag: None, fav_cursor: None, query_seen: String::new() }
     }
 
     /// Arrow/Page keys inside the model search; Up/Down never move the one-line caret. Whether the key was used.
@@ -156,6 +164,7 @@ impl PickerState {
             rune::Key::PageUp => self.active.saturating_sub(8),
             _ => return false,
         };
+        self.fav_cursor = Some(self.active);
         true
     }
 
@@ -196,13 +205,24 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
         .width(None)
         .placeholder("Search models")
         .on_edit(|s: &mut State| {
-            if let Some(picker) = &mut s.picker { picker.active = 0; }
+            if let Some(picker) = &mut s.picker {
+                // Only a real text change re-searches from the first row; a caret-only move
+                // (Alt+Up/Down in the editor) keeps the row the person is on.
+                if picker.query.text != picker.query_seen {
+                    picker.query_seen = picker.query.text.clone();
+                    picker.active = 0;
+                    picker.fav_cursor = Some(0);
+                }
+            }
             s.picker_query()
         })
         .on_key(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| search_key(s, &k.key))
         .on_submit(|s: &mut State, _tx: &mut rune::Tx| choose_active(s))
         .build(&s.kit)
-        .key("model-search-input");
+        .key("model-search-input")
+        // Alt+Up/Down reorders the active favourite; preview runs before the editor's own key
+        // handling, which would otherwise reset the active row (start_extras_ui.rs).
+        .on_key_preview(|s: &mut State, k: &rune::KeyEvent, _tx: &mut rune::Tx| crate::start_extras_ui::fav_keyboard(s, k));
 
     let mut search = row()
         .key("model-search")
@@ -260,14 +280,22 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
         list = list.child(el().px(10.0).py(18.0).child(text(format!("No models match “{}”", picker.query.text.trim())).font(theme::small()).color(t.muted)));
     } else if comparing {
         for (i, model) in compare.iter().enumerate() {
-            list = list.child(model_row(s, model, i, active, None, true));
+            list = list.child(model_row(s, model, i, active, None, true, None));
         }
     } else {
         let mut index = 0usize;
         for section in &sections {
             list = list.child(group_head(&section.label, section.models.len(), t, index == 0));
-            for model in &section.models {
-                list = list.child(model_row(s, model, index, active, Some(section), false));
+            // Favourite rows drag to reorder (start_extras_ui.rs): the shown favourites in their
+            // section order, with the rows' layout boxes for the drag geometry.
+            let fav: Option<(std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>, usize)> =
+                (section.provider == "Favorites" && section.models.len() > 1).then(|| {
+                    let flat: Vec<usize> = (index..index + section.models.len()).collect();
+                    (section.models.iter().map(|m| m.key.clone()).collect(), crate::start_extras_ui::fav_rects(&flat).into(), index)
+                });
+            for (fav_pos, model) in section.models.iter().enumerate() {
+                let drag = fav.as_ref().map(|(keys, rects, _)| (fav_pos, keys.clone(), rects.clone()));
+                list = list.child(model_row(s, model, index, active, Some(section), false, drag));
                 index += 1;
             }
         }
@@ -385,7 +413,7 @@ fn group_head(label: &str, count: usize, t: &Theme, first: bool) -> El {
 
 /// One model row: name, the bare id (full key on Recent/Favorites), the reasoning ceiling, the star and
 /// hide/remove controls, then the current check. 34 px, an 8 px radius, hover wash, current washed stronger.
-fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, compare: bool) -> El {
+fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, compare: bool, fav: Option<(usize, std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)>) -> El {
     let t = &s.theme;
     let key = model.key.clone();
     let name = model.name.clone();
@@ -457,10 +485,25 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
             },
         ));
     }
-    r.child(if current { icon("model-check", icons::CHECK, 13.0, t.accent) } else { el().w(13.0) })
-        .on_hover(move |s: &mut State| {
-            if let Some(picker) = &mut s.picker { picker.active = index; }
-        })
+    r = r.child(if current { icon("model-check", icons::CHECK, 13.0, t.accent) } else { el().w(13.0) });
+    // A favourite row drags to reorder: lifted it follows the pointer with a card face and float
+    // shadow, passed rows step aside on the spring, and the drop commits the saved order.
+    if let Some((fav_index, fav_keys, fav_rects)) = fav {
+        r = crate::start_extras_ui::attach_fav_drag(r, t, fav_index, fav_keys, fav_rects);
+        // The frame glide is always on the spring (still under reduced motion), so the drop
+        // glides to its slot instead of cutting; the lifted row follows the pointer at once.
+        let (dy, lifted) = crate::start_extras_ui::fav_row_pose(s, fav_index).map_or((0.0, false), |(dy, lifted, _)| (dy, lifted));
+        r = r.offset(0.0, dy)
+            .offset_motion(crate::start_extras_ui::offset_motion(lifted))
+            .frame_motion(theme::SPRING_CURVE)
+            .motion(theme::SPRING);
+        if lifted {
+            r = r.fill(t.card()).scale(1.02).shadow(6.0, 16.0, t.bg.alpha(0.55)).paint_order(2);
+        }
+    }
+    r.on_hover(move |s: &mut State| {
+        if let Some(picker) = &mut s.picker { picker.active = index; picker.fav_cursor = Some(index); }
+    })
 }
 
 /// A row's own star/hide control: acts on the prefs and never picks the row (ModelRowActions).
@@ -631,6 +674,7 @@ impl State {
         let host = if start { PickerHost::Start } else { PickerHost::Chat };
         let mut picker = PickerState::new(PickKind::Model, host);
         picker.query = TextEdit::new(typed);
+        picker.query_seen = typed.to_string();
         // Type-ahead takes the first match; opened plain, the current model is the active row.
         let source = if start { start_source(self) } else { chat_source(self) };
         let current = source.current.clone().or_else(|| source.default_model.clone());
@@ -721,8 +765,8 @@ pub(crate) fn choose(s: &mut State, key: &str) {
 }
 
 /// Which prefs edit a row asked for (its star, its hide/show, a custom entry's remove, the Add row).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum PrefEdit { Favorite, Hide, Remove, Add }
+#[derive(Debug, Clone)]
+pub(crate) enum PrefEdit { Favorite, Hide, Remove, Add, Favorites(Vec<String>) }
 
 /// Save a model-prefs edit for the open surface's harness through `PUT /api/settings` (`modelPrefs`),
 /// exactly as the web's `saveModelPrefs` does; the server's answer replaces the local map. A refusal
@@ -736,8 +780,17 @@ pub(crate) fn save_pref(s: &mut State, edit: PrefEdit, key: &str) {
         PrefEdit::Hide => model_prefs::toggle_hidden_model(&prefs, key),
         PrefEdit::Remove => model_prefs::remove_custom_model(&prefs, key),
         PrefEdit::Add => model_prefs::add_custom_model(&prefs, &CustomModel { key: key.to_string(), name: None }),
+        // A favourite reorder replaces the saved order whole (start_extras_ui.rs built it from
+        // the shown order plus any unshown tail, so nothing saved is dropped).
+        PrefEdit::Favorites(order) => ModelPrefs { favorites: order, hidden: prefs.hidden.clone(), custom: prefs.custom.clone() },
     };
-    let Some(client) = s.start_client() else {
+    // The chat's own session client answers first (its base is the server this chat lives on);
+    // the start screen reads the live base, else the base this window opened against.
+    let client = match picker.host {
+        PickerHost::Chat => s.session.as_ref().map(|session| session.chat_client()).or_else(|| s.start_client()),
+        PickerHost::Start => s.start_client().or_else(|| s.base.clone().and_then(|base| awui_client::Client::new(&base).ok())),
+    };
+    let Some(client) = client else {
         // Offline fixtures keep the choice for this run only (never a fake server write).
         match picker.host {
             PickerHost::Chat => { s.model_prefs.insert(harness, next); }
@@ -754,7 +807,13 @@ pub(crate) fn save_pref(s: &mut State, edit: PrefEdit, key: &str) {
         let result = client.save_settings(&serde_json::json!({ "modelPrefs": { "harness": harness, "favorites": next.favorites, "hidden": next.hidden, "custom": next.custom } }))
             .map_err(|e| e.to_string())
             .and_then(|saved| {
-                let value = saved.values.extra.get("modelPrefs").cloned().unwrap_or_default();
+                // The reply's modelPrefs is the typed `values.modelPrefs` map; an older server
+                // that only carries it in the extra bag still answers through the fallback.
+                let value = if !saved.values.model_prefs.is_empty() {
+                    serde_json::to_value(&saved.values.model_prefs).map_err(|e| e.to_string())?
+                } else {
+                    saved.values.extra.get("modelPrefs").cloned().unwrap_or_default()
+                };
                 let map = serde_json::from_value::<std::collections::BTreeMap<String, ModelPrefs>>(value).map_err(|e| e.to_string())?;
                 Ok(map)
             });

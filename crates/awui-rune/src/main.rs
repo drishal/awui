@@ -14,6 +14,7 @@ mod composer_keys;
 mod composer_send;
 mod composer_ui;
 mod picker_ui;
+mod start_extras_ui;
 mod queue_ui;
 mod mention_ui;
 mod prompt_ui;
@@ -56,6 +57,8 @@ mod polish_settings_tests;
 mod polish_sidebar_tests;
 #[cfg(test)]
 mod polish_start_tests;
+#[cfg(test)]
+mod start_extras_tests;
 #[cfg(test)]
 mod agents_runtime_tests;
 #[cfg(test)]
