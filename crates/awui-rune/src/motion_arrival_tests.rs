@@ -1,0 +1,106 @@
+//! A run's rows that arrive while the chat is on screen slide in on the web's keyframes, frame by frame
+//! (`motion.css`'s `.tool-row.is-arriving` `row-in`, `.process-step` / `.notice-row` `slide-in`, `.answer.is-arriving`
+//! `turn-in`; which rows count as arriving is `arrivals.ts`'s rule), sampled on the headless runtime at 120 Hz.
+
+use crate::model::{Kind, Notice, Step, ToolCall, Turn};
+use crate::motion_fold_tests::{FRAME, runtime_with, turn};
+
+/// The web's `--ease-out`, cubic-bezier(0.16, 1, 0.3, 1).
+fn ease_out(x: f64) -> f32 {
+    rune::Easing::cubic(0.16, 1.0, 0.3, 1.0).eval((x as f32).clamp(0.0, 1.0))
+}
+
+fn live_turn() -> Turn {
+    let mut t = turn();
+    t.running = true;
+    t.answer.clear();
+    if let Some(p) = &mut t.process {
+        p.live = true;
+    }
+    t
+}
+
+fn runtime(reduced: bool) -> rune::Runtime<crate::State> {
+    let mut rt = crate::fold_give::stepped(runtime_with(vec![live_turn()], reduced));
+    rt.frame(FRAME);
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt
+}
+
+/// Push `steps` into the live run as the server would, then sample `key`'s presented top (less its top once landed) and
+/// opacity for `frames` frames; sample 0 is the frame that brought the rows.
+fn arrive(rt: &mut rune::Runtime<crate::State>, steps: Vec<Step>, key: &str, frames: usize) -> Vec<(f32, f32)> {
+    // As a snapshot from the server lands: the turn's row is a new revision, and the next frame commits it as the poll's
+    // commits land (nothing in the window's input asked for it, so it applies as an instant one).
+    rt.update(move |st: &mut crate::State, tx: &mut rune::Tx| {
+        tx.instant();
+        if let Some(p) = st.turns[0].process.as_mut() {
+            p.steps.extend(steps);
+        }
+        st.ledger.merge(&mut st.turns_drawn, &st.turns);
+    });
+    let mut out: Vec<(f32, f32)> = (0..frames)
+        .map(|i| {
+            rt.frame(if i == 0 { 0.0 } else { FRAME });
+            rt.presented(key).map_or((f32::NAN, f32::NAN), |(r, o)| (r[1], o))
+        })
+        .collect();
+    let rest = out.last().map_or(0.0, |f| f.0);
+    for f in &mut out {
+        f.0 -= rest;
+    }
+    out
+}
+
+fn assert_entrance(name: &str, got: &[(f32, f32)], from: f32, dur: f64) {
+    for (i, (dy, opacity)) in got.iter().enumerate() {
+        let e = ease_out(i as f64 * FRAME / dur);
+        let (web_dy, web_o) = (from * (1.0 - e), e);
+        assert!((dy - web_dy).abs() <= 0.05, "{name} frame {i}: offset {dy:.3} vs the web's {web_dy:.3}");
+        assert!((opacity - web_o).abs() <= 0.01, "{name} frame {i}: opacity {opacity:.3} vs the web's {web_o:.3}");
+    }
+}
+
+#[test]
+fn a_call_that_arrives_mid_run_drops_into_place_as_the_webs_row_in() {
+    let mut rt = runtime(false);
+    let got = arrive(&mut rt, vec![Step::Tool(ToolCall::new("t9", Kind::Read, "Read", "src/main.rs"))], "call-t9", 40);
+    assert_entrance("call", &got, -4.0, 0.28);
+}
+
+#[test]
+fn a_notice_that_arrives_mid_run_slides_in_as_the_webs_slide_in() {
+    let mut rt = runtime(false);
+    let notice = Notice {
+        id: "n9".into(), level: "info".into(), text: "Budget at half".into(), title: None, detail: None, detail_markdown: false,
+        chat_id: None, budget_bot: None, budget_room: None,
+    };
+    let got = arrive(&mut rt, vec![Step::Notice(notice)], "notice-n9", 32);
+    assert_entrance("notice", &got, -3.0, 0.22);
+}
+
+#[test]
+fn a_reply_between_calls_rises_in_as_the_webs_answer_does() {
+    let mut rt = runtime(false);
+    let got = arrive(&mut rt, vec![Step::Reply { id: "r9".into(), text: "Found it; fixing the import next.".into(), streaming: true }], "interim-r9", 26);
+    assert_entrance("reply", &got, 6.0, 0.18);
+}
+
+#[test]
+fn rows_already_there_and_a_bulk_load_never_move() {
+    let mut rt = runtime(false);
+    // What the chat showed when it opened is known: nothing is landing.
+    assert!(!rt.state.gives.arrivals.active(), "an opened chat's rows show at once");
+    // Five at once is a load (a resume, a page of history), not live output.
+    let bulk = (10..15).map(|i| Step::Tool(ToolCall::new(&format!("t{i}"), Kind::Read, "Read", "a.rs"))).collect();
+    let got = arrive(&mut rt, bulk, "call-t14", 4);
+    assert!(got.iter().all(|(dy, o)| dy.abs() < 0.01 && (o - 1.0).abs() < 0.001), "a bulk load lands at once: {got:?}");
+}
+
+#[test]
+fn reduced_motion_lands_an_arriving_row_at_once() {
+    let mut rt = runtime(true);
+    let got = arrive(&mut rt, vec![Step::Tool(ToolCall::new("t9", Kind::Read, "Read", "src/main.rs"))], "call-t9", 4);
+    assert!(got.iter().all(|(dy, o)| dy.abs() < 0.01 && (o - 1.0).abs() < 0.001), "reduced motion: {got:?}");
+}
