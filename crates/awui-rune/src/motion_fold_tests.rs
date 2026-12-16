@@ -250,7 +250,7 @@ fn assert_follows(name: &str, frames: &[Frame], web: impl Fn(f64) -> f32, pick: 
 }
 
 /// The fold families pressed open and shut, each against the web's unfurl, shut, chevron and ride. `below` is the row under it.
-const FOLDS: [(&str, &str); 2] = [("call-t0", "thought-th1"), ("thought-th1", "notice-n1")];
+const FOLDS: [(&str, &str); 3] = [("call-t0", "thought-th1"), ("thought-th1", "notice-n1"), ("notice-n1", "call-t1")];
 
 #[test]
 fn every_pressed_fold_opens_on_the_web_spring() {

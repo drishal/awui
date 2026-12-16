@@ -11,7 +11,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::process::{chevron, fold_body, working_rays};
+use super::process::{fold_body_filled, fold_chevron, working_rays};
 
 /// The notice's ink by level (`.notice-error` / `.notice-warning` / the row's muted rest).
 fn level_ink(th: &Theme, notice: &Notice) -> rune::Color {
@@ -226,17 +226,21 @@ fn detail_row(s: &State, notice: &Notice, detail: &str, in_fold: bool) -> El {
         .expanded(open)
         .focusable(true)
         .hover(th.hover())
-        .on_press(move |st: &mut State, _tx: &mut rune::Tx| { st.toggle(&toggle_key); })
+        .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+            st.toggle(&toggle_key);
+            let opening = st.is_open(&toggle_key);
+            crate::fold_give::start(st, &toggle_key, opening, tx);
+        })
         .child(el().w(14.0).h(14.0).child(icon("lead", level_icon(notice), 14.0, lead_ink)))
         .child(text(title).font(rune::TextStyle::new(13.0, 500.0).lh(19.5).mono()).color(th.text_2).truncate().min_w(0.0).grow(1.0));
-    head = head.child(chevron(format!("{key}-chev"), open, th, true));
+    head = head.child(fold_chevron(s, &key, open, true));
     let mut r = col().key(key.clone()).w_full().growth(GrowthSpec::default()).child(head);
-    r = r.fold_glide(if open { theme::SPRING } else { theme::FOLD_CLOSE });
+    r = r.fold_glide(crate::fold_give::spring(s, open));
     let markdown = notice.detail_markdown;
     let detail = detail.to_string();
     let id = notice.id.clone();
     let body_key = key.clone();
-    r = r.child(fold_body(s, &body_key, open, Some((34.0, 12.0, 10.0)), move || {
+    r = r.child(fold_body_filled(s, &body_key, open, Some((34.0, 12.0, 10.0)), None, move || {
         // `.drow-body`'s 8px under the words: an open detail never sits on the rule below it.
         let mut body = col()
             .key(format!("{key}-body-scroll"))
