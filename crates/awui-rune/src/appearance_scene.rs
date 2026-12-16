@@ -13,12 +13,16 @@ pub fn scene(s: &mut State, light: bool, base16: bool) {
     s.settings.draft = Some(crate::settings_ui::sample_draft());
     s.settings.reseed();
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:9", "appearance-fixture", serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json"))).expect("recorded Appearance scene")));
+    // A small real library: a read-only built-in (Ocean), two editable schemes (Nord, Solar Light),
+    // and one file the server could not parse — the four card states the web's grid draws.
     let library = serde_json::json!({
         "themes":[
+            {"id":"broken","name":"Broken scheme","polarity":"light","palette":{},"vars":{},"themeColor":null,"fonts":{},"readOnly":false,"problem":"Cannot parse this file"},
+            {"id":"nord","name":"Nord","polarity":"dark","palette":{"base00":"#2e3440","base08":"#bf616a","base0D":"#81a1c1"},"vars":{"--bg":"#2e3440"},"themeColor":"#2e3440","fonts":{},"readOnly":false},
             {"id":"ocean","name":"Ocean","polarity":"dark","palette":{"base00":"#2b303b","base08":"#bf616a","base0D":"#8fa1b3"},"vars":{"--bg":"#2b303b"},"themeColor":"#2b303b","fonts":{},"readOnly":true},
-            {"id":"broken","name":"Broken scheme","polarity":"light","palette":{},"vars":{},"themeColor":null,"fonts":{},"readOnly":false,"problem":"Cannot parse this file"}
+            {"id":"solar","name":"Solar Light","polarity":"light","palette":{"base00":"#fdf6e3","base08":"#dc322f","base0D":"#268bd2"},"vars":{"--bg":"#fdf6e3"},"themeColor":"#fdf6e3","fonts":{},"readOnly":false}
         ],
-        "selected":"ocean", "writable":false, "max":64
+        "selected":"ocean", "writable":true, "max":64
     });
     s.appearance.library = Some(serde_json::from_value(library).expect("scene theme library"));
     let theme = if base16 { Some(ThemeChoice::Base16) } else if light { Some(ThemeChoice::Light) } else { Some(ThemeChoice::Dark) };

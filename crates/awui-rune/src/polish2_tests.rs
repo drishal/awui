@@ -123,22 +123,26 @@ fn the_second_opinion_title_reads_whole_at_the_phone_width() {
 
 #[test]
 fn scheme_action_columns_line_up_across_rows() {
-    // Rows without a Delete (theme.yml, read-only) right-aligned their Duplicate/Export into the
-    // Delete column's place, so the icon columns stepped sideways between rows. Every row now
-    // reserves the three slots; the buttons that exist sit in the same columns on every row.
+    // Every card reserves the four action slots (web's `theme-card-actions`), so a button sits
+    // in the same column inside its card on every card, including a card that carries only Delete.
     let mut s = State::new();
     s.prefs = prefs::Prefs::memory();
     crate::theme_menu::scene_library(&mut s, false);
     let mut rt = runtime(s, 1280.0, 800.0);
     settle(&mut rt);
+    let card = |key: &str| rect(&rt, &format!("scheme-card-{key}"));
     for action in ["scheme-duplicate", "scheme-export"] {
         let yml = rect(&rt, &format!("{action}-theme-yml"));
         let ocean = rect(&rt, &format!("{action}-ocean"));
-        assert!((yml[0] - ocean[0]).abs() <= 0.5, "{action} starts at {} px on the theme.yml row and {} px on Ocean's", yml[0], ocean[0]);
+        let yml_offset = yml[0] - card("scheme:")[0];
+        let ocean_offset = ocean[0] - card("scheme:ocean")[0];
+        assert!((yml_offset - ocean_offset).abs() <= 0.5, "{action} sits {} px into theme.yml's card and {} px into Ocean's", yml_offset, ocean_offset);
     }
     let broken_del = rect(&rt, "scheme-delete-broken");
     let ocean_del = rect(&rt, "scheme-delete-ocean");
-    assert!((broken_del[0] - ocean_del[0]).abs() <= 0.5, "Delete starts at {} px on the broken row and {} px on Ocean's", broken_del[0], ocean_del[0]);
+    let broken_offset = broken_del[0] - card("scheme:broken")[0];
+    let ocean_offset = ocean_del[0] - card("scheme:ocean")[0];
+    assert!((broken_offset - ocean_offset).abs() <= 0.5, "Delete sits {} px into the broken card and {} px into Ocean's", broken_offset, ocean_offset);
 }
 
 #[test]
