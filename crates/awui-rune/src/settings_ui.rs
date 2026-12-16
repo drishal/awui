@@ -1184,18 +1184,20 @@ fn rail(s: &State, phone: bool) -> El {
     let mut list = col().key("settings-rail-list").role("tablist").label("Settings sections").orientation(rune::Orientation::Vertical).focus_group().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).gap(ITEM_GAP);
     // The indicator belongs to the displayed section, not to the section's former position in a filtered list.
     if matched.contains(&s.settings.section) { list = list.child(el().key("settings-face").absolute(0.0, 0.0).w_full().h(ITEM_H).radius(8.0).fill(t.raised()).border(1.0, t.hairline()).offset(0.0, matched.iter().position(|index| *index == at).unwrap_or(0) as f32 * (ITEM_H + ITEM_GAP)).motion(theme::SPRING)); }
-    for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| matched.contains(index)) {
+    for (i, (key, label, _glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| matched.contains(index)) {
         let on = i == at;
-        let item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
+        // The web's rail rows are words alone at 13.5 px, medium only while chosen (`settings-rail-item`).
+        let item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
             .on_press(move |s: &mut State| { s.settings.section = i; s.settings.detail = true; section_opened(s); })
-            .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }))
-            .child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0));
+            .child(text(label.to_string()).font(TextStyle::new(13.5, if on { 500.0 } else { 400.0 }).lh(19.5)).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0));
         list = list.child(item);
     }
     if filtering && matched.is_empty() {
         list = list.child(text(format!("Nothing matches “{}”", s.settings.search.text.trim())).font(theme::small()).color(t.muted).px(12.0).py(8.0));
     }
-    let search = row().w_full().h(34.0).px(10.0).gap(8.0).radius(10.0).center_y().fill(t.hover()).child(icon("g", icons::SEARCH, 14.0, t.muted)).child(
+    // The web's inset field (`.input.settings-rail-search`): the page's --bg under one
+    // hairline-strong edge at the control radius, 34 high, no leading glyph, 13 px words.
+    let search = row().w_full().h(34.0).px(10.0).center_y().radius(8.0).fill(t.bg).border(1.0, t.hairline_strong()).child(
         TextInput::new(&s.settings.search).label("Search settings").plain().width(None).placeholder("Search settings").text_style(theme::small()).on_edit(|s: &mut State| &mut s.settings.search).on_change(|s: &mut State, _tx: &mut rune::Tx| search_changed(s)).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| { if key.key == rune::Key::Escape && !s.settings.search.text.is_empty() { s.settings.search.text.clear(); true } else { false } }).build(&s.kit).key("settings-search")
     );
     // The web's 240 px grid column starts after the body's 18 px left padding, so from the room's
@@ -1211,11 +1213,34 @@ fn rail(s: &State, phone: bool) -> El {
         .child(list)
 }
 
+/// The Save bar's leading words: the server's version, as the web's `.settings-version`.
+/// A window with no server yet says just "awui" rather than inventing a version.
+fn version_label(s: &State) -> El {
+    let v = &s.appearance.server_version;
+    text(if v.is_empty() { "awui".to_string() } else { format!("awui v{v}") })
+        .key("settings-version")
+        .font(TextStyle::new(12.0, 400.0).lh(18.0))
+        .color(s.theme.muted)
+}
+
 fn save_bar(s: &State, compact: bool) -> El {
     let t = &s.theme;
     let st = &s.settings;
+    let section_key = SECTIONS.get(st.section).map(|(key, _, _)| *key).unwrap_or("device");
+    // Invitations, Computers and Connectors have no form to save: the bar carries only the version.
+    if matches!(section_key, "invites" | "computers" | "connectors") {
+        return row()
+            .key("settings-save")
+            .w_full()
+            .h(SAVE_H)
+            .px(if compact { 8.0 } else { 18.0 })
+            .py(10.0)
+            .center_y()
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline_strong())
+            .child(version_label(s));
+    }
     // The Awui harness saves its own read-only chat providers, apart from the form's draft.
-    if SECTIONS.get(st.section).is_some_and(|(key, _, _)| *key == "awui") {
+    if section_key == "awui" {
         let awui = &st.awui;
         let (words, tint) = if let Some(error) = &awui.error {
             (error.clone(), t.danger)
@@ -1252,11 +1277,12 @@ fn save_bar(s: &State, compact: bool) -> El {
             .h(SAVE_H)
             .px(if compact { 8.0 } else { 18.0 })
             .py(10.0)
-            .gap(if compact { 8.0 } else { 8.0 })
+            .gap(8.0)
             .center_y()
             .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline_strong())
-            .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
+            .child(version_label(s))
             .child(el().grow(1.0))
+            .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
             .child(add)
             .child(save);
     }
@@ -1273,15 +1299,14 @@ fn save_bar(s: &State, compact: bool) -> El {
     } else if let Some(note) = &st.restart_note {
         (note.clone(), t.warn)
     } else if st.saved {
-        ("All changes saved.".to_string(), t.ok)
+        // The web's `settings-foot-state`: Saved. / Unsaved changes, and silence otherwise.
+        ("Saved.".to_string(), t.ok)
     } else if !editable {
         ("These settings are read-only here: this server cannot write config.yml.".to_string(), t.muted)
     } else if dirty {
-        ("You have unsaved changes.".to_string(), t.text_2)
-    } else if SECTIONS.get(st.section).is_some_and(|(key, _, _)| *key == "computers") {
-        ("Computers save each change as you make it.".to_string(), t.muted)
+        ("Unsaved changes".to_string(), t.text_2)
     } else {
-        ("Changes apply when you save.".to_string(), t.muted)
+        (String::new(), t.muted)
     };
     let ready = editable && dirty && !st.saving && blocked.is_none();
     let discard_enabled = editable && dirty && !st.saving;
@@ -1311,7 +1336,7 @@ fn save_bar(s: &State, compact: bool) -> El {
         save = save.aria_disabled(true);
     }
     let save = if save_clickable { crate::ripple::on(save, "save-button", 8.0, t.bg, 0.20) } else { save };
-    row()
+    let mut bar = row()
         .key("settings-save")
         .w_full()
         .h(SAVE_H)
@@ -1320,8 +1345,13 @@ fn save_bar(s: &State, compact: bool) -> El {
         .gap(8.0)
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline_strong())
-        .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
-        .child(el().grow(1.0))
+        .child(version_label(s))
+        .child(el().grow(1.0));
+    if !editable {
+        // The web drops the buttons entirely when there is nothing to save to; the words stay.
+        return bar.child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink());
+    }
+    bar.child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
         .child(row().key("settings-discard").child(discard))
         .child(save)
 }

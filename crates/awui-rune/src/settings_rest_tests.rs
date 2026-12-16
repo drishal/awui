@@ -509,3 +509,85 @@ fn the_detail_swap_glides_on_the_spring_and_reduce_motion_lands_it_whole() {
     assert!((landed_y - rest_y).abs() <= 0.5, "Reduce Motion drops the glide: the section is already in place ({landed_y} vs {rest_y}, landed opacity {landed_opacity})");
     assert!(after_opacity >= 0.999, "the reduced fade settles quickly ({after_opacity}, landed {landed_opacity})");
 }
+
+/// P15: a phone opens on the list, a section opens the detail, and Sections returns to the list
+/// with the same section still chosen (the web's `detail` state machine).
+#[test]
+fn the_phone_switches_list_and_detail_and_back_keeps_the_open_section() {
+    let mut s = State::new();
+    s.settings.open = true;
+    s.settings.detail = false;
+    s.settings.draft = Some(settings_ui::sample_draft());
+    s.settings.reseed();
+    let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("settings-rail")), "the list is the only pane");
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("settings-pane")), "no detail before a section is chosen");
+    rt.click_by_role("tab", "Appearance");
+    rt.frame(0.0);
+    assert!(rt.state.settings.detail);
+    assert_eq!(rt.state.settings.section, settings_ui::section_at("look"));
+    assert!(rt.elements().iter().filter(|e| !e.exiting).all(|e| e.key.as_deref() != Some("settings-rail")), "the detail replaces the list");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("settings-back")), "the way back is drawn");
+    rt.click("settings-back");
+    rt.frame(0.0);
+    assert!(!rt.state.settings.detail);
+    assert_eq!(rt.state.settings.section, settings_ui::section_at("look"), "Back keeps the open section's row marked in the list");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("settings-rail")));
+}
+
+/// P15: a search typed on the phone returns to the list, exactly as the web's `setDetail(false)`.
+#[test]
+fn a_phone_search_returns_to_the_list() {
+    let mut s = State::new();
+    s.settings.open = true;
+    s.settings.section = settings_ui::section_at("look");
+    s.settings.draft = Some(settings_ui::sample_draft());
+    s.settings.reseed();
+    let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click("settings-back");
+    rt.frame(0.0);
+    rt.click("settings-search");
+    rt.key(key_text("port"));
+    rt.frame(0.0);
+    assert!(!rt.state.settings.detail, "typing returns to the list");
+    assert_eq!(rt.state.settings.section, settings_ui::section_at("network"), "the first matching section is chosen for the next tap");
+    rt.click_by_role("tab", "Network and sign-in");
+    rt.frame(0.0);
+    assert!(rt.state.settings.detail);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Port")), "the match is there to edit");
+}
+
+/// P15: a resize across the 640 breakpoint keeps the draft's unsaved edits and the open section
+/// (the web keeps one dialog and one form while its grid changes, never a second copy).
+#[test]
+fn a_resize_keeps_unsaved_edits_and_the_open_section() {
+    let mut s = State::new();
+    s.settings.open = true;
+    s.settings.section = settings_ui::section_at("network");
+    s.settings.draft = Some(settings_ui::sample_draft());
+    s.settings.reseed();
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    scroll_to(&mut rt, "field-username");
+    let before = rt.elements().iter().find(|e| e.key.as_deref() == Some("settings-pane")).expect("pane").rect;
+    assert!(before[3] > 0.0, "the pane scrolled without leaving the room");
+    rt.update(|s, _| {
+        s.settings.fields.username = TextEdit::new("studio");
+        settings_ui::sync(s);
+    });
+    assert!(rt.state.settings.draft.as_ref().is_some_and(|d| d.dirty()), "the typed username is unsaved");
+    let mut small = rune::Runtime::new(rt.state, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    small.frame(0.0);
+    assert_eq!(small.state.settings.fields.username.text, "studio", "the edit buffer survives the resize");
+    assert!(small.state.settings.draft.as_ref().is_some_and(|d| d.dirty()), "still unsaved on the phone");
+    assert_eq!(small.state.settings.section, settings_ui::section_at("network"));
+    assert!(small.state.settings.detail, "a desktop section becomes the phone's detail");
+    assert!(small.elements().iter().any(|e| e.key.as_deref() == Some("settings-back")), "and the way back exists");
+    let mut wide = rune::Runtime::new(small.state, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    wide.frame(0.0);
+    assert!(wide.elements().iter().any(|e| e.key.as_deref() == Some("settings-rail") && e.rect[2] > 200.0), "the text rail returns");
+    assert_eq!(wide.state.settings.fields.username.text, "studio");
+    assert!(wide.state.settings.draft.as_ref().is_some_and(|d| d.dirty()), "and the draft still wants a Save");
+}
