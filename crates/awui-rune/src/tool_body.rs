@@ -77,7 +77,7 @@ pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
 fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     if c.kind == Kind::Script {
         if let Some(item) = call_item(s, t, c) {
-            return script_body(s, item);
+            return crate::script_ui::script_body(s, c, item);
         }
     }
     let Some(item) = call_item(s, t, c) else {
@@ -379,7 +379,7 @@ fn output_section(s: &State, item: &ToolItem, label: &str) -> El {
 }
 
 /// JSON rows and their folds share the same `json_tree::flatten_json` as the web tree.
-fn json_tree(s: &State, key: String, value: &Value, raw: &str, accessible: &str) -> El {
+pub(crate) fn json_tree(s: &State, key: String, value: &Value, raw: &str, accessible: &str) -> El {
     let th = &s.theme;
     let toggled = s.json_toggled.iter().filter_map(|path| path.strip_prefix(&(key.clone() + ":json:")).map(str::to_string)).collect();
     let whole = s.json_whole.iter().filter_map(|path| path.strip_prefix(&(key.clone() + ":whole:")).map(str::to_string)).collect();
@@ -425,65 +425,9 @@ fn json_tree(s: &State, key: String, value: &Value, raw: &str, accessible: &str)
     tree
 }
 
-fn script_body(s: &State, item: &ToolItem) -> El {
-    let th = &s.theme;
-    let mut body = col().key("body").w_full().pl(34.0).pr(12.0).pb(10.0).gap(8.0);
-    if let Some(calls) = item.extra.get("script").and_then(|script| script.get("calls")).and_then(Value::as_array) {
-        let mut rows = col().key("script-calls").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(6.0).child(text("Calls").font(theme::label()).color(th.muted));
-        for (i, call) in calls.iter().enumerate() {
-            let mut item = ToolItem::new(call.get("id").and_then(Value::as_str).unwrap_or(""), call.get("name").and_then(Value::as_str).unwrap_or(""), call.get("category").and_then(Value::as_str).unwrap_or("other"));
-            item.args = call.get("args").and_then(Value::as_str).unwrap_or("{}").into();
-            item.status = call.get("status").and_then(Value::as_str).unwrap_or("done").into();
-            item.output = call.get("error").and_then(Value::as_str).unwrap_or("").into();
-            item.summary = call.get("summary").and_then(Value::as_str).unwrap_or("").into();
-            item.paths = call.get("paths").and_then(Value::as_array).map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-            let sentence = tool_sentence(&item, &s.workspace_path);
-            let (verb, target, rest) = (sentence.verb, sentence.target, sentence.rest);
-            let mut line = row().key(format!("script-call-{i}")).w_full().gap(8.0).items_start()
-                .child(text(verb).font(theme::small()).color(th.text_2))
-                .child(text(target).font(theme::mono_target()).color(th.text).truncate().grow(1.0).min_w(0.0));
-            if let Some(rest) = rest { line = line.child(text(rest).font(theme::small()).color(th.muted).truncate()); }
-            if let Some(ms) = call.get("durationMs").and_then(Value::as_f64) {
-                line = line.child(text(if ms < 1000.0 { format!("{}ms", ms.max(0.0).round()) } else { awui_view::turn_time::format_span(ms) }).font(theme::mono_small_plain()).color(th.muted));
-            }
-            rows = rows.child(line);
-            if let Some(error) = item.extra.get("error").and_then(Value::as_str) {
-                rows = rows.child(text(error.to_string()).font(theme::small()).color(th.danger).wrap());
-            }
-        }
-        body = body.child(rows);
-    }
-    let source = awui_view::tool_row::script_source(item);
-    if !source.trim().is_empty() {
-        let mut source_rows = col().key("script-source").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(1.0).child(text("Script").font(theme::label()).color(th.muted));
-        for (i, line) in source.trim_end_matches(['\n']).lines().enumerate() {
-            source_rows = source_rows.child(text(if line.is_empty() { " " } else { line }).key(format!("source-{i}")).font(theme::mono()).color(th.text_2).wrap());
-        }
-        body = body.child(source_rows);
-    }
-    let parts = awui_view::script_output::script_output_parts(&item.output);
-    if !parts.console.is_empty() {
-        body = body.child(labelled_text(s, "Console", parts.console, th.text_2));
-    }
-    if let Some(error) = parts.error {
-        body = body.child(labelled_text(s, "Error", error, th.danger));
-    }
-    if !parts.results.is_empty() {
-        let mut returned = col().key("returned").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(8.0).child(text(format!("Returned{}", if item.truncated { " (truncated)" } else { "" })).font(theme::label()).color(th.muted));
-        for (i, result) in parts.results.iter().enumerate() {
-            if parts.results.len() > 1 { returned = returned.child(text(format!("{} of {}", i + 1, parts.results.len())).font(theme::label()).color(th.muted)); }
-            if let Some(value) = (!item.truncated).then(|| parse_json_container(result)).flatten() {
-                returned = returned.child(json_tree(s, format!("returned-{i}"), &value, result, "Returned value as JSON"));
-            } else {
-                returned = returned.child(text(result.clone()).font(theme::mono()).color(th.text_2).wrap());
-            }
-        }
-        body = body.child(returned);
-    }
-    body
-}
-
-fn labelled_text(s: &State, label: &str, content: String, ink: Color) -> El {
+/// One labelled plain-text section (a script's Console or Error): the section
+/// label over its words on the code surface.
+pub(crate) fn labelled_text(s: &State, label: &str, content: String, ink: Color) -> El {
     col().key(label.to_ascii_lowercase()).w_full().radius(8.0).fill(s.theme.code_bg()).px(10.0).py(8.0).gap(4.0)
         .child(text(label.to_string()).font(theme::label()).color(s.theme.muted))
         .child(text(content).font(theme::mono()).color(ink).wrap())
