@@ -3556,8 +3556,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.tab_lifecycle.sync_current(session);
             s.sync_tab_projection();
         }
-        streaming = true;
     }
+    streaming = s.session.as_ref().is_some_and(|session| session.busy());
     if remote_ui::receive(s).is_some() {
         s.remote.loading = false;
         changed = true;
@@ -4103,6 +4103,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // arrives as it streams rather than at the bar's next step.
     if streaming {
         tx.wake_after(Duration::from_millis(16));
+    } else if s.session.is_some() {
+        // The SSE reader has no cross-thread waker: an idle chat polls slowly for remote changes.
+        tx.wake_after(Duration::from_millis(500));
     }
     // The ring is measured state, never a clock-driven approximation. Context events update it through the fold.
     if let Some(context) = crate::context_details::data(s) {
