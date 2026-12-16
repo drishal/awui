@@ -170,6 +170,9 @@ mod connectors_ui;
 mod shortcuts_ui;
 mod limits_ui;
 mod usage_ui;
+mod dashboard_ui;
+#[cfg(test)]
+mod dashboard_tests;
 mod git_panel_ui;
 mod github_ui;
 mod review_threads_ui;
@@ -624,6 +627,8 @@ struct State {
     remote: remote_ui::RemoteLink,
     remote_rx: Option<std::sync::mpsc::Receiver<remote_ui::RemoteReply>>,
     usage: usage_ui::UsageState,
+    /// The agent dashboard (`dashboard_ui.rs`): the All work board over the same overview.
+    dashboard: dashboard_ui::DashboardState,
     github: github_ui::GithubState,
     review_ui: review_threads_ui::ReviewState,
     review_rx: Option<std::sync::mpsc::Receiver<review_threads_ui::ReviewReply>>,
@@ -940,6 +945,7 @@ impl State {
             remote: remote_ui::RemoteLink::default(),
             remote_rx: None,
             usage: usage_ui::UsageState { range: 1, ..Default::default() },
+            dashboard: dashboard_ui::DashboardState::default(),
             settings_rx: None,
             mcp_rx: None,
             check_rx: None,
@@ -2064,6 +2070,7 @@ impl State {
         self.more_open = false;
         self.rail_peek = None;
         self.remote.target_menu = false;
+        self.dashboard.filter_menu = None;
         self.remote.presence = None;
         // An open picker owns its own close (Escape returns focus to the composer); it is not a pop.
         if self.picker.is_some() { self.draft.focused = true; }
@@ -2072,7 +2079,7 @@ impl State {
 
     /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
     fn any_pop(&self) -> bool {
-        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some() || self.appearance.theme_menu
+        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some() || self.appearance.theme_menu || self.dashboard.filter_menu.is_some()
             || self.nav.harness_menu
             || self.nav.view_menu
             || self.nav.unified_options
@@ -3322,6 +3329,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= bot_memory_ui::poll(s, tx);
     // The starter team's model reads and creation land here (starter_team_ui.rs).
     changed |= starter_team_ui::poll(s, tx);
+    // The dashboard's per-project pull-request reads land here (dashboard_ui.rs).
+    changed |= dashboard_ui::poll(s, tx);
     changed |= agent_transcript_ui::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
     s.request_data();
@@ -6166,6 +6175,9 @@ fn main() {
                 s.settings.reseed();
             }),
             ("usage", |s| s.open_usage()),
+            ("dashboard", |s| { crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; }),
+            ("dashboard-light", |s| { s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; }),
+            ("dashboard-empty", |s| { crate::dashboard_ui::open(s); }),
             ("usage-dark", |s| {
                 s.theme = theme::Theme::dark();
                 s.kit = kit_for(&s.theme);
