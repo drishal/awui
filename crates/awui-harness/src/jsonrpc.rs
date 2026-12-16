@@ -137,6 +137,12 @@ impl Client {
         self.write(&frame)?;
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
+            // Registered before the check: an answer that lands between the check and the wait
+            // wakes only a waiter already registered (notify_waiters keeps no permit), and a missed
+            // one held the call for its whole timeout with the answer already stored.
+            let notified = self.pending.ready.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let answer = self.pending.answered.lock().ok().and_then(|mut map| map.remove(&key));
             if let Some(answer) = answer {
                 return answer;
@@ -146,7 +152,7 @@ impl Client {
             if left.is_zero() {
                 return Err(format!("{method} was not answered in {}s", timeout.as_secs()));
             }
-            let _ = tokio::time::timeout(left, self.pending.ready.notified()).await;
+            let _ = tokio::time::timeout(left, notified).await;
         }
     }
 
