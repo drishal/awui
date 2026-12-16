@@ -29,7 +29,10 @@ pub struct Prefs {
 impl Prefs {
     /// The device's file, read once at start. `AWUI_RUNE_STATE` names another folder (tests, a second profile).
     pub fn load() -> Prefs {
-        let dir = std::env::var_os("AWUI_RUNE_STATE").map(PathBuf::from).or_else(|| {
+        // `State::new()` loads the device's prefs, and hundreds of tests build a State: under test they would read and
+        // overwrite the person's real tabs and settings. A test that wants a file names one with `Prefs::at`.
+        if cfg!(test) { return Prefs::memory(); }
+        let dir =std::env::var_os("AWUI_RUNE_STATE").map(PathBuf::from).or_else(|| {
             std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))).map(|state| state.join("awui-rune"))
         });
         dir.map_or_else(Prefs::memory, |dir| Prefs::at(dir.join("prefs.json")))
