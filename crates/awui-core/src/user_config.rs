@@ -337,6 +337,8 @@ impl OrchestrationBlock {
         // Open future words belong to client DTOs, not saved execution: never silently widen
         // an unrecognized access mode or silently discard an unrecognized isolation requirement.
         for role in &self.roles {
+            // `delegation_roles` below trusts every id; a bad one in config.yml is a refusal here, never a panic at load or save.
+            awui_orchestrate::RoleId::parse(role.id.clone()).map_err(|error| format!("orchestration.roles: role id {:?}: {}", role.id, error.0))?;
             if matches!(role.access, Some(awui_api::RoleAccess::Other(_))) || matches!(role.isolation, Some(awui_api::RoleIsolation::Other(_))) { return Err(format!("orchestration.roles: role {} has an unknown access or isolation mode", role.id)); }
         }
         for (name, value, low, high) in [
@@ -1465,6 +1467,16 @@ mod tests {
         let decoded: OrchestrationBlock = serde_norway::from_str(&encoded).expect("orchestration round trip");
         assert_eq!(decoded, parsed.orchestration.expect("block"));
         assert_eq!(parsed.launch[0].0, "claude");
+    }
+
+    #[test]
+    fn a_bad_role_id_is_refused_at_config_load_not_a_panic() {
+        let long = "r".repeat(65);
+        for id in ["\"\"", long.as_str()] {
+            let yaml = format!("orchestration:\n  roles:\n    - {{id: {id}, route: Inspect}}\n");
+            let error = check_user_config(&serde_norway::from_str(&yaml).expect("YAML"), &file()).expect_err("a bad role id").to_string();
+            assert!(error.contains("role id"), "{error}");
+        }
     }
 
     #[test]
