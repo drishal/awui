@@ -340,7 +340,8 @@ fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, style
         );
     }
     for (i, step) in steps.iter().enumerate().skip(start) {
-        if !line_skin { body = body.child(hairline(th)); }
+        // Cards and lines rule between rows; zen alone drops every hairline but its rail.
+        if !zen { body = body.child(hairline(th)); }
         body = body.child(step_row(s, t, p, i, step));
     }
     if all && total > VISIBLE_STEPS {
