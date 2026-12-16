@@ -110,7 +110,7 @@ fn commit(s: &mut State, from: usize, to: usize, shown: &[HeaderTool]) {
 
 fn action(tool: HeaderTool) -> fn(&mut State) {
     match tool {
-        HeaderTool::Document => |s| s.toggle_file(),
+        HeaderTool::Document => |s| s.toggle_document(),
         HeaderTool::Terminal => |s| s.toggle_terminal(),
         HeaderTool::Github => |s| s.toggle_github(),
         HeaderTool::Context => |s| s.open_context(),
@@ -123,7 +123,7 @@ fn action(tool: HeaderTool) -> fn(&mut State) {
 fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, Color) {
     let t = &s.theme;
     match tool {
-        HeaderTool::Document => ("Read a project document", icons::FILE, if matches!(s.file_open, Some(crate::FileOpen::File(_))) { t.accent } else { t.muted }),
+        HeaderTool::Document => ("Read a project document", icons::FILE, if matches!(s.file_open, Some(crate::FileOpen::Document(_))) { t.accent } else { t.muted }),
         HeaderTool::Terminal => ("Terminal", icons::TERMINAL, if matches!(s.file_open, Some(crate::FileOpen::Terminal)) { t.accent } else { t.muted }),
         HeaderTool::Github => ("GitHub and pull requests", icons::BRANCH, if matches!(s.file_open, Some(crate::FileOpen::Github)) { t.accent } else { t.muted }),
         HeaderTool::Context => (if s.ctx_open { "Collapse context panel" } else { "Active work" }, crate::context_ui::toggle_glyph(), if s.ctx_open { t.accent } else { t.muted }),

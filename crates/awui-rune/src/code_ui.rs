@@ -772,6 +772,7 @@ fn slot_kind(s: &State) -> &'static str {
         Some(crate::FileOpen::Terminal) => "terminal",
         Some(crate::FileOpen::Github) => "github",
         Some(crate::FileOpen::File(_)) => "document",
+        Some(crate::FileOpen::Document(_)) => "document",
         _ => "side",
     }
 }
@@ -919,6 +920,7 @@ pub(crate) fn panel(s: &State, layer: &mut Vec<El>) -> El {
         Some(crate::FileOpen::Review) => review_panel(s, width),
         Some(crate::FileOpen::Github) => crate::github_ui::panel(s, width),
         Some(crate::FileOpen::Terminal) => crate::terminal_ui::panel(s, width),
+        Some(crate::FileOpen::Document(_)) => crate::document_ui::panel(s, width),
         _ => file_panel(s, width, layer),
     }
 }
@@ -1121,25 +1123,42 @@ fn mention_button(s: &State, file: &FilePane) -> El {
 }
 
 /// The second row: Code / Preview at the left; the facts, Code view's actions and Mention at the right.
-fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, rendered_preview: bool) -> El {
+/// A document-kind file also offers "Read beside chat" (the web's viewer entry); where the pane is too
+/// narrow for that beside Mention on one row, the toolbar wraps to two rows like the web's meta row.
+fn file_toolbar(s: &State, file: &FilePane, view: &awui_client::FileView, rendered_preview: bool, width: f32) -> El {
     let t = &s.theme;
     let kind = awui_view::preview::preview_kind(&view.path);
     let has_preview = matches!(kind, Some(awui_view::preview::PreviewKind::Markdown | awui_view::preview::PreviewKind::Html));
     let code_view = !rendered_preview;
     let code_actions = code_view && !view.binary && view.text.is_some();
     let facts = awui_view::file_facts::file_facts(view.lines, view.size);
+    let facts_el = text(facts.compact.clone()).key("file-facts").role("text").label(facts.spoken.clone()).help(facts.spoken).font(TextStyle::new(11.5, 500.0).lh(16.0).mono()).color(t.muted);
     let mut left = row().key("file-view-mode").gap(8.0).center_y();
     if has_preview {
         left = left.child(preview_toggle(s, rendered_preview));
     }
-    let mut right = row().key("file-view-actions").gap(4.0).center_y()
-        .child(text(facts.compact.clone()).key("file-facts").role("text").label(facts.spoken.clone()).help(facts.spoken).font(TextStyle::new(11.5, 500.0).lh(16.0).mono()).color(t.muted));
+    let mut actions = row().key("file-view-actions").gap(4.0).center_y();
     if code_actions {
-        right = right.child(wrap_button(s, file.wrap()));
-        right = right.child(viewer_copy_icon(s, "file-copy-code", icons::COPY, "Copy code", view.text.clone().unwrap_or_default()));
+        actions = actions.child(wrap_button(s, file.wrap()));
+        actions = actions.child(viewer_copy_icon(s, "file-copy-code", icons::COPY, "Copy code", view.text.clone().unwrap_or_default()));
     }
-    right = right.child(mention_button(s, file));
-    row().key("file-toolbar").w_full().h(40.0).px(12.0).gap(8.0).center_y().child(left).child(el().grow(1.0)).child(right)
+    let beside = awui_view::document_reader::document_kind(&view.path).is_some();
+    if beside {
+        let beside_path = view.path.clone();
+        actions = actions.child(rune_kit::Button::new("Read beside chat").variant(rune_kit::ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small)
+            .help("Read this document beside the chat")
+            .on_press(move |s: &mut State| { let path = beside_path.clone(); s.close_file(); s.open_document(Some(&path)); })
+            .build(&s.kit).key("file-read-beside"));
+    }
+    actions = actions.child(mention_button(s, file));
+    if width >= 560.0 || !beside {
+        return row().key("file-toolbar").w_full().h(40.0).px(12.0).gap(8.0).center_y()
+            .child(left).child(el().grow(1.0))
+            .child(row().key("file-view-right").gap(4.0).center_y().child(facts_el).child(actions));
+    }
+    col().key("file-toolbar").w_full().px(12.0).py(6.0).gap(6.0)
+        .child(row().key("file-toolbar-row-1").w_full().gap(8.0).center_y().child(left).child(el().grow(1.0)).child(facts_el))
+        .child(row().key("file-toolbar-row-2").w_full().gap(4.0).center_y().child(el().grow(1.0)).child(actions))
 }
 
 /// The viewer header: one never-wrapping row of [mark][path][Search, Copy path, Close], the Search
@@ -1181,7 +1200,7 @@ fn file_header(s: &State, width: f32, layer: &mut Vec<El>) -> El {
             let kind = awui_view::preview::preview_kind(&view.path);
             let rendered_preview = s.file_viewer.preview && !view.binary && view.text.is_some()
                 && matches!(kind, Some(awui_view::preview::PreviewKind::Markdown | awui_view::preview::PreviewKind::Html));
-            head = head.child(file_toolbar(s, file, view, rendered_preview));
+            head = head.child(file_toolbar(s, file, view, rendered_preview, width));
         }
     }
     head = head.child(hairline(t));
