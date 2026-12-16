@@ -314,6 +314,18 @@ pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks"
     pub fn bots() -> Req { Req::get("/api/bots") }
     pub fn create_bot(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/bots", body) }
     pub fn patch_bot(bot_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/bots/{}", path_segment(bot_id)), body) }
+    pub fn delete_bot(bot_id: &str) -> Req { Req::delete(format!("/api/bots/{}", path_segment(bot_id))) }
+    /// One bot's memory rows (rules, preferences, work log), as the server holds them.
+    pub fn bot_memory(bot_id: &str) -> Req { Req::get(format!("/api/bots/{}/memory", path_segment(bot_id))) }
+    /// One row operation in the Memory tab: add, edit, delete, or pin a row.
+    pub fn bot_memory_row(bot_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/bots/{}/memory/rows", path_segment(bot_id)), body) }
+    /// Every accepted memory change for one bot, newest first.
+    pub fn bot_memory_changes(bot_id: &str) -> Req { Req::get(format!("/api/bots/{}/memory/changes", path_segment(bot_id))) }
+    /// Undo one accepted memory change, once.
+    pub fn undo_bot_memory_change(bot_id: &str, change_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/bots/{}/memory/changes/{}/undo", path_segment(bot_id), path_segment(change_id)), &json!({})) }
+    /// The global About you every bot's injection shares.
+    pub fn about_you() -> Req { Req::get("/api/bot-memory/about") }
+    pub fn save_about_you(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Put, "/api/bot-memory/about", body) }
     pub fn harness_models_raw(harness_id: &str, workspace_id: &str) -> Req { Req::get(format!("/api/harnesses/{}/models", path_segment(harness_id))).with_query("workspaceId", workspace_id) }
     pub fn rooms() -> Req { Req::get("/api/rooms") }
     pub fn room(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}", path_segment(room_id))) }
