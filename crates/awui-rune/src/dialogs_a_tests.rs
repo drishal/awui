@@ -512,3 +512,181 @@ fn bootstrap_pairing_field_parses_and_defaults() {
     let old: awui_api::Bootstrap = serde_json::from_str(r#"{"version":"1","build":"b","auth":{"mode":"local","username":null,"remoteEnabled":false}}"#).unwrap();
     assert!(old.pairing.urls.is_empty(), "an older server without pairing reads as no URLs");
 }
+
+fn dialog_base() -> State {
+    let mut s = chat_state();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s
+}
+
+fn timing_dialog_state() -> State {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.timeline.open = true;
+    s.timeline.turn = s.source.iter().position(|turn| !turn.process.is_empty());
+    s
+}
+
+fn pinned_dialog_state() -> State {
+    let mut s = dialog_base();
+    crate::pinned_page_ui::scene(&mut s);
+    s
+}
+
+fn compare_dialog_state() -> State {
+    let mut s = dialog_base();
+    let agents = crate::compare_ui::sample_agents();
+    let chosen = crate::compare_ui::first_choices(&agents, Some("fake"));
+    s.compare = crate::compare_ui::CompareState { open: true, agents, chosen, ..Default::default() };
+    s
+}
+
+fn restore_dialog_state() -> State {
+    let mut s = dialog_base();
+    s.timeline.restore.turn = Some(2);
+    s.timeline.restore.preview = Some(serde_json::json!({"files":[
+        {"path":"src/theme.rs","change":"restore","file":{"diff":{"added":2,"removed":1}}},
+        {"path":"crates/awui-rune/src/side_ui.rs","change":"delete","file":{"diff":{}}}
+    ]}));
+    s
+}
+
+fn starter_dialog_state() -> State {
+    let mut s = dialog_base();
+    s.team.harnesses = vec![serde_json::from_value(serde_json::json!({
+        "id":"awui","displayName":"Awui","available":true,"accent":"blue",
+        "capabilities":{"readOnlyHarness":true}
+    })).unwrap()];
+    crate::starter_team_ui::open(&mut s);
+    s
+}
+
+fn second_opinion_dialog_state() -> State {
+    let mut s = dialog_base();
+    let ask = crate::second_opinion_ui::OpinionAsk::new(&s, 1);
+    s.opinion_ask = Some(ask);
+    s
+}
+
+fn side_question_dialog_state() -> State {
+    let mut s = dialog_base();
+    s.side_question.turn = Some(1);
+    s
+}
+
+fn snooze_dialog_state() -> State {
+    let mut s = dialog_base();
+    s.nav.snooze_dialog = Some("a".into());
+    s
+}
+
+#[test]
+fn each_dialog_uses_the_web_width_cap_margin_and_shared_header() {
+    let cases: Vec<(&str, f32, fn() -> State)> = vec![
+        ("timing", 860.0, timing_dialog_state),
+        ("pinned-page", 960.0, pinned_dialog_state),
+        ("compare", 640.0, compare_dialog_state),
+        ("restore", 640.0, restore_dialog_state),
+        ("starter-team", 620.0, starter_dialog_state),
+        ("second-opinion", 480.0, second_opinion_dialog_state),
+        ("side-question", 480.0, side_question_dialog_state),
+        ("snooze-until", 480.0, snooze_dialog_state),
+    ];
+    for (width, height) in [(1280.0f32, 800.0f32), (390.0, 844.0)] {
+        for (prefix, cap, make) in &cases {
+            let mut rt = runtime_at((make)(), width, height);
+            for _ in 0..4 { rt.frame(1.0 / 60.0); }
+            let expect = cap.min(width - 32.0);
+            let room = by_key(&rt, &format!("{prefix}-room"));
+            assert!((room.rect[2] - expect).abs() <= 0.6, "{prefix} at {width}: width {} vs web {expect}", room.rect[2]);
+            assert!((room.rect[0] - (width - expect) / 2.0).abs() <= 1.0, "{prefix} at {width}: x {} vs centered {}", room.rect[0], (width - expect) / 2.0);
+            assert!(room.rect[1] >= 16.0 - 0.6 && room.rect[1] + room.rect[3] <= height - 16.0 + 0.6, "{prefix} at {width}: vertical margins {room:?} in {height}");
+            let head = by_key(&rt, &format!("{prefix}-head"));
+            let title = by_key(&rt, &format!("{prefix}-title"));
+            let close = by_key(&rt, &format!("{prefix}-close"));
+            let scrim = by_key(&rt, &format!("{prefix}-scrim"));
+            let csize = if width <= 640.0 { 38.0 } else { 34.0 };
+            assert!((close.rect[2] - csize).abs() <= 0.5 && (close.rect[3] - csize).abs() <= 0.5, "{prefix} at {width}: Close {}x{} vs {csize}", close.rect[2], close.rect[3]);
+            assert!((close.rect[0] + close.rect[2] - (room.rect[0] + room.rect[2] - 18.0)).abs() <= 1.0, "{prefix} at {width}: Close right inset {} vs 18", room.rect[0] + room.rect[2] - (close.rect[0] + close.rect[2]));
+            assert!((title.rect[0] - (room.rect[0] + 18.0)).abs() <= 1.0, "{prefix} at {width}: title x {} vs {}", title.rect[0], room.rect[0] + 18.0);
+            assert!((close.rect[1] - (room.rect[1] + 16.0)).abs() <= 1.0, "{prefix} at {width}: header top {} vs {}", close.rect[1], room.rect[1] + 16.0);
+            assert_eq!(close.label.as_deref(), Some("Close"), "{prefix}: Close label");
+            assert_eq!(scrim.role, "dialog", "{prefix}: role dialog");
+            assert_eq!(scrim.label.as_deref(), title.text.as_deref(), "{prefix}: accessible name is its title");
+            // The whole dialog body is the scroller (header included), as the web's native <dialog> scrolls.
+            let scroll = by_key(&rt, &format!("{prefix}-scroll"));
+            assert!(head.rect[1] >= scroll.rect[1] && head.rect[1] + head.rect[3] <= scroll.rect[1] + scroll.rect[3] + 0.5, "{prefix}: header sits in the dialog scroll area");
+        }
+    }
+}
+
+#[test]
+fn dialogs_scroll_internally_like_the_web() {
+    // Timing's rows cap at min(60dvh, 520px) and scroll on their own.
+    let mut rt = runtime_at(timing_dialog_state(), 390.0, 400.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let max = rt.scroll_max_f64("timing-rows").map(|(_, y)| y).unwrap_or(0.0);
+    assert!(max > 30.0, "timing rows scroll at a short viewport: {max}");
+
+    // Restore's file list is its own 46vh scroller inside the dialog.
+    let mut s = restore_dialog_state();
+    let files: Vec<_> = (0..40).map(|i| serde_json::json!({"path":format!("src/file-{i}.rs"),"change":"restore","file":{"diff":{"added":1,"removed":0}}})).collect();
+    s.timeline.restore.preview = Some(serde_json::json!({"files": files}));
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let list = by_key(&rt, "restore-list");
+    assert!(list.rect[3] <= 800.0 * 0.46 + 2.0, "restore list max height 46vh: {}", list.rect[3]);
+    let max = rt.scroll_max_f64("restore-list").map(|(_, y)| y).unwrap_or(0.0);
+    assert!(max > 100.0, "restore list scrolls its files: {max}");
+
+    // Compare scrolls the whole dialog body; its actions are normal flow, not pinned.
+    let mut s = compare_dialog_state();
+    s.compare.failures = (0..30).map(|i| format!("worktree-{i}: Could not start")).collect();
+    let mut rt = runtime_at(s, 390.0, 844.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let max = rt.scroll_max_f64("compare-scroll").map(|(_, y)| y).unwrap_or(0.0);
+    assert!(max > 100.0, "compare dialog scrolls as a whole: {max}");
+    let before = by_key(&rt, "compare-actions").rect[1];
+    rt.update(|_, tx| tx.scroll_to_y("compare-scroll", 120.0));
+    rt.frame(1.0 / 60.0);
+    let after = by_key(&rt, "compare-actions").rect[1];
+    assert!(after < before - 40.0, "compare actions scroll with the body: {before} -> {after}");
+}
+
+#[test]
+fn dialogs_trap_focus_return_it_and_close_on_escape_and_backdrop() {
+    let cases: [(&str, &str, &str, fn(&mut State), fn(&State) -> bool); 2] = [
+        ("side-question-close", "side-question-room", "side-question-scrim", |s| s.side_question.turn = Some(1), |s| s.side_question.turn.is_some()),
+        ("input", "snooze-until-room", "snooze-until-scrim", |s| crate::session_nav::open_snooze_until(s, "a"), |s| s.nav.snooze_dialog.is_some()),
+    ];
+    for (expected_focus, room_key, scrim_key, open, is_open) in cases {
+        let mut rt = runtime_at(dialog_base(), 1280.0, 800.0);
+        rt.update(|_, tx| tx.focus("new-chat-button", true));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("new-chat-button") && e.focused), "trigger starts focused");
+        rt.update(|s, _| open(s));
+        for _ in 0..6 { rt.frame(1.0 / 60.0); }
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(expected_focus) && e.focused), "expected initial focus {expected_focus}; focused {:?}", rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key));
+        assert_eq!(by_key(&rt, scrim_key).role, "dialog");
+        assert!(rt.elements().into_iter().find(|e| e.key.as_deref() == Some("new-chat-button")).is_some_and(|e| e.inert), "background is inert under the modal");
+        // Escape closes and returns focus to the opener.
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        for _ in 0..6 { rt.frame(1.0 / 60.0); }
+        assert!(!is_open(&rt.state), "Escape closes the dialog");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("new-chat-button") && e.focused), "Escape returns focus to the opener");
+        // Reopen and click the backdrop (outside the card) to dismiss.
+        rt.update(|s, _| open(s));
+        for _ in 0..6 { rt.frame(1.0 / 60.0); }
+        let room = by_key(&rt, room_key);
+        let (x, y) = (5.0, (room.rect[1] + room.rect[3] / 2.0).clamp(5.0, 795.0));
+        assert!(x < room.rect[0], "backdrop point is outside the card");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 { rt.frame(1.0 / 60.0); }
+        assert!(!is_open(&rt.state), "clicking outside closes the dialog");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("new-chat-button") && e.focused), "backdrop close returns focus to the opener");
+    }
+}

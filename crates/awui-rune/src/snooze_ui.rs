@@ -21,7 +21,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .on_submit(|s: &mut State, _tx: &mut rune::Tx| session_nav::submit_snooze_until(s))
         .build(&s.kit)
         .key("snooze-input");
-    let mut body = col().key("snooze-body").w_full().px(20.0).pt(16.0).pb(20.0).gap(12.0)
+    let mut body = col().key("snooze-body").w_full().px(18.0).pt(4.0).pb(18.0).gap(8.0)
         .child(text("Wake it at").font(theme::label()).color(t.muted))
         .child(field);
     if let Some(error) = &s.nav.snooze_error {
@@ -32,5 +32,5 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .child(el().grow(1.0))
         .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut State| session_nav::close_snooze_until(s)).build(&s.kit).key("snooze-cancel"))
         .child(Button::new("Snooze").variant(ButtonVariant::Contrast).on_press(|s: &mut State| session_nav::submit_snooze_until(s)).build(&s.kit).key("snooze-go")));
-    Some(crate::dialog::shell(s, "snooze-until", "Snooze until", 460.0, window, session_nav::close_snooze_until, body))
+    Some(crate::dialog::web_shell(s, "snooze-until", "Snooze until", 480.0, window, session_nav::close_snooze_until, body))
 }

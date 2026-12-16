@@ -269,7 +269,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let busy = s.starter.busy;
     let chief = s.team.harnesses.iter().find(|harness| harness.id == STARTER_CHIEF_HARNESS);
     let editing = editing_harnesses(&s.team.harnesses);
-    let mut body = col().key("starter-body").w_full().px(20.0).pt(12.0).pb(20.0).gap(14.0);
+    let mut body = col().key("starter-body").w_full().px(18.0).pt(4.0).pb(18.0).gap(14.0);
 
     // The chief's card.
     let chief_words = awui_view::team::capability_words(chief, None).unwrap_or_else(|| "not installed".into());
@@ -378,5 +378,5 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .child(el().grow(1.0))
         .child(small_button(s, "starter-cancel".into(), "Cancel", ButtonVariant::Ghost, busy, close))
         .child(small_button(s, "starter-create".into(), if busy { "Creating…" } else { "Create starter team" }, ButtonVariant::Contrast, !can_create, create)));
-    Some(dialog::shell(s, "starter-team", "Set up a starter team", 560.0, window, close, body))
+    Some(dialog::web_shell(s, "starter-team", "Set up a starter team", 620.0, window, close, body))
 }

@@ -58,23 +58,24 @@ pub fn timing_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let at = s.timeline.turn?;
     let turn = if s.timeline.side { &s.side.source } else { &s.source }.get(at)?;
     let t = &s.theme;
-    let width = (window.0 - 24.0).min(560.0).max(280.0);
-    Some(dialog::shell(s, "timing", "Timing", width, window, close_timeline, timing_view(s, turn, width - 40.0, "timing", false)))
+    let width = dialog::width(860.0, window);
+    Some(dialog::web_shell(s, "timing", "Timing", 860.0, window, close_timeline, timing_view(s, turn, width - 36.0, "timing", false)))
 }
 
 pub fn file_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     if !s.timeline.open || s.timeline.turn.is_some() { return None; }
-    let width = (window.0 - 24.0).min(560.0).max(280.0);
-    Some(dialog::shell(s, "timeline", "File timeline", width, window, close_timeline, body(s, width)))
+    let width = dialog::width(560.0, window);
+    Some(dialog::web_shell(s, "timeline", "File timeline", 560.0, window, close_timeline, body(s, width)))
 }
 
 pub fn restore_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let turn = s.timeline.restore.turn?;
     let t = &s.theme;
     let r = &s.timeline.restore;
-    let mut body = col().w_full().px(20.0).py(16.0).gap(12.0)
+    let mut body = col().w_full().px(18.0).pb(18.0).gap(12.0)
         .child(text(format!("Puts files back as they were before turn {turn}'s prompt. The conversation stays as it is.")).font(theme::small()).color(t.muted).wrap());
     if let Some(files) = r.preview.as_ref().and_then(|x| x.get("files")).and_then(Value::as_array) {
+        let mut files_list = col().key("restore-list").w_full().max_h((window.1 * 0.46).max(80.0)).scroll(rune::ScrollSpec { stick_bottom: false }).py(4.0).radius(10.0).clip_rounded(10.0).border(1.0, t.hairline()).gap(0.0);
         for (i, file) in files.iter().enumerate() {
             let path = file["path"].as_str().unwrap_or("").to_string();
             let selected = !r.skipped.contains(&path);
@@ -84,7 +85,7 @@ pub fn restore_dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 "recreate" => "brought back (deleted since)",
                 _ => "put back",
             };
-            body = body.child(row().w_full().h(36.0).px(10.0).gap(8.0).radius(8.0).center_y().hover(t.hover())
+            files_list = files_list.child(row().w_full().h(36.0).px(10.0).gap(8.0).center_y().hover(t.hover())
                 .role("checkbox").label(format!("{path}, {change}")).checked(selected).focusable(true)
                 .on_press(move |s: &mut State| {
                     if !s.timeline.restore.skipped.remove(&held) { s.timeline.restore.skipped.insert(held.clone()); }
@@ -93,6 +94,7 @@ pub fn restore_dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 .child(text(path.clone()).font(theme::mono_target()).color(t.text).truncate().grow(1.0).min_w(0.0))
                 .child(text(change).font(theme::label()).color(t.muted)));
         }
+        body = body.child(files_list);
     } else {
         body = body.child(note(t, "Comparing the saved files to the working tree…"));
     }
@@ -116,7 +118,7 @@ pub fn restore_dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .child(el().grow(1.0))
         .child(Button::new("Cancel").variant(ButtonVariant::Outline).on_press(close_restore).build(&s.kit).key("restore-cancel"))
         .child(hold));
-    Some(dialog::shell(s, "restore", "Undo file changes", 680.0, window, close_restore, body))
+    Some(dialog::web_shell(s, "restore", "Undo file changes", 640.0, window, close_restore, body))
 }
 fn note(t: &Theme, content: &str) -> El { text(content.to_string()).font(theme::small()).color(t.muted).wrap() }
 fn close_restore(s: &mut State) { s.timeline.restore.turn = None; s.timeline.restore.hold_at = None; }
@@ -146,7 +148,7 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     }
     let waterfall = awui_view::waterfall::turn_waterfall(turn, &Value::Object(tools), s.now * 1000.0);
     let mut body = col().key(format!("{prefix}-body")).w_full().gap(6.0);
-    if !bare { body = body.px(20.0).py(16.0); }
+    if !bare { body = body.px(18.0).pb(18.0); }
     if waterfall.rows.is_empty() {
         return body.child(note(t, "The harness did not report times for this turn."));
     }
@@ -192,6 +194,9 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     if !stacked { axis_row = axis_row.child(el().w(64.0).h(14.0)); }
     body = body.child(axis_row);
     let count = waterfall.rows.len();
+    // The web's `.timing-rows`: its own bounded scroller (min(60dvh, 520px)), inside the dialog.
+    let window_h = rune::memo::layout_with("root", |r| r[3]).filter(|h| *h > 0.0).unwrap_or(800.0);
+    let mut rows_col = col().key(format!("{prefix}-rows")).w_full().max_h((window_h * 0.6).min(520.0).max(60.0)).scroll(rune::ScrollSpec { stick_bottom: false }).gap(0.0);
     for (i, row) in waterfall.rows.iter().enumerate() {
         let ink = if row.slowest { t.warn } else { match row.kind {
             awui_view::waterfall::WaterfallKind::Thinking => t.thinking,
@@ -245,8 +250,9 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
         } else {
             line.child(label).child(tick).child(duration)
         };
-        body = body.child(line);
+        rows_col = rows_col.child(line);
     }
+    body = body.child(rows_col);
     body
 }
 
