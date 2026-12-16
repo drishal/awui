@@ -181,6 +181,11 @@ impl CodexChat {
         Self { client: Transport::stdio_detached(), state: Arc::new(Mutex::new(State::default())), requests: Default::default(), events, cwd: PathBuf::new(), home: PathBuf::new(), file: Default::default(), detached: true, disposed: Arc::new(std::sync::atomic::AtomicBool::new(true)), ready: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
     }
     fn thread(&self) -> String { self.state.lock().map(|state| state.thread.clone()).unwrap_or_default() }
+    /// Nothing is connected to answer, and a send marks the chat running: settle it here or it never ends.
+    fn refuse_detached(&self) {
+        let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "Codex is not connected. Fix the error above, then reopen this chat.".to_string() });
+        let _ = self.events.send(HarnessEvent::Settled);
+    }
     fn call(&self, method: &'static str, fields: Value, on_error: bool) {
         let client = Arc::clone(&self.client); let id = self.thread(); let events = self.events.clone();
         tokio::spawn(async move {
@@ -238,7 +243,7 @@ impl LiveChat for CodexChat {
         response.unwrap_or_else(|| self.native_file(&fallback).and_then(|file| crate::codex_transcript::read_rollout(&file, &self.cwd)).map(|(_, items, _)| items).unwrap_or_default())
     }
     fn prompt(&self, text: String, _source: Option<&'static str>) {
-        if self.detached { return; }
+        if self.detached { return self.refuse_detached(); }
         let (_id, model, effort) = self.state.lock().map(|state| (state.thread.clone(), state.model.clone(), state.effort.clone())).unwrap_or_default();
         let mut fields = json!({ "input": [{ "type": "text", "text": text, "text_elements": [] }] });
         if let Some(model) = model { fields["model"] = json!(model); }
@@ -342,7 +347,7 @@ impl LiveChat for CodexChat {
         self.send_config(); true
     }
     fn prompt_with_images(&self, text: String, _source: Option<&'static str>, images: Vec<Value>) {
-        if self.detached { return }
+        if self.detached { return self.refuse_detached(); }
         let (_id, model, effort) = self.state.lock().map(|state| (state.thread.clone(), state.model.clone(), state.effort.clone())).unwrap_or_default();
         let input = user_input(text, &images);
         let mut fields = json!({ "input": input });
@@ -1191,6 +1196,18 @@ fn child_env(own: &awui_core::user_config::EnvMap, options: &OpenChat) -> Vec<(S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_detached_chat_settles_a_prompt_instead_of_running_for_good() {
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let chat = CodexChat::detached(events);
+        chat.prompt("hello".into(), None);
+        assert!(matches!(rx.recv().await, Some(HarnessEvent::Notice { level: NoticeLevel::Error, .. })));
+        assert_eq!(rx.recv().await, Some(HarnessEvent::Settled));
+        chat.prompt_with_images("hello".into(), None, Vec::new());
+        assert!(matches!(rx.recv().await, Some(HarnessEvent::Notice { .. })));
+        assert_eq!(rx.recv().await, Some(HarnessEvent::Settled));
+    }
 
     struct Fixture { scratch: crate::testing::Scratch, state: PathBuf }
     impl Fixture {
