@@ -293,10 +293,10 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         let name = role_name(&seat.role);
         let words = seat_words(seat, &s.team.harnesses).unwrap_or_else(|| "No harness chosen".into());
         let mut card = col().key(format!("starter-seat-{index}")).w_full().gap(10.0).px(12.0).py(12.0).radius(10.0).fill(t.card()).border(1.0, t.hairline());
-        let mut head = row().key(format!("starter-seat-head-{index}")).w_full().gap(8.0).center_y()
-            .child(col().gap(2.0).grow(1.0).min_w(0.0)
-                .child(text(name.clone()).font(theme::small()).color(t.text))
-                .child(text(words).font(theme::label()).color(t.muted).wrap()));
+        let head_text = col().gap(2.0).grow(1.0).min_w(0.0)
+            .child(text(name.clone()).font(theme::small()).color(t.text))
+            .child(text(words).font(theme::label()).color(t.muted).wrap());
+        let mut head = row().key(format!("starter-seat-head-{index}")).w_full().gap(8.0).center_y().child(head_text);
         let mut presets = row().key(format!("starter-roles-{index}")).gap(6.0).center_y();
         for role in SPECIALIST_ROLES {
             let taken = role != seat.role && s.starter.seats.iter().any(|other| other.role == role);
@@ -307,7 +307,16 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
             }));
         }
         let drop_label = format!("Drop {name}");
-        head = head.child(presets).child(icon_button(format!("starter-drop-{index}"), icons::X, &drop_label, t.muted, t).size(24.0, 24.0).on_press(move |s: &mut State| drop_seat(s, index)));
+        let drop_button = icon_button(format!("starter-drop-{index}"), icons::X, &drop_label, t.muted, t).size(24.0, 24.0).on_press(move |s: &mut State| drop_seat(s, index));
+        // At phone width the role chips stack under the seat's words instead of
+        // squeezing them into a narrow column beside the chips.
+        head = if window.0 < 520.0 {
+            col().key(format!("starter-seat-head-stack-{index}")).w_full().gap(8.0)
+                .child(row().w_full().gap(8.0).center_y().child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(name.clone()).font(theme::small()).color(t.text)).child(text(seat_words(seat, &s.team.harnesses).unwrap_or_else(|| "No harness chosen".into())).font(theme::label()).color(t.muted).wrap())).child(drop_button))
+                .child(presets)
+        } else {
+            head.child(presets).child(drop_button)
+        };
         card = card.child(head);
         // Harness chips over the installed editing harnesses.
         let mut harness_row = row().key(format!("starter-harnesses-{index}")).w_full().gap(6.0).wrap().center_y();
