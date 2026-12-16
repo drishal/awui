@@ -485,6 +485,23 @@ pub struct OpenChat {
     pub deferred: bool,
 }
 
+/// The chat an adapter hands back when its child or server never started. A prompt to it still
+/// settles: the chat marks itself running on a send, and with nothing left to say `Settled` it
+/// would stay running for good, past even Stop.
+pub struct DeadChat {
+    pub message: String,
+    pub events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>,
+}
+
+impl LiveChat for DeadChat {
+    fn native_id(&self) -> String { String::new() }
+    fn prompt(&self, _text: String, _source: Option<&'static str>) {
+        let _ = self.events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: self.message.clone() });
+        let _ = self.events.send(HarnessEvent::Settled);
+    }
+    fn stop(&self) { let _ = self.events.send(HarnessEvent::Settled); }
+}
+
 /// One open chat's side of the wire (`LiveChat` in the reference).
 pub trait LiveChat: Send + Sync {
     /// The harness's own id for this session, once it has one.
@@ -617,4 +634,20 @@ pub struct SessionRow {
     pub cwd: Option<String>,
     /// Last activity, in milliseconds since the epoch.
     pub updated_at: Option<i64>,
+}
+
+#[cfg(test)]
+mod dead_chat_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_chat_that_never_started_settles_a_prompt_and_a_stop() {
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let chat = DeadChat { message: "could not start".into(), events };
+        chat.prompt("hello".into(), None);
+        assert_eq!(rx.recv().await, Some(HarnessEvent::Notice { level: NoticeLevel::Error, text: "could not start".into() }));
+        assert_eq!(rx.recv().await, Some(HarnessEvent::Settled));
+        chat.stop();
+        assert_eq!(rx.recv().await, Some(HarnessEvent::Settled));
+    }
 }

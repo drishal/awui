@@ -172,19 +172,12 @@ impl Adapter for Instance {
         if self.refusal.is_some() {
             let (sender, events) = tokio::sync::mpsc::unbounded_channel();
             let reason = self.refusal.clone().expect("refused instances have a reason");
-            let _ = sender.send(HarnessEvent::Notice { level: crate::types::NoticeLevel::Error, text: reason });
+            let _ = sender.send(HarnessEvent::Notice { level: crate::types::NoticeLevel::Error, text: reason.clone() });
             let _ = sender.send(HarnessEvent::Settled);
-            return (Box::new(RefusedChat), events);
+            return (Box::new(crate::types::DeadChat { message: reason, events: sender }), events);
         }
         self.adapter.open(resume,cwd,options)
     }
-}
-
-struct RefusedChat;
-impl LiveChat for RefusedChat {
-    fn native_id(&self) -> String { String::new() }
-    fn prompt(&self, _text: String, _source: Option<&'static str>) {}
-    fn stop(&self) {}
 }
 
 // The list awui-serve and `awui peer serve-stdio` share: the stand-ins keep their reference names.

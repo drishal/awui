@@ -385,9 +385,10 @@ impl Adapter for OpenCodeAdapter {
     fn open(&self, resume: Option<&str>, cwd: &std::path::Path, options: crate::types::OpenChat) -> (Box<dyn LiveChat>,tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
         let (events,rx) = tokio::sync::mpsc::unbounded_channel();
         let Some(conn) = self.connect(cwd) else {
-            let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "OpenCode could not start. Check the CLI and workspace, then reopen this chat.".to_string() });
+            let message = "OpenCode could not start. Check the CLI and workspace, then reopen this chat.".to_string();
+            let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: message.clone() });
             let _ = events.send(HarnessEvent::Settled);
-            return (Box::new(BrokenChat { session:String::new() }),rx);
+            return (Box::new(crate::types::DeadChat { message, events }),rx);
         };
         let directory = cwd.to_string_lossy().to_string();
         let catalog = retry_catalog(&conn,&directory,events.clone());
@@ -460,9 +461,6 @@ fn reopen_requests(state:&Arc<ChatState>) {
 }
 
 // This is never constructed with state; it only keeps the broken-server opening notice honest.
-
-struct BrokenChat { session: String }
-impl LiveChat for BrokenChat { fn native_id(&self) -> String { self.session.clone() } fn prompt(&self,_:String,_:Option<&'static str>) {} fn stop(&self) {} }
 
 impl ChatState {
     /// The shared server as it stands now. Resolved per call, so a chat outlives a restart of the

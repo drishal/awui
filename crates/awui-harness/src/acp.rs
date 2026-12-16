@@ -219,7 +219,7 @@ impl Adapter for AcpAdapter{
                 let read=Arc::clone(&shared);tokio::spawn(async move{read_updates(read,updates).await});
                 (Box::new(AcpChat{shared}),rx)
             }
-            Err(error)=>{let(tx,rx)=tokio::sync::mpsc::unbounded_channel();let _=tx.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:format!("{} could not start: {error}",self.display_name)});(Box::new(Broken),rx)}
+            Err(error)=>{let(tx,rx)=tokio::sync::mpsc::unbounded_channel();let message=format!("{} could not start: {error}",self.display_name);let _=tx.send(HarnessEvent::Notice{level:NoticeLevel::Error,text:message.clone()});(Box::new(crate::types::DeadChat{message,events:tx}),rx)}
         }
     }
 }
@@ -240,7 +240,6 @@ fn start_handshake(shared:Arc<Shared>,resume:Option<String>,cwd:PathBuf){tokio::
 fn fatal(shared:&Arc<Shared>,message:String){*shared.failed.lock().unwrap()=Some(message.clone());shared.send(HarnessEvent::Fatal{message});if shared.turn_open.swap(false,Ordering::SeqCst){shared.send(HarnessEvent::Settled);}}
 
 pub struct AcpChat{shared:Arc<Shared>}
-struct Broken;impl LiveChat for Broken{fn native_id(&self)->String{String::new()}fn prompt(&self,_:String,_:Option<&'static str>){}fn stop(&self){}}
 impl AcpChat{async fn call_option(shared:Arc<Shared>,id:&str,value:&str)->Result<(),String>{let session=shared.native_id.lock().unwrap().clone();let result=shared.client.call("session/set_config_option",json!({"sessionId":session,"configId":id,"value":value})).await?;if let Some(options)=result.get("configOptions").filter(|v|v.is_array()){let map=options_from(options);shared.emit_config_with(&map);}else{if let Ok(mut options)=shared.options.lock(){for option in options.values_mut(){if option.id==id{option.current=value.to_string();}}}let modes=shared.modes.lock().unwrap().clone();let map=shared.options.lock().unwrap().clone();*shared.config.lock().unwrap()=config_of(&map,&modes,&shared.display);}shared.emit_config();Ok(())}}
 impl LiveChat for AcpChat{
     fn native_id(&self)->String{self.shared.native_id.lock().unwrap().clone()}
