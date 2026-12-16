@@ -8,7 +8,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::process::{chevron, fold_body, is_single, working_rays};
+use super::process::{fold_body, fold_chevron, is_single, turned, working_rays};
 use super::prompt::copy_icon;
 use super::{kind_mark, looks_only};
 
@@ -148,17 +148,19 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
             line = line.child(el().grow(1.0));
         }
         let slide = if show || s.reduced { 0.0 } else { -4.0 };
-        line = line.child(
-            el().key(format!("{key}-chev"))
-                .size(14.0, 14.0)
-                .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-                .offset(slide, 0.0)
-                .opacity(if show { 0.7 } else { 0.0 })
-                .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
-                .child(icon("g", icons::CHEVRON_DOWN, 14.0, th.muted)),
-        );
+        let chev = el().key(format!("{key}-chev"))
+            .size(14.0, 14.0)
+            .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+            .offset(slide, 0.0)
+            .opacity(if show { 0.7 } else { 0.0 })
+            // `.fold-chevron`: the turn and the slide on the open spring, the fade on the hover clock.
+            .rotate_motion(theme::FOLD_TURN)
+            .offset_motion(theme::FOLD_TURN)
+            .opacity_motion(rune::Curve::tween(0.12, theme::EASE_OUT))
+            .child(icon("g", icons::CHEVRON_DOWN, 14.0, th.muted));
+        line = line.child(turned(s, &key, chev, -std::f32::consts::FRAC_PI_2, 0.0));
     } else {
-        line = line.child(chevron(format!("{key}-chev"), open, th, true));
+        line = line.child(fold_chevron(s, &key, open, true));
     }
     // Every row opens, as the web's do: a call with no output yet shows its own sentence in full.
     let toggle_key = key.clone();
@@ -219,8 +221,8 @@ pub(super) fn tool_row(s: &State, t: &Turn, p: &Process, c: &ToolCall) -> El {
             });
         }
     }
-    // The row glides with its body, on the spring its bounce is in (`fold_give`).
-    r = r.fold_glide(crate::fold_give::spring(s, &key, open));
+    // The row glides with its body (`fold_give`).
+    r = r.fold_glide(crate::fold_give::spring(s, open));
     // The flat skins' bodies carry their own inset (tool_body's), so the fold
     // wrapper adds none of the card body's 10 px gutter.
     let body_inset = line_skin.then_some((0.0, 0.0, 0.0));

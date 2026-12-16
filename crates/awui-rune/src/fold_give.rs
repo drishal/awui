@@ -1,166 +1,220 @@
-//! The web's bounce on a tool card's fold (`Collapse.tsx`'s unfurl and shut, `--spring` in `motion.css`),
-//! played on Rune's fold glides.
+//! A pressed fold opens and shuts on the web's own clock (`Collapse.tsx`'s unfurl and shut,
+//! `--spring` in `motion.css`), frame by frame.
 //!
-//! The web grows a body's measured height on `--spring` over 0.38 s: it reaches its mark at 31 %, runs
-//! 5.5 % past it, and settles back. It shuts in 260 ms: down to nothing at 72 %, a give of
-//! `min(8, 5 %)` px back up at 88 %, and still. Rune's fold glide (`El::fold_glide`) lands a spring
-//! the moment it reaches its target, so on its own it opens and shuts with no give at either end.
-//! This module runs the two ends as phases on the clock instead. Opening, the body first aims 5.5 %
-//! past what it holds (`Rise`, on the open spring) and then settles back (`Settle`, on the shut
-//! spring), so the edge overshoots and comes back over the web's own plateau. Shutting, it falls on
-//! the shut spring (`Fall`), then gives back up off the floor on the press spring (`Rebound`) and
-//! lands (`Land`). Every glide that carries the fold (its row and its body) reads the same phase, so
-//! they retarget together on one spring. The phase boundaries were fitted to the web's curves by
-//! simulating Rune's spring with its landing clamp: the open peak sits at 4.5 % to 5.5 % from 120 ms
-//! to 190 ms (the web's is 5.5 % from 140 ms to 200 ms) and is back by 330 ms (the web's by 300 ms).
+//! The web animates the measured height of the body itself, so the page reflows under it and
+//! everything below the fold moves with its edge. Opening, the height runs `--spring` (the sampled
+//! `linear()` in `theme::SPRING_STOPS`) over `--dur-open`, 0.38 s: past the body by 5.5 % at 45 %,
+//! then back. Shutting, it runs Collapse.tsx's keyframes under CSS `ease-out` over 260 ms: to nothing
+//! at 72 %, `min(8, 5 %)` px back up at 88 %, nothing again, and the body stays mounted until 330 ms.
+//! While it shuts, its contents ride 10 px up on `--ease-spring` over 220 ms at full strength; a fresh
+//! open neither fades nor rides them (a body mounted open starts at its open style).
 //!
-//! Only a head pressed by hand gives: a fold opened by find, a reveal or a restore lands as before,
-//! and reduced motion never gives.
+//! Rune does the same: a pressed fold's body takes its height from these curves at the frame's
+//! clock (the poll hook steps it), and while any fold is driven every fold glide and the transcript's
+//! rows land on their layout at once (`Spring::NONE`), so the rows below follow the edge exactly as the
+//! web's reflow does. A shut that interrupts an opening starts from the height the body has reached, as
+//! the web's measures the box mid-grow; an opening always unfurls from nothing, as the web's does.
+//!
+//! Only a head pressed by hand runs this: a fold opened by find, a reveal or a restore glides on the
+//! fold springs as before, and reduced motion never drives one (its body lands at once).
 
 use std::collections::HashMap;
 
-use rune::{El, Spring, Tx, el};
+use rune::{Easing, El, Spring, Tx};
 
 use crate::State;
 use crate::theme;
 
-/// How far past its body an unfurl runs: `--spring`'s peak (1.055 at 45 % of its clock).
-const OVERSHOOT: f32 = 0.055;
+/// `--dur-open`: how long an opening runs.
+pub(crate) const OPEN: f64 = 0.38;
+/// `SHUT_MS`: how long a shut's keyframes run.
+pub(crate) const SHUT: f64 = 0.26;
+/// `COLLAPSE_MS + 40`: how long a shut body stays mounted (its contents leave after it has landed).
+pub(crate) const MOUNTED: f64 = 0.33;
+/// How far a shutting body's contents ride up, and over how long (`.collapse.is-unfurl > * > *`).
+const RIDE: f32 = 10.0;
+const RIDE_S: f64 = 0.22;
 /// The most a shut gives back up off the floor, and its share of a short body (`Collapse.tsx`'s `give`).
 const GIVE_MAX: f32 = 8.0;
 const GIVE_SHARE: f32 = 0.05;
-/// The rebound aims past the give, since the press spring turns back before reaching its aim.
-const REBOUND_AIM: f32 = 1.5;
 
-/// Where a pressed fold is in its bounce.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Phase {
-    /// Opening: aiming past the body on the open spring.
-    Rise,
-    /// Opening: settling back onto the body on the shut spring.
-    Settle,
-    /// Shutting: falling to nothing on the shut spring.
-    Fall,
-    /// Shutting: giving back up off the floor on the press spring.
-    Rebound,
-    /// Shutting: landing from the give on the press spring.
-    Land,
+/// CSS's `ease-out` keyword (WAAPI's `easing: "ease-out"`), and `--ease-spring`.
+const CSS_EASE_OUT: Easing = Easing::cubic(0.0, 0.0, 0.58, 1.0);
+const EASE_SPRING: Easing = Easing::cubic(0.34, 1.4, 0.64, 1.0);
+
+/// `--spring` at `x` of its clock: the browser's sampled curve.
+fn spring_at(x: f64) -> f32 {
+    Easing::Piecewise(&theme::SPRING_STOPS).eval((x as f32).clamp(0.0, 1.0))
 }
 
-impl Phase {
-    /// How long this phase lasts, and the phase after it (none: the bounce is over).
-    fn span(self) -> (f64, Option<Phase>) {
-        match self {
-            Phase::Rise => (0.19, Some(Phase::Settle)),
-            Phase::Settle => (0.23, None),
-            Phase::Fall => (0.175, Some(Phase::Rebound)),
-            Phase::Rebound => (0.03, Some(Phase::Land)),
-            Phase::Land => (0.125, None),
-        }
+/// An opening body's height `t` seconds in, for contents `h` tall.
+pub(crate) fn open_height(t: f64, h: f32) -> f32 {
+    h * spring_at(t / OPEN)
+}
+
+/// A shutting body's height `t` seconds in, from `from` tall.
+pub(crate) fn shut_height(t: f64, from: f32) -> f32 {
+    let p = CSS_EASE_OUT.eval(((t / SHUT) as f32).clamp(0.0, 1.0));
+    let give = (from * GIVE_SHARE).round().min(GIVE_MAX);
+    if p <= 0.72 {
+        from * (1.0 - p / 0.72)
+    } else if p <= 0.88 {
+        give * (p - 0.72) / 0.16
+    } else {
+        give * (1.0 - (p - 0.88) / 0.12)
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Give {
-    phase: Phase,
-    /// When this phase ends, on `Tx::clock`.
-    due: f64,
+/// A shutting body's contents' ride `t` seconds in (points, up is negative).
+pub(crate) fn ride_at(t: f64) -> f32 {
+    -RIDE * EASE_SPRING.eval(((t / RIDE_S) as f32).clamp(0.0, 1.0))
 }
 
-/// The folds giving now, and each open body's last measured height (what a shut's give is a share of).
+#[derive(Clone, Copy, Debug)]
+struct Drive {
+    opening: bool,
+    /// When it was pressed, on `Tx::clock`.
+    start: f64,
+    /// Seconds since then as of the last poll step: the frame the view draws.
+    at: f64,
+    /// A shut's height as it was pressed.
+    from: f32,
+    /// The chevron's turn as it was pressed (0 shut, 1 open), which a press mid-turn turns back from.
+    turn_from: f32,
+}
+
+impl Drive {
+    /// The chevron's turn now: a CSS transition on `--spring` over `--dur-open`, which a reversal
+    /// mid-turn runs over the share of the way it has come (CSS's reversing shortening factor).
+    fn turn(&self) -> f32 {
+        let to = if self.opening { 1.0 } else { 0.0 };
+        let share = f64::from((to - self.turn_from).abs()).clamp(0.05, 1.0);
+        self.turn_from + (to - self.turn_from) * spring_at(self.at / (OPEN * share))
+    }
+}
+
+/// The folds a press drives now, and each open body's last measured height.
 #[derive(Default)]
 pub(crate) struct Gives {
-    giving: HashMap<String, Give>,
+    driving: HashMap<String, Drive>,
     heights: HashMap<String, f32>,
 }
 
 impl Gives {
-    /// The phase a fold is in, if it is giving.
-    pub(crate) fn phase(&self, key: &str) -> Option<Phase> {
-        self.giving.get(key).map(|give| give.phase)
+    /// Where a driven fold is (opening or not, and its frame's time in whole milliseconds): it changes
+    /// every frame the fold moves, so a transcript row that hashes it rebuilds once a frame.
+    pub(crate) fn phase(&self, key: &str) -> Option<(bool, u32)> {
+        self.driving.get(key).map(|d| (d.opening, (d.at * 1000.0) as u32))
+    }
+
+    /// Whether any fold is driven now.
+    pub(crate) fn active(&self) -> bool {
+        !self.driving.is_empty()
     }
 }
 
-/// A head pressed by hand: the fold `key` starts its bounce, opening or shutting, now. The poll hook
-/// is woken when its first phase ends (`tick` asks for each later one).
+/// A head pressed by hand: the fold `key` starts opening or shutting now. The poll hook is woken
+/// for the next frame, and every frame after it until the fold lands (`tick`).
 pub(crate) fn start(s: &mut State, key: &str, opening: bool, tx: &mut Tx) {
     if s.reduced {
         return;
     }
-    let phase = if opening { Phase::Rise } else { Phase::Fall };
-    let due = tx.clock() + phase.span().0;
-    s.gives.giving.insert(key.to_string(), Give { phase, due });
-    tx.wake_at(due);
+    let measured = s.gives.heights.get(key).copied().unwrap_or(0.0);
+    // A shut measures the box where it is: mid-way through an opening, that is the height it reached.
+    let from = match s.gives.driving.get(key) {
+        Some(d) if d.opening => open_height(d.at, measured),
+        Some(d) => shut_height(d.at, d.from),
+        None => measured,
+    };
+    let turn_from = s.gives.driving.get(key).map_or(if opening { 0.0 } else { 1.0 }, Drive::turn);
+    let start = tx.clock();
+    s.gives.driving.insert(key.to_string(), Drive { opening, start, at: 0.0, from, turn_from });
+    tx.wake_at(start);
 }
 
-/// The poll hook's step: each fold whose phase has run out moves to the next (a late poll catches up
-/// through every phase it missed, so the bounce keeps the clock its glide started on). A change
-/// animates, since nothing in this window's input caused it and Rune would land it at once otherwise.
+/// The poll hook's step: each driven fold takes the frame's time, and one that has landed lets go.
+/// The change animates, since nothing in this window's input caused it.
 pub(crate) fn tick(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    if s.gives.giving.is_empty() {
+    if s.gives.driving.is_empty() {
         return false;
     }
-    let mut changed = false;
-    s.gives.giving.retain(|_, give| {
-        while clock >= give.due {
-            changed = true;
-            match give.phase.span().1 {
-                Some(next) => {
-                    give.phase = next;
-                    give.due += next.span().0;
-                }
-                None => return false,
-            }
-        }
-        true
+    // Both ways run the chevron's whole turn (0.38 s), past a shut body's 330 ms. The first frame past
+    // it still draws, at the curves' ends, so the fold lands on its layout and nothing glides after.
+    let mut leaving = false;
+    s.gives.driving.retain(|_, d| {
+        let was = d.at;
+        d.at = (clock - d.start).max(0.0);
+        leaving |= !d.opening && was < MOUNTED && d.at >= MOUNTED;
+        was < OPEN
     });
-    if changed {
+    if leaving {
+        // A shut body's contents unmount this frame, at once as the web's do: no exit fade lingers past 330 ms (a thought's
+        // preview shows again in this very frame, where its line stood).
+        tx.instant();
+    } else {
         tx.animated();
     }
-    if let Some(due) = s.gives.giving.values().map(|give| give.due).min_by(f64::total_cmp) {
-        tx.wake_at(due);
+    if !s.gives.driving.is_empty() {
+        // Due now: the next frame wakes the hook again.
+        tx.wake_at(clock);
     }
-    changed
+    true
 }
 
-/// The spring a fold's glides ride now: its phase's, else the open spring opening and the shut one shutting.
-pub(crate) fn spring(s: &State, key: &str, open: bool) -> Spring {
-    match s.gives.phase(key) {
-        Some(Phase::Rise) => theme::SPRING,
-        Some(Phase::Settle | Phase::Fall) => theme::FOLD_CLOSE,
-        Some(Phase::Rebound | Phase::Land) => theme::PRESS,
-        None if open => theme::SPRING,
-        None => theme::FOLD_CLOSE,
+/// The spring a fold's glides ride: none while any fold is driven (each edge is its layout, which the
+/// drive moves), else the open spring opening and the shut one shutting (a fold find or a restore moves).
+pub(crate) fn spring(s: &State, open: bool) -> Spring {
+    if s.gives.active() {
+        Spring::NONE
+    } else if open {
+        theme::SPRING
+    } else {
+        theme::FOLD_CLOSE
     }
 }
 
-/// The room below an opening body's contents while it rises: 5.5 % of what it holds, read from its
-/// layout in the same commit (`layout_with` settles on the first layout), so the first frame
-/// already aims past it.
-pub(crate) fn overshoot(s: &State, key: &str) -> Option<El> {
-    if s.gives.phase(key) != Some(Phase::Rise) {
-        return None;
+/// A driven body's height this frame (none when the fold is not driven).
+pub(crate) fn height(s: &State, key: &str) -> Option<f32> {
+    let d = s.gives.driving.get(key)?;
+    if !d.opening && d.at >= MOUNTED {
+        return Some(0.0);
     }
-    let room = rune::memo::layout_with(&unfurl_key(key), |r| (r[3] * OVERSHOOT).round())?;
-    (room >= 1.0).then(|| el().key(format!("{key}-give")).w_full().h(room))
+    Some(if d.opening {
+        // The contents' own height, read from their layout in this commit (`layout_with` settles on the
+        // first layout), else the last one kept.
+        let h = rune::memo::layout_with(&unfurl_key(key), |r| r[3]).or_else(|| s.gives.heights.get(key).copied()).unwrap_or(0.0);
+        open_height(d.at, h)
+    } else {
+        shut_height(d.at, d.from)
+    })
 }
 
-/// A shut body's height while it gives back up off the floor (none at any other time).
-pub(crate) fn rebound(s: &State, key: &str) -> Option<f32> {
-    if s.gives.phase(key) != Some(Phase::Rebound) {
-        return None;
-    }
-    let body = s.gives.heights.get(key).copied().unwrap_or(GIVE_MAX / GIVE_SHARE);
-    let give = (body * GIVE_SHARE).round().min(GIVE_MAX);
-    (give >= 1.0).then_some(give * REBOUND_AIM)
+/// Whether a shut fold's contents are still mounted (driven shut, not yet past `MOUNTED`).
+pub(crate) fn shutting(s: &State, key: &str) -> bool {
+    s.gives.driving.get(key).is_some_and(|d| !d.opening && d.at < MOUNTED)
 }
 
-/// The key an open body's contents take, which its overshoot reads.
+/// A driven fold's chevron this frame, as the share of its turn from shut (0) to open (1).
+pub(crate) fn turn(s: &State, key: &str) -> Option<f32> {
+    s.gives.driving.get(key).map(Drive::turn)
+}
+
+/// A fold chevron's angle at `share` of its turn, between its shut and open angles.
+pub(crate) fn angle(shut: f32, open: f32, share: f32) -> f32 {
+    shut + (open - shut) * share
+}
+
+/// A shutting body's contents' ride this frame.
+pub(crate) fn ride(s: &State, key: &str) -> Option<f32> {
+    s.gives.driving.get(key).filter(|d| !d.opening).map(|d| ride_at(d.at))
+}
+
+/// The key an open body's contents take, whose layout gives the height an opening grows to.
 pub(crate) fn unfurl_key(key: &str) -> String {
     format!("{key}-unfurl")
 }
 
-/// Keep an open body's height for the give its shut will have. A move that keeps the height (a
+/// Keep an open body's height for the shut that follows it. A move that keeps the height (a
 /// scroll) changes nothing and runs no view.
 pub(crate) fn measured(contents: El, key: &str) -> El {
     let key = key.to_string();
@@ -175,4 +229,12 @@ pub(crate) fn measured(contents: El, key: &str) -> El {
         }
         s.gives.heights.insert(key.clone(), h);
     })
+}
+
+/// A test runtime with the poll hook's fold step (the app's `poll` runs it every frame a press wakes): without it a
+/// pressed fold would hold its first frame.
+#[cfg(test)]
+pub(crate) fn stepped(mut rt: rune::Runtime<State>) -> rune::Runtime<State> {
+    rt.poll = Some(|s: &mut State, t: f64, tx: &mut Tx| tick(s, t, tx));
+    rt
 }

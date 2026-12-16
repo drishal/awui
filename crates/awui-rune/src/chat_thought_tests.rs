@@ -21,7 +21,7 @@ fn runtime_with(turns: Vec<Turn>) -> Runtime<State> {
     // as a person would, rather than seeding the fold state.
     crate::TRANSCRIPT_OFFSET_Y.with(|offset| offset.set(0.0));
     crate::FROM_END.with(|end| end.set(0.0));
-    Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0))
+    crate::fold_give::stepped(Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0)))
 }
 
 fn settle(rt: &mut Runtime<State>, frames: usize) {

@@ -27,7 +27,7 @@ fn runtime(width: f32) -> Runtime<State> {
         }
     }
     s.open.insert("agents-fake-subagents".to_string());
-    Runtime::new(s, crate::view, (width, 1800.0), rune::Env::new(true, 1.0))
+    crate::fold_give::stepped(Runtime::new(s, crate::view, (width, 1800.0), rune::Env::new(true, 1.0)))
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn running_run_shows_its_activity_line_and_doing_now() {
         }
         s.open.insert("agents-fake-subagents".to_string());
         s.open.insert("run-fake-subagents-0".to_string());
-        Runtime::new(s, crate::view, (1280.0, 1800.0), rune::Env::new(true, 1.0))
+        crate::fold_give::stepped(Runtime::new(s, crate::view, (1280.0, 1800.0), rune::Env::new(true, 1.0)))
     }
     let mut rt = run_with_activity();
     rt.frame(0.0);

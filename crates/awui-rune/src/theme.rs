@@ -40,6 +40,9 @@ pub const FOLD_SPRING: Spring = Spring::new(0.30, 0.30);
 /// A fold shuts on the web's close: `SHUT_MS`'s 260 ms ease-out with a few pixels of give
 /// (Collapse.tsx's shut keyframes land at 72 % and bounce once), then still.
 pub const FOLD_CLOSE: Spring = Spring::new(0.26, 0.20);
+/// Every fold's chevron turn (`.fold-chevron`): `--spring` over `--dur-open` both ways, a CSS
+/// transition, so a reversal mid-turn starts back from where it is over the share it has come.
+pub const FOLD_TURN: rune::Anim = Curve::tween_proportional(0.38, Easing::Piecewise(&SPRING_STOPS));
 /// The same oscillator as a physics spring, for layout edges that must retarget with velocity.
 ///
 /// awui's token is damping 0.72 sampled with an initial-velocity kick, so a plain

@@ -42,7 +42,7 @@ mod guest_share_tests;
 #[cfg(test)]
 mod pinned_page_tests;
 #[cfg(test)]
-mod fold_give_tests;
+mod motion_fold_tests;
 #[cfg(test)]
 mod effort_slider_tests;
 #[cfg(test)]
