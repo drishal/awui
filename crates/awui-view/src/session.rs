@@ -115,6 +115,11 @@ impl Session {
         self.value.get("status").and_then(Value::as_str).is_some_and(|s| s == "running")
     }
 
+    /// A status that can still change without a user action: poll the stream at frame cadence.
+    pub fn busy(&self) -> bool {
+        matches!(self.value.get("status").and_then(Value::as_str), Some("starting" | "running" | "stopping" | "compacting"))
+    }
+
     pub fn send(&self, text: &str) -> Result<(), String> {
         self.client.send_message(&self.chat_id, text).map_err(|e| e.to_string())
     }
