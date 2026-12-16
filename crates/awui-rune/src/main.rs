@@ -256,6 +256,8 @@ mod tab_keys_tests;
 #[cfg(test)]
 mod tab_restore_tests;
 #[cfg(test)]
+mod poll_wake_tests;
+#[cfg(test)]
 mod motion_flight_tests;
 #[cfg(test)]
 mod motion_pane_tests;
@@ -3346,8 +3348,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 return true;
             },
-            Ok(_) => return true,
-            Err(_) => tx.wake_after(std::time::Duration::from_millis(16)),
+            // A reply for a chat left since: its worker is done, so the slot is free (kept, it read Disconnected every frame).
+            Ok(_) => { s.review_refresh_rx = None; return true },
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(std::time::Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.review_refresh_rx = None; }
         }
     }
     if matches!(s.file_open, Some(FileOpen::Review)) { review_threads_ui::refresh_present(s); }
@@ -3500,7 +3505,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         match rx.try_recv() {
             Ok(Ok(read)) => { s.team.apply_read(read); s.team_rx = None; changed = true; }
             Ok(Err(error)) => { s.team.loading = false; s.team.error = Some(error); s.team_rx = None; changed = true; }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.team_rx = None; s.team.loading = false; changed = true; }
         }
     }
     // A second launch asked this window to come forward.
@@ -3627,7 +3634,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 changed = true;
             }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.term_rx = None; s.term.opening = false; changed = true; }
         }
     }
     // The computers a linked terminal may open on, read when the pane opened; a pane closed since drops it.
@@ -3672,7 +3681,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.review_ui.apply(reply);
                 changed = true;
             }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.review_rx = None; changed = true; }
         }
     }
     // The pictures the transcript and the composer name: the workers' answers land here, and the
@@ -3706,7 +3717,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 changed = true;
             }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.github_rx = None; s.github.busy = None; changed = true; }
         }
     }
     if let Some(rx) = &s.github_tour_rx {
@@ -3729,7 +3742,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
             Ok(_) => s.github_tour_rx = None,
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.github_tour_rx = None; if let Some(tour) = s.github.tour.as_mut() { tour.loading = None; } changed = true; }
         }
     }
     if let Some(rx) = &s.github_pr_rx {
@@ -3755,7 +3770,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 changed = true;
             }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.github_pr_rx = None; s.github.pr_busy = None; s.github.draft_stop = None; changed = true; }
         }
     }
     if let Some(rx) = &s.race_rx {
@@ -3844,7 +3861,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 changed = true;
             }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.rename_rx = None; s.rename.busy = false; changed = true; }
         }
     }
     if computers_ui::poll(s, tx) {
@@ -4052,7 +4071,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 changed = true;
             }
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.usage_rx = None; s.usage.loading = false; changed = true; }
         }
     }
     if let Some(rx) = &s.files_rx {
@@ -4063,7 +4084,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
             Ok(_) => s.files_rx = None,
-            Err(_) => tx.wake_after(Duration::from_millis(16)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(16)),
+            // The worker ended without answering (it panicked): stop waiting, or this re-arms every frame for good.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.files_rx = None; changed = true; }
         }
     }
     // The liquid bar steps 0 -> 100 % and back every 2.4 s; the fill springs to each step.
