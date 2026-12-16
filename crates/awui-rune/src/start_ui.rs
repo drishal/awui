@@ -513,6 +513,8 @@ pub(crate) struct StartState {
     pub effort_stop: usize,
     pub permission: Option<String>,
     pub agent: Option<String>,
+    /// A bot whose task this start screen is: the chat it creates carries its id.
+    pub bot: Option<String>,
     pub menu: Option<String>,
     pub busy: bool,
     pub loading: bool,
@@ -524,7 +526,7 @@ pub(crate) struct StartState {
 }
 impl Default for StartState {
     fn default() -> Self {
-        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), effort_stop: 2, permission: Some("auto-edit".into()), agent: None, menu: None, busy: false, loading: false, pending: None, remote_attempt: None, error: None, config_seq: 0 }
+        Self { harnesses: Vec::new(), harness: String::new(), workspace: None, catalog: Default::default(), model_prefs: Default::default(), model: None, model_name: "DeepSeek V4.1 Flash".into(), thinking: String::new(), effort_stop: 2, permission: Some("auto-edit".into()), agent: None, bot: None, menu: None, busy: false, loading: false, pending: None, remote_attempt: None, error: None, config_seq: 0 }
     }
 }
 
@@ -774,6 +776,7 @@ impl State {
             return;
         };
         let mut choices = serde_json::json!({ "harnessId": self.start.harness });
+        if let Some(bot) = self.start.bot.take() { choices["botId"] = serde_json::json!(bot); }
         if let Some(model) = self.start.model.clone() { choices["model"] = serde_json::json!(model); }
         if !self.start.thinking.is_empty() { choices["thinkingLevel"] = serde_json::json!(self.start.thinking); }
         if let Some(agent) = self.start.agent.clone() { choices["agent"] = serde_json::json!(agent); }
