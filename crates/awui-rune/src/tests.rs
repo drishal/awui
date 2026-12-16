@@ -203,7 +203,8 @@ fn an_older_server_shows_the_explicit_offline_connector_sample() {
         let mut small = State::new();
         connectors_ui::offline_sample(&mut small);
         let mut narrow = rune::Runtime::new(small, crate::view, (width, height), rune::Env::new(true, 1.0));
-        narrow.update(|s, _| { s.settings.open = true; s.settings.section = 6; });
+        // The real open path: a desktop shows the section beside the rail; a phone lists the sections.
+        narrow.update(|s, _| s.open_settings());
         narrow.frame(0.0);
         let elements = narrow.elements();
         let room = elements.iter().find(|element| element.key.as_deref() == Some("settings-room")).expect("Settings is visible");

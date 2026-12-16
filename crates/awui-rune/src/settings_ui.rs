@@ -1,6 +1,7 @@
-//! The Settings dialog (`SettingsDialog.tsx`, `settings.css`): a room nearly the window (up to 1100 x 720 here), a header with
-//! the name and a close button, a 240 px rail of sections whose open face glides between rows on the spring, one centred
-//! column per section (its name at 17 px over a 12 px-radius card of 64 px rows), and one Save bar under both.
+//! The Settings dialog (`SettingsDialog.tsx`, `settings.css`): a room nearly the window (up to 1240 wide and
+//! `min(100dvh - 230, 880)` high, the web's outer bounds), a header with the name and a close button, a 240 px rail
+//! of sections whose open face glides between rows on the spring, one centred column per section (its name at 17 px
+//! over a 12 px-radius card of 64 px rows), and one Save bar under both.
 //!
 //! A row is the setting's name (14 / 500) and its hint (12.5, muted) on the left and its control on the right: a switch, a
 //! segmented choice, or a plain value. The window's own settings (colour scheme, reduced motion) act at once. The server's
@@ -23,9 +24,7 @@ const ITEM_H: f32 = 36.0;
 const ITEM_GAP: f32 = 2.0;
 const ROW_H: f32 = 64.0;
 
-/// Sections in the rail's order, as the web's (`SettingsDialog.tsx`'s SECTIONS): the sections
-/// Sections in the rail's order, as the web's (`SettingsDialog.tsx`'s SECTIONS): the sections
-/// Rune has no surface for yet (ACP agents, Awui harness) are absent rather than drawn empty.
+/// Sections in the rail's order, as the web's (`SettingsDialog.tsx`'s SECTIONS).
 const SECTIONS: &[(&str, &str, Glyph)] = &[
     ("device", "This device", icons::SCREEN),
     ("look", "Appearance", icons::PALETTE),
@@ -53,6 +52,9 @@ pub(crate) fn section_at(key: &str) -> usize {
 pub struct SettingsState {
     pub open: bool,
     pub section: usize,
+    /// The phone's one-pane switch (`settings-dialog.is-detail` on the web): at 640 px and below
+    /// the rail is the list and the open section is the detail, with a Back row returning to it.
+    pub detail: bool,
     pub search: TextEdit,
     pub light: bool,
     /// The server's settings and the edits over them; `None` until read (or with no server, where the sample stands in).
@@ -240,7 +242,9 @@ pub enum SettingsMsg {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { open: false, section: 0, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default() }
+        // `detail` starts on the section so a scene or a restored window draws its section; the real
+        // open path (`open_settings`) returns it to the list on a phone.
+        SettingsState { open: false, section: 0, detail: true, search: TextEdit::new(""), light: false, draft: None, load_error: None, saved: false, saving: false, refusal: None, restart_note: None, fields: Fields::default(), launches: Vec::new(), launch_open: None, instances: Vec::new(), roles: Vec::new(), role_open: None, profiles: Vec::new(), add: Default::default(), spare: TextEdit::default(), probing: false, probe: None, mcp: None, mcp_error: None, checking: None, check_error: None, acp: Default::default(), awui: Default::default(), instance_base_select: Default::default() }
     }
 }
 
@@ -349,12 +353,19 @@ impl SettingRow {
     }
 }
 
+/// Whether the web's phone form rules apply (`controls.css` and `settings.css` @media 640): rows
+/// stack their controls under the words, row padding tightens to 10/14 and the minimum drops to 54.
+/// This is the settings sheet's own breakpoint, not the app's 820 px phone layout.
+pub(crate) fn phone_rows() -> bool {
+    rune::memo::layout_with("root", |r| r[2]).map_or(false, |w| w <= 640.0)
+}
+
 /// A row: name and hint at the start, the control at the end, a hairline under all but the last. The hairline is the
 /// row's own last child, so a hint that wraps to a second line grows the row instead of running under the rule.
 pub(crate) fn setting_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
     // The web's phone rule: a row whose control is not a switch stacks its words over a full-width
     // control (`controls.css` @media 640), instead of squeezing the words into a word-wide column.
-    if crate::ui::narrow() {
+    if phone_rows() {
         stack_row(t, key, label, hint, control, last)
     } else {
         inline_row(t, key, label, hint, control, last)
@@ -367,13 +378,32 @@ pub(crate) fn toggle_row(t: &Theme, key: String, label: &str, hint: &str, contro
 }
 
 fn inline_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
-    let line = row().w_full().min_h(ROW_H).px(16.0).py(10.0).gap(16.0).center_y().child(row_text(t, label, hint).grow(1.0).min_w(0.0)).child(control);
+    let phone = phone_rows();
+    let line = row()
+        .w_full()
+        .min_h(if phone { 54.0 } else { ROW_H })
+        .px(if phone { 14.0 } else { 18.0 })
+        .py(if phone { 10.0 } else { 14.0 })
+        .gap(if phone { 8.0 } else { 32.0 })
+        .center_y()
+        .child(row_text(t, label, hint).grow(1.0).min_w(0.0))
+        .child(control);
     SettingRow::new(label, hint, ruled(t, key, line, last))
 }
 
 /// A row whose control is wider than its words (a list, one entry per line): the name and hint over the control (`is-stack`).
 pub(crate) fn stack_row(t: &Theme, key: String, label: &str, hint: &str, control: El, last: bool) -> SettingRow {
-    let body = col().w_full().px(16.0).py(12.0).gap(8.0).child(row_text(t, label, hint).w_full()).child(control);
+    let phone = phone_rows();
+    // The web's stack keeps the control at its natural width under the words (a button does not
+    // stretch); fields and fitted segments set their own full width.
+    let body = col()
+        .w_full()
+        .items_start()
+        .px(if phone { 14.0 } else { 18.0 })
+        .py(if phone { 10.0 } else { 14.0 })
+        .gap(10.0)
+        .child(row_text(t, label, hint).w_full())
+        .child(control);
     SettingRow::new(label, hint, ruled(t, key, body, last))
 }
 
@@ -409,7 +439,7 @@ pub(crate) fn sync(s: &mut State) {
 
 /// A one-line field bound to the draft through `sync`.
 fn input(edit: &TextEdit, label: &str, placeholder: &str, width: f32, get: fn(&mut State) -> &mut TextEdit) -> TextInput {
-    let width = if crate::ui::narrow() { width.min(narrow_control_width()) } else { width };
+    let width = if phone_rows() { narrow_control_width() } else { width };
     TextInput::new(edit).label(label.to_string()).placeholder(placeholder.to_string()).width(Some(width)).on_edit(get).on_change(|s: &mut State, _tx: &mut rune::Tx| sync(s))
 }
 
@@ -499,15 +529,17 @@ fn notify_status(on: bool) -> &'static str {
 }
 
 /// The width a stacked Settings row's control has at the current window width: the compact rail takes 48 px,
-/// a mouse-width narrow sheet keeps the 240 px rail, and the pane and row paddings match `dialog` below.
+/// a wider sheet keeps the 240 px rail, and the dialog's 64 px of page, the pane's 40 px (18 on a phone)
+/// and the row's own 18 px (14 on a phone) all come off the room, as the web's grid computes it.
 pub(crate) fn narrow_control_width() -> f32 {
     let window_w = rune::memo::layout_with("root", |r| r[2]).unwrap_or(390.0);
-    let margin_x = if window_w < 560.0 { 16.0 } else { 64.0 };
-    let room = (window_w - margin_x).min(1100.0);
-    let compact = window_w < 744.0;
-    let rail = if compact { 48.0 } else { 240.0 };
-    let pane_pad = if compact { 12.0 } else { 28.0 };
-    (room - rail - 1.0 - pane_pad * 2.0 - 32.0).max(120.0)
+    let room = (window_w - 64.0).min(1240.0);
+    let phone = window_w <= 640.0;
+    // On a phone the open section is the whole pane (list/detail), so no rail comes off the width.
+    let rail = if phone { 0.0 } else { RAIL_W + 18.0 };
+    let pane_pad = if phone { 18.0 } else { 40.0 };
+    let row_pad = if phone { 14.0 } else { 18.0 };
+    (room - rail - pane_pad * 2.0 - row_pad * 2.0).max(120.0)
 }
 
 /// A choice as joined pills: the chosen one on the raised face. One pill persists under the labels and its offset springs
@@ -529,7 +561,7 @@ pub(crate) fn segmented_fit(t: &Theme, key: &str, options: &[&str], chosen: usiz
 
 /// A fitted choice that can be read-only (a server setting the environment or a limited session owns).
 pub(crate) fn segmented_fit_enabled(t: &Theme, key: &str, options: &[&str], chosen: usize, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    let width = crate::ui::narrow().then(narrow_control_width);
+    let width = phone_rows().then(narrow_control_width);
     segmented_enabled_width(t, key, options, chosen, width, enabled, on_pick)
 }
 
@@ -594,7 +626,16 @@ pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], ch
                 let pad = (available - sum) / count as f32;
                 texts.iter().map(|text| text + pad).collect()
             } else {
-                texts.iter().map(|text| text * available / sum).collect()
+                // Spend the labels' measuring slack before shaving any glyph: a group a hair too
+                // wide still shows every word whole (the proportional cut below truncates them).
+                let tight: Vec<f32> = texts.iter().map(|text| (text - 1.2).max(8.0)).collect();
+                let tight_sum = tight.iter().sum::<f32>();
+                if tight_sum <= available {
+                    let pad = (available - tight_sum) / count as f32;
+                    tight.iter().map(|text| text + pad).collect()
+                } else {
+                    texts.iter().map(|text| text * available / sum).collect()
+                }
             }
         }
     } else {
@@ -862,7 +903,10 @@ fn rows_for(s: &State, key: &str) -> Vec<SettingRow> {
                     "How sure it must be",
                     "A card is drawn only when the model's own probability for it is at least this high, on both questions. Below it the call keeps its ordinary row.",
                     row()
+                        .w_full()
                         .gap(6.0)
+                        // On a phone each field takes the row (the web's `width: 100%`), so the pair wraps.
+                        .flex_wrap()
                         .child(input(&f.min_choice, "Minimum probability for a card", "0.7", 72.0, |s| &mut s.settings.fields.min_choice).build(&s.kit).key("field-min-choice"))
                         .child(input(&f.min_noul, "Minimum probability for the test question", "0.7", 72.0, |s| &mut s.settings.fields.min_noul).build(&s.kit).key("field-min-noul")),
                     false,
@@ -1097,9 +1141,11 @@ fn matched_sections(s: &State) -> Option<Vec<usize>> {
     )
 }
 
-/// Typing a search that no row of the open section matches opens the first section that does (the
-/// web's effect): the pane never sits empty while another section holds what was asked for.
+/// Typing a search returns the phone to the list (the web's `setDetail(false)` on every edit), and a
+/// search that no row of the open section matches opens the first section that does: the pane never
+/// sits empty while another section holds what was asked for.
 pub(crate) fn search_changed(s: &mut State) {
+    s.settings.detail = false;
     let Some(matches) = matched_sections(s) else { return };
     let current = s.settings.section.min(SECTIONS.len() - 1);
     if matches.is_empty() || matches.contains(&current) {
@@ -1126,7 +1172,7 @@ pub(crate) fn on_awui_section(s: &State) -> bool {
     SECTIONS.get(s.settings.section).is_some_and(|(key, _, _)| *key == "awui")
 }
 
-fn rail(s: &State, compact: bool) -> El {
+fn rail(s: &State, phone: bool) -> El {
     let t = &s.theme;
     let filtering = crate::settings_search::Matcher::parse(&s.settings.search.text).is_some();
     // The Awui harness section exists only while that harness is registered (the web hides it the same way).
@@ -1134,17 +1180,16 @@ fn rail(s: &State, compact: bool) -> El {
     let mut matched = matched_sections(s).unwrap_or_else(|| (0..SECTIONS.len()).collect::<Vec<_>>());
     matched.retain(|index| SECTIONS.get(*index).is_some_and(|(key, _, _)| shown(key)));
     let at = if matched.contains(&s.settings.section) { s.settings.section.min(SECTIONS.len() - 1) } else { 0 };
-    let mut list = col().key("settings-rail-list").role("tablist").label("Settings sections").orientation(rune::Orientation::Vertical).focus_group().w_full().gap(ITEM_GAP);
+    // The list scrolls under a search that never moves (the web's `.settings-rail` flex column).
+    let mut list = col().key("settings-rail-list").role("tablist").label("Settings sections").orientation(rune::Orientation::Vertical).focus_group().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).gap(ITEM_GAP);
     // The indicator belongs to the displayed section, not to the section's former position in a filtered list.
     if matched.contains(&s.settings.section) { list = list.child(el().key("settings-face").absolute(0.0, 0.0).w_full().h(ITEM_H).radius(8.0).fill(t.raised()).border(1.0, t.hairline()).offset(0.0, matched.iter().position(|index| *index == at).unwrap_or(0) as f32 * (ITEM_H + ITEM_GAP)).motion(theme::SPRING)); }
     for (i, (key, label, glyph)) in SECTIONS.iter().enumerate().filter(|(index, _)| matched.contains(index)) {
         let on = i == at;
-        let mut item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
-            .on_press(move |s: &mut State| { s.settings.section = i; section_opened(s); })
-            .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }));
-        if !compact {
-            item = item.child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 }));
-        }
+        let item = row().key(format!("section-{key}")).role("tab").label(label.to_string()).focusable(true).focus_selected(on).checked(on).w_full().h(ITEM_H).px(12.0).gap(8.0).radius(8.0).center_y().hover(if on { Color::p3(0.0, 0.0, 0.0).alpha(0.0) } else { t.hover() })
+            .on_press(move |s: &mut State| { s.settings.section = i; s.settings.detail = true; section_opened(s); })
+            .child(icon("g", *glyph, 14.0, if on { t.text } else { t.muted }))
+            .child(text(label.to_string()).font(theme::body_medium_13()).color(if on { t.text } else { t.text_2 }).truncate().min_w(0.0));
         list = list.child(item);
     }
     if filtering && matched.is_empty() {
@@ -1153,9 +1198,16 @@ fn rail(s: &State, compact: bool) -> El {
     let search = row().w_full().h(34.0).px(10.0).gap(8.0).radius(10.0).center_y().fill(t.hover()).child(icon("g", icons::SEARCH, 14.0, t.muted)).child(
         TextInput::new(&s.settings.search).label("Search settings").plain().width(None).placeholder("Search settings").text_style(theme::small()).on_edit(|s: &mut State| &mut s.settings.search).on_change(|s: &mut State, _tx: &mut rune::Tx| search_changed(s)).on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| { if key.key == rune::Key::Escape && !s.settings.search.text.is_empty() { s.settings.search.text.clear(); true } else { false } }).build(&s.kit).key("settings-search")
     );
-    col().key("settings-rail").w(if compact { 48.0 } else { RAIL_W }).h_full().px(if compact { 6.0 } else { 12.0 }).py(16.0).gap(12.0)
-        // Full descriptive names remain available to keyboard and assistive readers when only glyphs fit.
-        .child(if compact { el() } else { search })
+    // The web's 240 px grid column starts after the body's 18 px left padding, so from the room's
+    // own edge the rail measures 258: its words keep the same 18/12 insets at every width.
+    let rail_box = col().key("settings-rail").h_full().pl(18.0).pr(12.0).py(16.0).gap(12.0);
+    let rail_box = if phone { rail_box.w_full() } else { rail_box.w(RAIL_W + 18.0) };
+    rail_box
+        // The web's rail sits on --surface against the dialog's --card; its right rule only exists
+        // while the section stands beside it (the phone's list is the whole pane).
+        .fill(t.surface)
+        .border_sides([0.0, if phone { 0.0 } else { 1.0 }, 0.0, 0.0], t.hairline())
+        .child(search)
         .child(list)
 }
 
@@ -1197,10 +1249,12 @@ fn save_bar(s: &State, compact: bool) -> El {
         return row()
             .key("settings-save")
             .w_full()
-            .h(60.0)
-            .px(if compact { 12.0 } else { 20.0 })
-            .gap(if compact { 8.0 } else { 12.0 })
+            .h(SAVE_H)
+            .px(if compact { 8.0 } else { 18.0 })
+            .py(10.0)
+            .gap(if compact { 8.0 } else { 8.0 })
             .center_y()
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline_strong())
             .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
             .child(el().grow(1.0))
             .child(add)
@@ -1260,10 +1314,12 @@ fn save_bar(s: &State, compact: bool) -> El {
     row()
         .key("settings-save")
         .w_full()
-        .h(60.0)
-        .px(if compact { 12.0 } else { 20.0 })
-        .gap(if compact { 8.0 } else { 12.0 })
+        .h(SAVE_H)
+        .px(if compact { 8.0 } else { 18.0 })
+        .py(10.0)
+        .gap(8.0)
         .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline_strong())
         .child(text(words).font(theme::small()).color(tint).wrap().min_w(0.0).shrink())
         .child(el().grow(1.0))
         .child(row().key("settings-discard").child(discard))
@@ -1271,40 +1327,79 @@ fn save_bar(s: &State, compact: bool) -> El {
 }
 
 /// The overlay: the dim, and the room over it.
+///
+/// The web's outer bounds (`settings.css`): the room is `min(1240px, 100vw - 64px)` wide at every
+/// window size (32 px of page on each side, a phone included). Above 640 px the whole dialog is
+/// exactly `min(100dvh - 230px, 880px)` high, so switching sections never resizes it; at 640 and
+/// below the sheet caps at `min(70dvh, 640px)` and shows one pane at a time (`phone` here).
 fn dialog_geometry(window: (f32, f32)) -> (f32, f32, bool) {
-    let margin_x = if window.0 < 560.0 { 16.0 } else { 64.0 };
-    let margin_y = if window.1 < 560.0 { 16.0 } else { 64.0 };
-    ((window.0 - margin_x).min(1100.0), (window.1 - margin_y).min(720.0), window.0 < 744.0)
+    let w = (window.0 - 64.0).min(1240.0);
+    let phone = window.0 <= 640.0;
+    let h = if phone { (window.1 * 0.70).min(640.0) } else { (window.1 - 230.0).min(880.0) };
+    (w, h, phone)
 }
+
+/// The room's own chrome as the web's grid rows measure it: the title block (16 px over the head,
+/// an 8 px gap under it) and the Save bar (1 px rule, 10 + 28 + 14). The close button is 34 px on a
+/// wide window and 38 under the web's ≤819 px rules, which is what changes the head's height.
+fn head_height(narrow: bool) -> f32 {
+    16.0 + if narrow { 38.0 } else { 34.0 } + 8.0
+}
+const SAVE_H: f32 = 53.0;
 
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
-    let (w, h, compact) = dialog_geometry(window);
+    let (w, h, phone) = dialog_geometry(window);
+    let narrow = window.0 < 820.0;
+    // The web's head: the title's 16 px line against the close button, with no rule under it —
+    // the panes below carry the only horizontal edges (the rail's right rule and the Save bar's top).
     let head = row()
         .key("settings-head")
         .w_full()
-        .h(56.0)
-        .px(20.0)
+        .h(if narrow { 38.0 } else { 34.0 })
         .center_y()
-        .child(text("Settings").font(theme::title()).color(t.text))
+        .child(text("Settings").font(TextStyle::new(16.0, 600.0).lh(24.0)).color(t.text))
         .child(el().grow(1.0))
         .child(icon_button("settings-close", icons::X, "Close settings", t.muted, t).on_press(|s: &mut State| s.settings.open = false));
+    // The phone's way back from a section to the list (the web's `.settings-back`).
+    let back = row()
+        .key("settings-back")
+        .role("button")
+        .label("Sections".to_string())
+        .focusable(true)
+        .w_full()
+        .pb(10.0)
+        .gap(6.0)
+        .center_y()
+        .on_press(|s: &mut State| s.settings.detail = false)
+        .child(icon("g", icons::CHEVRON_LEFT, 13.0, t.text_2))
+        .child(text("Sections").font(theme::small()).color(t.text_2));
     let pane = col()
         .key("settings-pane")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().w_full().px(if compact { 12.0 } else { 28.0 }).py(if compact { 12.0 } else { 24.0 }).child(section(s)));
-    let body = row()
-        .key("settings-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(rail(s, compact))
-        .child(el().w(1.0).h_full().fill(t.hairline()))
-        .child(pane);
-    let room = col()
+        .child(
+            col()
+                .w_full()
+                .items_center()
+                .px(if phone { 18.0 } else { 40.0 })
+                .pt(if phone { 14.0 } else { 28.0 })
+                .pb(if phone { 40.0 } else { 56.0 })
+                .children(if phone { vec![back, section(s)] } else { vec![section(s)] }),
+        );
+    let mut body = row().key("settings-body").w_full().grow(1.0).min_h(0.0);
+    // One pane at a time on a phone: the rail is the list until a section opens the detail.
+    if !phone {
+        body = body.child(rail(s, false));
+    } else if !s.settings.detail {
+        body = body.child(rail(s, true));
+    }
+    if !phone || s.settings.detail {
+        body = body.child(pane);
+    }
+    let mut room = col()
         .key("settings-room")
         .w(w)
         .h(h)
@@ -1318,11 +1413,9 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         // text stays sharp; out quick on the shut curve, retained by the kit.
         .transition(Transition::offset(0.0, 18.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .child(head)
-        .child(hairline(t))
+        .child(col().key("settings-head-block").w_full().pt(16.0).pb(8.0).px(18.0).child(head))
         .child(body)
-        .child(hairline(t))
-        .child(save_bar(s, compact));
+        .child(save_bar(s, phone));
     col()
         .key("settings-scrim")
         .absolute(0.0, 0.0)
@@ -1340,9 +1433,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_settings_room_stays_inside_a_390px_window() {
-        assert_eq!(dialog_geometry((390.0, 844.0)), (374.0, 720.0, true));
-        assert_eq!(dialog_geometry((1280.0, 800.0)), (1100.0, 720.0, false));
+    fn the_room_matches_the_webs_outer_bounds_at_every_width() {
+        // Web at 1280x800: 1216x570 (1240 cap untouched by the 64 px page, height 800 - 230).
+        assert_eq!(dialog_geometry((1280.0, 800.0)), (1216.0, 570.0, false));
+        // Web at 960x720: 896x490.
+        assert_eq!(dialog_geometry((960.0, 720.0)), (896.0, 490.0, false));
+        // The 1240 px cap and the 880 px body cap.
+        assert_eq!(dialog_geometry((1600.0, 1200.0)), (1240.0, 880.0, false));
+        // The web's list/detail switch is at 640, never at 744: both of these are two-pane.
+        assert_eq!(dialog_geometry((744.0, 800.0)), (680.0, 570.0, false));
+        assert_eq!(dialog_geometry((743.0, 800.0)), (679.0, 570.0, false));
+        assert_eq!(dialog_geometry((641.0, 800.0)), (577.0, 570.0, false));
+        // At 640 the sheet caps at 70% of the window (the web's min(70dvh, 640px)).
+        assert_eq!(dialog_geometry((640.0, 800.0)), (576.0, 560.0, true));
+        // Web at 390x844: 326 wide, capped at 590.8 (the 16 px phone margin does not exist).
+        assert_eq!(dialog_geometry((390.0, 844.0)), (326.0, 590.8, true));
+        // A tall narrow window never lets the sheet pass 640 px.
+        assert_eq!(dialog_geometry((390.0, 1200.0)), (326.0, 640.0, true));
+    }
+
+    #[test]
+    fn the_head_and_save_bar_are_the_webs_grid_rows() {
+        // Web's rows at 1280: 16 + 34 + 8 above the panes; 53 for the Save bar.
+        assert_eq!(head_height(false), 58.0);
+        // At <=819 px the close button grows to 38, so the whole block does.
+        assert_eq!(head_height(true), 62.0);
+        assert_eq!(SAVE_H, 53.0);
     }
 
     #[test]

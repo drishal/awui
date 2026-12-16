@@ -32,7 +32,7 @@ pub fn scale_text(style: TextStyle, factor: f32) -> TextStyle {
 /// Appearance has full-width choice controls. Desktop keeps label and control beside one another;
 /// a narrow Settings sheet uses the same stacked form as the web, so no label is squeezed to a word column.
 fn setting_row(s: &State, key: String, label: &str, hint: &str, control: impl Fn(f32) -> El) -> crate::settings_ui::SettingRow {
-    if crate::ui::narrow() {
+    if crate::settings_ui::phone_rows() {
         crate::settings_ui::stack_row(&s.theme, key, label, hint, control(crate::settings_ui::narrow_control_width()), false)
     } else {
         crate::settings_ui::setting_row(&s.theme, key, label, hint, control(SELECT_W), false)
@@ -103,7 +103,7 @@ fn theme_row(s: &State, layer: &mut Vec<El>) -> El {
     Select::options("theme-picker", &options)
         .current_label(Some(current))
         .label("Theme")
-        .width(if crate::ui::narrow() { f32::INFINITY } else { SELECT_W })
+        .width(if crate::settings_ui::phone_rows() { f32::INFINITY } else { SELECT_W })
         .open_state(&s.appearance.theme_select, |s: &mut State| &mut s.appearance.theme_select)
         .on_choose(|s, choice, _| {
             if let Some(option) = theme_options(s).into_iter().find(|option| option.key == choice) {
@@ -132,7 +132,9 @@ fn scale_control(s: &State) -> El {
         .value_text(format!("{}%", (value * 100.0).round()))
         .on_change(|s: &mut State, value, _done| crate::settings_ui::edit(s, |draft| draft.values.text_scale = Some(f64::from(value))))
         .build(&s.kit);
-    row().gap(8.0).center_y().child(slider).child(text(format!("{}%", (value * 100.0).round())).font(theme::small()).color(s.theme.text_2))
+    let mut control = row().gap(8.0).center_y().child(slider).child(text(format!("{}%", (value * 100.0).round())).font(theme::small()).color(s.theme.text_2));
+    if crate::settings_ui::phone_rows() { control = control.w_full(); }
+    control
 }
 
 fn segmented_row(s: &State, key: &str, label: &str, hint: String, options: &[&str], chosen: usize, set: impl Fn(&mut crate::State, usize) + Clone + 'static) -> crate::settings_ui::SettingRow {

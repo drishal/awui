@@ -93,7 +93,7 @@ fn runtime(s: State) -> rune::Runtime<State> {
     rt
 }
 
-/// Scroll a long section's control into the settings pane before clicking it (the pane is 720 max).
+/// Scroll a long section's control into the settings pane before clicking it (the web's room is 570 at 800 high).
 fn scroll_to(rt: &mut rune::Runtime<State>, key: &str) {
     rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", key.to_string()));
     rt.frame(0.1);
@@ -334,6 +334,8 @@ fn ask_first_approvals_answer_through_the_owner_route_and_drop_the_row() {
     let elements = rt.elements();
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("Ask-first approvals")));
     assert!(elements.iter().any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Laptop: run a command · "))));
+    // The web-sized 570 px room puts the approval below the fold at 1280x800.
+    scroll_to(&mut rt, "approval-ask-1-approve");
     rt.click("approval-ask-1-approve");
     wait(&mut rt, "approval answered and list reloaded", |s| s.computers.data.as_ref().is_some_and(|d| d.approvals.is_empty()) && !s.computers.busy);
     rt.frame(0.0);
@@ -370,6 +372,7 @@ fn ask_first_approvals_deny_uses_the_decline_route() {
     let mut rt = runtime(s);
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("A linked computer: terminal")));
+    scroll_to(&mut rt, "approval-ask-9-deny");
     rt.click("approval-ask-9-deny");
     wait(&mut rt, "approval denied", |s| s.computers.data.as_ref().is_some_and(|d| d.approvals.is_empty()) && !s.computers.busy);
     server.join().unwrap();

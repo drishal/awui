@@ -17,13 +17,15 @@ fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("missing element {key}"))
 }
 
-/// A settings state on one section with the sample draft, for geometry checks.
+/// A settings state on one section with the sample draft, for geometry checks. The phone's
+/// list/detail switch opens on the detail (the section a tap would have chosen).
 fn section_state(key: &str) -> State {
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();
     s.load_fixture("showcase");
     s.settings.open = true;
     s.settings.section = settings_ui::section_at(key);
+    s.settings.detail = true;
     s.settings.draft = Some(settings_ui::sample_draft());
     match key {
         "tools" => {
@@ -96,8 +98,8 @@ fn every_settings_section_fits_the_390_wide_room() {
     }
 }
 
-/// The shared Settings footer keeps its 12 px inset at 390 px, and a long status wraps inside the bar
-/// instead of pushing the Save pill onto the dialog's edge.
+/// The shared Settings footer keeps the web's phone inset (8 px, `settings.css` @media 640) at 390 px,
+/// and a long status wraps inside the bar instead of pushing the Save pill onto the dialog's edge.
 #[test]
 fn settings_save_bar_keeps_its_12px_inset_and_wraps_long_words() {
     let rt = runtime(section_state("network"), 390.0, 844.0);
@@ -107,7 +109,7 @@ fn settings_save_bar_keeps_its_12px_inset_and_wraps_long_words() {
     let room = rect_of(&rt, "settings-room");
     assert!(save[0] + save[2] <= room[0] + room[2], "Save stays inside the dialog: {save:?} in {room:?}");
     let right_inset = bar[0] + bar[2] - (save[0] + save[2]);
-    assert!((right_inset - 12.0).abs() <= 1.0, "Save pill has the 12 px compact inset: {right_inset} (bar {bar:?}, save {save:?})");
+    assert!((right_inset - 8.0).abs() <= 1.0, "Save pill has the web's 8 px phone inset: {right_inset} (bar {bar:?}, save {save:?})");
     let bar_path = rt.elements().into_iter().find(|x| x.key.as_deref() == Some("settings-save")).unwrap().path;
     for e in rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{bar_path}/")) && !e.exiting) {
         assert!(e.rect[0] >= bar[0] - 0.6 && e.rect[0] + e.rect[2] <= bar[0] + bar[2] + 0.6, "footer child {:?} stays inside the bar: {:?}", e.key, e.rect);
@@ -117,7 +119,7 @@ fn settings_save_bar_keeps_its_12px_inset_and_wraps_long_words() {
     let bar = rect_of(&rt, "settings-save");
     let save = rect_of(&rt, "save-button");
     let right_inset = bar[0] + bar[2] - (save[0] + save[2]);
-    assert!((right_inset - 12.0).abs() <= 1.0, "a long refusal still leaves the Save inset: {right_inset}");
+    assert!((right_inset - 8.0).abs() <= 1.0, "a long refusal still leaves the Save inset: {right_inset}");
     let bar_path = rt.elements().into_iter().find(|x| x.key.as_deref() == Some("settings-save")).unwrap().path;
     for e in rt.elements().into_iter().filter(|e| e.path.starts_with(&format!("{bar_path}/")) && !e.exiting) {
         assert!(e.rect[0] >= bar[0] - 0.6 && e.rect[0] + e.rect[2] <= bar[0] + bar[2] + 0.6, "wrapped footer child {:?} stays inside the bar: {:?}", e.key, e.rect);

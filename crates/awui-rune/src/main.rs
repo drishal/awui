@@ -1569,6 +1569,9 @@ impl State {
     /// Open Settings and read the server's settings with the harnesses it found; a window with no server draws the sample.
     fn open_settings(&mut self) {
         self.settings.open = true;
+        // A phone opens on the list of sections (the web's initial `detail: false`); a desktop
+        // always shows the open section beside the rail.
+        self.settings.detail = false;
         settings_ui::section_opened(self);
         // Reopening replaces only this read's connector result; the unrelated settings draft stays visible.
         self.settings.mcp = None;
@@ -6868,6 +6871,14 @@ fn main() {
                 s.load_fixture("showcase");
                 s.settings.open = true;
                 s.settings.section = settings_ui::section_at("layout");
+                s.settings.draft = Some(settings_ui::sample_draft());
+                s.settings.reseed();
+            }),
+            // The phone's list of sections before any of them is opened (the web's non-detail state).
+            ("settings-phone-list", |s| {
+                s.load_fixture("showcase");
+                s.settings.open = true;
+                s.settings.detail = false;
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
             }),
