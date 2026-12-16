@@ -1113,17 +1113,26 @@ fn real_transcript(s: &State, _reserve: f32) -> El {
 /// The live chat's list is Rune's index-built lazy rows (`transcript_rows::element`): layout
 /// builds only the rows in the mounted window, so a 2 000-turn chat never constructs its whole
 /// tree per frame. The demo transcript keeps the eager column (`ui.rs::transcript`).
+/// The whole-surface swap guard (the web `viewTransition()`'s own): a swapped surface
+/// fades in only when nothing visible streams — a running chat's rows must not
+/// crossfade while they update — and never on a handheld-width screen, where the
+/// keyboard resizes the window mid-swap. Reduced motion is the kit runtime's gate.
+fn surface_swap_fade_ok(s: &State) -> bool {
+    !s.working && !s.turns.iter().any(|t| t.running) && window_width() > 600.0
+}
+
 fn turns_face(s: &State) -> El {
     let key = match &s.session {
         Some(session) => format!("turns-{}", session.chat_id),
         None => "turns".to_string(),
     };
-    col()
-        .key(key)
-        .w_full()
-        .transition(Transition::opacity())
-        .transition_motion(theme::ENTER, theme::LEAVE)
-        .child(crate::transcript_rows::element(s))
+    let mut face = col().key(key).w_full();
+    face = if surface_swap_fade_ok(s) {
+        face.transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE)
+    } else {
+        face.transition(Transition::none())
+    };
+    face.child(crate::transcript_rows::element(s))
 }
 
 fn message(s: &State, i: usize, m: &Message, streaming: bool) -> El {

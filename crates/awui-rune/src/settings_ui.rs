@@ -1311,7 +1311,9 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .border(1.0, t.hairline_strong())
         .shadow(16.0, 48.0, Color::p3(0.0, 0.0, 0.0).alpha(0.45))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.settings.open = false)
-        .transition(Transition::opacity())
+        // The web's dialog-in: rise 18 px into place on the spring, no scale, so its
+        // text stays sharp; out quick on the shut curve, retained by the kit.
+        .transition(Transition::offset(0.0, 18.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(head)
         .child(hairline(t))

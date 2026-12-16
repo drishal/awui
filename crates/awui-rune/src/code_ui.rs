@@ -788,10 +788,16 @@ fn raw_pane_width(kind: &str) -> f32 {
     if set == 0.0 { default_pane_width(kind, root_width()) } else { set }
 }
 
+/// The slot element's key for a pane kind. Each kind keys its own slot, as each web
+/// pane owns its `usePane`: swapping the work panel's occupant then slides the new
+/// pane in on the spring while the old one leaves quick, instead of a cut.
+pub(crate) fn slot_key(kind: &str) -> String {
+    if kind == "context" { "context-panel".to_string() } else { format!("file-slot-{kind}") }
+}
+
 /// The pane's drawn width from the last layout, else its raw width (the first frame has no box yet).
 fn drawn_pane_width(kind: &str, fallback: f32) -> f32 {
-    let key = if kind == "context" { "context-panel" } else { "file-slot" };
-    rune::memo::layout_with(key, |r| r[2]).unwrap_or(fallback)
+    rune::memo::layout_with(&slot_key(kind), |r| r[2]).unwrap_or(fallback)
 }
 
 /// Record the measured main chat width from a layout pass (handlers run outside view memo scopes).
@@ -954,7 +960,7 @@ pub(crate) fn terminal_fit_width() -> f32 {
 /// the body inside takes the card's inner width, which is the slot less the well and the hairline.
 pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
     el()
-        .key("file-slot")
+        .key(slot_key(kind))
         .w(slot_width(kind))
         .h_full()
         .padding(8.0)

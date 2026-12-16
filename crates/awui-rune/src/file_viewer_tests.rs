@@ -150,7 +150,7 @@ fn the_toolbar_stays_one_row_at_390_and_preview_hides_the_view_actions() {
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
-    for key in ["file-slot", "file-head", "file-toolbar", "file-facts", "file-wrap", "file-copy-code"] {
+    for key in ["file-slot-document", "file-head", "file-toolbar", "file-facts", "file-wrap", "file-copy-code"] {
         let e = by_key(&elements, key);
         assert!(e.rect[0] >= -0.5 && e.rect[0] + e.rect[2] <= 390.5, "{key} fits 390: {:?}", e.rect);
     }
@@ -177,7 +177,7 @@ fn the_toolbar_stays_one_row_at_390_and_preview_hides_the_view_actions() {
     rt.click("file-preview-toggle");
     rt.frame(0.0);
     let elements = rt.elements();
-    for key in ["file-slot", "file-head", "file-toolbar", "file-view-toggle", "file-facts"] {
+    for key in ["file-slot-document", "file-head", "file-toolbar", "file-view-toggle", "file-facts"] {
         let e = by_key(&elements, key);
         assert!(e.rect[0] >= -0.5 && e.rect[0] + e.rect[2] <= 390.5, "{key} fits 390: {:?}", e.rect);
     }
@@ -479,7 +479,7 @@ fn viewer_header_and_go_to_file_fit_a_390_px_window() {
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
-    for key in ["file-slot", "file-pane", "file-head", "file-search-row", "file-goto-box", "close-file", "file-goto-list", "file-toolbar", "file-view-toggle", "file-facts"] {
+    for key in ["file-slot-document", "file-pane", "file-head", "file-search-row", "file-goto-box", "close-file", "file-goto-list", "file-toolbar", "file-view-toggle", "file-facts"] {
         let e = by_key(&elements, key);
         assert!(e.rect[0] >= -0.5, "{key} starts at {} inside the window", e.rect[0]);
         assert!(e.rect[0] + e.rect[2] <= 390.5, "{key} ends at {} inside 390", e.rect[0] + e.rect[2]);

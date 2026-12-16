@@ -229,8 +229,8 @@ fn every_pane_beside_the_chat_has_a_keyboard_handle_on_its_inner_edge() {
         let label = pane_label(kind);
         let handle = separator(&rt, label).unwrap_or_else(|| panic!("{kind} resize handle mounted"));
         assert_eq!(handle[2], 8.0, "{kind} handle is 8 px wide");
-        let pane_key = if kind == "context" { "context-panel" } else { "file-slot" };
-        let pane = rect(&rt, pane_key).unwrap_or_else(|| panic!("{kind} pane mounted"));
+        let pane_key = crate::code_ui::slot_key(kind);
+        let pane = rect(&rt, &pane_key).unwrap_or_else(|| panic!("{kind} pane mounted"));
         assert!((handle[0] - pane[0]).abs() <= 1.0, "{kind} handle sits on the pane's left edge: handle {handle:?}, pane {pane:?}");
         assert!(handle[1] <= pane[1] + 1.0 && handle[3] >= pane[3] - 1.0, "{kind} handle spans the pane's height");
 
@@ -263,7 +263,7 @@ fn dragging_the_terminal_handle_keeps_360px_for_the_chat_and_persists_once_relea
     // Widening left by 56 updates the drawn pane before release but saves nothing yet.
     drag_handle(&mut rt, handle, -56.0, false);
     assert_eq!(code_ui::pane_width_kind("terminal"), 476.0);
-    assert_eq!(rect(&rt, "file-slot").map(|r| r[2]), Some(476.0), "the pane width follows the pointer");
+    assert_eq!(rect(&rt, "file-slot-terminal").map(|r| r[2]), Some(476.0), "the pane width follows the pointer");
     assert_eq!(rt.state.prefs.number("paneWidth.terminal"), None, "a held drag does not save");
     assert_eq!(prefs::Prefs::at(path.clone()).number("paneWidth.terminal"), None);
     rt.pointer_up(handle[0] + handle[2] / 2.0 - 56.0, handle[1] + handle[3] / 2.0);
@@ -275,7 +275,7 @@ fn dragging_the_terminal_handle_keeps_360px_for_the_chat_and_persists_once_relea
     let handle = separator(&rt, "Resize the terminal").unwrap();
     drag_handle(&mut rt, handle, -1_000.0, true);
     assert_eq!(code_ui::pane_width_kind("terminal"), 628.0);
-    assert_eq!(rect(&rt, "file-slot").map(|r| r[2]), Some(628.0));
+    assert_eq!(rect(&rt, "file-slot-terminal").map(|r| r[2]), Some(628.0));
     assert_eq!(rect(&rt, "centre").map(|r| r[2]), Some(360.0), "the chat keeps its 360 px floor");
     assert_eq!(prefs::Prefs::at(path.clone()).number("paneWidth.terminal"), Some(628.0));
 
@@ -289,7 +289,7 @@ fn dragging_the_terminal_handle_keeps_360px_for_the_chat_and_persists_once_relea
     assert_eq!(code_ui::pane_width_kind("terminal"), 628.0);
     let mut rt2 = runtime(rebuilt, 1280.0, 800.0);
     frame(&mut rt2, 4);
-    assert_eq!(rect(&rt2, "file-slot").map(|r| r[2]), Some(628.0), "saved pane width drawn after rebuild");
+    assert_eq!(rect(&rt2, "file-slot-terminal").map(|r| r[2]), Some(628.0), "saved pane width drawn after rebuild");
     let _ = std::fs::remove_dir_all(folder);
 }
 
