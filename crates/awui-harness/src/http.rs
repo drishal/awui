@@ -116,29 +116,28 @@ pub fn stream(base: &Base, path: &str, request: &Request) -> Result<Receiver<Str
         if reader.read_line(&mut status).is_err() || !status.contains(" 200") {
             return;
         }
+        let mut chunked = false;
         loop {
             let mut line = String::new();
             match reader.read_line(&mut line) {
                 Ok(0) => return,
                 Ok(_) => {}
                 Err(_) => return,
+            }
+            let lowered = line.to_ascii_lowercase();
+            if lowered.starts_with("transfer-encoding:") && lowered.contains("chunked") {
+                chunked = true;
             }
             if line == "\r\n" || line == "\n" {
                 break;
             }
         }
         let mut data = String::new();
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => return,
-                Ok(_) => {}
-                Err(_) => return,
-            }
+        let feed_line = |line: &str, data: &mut String| -> bool {
             if data.len() > 4 * 1024 * 1024 {
                 // One extraordinarily large event is discarded, as the reference drops it
                 // and keeps going. Bounds apply to this event, not the whole connection.
-                data = String::new();
+                data.clear();
             }
             let trimmed = line.trim_end_matches(['\r', '\n']);
             if let Some(rest) = trimmed.strip_prefix("data:") {
@@ -146,16 +145,67 @@ pub fn stream(base: &Base, path: &str, request: &Request) -> Result<Receiver<Str
                     data.push('\n');
                 }
                 data.push_str(rest.trim_start());
-                continue;
+                return true;
             }
             // A blank line ends one event: hand its data over, if it had any.
             if trimmed.is_empty() {
-                if !data.is_empty() && tx.send(std::mem::take(&mut data)).is_err() {
-                    return;
+                if !data.is_empty() && tx.send(std::mem::take(data)).is_err() {
+                    return false;
                 }
-                continue;
+                return true;
             }
             // `event:` and `id:` lines are not needed by the caller: the payload says its type.
+            true
+        };
+        if !chunked {
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => return,
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+                if !feed_line(&line, &mut data) {
+                    return;
+                }
+            }
+        }
+        // An HTTP/1.1 chunked body: decode the bytes and split them into lines, so a chunk can
+        // span a line and the zero-length chunk ends the stream at once instead of waiting for
+        // the keep-alive socket to close (a dropped stream reconnects immediately).
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let mut size_line = String::new();
+            match reader.read_line(&mut size_line) {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(_) => return,
+            }
+            let size_text = size_line.trim_end_matches(['\r', '\n']).split(';').next().unwrap_or("").trim();
+            let Ok(size) = usize::from_str_radix(size_text, 16) else { return };
+            if size == 0 {
+                return;
+            }
+            if size > 4 * 1024 * 1024 {
+                return;
+            }
+            let mut chunk = vec![0u8; size];
+            if reader.read_exact(&mut chunk).is_err() {
+                return;
+            }
+            let mut crlf = String::new();
+            let _ = reader.read_line(&mut crlf);
+            pending.extend_from_slice(&chunk);
+            while let Some(at) = pending.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = pending.drain(..=at).collect();
+                let line = String::from_utf8_lossy(&line);
+                if !feed_line(&line, &mut data) {
+                    return;
+                }
+            }
+            if pending.len() > 4 * 1024 * 1024 {
+                return;
+            }
         }
     });
     Ok(rx)
