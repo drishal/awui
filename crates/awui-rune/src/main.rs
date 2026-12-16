@@ -244,6 +244,8 @@ mod tab_marks_tests;
 mod tab_keys_tests;
 #[cfg(test)]
 mod motion_flight_tests;
+#[cfg(test)]
+mod motion_pane_tests;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;

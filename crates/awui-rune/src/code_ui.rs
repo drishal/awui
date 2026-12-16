@@ -972,8 +972,11 @@ pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
                 .child(body),
         )
         .on_layout_tx(move |s: &mut State, [_, _, width, _], _tx| record_drawn(s, kind, width))
-        .transition(Transition::opacity())
-        .transition_motion(theme::ENTER, theme::LEAVE)
+        // The web's pane beside the chat (`usePane`/`pane-in`): it lands from its edge,
+        // 16 px out on the open spring, and leaves the same way quick and never sprung.
+        // The exiting slot leaves layout at once, so the chat reflows once.
+        .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
 }
 
 /// The viewer occupies the same work slot as the context panel, with a centred 12px card inside.
