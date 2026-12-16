@@ -55,8 +55,6 @@ pub const SPRING: Spring = Spring::new(core::f32::consts::TAU / 28.95, 0.28);
 pub const PRESS: Spring = Spring::new(core::f32::consts::TAU / 62.9, 0.18);
 /// What streams in during a run stays eased out, never sprung.
 pub const EASE_OUT: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
-/// The quick exit (a panel leaving).
-pub const EXIT: Easing = Easing::cubic(0.4, 0.0, 1.0, 1.0);
 
 /// The working clock: one slow swell for everything that says "running" (`--dur-pulse`).
 pub const PULSE_SECONDS: f64 = 2.6;
@@ -70,8 +68,12 @@ pub const SEND_CURVE: Curve = Curve::tween(0.46, Easing::Piecewise(&SPRING_STOPS
 
 /// What arrives while a run streams: 180 ms eased out (`--dur-enter`).
 pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
-/// Leaving is quick and never sprung.
-pub const LEAVE: Curve = Curve::tween(0.16, EXIT);
+/// Leaving is quick and never sprung: `--dur-hover` on `--ease-out`, the curve every web exit
+/// (`pop-*-leave`, `dialog-out`, `pane-out`, `rise-leave`) runs. The web holds the node a little
+/// longer (`LEAVE_MS`, 160 ms) only so the unmount never cuts the last frame.
+pub const LEAVE: Curve = Curve::tween(0.12, EASE_OUT);
+/// The jump arrow's `sink-out`: the same 0.12 s, on CSS `ease-in`, so it gathers speed as it drops.
+pub const SINK: Curve = Curve::tween(0.12, Easing::EASE_IN);
 
 macro_rules! tokens {
     ($($name:ident: $hex:literal / $light:literal,)*) => {

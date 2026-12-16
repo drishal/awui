@@ -131,7 +131,8 @@ pub fn bar(s: &State) -> Option<El> {
         .child(text(line).font(rune::TextStyle::new(12.5, 400.0).lh(17.0)).color(th.text_2).truncate().grow(1.0).min_w(0.0));
     Some(row().key(format!("sticky-wrap-{id}")).w_full().justify_center().pt(6.0).px(12.0)
         .child(pill)
-        .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, theme::LEAVE))
+        // `bar-in` on the spring; the web unmounts the bar at once, with no exit.
+        .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity())).transition_motion(theme::SPRING_ANIM, rune::Anim::INSTANT))
 }
 
 /// A rail tick keeps its full 12 px target and only its small mark stretches: the current turn's 18 px and the
