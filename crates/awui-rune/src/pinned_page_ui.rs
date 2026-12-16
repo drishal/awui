@@ -172,7 +172,7 @@ pub fn sample_pages() -> Vec<PinnedOwnerPages> {
         "owner": {"kind": "bot", "id": "atlas"}, "renderId": "0123456789abcdef0123456789abcdef", "title": "Quarterly chart",
         "versions": [{"id": "0123456789abcdef0123456789abcdef", "title": "Quarterly chart", "height": 520.0, "at": 2.0, "source": "chat"}],
         "createdAt": 1.0, "updatedAt": 2.0,
-        "guests": [{"id": "pg1", "expiresAt": 4102444800000.0, "claimed": true}]
+        "guests": [{"id": "pg1", "expiresAt": crate::wall_ms() + 82_800_000.0, "claimed": true}]
     });
     let release: Value = serde_json::json!({
         "owner": {"kind": "room", "id": "release"}, "renderId": "fedcba9876543210fedcba9876543210", "title": "Launch notes",
@@ -426,6 +426,10 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
 /// The still's page (`pinned-page` scene): an open dialog over a bot chat, its
 /// newest version shown with one claimed guest link and a fresh link to copy.
 pub fn scene(s: &mut State) {
+    // The still is the dark scheme (`pinned-page-light` re-schemes after); the
+    // machine's own light preference must not decide the picture.
+    s.theme = theme::Theme::dark();
+    s.kit = crate::kit_for(&s.theme);
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:4783/", "chat-a", serde_json::json!({"chatId": "chat-a", "sessionId": "fake:chat-a"})));
     let value: Value = serde_json::json!({
         "owner": {"kind": "bot", "id": "atlas"},
@@ -436,7 +440,7 @@ pub fn scene(s: &mut State) {
             {"id": "fedcba9876543210fedcba9876543210", "title": "Quarterly chart", "height": 520.0, "heights": [[728.0, 520.0]], "at": 2.0, "source": "chat"}
         ],
         "createdAt": 1.0, "updatedAt": 2.0,
-        "guests": [{"id": "pg1", "expiresAt": 4102444800000.0, "claimed": true}]
+        "guests": [{"id": "pg1", "expiresAt": crate::wall_ms() + 82_800_000.0, "claimed": true}]
     });
     let page = parse_page(&value).expect("the scene page parses");
     open(s, page);
