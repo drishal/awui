@@ -323,8 +323,10 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .h_full()
         .fill(well(t))
         .on_layout_tx(move |s: &mut State, [_, _, width, _], _tx| { if !sheet { crate::code_ui::record_drawn(s, "context", width); } })
-        .transition(Transition::opacity())
-        .transition_motion(theme::ENTER, theme::LEAVE);
+        // The web's pane beside the chat (`usePane`/`pane-in`): 16 px out on the open
+        // spring, gone the same way quick and never sprung, the chat reflowed once.
+        .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
     if !sheet { panel = panel.child(crate::code_ui::resizer(t, "context")); }
     panel
         .child(el().w(1.0).h_full().fill(t.hairline()))
