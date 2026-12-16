@@ -337,6 +337,14 @@ pub fn chat_tasks(chat_id: &str) -> Req { Req::get(format!("/api/chats/{}/tasks"
     pub fn create_room(body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, "/api/rooms", body) }
     pub fn patch_room(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/rooms/{}", path_segment(room_id)), body) }
     pub fn patch_member(room_id: &str, member_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Patch, format!("/api/rooms/{}/members/{}", path_segment(room_id), path_segment(member_id)), body) }
+    /// Add a bot profile to a room as a member (`rooms.ts`'s `addMember`).
+    pub fn add_member(room_id: &str, body: &Value) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/members", path_segment(room_id)), body) }
+    /// Remove a member from a room (`rooms.ts`'s `removeMember`).
+    pub fn remove_member(room_id: &str, member_id: &str) -> Req { Req::delete(format!("/api/rooms/{}/members/{}", path_segment(room_id), path_segment(member_id))) }
+    /// Start a member's native session again (`rooms.ts`'s `resetMember`).
+    pub fn reset_member(room_id: &str, member_id: &str) -> Result<Req, ApiError> { Req::json(Method::Post, format!("/api/rooms/{}/members/{}/reset", path_segment(room_id), path_segment(member_id)), &json!({})) }
+    /// The room's Markdown transcript (`GET /api/rooms/:id/export`, text/markdown).
+    pub fn room_export(room_id: &str) -> Req { Req::get(format!("/api/rooms/{}/export", path_segment(room_id))) }
 /// A parent's side chats, newest use first. Opening one is a separate, write-side operation.
 pub fn routines() -> Req { Req::get("/api/routines") }
 pub fn routine_runs(limit: u32) -> Req { Req::get("/api/routines/runs").with_query("limit", limit.to_string()) }
