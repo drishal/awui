@@ -72,6 +72,15 @@ struct ChatState {
     tokens: Mutex<u64>,
     streamed: Mutex<String>,
     starting_stream: Mutex<bool>,
+    /// The event stream has answered and is receiving events; a prompt waits for it so a
+    /// fast turn cannot finish before the stream that reports its end is attached.
+    stream_ready: Notify,
+    stream_open: std::sync::atomic::AtomicBool,
+    /// A prompt was accepted and its execution's end has not been folded yet.
+    turn_open: std::sync::atomic::AtomicBool,
+    /// The assistant message whose final text streamed in: a reconnect settling a turn it
+    /// already saw end must not show that answer a second time.
+    answered: Mutex<String>,
     disposed: std::sync::atomic::AtomicBool,
     tool_env: Vec<(String,String)>,
     tool_servers: Mutex<Option<Vec<OwnedToolServer>>>,
@@ -395,13 +404,15 @@ impl Adapter for OpenCodeAdapter {
         let record = resume.and_then(|id| conn.call("GET",&format!("/api/session/{id}"),None).ok()?.get("data").cloned()).unwrap_or_else(|| fresh_record(&catalog));
         let prior = resume.map(|id| read_messages(&conn,id)).unwrap_or_default();
         let usage = messages::usage_totals(&prior);
+        // The last answer already in the stored transcript: a reconnect must not show it again.
+        let answered = prior.iter().rev().find(|message| message.get("type").and_then(Value::as_str) == Some("assistant")).and_then(|message| message.get("id").and_then(Value::as_str)).unwrap_or("").to_string();
         let session_id = resume.unwrap_or("").to_string();
         let state = Arc::new(ChatState {
             server:Arc::clone(&self.server),cwd:directory.clone(),record:Mutex::new(record),catalog:Mutex::new(catalog),session:Mutex::new(session_id),
             creating:Mutex::new(false),ready:Notify::new(),events,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),
             todos:Mutex::new(messages::latest_todos(&prior)),inbox:Mutex::new(std::collections::HashMap::new()),
             tokens:Mutex::new(usage.input+usage.cache_read+usage.cache_write+usage.output),
-            streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),disposed:std::sync::atomic::AtomicBool::new(false),
+            streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(answered),disposed:std::sync::atomic::AtomicBool::new(false),
             tool_env: options.tool_env.unwrap_or_default(),
             tool_servers: Mutex::new(None),
         });
@@ -505,10 +516,19 @@ impl OpenCodeChat {
             register_tools(&shared);
             wire_tools(&shared,&id);
             let Some(conn) = shared.conn() else { let _ = shared.events.send(HarnessEvent::Settled); return; };
+            // A prompt must not start before the event stream is attached: a quick turn could
+            // finish with nobody listening and never send its end, leaving the chat running.
+            if tokio::time::timeout(std::time::Duration::from_secs(5), wait_stream_open(&shared)).await.is_err() {
+                let _ = shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error, text:"OpenCode's event stream did not open; the prompt was not sent".to_string() });
+                let _ = shared.events.send(HarnessEvent::Settled);
+                return;
+            }
             let mut body = json!({"text":text});
             if let Some(delivery) = delivery { body["delivery"] = json!(delivery); }
+            shared.turn_open.store(true, std::sync::atomic::Ordering::SeqCst);
             let answer = tokio::task::spawn_blocking(move || conn.call("POST",&format!("/api/session/{id}/prompt"),Some(body))).await;
             if let Err(error) = answer.unwrap_or_else(|join|Err(join.to_string())) {
+                shared.turn_open.store(false, std::sync::atomic::Ordering::SeqCst);
                 let _ = shared.events.send(HarnessEvent::Notice { level:NoticeLevel::Error,text:error });
                 let _ = shared.events.send(HarnessEvent::Settled);
             }
@@ -772,6 +792,8 @@ fn scope_session(shared: &Arc<ChatState>, session_id: &str, rules: &[Value]) {
 async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
     loop {
         let waiting = shared.ready.notified();
+        tokio::pin!(waiting);
+        waiting.as_mut().enable();
         let id = shared.session.lock().map(|id|id.clone()).unwrap_or_default();
         if !id.is_empty() { return Some(id); }
         let busy = shared.creating.lock().map(|creating|*creating).unwrap_or(true);
@@ -813,6 +835,48 @@ async fn ensure_session(shared:Arc<ChatState>)->Option<String> {
     (!identifier.is_empty()).then_some(identifier)
 }
 
+/// Wait until the chat's event stream has answered and is receiving events.
+async fn wait_stream_open(shared: &Arc<ChatState>) {
+    loop {
+        let waiting = shared.stream_ready.notified();
+        tokio::pin!(waiting);
+        waiting.as_mut().enable();
+        if shared.stream_open.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        waiting.await;
+    }
+}
+
+/// The stream just (re)opened. A turn that ended while nothing was listening sends no end event:
+/// ask the server whether this session is still running, and close the turn from its stored reply.
+fn reconcile_turn(shared: &Arc<ChatState>, conn: &Connection) {
+    if !shared.turn_open.load(std::sync::atomic::Ordering::SeqCst) { return }
+    let session = shared.session.lock().map(|id| id.clone()).unwrap_or_default();
+    if session.is_empty() { return }
+    let active = conn.call("GET", "/api/session/active", None).ok()
+        .and_then(|response| response.get("data").and_then(Value::as_array).cloned())
+        .is_some_and(|rows| rows.iter().any(|row| row.get("sessionID").and_then(Value::as_str) == Some(session.as_str())));
+    if active { return }
+    if !shared.turn_open.swap(false, std::sync::atomic::Ordering::SeqCst) { return }
+    let Some(message) = read_messages(conn, &session).into_iter().rev().find(|message| message.get("type").and_then(Value::as_str) == Some("assistant")) else {
+        let _ = shared.events.send(HarnessEvent::Settled);
+        return;
+    };
+    let id = message.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let seen = shared.answered.lock().map(|answered| *answered == id).unwrap_or(false);
+    if !seen {
+        let text = message.get("content").and_then(Value::as_array).into_iter().flatten()
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>().join("");
+        if !text.is_empty() {
+            let model = message.get("model").and_then(crate::opencode_messages::model_key);
+            let _ = shared.events.send(HarnessEvent::AssistantStart { model });
+            let _ = shared.events.send(HarnessEvent::AssistantEnd { text, thinking: String::new(), error: None, usage: None });
+        }
+    }
+    let _ = shared.events.send(HarnessEvent::Settled);
+}
+
 /// Start the stream before the first prompt. Event ownership is by native session, so a child
 /// delegate can't publish its answer on the parent's conversation. The stream follows a restarted
 /// server: its events are the live ones, and the session it carried is still the chat's own.
@@ -832,8 +896,17 @@ fn start_events(shared:Arc<ChatState>) {
             if seen.as_ref()==Some(&endpoint) { std::thread::sleep(std::time::Duration::from_millis(200)); }
             seen=Some(endpoint);
             let request=http::Request::default().basic("opencode",&conn.password);
+            // Wait past the first event line before a prompt can start: a server answers the
+            // stream when it is attached, so a quick turn's end is never emitted before that.
             let Ok(lines)=http::stream(&conn.base,"/api/event",&request) else {std::thread::sleep(std::time::Duration::from_millis(80));continue;};
+            let mut opened = false;
             for line in lines {
+                if !opened {
+                    opened = true;
+                    shared.stream_open.store(true, std::sync::atomic::Ordering::SeqCst);
+                    shared.stream_ready.notify_waiters();
+                    reconcile_turn(&shared, &conn);
+                }
                 let Ok(mut event)=serde_json::from_str::<Value>(&line) else {continue};
                 if !belongs(&shared,&event) {continue;}
                 let kind=event.get("type").and_then(Value::as_str).unwrap_or("").to_string();
@@ -962,7 +1035,14 @@ fn start_events(shared:Arc<ChatState>) {
                     if let Ok(mut tools) = shared.tools.lock() { tools.remove(call_id); }
                     if let Ok(mut delegations) = shared.delegations.lock() { delegations.remove(call_id); }
                 }
+                if kind == "session.execution.succeeded" || kind == "session.execution.failed" || kind == "session.execution.interrupted" {
+                    shared.turn_open.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+                if kind == "session.text.ended" && let Some(id) = data.get("assistantMessageID").and_then(Value::as_str) {
+                    if let Ok(mut answered) = shared.answered.lock() { *answered = id.to_string(); }
+                }
             }
+            shared.stream_open.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     });
 }
@@ -1046,14 +1126,17 @@ mod tests {
     }
     impl Scene {
         /// A server a test spawned and attached to (its pid is in the state file).
-        fn new(label: &str) -> Scene {
+        fn new(label: &str) -> Scene { Self::new_with_env(label, &[]) }
+        fn new_with_env(label: &str, env: &[(&str, &str)]) -> Scene {
             let fixture = fixture();
             let scratch = crate::testing::Scratch::new(label);
             let state = scratch.path.join("state.json");
             let password = format!("awui-test-{label}");
-            let mut child = std::process::Command::new("node").arg(&fixture).args(["serve"])
-                .env("OPENCODE_SERVER_PASSWORD",&password).env("FAKE_OPENCODE_STATE",&state)
-                .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().expect("fixture starts");
+            let mut command = std::process::Command::new("node");
+            command.arg(&fixture).args(["serve"]).env("OPENCODE_SERVER_PASSWORD",&password).env("FAKE_OPENCODE_STATE",&state)
+                .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+            for (name, value) in env { command.env(name, value); }
+            let mut child = command.spawn().expect("fixture starts");
             let mut first = String::new();
             std::io::BufReader::new(child.stdout.take().expect("stdout pipe")).read_line(&mut first).expect("fixture URL");
             let at = first.find("http://").expect("the stand-in announces a URL");
@@ -1121,7 +1204,7 @@ mod tests {
     #[test] fn parent_and_child_sessions_have_distinct_events() {
         let source=Arc::new(ChatState {
             server:Arc::new(Server::default()),
-            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
+            cwd:"/tmp".into(),record:Mutex::new(json!({})),catalog:Mutex::new(json!({})),session:Mutex::new("ses_a".into()),creating:Mutex::new(false),ready:Notify::new(),events:tokio::sync::mpsc::unbounded_channel().0,tools:Mutex::new(Default::default()),delegations:Mutex::new(Default::default()),forms:Arc::new(Mutex::new(Default::default())),withdrawn:Mutex::new(HashSet::new()),raised:Arc::new(Mutex::new(HashSet::new())),todos:Mutex::new(vec![]),inbox:Mutex::new(std::collections::HashMap::new()),tokens:Mutex::new(0),streamed:Mutex::new(String::new()),starting_stream:Mutex::new(false),stream_ready:Notify::new(),stream_open:std::sync::atomic::AtomicBool::new(false),turn_open:std::sync::atomic::AtomicBool::new(false),answered:Mutex::new(String::new()),disposed:std::sync::atomic::AtomicBool::new(false),tool_env:vec![],tool_servers:Mutex::new(None),
         });
         assert!(!belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_other"}})));
         assert!(belongs(&Arc::clone(&source),&json!({"type":"session.text.ended","data":{"sessionID":"ses_a"}})));
@@ -1389,6 +1472,31 @@ mod tests {
         until(|| done_with(&chat,"Echo: hello opencode")).await;
         assert_eq!(chat.status(),crate::chats::Status::Idle);
         assert!(chat.session_id().unwrap_or_default().starts_with("opencode:ses_"));
+    }
+
+
+    /// A fast turn must not finish before the event stream that reports its end is attached:
+    /// the chat would stay running with no later event to settle it.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_fast_turn_waits_for_the_event_stream() {
+        let scene=Scene::new_with_env("opencode-event-delay",&[("FAKE_OPENCODE_EVENT_DELAY_MS","350")]);
+        let chat=scene.chat(None);
+        chat.send("hello opencode");
+        until(|| done_with(&chat,"Echo: hello opencode")).await;
+        assert_eq!(chat.status(),crate::chats::Status::Idle);
+    }
+
+
+    /// The end event can be lost with the stream (a drop or restart): the reconnect asks the
+    /// server whether the turn still runs and settles it from the stored reply, once.
+    #[tokio::test(flavor="multi_thread",worker_threads=4)]
+    async fn a_turn_whose_end_event_was_missed_settles_after_reconnect() {
+        let scene=Scene::new_with_env("opencode-lost-end",&[("FAKE_OPENCODE_DROP_STREAM_AT","session.execution.succeeded")]);
+        let chat=scene.chat(None);
+        chat.send("hello opencode");
+        until(|| done_with(&chat,"Echo: hello opencode")).await;
+        assert_eq!(chat.status(),crate::chats::Status::Idle);
+        assert_eq!(chat.items().iter().filter(|item|item.get("kind").and_then(Value::as_str)==Some("assistant")&&item.get("text").and_then(Value::as_str)==Some("Echo: hello opencode")).count(),1,"the recovered answer is not stacked twice");
     }
 
     /// A render call's marker line becomes the page card, live and from the stored messages, and the
