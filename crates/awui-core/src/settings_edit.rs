@@ -915,10 +915,27 @@ pub fn write_patch(
             "The settings folder cannot be created",
         ));
     }
-    std::fs::write(file, body).map_err(|error| {
+    write_private(file, body.as_bytes()).map_err(|error| {
         SettingsError::schema(format!("config.yml could not be written: {error}"))
     })?;
     Ok(next)
+}
+
+/// Replace a settings file whole, as the reference does: a temp file beside it at 0600 (it may hold the
+/// sign-in password and API keys), then a rename. A crash or a full disk mid-write leaves the old file,
+/// never a truncated one.
+fn write_private(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = file.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = file.with_file_name(format!("{name}.{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let written = options.open(&tmp)
+        .and_then(|mut out| { out.write_all(bytes)?; out.sync_all() })
+        .and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() { let _ = std::fs::remove_file(&tmp); }
+    written
 }
 
 /// The settings the running server started with, as `config.yml` stated them at the
@@ -1115,6 +1132,20 @@ mod tests {
         let mut config = UserConfig::default();
         apply(&mut config);
         config
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_is_replaced_whole_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = scratch("private");
+        std::fs::write(&file, "old: true\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&file, b"new: true\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new: true\n");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let leftovers = std::fs::read_dir(file.parent().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftovers, 0);
     }
 
     #[test]
