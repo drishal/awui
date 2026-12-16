@@ -559,6 +559,14 @@ impl Client {
     pub fn pin_page(&self, owner_kind: &str, owner_id: &str, chat_id: &str, render_id: &str) -> Result<Value, ClientError> {
         self.decode(self.execute(api::endpoints::pin_page(owner_kind, owner_id, chat_id, render_id)?, None))
     }
+    /// One bot or room's pinned pages (`{pages: [...]}`); each page carries its versions and live guest links.
+    pub fn team_pages(&self, owner_kind: &str, owner_id: &str) -> Result<Value, ClientError> {
+        self.decode(self.execute(api::endpoints::team_pages(owner_kind, owner_id)?, None))
+    }
+    /// Unpin one page from its bot or room; the server revokes that pin's guest links with it.
+    pub fn unpin_page(&self, owner_kind: &str, owner_id: &str, render_id: &str) -> Result<(), ClientError> {
+        self.discard(self.execute(api::endpoints::unpin_page(owner_kind, owner_id, render_id)?, None))
+    }
     pub fn review_delete(&self, chat_id: &str, thread_id: &str) -> Result<(), ClientError> { self.discard(self.execute(api::endpoints::review_delete(chat_id, thread_id), None)) }
     pub fn review_reanchor(&self, chat_id: &str, moves: &Value) -> Result<Value, ClientError> { self.decode(self.execute(api::endpoints::review_reanchor(chat_id, moves)?, None)) }
     pub fn review_send(&self, chat_id: &str, stale: &[String]) -> Result<awui_api::ReviewSendResult, ClientError> { self.decode(self.execute(api::endpoints::review_send(chat_id, stale)?, None)) }
