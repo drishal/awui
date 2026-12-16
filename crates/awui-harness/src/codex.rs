@@ -175,10 +175,13 @@ pub struct CodexChat {
     disposed: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the start/resume call has answered: the only proof this chat ever owned its thread.
     ready: Arc<std::sync::atomic::AtomicBool>,
+    /// How the start/resume ended: `None` while it runs, then whether this chat owns its thread.
+    /// A call made before then waits on it instead of finding no thread and dropping the call.
+    start: tokio::sync::watch::Receiver<Option<bool>>,
 }
 impl CodexChat {
     fn detached(events: UnboundedSender<HarnessEvent>) -> Self {
-        Self { client: Transport::stdio_detached(), state: Arc::new(Mutex::new(State::default())), requests: Default::default(), events, cwd: PathBuf::new(), home: PathBuf::new(), file: Default::default(), detached: true, disposed: Arc::new(std::sync::atomic::AtomicBool::new(true)), ready: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+        Self { client: Transport::stdio_detached(), state: Arc::new(Mutex::new(State::default())), requests: Default::default(), events, cwd: PathBuf::new(), home: PathBuf::new(), file: Default::default(), detached: true, disposed: Arc::new(std::sync::atomic::AtomicBool::new(true)), ready: Arc::new(std::sync::atomic::AtomicBool::new(false)), start: tokio::sync::watch::channel(Some(false)).1 }
     }
     fn thread(&self) -> String { self.state.lock().map(|state| state.thread.clone()).unwrap_or_default() }
     /// Nothing is connected to answer, and a send marks the chat running: settle it here or it never ends.
@@ -187,9 +190,17 @@ impl CodexChat {
         let _ = self.events.send(HarnessEvent::Settled);
     }
     fn call(&self, method: &'static str, fields: Value, on_error: bool) {
-        let client = Arc::clone(&self.client); let id = self.thread(); let events = self.events.clone();
+        let client = Arc::clone(&self.client); let state = Arc::clone(&self.state); let events = self.events.clone(); let mut start = self.start.clone();
         tokio::spawn(async move {
-            if id.is_empty() { return; }
+            // A prompt can come before `thread/start` answers (`awui run` sends one as soon as the chat
+            // exists): wait for the start rather than find no thread and drop it, which left the
+            // chat running with nothing to settle it.
+            let started = tokio::time::timeout(READY_TIMEOUT, start.wait_for(Option::is_some)).await.ok().and_then(|value| value.ok().map(|value| *value == Some(true))).unwrap_or(false);
+            let id = state.lock().map(|state| state.thread.clone()).unwrap_or_default();
+            if !started || id.is_empty() {
+                if on_error { let _ = events.send(HarnessEvent::Notice { level: NoticeLevel::Error, text: "Codex did not start this chat's thread, so the message was not sent.".to_string() }); let _ = events.send(HarnessEvent::Settled); }
+                return;
+            }
             let mut params = fields.as_object().cloned().unwrap_or_default();
             params.insert("threadId".to_string(), json!(id));
             if let Err(error) = client.call(method, Value::Object(params)).await {
@@ -902,12 +913,13 @@ impl CodexAdapter {
         let file_task = Arc::clone(&file);
         let disposed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (started, start) = tokio::sync::watch::channel(None);
         let on_close = events.clone();
         let intentional_close = Arc::clone(&disposed);
         client.on_exit(Arc::new(move || {
             if !intentional_close.load(std::sync::atomic::Ordering::SeqCst) { let _ = on_close.send(HarnessEvent::Fatal { message: "codex stopped unexpectedly".to_string() }); }
         }));
-        let chatter = CodexChat { client: Arc::clone(&client), state: Arc::clone(&state), requests, events: events.clone(), cwd: cwd.to_path_buf(), home: self.agent_home(), file, detached: false, disposed, ready: Arc::clone(&ready) };
+        let chatter = CodexChat { client: Arc::clone(&client), state: Arc::clone(&state), requests, events: events.clone(), cwd: cwd.to_path_buf(), home: self.agent_home(), file, detached: false, disposed, ready: Arc::clone(&ready), start };
         let resume_owned = resume.map(str::to_string);
         let cwd_owned = cwd.to_path_buf();
         let options_owned = options.clone();
@@ -954,6 +966,7 @@ impl CodexAdapter {
                 // native id is real. Before this, the resume preset names a thread this chat
                 // may never have become the writer of.
                 ready.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = started.send(Some(true));
                 if resume_owned.is_some() {
                     let native_file = crate::codex_transcript::find_rollout_file(&agent_home.join("sessions"), &id);
                     if let Some((_, _, usage)) = native_file.and_then(|file| crate::codex_transcript::read_rollout(&file, &cwd_owned)) {
@@ -973,6 +986,7 @@ impl CodexAdapter {
                 Ok::<(), String>(())
             }.await;
             if let Err(error) = result {
+                let _ = started.send(Some(false));
                 // 0.177 refuses `thread/resume` while another process still holds the thread's
                 // writer. A second writer must never be started instead, so the message says
                 // what to close rather than offering a new thread over the same session.
@@ -1252,6 +1266,15 @@ mod tests {
         assert_eq!(get("AWUI_ORCH_TOOLS_FILE").as_deref(), Some("/tmp/chat/orch/tools.json"));
         assert_eq!(get("AWUI_RENDER_TOKEN").as_deref(), Some("r0ken"));
         assert_eq!(get("NOT_A_TOOL"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_sent_before_the_thread_starts_still_runs() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let (chat, _events) = adapter.open(None, &fixture.project(), OpenChat::default());
+        // No wait for the start: `awui run` creates a chat and sends at once.
+        chat.prompt("hello there".to_string(), None);
+        fixture.until(|| chat.usage().is_some_and(|usage| usage["turns"] == 1)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
