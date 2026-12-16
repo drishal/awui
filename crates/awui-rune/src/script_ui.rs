@@ -67,8 +67,7 @@ fn call_row(s: &State, call: &Value, i: usize) -> El {
     };
     let mark = match status {
         "running" => {
-            let rays = icon("script-call-mark", icons::RAYS, 12.0, th.muted);
-            if s.reduced { rays } else { rays.looping(rune::LoopSpec::rotation(2.6)) }
+            crate::chat_ui::spinner(s, "script-call-mark", 12.0, th.muted)
         }
         "error" => icon("script-call-mark", icons::ALERT_CIRCLE, 13.0, th.danger),
         _ => icon("script-call-mark", category_glyph(inner.category.as_str()), 13.0, th.muted),
@@ -247,7 +246,7 @@ pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
             for i in 0..3 {
                 let mut dot = el().key(format!("script-pending-dot-{i}")).size(5.0, 5.0).radius(2.5).fill(th.muted);
                 if !s.reduced {
-                    dot = dot.looping(rune::LoopSpec::opacity(1.05, f64::from(i) * 0.2, 0.25, 1.0));
+                    dot = dot.looping(rune::LoopSpec::sequence(rune::Sequence::new(DOT_WAVE).repeating().delay(f64::from(i) * 0.15)));
                 }
                 dots = dots.child(dot);
             }
@@ -259,3 +258,12 @@ pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
     }
     body
 }
+
+/// `.io-pending`'s `dot-wave` (conversation.css): 1.1 s, each dot dim (0.3) at rest, lit and 3 px up at 30 %, dim and down again
+/// by 60 %, then resting; `ease-in-out` each way, the second and third dots 0.15 s and 0.3 s behind the first.
+const DOT_WAVE: &[rune::Beat] = &[
+    rune::Beat::new(0.0).opacity(0.3),
+    rune::Beat::new(0.33).opacity(1.0).translate(0.0, -3.0).easing(rune::Easing::EASE_IN_OUT),
+    rune::Beat::new(0.66).opacity(0.3).easing(rune::Easing::EASE_IN_OUT),
+    rune::Beat::new(1.1).opacity(0.3).easing(rune::Easing::EASE_IN_OUT),
+];

@@ -46,6 +46,8 @@ mod motion_fold_tests;
 #[cfg(test)]
 mod motion_arrival_tests;
 #[cfg(test)]
+mod motion_loop_tests;
+#[cfg(test)]
 mod effort_slider_tests;
 #[cfg(test)]
 mod bot_team_tests;
