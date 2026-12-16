@@ -530,6 +530,12 @@ impl HermesChat {
     fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
         self.emit(HarnessEvent::Notice { level, text: text.into() });
     }
+    /// A prompt that ends before Hermes takes it: the chat was marked running when it was sent,
+    /// and only `Settled` ends that, so a notice alone left it running for good.
+    fn fail_prompt(&self, text: impl Into<String>) {
+        self.notice(NoticeLevel::Error, text);
+        self.emit(HarnessEvent::Settled);
+    }
     fn wait_ready(&self) {
         let (lock, wake) = &*self.ready;
         let Ok(mut ready) = lock.lock() else { return };
@@ -575,7 +581,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
     fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<Value>) {
         self.wait_ready();
         let Ok(id) = self.require() else {
-            self.notice(NoticeLevel::Error, "This chat has no hermes session yet");
+            self.fail_prompt("This chat has no hermes session yet");
             return;
         };
         let uploads = images.iter().map(Self::attachment_upload).collect::<Result<Vec<_>,_>>();
@@ -588,7 +594,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
         for ((data, filename), image) in uploads.into_iter().zip(&images) {
             let mime = image.get("mimeType").and_then(Value::as_str).map(str::to_string);
             if let Err(error) = self.request("image.attach_bytes", json!({ "session_id": id, "content_base64": data, "filename": filename })) {
-                self.notice(NoticeLevel::Error, error.message);
+                self.fail_prompt(error.message);
                 return;
             }
             if let (Some(id), Some(mime)) = (image.get("id").and_then(Value::as_str), mime) {
@@ -1069,19 +1075,22 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
             }
             Err(error) if error.code == Some(4018) => {}
             Err(error) => {
-                self.notice(NoticeLevel::Error, error.message);
+                self.fail_prompt(error.message);
                 return;
             }
         }
-        let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or_default().to_string();
-        let arg = text[1 + name.len()..].trim().to_string();
+        let rest = text.trim_start_matches('/').trim_start();
+        let name = rest.split_whitespace().next().unwrap_or_default().to_string();
+        // Cut after the name itself: an index counted from the text's start landed inside a
+        // character for "//é" or "/ é" and panicked.
+        let arg = rest[name.len()..].trim().to_string();
         match self.request("command.dispatch", json!({ "session_id": id, "name": name, "arg": arg })) {
             Ok(result) => {
                 if self.run_directive(id, &result) { return }
                 let output = str_of(result.get("output"));
                 self.command_output(text, &if output.is_empty() { str_of(result.get("text")) } else { output });
             }
-            Err(error) => self.notice(NoticeLevel::Error, error.message),
+            Err(error) => self.fail_prompt(error.message),
         }
     }
 
@@ -1090,7 +1099,7 @@ fn attachment_upload(image: &Value) -> Result<(String,String),String> {
         let message = str_of(result.get("message"));
         if (kind != "send" && kind != "skill") || message.is_empty() { return false }
         if let Err(error) = self.request("prompt.submit", json!({ "session_id": id, "text": message })) {
-            self.notice(NoticeLevel::Error, error.message);
+            self.fail_prompt(error.message);
             return true;
         }
         self.emit(HarnessEvent::UserMessage { text: message, image_count: None, images: Vec::new(), source: None, interjected: false });
@@ -1165,7 +1174,7 @@ impl LiveChat for HermesChat {
     fn prompt(&self, text: String, _source: Option<&'static str>) {
         self.wait_ready();
         let Ok(id) = self.require() else {
-            self.notice(NoticeLevel::Error, "This chat has no hermes session yet");
+            self.fail_prompt("This chat has no hermes session yet");
             return;
         };
         if text.trim_start().starts_with('/') {
@@ -2182,7 +2191,7 @@ impl LiveChat for ChatHolder {
         let chat = Arc::clone(&self.0);
         chat.wait_ready();
         let Ok(id) = chat.require() else {
-            chat.notice(NoticeLevel::Error, "This chat has no hermes session yet");
+            chat.fail_prompt("This chat has no hermes session yet");
             return;
         };
         if text.trim_start().starts_with('/') {
@@ -2197,7 +2206,14 @@ impl LiveChat for ChatHolder {
             }
         }
     }
-    fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<Value>) { self.0.prompt_with_images(text, source, images) }
+    fn prompt_with_images(&self, text: String, source: Option<&'static str>, images: Vec<Value>) {
+        // A bare "/" command is routed by prompt(), which asks slash.exec; only attachments need the upload path.
+        if images.is_empty() {
+            self.prompt(text, source);
+            return;
+        }
+        self.0.prompt_with_images(text, source, images);
+    }
     fn stop(&self) { self.0.stop() }
     fn steer_with_images(&self, text: String, images: Vec<Value>) -> bool { self.0.steer_with_images(text, images) }
     fn steer(&self, text: String) -> bool { self.0.steer(text) }
@@ -2579,6 +2595,23 @@ mod tests {
         chat.dispose("test");
     }
 
+
+    /// A "/" command Hermes refuses ends the turn it began: the chat goes idle with the reason, never running for good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_slash_command_settles_with_its_reason() {
+        let Some(adapter) = adapter_for("fake-hermes.mjs") else { return };
+        let scratch = crate::testing::Scratch::new("hermes-slash-refused");
+        scratch_state(&scratch);
+        let chat = open_chat(&adapter, &scratch, None);
+        for (command, reason) in [("/moa", "MoA usage"), ("/nosuch", "not a quick/plugin/bundle/skill command"), ("//é", "")] {
+            chat.send(command);
+            assert!(wait_for(&chat, || chat.status() == crate::chats::Status::Idle, 5_000), "{command} settled; status={:?}", chat.status());
+            if !reason.is_empty() {
+                assert!(chat.items().iter().any(|item| str_of(item.get("text")).contains(reason)), "{command} shows why: {:?}", chat.items());
+            }
+        }
+        chat.dispose("test");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_approval_becomes_a_card_and_is_answered() {
