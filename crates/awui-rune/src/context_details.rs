@@ -67,8 +67,8 @@ impl ContextData {
 pub fn for_current(s: &State) -> Option<ContextData> {
     let mut data = s.context_data.clone()?;
     // Each redraw estimates a large current draft against the newest server figure, without changing either input.
-    let context = s.session.as_ref().map(|session| &session.value).cloned().unwrap_or(Value::Null);
-    let current = ContextData::from_value(&context, &s.draft.text, 0.0);
+    // Borrowed: the session value holds the whole chat, and this runs on every redraw.
+    let current = ContextData::from_value(s.session.as_ref().map_or(&Value::Null, |session| &session.value), &s.draft.text, 0.0);
     data.draft = current.draft;
     Some(data)
 }
