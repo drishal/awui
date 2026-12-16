@@ -122,6 +122,8 @@ mod code_actions_tests;
 #[cfg(test)]
 mod markdown_tests;
 #[cfg(test)]
+mod stream_fade_tests;
+#[cfg(test)]
 mod tool_body_tests;
 #[cfg(test)]
 mod diff_tests;
@@ -4617,6 +4619,15 @@ fn scene_chat_actions(s: &mut State, light: bool) {
 /// CHAT-01a's still: one chat holding the transcript rows this lane ports — a thought with code in
 /// its preview, an interim reply between its work stretches, work after the answer, a model-switch
 /// separator over the next prompt, and settled/waiting request rows (the denied one opened).
+/// The demo transcript mid-answer with the stream live: `--at 1.2` catches the newest words
+/// mid-reveal (per-word fade), the proof the early spike's motion is back.
+fn scene_stream_fade(s: &mut State, light: bool) {
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    s.player.no_stream = false;
+    s.player.stream = Some(feed::start_turn(&mut s.messages, 0));
+}
+
 fn scene_chat_items(s: &mut State, light: bool) {
     s.player.no_stream = true;
     let snapshot = r#"{
@@ -5513,6 +5524,8 @@ fn main() {
         families: ui::FONT_STACKS_BUNDLED,
         scenes: &[
             ("browse", |s| scene_session_nav(s, "browse")),
+            ("stream-fade", |s| scene_stream_fade(s, false)),
+            ("stream-fade-light", |s| scene_stream_fade(s, true)),
             ("classic-harness", scene_classic_harness),
             ("chat-items", |s| scene_chat_items(s, false)),
             ("chat-items-light", |s| scene_chat_items(s, true)),

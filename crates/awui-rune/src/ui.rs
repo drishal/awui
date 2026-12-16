@@ -1272,8 +1272,10 @@ fn user_text(m: &Message) -> String {
 }
 
 /// A message's Markdown drawn block by block: prose through the kit's parser, a fence as a numbered
-/// panel and a pipe table as a table. While the answer streams, the line still being typed is plain
-/// text under the last complete block, so an unfinished block never redraws the ones above it.
+/// panel and a pipe table as a table. While the answer streams, the line still being typed rides
+/// the last prose block's source with the kit's `streaming` parse, so its words fade in through the
+/// Markdown reveal instead of popping as plain text; an unfinished block never redraws the ones
+/// above it.
 ///
 /// `marks` is find in chat's own mark: the body that holds the occurrence being stepped draws its words in
 /// the stronger ink, and every body names its highlights so a step can reach them. The marks ride on the
@@ -1288,12 +1290,20 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
 pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming: bool, marks: Option<crate::find_ui::Marks<'_>>, style: &rune_kit::MarkdownStyle, tail_font: rune::TextStyle, tail_color: rune::Color) -> El {
     let t = &s.theme;
     let (blocks, tail) = feed::blocks(src, streaming);
+    let last_block = blocks.len().saturating_sub(1);
     let mut body = col().w_full().gap(10.0);
     for (k, block) in blocks.iter().enumerate() {
         body = body.child(match block {
             Block::Prose(source) => {
+                // The block carrying the streaming tail parses as a stream: unfinished markers
+                // and spans draw as what they are about to become and the tail's words fade in
+                // one by one (the kit's reveal, queued across the part's blocks). Settled
+                // blocks above parse whole; their keys never change, so their reveal state and
+                // cache survive each chunk.
+                let last = streaming && k == last_block;
                 let mut page = crate::markdown_ui::configure(
                     Markdown::new(source.as_str())
+                        .streaming(last)
                         .selectable(true)
                         .reveal(if streaming { 0.18 } else { 0.0 }),
                 );
