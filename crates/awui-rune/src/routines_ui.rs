@@ -326,7 +326,7 @@ fn routine(s: &State, routine: &Routine, index: usize) -> El {
             .child(text(facts).font(theme::label()).color(t.muted).wrap())
     ]).key(format!("routine-card-{index}"));
     if let Some(halted)=routine["halted"].as_str().filter(|halted|!halted.is_empty()) {
-        card=card.child(row().w_full().px(12.0).pb(6.0).child(text(halted.to_string()).font(theme::small()).color(t.danger).wrap()));
+        card=card.child(row().w_full().px(12.0).pb(6.0).child(text(halted.to_string()).font(theme::small()).color(t.danger).wrap().grow(1.0).min_w(0.0)));
     }
     if let Some(precheck)=routine["precheck"].as_str().filter(|precheck|!precheck.is_empty()) {
         card=card.child(row().w_full().px(12.0).pb(6.0).child(text(format!("precheck: {precheck}")).font(theme::label()).color(t.muted).wrap()));
@@ -341,7 +341,7 @@ fn routine(s: &State, routine: &Routine, index: usize) -> El {
     }
     if let Some(outcome)=routine["lastRunOutcome"].as_str() {
         let detail = routine["lastRunDetail"].as_str().map(|detail|format!(" — {detail}")).unwrap_or_default();
-        card=card.child(row().w_full().px(12.0).pb(10.0).child(text(format!("{}{detail}",outcome_word(outcome))).font(theme::small()).color(if outcome=="failed" {t.danger} else {t.ok}).wrap()));
+        card=card.child(row().w_full().px(12.0).pb(10.0).child(text(format!("{}{detail}",outcome_word(outcome))).font(theme::small()).color(if outcome=="failed" {t.danger} else {t.ok}).wrap().grow(1.0).min_w(0.0)));
     }
     for run in s.routines.runs.iter().filter(|run|run["routineId"].as_str()==Some(id.as_str())).take(3) {
         let detail = run["detail"].as_str().map(|detail|format!(" — {detail}")).unwrap_or_default();
@@ -471,10 +471,10 @@ fn heartbeat_card(s: &State, beat: &Routine) -> El {
     let mut body=col().w_full().px(12.0).py(9.0).gap(4.0)
         .child(row().w_full().gap(8.0).center_y().child(text(name.clone()).font(theme::heading()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(text(if cancelled{"cancelled".into()}else{format!("every {interval}")}).font(theme::label()).color(if cancelled{t.muted}else{t.accent})))
         .child(text("Scheduled by an agent").font(theme::label()).color(t.muted))
-        .child(text(next.clone()).font(theme::label()).color(if halted.is_some() { t.danger } else { t.muted }).wrap());
+        .child(text(next.clone()).font(theme::label()).color(if halted.is_some() { t.danger } else { t.muted }).wrap().w_full().min_w(0.0));
     if let Some(outcome)=beat["lastRunOutcome"].as_str() {
         let detail=beat["lastRunDetail"].as_str().map(|detail|format!(" — {detail}")).unwrap_or_default();
-        body=body.child(text(format!("{}{detail}", outcome_word(outcome))).font(theme::small()).color(if outcome=="failed" {t.danger} else {t.ok}).wrap());
+        body=body.child(text(format!("{}{detail}", outcome_word(outcome))).font(theme::small()).color(if outcome=="failed" {t.danger} else {t.ok}).wrap().w_full().min_w(0.0));
     }
     if !cancelled {
         body=body.child(crate::github_ui::button(s,&format!("heartbeat-cancel-{id}"),"Cancel",rune_kit::ButtonVariant::Ghost,{let id=id.clone();move |s: &mut State|cancel_heartbeat(s,id.clone())}).max_w(110.0));

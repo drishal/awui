@@ -234,11 +234,11 @@ fn member_row(s: &State, member: &serde_json::Value, members: &[serde_json::Valu
     // five actions on one line (DESIGN.md's narrow-width wrap).
     let mut ident = row().key(format!("member-head-{id}")).w_full().gap(8.0).center_y()
         .child(el().key(format!("member-dot-{id}")).size(8.0, 8.0).radius(4.0).fill(t.accent))
-        .child(text(name.clone()).font(theme::heading()).color(t.text).truncate().min_w(0.0));
+        .child(text(name.clone()).font(theme::heading()).color(t.text).truncate().min_w(0.0).shrink_by(0.0));
     if is_lead { ident = ident.child(pill(t, &format!("member-lead-tag-{id}"), "lead", t.accent)); }
-    if !value(member, "role").is_empty() { ident = ident.child(text(value(member, "role").to_string()).font(theme::label()).color(t.muted)); }
+    if !value(member, "role").is_empty() && !is_lead { ident = ident.child(text(value(member, "role").to_string()).font(theme::label()).color(t.muted).truncate().shrink_by(1.0)); }
     if !value(member, "harnessId").is_empty() { ident = ident.child(pill(t, &format!("member-harness-{id}"), value(member, "harnessId"), t.text_2)); }
-    if !value(member, "model").is_empty() { ident = ident.child(text(value(member, "model").to_string()).font(theme::label()).color(t.muted).truncate()); }
+    if !value(member, "model").is_empty() { ident = ident.child(text(value(member, "model").to_string()).font(theme::label()).color(t.muted).truncate().shrink_by(2.0)); }
     if !enabled { ident = ident.child(pill(t, &format!("member-disabled-tag-{id}"), "disabled", t.muted)); }
     let mut head = col().key(format!("member-headall-{id}")).w_full().gap(8.0).child(ident);
     let mut actions = row().key(format!("member-actions-{id}")).w_full().gap(6.0).center_y().justify_end();
@@ -273,17 +273,21 @@ fn member_row(s: &State, member: &serde_json::Value, members: &[serde_json::Valu
     head = head.child(actions);
     card = card.child(head);
 
-    // Policy: the three switches, then the handle field at the 36 pt control height.
-    let mut policy = row().key(format!("member-policy-{id}")).w_full().gap(12.0).center_y().wrap();
+    // Policy: the three switches on two rows (the drawer is 300 px wide, so
+    // "May be consulted" would run off the card edge on one line), then the
+    // handle field at the 36 pt control height.
     let sw = |k: &str, on: bool, label: String, field: &'static str, id: String, busy: bool, s: &State| {
         row().gap(6.0).center_y()
             .child(crate::controls::switch_enabled(s, format!("member-{k}-{id}"), on, &label, !busy, move |s: &mut State| set_switch(s, &id, field, !on)))
-            .child(text(label_text(field)).font(theme::label()).color(t.text_2))
+            .child(text(label_text(field)).font(theme::label()).color(t.text_2).truncate())
     };
     fn label_text(field: &str) -> &'static str { match field { "enabled" => "Enabled", "canLead" => "Can lead", _ => "May be consulted" } }
-    policy = policy.child(sw("enabled", enabled, format!("Enable {name}"), "enabled", id.clone(), busy, s));
-    policy = policy.child(sw("canlead", can_lead, format!("Let {name} lead"), "canLead", id.clone(), busy, s));
-    policy = policy.child(sw("consultable", consultable, format!("Allow consulting {name}"), "consultable", id.clone(), busy, s));
+    let policy = col().key(format!("member-policy-{id}")).w_full().gap(6.0)
+        .child(row().w_full().gap(12.0).center_y()
+            .child(sw("enabled", enabled, format!("Enable {name}"), "enabled", id.clone(), busy, s))
+            .child(sw("canlead", can_lead, format!("Let {name} lead"), "canLead", id.clone(), busy, s)))
+        .child(row().w_full().gap(12.0).center_y()
+            .child(sw("consultable", consultable, format!("Allow consulting {name}"), "consultable", id.clone(), busy, s)));
     card = card.child(policy);
 
     let edit = s.room_ui.members.handles.get(&id).cloned().unwrap_or_else(|| TextEdit::new(value(member, "handle")));
