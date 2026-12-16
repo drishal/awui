@@ -5,10 +5,15 @@ use rune::{Color, El, Transition, col, el, row, text};
 use crate::appearance_ui;
 use crate::model::{Request, RequestKind};
 use crate::theme::{self, Theme};
-use crate::ui::{chat_col, icon, icons, window_width};
+use crate::ui::{chat_col, icon, icons, narrow};
 use crate::State;
 
-use super::buttons::{Tone, button};
+/// Native's quiet word (about 105) plus the two decisions (about 166) and three 8 px gaps.
+/// The row's own measured span follows the font, not the window's width, so it never invents a
+/// breakpoint: 390 px cannot fit both rows, while 360 and the desktop still keep one line.
+const DECISION_ROW_MIN: f32 = 295.0;
+
+use super::buttons::{Size, Tone, button, button_sized};
 use super::process::{chevron, fold_body};
 
 /// A request row's head and opened body (`Conversation.tsx` `RequestRow`, a `DisclosureRow`): the
@@ -183,15 +188,15 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
             let reason_id = r.id.clone();
             let reason_visible = s.request_drafts.reason_open.contains(&r.id);
             let mut row_ = row()
+                .key("approval-actions")
                 .w_full()
                 .gap(8.0)
                 .pt(4.0)
                 .center_y()
                 .flex_wrap();
-            // The note is an aside, not a field every approval asks for: the web keeps it one quiet word
-            // until someone writes one, so the card stays two decisions tall.
-            let reason_word = (!reason_visible).then(|| button(th, "reason", "Add reason…", Tone::Quiet, move |st: &mut State| { st.request_drafts.reason_open.insert(reason_id.clone()); }));
-            let deny = button(th, "deny", "Deny", Tone::Outline, move |st: &mut State| {
+            // The note is a quiet secondary word (32 high / r8), not a second decision.
+            let reason_word = (!reason_visible).then(|| button_sized(th, "reason", "Add reason…", Tone::Quiet, Size::Quiet, move |st: &mut State| { st.request_drafts.reason_open.insert(reason_id.clone()); }));
+            let deny = button_sized(th, "deny", "Deny", Tone::Outline, Size::Decision, move |st: &mut State| {
                 let note = st.request_drafts.reasons.get(&d).map(|e| e.text.clone());
                 let answer = match note {
                     Some(note) if !note.trim().is_empty() => crate::session::Answer::DenyWithReason(note),
@@ -202,18 +207,25 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
             }).on_key(decision_key(0));
             // Approve takes the focus when the card arrives (the web's `autoFocus`, moved there by
             // `request_ui::focus_front`), so the first arrow press trades places with Deny.
-            let approve = button(th, "approve", "Approve", Tone::Primary, move |st: &mut State| {
+            let approve = button_sized(th, "approve", "Approve", Tone::Primary, Size::Decision, move |st: &mut State| {
                 st.fold_answer_with(&a, crate::session::Answer::Approve);
                 st.answer_request(&a, crate::session::Answer::Approve);
             }).on_key(decision_key(1));
-            // The web keeps the reason word and both decisions on one flex-wrap row; they wrap
-            // only when the card is genuinely too narrow, never because the window is a phone.
-            if let Some(word) = reason_word {
-                row_ = row_.child(word);
+            // The narrow window takes the card's 16 px side margins away, so the action row's
+            // available width drops below the two decisions plus their 8 px gap. CSS then wraps
+            // the flex spacer first, moving the decisions below the reason word at 390 px.
+            if let Some(ref word) = reason_word {
+                row_ = row_.child(word.clone());
             }
-            row_ = row_.child(el().grow(1.0)).child(deny).child(approve);
+            let wrap_decisions = rune::memo::layout_with("approval-actions", |r| r[2]).is_some_and(|width| width < DECISION_ROW_MIN);
+            if wrap_decisions && reason_word.is_some() {
+                row_ = row_.child(el().w_full()).child(el().grow(1.0));
+            } else {
+                row_ = row_.child(el().grow(1.0));
+            }
+            row_ = row_.child(deny).child(approve);
             if reason_visible {
-                col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
+                col().key("approval-answer").w_full().child(row_).child(crate::request_ui::reason_field(s, r))
             } else {
                 row_
             }
@@ -262,7 +274,7 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
     let card = el()
         .key(format!("req-{}", r.id))
         .w_full()
-        .max_w(chat_col(s))
+        .max_w(if narrow() { f32::INFINITY } else { chat_col(s) })
         .radius(16.0)
         .padding(1.0)
         .fill(th.warn.alpha(0.40))
@@ -277,7 +289,7 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
     match awui_view::approval::queue_depth(pending) {
         0 => card,
         depth => {
-            let mut stack = col().key(format!("req-stack-{}", r.id)).w_full().max_w(chat_col(s));
+            let mut stack = col().key(format!("req-stack-{}", r.id)).w_full().max_w(if narrow() { f32::INFINITY } else { chat_col(s) });
             if depth > 1 {
                 stack = stack.child(sheet(th, 0.92, -13.0).opacity(0.7).key(format!("req-sheet-2-{}", r.id)));
             }

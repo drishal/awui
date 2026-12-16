@@ -109,7 +109,8 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(hint) = cold_card(s) {
         dock = dock.child(hint).child(el().h(6.0));
     }
-    if let Some(offer) = crate::composer_images::pending_paste_offer(s) {
+    if s.requests.is_empty()
+        && let Some(offer) = crate::composer_images::pending_paste_offer(s) {
         dock = dock.child(offer).child(el().h(6.0));
     }
     if let Some(dialog) = crate::git_panel_ui::dialog(s) {
@@ -1042,8 +1043,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         bar.child(send_button(s))
     };
 
-    let mut actions = row().key("composer-actions").gap(6.0).center_y();
-    layer.push(actions);
+    layer.push(row().key("composer-actions").gap(6.0).center_y());
     let menu_anchor = crate::menus_ui::menus(s, layer);
     crate::stash_ui::menu(s, layer);
 
