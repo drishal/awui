@@ -345,19 +345,20 @@ pub(crate) mod tests {
                         respond(&mut socket, 200, r#"{"ok":true}"#);
                     } else if method == "GET" && path.ends_with("/events") {
                         events += 1;
-                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                        // The client may drop its handle mid-stream (a test that has seen enough); a write to it then fails, which is not the stand-in's bug.
+                        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
                         if events == 1 {
                             // Every real stream opens with the bare retry frame.
-                            socket.write_all(b"retry: 2000\n\n").unwrap();
-                            socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\n\"}\n\n").unwrap();
-                            socket.write_all(b"event: terminal\ndata: {\"text\":\"before\"}\n\n").unwrap();
+                            let _ = socket.write_all(b"retry: 2000\n\n");
+                            let _ = socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\n\"}\n\n");
+                            let _ = socket.write_all(b"event: terminal\ndata: {\"text\":\"before\"}\n\n");
                             // Dropping an idle live stream triggers exactly one reattachment.
-                            socket.shutdown(std::net::Shutdown::Both).unwrap();
+                            let _ = socket.shutdown(std::net::Shutdown::Both);
                         } else {
-                            socket.write_all(b"retry: 2000\n\n").unwrap();
-                            socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\nbeforeagain\"}\n\n").unwrap();
-                            socket.write_all(b"event: terminal\ndata: {\"text\":\"after\"}\n\n").unwrap();
-                            socket.write_all(b"event: exit\ndata: {\"code\":7}\n\n").unwrap();
+                            let _ = socket.write_all(b"retry: 2000\n\n");
+                            let _ = socket.write_all(b"event: replay\ndata: {\"text\":\"start\\r\\nbeforeagain\"}\n\n");
+                            let _ = socket.write_all(b"event: terminal\ndata: {\"text\":\"after\"}\n\n");
+                            let _ = socket.write_all(b"event: exit\ndata: {\"code\":7}\n\n");
                             loop {
                                 let mut byte = [0_u8; 1];
                                 if socket.read(&mut byte).unwrap_or(0) == 0 { break; }
@@ -401,7 +402,7 @@ pub(crate) mod tests {
     }
 
     fn respond(socket: &mut TcpStream, status: u16, body: &str) {
-        socket.write_all(format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+        let _ = socket.write_all(format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
     }
 
     #[test]
