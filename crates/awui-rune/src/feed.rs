@@ -402,7 +402,7 @@ fn settle(messages: &mut [Message], stream: &Stream) {
 }
 
 /// The part of a streaming answer that is safe to parse as Markdown, and the in-progress tail line
-/// the view draws as plain text.
+/// the view folds into the last block's source.
 ///
 /// Only a complete line can change the block structure, so a half-typed `**bold`, a half list
 /// marker or a fenced block that has one more line to come never re-parses the blocks above it.
@@ -434,12 +434,45 @@ pub enum Block {
     Table { head: Vec<String>, rows: Vec<Vec<String>> },
 }
 
-/// Split a message into blocks for drawing. While `streaming`, the line still being typed comes back
-/// separately as plain text; inside an open fence it stays a code line, so the panel grows a line at
-/// a time instead of flickering between plain text and code.
+/// Split a message into blocks for drawing. While `streaming`, the tail line joins the last
+/// prose block's source (the kit's streaming parser draws it as what it is about to become,
+/// so the newest words fade in through the Markdown instead of popping as plain text);
+/// inside an open fence the whole tail is the code source, so the panel grows a line at a
+/// time instead of flickering between plain text and code.
 pub fn blocks(src: &str, streaming: bool) -> (Vec<Block>, String) {
     let (body, tail) = if streaming { split_for_render(src) } else { (src, "") };
-    (parse_blocks(body), tail.to_string())
+    let mut parsed = parse_blocks(body);
+    if !streaming || tail.is_empty() {
+        return (parsed, tail.to_string());
+    }
+    // The tail joins the last block so it parses as what it is about to become. Blocks above
+    // keep their byte starts (only the tail text is appended), so their keys never move.
+    match parsed.last_mut() {
+        Some(Block::Prose(prose)) => {
+            let mut joined = std::mem::take(prose);
+            joined.push_str(tail);
+            *prose = joined;
+        },
+        // A `|` line still typing continues the table (GFM keeps the rows coming), padded out
+        // to the header's width so the columns above never move; any other line after the
+        // table starts a paragraph of its own. A half delimiter row is skipped, since it
+        // closes the header and is never drawn itself.
+        Some(Block::Table { head, rows }) => {
+            if tail.trim_start().starts_with('|') {
+                let mut cells = split_cells(tail);
+                if !is_delimiter_row(&cells) {
+                    cells.resize(head.len().max(1), String::new());
+                    rows.push(cells);
+                }
+            } else {
+                parsed.push(Block::Prose(tail.to_string()));
+            }
+        },
+        // A closed fence or a completed table already above: the tail is a new paragraph, and
+        // the kit's streaming parse holds it until it says what it is.
+        _ => parsed.push(Block::Prose(tail.to_string())),
+    }
+    (parsed, String::new())
 }
 
 /// One line's cells, trimmed: `| a | b |` reads as `["a", "b"]`.
@@ -784,10 +817,12 @@ mod tests {
 
     #[test]
     fn a_block_still_arriving_never_redraws_the_ones_above_it() {
-        // Half a bold marker on the last line is plain text, not a broken block.
+        // Half a bold marker on the last line rides the last prose block as its streaming tail:
+        // the kit parses it as what it is about to become, never a broken block.
         let (prose, tail) = blocks("Prose.\n\nA **half-typed bon", true);
+        assert_eq!(tail, "", "the tail is folded into the last block, never separate");
         assert_eq!(prose.len(), 1);
-        assert_eq!(tail, "A **half-typed bon");
+        assert_eq!(prose[0], Block::Prose("Prose.\n\nA **half-typed bon".into()), "the tail joins the last prose block's source");
         // An open fence keeps its last line in the panel, so the code grows line by line.
         let (fence, tail) = blocks("Prose.\n\n```rust\nfn live() -> bool {", true);
         assert_eq!(tail, "");
@@ -795,13 +830,13 @@ mod tests {
             Some(Block::Code { lines, .. }) => assert_eq!(lines, &["fn live() -> bool {"]),
             other => panic!("the open fence is a code panel: {other:?}"),
         }
-        // A table row that is still being typed is the tail, never a new column count.
+        // A table row still typing extends the table block's rows; the columns above never move.
         let (table, tail) = blocks("| a | b |\n| --- | --- |\n| one | tw", true);
-        assert_eq!(tail, "| one | tw");
+        assert_eq!(tail, "");
         match table.last() {
             Some(Block::Table { head, rows }) => {
                 assert_eq!(head, &["a", "b"]);
-                assert!(rows.is_empty());
+                assert_eq!(rows, &[vec!["one", "tw".into()]]);
             }
             other => panic!("the table header is already a block: {other:?}"),
         }
