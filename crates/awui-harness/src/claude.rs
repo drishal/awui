@@ -1328,11 +1328,15 @@ fn spawn_reader(rpc: Arc<Rpc>, stdout: std::process::ChildStdout, fold: Arc<Fold
 
 /// The stderr tail, then a watcher that reports the exit once.
 fn spawn_exit_watcher(rpc: Arc<Rpc>) {
-    std::thread::spawn({
+    // Drain stderr on its own thread: a descendant that inherited the pipe must not hide the
+    // child's exit (the watcher reaps `try_wait` without waiting for this pipe to close).
+    let drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stderr = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.stderr.take())));
+    {
         let rpc = Arc::clone(&rpc);
-        move || {
-            let mut stderr: Option<std::process::ChildStderr> = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.stderr.take())));
-            if let Some(mut stderr) = stderr.take() {
+        let drained = Arc::clone(&drained);
+        std::thread::spawn(move || {
+            if let Some(mut stderr) = stderr {
                 let mut buffer = String::new();
                 let _ = stderr.read_to_string(&mut buffer);
                 if let Ok(mut held) = rpc.stderr.lock() {
@@ -1340,15 +1344,24 @@ fn spawn_exit_watcher(rpc: Arc<Rpc>) {
                     *held = tail;
                 }
             }
-            loop {
-                let status = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.try_wait().ok()))).flatten();
-                if let Some(status) = status {
-                    let detail = exit_detail(status);
-                    rpc.died(detail);
-                    return;
+            drained.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    std::thread::spawn(move || {
+        loop {
+            let status = rpc.io.lock().ok().and_then(|mut io| io.as_mut().and_then(|io| io.child.as_mut().and_then(|child| child.try_wait().ok()))).flatten();
+            if let Some(status) = status {
+                let detail = exit_detail(status);
+                // Give the tail a brief chance to land so a fast refusal still names its reason,
+                // but never wait on a pipe a descendant keeps open.
+                let grace = std::time::Instant::now() + Duration::from_millis(500);
+                while !drained.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < grace {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                rpc.died(detail);
+                return;
             }
+            std::thread::sleep(Duration::from_millis(50));
         }
     });
 }
@@ -1713,6 +1726,7 @@ impl ClaudeChat {
     }
 
     /// Queue before the write: the CLI may acknowledge a short fake turn before this method returns.
+    /// Queue before the write: the CLI may acknowledge a short fake turn before this method returns.
     fn queue_prompt(&self, text: String, steer: bool) -> bool {
         let uuid = crate::chats::uuid_v4();
         if let Ok(mut state) = self.fold.state.lock() {
@@ -1721,18 +1735,25 @@ impl ClaudeChat {
             drop(state);
             self.fold.emit(event);
         }
-        self.send_with_id(&text, steer.then_some("next"), &uuid);
+        if let Err(error) = self.send_with_id(&text, steer.then_some("next"), &uuid) {
+            if let Ok(mut state) = self.fold.state.lock() {
+                state.queued.retain(|(id, _, _)| id != &uuid);
+                let event = state.queue_event();
+                drop(state);
+                self.fold.emit(event);
+            }
+            self.fail_write(error);
+            return false;
+        }
         true
     }
 
-    /// Write one user frame; `priority` marks a steer to land inside the run. Returns its uuid.
-    fn send(&self, text: &str, priority: Option<&str>) -> String {
-        let uuid = crate::chats::uuid_v4();
-        self.send_with_id(text, priority, &uuid);
-        uuid
+    /// Write one user frame; `priority` marks a steer to land inside the run.
+    fn send(&self, text: &str, priority: Option<&str>) -> Result<(), String> {
+        self.send_with_id(text, priority, &crate::chats::uuid_v4())
     }
 
-    fn send_with_id(&self, text: &str, priority: Option<&str>, uuid: &str) {
+    fn send_with_id(&self, text: &str, priority: Option<&str>, uuid: &str) -> Result<(), String> {
         let mut frame = json!({
             "type": "user",
             "message": { "role": "user", "content": text },
@@ -1743,7 +1764,13 @@ impl ClaudeChat {
         if let Some(priority) = priority {
             frame["priority"] = json!(priority);
         }
-        let _ = self.rpc.write(&frame);
+        self.rpc.write(&frame)
+    }
+
+    /// A frame the dead child never took: say why and end the run `send_as` started.
+    fn fail_write(&self, error: String) {
+        self.fold.emit(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
+        self.fold.emit(HarnessEvent::Settled);
     }
 
     fn history_file(&self, id: &str) -> Option<PathBuf> {
@@ -1768,7 +1795,7 @@ impl LiveChat for ClaudeChat {
     fn prompt(&self, text: String, _source: Option<&'static str>) {
         // /compact is the CLI's own command, not a prompt to enqueue behind the running turn.
         if text.starts_with("/compact") {
-            self.send(&text, None);
+            if let Err(error) = self.send(&text, None) { self.fail_write(error); }
             return;
         }
         if self.fold.with(|state| state.running) {
@@ -1776,7 +1803,7 @@ impl LiveChat for ClaudeChat {
             self.follow_up(text);
             return;
         }
-        self.send(&text, None);
+        if let Err(error) = self.send(&text, None) { self.fail_write(error); }
     }
     fn steer(&self, text: String) -> bool { self.queue_prompt(text, true) }
     fn follow_up(&self, text: String) -> bool { self.queue_prompt(text, false) }
@@ -1795,7 +1822,12 @@ impl LiveChat for ClaudeChat {
             drop(state);
             self.fold.emit(event);
         }
-        for (uuid, text, steer) in pending { let sent = self.send(&text, steer.then_some("next")); if uuid != sent { return false; } }
+        for (uuid, text, steer) in pending {
+            if let Err(error) = self.send_with_id(&text, steer.then_some("next"), &uuid) {
+                self.fail_write(error);
+                return false;
+            }
+        }
         true
     }
     fn stop(&self) {
@@ -1821,7 +1853,11 @@ impl LiveChat for ClaudeChat {
         if let Ok(mut held) = self.fold.compact.lock() {
             *held = Some(Arc::clone(&done));
         }
-        self.send(&format!("/compact{}", instructions.map(|text| format!(" {text}")).unwrap_or_default()), None);
+        if let Err(error) = self.send(&format!("/compact{}", instructions.map(|text| format!(" {text}")).unwrap_or_default()), None) {
+            if let Ok(mut held) = self.fold.compact.lock() { *held = None; }
+            self.fold.emit(HarnessEvent::Notice { level: NoticeLevel::Error, text: error });
+            return false;
+        }
         let (lock, wake) = &*done;
         let Ok(mut flag) = lock.lock() else { return false };
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
@@ -1829,11 +1865,15 @@ impl LiveChat for ClaudeChat {
             if *flag {
                 return true;
             }
+            // A dead child never sends the compact boundary: stop waiting instead of sitting out the 180 s bound.
+            if self.rpc.exited.load(Ordering::SeqCst) {
+                return false;
+            }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 return false;
             }
-            let Ok((guard, _)) = wake.wait_timeout(flag, left) else { return false };
+            let Ok((guard, _)) = wake.wait_timeout(flag, left.min(Duration::from_millis(100))) else { return false };
             flag = guard;
         }
     }
@@ -2798,6 +2838,64 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
             assert!(std::time::Instant::now() < deadline, "child exit was not reported; status={:?} items={:?}", chat.status(), chat.items());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_after_the_child_died_settles_with_its_reason() {
+        let fixture = Fixture::new("claude-dead-prompt");
+        let script = fixture.scratch.path.join("refuses.sh");
+        std::fs::write(&script, "#!/bin/sh\necho \"Invalid API key · Please run /login\" >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let adapter = ClaudeAdapter { program: script.to_string_lossy().to_string(), ..fixture.adapter() };
+        let chats = Chats::new();
+        let chat = chats.create_with_options(&adapter, workspace(&fixture.project()), None, Vec::new(), Some(crate::types::OpenChat::default()));
+        until(|| chat.status() == Status::Error).await;
+        let before = chat.items().len();
+        chat.send("hello again");
+        until(|| chat.status() == Status::Idle).await;
+        assert!(chat.items()[before..].iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("notice")
+            && item.get("level").and_then(Value::as_str) == Some("error")), "a prompt the dead child never took shows why: {:?}", chat.items());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_exit_is_reported_even_while_a_descendant_holds_stderr() {
+        let fixture = Fixture::new("claude-stderr-holder");
+        let script = fixture.scratch.path.join("holds.sh");
+        std::fs::write(&script, "#!/bin/sh\n(sleep 8) &\necho \"Invalid API key · Please run /login\" >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let adapter = ClaudeAdapter { program: script.to_string_lossy().to_string(), ..fixture.adapter() };
+        let chats = Chats::new();
+        let started = std::time::Instant::now();
+        let chat = chats.create_with_options(&adapter, workspace(&fixture.project()), None, Vec::new(), Some(crate::types::OpenChat::default()));
+        let deadline = started + Duration::from_secs(4);
+        while chat.status() != Status::Error {
+            assert!(std::time::Instant::now() < deadline, "an exited child was not reported while a descendant held stderr; status={:?} items={:?}", chat.status(), chat.items());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(started.elapsed() < Duration::from_secs(4), "an exited child was not reported while a descendant held stderr: took {:?}", started.elapsed());
+    }
+
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn replacing_the_queue_sends_the_new_follow_up() {
+        let fixture = Fixture::new("claude-queue-edit");
+        let adapter = fixture.adapter();
+        let chat = open(&adapter, &fixture.project(), crate::types::OpenChat::default()).await;
+        until(|| chat.session_id().is_some()).await;
+        chat.send("slow");
+        until(|| chat.status() == Status::Running).await;
+        chat.replace_queue(Vec::new(), vec!["edited prompt".into()]).expect("claude supports queue edit");
+        until(|| chat.status() == Status::Idle && answered(&chat, "claude says edited prompt")).await;
+        assert!(chat.items().iter().any(|item| item.get("kind").and_then(Value::as_str) == Some("user") && item.get("text").and_then(Value::as_str) == Some("edited prompt")));
     }
 
     #[test]
