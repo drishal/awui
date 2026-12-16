@@ -176,8 +176,9 @@ fn marker(line: &str, word: &str) -> Option<String> {
 /// Read the only accepted TITLE/BODY response, including its common fenced/bold form.
 pub fn parse_pr_draft(text: &str) -> Option<PrDraft> {
     let trimmed = text.trim();
-    let unwrapped = if trimmed.starts_with("```") && trimmed.ends_with("```") {
-        let inner = &trimmed[3..trimmed.len() - 3];
+    // Both fences must be whole: a reply of three to five backticks has a prefix and a suffix that
+    // overlap, and slicing between them panicked.
+    let unwrapped = if let Some(inner) = trimmed.strip_prefix("```").and_then(|rest| rest.strip_suffix("```")) {
         let inner = inner.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
         inner.strip_suffix('\n').unwrap_or(inner).trim()
     } else {
@@ -218,6 +219,8 @@ mod tests {
         assert_eq!(parse_pr_draft("TITLE: Add a pane\nBODY:\n## Changes\n- one"), Some(PrDraft { title: "Add a pane".into(), body: "## Changes\n- one".into() }));
         assert_eq!(parse_pr_draft("```\n**TITLE:** \"Fix it\"\n**BODY:**\nBecause.\n```"), Some(PrDraft { title: "Fix it".into(), body: "Because.".into() }));
         assert_eq!(parse_pr_draft("Here is a nice pull request for you."), None);
+        // Fences that overlap are no draft, and never a slice out of bounds.
+        for fences in ["```", "````", "`````", "``````"] { assert_eq!(parse_pr_draft(fences), None); }
         assert_eq!(parse_pr_draft("TITLE:   \nBODY:\nx"), None);
         assert_eq!(parse_pr_draft(&format!("TITLE: {}\nBODY:\nx", "t".repeat(400))).unwrap().title.encode_utf16().count(), 200);
     }
