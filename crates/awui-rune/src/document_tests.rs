@@ -29,6 +29,7 @@ fn text(words: &str) -> KeyEvent { KeyEvent { key: Key::Text(words.into()), mods
 
 fn state(base: &str) -> State {
     let mut s = State::new();
+    s.player.no_stream = true;
     s.prefs = crate::prefs::Prefs::memory();
     s.settings_kicked = true;
     s.session = Some(awui_view::session::Session::recorded(base, "file-chat", serde_json::json!({
@@ -51,6 +52,34 @@ fn wait(rt: &mut Runtime<State>, what: &str, ready: impl Fn(&State) -> bool) {
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn outline_jump_frames_stay_cheap() {
+    // Regression: the 30 frames after an outline press must stay near ordinary frame cost.
+    // Bound generously (measured ~40ms here) so load does not flake it; the storm this guards
+    // against (a perpetual poll wake pumping full builds per frame call) measured seconds.
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.player.no_stream = true;
+    s.open_document(Some("docs/guide.md"));
+    if let Some(FileOpen::Document(doc)) = &mut s.file_open {
+        let filler: String = (2..14).map(|i| format!("Filler paragraph {i} keeps the guide long enough to scroll.\n\n")).collect();
+        let text = format!("# Viewing guide\n\nThe reader opens beside the chat.\n\n## Install\n\nInstall the project, then run the tests.\n\n## Usage\n\nMention a document to bring its path into a message.\n\n### Keyboard\n\nEscape closes the reader.\n\n{filler}");
+        doc.view = Some(awui_client::FileView { path: "docs/guide.md".into(), size: text.len() as u64, text: Some(text), binary: false, truncated: false, lines: 30 });
+        doc.query.focused = false;
+    }
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    let before = by_key(&rt.elements(), "document-seg-3").rect[1];
+    let jump_at = std::time::Instant::now();
+    rt.click("document-outline-3");
+    rt.frame(1.55);
+    for step in 32..=61 { rt.frame(step as f64 / 20.0); }
+    let elapsed = jump_at.elapsed();
+    assert!(elapsed < Duration::from_millis(1500), "30 frames after the outline jump took {elapsed:?}");
+    assert!(by_key(&rt.elements(), "document-seg-3").rect[1] < before - 20.0, "the jump still lands on its segment");
 }
 
 fn doc_path(s: &State) -> Option<String> {
@@ -170,6 +199,7 @@ fn searching_picks_a_document_and_the_reader_renders_it_with_its_outline() {
 fn tables_sources_and_binary_documents_render_honestly() {
     let seeded = |path: &str, view: awui_client::FileView| {
         let mut s = State::new();
+        s.player.no_stream = true;
         s.prefs = crate::prefs::Prefs::memory();
         s.open_document(Some(path));
         if let Some(FileOpen::Document(doc)) = &mut s.file_open {
