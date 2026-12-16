@@ -115,7 +115,15 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
     // One virtual list holds the heads and the rows together, so a folded section keeps its head. It is one
     // roving focus group (`focus_group`): Tab lands on the list once and the arrows walk it, which is what keeps
     // 300 rows from being 300 Tab stops.
-    let count = crate::session_nav::items(s).len();
+    // The list is computed once per view and shared by the row callbacks. `items` walks every session the server
+    // listed (dates parsed, titles flattened, rows rebuilt), and layout calls the height callback for every item and
+    // the key and build callbacks for every row shown: calling `items` in each one cost dozens of full passes a frame.
+    // The element tree is rebuilt whenever state changes, so the captured list always matches the `&State` passed in.
+    let items = std::rc::Rc::new(crate::session_nav::items(s));
+    let count = items.len();
+    let counts = crate::session_nav::tail_counts(s);
+    let tail_rows = [counts.snoozed, counts.settled, counts.archived].into_iter().filter(|count| *count > 0).count();
+    let (key_items, build_items, height_items) = (items.clone(), items.clone(), items);
     let list = if unified { unified_list(s) } else if s.team.sidebar { crate::team_ui::sidebar(s) } else {
         col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
             col()
@@ -128,7 +136,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                 .virtual_rows(
                     count,
                     crate::appearance_ui::sidebar_row_height(s),
-                    |s: &State, i| match crate::session_nav::items(s).get(i) {
+                    move |_: &State, i| match key_items.get(i) {
                         Some(ListItem::Group(group, _)) => format!("head-{group}").into(),
                         Some(ListItem::Session(row)) => format!("session-{row}").into(),
                         Some(ListItem::Project(id, ..)) => format!("project-{id}").into(),
@@ -137,7 +145,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                         Some(ListItem::Tail) => "recent-tail".into(),
                         None => format!("none-{i}").into(),
                     },
-                    |s: &State, i| match crate::session_nav::items(s).get(i).cloned() {
+                    move |s: &State, i| match build_items.get(i).cloned() {
                         Some(ListItem::Group(group, count)) => section_head(s, i, group, count),
                         Some(ListItem::Session(row)) => session_row(s, i, row),
                         Some(ListItem::Project(id, count, current)) => project_head(s, &id, count, current),
@@ -147,9 +155,9 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                         None => el(),
                     },
                 )
-                .virtual_row_heights(|s: &State, i| match crate::session_nav::items(s).get(i) {
+                .virtual_row_heights(move |_: &State, i| match height_items.get(i) {
                     Some(ListItem::Session(_)) => ROW_H,
-                    Some(ListItem::Tail) => [crate::session_nav::tail_counts(s).snoozed, crate::session_nav::tail_counts(s).settled, crate::session_nav::tail_counts(s).archived].into_iter().filter(|count| *count > 0).count() as f32 * 28.0,
+                    Some(ListItem::Tail) => tail_rows as f32 * 28.0,
                     Some(_) => HEAD_H,
                     None => 0.0,
                 }),
@@ -366,7 +374,10 @@ fn unified_head(s: &State, name: &str, count: usize) -> El {
 
 /// The unified list in the classic list's own frame: one roving-focus virtual list of heads and rows.
 fn unified_list(s: &State) -> El {
-    let count = unified_items(s).len();
+    // Computed once per view and shared by the row callbacks, as the classic list does: `projected_items` walks every session.
+    let items = std::rc::Rc::new(unified_items(s));
+    let count = items.len();
+    let (key_items, build_items) = (items.clone(), items);
     col().key("sessions-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(
         col()
             .key("unified-rows")
@@ -378,14 +389,14 @@ fn unified_list(s: &State) -> El {
             .virtual_rows(
                 count,
                 ROW_H,
-                |s: &State, i| match unified_items(s).get(i) {
+                move |s: &State, i| match key_items.get(i) {
                     Some(UnifiedItem::Head(name, ..)) => format!("uhead-{name}").into(),
                     Some(UnifiedItem::Project(id, _)) => format!("uproject-{id}").into(),
                     Some(UnifiedItem::DoneMore(_)) => "unified-done-more".into(),
                     Some(UnifiedItem::Session(row)) => s.rows.get(*row).map_or_else(|| format!("session-missing-{row}"), |session| format!("session-{}", session.id)).into(),
                     None => format!("none-{i}").into(),
                 },
-                |s: &State, i| match unified_items(s).get(i).cloned() {
+                move |s: &State, i| match build_items.get(i).cloned() {
                     Some(UnifiedItem::Head(name, count)) => unified_head(s, &name, count),
                     Some(UnifiedItem::Project(id, count)) => unified_project(s, &id, count),
                     Some(UnifiedItem::DoneMore(count)) => done_more(s, count),
