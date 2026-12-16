@@ -66,14 +66,14 @@ fn a_drag_commits_the_new_order_saves_it_per_device_and_keeps_hidden_slots() {
     let drag = rt.state.header_drag.clone().expect("drag state exists after Down/Move");
     assert!(drag.active, "the lift activates on pointer travel");
     assert_eq!(drag.shown, [HeaderTool::Document, HeaderTool::Terminal, HeaderTool::Github, HeaderTool::Context, HeaderTool::Split, HeaderTool::Commands, HeaderTool::Menu]);
-    assert!((drag.dx + 32.0).abs() < 0.01, "clamped travel is one slot left: {}", drag.dx);
+    assert!((drag.dx + 36.0).abs() < 0.01, "clamped travel is one slot left: {}", drag.dx);
     assert_eq!(drag.to, 0, "terminal is over the first slot");
     assert_eq!(drag.from, 1);
     settle(&mut rt, 24);
     let lifted = centre(presented(&rt, "head-tool-terminal")).0;
-    assert!((lifted - (centre(term).0 - 32.0)).abs() < 0.8, "lifted terminal follows the pointer: {lifted} vs {}", centre(term).0 - 32.0);
+    assert!((lifted - (centre(term).0 - 36.0)).abs() < 0.8, "lifted terminal follows the pointer: {lifted} vs {}", centre(term).0 - 36.0);
     let passed = centre(presented(&rt, "head-tool-document")).0;
-    assert!((passed - (centre(doc).0 + 32.0)).abs() < 0.8, "passed document stepped aside one slot: {passed} vs {}", centre(doc).0 + 32.0);
+    assert!((passed - (centre(doc).0 + 36.0)).abs() < 0.8, "passed document stepped aside one slot: {passed} vs {}", centre(doc).0 + 36.0);
     let pose = rt.presented_pose("head-tool-terminal").expect("lifted pose");
     assert!(pose.scale() > 1.05, "lifted icon is 1.06x: {}", pose.scale());
     assert!(!pose.shadows().is_empty(), "lifted icon carries the float shadow");
@@ -215,23 +215,40 @@ fn reduced_motion_lands_the_step_aside_and_drop_at_once() {
         rt.frame(1.0 / 60.0);
         let stepped = presented(&rt, "head-tool-document")[0];
         if reduced {
-            assert!((stepped - (doc[0] + 32.0)).abs() < 0.2, "reduced motion lands the passed icon at once: {stepped} vs {}", doc[0] + 32.0);
+            assert!((stepped - (doc[0] + 36.0)).abs() < 0.2, "reduced motion lands the passed icon at once: {stepped} vs {}", doc[0] + 36.0);
             let lifted = centre(presented(&rt, "head-tool-terminal")).0;
-            assert!((lifted - (centre(term).0 - 32.0)).abs() < 0.2, "reduced motion follows the pointer without springing: {lifted} vs {}", centre(term).0 - 32.0);
+            assert!((lifted - (centre(term).0 - 36.0)).abs() < 0.2, "reduced motion follows the pointer without springing: {lifted} vs {}", centre(term).0 - 36.0);
         } else {
-            assert!(stepped > doc[0] + 0.2 && stepped < doc[0] + 31.8, "motion springs the passed icon: {stepped} vs {doc:?}");
+            assert!(stepped > doc[0] + 0.2 && stepped < doc[0] + 35.8, "motion springs the passed icon: {stepped} vs {doc:?}");
         }
         rt.pointer_up(x - 44.0, y);
         rt.frame(1.0 / 60.0);
         let landed_doc = presented(&rt, "head-tool-document")[0];
         let landed_term = presented(&rt, "head-tool-terminal")[0];
         if reduced {
-            assert!((landed_doc - (doc[0] + 32.0)).abs() < 0.2, "reduced motion lands the new order at once: {landed_doc}");
-            assert!((landed_term - (term[0] - 32.0)).abs() < 0.2, "reduced motion drops without a glide: {landed_term}");
+            assert!((landed_doc - (doc[0] + 36.0)).abs() < 0.2, "reduced motion lands the new order at once: {landed_doc}");
+            assert!((landed_term - (term[0] - 36.0)).abs() < 0.2, "reduced motion drops without a glide: {landed_term}");
         } else {
             settle(&mut rt, 1);
             assert!(rect(&rt, "head-tool-terminal")[0] < rect(&rt, "head-tool-document")[0]);
         }
         assert_eq!(rt.state.prefs.value("headerOrder")[0], "terminal");
     }
+}
+
+#[test]
+fn header_tools_are_32px_squares_with_16px_glyphs_and_sidebar_icons_stay_28() {
+    let rt = runtime(chat_state(prefs::Prefs::memory(), true), 1680.0, 900.0);
+    let els = rt.elements();
+    for tool in ["document", "terminal", "github", "context", "split", "commands", "menu"] {
+        let key = format!("head-tool-{tool}");
+        let el = els.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap_or_else(|| panic!("{key} drawn"));
+        assert_eq!((el.rect[2], el.rect[3]), (32.0, 32.0), "{key} is a 32 px square: {:?}", el.rect);
+        assert_eq!(el.radius, 8.0, "{key} keeps the 8 px radius");
+        assert!(el.focusable, "{key} stays a keyboard target");
+        let glyph = els.iter().find(|e| e.path.starts_with(&format!("{}/", el.path)) && e.rect[2] == 16.0).unwrap_or_else(|| panic!("{key} has a 16 px glyph"));
+        assert_eq!(glyph.rect[2], 16.0, "{key} glyph stays 16 px");
+    }
+    let collapse = els.iter().find(|e| e.key.as_deref() == Some("collapse-sidebar")).expect("sidebar collapse button");
+    assert_eq!((collapse.rect[2], collapse.rect[3]), (28.0, 28.0), "sidebar icon stays 28 px: {:?}", collapse.rect);
 }

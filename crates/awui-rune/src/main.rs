@@ -237,6 +237,16 @@ mod prompt_actions;
 mod tool_body;
 mod script_ui;
 mod output_ui;
+#[cfg(test)]
+mod output_ui_tests;
+#[cfg(test)]
+mod radius_parity_tests;
+#[cfg(test)]
+mod backdrop_parity_tests;
+#[cfg(test)]
+mod small_action_tests;
+#[cfg(test)]
+mod composer_parity_tests;
 mod code_ui_actions;
 mod markdown_ui;
 mod transcript_nav;
@@ -527,6 +537,8 @@ struct State {
     base: Option<String>,
     open_row: Option<usize>,
     draft: TextEdit,
+    /// Keyboard focus sits anywhere inside the composer card (the web's `:focus-within`), for its focus ring.
+    composer_focus: bool,
     /// The composer's staged attachments, send mode helpers, and last-attempt bookkeeping (`composer_send.rs`).
     composer: composer_send::ComposerSend,
     /// ↑/↓ prompt-recall state (`awui-view::prompt_history`), and whether the composer is open for list continuation.
@@ -930,6 +942,7 @@ impl State {
             base: None,
             open_row: None,
             draft,
+            composer_focus: false,
             composer: Default::default(),
             recall: None,
             fixture_steer: false,
@@ -2763,9 +2776,10 @@ impl State {
         let current = config.get("model").and_then(|m| m.as_str()).unwrap_or("");
         self.model = models.iter().find(|(key, ..)| key == current).map(|(_, name, _)| name.clone()).unwrap_or_else(|| current.to_string());
         self.model_options = models;
-        // The shared chip wording (model_label::chip_words) names the picked model and its level.
+        // The chat's model chip names the model alone; its level has the separate thinking row (the web's
+        // ModelPicker gets no thinking props in chat, while the start screen joins them in its one model chip).
         let catalog = config.get("models").and_then(|m| serde_json::from_value::<Vec<awui_client::ModelInfo>>(m.clone()).ok()).unwrap_or_default();
-        self.model = picker_ui::chip_label(&picker_ui::chip_words(&catalog, config.get("model").and_then(|m| m.as_str()), None, config.get("thinkingLevel").and_then(|l| l.as_str()), "No model"), false);
+        self.model = picker_ui::chip_label(&picker_ui::chip_words(&catalog, config.get("model").and_then(|m| m.as_str()), None, None, "No model"), false);
         self.perm_options = config
             .get("permissionModes")
             .and_then(|m| m.as_array())

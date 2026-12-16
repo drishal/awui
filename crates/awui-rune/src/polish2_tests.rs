@@ -96,7 +96,9 @@ fn the_approval_status_reads_whole_when_queued_at_the_phone_width() {
     settle(&mut rt);
     let status = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Waiting for approval")).expect("the approval status");
     assert!(!status.text_cut, "the status is cut at 390 px ({} px wide)", status.rect[2]);
-    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("req-more")), "the queue count fragments at 390 px instead of stepping aside");
+    // The wider phone card fits the count whole; if a narrower pane drops it, it must never fragment.
+    let more = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("req-more"));
+    assert!(more.as_ref().is_none_or(|more| !more.text_cut), "the queue count fragments at 390 px instead of reading whole");
     let (card, stop) = (rect(&rt, "req-q1"), rect(&rt, "req-stop"));
     assert!(stop[0] + stop[2] <= card[0] + card[2] - 12.0, "Stop ends at {} px, past the card's {} px right inset", stop[0] + stop[2], card[0] + card[2] - 12.0);
 }

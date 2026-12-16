@@ -186,7 +186,8 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
                 .w_full()
                 .gap(8.0)
                 .pt(4.0)
-                .center_y();
+                .center_y()
+                .flex_wrap();
             // The note is an aside, not a field every approval asks for: the web keeps it one quiet word
             // until someone writes one, so the card stays two decisions tall.
             let reason_word = (!reason_visible).then(|| button(th, "reason", "Add reason…", Tone::Quiet, move |st: &mut State| { st.request_drafts.reason_open.insert(reason_id.clone()); }));
@@ -205,25 +206,16 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
                 st.fold_answer_with(&a, crate::session::Answer::Approve);
                 st.answer_request(&a, crate::session::Answer::Approve);
             }).on_key(decision_key(1));
-            // At a phone width the three words do not fit one line inside the card's inset (the web wraps
-            // the row there): the reason word takes its own line and the decisions stay right-aligned under it.
-            if window_width() < 560.0 {
-                if let Some(word) = reason_word {
-                    row_ = row_.child(word);
-                }
-                let decisions = row().w_full().gap(8.0).center_y().child(el().grow(1.0)).child(deny).child(approve);
-                let stacked = col().w_full().gap(8.0).child(row_).child(decisions);
-                if reason_visible { stacked.child(crate::request_ui::reason_field(s, r)) } else { stacked }
+            // The web keeps the reason word and both decisions on one flex-wrap row; they wrap
+            // only when the card is genuinely too narrow, never because the window is a phone.
+            if let Some(word) = reason_word {
+                row_ = row_.child(word);
+            }
+            row_ = row_.child(el().grow(1.0)).child(deny).child(approve);
+            if reason_visible {
+                col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
             } else {
-                if let Some(word) = reason_word {
-                    row_ = row_.child(word);
-                }
-                row_ = row_.child(el().grow(1.0)).child(deny).child(approve);
-                if reason_visible {
-                    col().w_full().child(row_).child(crate::request_ui::reason_field(s, r))
-                } else {
-                    row_
-                }
+                row_
             }
         }
         RequestKind::Text { .. } | RequestKind::Editor => crate::request_ui::input_body(s, r),

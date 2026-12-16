@@ -9,7 +9,7 @@
 //! Everything here reads [`State`] and returns elements. The only state mutations are queued
 //! handlers, so the view stays a plain function of the state, as Rune expects.
 
-use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Side, Span, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec, Shape, Shadow, Side, Span, TextEdit, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown};
 
 use crate::effort;
@@ -245,6 +245,10 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::code_ui::panel(s, &mut layer)
     } else if s.ctx_open {
         crate::context_ui::panel_at(s, window_w, false)
+    // A phone has no standing context rail: the web draws the panel as a modal sheet, so the chat keeps its
+    // full width and the start composer reaches the floor instead of losing 40 px to a right strip.
+    } else if narrow {
+        el()
     } else {
         crate::context_ui::rail(s)
     });
@@ -583,6 +587,83 @@ pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color:
     crate::ripple::on(control, &key, 8.0, t.text, 0.14)
 }
 
+/// The web's glass rim (`--glass-rim`): a 1 px inset specular along the top and leading edge, sharing the
+/// surface radius so the step reads as glass rather than a flat card.
+pub(crate) fn glass_rim(mut e: El, t: &Theme) -> El {
+    for s in [
+        Shadow { x: 0.0, y: 1.0, blur: 0.0, spread: 0.0, color: t.glass_rim_top(), inset: true },
+        Shadow { x: 1.0, y: 0.0, blur: 0.0, spread: 0.0, color: t.glass_rim_lead(), inset: true },
+    ] {
+        e = e.box_shadow(s);
+    }
+    e
+}
+
+/// A composer card's elevation and focus ring (web `.composer-card` and `:focus-within`):
+/// the soft/cast shadows under a hairline edge at rest, the float pair plus a 2 px accent ring
+/// (55 %) while focus sits inside. The caller keeps the card's border and glass lip.
+pub(crate) fn composer_surface(mut e: El, t: &Theme, focused: bool) -> El {
+    let strength = if t.light { 0.2 } else { 0.4 };
+    let black = |a: f32| Color::p3(0.0, 0.0, 0.0).alpha(a);
+    if focused {
+        e = e.box_shadow(Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: black(strength), inset: false });
+        e = e.box_shadow(Shadow { x: 0.0, y: 16.0, blur: 40.0, spread: 0.0, color: black((strength * 1.4).min(1.0)), inset: false });
+        e = e.box_shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0, color: t.accent.alpha(0.55), inset: false });
+    } else {
+        e = e.box_shadow(Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: black(strength * 0.8), inset: false });
+        e = e.box_shadow(Shadow { x: 0.0, y: 8.0, blur: 24.0, spread: 0.0, color: black(strength * 0.55), inset: false });
+        e = e.box_shadow(Shadow { x: 0.0, y: 4.0, blur: 24.0, spread: -2.0, color: black(strength * 0.8), inset: false });
+        if t.light { e = e.box_shadow(Shadow { x: 0.0, y: -1.0, blur: 0.0, spread: 0.0, color: t.text.alpha(0.06), inset: true }); }
+    }
+    e
+}
+
+/// The web's `--shadow-float`: two black layers at the scheme's shadow strength (20% light, 40% dark).
+pub(crate) fn float_shadow(mut e: El, t: &Theme) -> El {
+    e = e.box_shadow(Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: t.shadow_near(), inset: false });
+    e = e.box_shadow(Shadow { x: 0.0, y: 16.0, blur: 40.0, spread: 0.0, color: t.shadow_far(), inset: false });
+    e
+}
+
+/// The web's small action (\`.btn.btn-small\`): 28 px tall, 8 px radius, 10 px side padding, 13/500 label,
+/// one hairline edge for Neutral and none for Ghost/Primary. Used wherever a row or footer carries the
+/// compact action family.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SmallTone { Neutral, Ghost, Primary, Saved, Failed }
+
+pub(crate) fn small_action(t: &Theme, key: impl Into<String>, label: &str, tone: SmallTone, enabled: bool, lead: Option<Glyph>) -> El {
+    let (fill, hover, ink, edge) = match (tone, enabled) {
+        (SmallTone::Neutral, true) => (Color::TRANSPARENT, t.hover(), t.text, t.hairline_strong()),
+        (SmallTone::Neutral, false) => (Color::TRANSPARENT, Color::TRANSPARENT, t.text, t.hairline_strong()),
+        (SmallTone::Ghost, true) => (Color::TRANSPARENT, t.hover(), t.text, Color::TRANSPARENT),
+        (SmallTone::Ghost, false) => (Color::TRANSPARENT, Color::TRANSPARENT, t.text, Color::TRANSPARENT),
+        (SmallTone::Primary, true) => (t.text, theme::srgb_mix(t.text, t.bg, 0.15), t.bg, Color::TRANSPARENT),
+        (SmallTone::Primary, false) => (t.text.alpha(0.10), t.text.alpha(0.10), t.muted, Color::TRANSPARENT),
+        (SmallTone::Saved, _) => (t.ok, t.ok, t.bg, Color::TRANSPARENT),
+        (SmallTone::Failed, _) => (t.danger, t.danger_hover, t.bg, Color::TRANSPARENT),
+    };
+    let mut e = row()
+        .key(key.into())
+        .role("button")
+        .label(label.to_string())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(28.0)
+        // The web's 10 px padding plus its 1 px border (Rune keeps the border paint outside the content measure).
+        .px(11.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center()
+        .fill(fill)
+        .hover(hover)
+        .border(1.0, edge)
+        .motion(theme::PRESS)
+        .press_scale(0.96);
+    if !enabled && !matches!(tone, SmallTone::Primary) { e = e.opacity(0.5); }
+    if let Some(glyph) = lead { e = e.child(icon("lead", glyph, 13.0, ink)); }
+    e.child(text(label.to_string()).font(theme::body_medium_13()).color(ink))
+}
+
 /// A composer pill (`--pill-h` 32, `--r-control`, `--hover` face, 13 at the medium weight).
 pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevron: bool, open: bool, t: &Theme) -> El {
     let mut chip = row()
@@ -732,12 +813,12 @@ fn breadcrumb_project(s: &State, t: &Theme) -> El {
 
 /// The header's expand button when the folded sidebar has no rail (`App.tsx`: `collapsed && !railed`).
 fn expand_button(s: &State, t: &Theme) -> Option<El> {
-    crate::ui::header_expand(s).then(|| icon_button("header-expand-sidebar", icons::SIDEBAR, "Expand sidebar", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx)))
+    crate::ui::header_expand(s).then(|| icon_button("header-expand-sidebar", icons::SIDEBAR, "Expand sidebar", t.muted, t).size(32.0, 32.0).on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_sidebar(tx)))
 }
 
 /// A phone's drawer opener (`App.tsx`: `.drawer-open`, under 820 px only).
 fn drawer_button(s: &State, t: &Theme) -> Option<El> {
-    crate::ui::narrow().then(|| icon_button("drawer-open", icons::MENU, "Open menu", t.muted, t).on_press(|s: &mut State| s.drawer_open = true))
+    crate::ui::narrow().then(|| icon_button("drawer-open", icons::MENU, "Open menu", t.muted, t).size(32.0, 32.0).on_press(|s: &mut State| s.drawer_open = true))
 }
 
 /// The single-line crumb's tail: the harness word, then the identity facts after it, both only
@@ -757,7 +838,7 @@ fn chat_header(s: &State) -> El {
         let mut head = row().key("chat-header").w_full().h(HEADER_H).px(12.0).gap(8.0).center_y();
         if let Some(button) = drawer_button(s, t) { head = head.child(button); }
         if let Some(button) = expand_button(s, t) { head = head.child(button); }
-        return head.child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
+        return head.child(text("New chat").key("new-chat-title").font(theme::row_title()).color(t.text)).child(el().grow(1.0)).child(icon_button("more", icons::MORE, "More", t.muted, t).size(32.0, 32.0).on_press(|s: &mut State| s.pop(3))).child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()));
     }
     // The header names the chat on screen: the active tab, which is the newest session when a
     // server is read. Its state is that session's, so the dot and the word agree with its row.
@@ -814,7 +895,7 @@ fn chat_header(s: &State) -> El {
         // The second line starts under the title, where the web's crumb starts (its `.chat-path`
         // sits in the title block, after the drawer button), not under the header's own edge:
         // the stand-in's gap, then each lead button with its gap, is the title's offset.
-        let lead = 8.0 + if drawer.is_some() { 36.0 } else { 0.0 } + if expand.is_some() { 36.0 } else { 0.0 };
+        let lead = 8.0 + if drawer.is_some() { 40.0 } else { 0.0 } + if expand.is_some() { 40.0 } else { 0.0 };
         if let Some(button) = drawer { line1 = line1.child(button); }
         if let Some(button) = expand { line1 = line1.child(button); }
         let mut line2 = row()

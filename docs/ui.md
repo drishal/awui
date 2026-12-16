@@ -197,7 +197,10 @@ a literal colour.
   it. `999px` / `50%` is only for a dot or a single glyph (send, switches,
   status dots, the context ring). A browser that can draw `corner-shape: squircle` gives those radii a
   superellipse corner two to eight pixels larger instead (`squircle.css`): a superellipse cuts its corner less
-  deeply, so the unchanged number would read as a tighter corner.
+  deeply, so the unchanged number would read as a tighter corner. Rune has no `corner-shape`
+  renderer primitive: it draws the un-squircle fallbacks instead — dialog 14, composer 20, eligible
+  pill 8, menu/popover 12 — clipped to that same radius, with the glass rim's top/leading inset
+  highlight following it.
 - **Widths:** `--col` 960 px (review drawers), `--chat-col` (the conversation
   and composer; config.yml's `chat_width`), `--sidebar-w`.
 - **The pill family:** `--pill-h` 32 px is the composer's control height — the pill

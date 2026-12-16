@@ -1,0 +1,365 @@
+//! Runtime proofs for the daily-chat composer geometry (P06–P10): the web textarea's line
+//! metrics, multiline growth, empty heights, send states and width tiers.
+
+use rune::{Runtime, TextEdit};
+
+use crate::State;
+
+fn start_runtime(mut s: State) -> Runtime<State> {
+    s.prefs = crate::prefs::Prefs::memory();
+    s.player.no_stream = true;
+    crate::start_ui::scene(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..3 { rt.frame(0.0); }
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) { for _ in 0..40 { rt.frame(1.0 / 60.0); } }
+
+fn el(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("{key} is drawn"))
+}
+
+#[test]
+fn start_field_is_a_two_line_textarea_that_grows_and_wraps_inside_the_card() {
+    let mut rt = start_runtime(State::new());
+    let card = el(&rt, "composer-card");
+    let input = el(&rt, "composer-input");
+    assert!((input.rect[3] - 53.0).abs() <= 1.0, "start field is the web's 52–53 px textarea: {:?}", input.rect);
+    assert!((card.rect[3] - 121.0).abs() <= 1.5, "empty start card is 121 px: {:?}", card.rect);
+    assert!(input.rect[0] >= card.rect[0] + 12.0 && input.rect[0] + input.rect[2] <= card.rect[0] + card.rect[2] - 12.0, "field stays inside the card inset: {:?} in {:?}", input.rect, card.rect);
+
+    // Three explicit lines grow the textarea by one line each.
+    rt.update(|s, _| {
+        let mut draft = TextEdit::new("first line\nsecond line\nthird line");
+        draft.set_caret(10);
+        s.draft = draft;
+    });
+    settle(&mut rt);
+    let three = el(&rt, "composer-input");
+    assert!(three.rect[3] > 70.0 && three.rect[3] < 95.0, "three lines grow the field: {:?}", three.rect);
+
+    // A long unbroken line wraps inside the field's measure instead of overflowing the card.
+    rt.update(|s, _| {
+        s.draft = TextEdit::new(&"x".repeat(400));
+    });
+    settle(&mut rt);
+    let wrapped = el(&rt, "composer-input");
+    let card = el(&rt, "composer-card");
+    assert!(wrapped.rect[2] <= card.rect[2], "wrapped field stays in the card width");
+    assert!(wrapped.rect[3] > 53.0 && wrapped.rect[3] < 260.0, "long wrapped text grows and caps under 260: {:?}", wrapped.rect);
+}
+
+fn chat_state() -> State {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.player.no_stream = true;
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "parity", serde_json::json!({
+        "chatId": "parity", "sessionId": "fake:parity", "harnessId": "fake", "status": "idle", "title": "hello there",
+        "items": [], "pending": [], "capabilities": {}, "config": {},
+        "workspace": { "id": "ws", "path": "/workspace/demo", "name": "demo" }
+    })));
+    s.apply_session();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
+    s
+}
+
+fn chat_runtime(s: State) -> Runtime<State> {
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..3 { rt.frame(0.0); }
+    rt
+}
+
+fn ring_alpha(rt: &Runtime<State>, key: &str) -> Option<f32> {
+    rt.presented_pose(key)?.shadows().iter().find(|s| !s.inset && s.spread == 2.0).map(|s| s.color.a)
+}
+
+
+#[test]
+fn start_send_is_a_40px_circle_with_disabled_busy_ready_and_keyboard_states() {
+    let mut rt = start_runtime(State::new());
+    settle(&mut rt);
+    let send = el(&rt, "composer-send");
+    assert_eq!((send.rect[2], send.rect[3], send.radius), (40.0, 40.0, 20.0), "Send keeps the 40 px circle");
+    assert!(send.disabled && !send.focusable, "empty start blocks Send");
+    assert_eq!(send.fill, rt.state.theme.hover(), "disabled Send uses the hover surface, not a translucent accent");
+    let glyph = el(&rt, "send-arrow");
+    assert_eq!((glyph.rect[2], glyph.rect[3]), (16.0, 16.0), "glyph stays 16 px");
+
+    rt.update(|s, _| { s.draft = TextEdit::new("Hello"); s.draft.focused = false; });
+    settle(&mut rt);
+    let send = el(&rt, "composer-send");
+    assert!(!send.disabled && send.focusable, "ready Send is live");
+    assert_eq!(send.fill, rt.state.theme.accent, "ready Send is the accent face");
+
+    rt.update(|s, _| s.start.busy = true);
+    settle(&mut rt);
+    let send = el(&rt, "composer-send");
+    assert!(send.disabled, "busy start disables Send");
+    assert_eq!(send.fill, rt.state.theme.hover(), "busy uses the quiet disabled face");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sending") && e.rect[2] == 16.0), "busy draws the 16 px spinner mark");
+
+    // Keyboard/pointer focus: the card wears the 2 px accent ring while its editor is focused.
+    rt.update(|s, _| s.start.busy = false);
+    settle(&mut rt);
+    assert_eq!(ring_alpha(&rt, "composer-card"), None, "unfocused composer has no accent ring");
+    rt.click("composer-input");
+    settle(&mut rt);
+    assert!(rt.state.draft.focused, "clicking the editor focuses its model");
+    assert_eq!(ring_alpha(&rt, "composer-card"), Some(0.55), "focused composer casts the 2 px 55% accent ring");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-send") && !e.disabled && e.focusable), "typed editor leaves Send ready");
+}
+
+#[test]
+fn chat_send_has_blocked_ready_stop_stopping_and_focus_states() {
+    let mut rt = chat_runtime(chat_state());
+    settle(&mut rt);
+    let send = el(&rt, "composer-send");
+    assert_eq!((send.rect[2], send.rect[3], send.radius), (40.0, 40.0, 20.0), "chat Send keeps the 40 px circle");
+    assert!(send.disabled && !send.focusable, "empty chat blocks Send");
+    assert_eq!(send.fill, rt.state.theme.hover(), "disabled chat Send uses hover fill");
+
+    rt.update(|s, _| { s.draft = TextEdit::new("Ship it"); s.draft.focused = true; });
+    settle(&mut rt);
+    let send = el(&rt, "composer-send");
+    assert!(!send.disabled && send.focusable, "typed chat enables Send");
+    assert_eq!(send.fill, rt.state.theme.accent, "ready Send is accent");
+    assert_eq!(ring_alpha(&rt, "composer-card"), Some(0.55), "focused chat composer carries the accent ring");
+
+    rt.update(|s, _| s.composer.sending = true);
+    settle(&mut rt);
+    let send = el(&rt, "composer-send");
+    assert!(send.disabled && !send.focusable && send.fill == rt.state.theme.hover(), "sending disables Send quietly");
+
+    rt.update(|s, _| { s.composer.sending = false; s.working = true; s.session.as_mut().unwrap().value["status"] = serde_json::json!("running"); });
+    settle(&mut rt);
+    let stop = el(&rt, "composer-send");
+    assert_eq!(stop.label.as_deref(), Some("Stop the agent"));
+    assert!(!stop.disabled && stop.focusable, "working Stop is live");
+    assert_eq!((stop.rect[2], stop.rect[3], stop.radius), (40.0, 40.0, 20.0), "Stop keeps the 40 px circle");
+    assert_eq!(stop.fill, rt.state.theme.danger.alpha(0.30), "Stop uses the 30% danger wash");
+    assert_eq!(stop.border_color.map(|c| (c.a * 100.0).round()), Some(55.0), "Stop wears the 55% danger border");
+    let stop_icon = el(&rt, "stop");
+    assert_eq!(stop_icon.rect[2], 14.0, "Stop glyph is 14 px");
+
+    rt.update(|s, _| s.session.as_mut().unwrap().value["status"] = serde_json::json!("stopping"));
+    settle(&mut rt);
+    let stopping = el(&rt, "composer-send");
+    assert!(stopping.disabled && !stopping.focusable, "stopping disables Stop");
+    assert_eq!(stopping.fill, rt.state.theme.hover(), "stopping uses the quiet disabled face");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sending") && e.rect[2] == 14.0), "stopping draws the 14 px spinner");
+}
+
+#[test]
+fn focused_composer_shadow_is_the_float_pair_in_light_and_dark() {
+    for light in [false, true] {
+        let mut s = chat_state();
+        s.theme = if light { crate::theme::Theme::light() } else { crate::theme::Theme::dark() };
+        s.kit = crate::kit_for(&s.theme);
+        s.draft.focused = true;
+        let rt = chat_runtime(s);
+        let pose = rt.presented_pose("composer-card").expect("composer pose");
+        let outer: Vec<_> = pose.shadows().iter().filter(|s| !s.inset).collect();
+        let strength = if light { 0.2 } else { 0.4 };
+        assert!(outer.iter().any(|sh| sh.y == 2.0 && sh.blur == 6.0 && (sh.color.a - strength).abs() < 1e-4), "focused card has the float near shadow ({light}): {outer:?}");
+        assert!(outer.iter().any(|sh| sh.y == 16.0 && sh.blur == 40.0 && (sh.color.a - strength * 1.4).abs() < 1e-4), "focused card has the float far shadow ({light}): {outer:?}");
+        assert!(outer.iter().any(|sh| sh.spread == 2.0 && (sh.color.a - 0.55).abs() < 1e-4), "focused card ring stays accent 55% ({light})");
+    }
+}
+
+#[test]
+fn start_joined_pill_joins_harness_and_model_with_web_metrics() {
+    let rt = start_runtime(State::new());
+    let pill = el(&rt, "start-pill");
+    let agent = el(&rt, "start-agent");
+    let model = el(&rt, "start-model");
+    assert_eq!((agent.rect[3], model.rect[3], pill.rect[3]), (32.0, 32.0, 32.0), "both halves and the joined pill are 32 px high");
+    assert!((model.rect[0] - (agent.rect[0] + agent.rect[2])).abs() <= 1.0, "the model meets the harness with no seam: agent {:?} model {:?}", agent.rect, model.rect);
+    assert!(pill.rect[0] <= agent.rect[0] + 0.5 && pill.rect[0] + pill.rect[2] >= model.rect[0] + model.rect[2] - 0.5, "the pill wraps both halves: pill {:?} agent {:?} model {:?}", pill.rect, agent.rect, model.rect);
+    let settings = el(&rt, "start-pill-settings");
+    assert_eq!(pill.fill, rune::Color::TRANSPARENT, "the outer pill stays transparent");
+    assert_eq!(settings.fill, rt.state.theme.hover(), "the settings half carries the shared hover face");
+    assert_eq!(model.fill, rune::Color::TRANSPARENT, "the model half drops its own fill");
+
+    let model_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("start-model") && e.text.is_some()).expect("the model label");
+    let words = model_text.text.unwrap_or_default();
+    assert!(words.contains("DeepSeek V4.1 Flash"), "the sample names the model: {words:?}");
+    assert!(!words.contains("Pi ·"), "the sample does not repeat the harness in the model name: {words:?}");
+    let style = model_text.text_style.expect("model text style");
+    assert_eq!((style.size, style.weight, style.line_height), (12.5, 500.0, 18.75), "the model half uses the web's 12.5/500 18.75 line");
+
+    let permission = el(&rt, "start-permission");
+    assert_eq!(permission.rect[3], 32.0);
+    let shield = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shield") && e.path.contains("start-permission")).expect("the permission shield mark");
+    assert_eq!((shield.rect[2], shield.rect[3]), (14.0, 14.0));
+    let perm_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("start-permission") && e.text.is_some()).expect("the permission word");
+    let perm_style = perm_text.text_style.expect("permission text style");
+    assert_eq!((perm_style.size, perm_style.weight, perm_style.line_height), (13.0, 500.0, 19.5));
+}
+
+#[test]
+fn chat_pill_joins_harness_model_and_effort_at_32px() {
+    let mut s = chat_state();
+    s.session.as_mut().unwrap().value["capabilities"]["supportsPermissionMode"] = serde_json::json!(true);
+    s.session.as_mut().unwrap().value["config"]["permissionModes"] = serde_json::json!([
+        { "id": "ask", "label": "Ask first", "description": "Asks first", "isDefault": true }
+    ]);
+    s.permission = "ask".into();
+    let rt = chat_runtime(s);
+    let group = el(&rt, "chip-group");
+    let handoff = el(&rt, "handoff-chip");
+    let model = el(&rt, "model-chip");
+    let effort = el(&rt, "effort-chip");
+    let permission = el(&rt, "permission-chip");
+    for (name, e) in [("group", &group), ("harness", &handoff), ("model", &model), ("effort", &effort), ("permission", &permission)] {
+        assert_eq!(e.rect[3], 32.0, "{name} is 32 px high");
+    }
+    let settings = el(&rt, "chip-group-settings");
+    assert_eq!(group.fill, rune::Color::TRANSPARENT, "the outer pill stays transparent");
+    assert_eq!(settings.fill, rt.state.theme.hover(), "the settings group carries the shared hover face");
+    assert_eq!(model.fill, rune::Color::TRANSPARENT, "the model segment drops its own fill");
+    assert_eq!(effort.fill, rune::Color::TRANSPARENT, "the effort segment drops its own fill");
+    assert!((model.rect[0] - (handoff.rect[0] + handoff.rect[2])).abs() <= 0.5, "model meets the harness segment: handoff {:?} model {:?}", handoff.rect, model.rect);
+    assert!((effort.rect[0] - (model.rect[0] + model.rect[2])).abs() <= 0.5, "effort meets the model segment: model {:?} effort {:?}", model.rect, effort.rect);
+    assert_eq!(handoff.label.as_deref(), Some("Hand off from Fake to another harness"));
+    assert_eq!(effort.label.as_deref(), Some("Effort"));
+
+    let model_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("model-chip") && e.text.is_some()).expect("model words");
+    assert!(!model_text.text.as_deref().unwrap_or_default().contains(" · "), "the chat model chip leaves its level to the effort row: {:?}", model_text.text);
+    let model_style = model_text.text_style.expect("model style");
+    assert_eq!((model_style.size, model_style.weight, model_style.line_height), (12.5, 500.0, 18.75), "model label uses the web's 12.5/500");
+    let effort_title = awui_view::model_label::level_title(&rt.state.effort_label());
+    let effort_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("effort-chip") && e.text.is_some()).expect("effort words");
+    assert_eq!(effort_text.text.as_deref(), Some(effort_title.as_str()), "the effort chip shows the titled level");
+    let effort_style = effort_text.text_style.expect("effort style");
+    assert_eq!((effort_style.size, effort_style.weight, effort_style.line_height), (12.5, 500.0, 18.75));
+    let perm_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("permission-chip") && e.text.is_some()).expect("permission words");
+    let perm_style = perm_text.text_style.expect("permission style");
+    assert_eq!((perm_style.size, perm_style.weight, perm_style.line_height), (13.0, 500.0, 19.5));
+    let shield = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shield") && e.path.contains("permission-chip")).expect("permission shield mark");
+    assert_eq!((shield.rect[2], shield.rect[3]), (14.0, 14.0));
+}
+
+#[test]
+fn chat_model_word_is_the_model_only_and_effort_shows_its_level_title() {
+    let mut s = chat_state();
+    s.session.as_mut().unwrap().value["config"] = serde_json::json!({
+        "model": "fake/echo",
+        "thinkingLevel": "low",
+        "thinkingLevels": ["low", "medium", "high"],
+        "models": [{ "key": "fake/echo", "provider": "fake", "id": "echo", "name": "Fake Echo", "reasoning": true }]
+    });
+    s.read_config();
+    assert_eq!(s.model, "Fake Echo", "the chat model chip names the model alone, not its reasoning level");
+    let rt = chat_runtime(s);
+    let model_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("model-chip") && e.text.is_some()).expect("model words");
+    assert_eq!(model_text.text.as_deref(), Some("Fake Echo"));
+    let effort_text = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("effort-chip") && e.text.is_some()).expect("effort words");
+    assert_eq!(effort_text.text.as_deref(), Some("Low"), "the effort chip names the reasoning level in title case");
+}
+
+#[test]
+fn caution_permission_mode_wears_the_warn_wash_and_edge() {
+    let mut s = chat_state();
+    s.session.as_mut().unwrap().value["capabilities"]["supportsPermissionMode"] = serde_json::json!(true);
+    s.session.as_mut().unwrap().value["config"]["permissionModes"] = serde_json::json!([
+        { "id": "bypass", "label": "Bypass", "description": "Stops asking", "caution": true, "isDefault": true }
+    ]);
+    s.permission = "bypass".into();
+    let rt = chat_runtime(s);
+    let permission = el(&rt, "permission-chip");
+    assert_eq!(permission.fill, rt.state.theme.warn.alpha(0.16), "a cautious mode takes the 16% warn wash");
+    let border = permission.border_color.expect("caution border");
+    assert!((border.a - 0.40).abs() < 1e-4 && border == rt.state.theme.warn.alpha(0.40), "the caution edge is 40% warn: {border:?}");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("shield") && e.path.contains("permission-chip")), "the cautious chip keeps its shield mark");
+
+}
+
+#[test]
+fn chat_composer_empty_heights_and_offsets_match_the_web_card() {
+    let mut rt = chat_runtime(chat_state());
+    settle(&mut rt);
+    let card = el(&rt, "composer-card");
+    let input = el(&rt, "composer-input");
+    let bar = el(&rt, "composer-bar");
+    assert!((input.rect[3] - 30.5).abs() <= 1.0, "empty chat field is the web's one 22.5 line + 4/2 padding (30.5): {:?}", input.rect);
+    assert!((card.rect[3] - 98.5).abs() <= 1.0, "settled empty chat card is 98.5 high: {:?}", card.rect);
+    assert!((input.rect[0] - (card.rect[0] + 14.0)).abs() <= 0.5, "card side padding is 14: input {:?} card {:?}", input.rect, card.rect);
+    assert!((input.rect[2] - (card.rect[2] - 28.0)).abs() <= 0.5, "field fills the card's 14 px insets: input {:?} card {:?}", input.rect, card.rect);
+    assert!((input.rect[1] - (card.rect[1] + 12.0)).abs() <= 0.5, "card top padding is 12: input {:?} card {:?}", input.rect, card.rect);
+    assert!((bar.rect[1] - (input.rect[1] + input.rect[3] + 6.0)).abs() <= 1.0, "toolbar sits 6 px under the field: bar {:?} input {:?}", bar.rect, input.rect);
+    assert!((card.rect[1] + card.rect[3] - 10.0 - (bar.rect[1] + bar.rect[3])).abs() <= 0.5, "card bottom padding is 10: bar {:?} card {:?}", bar.rect, card.rect);
+
+    // The chat field grows and wraps like the start field instead of staying a single line.
+    rt.update(|s, _| s.draft = TextEdit::new("one\ntwo\nthree"));
+    settle(&mut rt);
+    let grown = el(&rt, "composer-input");
+    assert!(grown.rect[3] > input.rect[3] + 30.0, "three lines grow the chat field: {:?} -> {:?}", input.rect, grown.rect);
+    rt.update(|s, _| s.draft = TextEdit::new(&"x".repeat(500)));
+    settle(&mut rt);
+    let wrapped = el(&rt, "composer-input");
+    let card = el(&rt, "composer-card");
+    assert!(wrapped.rect[2] <= card.rect[2] && wrapped.rect[3] > input.rect[3] + 30.0 && wrapped.rect[3] <= 260.0, "long chat text wraps inside the card: wrapped {:?} card {:?}", wrapped.rect, card.rect);
+}
+
+#[test]
+fn compact_density_tightens_both_composer_cards_to_the_web_padding() {
+    for chat in [true, false] {
+        let mut s = if chat { chat_state() } else { State::new() };
+        s.appearance.density = Some(awui_client::Density::Compact);
+        let rt = if chat {
+            chat_runtime(s)
+        } else {
+            start_runtime(s)
+        };
+        let card = el(&rt, "composer-card");
+        let input = el(&rt, "composer-input");
+        assert!((input.rect[1] - (card.rect[1] + 8.0)).abs() <= 0.5, "compact top padding is 8 (chat={chat}): input {:?} card {:?}", input.rect, card.rect);
+        let bar = if chat { el(&rt, "composer-bar") } else { el(&rt, "start-controls") };
+        let bottom = if chat { bar.rect[1] + bar.rect[3] + 0.0 } else { el(&rt, "composer-send").rect[1] + el(&rt, "composer-send").rect[3] };
+        assert!((card.rect[1] + card.rect[3] - 7.0 - bottom).abs() <= 1.0, "compact bottom padding is 7 (chat={chat}): bottom {bottom} card {:?}", card.rect);
+    }
+}
+
+fn phone_start_runtime(mut s: State) -> Runtime<State> {
+    s.prefs = crate::prefs::Prefs::memory();
+    s.player.no_stream = true;
+    crate::start_ui::scene(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    for _ in 0..3 { rt.frame(0.0); }
+    rt
+}
+
+#[test]
+fn phone_start_composer_rests_on_the_floor_and_send_leads_the_wrapped_choices() {
+    let rt = phone_start_runtime(State::new());
+    assert!(rt.elements().into_iter().all(|e| e.key.as_deref() != Some("context-rail")), "a phone keeps no standing context rail");
+    let card = el(&rt, "composer-card");
+    let input = el(&rt, "composer-input");
+    let controls = el(&rt, "start-controls");
+    let send = el(&rt, "composer-send");
+    assert!((card.rect[0] - 8.0).abs() <= 1.0 && (card.rect[2] - 374.0).abs() <= 1.0, "card fills the phone gutter: {:?}", card.rect);
+    assert!((card.rect[1] - 635.0).abs() <= 1.0 && (card.rect[3] - 201.0).abs() <= 1.0, "card rests on the floor: {:?}", card.rect);
+    assert!((844.0 - (card.rect[1] + card.rect[3]) - 8.0).abs() <= 1.0, "eight pixels of floor inset remain under the card: {:?}", card.rect);
+    assert_eq!((input.rect[0], input.rect[1], input.rect[2], input.rect[3]), (20.0, 643.0, 354.0, 53.0), "the field keeps the web's phone insets");
+    assert_eq!((controls.rect[0], controls.rect[1], controls.rect[2], controls.rect[3]), (20.0, 748.0, 354.0, 82.0), "choices take the full second row");
+    assert_eq!((send.rect[0], send.rect[1], send.rect[2], send.rect[3]), (330.0, 698.0, 44.0, 44.0), "Send is the phone's 44px top-right target");
+    assert!(send.rect[1] + send.rect[3] <= controls.rect[1] + 1.0, "Send sits above the wrapped choices: {:?} {:?}", send.rect, controls.rect);
+    let attach = el(&rt, "start-attach");
+    let pill = el(&rt, "start-pill");
+    assert!((attach.rect[0] - 16.0).abs() <= 1.0, "attach keeps the web's -4px gutter pull: {:?}", attach.rect);
+    assert!((pill.rect[1] - (attach.rect[1] + 6.0)).abs() <= 1.0, "chips centre in the 44px touch row: {:?} {:?}", pill.rect, attach.rect);
+}
+
+#[test]
+fn phone_start_title_is_one_twenty_px_line_above_the_floor_box() {
+    let rt = phone_start_runtime(State::new());
+    let heading = el(&rt, "start-heading");
+    assert!((heading.rect[1] - 269.38).abs() <= 1.5, "title takes the web's 269px phone line: {:?}", heading.rect);
+    let line = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains("start-heading") && e.text.as_deref().is_some_and(|t| t.contains("What should"))).expect("the question line");
+    let style = line.text_style.expect("question text style");
+    assert_eq!((style.size, style.line_height), (20.0, 30.0), "the phone title is 20/30, not a scaled two-line 28px display");
+    assert!((line.rect[3] - 30.0).abs() <= 1.0, "one line, not a wrap: {:?}", line.rect);
+    let examples = el(&rt, "start-examples");
+    assert!((examples.rect[1] - 345.63).abs() <= 1.5, "examples follow the same auto margin: {:?}", examples.rect);
+}

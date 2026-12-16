@@ -83,7 +83,7 @@ fn the_start_attach_button_disables_at_the_cap_and_while_starting_and_grows_on_a
     let first = attach(&rt);
     assert_eq!(first.label.as_deref(), Some("Attach images"));
     assert!(!first.disabled, "below the cap the button is live");
-    assert_eq!((first.rect[2], first.rect[3]), (28.0, 28.0), "the composer's icon-button face on desktop");
+    assert_eq!((first.rect[2], first.rect[3]), (32.0, 32.0), "the composer's icon-button face on desktop");
 
     rt.update(|s, _| {
         for _ in 0..crate::composer_send::MAX_IMAGES {

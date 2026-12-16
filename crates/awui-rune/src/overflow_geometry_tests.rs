@@ -17,10 +17,10 @@ fn framed(state: State, width: f32) -> rune::Runtime<State> {
     rt
 }
 
-fn texts(rt: &rune::Runtime<State>) -> Vec<(String, [f32; 4])> {
+fn texts(rt: &rune::Runtime<State>) -> Vec<(String, [f32; 4], [f32; 4])> {
     rt.elements().iter()
-        .filter_map(|e| e.text.clone().map(|text| (text, e.rect)))
-        .filter(|(text, _)| !text.trim().is_empty())
+        .filter_map(|e| e.text.clone().map(|text| (text, e.rect, e.inset)))
+        .filter(|(text, _, _)| !text.trim().is_empty())
         .collect()
 }
 
@@ -33,17 +33,18 @@ fn room_view_texts_stay_inside_the_pane_at_phone_widths() {
         crate::room_ui::open(&mut s, "release");
         let rt = framed(s, width);
         let mut bubble: Option<[f32; 4]> = None;
-        let mut topic: Option<[f32; 4]> = None;
-        for (text, rect) in texts(&rt) {
+        let mut topic: Option<([f32; 4], [f32; 4])> = None;
+        for (text, rect, inset) in texts(&rt) {
             assert!(rect[0] >= -0.5, "text {text:?} starts off-pane at {width}px: {rect:?}");
             assert!(rect[0] + rect[2] <= width + 0.5, "text {text:?} ends off-pane at {width}px: {rect:?}");
             if text.contains("Check the room's conversation") { bubble = Some(rect); }
-            if text.contains("Review the native Team surfaces") { topic = Some(rect); }
+            if text.contains("Review the native Team surfaces") { topic = Some((rect, inset)); }
         }
         let bubble = bubble.expect("prompt bubble drawn");
         assert!(bubble[0] >= 0.0 && bubble[0] + bubble[2] <= width - 12.0 + 1.5, "bubble inside the pane's 12px inset at {width}px: {bubble:?}");
         let topic = topic.expect("topic drawn");
-        assert!(topic[0] + topic[2] <= width - 12.0 + 1.5, "topic inside the pane's 12px inset at {width}px: {topic:?}");
+        // The text element spans the pane; its own 12px padding is what keeps the glyphs in.
+        assert!(topic.0[0] + topic.0[2] - topic.1[2] <= width - 12.0 + 1.5, "topic glyphs inside the pane's 12px inset at {width}px: {:?} {:?}", topic.0, topic.1);
     }
 }
 
@@ -62,13 +63,16 @@ fn routine_cards_and_form_texts_stay_inside_the_dialog_at_phone_widths() {
         let mut saw_outcome = false;
         let mut saw_halted = false;
         let mut saw_webhook = false;
-        for (text, rect) in texts(&rt) {
+        for (text, rect, inset) in texts(&rt) {
             // Only texts overlapping the dialog horizontally are its own; the
             // fixture's hidden demo transcript sits off-window behind it.
             let center_x = rect[0] + rect[2] / 2.0;
+            // The hidden fixture transcript sits off-window behind the dialog: a horizontal
+            // check alone can pick up a line that happens to share the dialog's x range.
             if center_x < dialog[0] || center_x > dialog_right { continue; }
-            assert!(rect[0] >= -0.5, "text {text:?} starts off-window at {width}px: {rect:?}");
-            assert!(rect[0] + rect[2] <= width + 0.5, "text {text:?} ends off-window at {width}px: {rect:?}");
+            if rect[1] + rect[3] <= dialog[1] || rect[1] >= dialog[1] + dialog[3] { continue; }
+            assert!(rect[0] + inset[0] >= -0.5, "text {text:?} starts off-window at {width}px: {rect:?}");
+            assert!(rect[0] + rect[2] - inset[2] <= width + 0.5, "text {text:?} ends off-window at {width}px: {rect:?}");
             // Card texts sit inside body inset (18) + card inset (12) + border (1).
             if text.contains("screenshot") || text.contains("Stopped: its last three slots") || text.contains("/api/hooks/") || text.contains("s3cret-example") {
                 assert!(rect[0] + rect[2] <= dialog_right - 29.0, "card text {text:?} crosses the card inset at {width}px: {rect:?} dialog right {dialog_right}");
