@@ -103,8 +103,10 @@ impl State {
             self.sync_tab_projection();
             return;
         }
+        // A tab restored at startup has no reader yet: open its row directly. `open_row` would see the
+        // tab and redirect back here, and that loop overflowed the stack on the first click.
         if let Some(row) = self.tab_rows.get(index).copied().filter(|row| *row < self.rows.len()) {
-            self.open_row(row);
+            self.open_row_direct(row);
             return;
         }
         let Some(base) = self.base.clone() else { return };

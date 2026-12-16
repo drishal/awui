@@ -254,6 +254,8 @@ mod tab_marks_tests;
 #[cfg(test)]
 mod tab_keys_tests;
 #[cfg(test)]
+mod tab_restore_tests;
+#[cfg(test)]
 mod motion_flight_tests;
 #[cfg(test)]
 mod motion_pane_tests;
@@ -2924,17 +2926,25 @@ impl State {
 
     /// Open the chat behind a sidebar row, when the server has one live for it.
     fn open_row(&mut self, index: usize) {
-        let (Some(base), Some(row)) = (self.base.clone(), self.rows.get(index).cloned()) else { return };
-        self.room_stream = None;
-        self.room_ui.view = false;
-        if row.handover { self.open_handover(&row.id.clone()); return; }
-        if row.computer.is_none() {
+        let Some(row) = self.rows.get(index) else { return };
+        if self.base.is_some() && !row.handover && row.computer.is_none() {
             if let Some(index) = self.tab_lifecycle.index_of(&row.id) {
                 self.activate_tab(index);
                 self.open_row = Some(index);
                 return;
             }
         }
+        self.open_row_direct(index);
+    }
+
+    /// `open_row` without its "already a tab" redirect, for `activate_tab` itself. A tab restored at
+    /// startup holds no reader until it is opened, so `activate_tab` falls back to its row: calling
+    /// `open_row` there would redirect straight back to `activate_tab` and recurse until the stack overflows.
+    pub(crate) fn open_row_direct(&mut self, index: usize) {
+        let (Some(base), Some(row)) = (self.base.clone(), self.rows.get(index).cloned()) else { return };
+        self.room_stream = None;
+        self.room_ui.view = false;
+        if row.handover { self.open_handover(&row.id.clone()); return; }
         self.picker = None;
         self.timeline.open = false;
         self.ops.bump(crate::r2::Destination::Side);
