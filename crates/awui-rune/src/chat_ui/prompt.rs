@@ -22,7 +22,13 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
     let th = &s.theme;
     let branch = s.can_branch(t);
     let can_edit = branch && s.transcript.editing.is_none();
-    let bubble = row().key(format!("prompt-bubble-row-{}", t.id)).w_full().justify_end().child(prompt_bubble(s, t));
+    let body = prompt_bubble(s, t);
+    let body = if let Some(key) = s.queue_arrivals.get(&t.id) {
+        body.matched(key.as_str()).matched_motion(theme::SPRING_ANIM)
+    } else {
+        body
+    };
+    let bubble = row().key(format!("prompt-bubble-row-{}", t.id)).w_full().justify_end().child(body);
     let meta = row()
         .key(format!("meta-{}", t.id))
         .w_full()
