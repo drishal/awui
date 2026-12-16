@@ -213,32 +213,67 @@ pub fn caret_from_bytes_for(s: &State) -> usize { caret_from_bytes(&s.room_ui.dr
 
 /// A header with the room's own facts, not the chat's Review and tool buttons:
 /// the project crumb and name, then the subtitle's status, bots and token spend
-/// with the Room tag (`RoomHeader.tsx`, `App.tsx`'s room header).
+/// with the Room tag (`RoomHeader.tsx`, `App.tsx`'s room header). On a phone it
+/// takes the chat header's two lines: title and actions on the first, the
+/// facts and tag on the second, so no word is ellipsised away.
 pub fn header(s: &State) -> El {
     let t = &s.theme;
     let name = s.room_ui.state.as_ref().map_or("Opening room…", |room| value(&room.room, "name"));
     let project = s.room_ui.state.as_ref().map_or("", |room| value(&room.room, "workspaceName"));
     let (status, facts, archived) = crate::room_actions_ui::head_sub(s);
+    let tag = |key: &str, label: &str, ink: Color, fill: Color, edge: Color| {
+        row().key(key.to_string()).h(20.0).px(7.0).radius(10.0).center_y().fill(fill).border(1.0, edge).child(text(label.to_string()).font(theme::label()).color(ink))
+    };
+    let room_tag = tag("room-tag", "Room", t.text_2, t.hover(), t.hairline());
+    let archived_tag = archived.then(|| tag("room-archived-tag", "Archived", t.warn, t.warn.alpha(0.14), t.warn.alpha(0.4)));
+    // The web's worded Members button (`btn btn-small room-members-open`), then
+    // the icon tools in the web's order: Edit, Copy room link, Export, then
+    // this surface's own Back.
+    // This header's own laid-out width (the chat header's memo never fills here).
+    let width = rune::memo::layout_with("room-header", |r| r[2]).map(f64::from).or_else(crate::header_ui::header_width);
+    let two_line = awui_view::header_identity::two_line_phone(width);
+    // On a phone Members goes to its icon and the spend head is hidden
+    // (board.css max-width 640), as a phone chat's header keeps less.
+    let members_action = if two_line {
+        row().key("room-members").size(28.0, 28.0).radius(8.0).center().role("button").label("Room members").expanded(s.room_ui.members_open).focusable(true).fill(if s.room_ui.members_open { t.active() } else { Color::TRANSPARENT }).hover(t.hover()).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }).child(icon("room-members-glyph", icons::AGENTS, 14.0, t.muted))
+    } else {
+        row().key("room-members").h(28.0).px(9.0).gap(6.0).radius(8.0).center_y().role("button").label("Room members").expanded(s.room_ui.members_open).focusable(true).fill(if s.room_ui.members_open { t.active() } else { Color::TRANSPARENT }).hover(t.hover()).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }).child(icon("room-members-glyph", icons::AGENTS, 14.0, t.muted)).child(text("Members").font(theme::label()).color(t.text_2))
+    };
+    let actions: Vec<El> = vec![
+        members_action,
+        icon_button("room-edit", icons::EDIT, "Edit room", t.muted, t).on_press(edit_room),
+        icon_button("room-copy-link", icons::LINK, "Copy room link", t.muted, t).on_press(crate::room_actions_ui::copy_room_link),
+        icon_button("room-export", icons::DOWNLOAD, "Export as Markdown", t.muted, t).on_press(crate::room_actions_ui::export_room),
+        icon_button("room-back", icons::CHEVRON_LEFT, "Back to chats", t.muted, t).on_press(leave),
+    ];
+    // No sidebar toggle here either (the sidebar's own header keeps it); the zero-size
+    // stand-in keeps the header's node count — see ui.rs chat_header for why.
+    let stand_in = el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0));
+    let title = text(name.to_string()).font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink();
+    if two_line {
+        // The chat phone header's shape: the title takes the first line whole
+        // beside the tools, and the crumb and facts share the second.
+        let line1 = row().key("room-header-line1").h(28.0).gap(8.0).center_y().child(stand_in)
+            .child(title).child(el().grow(1.0)).children(actions);
+        let mut line2 = row().key("room-header-line2").h(20.0).pl(8.0).gap(7.0).center_y().min_w(0.0)
+            .child(text(if project.is_empty() { "awui" } else { project }).font(theme::small()).color(t.muted).truncate().max_w(72.0).shrink_by(1.0))
+            .child(text(status.clone()).font(theme::label()).color(if status == "Idle" { t.muted } else { t.accent }).truncate())
+            .child(text(facts.split(" · ").next().unwrap_or(&facts).to_string()).font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink())
+            .child(room_tag);
+        if let Some(tag) = archived_tag { line2 = line2.child(tag); }
+        return col().key("room-header").w_full().px(12.0).pt(6.0).pb(6.0).gap(2.0).child(line1).child(line2)
+            .child(el().w_full().absolute(0.0, crate::header_ui::TWO_LINE_H - 1.0).h(1.0).fill(t.hairline()));
+    }
     let mut head = row().key("room-header").w_full().h(44.0).px(12.0).gap(8.0).center_y()
-        // No sidebar toggle here either (the sidebar's own header keeps it); the zero-size
-        // stand-in keeps the header's node count — see ui.rs chat_header for why.
-        .child(el().key("sidebar-toggle").size(0.0, 0.0).child(el().size(0.0, 0.0)))
+        .child(stand_in)
         .child(text(if project.is_empty() { "awui" } else { project }).font(theme::small()).color(t.muted).truncate())
         .child(text("/").font(theme::small()).color(t.faint()))
-        .child(text(name.to_string()).font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink())
+        .child(title)
         .child(text(status.clone()).font(theme::label()).color(if status == "Idle" { t.muted } else { t.accent }).truncate())
         .child(text(facts).font(theme::label()).color(t.muted).truncate())
-        .child(row().key("room-tag").h(20.0).px(7.0).radius(10.0).center_y().fill(t.hover()).border(1.0, t.hairline()).child(text("Room").font(theme::label()).color(t.text_2)));
-    if archived {
-        head = head.child(row().key("room-archived-tag").h(20.0).px(7.0).radius(10.0).center_y().fill(t.warn.alpha(0.14)).border(1.0, t.warn.alpha(0.4)).child(text("Archived").font(theme::label()).color(t.warn)));
-    }
-    head.child(el().grow(1.0))
-        // The web's worded Members button (`btn-small room-members-open`), not a bare icon.
-        .child(row().key("room-members").h(28.0).px(9.0).gap(6.0).radius(8.0).center_y().role("button").label("Room members").expanded(s.room_ui.members_open).focusable(true).fill(if s.room_ui.members_open { t.active() } else { Color::TRANSPARENT }).hover(t.hover()).on_press(|s: &mut State| { s.room_ui.members_open = !s.room_ui.members_open; if s.room_ui.members_open { s.file_open = None; s.ctx_open = false; } }).child(icon("room-members-glyph", icons::AGENTS, 14.0, t.muted)).child(text("Members").font(theme::label()).color(t.text_2)))
-        .child(icon_button("room-edit", icons::EDIT, "Edit room", t.muted, t).on_press(edit_room))
-        .child(icon_button("room-copy-link", icons::LINK, "Copy room link", t.muted, t).on_press(crate::room_actions_ui::copy_room_link))
-        .child(icon_button("room-export", icons::DOWNLOAD, "Export as Markdown", t.muted, t).on_press(crate::room_actions_ui::export_room))
-        .child(icon_button("room-back", icons::CHEVRON_LEFT, "Back to chats", t.muted, t).on_press(leave))
+        .child(room_tag);
+    if let Some(tag) = archived_tag { head = head.child(tag); }
+    head.child(el().grow(1.0)).children(actions)
 }
 
 pub fn body(s: &State) -> El {

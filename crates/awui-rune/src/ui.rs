@@ -609,7 +609,8 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
 // ------------------------------------------------------------- centre column
 
 fn centre(s: &State, layer: &mut Vec<El>) -> El {
-    let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty();
+    // A room view is never the start screen, even with no chat session open.
+    let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty() && !s.room_ui.view;
     let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center()
         .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| crate::code_ui::record_main_width(s, width));
     // A new tab opens the start screen over the chats already open: their strip stays so
