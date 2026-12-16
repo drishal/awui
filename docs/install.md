@@ -4,7 +4,7 @@
 
 The packaged product is the native Rust server **awui-serve**: the web bundle, harness extensions, and orchestration skills are embedded, and the native terminal client `awui-tui` is staged beside it (and embedded when packaging builds it). Take the tarball, AppImage, or `.deb` from the [releases page](https://github.com/drishal/awui/releases), or build it from a checkout.
 
-`./setup.sh` in a checkout asks, builds with the pinned toolchain, links `~/.local/bin/awui` to the native server, and enables the user service. If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which pulls, rebuilds, relinks, and restarts the service, asking first when chats are live. By hand:
+`./setup.sh` in a checkout asks, builds with the pinned toolchain, links `~/.local/bin/awui` to the native server, and enables the user service. If `awui` is already on your PATH it stops and points you at `./setup.sh --update`, which pulls, rebuilds, relinks, and restarts the service, asking first when chats are live; it also rebuilds `awui-rune` and relinks `~/.local/bin/awui-rune` when the desktop client is installed. By hand:
 
 ```bash
 git clone https://github.com/drishal/awui.git
