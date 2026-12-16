@@ -38,8 +38,18 @@ pub struct MentionState {
     pub prompts: Option<Vec<SavedPrompt>>,
     /// The `@` file listing, fetched from the workspace the open chat belongs to.
     pub files: Option<Vec<String>>,
-    /// When the listing was requested, for ignoring a stale answer.
+    /// The workspace `files` were read for, and the chat `commands` were read for: another chat
+    /// reads its own (a different harness has other commands, a different project other files).
     pub files_for: Option<String>,
+    pub commands_for: Option<String>,
+    /// The one listing being read off the UI thread, if any.
+    pub loading: Option<std::sync::mpsc::Receiver<Loaded>>,
+}
+
+/// A listing a worker read for the menu, with the chat or workspace it belongs to.
+pub enum Loaded {
+    Commands { chat: String, commands: Vec<SlashCommand> },
+    Files { workspace: String, files: Vec<String> },
 }
 
 /// What the draft's first word is asking the menu to be: the `/name` (slash), `$skill` (skill,
@@ -134,53 +144,67 @@ impl MenuItem {
     }
 }
 
-/// Load anything the current menu needs but has not fetched yet. Side effects only — reads
-/// through the live session when there is one, otherwise the menu stays whatever the fixture has.
-pub fn load_when_open(s: &mut State) {
-    let Some(kind) = menu_kind(s) else { return };
+/// Load anything the current menu needs but has not fetched yet, off the UI thread: the read was a
+/// blocking HTTP call joined here, which froze the window up to the client's timeout the first time
+/// `/` or `@` opened. Returns true when a listing arrived. Without a live session the menu stays what
+/// the fixture set.
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if let Some(rx) = s.mention.loading.as_ref() {
+        match rx.try_recv() {
+            Ok(loaded) => {
+                s.mention.loading = None;
+                match loaded {
+                    Loaded::Commands { chat, commands } => { s.mention.commands = Some(commands); s.mention.commands_for = Some(chat); }
+                    Loaded::Files { workspace, files } => { s.mention.files = Some(files); s.mention.files_for = Some(workspace); }
+                }
+                return true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => { tx.wake_after(std::time::Duration::from_millis(30)); return false; }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { s.mention.loading = None; }
+        }
+    }
+    let Some(kind) = menu_kind(s) else { return false };
+    let Some(session) = s.session.as_ref() else { return false };
+    let Some((client, workspace)) = session.file_client() else { return false };
+    let chat = session.chat_id.clone();
+    let (sent, rx) = std::sync::mpsc::channel();
     match kind {
         MenuKind::Slash | MenuKind::Skill => {
-            if s.mention.commands.is_some() { return; }
-            let commands = read_commands(s);
-            s.mention.commands = Some(commands);
+            // A listing with no source was set up front (a scene's fixture): it stands.
+            if s.mention.commands.is_some() && s.mention.commands_for.as_deref().is_none_or(|read_for| read_for == chat) { return false; }
+            s.mention.commands = None;
+            std::thread::spawn(move || {
+                let commands = match client.chat_commands(&chat) {
+                    Ok(value) => {
+                        let harness: Vec<SlashCommand> = value.get("commands").and_then(|c| c.as_array()).map(|list| list.iter().filter_map(|entry| serde_json::from_value::<SlashCommand>(entry.clone()).ok()).collect()).unwrap_or_default();
+                        commands::merge_commands(&harness, None)
+                    }
+                    Err(_) => commands::app_command_catalogue(),
+                };
+                let _ = sent.send(Loaded::Commands { chat, commands });
+            });
         }
         // The saved-prompt list is read by prompt_ui::poll's one outstanding request, which
-        // also feeds the manager; loading it here would block the frame on HTTP.
-        MenuKind::Prompt => {}
+        // also feeds the manager.
+        MenuKind::Prompt => return false,
         MenuKind::Mention => {
-            if s.mention.files.is_some() { return; }
-            let files = read_files(s);
-            s.mention.files = Some(files);
+            if s.mention.files.is_some() && s.mention.files_for.as_deref().is_none_or(|read_for| read_for == workspace) { return false; }
+            s.mention.files = None;
+            // The project-files listing is the one the file viewer keeps; reuse it when it is there.
+            if let Some(files) = s.project_files.clone() {
+                s.mention.files = Some(files);
+                s.mention.files_for = Some(workspace);
+                return true;
+            }
+            std::thread::spawn(move || {
+                let files = client.project_files(&workspace, "").ok().and_then(|value| value.get("files").and_then(|f| f.as_array()).map(|list| list.iter().take(400).filter_map(|entry| entry.as_str().map(str::to_string)).collect())).unwrap_or_default();
+                let _ = sent.send(Loaded::Files { workspace, files });
+            });
         }
     }
-}
-
-fn read_commands(s: &State) -> Vec<SlashCommand> {
-    let default = commands::app_command_catalogue();
-    let Some(session) = s.session.as_ref() else { return default };
-    // The session's file_client yields a cloneable handle that we can send to a worker.
-    let Some((client, _)) = session.file_client() else { return default };
-    let chat_id = session.chat_id.clone();
-    match std::thread::spawn(move || client.chat_commands(&chat_id)).join() {
-        Ok(Ok(value)) => {
-            let harness: Vec<SlashCommand> = value.get("commands").and_then(|c| c.as_array()).map(|list| list.iter().filter_map(|entry| serde_json::from_value::<SlashCommand>(entry.clone()).ok()).collect()).unwrap_or_default();
-            commands::merge_commands(&harness, None)
-        }
-        _ => default,
-    }
-}
-
-fn read_files(s: &State) -> Vec<String> {
-    // The project-files listing is the same one the file viewer uses; reuse what main.rs already keeps.
-    if let Some(files) = s.project_files.clone() { return files; }
-    let Some(session) = s.session.as_ref() else {
-        return vec!["src/main.rs".into(), "src/theme.rs".into(), "src/web/Composer.tsx".into(), "crates/awui-rune/src/main.rs".into()];
-    };
-    let Some((client, workspace)) = session.file_client() else { return Vec::new() };
-    match std::thread::spawn(move || client.project_files(&workspace, "")).join() {
-        Ok(Ok(value)) => value.get("files").and_then(|f| f.as_array()).map(|list| list.iter().take(400).filter_map(|entry| entry.as_str().map(str::to_string)).collect()).unwrap_or_default(),
-        _ => Vec::new(),
-    }
+    s.mention.loading = Some(rx);
+    tx.wake_after(std::time::Duration::from_millis(30));
+    false
 }
 
 /// Move the menu selection by `step`, wrapping (web: ArrowUp/ArrowDown), returns true if handled.
