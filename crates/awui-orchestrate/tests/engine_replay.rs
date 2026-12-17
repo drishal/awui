@@ -127,4 +127,3 @@ async fn final_report_includes_prior_thorough_item_not_only_a_numeric_answer() {
     assert!(first.returned_final_result());
     assert_eq!(first.text, engine.ledger.task(&id).unwrap().result.as_ref().unwrap().final_text);
 }
-fn host_unused() -> FakeHost { FakeHost::default() }

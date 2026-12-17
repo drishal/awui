@@ -9,16 +9,14 @@ pub struct FakeHost {
     pub prompts: Arc<Mutex<Vec<(ChatId, String)>>>,
     pub interrupts: Arc<Mutex<Vec<ChatId>>>,
     pub items: Arc<Mutex<HashMap<ChatId, Vec<ChildItem>>>>,
-    pub answers: Arc<Mutex<HashMap<ChatId, String>>>,
     pub settled: Arc<Mutex<HashMap<ChatId, watch::Sender<Option<ChildSettled>>>>>,
 }
 impl FakeHost {
     pub fn child(index: usize) -> ChatId { ChatId::parse(format!("child-{index:04}")).unwrap() }
-    pub fn prepare(&self, index: usize, items: Vec<ChildItem>) { self.items.lock().unwrap().insert(Self::child(index), items); }
 }
 impl ChatHost for FakeHost {
     fn spawn(&self, launch: ChildLaunch) -> HostFuture<'_, ChildHandle> {
-        let next = self.prompts.lock().unwrap().len() + 1;
+        let next = self.launches.lock().unwrap().len() + 1;
         let id = Self::child(next);
         assert_eq!(launch.harness_id.as_str(), "fake");
         self.launches.lock().unwrap().push(launch.clone());
@@ -35,7 +33,6 @@ impl ChatHost for FakeHost {
                 let items = items.entry(child.clone()).or_insert_with(Vec::new);
                 items.push(ChildItem::assistant("Thorough report before a final numeric item."));
                 items.push(ChildItem::assistant("23617"));
-                drop(items);
                 if let Some(subscription) = subscriptions.lock().unwrap().get(&child) { let _ = subscription.send(Some(ChildSettled::Done)); }
             }
             Ok(())
