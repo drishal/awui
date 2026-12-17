@@ -343,7 +343,7 @@ export function itemsToChatItems(items: Obj[]): ChatItem[] {
           out.push({
             kind: "tool", id: `t:${str(item.id) || `d${n++}`}`, name: "exec", args: boundText(source, 4000).text,
             status: item.success === false || (parsed.exitCode !== null && parsed.exitCode !== 0) ? "error" : statusOf(item.status),
-            output: parsed.output, truncated: outputText(output).length > 16_000 || source.length > 4000,
+            output: parsed.output, truncated: parsed.truncated || source.length > 4000,
             category: "command", summary: parsed.script.calls[0]?.summary ?? "Run a script", paths: parsed.script.calls[0]?.paths ?? [],
             toolKind: "script", script: parsed.script,
             ...(parsed.exitCode !== null ? { exitCode: parsed.exitCode } : {}), ...stamp,
@@ -435,7 +435,7 @@ export function itemsToChatItems(items: Obj[]): ChatItem[] {
           out.push({
             kind: "tool", id: `t:${str(item.id) || `x${n++}`}`, name: "exec", args: boundText(source, 4000).text,
             status: item.output === null || item.output === undefined ? "running" : parsed.exitCode !== null && parsed.exitCode !== 0 ? "error" : "done",
-            output: parsed.output, truncated: str(item.output).length > 16_000 || source.length > 4000,
+            output: parsed.output, truncated: parsed.truncated || source.length > 4000,
             category: "command", summary: parsed.script.calls[0]?.summary ?? "Run a script", paths: parsed.script.calls[0]?.paths ?? [],
             toolKind: "script", script: parsed.script,
             ...(parsed.exitCode !== null ? { exitCode: parsed.exitCode } : {}), ...stamp,

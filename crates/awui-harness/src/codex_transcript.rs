@@ -310,7 +310,7 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                     let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("d{n}") } else { id } }),
                         "name": "exec", "args": crate::chats::bound_text(&source, 4000).0,
                         "status": if item.get("success").and_then(Value::as_bool) == Some(false) || parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { status_of(item.get("status")) },
-                        "output": parsed.output, "truncated": source.encode_utf16().count() > 4000,
+                        "output": parsed.output, "truncated": parsed.truncated || source.encode_utf16().count() > 4000,
                         "category": "command", "summary": parsed.script["calls"][0]["summary"].as_str().unwrap_or("Run a script"),
                         "paths": parsed.script["calls"][0]["paths"].clone(), "toolKind": "script", "script": parsed.script });
                     if let Some(code) = parsed.exit_code { row["exitCode"] = json!(code); }
@@ -354,7 +354,7 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                     let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("x{n}") } else { id } }),
                         "name": "exec", "args": crate::chats::bound_text(&source, 4000).0,
                         "status": if item.get("output").is_none_or(Value::is_null) { "running" } else if parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { "done" },
-                        "output": parsed.output, "truncated": source.encode_utf16().count() > 4000,
+                        "output": parsed.output, "truncated": parsed.truncated || source.encode_utf16().count() > 4000,
                         "category": "command", "summary": parsed.script["calls"][0]["summary"].as_str().unwrap_or("Run a script"),
                         "paths": parsed.script["calls"][0]["paths"].clone(), "toolKind": "script", "script": parsed.script });
                     if let Some(code) = parsed.exit_code { row["exitCode"] = json!(code); }

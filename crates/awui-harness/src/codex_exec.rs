@@ -14,6 +14,7 @@ use crate::tool_kind::tool_category;
 pub struct ExecShape {
     pub script: Value,
     pub output: String,
+    pub truncated: bool,
     pub exit_code: Option<i64>,
     pub duration_ms: Option<i64>,
 }
@@ -210,9 +211,29 @@ pub fn output(output: &Value) -> ExecShape {
         }
     }
     let script = json!({"calls": []});
-    let output = rendered.join("\n").trim_start_matches('\n').to_string();
-    let output = crate::chats::bound_text(&output, 16_000).0;
-    ExecShape { script, output, exit_code, duration_ms }
+    let raw = rendered.join("\n").trim_start_matches('\n').to_string();
+    let truncated = raw.encode_utf16().count() > 16_000;
+    let output = if !truncated { raw.clone() } else {
+        let half = (16_000 - 40) / 2;
+        let mut head = String::new();
+        let mut used = 0;
+        for ch in raw.chars() {
+            if used + ch.len_utf16() > half { break; }
+            used += ch.len_utf16();
+            head.push(ch);
+        }
+        let mut tail = Vec::new();
+        let mut used = 0;
+        for ch in raw.chars().rev() {
+            if used + ch.len_utf16() > half { break; }
+            used += ch.len_utf16();
+            tail.push(ch);
+        }
+        tail.reverse();
+        let tail = tail.into_iter().collect::<String>();
+        format!("{head}\n…[{} chars omitted]…\n{tail}", raw.encode_utf16().count() - head.encode_utf16().count() - tail.encode_utf16().count())
+    };
+    ExecShape { script, output, truncated, exit_code, duration_ms }
 }
 
 pub fn shape(source: &str, output: &Value) -> ExecShape {
@@ -270,5 +291,12 @@ mod tests {
         assert_eq!(shapes.duration_ms, Some(5700));
         assert_eq!(shapes.script["calls"][0]["summary"], "git status -sb");
         assert_eq!(shapes.script["calls"][0]["durationMs"], 5700);
+    }
+
+    #[test]
+    fn an_oversized_result_keeps_its_truncation_marker() {
+        let parsed = output(&json!([{"type":"input_text","text":json!({"exit_code":0,"output":"x".repeat(17_000)}).to_string()}]));
+        assert!(parsed.truncated);
+        assert!(parsed.output.contains("chars omitted"));
     }
 }
