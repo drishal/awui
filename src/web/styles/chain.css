@@ -116,6 +116,19 @@
   animation: none;
 }
 
+.running-send-submenu > .running-send-handoffs > li > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.running-send-handoffs > li > button > .menu-choice-note {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .menu-choice-note {
   font-size: 11px;
   text-align: right;

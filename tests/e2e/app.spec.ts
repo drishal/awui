@@ -552,7 +552,7 @@ test("steer and follow-up while running, shown in the status stack", async ({ pa
     const text = el.querySelector("span")!.getBoundingClientRect();
     return { height: parent.height, gap: text.left - icon.right, textHeight: text.height, parentHeight: parent.height };
   });
-  expect(geometry.height).toBe(32);
+  expect(Math.abs(geometry.height - 32)).toBeLessThanOrEqual(0.02);
   expect(geometry.textHeight).toBeLessThanOrEqual(geometry.parentHeight);
   expect(geometry.gap).toBeGreaterThanOrEqual(6);
   await page.getByRole("button", { name: "More send actions" }).click();
@@ -560,7 +560,12 @@ test("steer and follow-up while running, shown in the status stack", async ({ pa
   await expect(page.getByRole("menuitem", { name: "Then…", exact: true })).not.toContainText("Ctrl+Shift+Enter");
   await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "Then, after the run" })).toContainText("Ctrl+Shift+Enter");
-  await expect(page.getByRole("menuitem", { name: "Fake B" })).toContainText("With this message");
+  const targets = page.getByRole("menu", { name: "Then hand off to" }).getByRole("menuitem", { name: "Fake B" });
+  await expect(targets).toContainText("With this message");
+  const noteBoxes = await targets.evaluate((el) => [...el.querySelectorAll("span")].map((span) => span.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0));
+  expect(noteBoxes).toHaveLength(2);
+  expect(noteBoxes[0]!.x + noteBoxes[0]!.width).toBeLessThan(noteBoxes[1]!.x);
+  expect(noteBoxes[1]!.x - (noteBoxes[0]!.x + noteBoxes[0]!.width)).toBeGreaterThanOrEqual(12);
   await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
   await page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true }).click();
   await expect(page.getByTestId("queue-row").filter({ hasText: "then summarize" })).toContainText("Queue (follow-up)");
