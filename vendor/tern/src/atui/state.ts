@@ -44,6 +44,7 @@ import { isBusy } from "../web/session-groups.js";
 import { collectChanges } from "../web/review.js";
 import { pinMoves } from "../shared/review.js";
 import { applyModelPrefs } from "../shared/model-prefs.js";
+import { effectiveFollowupMode } from "../shared/followup-mode.js";
 import { newsBetween, type News } from "./assist.js";
 import { imageModeFrom, imageProtocol, type ImageMode } from "./images.js";
 import { HANDOFF_TOO_LATE, handoffAnswered, handoffBusyFor, handoffFailureText, handoffRequestBody, handoffStopPath, handoffWritingTo, type HandoffOptions } from "../shared/handoff.js";
@@ -843,8 +844,7 @@ export function createAtui(server: Server, opts: AtuiOptions) {
       const c = chat() && chat()?.status !== "disposed" ? (chat() as ChatState) : await createChat();
       let mode: SendMode = "normal";
       if (isBusy(c.status)) {
-        if (c.status === "running" && c.capabilities.supportsSteer) mode = "steer";
-        else if (c.status === "running" && c.capabilities.supportsFollowUp) mode = "followUp";
+        if (c.status === "running") mode = effectiveFollowupMode(boot()?.ui.followupMode, c.capabilities);
         else throw new Error("The agent is busy; wait, or stop it with Esc Esc");
       }
       const prior = sendAttempt;

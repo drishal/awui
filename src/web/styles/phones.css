@@ -55,6 +55,16 @@ body {
     padding-inline: 9px;
   }
 
+  .composer-actions .running-send-primary {
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .running-send-label {
+    flex-basis: 100%;
+    text-align: right;
+  }
+
   .then-split .then-more {
     min-width: 44px;
   }

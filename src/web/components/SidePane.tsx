@@ -7,7 +7,7 @@
 // sessions to pick one from.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { plainTitle } from "../plain-title.js";
-import type { ChatSnapshot, HarnessStatus, ProjectSession, SessionsOverview, UsageLimits } from "../../shared/protocol.js";
+import type { ChatSnapshot, HarnessStatus, Bootstrap, ProjectSession, SessionsOverview, UsageLimits } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { projectScoped } from "../harness-policy.js";
 import { chatActions } from "../chat-actions.js";
@@ -88,6 +88,7 @@ export function SidePane({
   harnesses,
   maxChars,
   limits,
+  followupMode,
   main,
   draftRef,
   openSnapshot,
@@ -106,6 +107,7 @@ export function SidePane({
   harnesses: HarnessStatus[];
   maxChars: number;
   limits: UsageLimits | null;
+  followupMode?: Bootstrap["ui"]["followupMode"];
   main: { chatId: string | null; sessionId: string | null; snapshot: ChatSnapshot | null };
   /** Register the still-mounted side editor's bounded draft save handler. */
   draftRef: { current: (() => void) | null };
@@ -304,6 +306,7 @@ export function SidePane({
                 onConfigError={fail}
                 onHandoff={actions.handoff}
                 limits={limits}
+                followupMode={followupMode}
               />
             ) : null}
           </>

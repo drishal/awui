@@ -95,7 +95,8 @@ test("a queued follow-up leaves the queue and becomes the next prompt", async ({
   // The start screen is held, inert, until the chat draws; words typed before then are dropped, so wait for the chat.
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   await page.getByRole("textbox", { name: "Message" }).fill("then summarize");
-  await page.getByRole("button", { name: "Follow-up" }).click();
+  await page.getByRole("button", { name: "More send actions" }).click();
+  await page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true }).click();
   const row = page.getByTestId("queue-row").filter({ hasText: "then summarize" });
   await expect(row).toBeVisible();
   // The row leaves when the agent takes it, and the same words are the next prompt (the glide itself is motion, not tested).

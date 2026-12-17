@@ -13,7 +13,7 @@
 // section with a way back.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
-import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, HarnessInstanceSettings, HarnessLaunchSettings, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
+import type { AcpAgentPatch, AcpAgentProbe, AcpAgentSettings, AgentProfilePatch, AgentProfileSettings, Bootstrap, ChatWidth, Density, FollowupMode, HarnessInstanceSettings, HarnessLaunchSettings, HarnessStatus, NormalizerBackend, NormalizerProbe, NormalizerStatus, RestartSetting, ServerSettings, ServerSettingsValues, SettingsPatch, SidebarStyle, StatusPlace, ThemeChoice, ThemeList, ToolStyle, UiFont } from "../../shared/protocol.js";
 import { asHarnessId } from "../../shared/protocol.js";
 import { launchChanged, launchDraftOf, launchIssue, launchPatchOf, type LaunchDraft } from "../launch-draft.js";
 import { instanceLaunchDraft, instancesIssue } from "../instance-draft.js";
@@ -203,6 +203,7 @@ interface Draft {
   sidebarStyle: SidebarStyle;
   toolStyle: ToolStyle;
   statusPlace: StatusPlace;
+  followupMode: FollowupMode;
   font: UiFont;
   autocollapseSidebar: boolean;
   showStatusBar: boolean;
@@ -265,6 +266,7 @@ function draftOf(v: ServerSettingsValues): Draft {
     sidebarStyle: v.sidebarStyle ?? "separated",
     toolStyle: v.toolStyle ?? "cards",
     statusPlace: v.statusPlace ?? "auto",
+    followupMode: v.followupMode ?? "steer",
     font: v.font ?? "bundled",
     autocollapseSidebar: v.autocollapseSidebar,
     showStatusBar: v.showStatusBar,
@@ -328,6 +330,7 @@ function patchOf(d: Draft, v: ServerSettingsValues): SettingsPatch {
   // Automatic is the default: saved as no setting at all.
   const statusPlace = d.statusPlace === "auto" ? null : d.statusPlace;
   if (statusPlace !== v.statusPlace) p.statusPlace = statusPlace;
+  if (d.followupMode !== (v.followupMode ?? "steer")) p.followupMode = d.followupMode;
   // The bundled font is the default: saved as no setting at all.
   const font = d.font === "bundled" ? null : d.font;
   if (font !== v.font) p.font = font;
@@ -588,6 +591,7 @@ export function SettingsDialog({
         patch.sidebarStyle !== undefined ||
         patch.toolStyle !== undefined ||
         patch.statusPlace !== undefined ||
+        patch.followupMode !== undefined ||
         patch.font !== undefined ||
         patch.autocollapseSidebar !== undefined ||
         patch.showStatusBar !== undefined ||
@@ -602,6 +606,7 @@ export function SettingsDialog({
           sidebarStyle: next.values.sidebarStyle,
           toolStyle: next.values.toolStyle,
           statusPlace: next.values.statusPlace,
+          followupMode: next.values.followupMode ?? "steer",
           font: next.values.font,
           autocollapseSidebar: next.values.autocollapseSidebar,
           showStatusBar: next.values.showStatusBar,
@@ -1149,6 +1154,23 @@ export function SettingsDialog({
                       { value: "composer", label: "Composer", title: "Above the composer on every screen" },
                     ]}
                     onChange={(statusPlace) => update({ statusPlace })}
+                  />
+                </FormRow>
+                <FormRow
+                  row="followup"
+                  hidden={!shows("look", "followup")}
+                  label="While the agent is working, a sent message…"
+                  desc={draft.followupMode === "queue" ? "Wait until this run settles before sending it. The editable queue stays above the composer." : "Correct the active run. A harness that cannot steer queues instead; one that cannot queue steers."}
+                >
+                  <Segmented<FollowupMode>
+                    label="While the agent is working, a sent message"
+                    value={draft.followupMode}
+                    disabled={!editable}
+                    options={[
+                      { value: "steer", label: "Steer", title: "Correct the active run" },
+                      { value: "queue", label: "Queue", title: "Send after this run settles" },
+                    ]}
+                    onChange={(followupMode) => update({ followupMode })}
                   />
                 </FormRow>
                 <FormRow row="font" hidden={!shows("look", "font")} label="Font" desc={draft.font === "system" ? "This device's own system font, as other apps here use." : `${BUNDLED_FONT}, shipped with awui, so every device reads the same.`}>

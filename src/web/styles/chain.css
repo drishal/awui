@@ -1,6 +1,6 @@
 /* ---- the chain --------------------------------------------------------------------------- */
 
-/* "Then" and its arrow read as one split button. */
+/* The running send's primary and caret are two sibling pills, rather than the old four-pill row. */
 .then-split {
   position: relative;
   display: inline-flex;
@@ -17,6 +17,102 @@
   justify-content: center;
   padding: 0 8px;
   border-radius: 0 999px 999px 0;
+}
+
+/* A running send names Enter's actual action above the ordinary 32px control row.
+   The primary and its caret share the pill's hairline, like a selected picker pair. */
+.running-send,
+.running-send-choice,
+.running-send-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.running-send {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.running-send-label {
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.running-send-primary,
+.composer-actions .running-send-primary {
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.running-send-primary:hover:not(:disabled),
+.composer-actions .running-send-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.running-send-more .then-more {
+  border-radius: var(--r-control);
+}
+
+.menu-list.then-menu.running-send-menu {
+  width: min(360px, calc(100vw - 24px));
+  /* A fold can create a containing block narrower than the page. Float on the
+     viewport instead, keeping both edge gutters on narrow screens. */
+  position: fixed;
+  top: auto;
+  right: 12px;
+  bottom: 12px;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+
+@media (min-width: 601px) {
+  .menu-list.then-menu.running-send-menu {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+  }
+}
+
+.running-send-menu > li > button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.running-send-menu button kbd {
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
+.menu-list .running-send-submenu > .menu-list {
+  position: static;
+  min-width: 0;
+  box-shadow: none;
+  animation: none;
+}
+
+.running-send-submenu > span.muted {
+  display: block;
+  padding: 0 12px 4px;
+  font-size: 11px;
+}
+
+.running-send-submenu > .menu-list.running-send-handoffs {
+  position: static;
+  min-width: 0;
+  box-shadow: none;
+  animation: none;
+}
+
+.menu-choice-note {
+  font-size: 11px;
+  text-align: right;
 }
 
 /* Over the composer, opening upwards: below it is the edge of the window. */
