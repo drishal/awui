@@ -8,13 +8,13 @@
 // name: file-drop.ts), else offers to be added to the project first.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { type ChainStep, type ConfigPatch, type DelegatedTaskView, IMAGE_MIME_TYPES, type HarnessStatus, type ImageAttachment, type InteractionAnswer, MAX_IMAGES, MAX_PASTE_BYTES, type PasteAttachment, type QueueState, type SendMode, type SlashCommand, type UsageLimits } from "../../shared/protocol.js";
+import { type FollowupMode, type ChainStep, type ConfigPatch, type DelegatedTaskView, IMAGE_MIME_TYPES, type HarnessStatus, type ImageAttachment, type InteractionAnswer, MAX_IMAGES, MAX_PASTE_BYTES, type PasteAttachment, type QueueState, type SendMode, type SlashCommand, type UsageLimits } from "../../shared/protocol.js";
 import { api, errorText, idempotencyKey } from "../api.js";
 import type { ChatState } from "../chat-state.js";
 import { APP_COMMANDS, isSkill, mergeCommands, skillMenu, skillName, slashMenu } from "../commands.js";
 import { blanks, matchPrompts, nextBlank, promptGist } from "../prompt-blanks.js";
 import { managePrompts, useSavedPrompts } from "../saved-prompts.js";
-import { IconArrowUp, IconChevronDown, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconStop, IconTerminal, IconX, Spinner } from "../icons.js";
+import { IconArrowUp, IconImage, IconLink, IconPlan, IconPlus, IconSpark, IconScreen, IconStash, IconTerminal, IconX } from "../icons.js";
 import { draftImages, saveDraftImages } from "../draft-images.js";
 import { dataUrl, imageFiles, type PendingImage, pendingImage, prepareImage } from "../images.js";
 import { imageRef, type ImageRefRange } from "../draft-chips.js";
@@ -28,6 +28,7 @@ import { ApprovalFolded, ApprovalStack } from "./ApprovalStack.js";
 import { type FoldedRequest, foldRequest } from "../approval-fold.js";
 import { ChipEditor, type ChipEditorHandle } from "./ChipEditor.js";
 import { ComposerControls } from "./ComposerControls.js";
+import { RunningSendRow } from "./RunningSendRow.js";
 import { ContextRing } from "./ContextRing.js";
 import { StatusStack } from "./StatusStack.js";
 import { useAddImagesToDraft, useAddToDraft, useLinkedPrompt } from "../draft-bus.js";
@@ -55,6 +56,7 @@ import { chatJobs, FINISHED_SHOWN_MS, shownJobs } from "../jobs.js";
 import { buildTurns } from "../turns.js";
 import { buildComposerRecap, type ComposeRecap } from "../work-recap.js";
 import { isModKey } from "../shortcuts.js";
+import { effectiveFollowupMode } from "../../shared/followup-mode.js";
 import { Dot, dotted } from "./Dot.js";
 
 /** What glides when the phone's card folds or opens: the box, the + and the right-hand buttons. */
@@ -122,6 +124,7 @@ export function Composer({
   onDefaultChat,
   onNewChat,
   limits,
+  followupMode,
   draftTransfer,
   side = false,
   onOpenTask,
@@ -149,8 +152,9 @@ export function Composer({
   onDefaultChat?: (quiet?: boolean) => Promise<void>;
   /** Ctrl+Alt+Enter: once the message is sent, open a new chat. */
   onNewChat?: () => void;
-  /** The subscriptions' limits: where a stop on a usage limit learns when it resets. */
+  /** The run's default Enter/send behaviour; harness capabilities resolve its fallback. */
   limits?: UsageLimits | null;
+  followupMode?: FollowupMode | null;
   /** The mounted destination uses this to publish its current draft for explicit swap. */
   draftTransfer?: React.MutableRefObject<(() => void) | null>;
   side?: boolean;
@@ -507,8 +511,6 @@ export function Composer({
       return false;
     }
   };
-  const [thenMenu, setThenMenu] = useState(false);
-  const { render: showThen, leaving: thenLeaving } = useLeave(thenMenu);
   // The harness the last handoff went to, so the button can say what it now does: "Then" alone does not
   // tell you that it continues this message in another agent once the run ends.
   const [thenTarget, setThenTarget] = useState<string | null>(null);
@@ -520,7 +522,6 @@ export function Composer({
     if (await setChain([...chat.chain, step])) {
       // Only what went into the step: anything typed while it was on its way stays.
       setText((current) => (current.trim() === draft ? "" : current));
-      setThenMenu(false);
       if (harness) setThenTarget(harness);
     }
   };
@@ -778,7 +779,7 @@ export function Composer({
       return;
     }
     if (!busy) { if (imageOnlyText) void submit("normal"); }
-    else if (caps.supportsSteer && running && imageOnlyText) void submit("steer");
+    else if (running && imageOnlyText) void submit(effectiveFollowupMode(followupMode, caps));
   };
 
   const empty = !imageOnlyText;
@@ -1467,67 +1468,20 @@ export function Composer({
               ) : null}
               <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text, images: images.length }} canCompact={caps.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} />
               {busy ? (
-                <>
-                  {/* Steer and Follow-up are one thing in two tenses — into this run, or the next — so they are
-                      one segmented pair instead of two more pills in the row beside Then and Stop. */}
-                  {caps.supportsSteer || caps.supportsFollowUp ? (
-                    <span className="steer-split">
-                      {caps.supportsSteer ? (
-                        <button type="button" className="pill-btn" disabled={empty || sending || !running || tooLong} onClick={() => void submit("steer")}>
-                          Steer
-                        </button>
-                      ) : null}
-                      {caps.supportsFollowUp ? (
-                        <button type="button" className="pill-btn" disabled={empty || sending || !running || tooLong} onClick={() => void submit("followUp")}>
-                          Follow-up
-                        </button>
-                      ) : null}
-                    </span>
-                  ) : null}
-                  {!caps.supportsSteer ? (
-                    <button type="button" className="pill-btn" disabled={empty || sending || stopping || tooLong} onClick={() => void submit("stopAndSend")}>
-                      Stop and send
-                    </button>
-                  ) : null}
-                  <span className="then-split">
-                    <button
-                      type="button"
-                      className="pill-btn then-btn"
-                      disabled={empty || tooLong}
-                      title={thenTarget ? `Send this once the run is over, then hand it to ${name(thenTarget)} — even with this page closed (Ctrl+Shift+Enter)` : "Send this once the run is over, even with this page closed (Ctrl+Shift+Enter)"}
-                      onClick={() => void addThen()}
-                    >
-                      {thenTarget ? `Then → ${name(thenTarget)}` : "Then"}
-                    </button>
-                    <button type="button" className="pill-btn then-more" aria-label="Then hand off to…" aria-expanded={thenMenu} onClick={() => setThenMenu((v) => !v)}>
-                      <IconChevronDown size={12} />
-                    </button>
-                    {showThen ? (
-                      <>
-                        <div className="menu-backdrop" onClick={() => setThenMenu(false)} aria-hidden="true" />
-                        <ul className={`menu-list then-menu${thenLeaving ? " is-leaving" : ""}`} role="menu" aria-label="Then hand off to" onKeyDown={(e) => e.key === "Escape" && setThenMenu(false)}>
-                          <li className="then-menu-head muted" role="none">
-                            Once the run is over, hand off to…
-                          </li>
-                          {/* A read-only surface cannot host a handoff (the server's orchestration refusal says the same). */}
-                          {harnesses
-                            .filter((h) => h.available && h.id !== chat.harnessId && !h.capabilities.readOnlyHarness)
-                            .map((h, i) => (
-                              <li key={h.id} role="none">
-                                <button type="button" role="menuitem" autoFocus={i === 0} onClick={() => void addThen(h.id)}>
-                                  {h.displayName}
-                                  {text.trim() ? <span className="muted"> with this message</span> : null}
-                                </button>
-                              </li>
-                            ))}
-                        </ul>
-                      </>
-                    ) : null}
-                  </span>
-                  <button type="button" className="round-btn is-stop" onClick={onStop} disabled={stopping} aria-label="Stop the agent">
-                    {stopping ? <Spinner size={14} /> : <IconStop size={14} />}
-                  </button>
-                </>
+                <RunningSendRow
+                  preference={followupMode}
+                  steer={caps.supportsSteer}
+                  followUp={caps.supportsFollowUp}
+                  stopping={stopping}
+                  sending={sending}
+                  disabled={empty || tooLong}
+                  currentHarness={chat.harnessId}
+                  lastHandoff={thenTarget}
+                  harnesses={harnesses}
+                  onSubmit={(mode) => void submit(mode)}
+                  onThen={(harness) => void addThen(harness)}
+                  onStop={onStop}
+                />
               ) : (
                 <button type="button" className="round-btn" aria-label="Send" disabled={empty || sending || closed || tooLong} onClick={() => void submit("normal")}>
                   <IconArrowUp size={16} />

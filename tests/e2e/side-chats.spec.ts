@@ -107,7 +107,7 @@ test("a /btw typed while the parent runs is a side question, never a steer", asy
   // A long run, so the composer offers Steer rather than Send.
   await send(page, "slow turn");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
-  await command(page, "/btw why the slow turn?", "Steer");
+  await command(page, "/btw why the slow turn?", "Steer now");
   await expect(sidePane(page)).toBeVisible();
   await expect(sidePane(page).getByRole("heading", { name: "why the slow turn?" })).toBeVisible();
   // The side route was called and no message carried the command into the parent.

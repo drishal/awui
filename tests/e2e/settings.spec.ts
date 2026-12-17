@@ -538,6 +538,46 @@ test.describe("shared look in config.yml", () => {
     await expect(page.locator("html")).not.toHaveAttribute("data-tool-style", "lines");
   });
 
+  test("the sent-message setting and caret keep every running send override", async ({ page }) => {
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    await page.goto(`${base}/`);
+    await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await openSection(settings, "Appearance");
+    const choice = settings.getByRole("group", { name: "While the agent is working, a sent message" });
+    await choice.getByRole("button", { name: "Queue", exact: true }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).toContain("followup_mode: queue");
+    await settings.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).first().click();
+    const box = page.getByRole("textbox", { name: "Message" });
+    await box.fill("slow work");
+    await box.press("Enter");
+    await expect(page.getByTestId("chat-status")).toHaveText("Working");
+    await box.fill("held until settled");
+    await expect(page.getByRole("button", { name: "Queue (follow-up)", exact: true })).toBeVisible();
+    await box.press("Enter");
+    await expect(page.getByTestId("queue-row")).toContainText("held until settled");
+    await box.fill("correct this run");
+    await page.getByRole("button", { name: "More send actions" }).click();
+    await expect(page.getByRole("menuitem", { name: "Steer now", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Stop and send", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Then…", exact: false })).toContainText("Ctrl+Shift+Enter");
+    await page.getByRole("menuitem", { name: "Steer now", exact: true }).click();
+    await expect(page.getByTestId("queue-row")).toContainText("Steer now");
+    await expect(page.getByTestId("user-prompt")).toHaveText(["slow work", "correct this run", "held until settled"], { timeout: 20_000 });
+
+    // The inverse puts the key and its config value back to Steer without a session restart.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await choice.getByRole("button", { name: "Steer", exact: true }).click();
+    await settings.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
+    expect(readFileSync(configFile, "utf8")).toContain("followup_mode: steer");
+  });
+
   test("status_place moves the composer's pills into the context panel on a desk, and back", async ({ page }) => {
     const { base, configFile } = ctx as NonNullable<typeof ctx>;
     const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");

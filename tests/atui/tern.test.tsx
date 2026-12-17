@@ -3,7 +3,7 @@
 // the document the frames build. Driven by the bytes a pty would carry.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRoot } from "solid-js";
@@ -316,17 +316,35 @@ describe("awui tern", () => {
     expect(tern.errors).toEqual([]);
   });
 
-  it("draws a steer the agent took mid-run as an ordinary prompt bubble, as the web UI does", async () => {
-    client = await start();
-    const { tern, app, until } = client;
-    tern.type("slow please\r");
-    await until(() => app.chat()?.status === "running", "the run to start");
+  it("honours the Queue setting on Enter and still draws a steer as an ordinary prompt bubble", async () => {
+    const file = path.join(server.configDir, "config.yml");
+    const saved = existsSync(file) ? readFileSync(file, "utf8") : null;
+    writeFileSync(file, "followup_mode: queue\n");
+    try {
+      client = await start();
+      let { tern, app, until } = client;
+      tern.type("slow please\r");
+      await until(() => app.chat()?.status === "running", "the run to start");
+      tern.type("keep it queued\r");
+      await until(() => app.chat()?.queue.followUp.includes("keep it queued"), "the queue setting to apply");
+      await until(() => app.chat()?.status === "idle", "the queued turn to settle");
+      await client.quit();
+      client = null;
+      writeFileSync(file, "followup_mode: steer\n");
+      client = await start();
+      ({ tern, app, until } = client);
+    tern.type("slow again\r");
+    await until(() => app.chat()?.status === "running", "the second run to start");
     tern.type("keep it short\r");
     await until(() => app.chat()?.status === "idle" && tern.text("main").includes("keep it short"), "the steer to land");
     expect(app.chat()?.items.find((item) => item.kind === "user" && item.text === "keep it short")).toMatchObject({ interjected: true });
     expect(tern.find("rule", "main").some((n) => n.p.label === "while it ran")).toBe(false);
     expect(tern.find("text", "main").some((n) => n.p.role === "awui.prompt" && n.p.text === "keep it short")).toBe(true);
-    expect(tern.errors).toEqual([]);
+      expect(tern.errors).toEqual([]);
+    } finally {
+      if (saved !== null) writeFileSync(file, saved);
+      else writeFileSync(file, "");
+    }
   });
 
   it("draws a background job's widget as a native job card", async () => {

@@ -3305,6 +3305,7 @@ export function App() {
                     onNewChat={() => void newChat(chat.workspace, { newTab: true })}
                     onDefaultChat={(quiet) => newDefaultChat(quiet)}
                     limits={limits}
+                    followupMode={boot.ui.followupMode}
                   />
                 </div>
               </div>
@@ -3367,6 +3368,7 @@ export function App() {
                   onCancelTask={(task) => void cancelDelegated(task)}
                   onReview={() => setReviewOpen(true)}
                   limits={limits}
+                  followupMode={boot.ui.followupMode}
                 />
                 </PageActionProvider>
               </>
@@ -3445,6 +3447,7 @@ export function App() {
               harnesses={offered}
               maxChars={boot.limits.maxMessageChars}
               limits={limits}
+              followupMode={boot.ui.followupMode}
               main={{ chatId: chat?.chatId ?? null, sessionId: chat?.sessionId ?? null, snapshot: chat }}
               openSnapshot={async (s) => {
                 const target = overview.workspaces.find((w) => w.id === s.workspaceId);

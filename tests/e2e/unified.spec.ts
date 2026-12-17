@@ -451,7 +451,9 @@ test("Then queues a message on the server for after the run, and a stop pauses t
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   await box(page).fill("the second, by itself");
-  await page.getByRole("button", { name: "Then", exact: true }).click();
+  await page.getByRole("button", { name: "More send actions" }).click();
+  await page.getByRole("menuitem", { name: "Then…", exact: false }).click();
+  await page.getByRole("menuitem", { name: "Then, after the run", exact: false }).click();
   await expectDraft(box(page)).toBe("");
   const chain = page.getByTestId("chain");
   await expect(chain.getByTestId("chain-row")).toHaveText([/Then\s*the second, by itself/]);

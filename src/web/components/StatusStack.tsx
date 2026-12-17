@@ -161,7 +161,7 @@ export function StatusStack({
   // keeps a row of its own (status-stack.css). The folded chip's idle fade is the desk's alone, too.
   const fine = useMediaQuery("(hover: hover) and (pointer: fine)");
   useEffect(() => setHidden(load<boolean>(key, false)), [key]);
-  const queued = [...queue.steering.map((t, i) => ({ t, k: "Steering", i })), ...queue.followUp.map((t, i) => ({ t, k: "Follow-up", i }))];
+  const queued = [...queue.steering.map((t, i) => ({ t, k: "Steer now", i })), ...queue.followUp.map((t, i) => ({ t, k: "Queue (follow-up)", i }))];
   const [editing, setEditing] = useState<{ k: string; i: number; original: string; draft: string } | null>(null);
   const [lost, setLost] = useState(false);
   // Where each queued row is, and which messages the user took out, so one that left because it ran
@@ -191,7 +191,7 @@ export function StatusStack({
   });
   /** The queue with this message changed (or, with null, removed), from the queue as it is now. */
   const change = async (k: string, i: number, original: string, next: string | null) => {
-    const field = k === "Steering" ? "steering" : "followUp";
+    const field = k === "Steer now" ? "steering" : "followUp";
     taken.current.add(original);
     const list = queue[field];
     const at = list[i] === original ? i : list.indexOf(original);
@@ -208,7 +208,7 @@ export function StatusStack({
   // The message being edited ran (or was removed elsewhere): the edit moves to the composer.
   useEffect(() => {
     if (!editing) return;
-    const list = editing.k === "Steering" ? queue.steering : queue.followUp;
+    const list = editing.k === "Steer now" ? queue.steering : queue.followUp;
     if (list.includes(editing.original)) return;
     if (editing.draft.trim() && editing.draft !== editing.original) {
       addToDraft(editing.draft);
@@ -410,8 +410,8 @@ export function StatusStack({
                 const open = editing && editing.k === q.k && editing.i === q.i ? editing : null;
                 return (
                   <li key={`${q.k}${q.i}`} className={`stack-row${open ? " is-editing" : ""}`} data-testid="queue-row">
-                    <span className="stack-icon">{q.k === "Steering" ? <IconSteer size={13} /> : <IconQueue size={13} />}</span>
-                    <span className="stack-kind">{q.k}</span>
+                    <span className="stack-icon">{q.k === "Steer now" ? <IconSteer size={13} /> : <IconQueue size={13} />}</span>
+                    <span className="stack-kind" title={q.k}>{q.k}</span>
                     {open ? (
                       <textarea
                         className="stack-edit"
@@ -433,7 +433,7 @@ export function StatusStack({
                     ) : (
                       <span className="stack-text">{q.t}</span>
                     )}
-                    {onEditQueue && !open && !(readOnlySteering && q.k === "Steering") ? (
+                    {onEditQueue && !open && !(readOnlySteering && q.k === "Steer now") ? (
                       <span className="stack-actions">
                         <button type="button" className="icon-btn" aria-label={`Edit the queued ${q.k.toLowerCase()}`} onClick={() => setEditing({ k: q.k, i: q.i, original: q.t, draft: q.t })}>
                           <IconEdit size={12} />
@@ -470,7 +470,7 @@ export function StatusStack({
                 {chain.map((step, n) => (
                   <li key={step.id} className="stack-row chain-row" data-testid="chain-row">
                     <span className="stack-icon">{step.kind === "send" ? <IconQueue size={13} /> : <IconSwap size={13} />}</span>
-                    <span className="stack-kind">{n === 0 ? "Then" : "and then"}</span>
+                    <span className="stack-kind">{n === 0 ? "Then, after the run" : "and then"}</span>
                     <span className="stack-text">{step.kind === "send" ? step.text : `Hand off to ${harnessName(step.harness)}${step.prompt?.trim() ? `: ${step.prompt}` : ""}`}</span>
                     {onChain ? (
                       <span className="stack-actions">
