@@ -736,9 +736,11 @@ mod native_interaction_tests {
         rt.click_by_role("button", "Close B");
         assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:alpha");
         assert!(rt.state.tab_lifecycle.has_closed_tab());
-        rt.click("tab-overflow");
-        rt.frame(0.0);
-        rt.click_by_role("menuitem", "Reopen closed tab");
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:alpha");
+        assert!(rt.state.tab_lifecycle.has_closed_tab());
+        // The tabs themselves still fit: history does not create a phantom overflow chevron.
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("tab-overflow")));
+        rt.update(|s, _tx| s.reopen_closed_tab());
         assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake-b:beta");
         assert_eq!(rt.state.session.as_ref().unwrap().value["workspace"]["id"], "ws-b");
         assert!(!rt.state.tab_lifecycle.has_closed_tab());
