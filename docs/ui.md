@@ -611,8 +611,8 @@ keyframes and transitions at the same timestamps (`crates/awui-rune/src/motion_p
 `job_ui.rs`, `context_sweep.rs`, `tests.rs`); each matches within 0.01 px and 0.001 opacity unless listed here. The
 remaining differences, all known:
 
-- **Pop clip.** The web's `pop-down`/`pop-up` uncovers a menu through a clip that runs 24 px past the box; Rune's menu
-  carries the 6 px settle and the fade but no clip.
+- **Pop clip.** The web's `pop-down`/`pop-up` uncovers a menu through a clip that runs 24 px past the box, so its shadow
+  shows from the first frame; Rune's clip stops at the box's own edge.
 - **Sibling menu glide.** The web glides a menu across to a sibling trigger over 260 ms; Rune closes one and opens the other.
 - **Tab underline.** The web's sliding indicator leads and lags across tabs; Rune's underline moves at once.
 - **Presence phase.** A Rune transition's clock starts at the commit that handled the input, one frame before the
