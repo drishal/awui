@@ -101,6 +101,18 @@ pub fn add_then(s: &mut State) {
     }
 }
 
+/// A queued hand-off takes the rest of the chain with it once the current run settles.
+pub fn add_handoff(s: &mut State, harness: &str) {
+    let draft = s.draft.text.trim().to_string();
+    let mut next = steps(s);
+    next.push(ChainStep::Handoff { id: String::new(), harness: harness.to_string(), prompt: (!draft.is_empty()).then_some(draft.clone()) });
+    if set_chain(s, &next, false) && s.draft.text.trim() == draft {
+        s.draft = rune::TextEdit::new("");
+        s.draft.focused = true;
+        s.composer.last_handoff = Some(harness.to_string());
+    }
+}
+
 /// Remove one step from the chain, by its server id.
 pub fn remove_step(s: &mut State, id: &str) {
     let next: Vec<ChainStep> = steps(s).into_iter().filter(|step| step.id() != id).collect();
@@ -271,7 +283,9 @@ mod tests {
         })));
         s.harnesses = vec![serde_json::from_value(serde_json::json!({
             "id": "claude", "displayName": "Claude Code", "available": true, "capabilities": {}, "accent": "#d97757"
-        })).expect("a harness status")];
+        })).expect("a harness status"), serde_json::from_value(serde_json::json!({
+            "id": "fake-b", "displayName": "Fake B", "available": true, "capabilities": {}, "accent": "#d97757"
+        })).expect("a second harness status")];
         s.apply_session();
         s.working = true;
         s
@@ -317,6 +331,27 @@ mod tests {
         rt.click("chain-clear");
         rt.frame(0.0);
         assert_eq!(put_body(&rx), serde_json::json!({"steps":[]}));
+    }
+
+    #[test]
+    fn the_running_menu_chooses_a_chain_and_a_handoff() {
+        let (base, rx) = serve_chain();
+        let mut s = chain_state(&base);
+        s.composer.send_menu = true;
+        s.draft = rune::TextEdit::new("hand this message over once this run is finished");
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("running-send-menu")));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("send-action-steer")));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("send-action-stop-send")));
+        rt.click("send-action-then");
+        rt.frame(0.0);
+        assert!(rt.state.composer.then_menu);
+        rt.click("send-handoff-fake-b");
+        rt.frame(0.0);
+        let handoff = put_body(&rx);
+        assert!(handoff["steps"].as_array().expect("steps").iter().any(|step| step["kind"] == "handoff" && step["harness"] == "fake-b"), "{handoff}");
+        assert_eq!(rt.state.composer.last_handoff.as_deref(), Some("fake-b"));
     }
 
     #[test]

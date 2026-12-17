@@ -12,6 +12,7 @@ mod request_ui;
 mod composer_images;
 mod composer_keys;
 mod composer_send;
+mod running_send_menu;
 mod composer_ui;
 mod picker_ui;
 mod start_extras_ui;
@@ -543,6 +544,8 @@ struct State {
     pub window_focused: bool,
     /// config.yml's `status_place` (the bootstrap's `ui.statusPlace`, then whatever Settings saves): where the status stack sits.
     pub status_place: awui_api::StatusPlace,
+    /// What Enter and the running send do while the agent works (else Steer).
+    pub followup_mode: Option<awui_api::FollowupMode>,
     /// config.yml's `breakdown:` globs (the bootstrap's `breakdown`), for the race card's pile chip; `None` until read uses awui-view's defaults.
     pub breakdown_rules: Option<awui_view::breakdown::BreakdownRules>,
     /// The open chat on a real server: its record, its stream and its sends (`--live`).
@@ -1086,6 +1089,7 @@ impl State {
             tray_acts: None,
             window_focused: true,
             status_place: awui_api::StatusPlace::Auto,
+            followup_mode: None,
             breakdown_rules: None,
             progress: 0.12,
             progress_up: true,
@@ -2137,11 +2141,13 @@ impl State {
 
     /// Open one popover and close the others; opening the open one closes it.
     fn pop(&mut self, which: u8) {
-        let was = [self.menu_open, self.effort_open, self.perm_open, self.more_open];
+        let was = [self.menu_open, self.effort_open, self.perm_open, self.more_open, self.composer.send_menu];
         self.menu_open = which == 0 && !was[0];
         self.effort_open = which == 1 && !was[1];
         self.perm_open = which == 2 && !was[2];
         self.more_open = which == 3 && !was[3];
+        self.composer.send_menu = which == 4 && !was[4];
+        self.composer.then_menu = false;
         // The popover opens with its bead at rest on the chat's own stop, as the web's slider mounts on its value:
         // the start picker's footer may have left it on another track's width and stop count.
         if self.effort_open {
@@ -2167,6 +2173,8 @@ impl State {
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
         self.more_open = false;
+        self.composer.send_menu = false;
+        self.composer.then_menu = false;
         self.rail_peek = None;
         self.remote.target_menu = false;
         self.dashboard.filter_menu = None;
@@ -2178,7 +2186,7 @@ impl State {
 
     /// Whether any popover is open, so a press outside it can close it (the web's menus close on an outside press).
     fn any_pop(&self) -> bool {
-        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.rail_peek.is_some() || self.picker.is_some() || self.appearance.theme_menu || self.dashboard.filter_menu.is_some()
+        self.menu_open || self.effort_open || self.perm_open || self.more_open || self.composer.send_menu || self.rail_peek.is_some() || self.picker.is_some() || self.appearance.theme_menu || self.dashboard.filter_menu.is_some()
             || self.nav.harness_menu
             || self.nav.view_menu
             || self.nav.unified_options
@@ -2620,6 +2628,11 @@ impl State {
             Some(s) => s.capability("supportsFollowUp"),
             None => self.fixture_steer,
         }
+    }
+
+    /// The setting narrowed by the harness's declared capabilities (shared/followup-mode.ts).
+    pub(crate) fn effective_followup(&self) -> composer_send::SendMode {
+        composer_send::effective_followup(self.followup_mode.as_ref(), self.supports_steer(), self.supports_follow_up())
     }
 
     /// Send the draft with the given mode. Driven by the three buttons (and Enter, which is Normal
@@ -3967,6 +3980,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                                 if let Some(draft) = s.settings.draft.as_mut() {
                                     draft.saved(server, None);
                                     s.status_place = draft.values.status_place.clone().unwrap_or(awui_api::StatusPlace::Auto);
+                                    s.followup_mode = draft.values.followup_mode.clone();
                                     s.settings.restart_note = draft.view().restart_message();
                                     if DESKTOP.load(Ordering::Relaxed) {
                                         desktop::KEEP_RUNNING.store(draft.values.desktop_background, Ordering::Relaxed);
@@ -6008,6 +6022,50 @@ fn main() {
                 s.draft.focused = true;
                 s.composer.refs = vec![awui_view::draft_chips::ImageRefRange { id: 1, start: 38, length: 10 }, awui_view::draft_chips::ImageRefRange { id: 2, start: 53, length: 10 }];
             }),
+            ("composer-send-queue", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.working = true;
+                s.fixture_steer = true;
+                s.followup_mode = Some(awui_api::FollowupMode::Queue);
+                s.draft = rune::TextEdit::new("queue this work, then stop only when it is the right move");
+                s.draft.focused = true;
+            }),
+            ("composer-send-menu", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.working = true;
+                s.fixture_steer = true;
+                s.composer.send_menu = true;
+                s.draft = rune::TextEdit::new("still want this done after the run");
+                s.draft.focused = true;
+            }),
+            ("composer-handoff-menu", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.working = true;
+                s.fixture_steer = true;
+                s.composer.send_menu = true;
+                s.composer.then_menu = true;
+                s.harnesses = vec![serde_json::from_value(serde_json::json!({"id":"fake-b","displayName":"Fake B","available":true,"capabilities":{},"accent":"#d97757"})).expect("the harness choice")];
+                s.draft = rune::TextEdit::new("still want this done after the run");
+                s.draft.focused = true;
+            }),
+            ("composer-send-queue-light", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.working = true;
+                s.fixture_steer = true;
+                s.followup_mode = Some(awui_api::FollowupMode::Queue);
+                s.set_scheme(true);
+                s.draft = rune::TextEdit::new("queue this work, then stop only when it is the right move");
+                s.draft.focused = true;
+            }),
+            ("composer-send-menu-base16", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.working = true;
+                s.fixture_steer = true;
+                s.composer.send_menu = true;
+                base16_ocean(s);
+                s.draft = rune::TextEdit::new("still want this done after the run");
+                s.draft.focused = true;
+            }),
             ("composer-images", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.composer.images.push(make_demo_image(1.0));
@@ -6492,6 +6550,7 @@ fn main() {
                 s.appearance.server_version = "0.0.3".into();
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
+                s.settings.section = 1;
             }),
             ("usage", |s| s.open_usage()),
             ("dashboard", |s| { s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; }),
@@ -7144,6 +7203,7 @@ fn start_state() -> State {
                     s.appearance.server_version = boot.version.clone();
                     s.harnesses = boot.harnesses.clone();
                     s.status_place = boot.extra.get("ui").and_then(|ui| ui.get("statusPlace")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::StatusPlace>>(v).ok()).flatten().unwrap_or(s.status_place);
+                    s.followup_mode = boot.extra.get("ui").and_then(|ui| ui.get("followupMode")).cloned().and_then(|v| serde_json::from_value::<Option<awui_api::FollowupMode>>(v).ok()).flatten().or(s.followup_mode.take());
                     if let Some(rules) = boot.extra.get("breakdown").and_then(|v| serde_json::from_value(v.clone()).ok()) { s.breakdown_rules = Some(rules); }
                     let saved = s.prefs.value(session_nav::HARNESS_KEY).as_str().or_else(|| boot.start_harness.as_deref()).unwrap_or("");
                     if let Some(harness) = boot.harnesses.iter().find(|h| h.id == saved && h.enabled != Some(false)).or_else(|| boot.harnesses.first()) { s.nav.harness = harness.id.clone(); }

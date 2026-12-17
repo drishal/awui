@@ -151,6 +151,32 @@ fn chat_send_has_blocked_ready_stop_stopping_and_focus_states() {
 }
 
 #[test]
+fn the_running_row_obeys_the_setting_and_keeps_stop_separate() {
+    let mut rt = chat_runtime(chat_state());
+    settle(&mut rt);
+    rt.update(|s, _| {
+        s.working = true;
+        s.followup_mode = Some(awui_api::FollowupMode::Queue);
+        s.draft = rune::TextEdit::new("Later");
+        s.session.as_mut().unwrap().value["capabilities"] = serde_json::json!({"supportsSteer":true,"supportsFollowUp":true});
+    });
+    settle(&mut rt);
+    assert_eq!(el(&rt, "seg-running-send").label.as_deref(), Some("Queue (follow-up)"));
+    assert_eq!(el(&rt, "composer-send").label.as_deref(), Some("Stop the agent"));
+    assert_eq!(el(&rt, "seg-send-more").label.as_deref(), Some("More send actions"));
+    rt.update(|s, _| { s.followup_mode = None; s.session.as_mut().unwrap().value["capabilities"]["supportsSteer"] = serde_json::json!(false); });
+    settle(&mut rt);
+    assert_eq!(el(&rt, "seg-running-send").label.as_deref(), Some("Queue (follow-up)"));
+    rt.update(|s, _| { s.session.as_mut().unwrap().value["capabilities"]["supportsSteer"] = serde_json::json!(true); });
+    assert!(rt.state.supports_steer());
+    settle(&mut rt);
+    assert_eq!(el(&rt, "seg-running-send").label.as_deref(), Some("Steer now"));
+    rt.update(|s, _| { s.session.as_mut().unwrap().value["capabilities"]["supportsFollowUp"] = serde_json::json!(false); });
+    settle(&mut rt);
+    assert_eq!(el(&rt, "seg-running-send").label.as_deref(), Some("Steer now"));
+}
+
+#[test]
 fn focused_composer_shadow_is_the_float_pair_in_light_and_dark() {
     for light in [false, true] {
         let mut s = chat_state();

@@ -1,7 +1,7 @@
 //! Rune's server-backed Appearance section and its window-level appearance state.
 //! Edits stay in the shared Settings draft until Save. Accepted values repaint the window,
 //! resize only conversation text, and feed the real sidebar, process, composer and density paths.
-use awui_client::{ChatWidth, Density, ServerTheme, SidebarStyle, StatusPlace, ThemeChoice, ToolStyle, UiFont};
+use awui_client::{ChatWidth, Density, FollowupMode, ServerTheme, SidebarStyle, StatusPlace, ThemeChoice, ToolStyle, UiFont};
 use rune::{El, TextStyle, el, row, text};
 use rune_kit::{Select, SelectOption};
 use crate::{State, theme};
@@ -182,6 +182,7 @@ pub(crate) fn rows(s: &State) -> Vec<crate::settings_ui::SettingRow> {
         segmented_row(s, "sidebar", "Sidebar", sidebar_hint.into(), &["Separated", "Compact"], usize::from(matches!(values.sidebar_style, Some(SidebarStyle::Compact))), |s, i| crate::settings_ui::edit(s, |draft| draft.values.sidebar_style = (i == 1).then_some(SidebarStyle::Compact))),
         segmented_row(s, "tools", "Tool calls", tool_hint.into(), &["Cards", "Lines", "Zen"], match values.tool_style.as_ref().unwrap_or(&ToolStyle::Cards) { ToolStyle::Cards => 0, ToolStyle::Lines => 1, ToolStyle::Zen => 2, ToolStyle::Other(_) => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.tool_style = match i { 1 => Some(ToolStyle::Lines), 2 => Some(ToolStyle::Zen), _ => None })),
         segmented_row(s, "status", "Status indicators", match values.status_place { Some(StatusPlace::Panel) => "Git, direnv, the queue, todos and jobs sit in the context panel on every screen; its button counts them while it is shut.", Some(StatusPlace::Composer) => "Git, direnv, the queue, todos and jobs sit above the composer on every screen, phones too.", _ => "Above the composer on a desk; in the context panel's sheet on a phone, where they would cost the conversation its height." }.into(), &["Automatic", "Context panel", "Composer"], match values.status_place { Some(StatusPlace::Panel) => 1, Some(StatusPlace::Composer) => 2, _ => 0 }, |s, i| crate::settings_ui::edit(s, |draft| draft.values.status_place = match i { 1 => Some(StatusPlace::Panel), 2 => Some(StatusPlace::Composer), _ => None })),
+        segmented_row(s, "followup", "While the agent is working, a sent message…", match values.followup_mode { Some(FollowupMode::Queue) => "Wait until this run settles before sending it. The editable queue stays above the composer.", _ => "Correct the active run. A harness that cannot steer queues instead; one that cannot queue steers." }.into(), &["Steer", "Queue"], usize::from(matches!(values.followup_mode, Some(FollowupMode::Queue))), |s, i| crate::settings_ui::edit(s, move |draft| draft.values.followup_mode = (i == 1).then_some(FollowupMode::Queue))),
         // The web's font choices are named Inter and System (`BUNDLED_FONT`); bundled means Inter
         // and JetBrains Mono under the hood, exactly the config.yml `font: bundled` default.
         segmented_row(s, "font", "Font", if values.font == Some(UiFont::System) { "This device's own system font, as other apps here use." } else { "Inter and JetBrains Mono, shipped with awui, so every device reads the same." }.into(), &["Inter", "System"], usize::from(values.font == Some(UiFont::System)), |s, i| crate::settings_ui::edit(s, |draft| draft.values.font = (i == 1).then_some(UiFont::System))),
@@ -266,6 +267,7 @@ pub fn apply(s: &mut State, tx: &mut rune::Tx) {
     s.chat_width_px = match values.chat_width { Some(ChatWidth::Wide) => 1400.0, Some(ChatWidth::Full) => f32::INFINITY, _ => crate::ui::CHAT_COL };
     s.autocollapse = values.autocollapse_sidebar;
     s.status_place = values.status_place.clone().unwrap_or(StatusPlace::Auto);
+    s.followup_mode = values.followup_mode.clone();
     s.refresh_transcript_memo();
     // An accepted scheme needs its computed server tokens before it can paint. A built-in repaints now.
     crate::read_current_theme(s);

@@ -79,6 +79,31 @@ pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: boo
     r
 }
 
+/// A menu row that uses the frame's real transaction for a send or another async action.
+pub(crate) fn item_tx(t: &Theme, key: String, label: &str, note: &str, current: bool, enabled: bool, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+    let mut r = row()
+        .key(key)
+        .role("menuitem")
+        .label(label.to_string())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .w_full()
+        .h(36.0)
+        .px(10.0)
+        .gap(8.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
+        .hover(t.hover())
+        .on_press(rune::TxHandler::new(on_press))
+        .child(text(label.to_string()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }))
+        .child(el().grow(1.0));
+    if !note.is_empty() {
+        r = r.child(text(note.to_string()).font(theme::label()).color(t.muted));
+    }
+    r.press_on_return()
+}
+
 /// Whichever popover is open, pushed onto the overlay layer; the returned element is the zero-size anchor
 /// the composer keeps in its tree.
 pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
@@ -120,6 +145,9 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
             }));
         }
         layer.push(m);
+    }
+    if s.composer.send_menu {
+        crate::running_send_menu::menu(s, layer);
     }
     if s.more_open {
         // The start screen keeps its own More button; a chat header's More is the last icon slot.

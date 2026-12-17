@@ -460,7 +460,7 @@ fn restart_label(setting: &RestartSetting) -> &str {
 /// so a generic diff must never turn those redacted names into a command or credential write.
 const SCALAR_PATCH_FIELDS: &[&str] = &[
     "port", "host", "username", "workspaceRoots", "allowedHosts", "allowedTailscaleUsers",
-    "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "font", "tuiIcons",
+    "theme", "themeScheme", "textScale", "chatWidth", "density", "sidebarStyle", "toolStyle", "statusPlace", "followupMode", "font", "tuiIcons",
     "autocollapseSidebar", "showStatusBar", "herdr", "desktopBackground",
     "orchestrationEnabled", "orchestrationAllowedModels", "orchestrationDeniedModels", "orchestrationRoles", "agentProfiles",
     "harnessOrder", "harnessesOff", "harnessCheckMinutes",
@@ -550,6 +550,10 @@ mod tests {
         let mut draft = SettingsDraft::from_responses(settings(4783), &harnesses());
         assert!(!draft.dirty());
         assert_eq!(draft.patch(), json!({}));
+        draft.values.followup_mode = Some(awui_client::FollowupMode::Queue);
+        assert_eq!(draft.patch()["followupMode"], "queue");
+        draft.values.followup_mode = None;
+        assert_eq!(draft.patch()["followupMode"], Value::Null);
         draft.port = "4800".into();
         draft.values.username = " me \n".into();
         draft.values.workspace_roots = vec!["/home/me/code".into()];

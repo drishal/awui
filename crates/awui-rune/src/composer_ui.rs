@@ -3,8 +3,8 @@
 //!
 //! The composer is one 24 px-radius glass card: the message field on top, and under it a single row of
 //! controls: three ghost icons, the agent/model/effort group, the permission pill, then the context
-//! figure and the send. While a run is going the send turns into Stop, with Steer and Follow-up beside
-//! it, as the web's does. At the phone tier the agent chip keeps its mark alone, the model ellipsises to
+//! figure and the send. While a run is going the saved Steer/Queue action moves beside the caret,
+//! with the other sends held in its menu and Stop separate, as the web's does. At the phone tier the agent chip keeps its mark alone, the model ellipsises to
 //! its floor and the effort keeps its word, and permission and Send drop to a second row, so no control
 //! leaves the card and no chip stops naming its choice. A queued prompt is a row of the status stack, not a chip inside the composer:
 //! it can be edited, sent now or dropped, and when its turn starts its bubble flies from that row into
@@ -910,7 +910,7 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .center_y()
         .hover(t.hover())
         .child(icon("lead", icons::CLOCK, 14.0, t.muted))
-        .child(text(if q.steering { "Steering" } else { "Follow-up" }).font(theme::label()).color(t.faint()))
+        .child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()))
         .child(body)
         .child(if editable { small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)) } else { el() })
         .child(if editable { small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)) } else { el() })
@@ -979,7 +979,7 @@ fn chain_row(s: &State, step: &crate::chain_ui::ChainStep, n: usize) -> El {
         .center_y()
         .hover(t.hover())
         .child(icon("lead", glyph, 14.0, t.muted))
-        .child(text(if n == 0 { "Then" } else { "and then" }).font(theme::label()).color(t.faint()))
+        .child(text(if n == 0 { "Then, after the run" } else { "and then" }).font(theme::label()).color(t.faint()))
         .child(text(words.clone()).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0).label(words))
         .child(small_icon(format!("chain-remove-{id}"), icons::X, &format!("Remove step {} of the chain", n + 1), t, move |s: &mut State| crate::chain_ui::remove_step(s, &id)))
 }
@@ -1017,7 +1017,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .wrap_anywhere()
         .placeholder(if crate::remote_ui::open_remote(s).is_some_and(|remote| remote.read_only) { "This linked chat is read only." } else if s.working { "Working · Steer the agent, or queue a follow-up…" } else { "Message the agent…" })
         .on_edit(|s: &mut State| &mut s.draft)
-        .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(if s.working && s.supports_steer() { crate::composer_send::SendMode::Steer } else { crate::composer_send::SendMode::Normal }, tx))
+        .on_submit(|s: &mut State, tx: &mut rune::Tx| s.send_mode(if s.working { s.effective_followup() } else { crate::composer_send::SendMode::Normal }, tx))
         .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
             // The @/#// popover claims arrows, Tab, Enter and Escape while it is up.
             if crate::mention_ui::menu_key(s, ev, tx) { return true; }
@@ -1054,30 +1054,30 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     }
     if !narrow { bar = bar.child(el().w(8.0)); }
     bar = bar.child(composer_pickers(s, tier));
-    // The Steer / Follow-up segments with their leading pads, so the wide bar and the phone's
-    // second row place them the same way.
-    let mut working: Vec<El> = Vec::new();
+    // One running send, its alternatives, and Stop. The mode above the row is the actual action.
     if s.working {
-        let steer = s.supports_steer();
-        let follow = s.supports_follow_up();
-        if steer {
-            working.push(el().w(10.0));
-            working.push(segment(t, "steer", "Steer", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Steer, tx)));
-        }
-        if follow {
-            working.push(el().w(if steer { 0.0 } else { 10.0 }));
-            working.push(segment(t, "followup", "Follow-up", true).on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::FollowUp, tx)));
-        }
-        working.push(el().w(8.0));
+        layer.push(el().key("running-send-mode").role("status").label(format!("{} · Enter", crate::composer_send::send_label(s.effective_followup()))).absolute(0.0, 0.0).size(1.0, 1.0));
+    }
+    fn send_more(s: &State) -> El {
+        let t = &s.theme;
+        segment(t, "send-more", "More send actions", true)
+            .expanded(s.composer.send_menu)
+            .on_press(|s: &mut State| s.pop(4))
+            .press_on_return()
+            .focus_selected(s.composer.send_menu)
+            .child(icon("send-more-chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
     }
     let permission = permission_supported(s);
     let controls = if narrow {
-        // The phone's second row: permission, the run's ways to speak, then Send last, so the
-        // fixed 40 px send never gives way to the model group above it.
+        // The phone's second row: permission, the run's actual action and caret, then Stop last.
         bar = bar.child(el().grow(1.0).min_w(0.0));
         let mut actions = row().key("composer-actions-narrow").w_full().h(40.0).gap(6.0).center_y();
         if permission { actions = actions.child(permission_pill(s, false)); }
-        for part in working { actions = actions.child(part); }
+        if s.working {
+            let mode = s.effective_followup();
+            actions = actions.child(segment_with_ink(t, "running-send", crate::composer_send::send_label(mode), true, t.accent_fg).fill(t.accent).on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx)).child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg)));
+            actions = actions.child(send_more(s));
+        }
         actions = actions.child(el().grow(1.0).min_w(0.0)).child(send_button(s));
         col().key("composer-controls").w_full().gap(4.0).child(bar).child(actions)
     } else {
@@ -1092,7 +1092,12 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             if let Some(context) = context_figure(s) { bar = bar.child(context); }
         }
         if s.working {
-            for part in working { bar = bar.child(part); }
+            let mode = s.effective_followup();
+            bar = bar.child(el().w(10.0));
+            bar = bar.child(text(format!("{} · Enter", crate::composer_send::send_label(mode))).font(theme::label()).color(t.faint()).truncate().min_w(0.0));
+            bar = bar.child(segment_with_ink(t, "running-send", crate::composer_send::send_label(mode), true, t.accent_fg).fill(t.accent).on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx)).child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg)));
+            bar = bar.child(send_more(s));
+            bar = bar.child(el().w(8.0));
         } else {
             bar = bar.child(el().w(10.0));
         }
@@ -1413,9 +1418,12 @@ fn permission_pill(s: &State, compact: bool) -> El {
     chip
 }
 
-/// Steer / Follow-up: the two ways to speak while a run is going, outlined and joined. Inert when the
-/// harness has no such capability; otherwise an honest button.
+/// A composer action: outlined by default; optionally interrupted by a capability's disabled state.
 fn segment(t: &Theme, key: &str, label: &str, enabled: bool) -> El {
+    segment_with_ink(t, key, label, enabled, if enabled { t.text_2 } else { t.muted })
+}
+
+fn segment_with_ink(t: &Theme, key: &str, label: &str, enabled: bool, ink: Color) -> El {
     row()
         .key(format!("seg-{key}"))
         .role("button")
@@ -1427,7 +1435,7 @@ fn segment(t: &Theme, key: &str, label: &str, enabled: bool) -> El {
         .center_y()
         .border(1.0, if enabled { t.hairline_strong() } else { t.hairline() })
         .hover(if enabled { t.hover() } else { t.card() })
-        .child(text(label.to_string()).font(theme::label()).color(if enabled { t.text_2 } else { t.muted }))
+        .child(text(label.to_string()).font(theme::label()).color(ink))
 }
 
 /// The context figure: a small ring that fills, and its share beside it.
