@@ -3,10 +3,12 @@
 // terminal, a read under its file, a search under its pattern, a fetch under
 // its URL, and anything else as its arguments' key-value rows. Each sits in
 // one card with a header naming what it touched.
-import { createContext, Fragment, useContext, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DiffLine, ToolDiff, ToolItem } from "../../shared/protocol.js";
 import type { LineOrigin } from "../../shared/review.js";
+import { completionTransition } from "../completion.js";
 import { todoEntries, type TodoEntry } from "../../shared/todo-entries.js";
+
 import { highlightLines, languageOf, type Token } from "../highlight.js";
 import { IconCheck, IconCircle, IconDot, IconFile, IconGlobe, IconSearch, IconTerminal, IconX } from "../icons.js";
 import { parseJsonContainer } from "../json-tree.js";
@@ -352,16 +354,24 @@ const TODO_ICON: Record<TodoEntry["status"], ReactNode> = {
   cancelled: <IconX size={13} />,
 };
 
+function ToolTodoRow({ entry, phase }: { entry: TodoEntry; phase: boolean }) {
+  const previous = useRef(entry.status);
+  const drawn = useRef(false);
+  const transition = completionTransition(previous.current, entry.status, drawn.current);
+  drawn.current = transition.drawn;
+  previous.current = entry.status;
+  const glyph = entry.status === "done" ? <IconCheck size={13} draw={transition.phase.check} /> : TODO_ICON[entry.status];
+  return <li className={`todo-card-row is-${entry.status}`}>
+    {phase && entry.phase ? <span className="todo-card-phase">{entry.phase}</span> : null}
+    <span className="todo-card-icon">{glyph}</span>
+    <span className={`todo-card-text${transition.phase.strike ? " is-finishing" : ""}`}>{entry.text}{transition.phase.strike ? <span className="task-strike" aria-hidden="true" /> : null}</span>
+  </li>;
+}
+
 function TodoList({ entries }: { entries: TodoEntry[] }) {
   return (
     <ul className="todo-card">
-      {entries.map((t, i) => (
-        <li key={`${i}:${t.text}`} className={`todo-card-row is-${t.status}`}>
-          {t.phase && t.phase !== entries[i - 1]?.phase ? <span className="todo-card-phase">{t.phase}</span> : null}
-          <span className="todo-card-icon">{TODO_ICON[t.status]}</span>
-          <span className="todo-card-text">{t.text}</span>
-        </li>
-      ))}
+      {entries.map((t, i) => <ToolTodoRow key={`${i}:${t.text}`} entry={t} phase={t.phase !== entries[i - 1]?.phase} />)}
     </ul>
   );
 }

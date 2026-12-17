@@ -2,14 +2,14 @@
 // outside-pointerdown / Escape dismissal shared by every popover.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { VIEW_SLIDE_MS, VIEW_SLIDE_OFFSET, viewSlideDirection } from "./view-slide.js";
+import { startAlignedTimer } from "./aligned-clock.js";
 
 /** A ticking clock for "2m ago" style labels; paused while `enabled` is false. */
 export function useNow(enabled: boolean, intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
-    const t = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(t);
+    return startAlignedTimer(() => setNow(Date.now()), intervalMs);
   }, [enabled, intervalMs]);
   return now;
 }

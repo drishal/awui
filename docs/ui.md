@@ -160,6 +160,33 @@ banners-dialogs.css), so search rather than guess.
 Every component opens with a comment saying what it draws and why it is
 shaped that way; read it before changing the file.
 
+**Mermaid.** `MermaidDiagram` keeps Pele's mount/viewBox/zoom, and
+`mermaid-motion.ts` carries matching ids between genuine edited layouts on
+`--spring`. New nodes arrive at 0.96 on `--dur-enter`; removed ids fade on
+`--dur-hover`. A frame-bound endpoint sampler follows moving centres. First
+render and unkeyed diagram families fade, not glide. `finishSvg()` restores the
+newest geometry, removes outgoing nodes and stops sampling on completion/cancel
+or reduced motion. Rune uses its Mermaid canvas's own keyed native offsets.
+
+**Task completion.** A genuine live incomplete-to-done todo/plan flip draws its
+existing check over `--dur-check-draw` (180 ms) and a 1px label strike left to right
+over `--dur-completion` (220 ms, `--ease-out`). Rune's matching constants are
+`COMPLETION_CHECK` and `COMPLETION_STRIKE`. The original normal label tone fades
+into `--muted-text` at the end. Mounts/history show only that end state. Undo
+clears the completion phase immediately; reduced motion shows it at once. The
+phase stays latched across subsequent identical snapshots, so another render
+cannot truncate the draw.
+
+**Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
+`theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
+their curves. `adaptive-motion.ts` samples only visible CSS indicators, and stops
+RAF for an offscreen element, hidden/unfocused window, reduced motion or
+reduced-data mode. `useNow` uses `aligned-clock.ts`: elapsed labels tick on
+coherent period boundaries and stay parked while hidden. Rune's `indicator.rs`
+applies the same helper to every persistent rotation/pulse, leaving its native
+offscreen/hidden-window loop gating intact. A loading spinner keeps its turn
+since a static quarter arc reads as frozen; reduced-data uses a static ring.
+
 **Narrow screens and touch.** `responsive.css` (≤ 819 px: one column, the
 sidebar becomes a drawer) and `phones.css` (touch sizes, sheets) override the areas
 imported before them; the areas imported after them carry their own `@media`

@@ -161,7 +161,7 @@ fn listing(s: &State) -> El {
             list = list.child(text("No folders here").key("workspace-empty").font(theme::small()).color(t.muted).px(10.0).py(8.0));
         }
     } else if s.folders.loading {
-        list = list.child(row().key("workspace-loading").px(10.0).py(12.0).gap(8.0).child(icon("loading", icons::RAYS, 14.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("Finding project folders…").font(theme::small()).color(t.muted)));
+        list = list.child(row().key("workspace-loading").px(10.0).py(12.0).gap(8.0).child(crate::indicator::indicator(icon("loading", icons::RAYS, 14.0, t.accent), rune::LoopSpec::rotation(2.6))).child(text("Finding project folders…").font(theme::small()).color(t.muted)));
     }
     list
 }

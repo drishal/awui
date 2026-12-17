@@ -206,6 +206,7 @@ fn startup_error_dialog(s: &State, error: &str) -> El {
 }
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    crate::completion::begin_frame(s.now, s.reduced_motion());
     if let Some(error) = &s.startup_error {
         return startup_error_dialog(s, error);
     }

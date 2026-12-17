@@ -447,7 +447,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         let mut list = col().key("worktree-list").w_full().gap(6.0);
         for tree in &s.worktree.trees { list = list.child(tree_row(s, tree)); }
         if s.worktree.loading {
-            list = list.child(row().key("worktree-loading").gap(8.0).center_y().child(icon("loading", icons::RAYS, 13.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("Reading worktrees…").font(theme::small()).color(t.muted)));
+            list = list.child(row().key("worktree-loading").gap(8.0).center_y().child(crate::indicator::indicator(icon("loading", icons::RAYS, 13.0, t.accent), rune::LoopSpec::rotation(2.6))).child(text("Reading worktrees…").font(theme::small()).color(t.muted)));
         }
         body = body.child(list);
     }

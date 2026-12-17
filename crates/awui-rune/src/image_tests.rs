@@ -6,7 +6,9 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, Sender};
 
-use crate::image_store::{self, Load, Picture, Store};
+use crate::image_store;
+#[cfg(test)]
+use crate::image_store::{Load, Picture, Store};
 
 /// A real PNG of `width × height`, encoded by the same crate that decodes it in `image_store`.
 fn png(width: u32, height: u32) -> Vec<u8> {
