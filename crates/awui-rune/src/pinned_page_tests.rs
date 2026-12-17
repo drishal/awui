@@ -165,6 +165,86 @@ fn share_copy_revoke_and_unpin_hit_the_exact_routes() {
     assert_eq!(shared, serde_json::json!({}), "the share body is empty, the expiry is the server's");
 }
 
+// The paired web measurements (.todo/rune-parity-evidence/runs/20261217-followup/D14):
+// the version controls and owner actions 28 px high on 13 px text, the dialog's
+// Close 36 px on 14, Previous/Next beside the 12 px muted label, no spacer.
+#[test]
+fn the_dialog_measures_the_web_dialog_rows() {
+    let expires = crate::wall_ms() as i64 + 82_800_000;
+    for (width, height) in [(1280.0f32, 800.0f32), (390.0, 844.0)] {
+        let mut rt = rune::Runtime::new(chat_state("http://127.0.0.1:4783/"), crate::view, (width, height), rune::Env::new(true, 1.0));
+        open_page(&mut rt, "[]", expires);
+        let els = rt.elements();
+        let by_key = |key: &str| {
+            els.iter().find(|e| e.key.as_deref() == Some(key)).cloned()
+                .unwrap_or_else(|| panic!("no {key} at {width}"))
+        };
+        let by_text = |text: &str| {
+            els.iter().find(|e| e.text.as_deref() == Some(text)).cloned()
+                .unwrap_or_else(|| panic!("no text {text:?} at {width}"))
+        };
+        // Version controls and owner actions: 28 px high.
+        for key in ["pinned-page-prev", "pinned-page-next", "pinned-page-unpin", "pinned-page-share"] {
+            let e = by_key(key);
+            assert!((e.rect[3] - 28.0).abs() <= 0.5, "{key} at {width}: {} vs 28", e.rect[3]);
+        }
+        // The dialog's own Close: 34 px tall and 14 pt text (the web's `.btn`).
+        let done = by_key("pinned-page-done");
+        assert!((done.rect[3] - 34.0).abs() <= 0.5, "done at {width}: {} vs 34", done.rect[3]);
+        // Previous/Next sit beside the muted label, gap 8, no growing spacer.
+        let prev = by_key("pinned-page-prev");
+        let next = by_key("pinned-page-next");
+        let span = by_text("Version 2 of 2 (Routine)");
+        assert!((span.rect[0] - (prev.rect[0] + prev.rect[2] + 8.0)).abs() <= 0.6, "span x {} vs prev end {}", span.rect[0], prev.rect[0] + prev.rect[2]);
+        assert!((next.rect[0] - (span.rect[0] + span.rect[2] + 8.0)).abs() <= 0.6, "next x {} vs span end {}", next.rect[0], span.rect[0] + span.rect[2]);
+        // The version text: 12 points on an 18 pt line (the bar's measured 18).
+        assert!((span.rect[3] - 18.0).abs() <= 0.6, "span h {} vs 18", span.rect[3]);
+        // Next does not reach the right edge: no growing spacer pulls it there.
+        let room = by_key("pinned-page-room");
+        assert!(next.rect[0] + next.rect[2] < room.rect[0] + room.rect[2] - 18.0, "next hugs the right edge");
+        // Small button text: 13 pt; the dialog's Close: 14 pt.
+        let size = |key: &str| {
+            let e = by_key(key);
+            els.iter().find(|c| c.path.starts_with(&format!("{}/", e.path)) && c.role == "text")
+                .and_then(|c| c.text_style.as_ref().map(|s| s.size))
+                .unwrap_or_else(|| panic!("no text style under {key}"))
+        };
+        assert!((size("pinned-page-prev") - 13.0).abs() < 0.01, "prev text {}", size("pinned-page-prev"));
+        assert!((size("pinned-page-done") - 14.0).abs() < 0.01, "done text {}", size("pinned-page-done"));
+    }
+}
+
+#[test]
+fn prev_and_next_round_trip_the_version_bar() {
+    let expires = crate::wall_ms() as i64 + 82_800_000;
+    let mut rt = rune::Runtime::new(chat_state("http://127.0.0.1:4783/"), crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    open_page(&mut rt, "[]", expires);
+    assert_eq!(rt.state.pinned_page.version, 1);
+    // Next at the newest: a no-op. Previous walks back, then Next returns.
+    rt.click("pinned-page-next");
+    rt.frame(0.0);
+    assert_eq!(rt.state.pinned_page.version, 1, "Next at the newest is a no-op");
+    rt.click("pinned-page-prev");
+    rt.frame(0.0);
+    assert_eq!(rt.state.pinned_page.version, 0);
+    assert!(texts(&rt).iter().any(|t| t == "Version 1 of 2 (Chat)"), "the first version is chat-sourced");
+    rt.click("pinned-page-next");
+    rt.frame(0.0);
+    assert_eq!(rt.state.pinned_page.version, 1, "Next returns to the newest");
+    assert!(texts(&rt).iter().any(|t| t == "Version 2 of 2 (Routine)"), "the newest stands first again");
+}
+
+#[test]
+fn the_close_button_closes_the_dialog() {
+    let expires = crate::wall_ms() as i64 + 82_800_000;
+    let mut rt = rune::Runtime::new(chat_state("http://127.0.0.1:4783/"), crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    open_page(&mut rt, "[]", expires);
+    assert!(rt.state.pinned_page.page.is_some());
+    rt.click("pinned-page-done");
+    rt.frame(0.0);
+    assert!(rt.state.pinned_page.page.is_none(), "Close closes the page dialog");
+}
+
 #[test]
 fn team_rows_open_the_page_and_word_versions_and_sharing() {
     let mut state = State::new();
