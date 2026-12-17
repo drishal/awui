@@ -286,8 +286,8 @@ pub fn request_card(s: &State, r: &Request, pending: usize) -> El {
         .conic_gradient([0.5, 0.5], if s.reduced { 0.0 } else { ring }, stops)
         .shadow(12.0, 40.0, th.bg.alpha(0.55))
         .child(el().w_full().radius(15.0).clip_rounded(15.0).fill(th.dock()).child(body))
-        .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+        // `.approval-card` has no motion of its own: it takes the composer's place and gives it back at once.
+        .transition(Transition::none());
     // Queued requests stand behind the front card (`.approval-stack.behind-N::before/::after`): one sheet
     // lifted 7 px at 96% for a second request, a fainter second at 13 px and 92% for a third or more.
     // Only the front card is drawn; the sheets say how much waits behind it, and the strip counts it.
