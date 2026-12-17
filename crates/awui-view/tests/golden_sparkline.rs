@@ -1,7 +1,7 @@
 //! `src/web/sparkline.ts` against `awui_view::sparkline`.
 mod common;
 use awui_view::sparkline::{self, SparkPoint, Thinned};
-use common::{arg, check, num};
+use common::{arg, check};
 use serde_json::{json, Value};
 
 fn points(args: &[Value]) -> Vec<awui_client::ContextPoint> { arg(args, 0) }
