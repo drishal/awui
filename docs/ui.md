@@ -604,6 +604,30 @@ intentional, and this is where they are recorded:
 - Rune has no `corner-shape: squircle`, so the dialog keeps the 14 px fallback radius (web: 18
   only through the squircle enhancement).
 
+## 3b. Rune's motion against the web's
+
+Every Rune motion below is sampled at 120 Hz through real input on the headless runtime and compared with the web's
+keyframes and transitions at the same timestamps (`crates/awui-rune/src/motion_presence_tests.rs`, `motion_fold_tests.rs`,
+`job_ui.rs`, `context_sweep.rs`, `tests.rs`); each matches within 0.01 px and 0.001 opacity unless listed here. The
+remaining differences, all known:
+
+- **Pop clip.** The web's `pop-down`/`pop-up` uncovers a menu through a clip that runs 24 px past the box; Rune's menu
+  carries the 6 px settle and the fade but no clip.
+- **Sibling menu glide.** The web glides a menu across to a sibling trigger over 260 ms; Rune closes one and opens the other.
+- **Tab underline.** The web's sliding indicator leads and lags across tabs; Rune's underline moves at once.
+- **Presence phase.** A Rune transition's clock starts at the commit that handled the input, one frame before the
+  browser's first animation frame (the tables compare at `(i + 1)` frames for that reason).
+- **Approval fold.** The web's folded answer (`approval-fold`) also unblurs from 5 px and its height collapses as it
+  leaves; Rune fades it on the same clocks without the blur or the collapse.
+- **Queued row with the stack.** A queued row mounted together with the status stack rides the stack's fade once (CSS
+  multiplies the two the same way, but Rune does not run the row's own fade under it).
+- **Ripple strength.** The ripple's clocks match `ripple.ts` (450 ms grow, 220/340 ms hold, 280 ms fade); its peak
+  opacity is Rune's own (0.12 to 0.20 against the web's 0.16/0.26).
+- **Restore notice.** Rune's restore notice settles from 0.98 scale, which has no web counterpart.
+
+Rune's start composer springing into the dock on the first send, and a new tab's card landing from the old dock, are
+on both surfaces (`StartScreen.tsx`'s `land("start-card")`, `start_ui.rs`'s matched `start-card`).
+
 ## 4. See it without touching real chats
 
 The user's server (port 4783) holds their live chats: look at it, don't
