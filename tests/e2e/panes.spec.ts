@@ -199,9 +199,8 @@ test("the Active work detail resizes from its inner edge", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await signInAndOpen(page);
   await openChat(page);
-  const panel = page.getByRole("complementary", { name: "Chat context" });
-  const expand = panel.getByRole("button", { name: "Expand context panel", exact: true });
-  if (await expand.count()) await expand.click();
+  const panel = page.locator(".context-panel.is-expanded");
+  if (await page.getByRole("button", { name: "Pin chat context", exact: true }).count()) await page.getByRole("button", { name: "Pin chat context", exact: true }).click();
   const handle = panel.getByRole("separator", { name: "Resize the context panel", exact: true });
   await expect(handle).toBeVisible();
   await expect.poll(async () => (await panel.evaluate((el) => el.getAnimations().length)) === 0 && (await width(panel))).toBeGreaterThan(200);
@@ -210,8 +209,8 @@ test("the Active work detail resizes from its inner edge", async ({ page }) => {
   const before = await width(panel);
   await drag(page, handle, -100);
   await expect.poll(() => width(panel)).toBeGreaterThan(before + 90);
-  // Folded, it is the 40px rail again and has nothing to drag.
-  await panel.getByRole("button", { name: "Collapse context panel", exact: true }).click();
+  // Unpinned, the Context floats and has no separator; Close removes that frame from input.
+  await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(handle).toHaveCount(0);
-  await expect.poll(() => width(panel)).toBe(40);
+  await expect.poll(() => page.locator(".context-panel.is-collapsed").evaluate((el) => (el as HTMLElement).offsetWidth)).toBe(40);
 });

@@ -1,5 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+/** The actual glance, never the independent 40px shortcut rail under it. */
+export function contextAside(page: Page): Locator { return page.locator(".context-panel.is-expanded, .context-panel.is-floating"); }
+
 /**
  * Show the sidebar's grouped Projects view in this browser, before the app boots: the sidebar's saved
  * view is Recent by default, and the folder heads, focus mode and drag order belong to Projects.
@@ -104,6 +107,9 @@ export async function sendAndWait(page: Page, text: string): Promise<void> {
   await expect(turns).toHaveCount(before + 1, { timeout: 15_000 });
   await expect(turns.last().getByTestId("answer")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
+  // Context is explicit by design; activity alone never opens it. Ask for the same frame a person would.
+  const openContext = page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ });
+  if (await openContext.count()) await openContext.click();
 }
 
 /**

@@ -36,9 +36,55 @@
 /* The detail is a reading column, not a second page: it never takes more than a fifth of a wide
    window, so the transcript keeps its measure and the rail's own rows stay on one line. */
 /* A person may drag it wider (PaneResizer, `--pane-context`); the default is the fifth of the window above. */
-.context-panel.is-expanded { flex-basis: var(--pane-context, clamp(240px, 20vw, 280px)); }
+.context-panel.is-expanded:not(.is-floating):not(.is-pinned) { flex-basis: var(--pane-context, clamp(240px, 20vw, 280px)); }
 
-.context-work > .context-panel > .loader { margin: auto; padding: 14px; }
+.context-panel.is-floating,
+.context-panel.is-pinned {
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-float);
+  border-radius: var(--r-panel);
+  background: var(--inset-well);
+}
+
+.context-panel.is-floating {
+  position: absolute;
+  z-index: 7;
+  inset: 12px 12px auto auto;
+  flex: 0 1 auto;
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: clip;
+}
+
+.context-panel.is-pinned {
+  flex: 0 0 var(--pane-context, clamp(240px, 20vw, 280px));
+  min-height: 0;
+  margin: 12px;
+  border-color: var(--hairline);
+  box-shadow: var(--shadow-soft);
+}
+
+.context-panel.is-floating .context-scroller,
+.context-panel.is-pinned .context-scroller {
+  flex: 0 1 auto;
+  padding: 12px;
+  overscroll-behavior: contain;
+}
+.context-panel.is-floating .context-scrim,
+.context-panel.is-pinned .context-scrim { top: -12px; }
+
+.context-panel.is-floating .context-details,
+.context-panel.is-pinned .context-details { flex: none; }
+
+@media (max-width: 819px) {
+  .context-panel.is-floating .context-head-dock { display: none; }
+}
+
+.context-work > .context-panel-host > .context-panel > .loader { margin: auto; padding: 14px; }
+.context-panel-host { display: contents; }
+.context-work > .context-panel.is-collapsed { flex: 0 0 40px; }
+.context-work.is-context-covered > .context-panel.is-collapsed { visibility: hidden; pointer-events: none; }
+.context-work > .context-panel.is-collapsed { z-index: 0; }
 .context-work > .context-panel > .loader .loader-label { white-space: normal; text-align: center; }
 
 /* ---- the header: the panel's name, and the one control that folds it away ---- */
@@ -46,13 +92,18 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 51px;
-  padding: 8px;
+  height: 44px;
+  min-height: 0;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  background: var(--surface);
   border-bottom: 1px solid var(--hairline);
 }
 .context-panel.is-collapsed .context-top {
   flex-direction: column;
+  flex: none;
   gap: 6px;
+  height: auto;
   min-height: 0;
   padding: 10px 4px 8px;
 }
@@ -72,6 +123,9 @@
 
 /* ---- the collapsed rail: fold control, two jumps, then live state ---- */
 .context-rails { display: grid; gap: 4px; }
+.context-rail-host { display: contents; }
+.context-rail-host[inert] { visibility: hidden; }
+.context-rail-host[inert] * { pointer-events: none; }
 .context-rail-button {
   position: relative;
   display: grid;

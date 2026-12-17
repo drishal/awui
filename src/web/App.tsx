@@ -167,7 +167,7 @@ const RestoreDialog = lazy(() => import("./components/RestoreDialog.js").then((m
 // Panels on-demand: a desktop with a dozen idle tabs doesn't need code for every
 // project workflow unless someone actually opens one of these dialogs.
 function LazyPanel({ children, overlay = false, contextPanel = false }: { children: React.ReactNode; overlay?: boolean; contextPanel?: boolean }) {
-  return <Suspense fallback={contextPanel ? <aside className="context-panel is-expanded" aria-label="Chat context"><Loader label="Opening…" /></aside> : <Loader label="Opening…" overlay={overlay} />}>{children}</Suspense>;
+  return <Suspense fallback={contextPanel ? <aside className="context-panel is-floating" aria-label="Chat context"><Loader label="Opening…" /></aside> : <Loader label="Opening…" overlay={overlay} />}>{children}</Suspense>;
 }
 
 /** The tab Back shows when a room has no remembered chat tab: the nearest non-room tab, else none. */
@@ -340,10 +340,11 @@ export function App() {
   const [compareOpen, setCompareOpen] = useState(false);
   /** The races panel: one comparison by id (just started, or reopened), or the list. */
   const [racesOpen, setRacesOpen] = useState<{ raceId: string | null } | null>(null);
-  const [contextClosed, setContextClosed] = useState(false);
-  /** The wide context panel opens and shuts from its header button as a pane (usePane): on the spring, then out quickly. */
-  const contextPane = usePane(contextClosed ? null : true);
+  /** Explicit only: closed, a content-height float, or a full-height dock. A pin may yield to work but never to activity. */
+  const [contextMode, setContextMode] = useState<"closed" | "floating" | "pinned">("closed");
   const [contextSheet, setContextSheet] = useState(false);
+  const wasWide = useRef(window.matchMedia("(min-width: 1180px)").matches);
+  const contextRef = useRef<HTMLDivElement | null>(null);
   /** The prompt turn in view, as Conversation's one scroll answer reads it: the Chapters card marks it. */
   const [activeChapter, setActiveChapter] = useState<string | null>(null);
   /** Ask Conversation for a chapter's turn; `nonce` makes a second click on the same chapter jump again. */
@@ -423,6 +424,46 @@ export function App() {
   // discard an unsent image/file attachment. Quotes still target main.
   // Two chats side by side need the room: below this the pane is not offered (and one open closes).
   const [wide, setWide] = useState(() => window.matchMedia(SPLIT_QUERY).matches);
+  const [contextPhone, setContextPhone] = useState(() => window.matchMedia("(max-width: 819px)").matches);
+  const contextSuspended = contextMode === "pinned" && (toolPanel !== null || side !== null || readingDocument !== null || viewer !== null);
+  const contextPane = usePane(contextMode === "closed" || contextSuspended ? null : true);
+  const [dismissReady, setDismissReady] = useState(false);
+  // Defer outside dismissal one frame so the opening click cannot immediately dismiss the card.
+  useEffect(() => {
+    if (wasWide.current && !wide) setContextMode((mode) => mode === "pinned" ? "floating" : "closed");
+    wasWide.current = wide;
+    setDismissReady(false);
+    if (contextMode !== "floating" || contextSuspended || !wide) return;
+    const frame = requestAnimationFrame(() => setDismissReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [wide, contextMode, contextSuspended]);
+  useEffect(() => {
+    if (!wide || contextSuspended || contextMode !== "floating" || !dismissReady) return;
+    const down = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".head-context") || target.closest('[role="dialog"]')) return;
+      if (!contextRef.current?.contains(target)) setContextMode("closed");
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && event.target instanceof Element && contextRef.current?.contains(event.target)) {
+        setContextMode("closed");
+        document.querySelector<HTMLButtonElement>(".head-context")?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, [wide, contextMode, contextSuspended, dismissReady]);
+  useEffect(() => {
+    if (!wide || contextSuspended || contextMode === "closed" || contextPane.motion === " is-pane-out") return;
+    if (contextRef.current?.querySelector(".context-panel") && contextMode === "floating" && document.activeElement instanceof HTMLElement && document.activeElement.closest(".head-context")) {
+      contextRef.current.querySelector<HTMLButtonElement>(".context-head-dock, .context-top .icon-btn")?.focus({ preventScroll: true });
+    }
+  }, [wide, contextMode, contextSuspended, contextPane.motion, contextPane.render]);
   // Every pane on the right is as wide as the person dragged it (pane-widths.ts); the chat takes the rest.
   const panes = usePaneWidths();
   const headerOrder = useHeaderOrder();
@@ -469,8 +510,14 @@ export function App() {
   useEffect(() => {
     const query = window.matchMedia(SPLIT_QUERY);
     const on = () => setWide(query.matches);
+    const phoneQuery = window.matchMedia("(max-width: 819px)");
+    const onPhone = () => setContextPhone(phoneQuery.matches);
     query.addEventListener("change", on);
-    return () => query.removeEventListener("change", on);
+    phoneQuery.addEventListener("change", onPhone);
+    return () => {
+      query.removeEventListener("change", on);
+      phoneQuery.removeEventListener("change", onPhone);
+    };
   }, []);
   useEffect(() => {
     if (!wide) setSide(null);
@@ -2929,7 +2976,7 @@ export function App() {
         ) : null}
         {/* The rail owns the last 40px of this row, so the header says so and gives ⋯ back the 4px that put its
             centre on the rail's column (header.css). */}
-        <header className={`chat-header${wide && chat && !contextClosed && !room.roomId ? " has-context-rail" : ""}`}>
+        <header className={`chat-header${wide && chat && contextMode !== "closed" && !room.roomId ? " has-context-rail" : ""}`}>
           <button type="button" className="icon-btn drawer-open" aria-label="Open menu" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}>
             <IconMenu size={18} />
           </button>
@@ -3054,7 +3101,7 @@ export function App() {
                 document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => { activateWork("document"); setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null }); }}><IconFile size={16} /></button> : undefined,
                 terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? openTool(null) : openTool("terminal")}><IconTerminal size={16} /></button> : undefined,
                 github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? openTool(null) : openTool("github")}><IconBranch size={16} /></button> : undefined,
-                context: !room.roomId && chat ? <ContextButton chatId={chat.chatId} wide={wide} closed={contextClosed} onClick={() => wide ? setContextClosed((value) => !value) : setContextSheet(true)} /> : undefined,
+                context: !room.roomId && chat ? <ContextButton chatId={chat.chatId} wide={!contextPhone} closed={contextMode === "closed" || contextSuspended} onClick={() => contextPhone ? setContextSheet(true) : setContextMode((mode) => (mode === "pinned" && contextSuspended) || mode === "closed" ? "floating" : "closed")} /> : undefined,
                 split: !room.roomId && wide && (chat || side) ? (
                   <button
                     type="button"
@@ -3505,16 +3552,18 @@ export function App() {
             </div>
           ) : null}
         </div>
-          {chat && (!wide ? contextSheet : contextPane.render) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} motion={wide ? contextPane.motion : ""} resizer={wide ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
+          {chat && !contextPhone && !contextSuspended && !room.roomId ? <div className="context-rail-host" inert={contextMode === "floating"} aria-hidden={contextMode === "floating"}><LazyPanel contextPanel><ContextPanel chat={chat} presentation="rail" mode="inline" expanded={false} composerVisible={!toolPanel && !readingDocument} onOpen={() => setContextMode("floating")} onClose={() => setContextMode("closed")} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => undefined} onQuestions={() => undefined} onSubagents={() => undefined} activeChapterId={activeChapter} onChapter={() => setContextMode("floating")} /></LazyPanel></div> : null}
+          {chat && (contextPhone ? contextSheet : contextPane.render) && !room.roomId ? <div className="context-panel-host" ref={contextRef}><LazyPanel contextPanel><ContextPanel chat={chat} motion={contextPane.motion} pinned={contextMode === "pinned"} presentation={contextMode === "pinned" ? "pinned" : "floating"} resizer={contextMode === "pinned" ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null}
+              onPin={() => setContextMode((mode) => mode === "pinned" ? "floating" : "pinned")} pinAvailable={wide && !side && !toolPanel && !viewer && !readingDocument} pinReason={!wide ? "Docking needs a wider window" : (side || toolPanel || viewer || readingDocument) ? "Close the other pane to dock" : undefined} expanded={!contextPhone} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
             // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
             setContextSheet(false);
             setChapterJump({ id, nonce: ++chapterNonce.current });
-          }} onOpen={() => setContextSheet(true)} onClose={() => setContextSheet(false)} mode={!wide ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
+          }} onOpen={() => !contextPhone ? setContextMode("floating") : setContextSheet(true)} onClose={() => !contextPhone ? setContextMode("closed") : setContextSheet(false)} mode={contextPhone ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
             const button = document.querySelector<HTMLButtonElement>(`[data-pane="main"] [data-testid="context-ring"]`);
             // Not a click: that opens the ring's small popover. This asks for the full view (ContextRing.tsx listens).
             button?.dispatchEvent(new CustomEvent("awui:context-details"));
           }} onQuestions={() => {
-            setContextSheet(false);
+            if (wide) setContextMode("closed"); else setContextSheet(false);
             const cards = [...document.querySelectorAll<HTMLElement>('[data-pane="main"] [data-testid="approval-card"]')];
             const current = cards[0];
             if (!current) return;
@@ -3525,7 +3574,7 @@ export function App() {
             const button = row?.querySelector<HTMLButtonElement>(".tool-head[aria-expanded=\"false\"]");
             if (button) button.click();
             (row ?? button)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-          }} /></LazyPanel> : null}
+          }} /></LazyPanel></div> : null}
         </div>
       </main>
       <ToastStack
@@ -3836,7 +3885,7 @@ function ContextButton({ chatId, wide, closed, onClick }: { chatId: string; wide
   const count = inPanel && !showing ? news : 0;
   const label = !wide ? "Expand chat context" : closed ? "Show chat context" : "Hide chat context";
   return (
-    <button type="button" className={`icon-btn head-context${wide && !closed ? " is-on" : ""}`} aria-label={count > 0 ? `${label}, ${count} in status` : label} aria-expanded={wide ? !closed : undefined} title="Active work, agent runs and review context" onClick={onClick}>
+    <button type="button" className={`icon-btn head-context${wide && !closed ? " is-on" : ""}`} aria-label={count > 0 ? `${label}, ${count} in status` : label} aria-expanded={wide ? !closed : undefined} aria-controls={wide && !closed ? "chat-context-panel" : undefined} title="Active work, agent runs and review context" onClick={onClick}>
       <IconSidebar size={16} />
       {count > 0 ? <span className="head-badge" aria-hidden="true">{count > 9 ? "9+" : count}</span> : null}
     </button>
