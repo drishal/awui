@@ -3,7 +3,7 @@
 // merging, timers) is toast-stack.ts; this holds the state and the one timer,
 // and a sideways swipe on a phone (gestures.ts) dismisses a card.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toastSwipe } from "../gestures.js";
+import { releaseIntent } from "../gestures.js";
 import { IconX } from "../icons.js";
 import { dismissToast, DOCK_GAP, holdToasts, layoutToasts, nextDeadline, pushToast, releaseToasts, stackInset, stackOffset, sweepToasts, type Toast, type ToastInput } from "../toast-stack.js";
 
@@ -133,7 +133,7 @@ export function ToastStack({ toasts, onOpen }: { toasts: Toasts; onOpen: (t: Toa
 }
 
 function ToastCard({ toast, slot, onOpen, onDismiss }: { toast: Toast; slot: number; onOpen: () => void; onDismiss: () => void }) {
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; samples: { dx: number; dy: number; at: number }[] } | null>(null);
   const { action, sessionId } = toast;
   const text = (
     <>
@@ -158,21 +158,29 @@ function ToastCard({ toast, slot, onOpen, onDismiss }: { toast: Toast; slot: num
       // A sideways swipe on a touch screen sends it away; a short one springs back.
       onPointerDown={(e) => {
         if (e.pointerType === "mouse") return;
-        drag.current = { x: e.clientX, y: e.clientY };
+        drag.current = { x: e.clientX, y: e.clientY, samples: [{ dx: 0, dy: 0, at: Date.now() }] };
         e.currentTarget.dataset.dragging = "";
       }}
       onPointerMove={(e) => {
         if (!drag.current) return;
         const dx = e.clientX - drag.current.x;
-        if (Math.abs(dx) > Math.abs(e.clientY - drag.current.y)) setDx(e.currentTarget, dx);
+        const dy = e.clientY - drag.current.y;
+        if (Math.abs(dx) > Math.abs(dy)) {
+          drag.current.samples.push({ dx, dy, at: Date.now() });
+          if (drag.current.samples.length > 25) drag.current.samples.shift();
+        }
+        if (Math.abs(dx) > Math.abs(dy)) setDx(e.currentTarget, dx);
       }}
       onPointerUp={(e) => {
         const start = drag.current;
         drag.current = null;
         delete e.currentTarget.dataset.dragging;
         if (!start) return;
+        delete e.currentTarget.dataset.dragging;
         const dx = e.clientX - start.x;
-        if (toastSwipe(dx, e.clientY - start.y) === "dismiss") onDismiss();
+        const dy = e.clientY - start.y;
+        start.samples.push({ dx, dy, at: Date.now() });
+        if (releaseIntent(start.samples, 64).action === "dismiss") onDismiss();
         else setDx(e.currentTarget, null);
       }}
       onPointerCancel={(e) => {

@@ -208,6 +208,7 @@ pub(crate) fn options_menu(s: &State) -> El {
     let t = &s.theme;
     let mut menu = crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 196.0).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
     menu = menu.child(crate::menus_ui::item(t, "inbox-group".into(), "Group by project", "", grouped(s), |s| {
+        s.nav.grouped_changed_at = Some(s.now);
         s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(!grouped(s)));
         s.nav.unified_options = false;
     }));
@@ -220,4 +221,18 @@ pub(crate) fn options_menu(s: &State) -> El {
     }));
     // `UnifiedRecentSidebar.tsx`'s `menu-list view-menu inbox-menu`: pop-down, and `pop-down-leave` as it closes.
     crate::menus_ui::anchored(menu, "unified-options", rune::Side::Bottom, rune::Align::End, 6.0, true)
+}
+
+#[cfg(test)]
+mod epoch_tests {
+    #[test]
+    fn bounded_entry_epochs_end() {
+        let mut s = crate::session_nav::SessionNav::default();
+        assert_eq!(s.grouped_index(0, false, 1.0), 0.0, "an ungrouped control never delays");
+        s.grouped_changed_at = Some(1.0);
+        assert_eq!(s.grouped_index(0, true, 1.0), 0.0, "the first arrives at once");
+        assert_eq!(s.grouped_index(3, true, 1.06), 0.06, "step four is 60ms");
+        assert_eq!(s.grouped_index(15, true, 1.06), 0.06, "nothing beyond four moves");
+  assert_eq!(s.grouped_index(1, true, 1.25), 0.0, "no stream update replays the batch");
+    }
 }
