@@ -60,10 +60,6 @@ fn rect_right(rt: &Runtime<State>, key: &str) -> f32 {
     rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map_or(-1.0, |e| e.rect[0] + e.rect[2])
 }
 
-fn rect_left(rt: &Runtime<State>, key: &str) -> f32 {
-    rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map_or(f32::INFINITY, |e| e.rect[0])
-}
-
 #[test]
 fn the_opinion_cards_open_chat_keeps_its_inset_at_phone_and_desktop_widths() {
     for (width, height) in [(390.0, 800.0), (1280.0, 800.0)] {

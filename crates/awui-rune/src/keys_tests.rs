@@ -135,7 +135,7 @@ fn alt_up_moves_a_focused_session_in_its_hand_order_through_the_real_route() {
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
         }
     });
-    let mut s = listed_state(Some(base));
+    let s = listed_state(Some(base));
     let mut rt = runtime(s);
     // At the top of its order an Alt+Up goes nowhere: no request leaves.
     focus_row(&mut rt, "Alpha");

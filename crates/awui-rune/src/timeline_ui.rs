@@ -57,15 +57,14 @@ impl Timeline {
 pub fn timing_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let at = s.timeline.turn?;
     let turn = if s.timeline.side { &s.side.source } else { &s.source }.get(at)?;
-    let t = &s.theme;
     let width = dialog::width(860.0, window);
-    Some(dialog::web_shell(s, "timing", "Timing", 860.0, window, close_timeline, timing_view(s, turn, width - 36.0, "timing", false)))
+    Some(dialog::web_shell(s, "timing", "Timing", width, window, close_timeline, timing_view(s, turn, width - 36.0, "timing", false)))
 }
 
 pub fn file_dialog(s: &State, window: (f32, f32)) -> Option<El> {
     if !s.timeline.open || s.timeline.turn.is_some() { return None; }
     let width = dialog::width(560.0, window);
-    Some(dialog::web_shell(s, "timeline", "File timeline", 560.0, window, close_timeline, body(s, width)))
+    Some(dialog::web_shell(s, "timeline", "File timeline", width, window, close_timeline, body(s, width)))
 }
 
 pub fn restore_dialog(s: &State, window: (f32, f32)) -> Option<El> {
@@ -256,7 +255,7 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     body
 }
 
-fn body(s: &State, width: f32) -> El {
+fn body(s: &State, _width: f32) -> El {
     let t = &s.theme;
     let mut rail = row().key("timeline-stops").w_full().pb(12.0).gap(4.0).scroll(rune::ScrollSpec { stick_bottom: false });
     for point in s.timeline.points.as_ref().and_then(|x| x.get("points")).and_then(Value::as_array).into_iter().flatten() {

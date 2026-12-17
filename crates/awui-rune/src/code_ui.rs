@@ -738,10 +738,10 @@ fn code(t: &Theme) -> opencode_ui::palette::Code {
     }
 }
 
-/// What the person last dragged each right-side pane to, in px (0 = never set: the flexible default below), one slot
-/// per pane kind — the web's `PaneKind`s (`pane-widths.ts`): the chat beside, the terminal, the GitHub panel, a
-/// document, the Active work detail. Kept as plain atomics so `pane_width_kind` stays a free function the layout and
-/// the shell can both call; the device's prefs file keeps them across runs (`paneWidth.<kind>`, saved only once set).
+// What the person last dragged each right-side pane to, in px (0 = never set: the flexible default below), one slot
+// per pane kind — the web's `PaneKind`s (`pane-widths.ts`): the chat beside, the terminal, the GitHub panel, a
+// document, the Active work detail. Kept as plain atomics so `pane_width_kind` stays a free function the layout and
+// the shell can both call; the device's prefs file keeps them across runs (`paneWidth.<kind>`, saved only once set).
 thread_local! {
     /// Per-window width cache: each runtime (and each parallel test) builds its own layout on its own thread.
     static PANE_SET: std::cell::Cell<[f32; 5]> = const { std::cell::Cell::new([0.0; 5]) };
@@ -1301,7 +1301,7 @@ fn binary_message(t: &Theme, view: &awui_client::FileView) -> El {
 
 fn image_view(s: &State, view: &awui_client::FileView, width: f32) -> El {
     let t = &s.theme;
-    let mut area = col().key("file-image").w_full().grow(1.0).min_h(0.0).fill(t.code_bg()).scroll(ScrollSpec { stick_bottom: false });
+    let area = col().key("file-image").w_full().grow(1.0).min_h(0.0).fill(t.code_bg()).scroll(ScrollSpec { stick_bottom: false });
     if let Some(picture) = s.file_viewer.media.as_ref().filter(|_| s.file_viewer.media_path.as_deref() == Some(view.path.as_str())) {
         let max_w = (width - 44.0).max(120.0).min(600.0);
         let root_h = rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0);

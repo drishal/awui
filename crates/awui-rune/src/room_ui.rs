@@ -8,7 +8,7 @@ use rune::{Color, El, GrowthSpec, TextEdit, Transition, col, el, row, text};
 use rune_kit::{Markdown, TextInput};
 
 use crate::theme::{self, Theme};
-use crate::ui::{hairline, icon, icon_button, icons};
+use crate::ui::{icon, icon_button, icons};
 use crate::team_ui::{RoomEditorState, RoomReply, RoomStream, room_snapshot, save_room};
 use crate::State;
 

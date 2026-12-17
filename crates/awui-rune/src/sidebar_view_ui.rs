@@ -9,13 +9,8 @@ use crate::unified_sidebar;
 use crate::feed::{Row, RowState};
 use crate::ui::{icon, icons};
 
-pub const ROW_H: f32 = 56.0;
 pub fn row_height(s: &State) -> f32 { crate::appearance_ui::sidebar_row_height(s) }
 const HEAD_H: f32 = 32.0;
-
-pub fn badge(t: &crate::theme::Theme, name: &str) -> El {
-    badge_sized(t, name, 16.0, 4.0, theme::monogram())
-}
 
 /// A project's badge as the server's icon folds it (`project_icon_ui.rs`): pick, logo, kind, or letter.
 pub(crate) fn project_badge(s: &State, workspace_id: &str, name: &str, size: f32, radius: f32, font: rune::TextStyle) -> El {

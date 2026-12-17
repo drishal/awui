@@ -51,8 +51,6 @@ pub const EYE: Glyph = Glyph { stroke: "M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.2
 pub const EYE_OFF: Glyph = Glyph { stroke: "M6.2 4c.57-.16 1.17-.25 1.8-.25 4 0 6.25 4.25 6.25 4.25a11 11 0 0 1-1.7 2.2M10.2 11.85c-.68.25-1.42.4-2.2.4C4 12.25 1.75 8 1.75 8a10.8 10.8 0 0 1 2.55-2.95M6.6 6.6a1.9 1.9 0 0 0 2.8 2.8M2.5 2.5l11 11", fill: "" };
 /// `IconArrowUp`.
 pub const ARROW_UP: Glyph = Glyph { stroke: "M8 13V3M3.75 7.25L8 3l4.25 4.25", fill: "" };
-/// `IconArrowLeft`.
-pub const ARROW_LEFT: Glyph = Glyph { stroke: "M8 3v10M8 3L3.75 7.25M8 3l4.25 4.25", fill: "" };
 /// `IconDownload`.
 pub const DOWNLOAD: Glyph = Glyph { stroke: "M8 2.75v7.5M4.75 7L8 10.25 11.25 7M3 13.25h10", fill: "" };
 /// `IconStop`.
@@ -121,8 +119,6 @@ pub const GAUGE: Glyph = Glyph { stroke: "M2.75 11.5a5.25 5.25 0 1 1 10.5 0M8 11
 pub const NEW_TAB: Glyph = Glyph { stroke: "M9.5 2.5h4v4M13.5 2.5 8 8M12 9.5v4H2.5V4h4", fill: "" };
 /// `IconQueue`.
 pub const QUEUE: Glyph = Glyph { stroke: "M2.5 4.5h11M2.5 8h7M2.5 11.5h5", fill: "" };
-/// `IconSteer`.
-pub const STEER: Glyph = Glyph { stroke: "M3 13c0-5 3-7.5 8.5-7.5M9 3l2.75 2.5L9 8", fill: "" };
 /// `IconCircle`.
 pub const CIRCLE: Glyph = Glyph { stroke: "M3.25 8a4.75 4.75 0 1 0 9.5 0a4.75 4.75 0 1 0 -9.5 0", fill: "" };
 /// `IconSplit`.

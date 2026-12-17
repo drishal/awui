@@ -2,7 +2,7 @@
 //! so dialog/composer/pill silhouettes take the web's un-squircle base radii and clip to
 //! the same radius while their focus ring follows the same box.
 
-use rune::{Key, KeyEvent, Mods, Runtime};
+use rune::Runtime;
 
 use crate::State;
 

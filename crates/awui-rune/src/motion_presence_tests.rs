@@ -77,7 +77,6 @@ pub(crate) struct Shot {
     pub y: f32,
     pub x: f32,
     pub w: f32,
-    pub h: f32,
     pub opacity: f32,
 }
 
@@ -95,7 +94,7 @@ pub(crate) fn press(rt: &mut Runtime<State>, key: &str) {
 pub(crate) fn shots(rt: &mut Runtime<State>, key: &str, frames: usize) -> Vec<Option<Shot>> {
     (0..frames).map(|_| {
         rt.frame(FRAME);
-        rt.presented(key).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o })
+        rt.presented(key).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], opacity: o })
     }).collect()
 }
 
@@ -172,7 +171,7 @@ pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     rt.update(|s, _| s.side_question.turn = Some(1));
     let open: Vec<(Option<Shot>, Option<Shot>)> = (0..56).map(|_| {
         rt.frame(FRAME);
-        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], opacity: o });
         (at("side-question-room"), at("side-question-dim"))
     }).collect();
     settle(rt);
@@ -185,7 +184,7 @@ pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     press(rt, "side-question-close");
     let shut: Vec<(Option<Shot>, Option<Shot>)> = (0..30).map(|_| {
         rt.frame(FRAME);
-        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], opacity: o });
         (at("side-question-room"), at("side-question-dim"))
     }).collect();
     let (room, dim): (Vec<_>, Vec<_>) = shut.into_iter().unzip();
@@ -250,7 +249,7 @@ pub(crate) fn tab_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     press(rt, "tab-close-0");
     let moved: Vec<(Option<Shot>, Option<Shot>)> = (0..30).map(|_| {
         rt.frame(FRAME);
-        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], opacity: o });
         (at("tab-0"), at(&last))
     }).collect();
     let (head, tail): (Vec<_>, Vec<_>) = moved.into_iter().unzip();
@@ -359,7 +358,7 @@ fn chip_shots(rt: &mut Runtime<State>, key: &str, frames: usize) -> Vec<Option<C
 }
 
 fn chip_table(name: &str, got: &[Option<ChipShot>], web: impl Fn(f64) -> f32, pick: impl Fn(&ChipShot) -> f32) -> (String, f32) {
-    let shots: Vec<Option<Shot>> = got.iter().map(|c| c.map(|c| Shot { x: 0.0, y: pick(&c), w: 0.0, h: 0.0, opacity: 0.0 })).collect();
+    let shots: Vec<Option<Shot>> = got.iter().map(|c| c.map(|c| Shot { x: 0.0, y: pick(&c), w: 0.0, opacity: 0.0 })).collect();
     table(name, &shots, web, |s| s.y)
 }
 
@@ -437,8 +436,8 @@ pub(crate) fn stack_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)>
     let first = format!("queued-{}-0", rt.state.queued.first().expect("a queued row").id);
     let both: Vec<(Option<Shot>, Option<Shot>)> = (0..40).map(|_| {
         rt.frame(FRAME);
-        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
-        (at("status-stack"), at(&first))
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], opacity: o });
+        (at("status-stack"), at(first.as_str()))
     }).collect();
     settle(rt);
     let rest = rt.presented("status-stack").expect("the stack stands").0;
@@ -473,7 +472,7 @@ fn the_status_stack_fades_in_as_the_web_frame_by_frame() {
 fn turns(rt: &mut Runtime<State>, key: &str, full: f32, frames: usize) -> Vec<Option<Shot>> {
     (0..frames).map(|_| {
         rt.frame(FRAME);
-        rt.presented_pose(key).map(|p| Shot { x: 0.0, y: p.rotation() / full, w: 0.0, h: 0.0, opacity: 1.0 })
+        rt.presented_pose(key).map(|p| Shot { x: 0.0, y: p.rotation() / full, w: 0.0, opacity: 1.0 })
     }).collect()
 }
 

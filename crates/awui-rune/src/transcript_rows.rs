@@ -22,7 +22,6 @@
 //! no vector), and the index→turn mapping is checked in tests to stay unique and total.
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::ops::Range;
 
 use rune::{GrowthSpec, col, el};
 
@@ -82,9 +81,6 @@ pub struct TranscriptRows<'a> {
 }
 
 impl<'a> TranscriptRows<'a> {
-    pub fn len(&self) -> usize { self.turns.len() }
-    pub fn is_empty(&self) -> bool { self.turns.is_empty() }
-
     /// Rows in the whole transcript: one per present part, plus the tail row.
     pub fn row_count(&self) -> usize {
         self.starts.last().copied().unwrap_or(0) as usize + 1
@@ -687,7 +683,7 @@ mod tests {
 
         // Jump by the inner name every jumper speaks (find, the sticky pill, the rail ticks):
         // an offscreen row mounts from its estimates and lands from its measured layout.
-        rt.update(|s, tx| tx.scroll_into_view_in("transcript", "turn-u10".to_string()));
+        rt.update(|_s, tx| tx.scroll_into_view_in("transcript", "turn-u10".to_string()));
         for _ in 0..10 { rt.frame(1.0 / 120.0); }
         let mounted = row_keys(&rt);
         assert!(mounted.iter().any(|k| k == "turn-u10"), "the jumped row mounts: {mounted:?}");

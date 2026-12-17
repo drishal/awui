@@ -19,7 +19,6 @@ use serde_json::Value;
 /// whose places are remembered — bounded the way the web's own storage is.
 const MAX_DRAFT: usize = 100_000;
 const MAX_FOLDS: usize = 64;
-const MAX_TABS: usize = 8;
 
 pub struct Prefs {
     path: Option<PathBuf>,
@@ -153,6 +152,7 @@ impl Prefs {
 
 
     /// The tab the window last showed, by its stable row id.
+    #[cfg(test)]
     pub fn saved_tab(&self) -> Option<String> {
         self.value("activeTab").as_str().filter(|id| !id.is_empty()).map(str::to_string)
     }

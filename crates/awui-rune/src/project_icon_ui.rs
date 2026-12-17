@@ -563,7 +563,7 @@ mod runtime_tests {
             assert_eq!(body_of(&request), json!({ "glyph": "flask", "hue": 3 }), "only the fields the pick sets travel");
             reply(&mut socket, &json!({ "icon": { "kind": "nix", "pick": { "glyph": "flask", "hue": 3 } }, "pick": { "glyph": "flask", "hue": 3 } }));
         });
-        let mut s = dialog_state(base, json!({ "kind": "nix" }));
+        let s = dialog_state(base, json!({ "kind": "nix" }));
         let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
         rt.poll = Some(crate::poll);
         rt.frame(0.0);

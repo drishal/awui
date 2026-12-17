@@ -14,7 +14,7 @@
 //! dialog, and Delete answers the YAML its Undo toast POSTs back under the same id. The
 //! theme in use cannot be deleted.
 use awui_client::{ThemeChoice, ThemeList};
-use rune::{Align, Color, El, ScrollSpec, Side, Transition, col, el, row, text};
+use rune::{Align, Color, El, ScrollSpec, Side, col, el, row, text};
 
 use crate::appearance_ui;
 use crate::theme::{self, Theme};

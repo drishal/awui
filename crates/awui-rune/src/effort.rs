@@ -42,7 +42,6 @@ pub struct Geometry {
     /// The analytic bead-to-droplet union; empty when there is no separate material to draw.
     pub neck: String,
     pub wash_body: String,
-    pub wash_rim: String,
     pub wet: Vec<bool>,
 }
 
@@ -280,13 +279,12 @@ pub fn geometry(state: &LiquidState, stop_xs: &[f32], width: f32, cy: f32) -> Ge
     // Keep the hidden part of the droplet inside the bead's own box at either end of the track.
     let tip = (width - r2 - 1.0).min((r2 + 1.0).max(state.thumb.x + s * gap));
     let neck = if gap < 0.5 { String::new() } else { neck_path(state.thumb.x, r1, tip, r2, h, cy) };
-    let (wash_body, wash_rim) = wash_paths(state.thumb.x, &state.wash, width, cy);
+    let (wash_body, _) = wash_paths(state.thumb.x, &state.wash, width, cy);
     Geometry {
         sx,
         sy,
         neck,
         wash_body,
-        wash_rim,
         wet: stop_xs.iter().map(|stop_x| *stop_x <= tip - 2.0).collect(),
     }
 }
@@ -400,7 +398,7 @@ mod tests {
         let st = initial_state(200.0, &xs);
         let g = geometry(&st, &xs, 260.0, 15.0);
         assert!(g.wash_body.starts_with("M-1 -1.00H"), "starts at the track's left edge: {}", g.wash_body);
-        assert!(filled(&g.wash_body) && filled(&g.wash_rim));
+        assert!(filled(&g.wash_body));
 
         let mut past = initial_state(0.0, &xs);
         past.thumb.x = 400.0;

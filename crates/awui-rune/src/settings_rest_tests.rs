@@ -171,7 +171,6 @@ fn invitations_create_shows_the_link_once_and_revoke_removes_the_row() {
     rt.click("invite-revoke-inv1");
     wait(&mut rt, "invite revoked and list refreshed", |s| !s.invitations.busy && s.invitations.list.as_ref().is_some_and(|l| l.invites.is_empty()));
     rt.frame(0.0);
-    let elements = rt.elements();
     rt.frame(0.3);
     let elements = rt.elements();
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("invite-inv1") || e.exiting), "the revoked row leaves the tree");

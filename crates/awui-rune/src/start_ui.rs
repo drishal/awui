@@ -6,7 +6,7 @@
 use rune::{Color, El, LineCap, Shape, TextEdit, TextStyle, Transition, col, el, row, text};
 use crate::State;
 use crate::theme::{self, Theme};
-use crate::ui::{icon, icon_button, icons, pill};
+use crate::ui::{icon, icons};
 use awui_view::start_screen::{HarnessOf, HarnessScope, StartSetup, start_heading, start_send_blocked};
 
 /// One offered agent, reduced to what the shared start-screen decisions read.
@@ -630,7 +630,7 @@ pub fn view(s: &State, layer: &mut Vec<El>) -> El {
             .pb(8.0);
         col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().pt(30.0).child(inner)
     } else {
-        let mut head = col().key("start-heading").w_full().gap(8.0).items_center().child(title_row).child(sub);
+        let head = col().key("start-heading").w_full().gap(8.0).items_center().child(title_row).child(sub);
         let mark = el().w_full().h(56.0).center().child(el().key("start-mark-stage").size(420.0, 280.0).child(hero_wash(t)).child(hero_grid(s).absolute(66.0, -4.0)).child(chevron_mark(t).absolute(182.0, 112.0)));
         inner = inner.child(mark).child(head).child(examples_row).child(composer(s, layer));
         col().key("start-screen").w_full().grow(1.0).min_h(0.0).items_center().justify_center().child(inner)

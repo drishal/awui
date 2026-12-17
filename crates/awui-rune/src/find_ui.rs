@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use awui_view::find::{find_byte_ranges, find_offsets, find_turns, ToolSentence};
 use awui_view::model::Turn;
 use awui_view::turns::ToolItem;
-use rune::{Color, El, TextEdit, TextHighlight, TextStyle, Transition, col, row, text};
+use rune::{Color, El, TextEdit, TextHighlight, TextStyle, col, row, text};
 use rune_kit::TextInput;
 
 use crate::theme;
@@ -136,7 +136,7 @@ pub fn holds_answer(s: &State, turn_id: &str) -> bool {
 /// What a find change says to a drawn row's memo: the query, whether the bar is open, and the occurrence being stepped.
 /// Only those three change a row's marks, so a status tick never repaints a mounted row for find.
 pub fn version(s: &State) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hash;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     s.find.open.hash(&mut hasher);
     s.find.text.text.hash(&mut hasher);

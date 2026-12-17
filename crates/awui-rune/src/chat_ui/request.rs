@@ -13,7 +13,7 @@ use crate::State;
 /// breakpoint: 390 px cannot fit both rows, while 360 and the desktop still keep one line.
 const DECISION_ROW_MIN: f32 = 295.0;
 
-use super::buttons::{Size, Tone, button, button_sized};
+use super::buttons::{Size, Tone, button_sized};
 use super::process::{fold_body, fold_chevron};
 
 /// A request row's head and opened body (`Conversation.tsx` `RequestRow`, a `DisclosureRow`): the

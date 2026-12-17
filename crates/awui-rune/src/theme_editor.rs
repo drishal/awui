@@ -310,7 +310,7 @@ fn colour(scheme_vars: &serde_json::Map<String, serde_json::Value>, name: &str, 
 /// The preview (`theme-preview`), drawn from the vars `build_theme_vars` hands the saved theme,
 /// on its own box only: a sidebar slice, a prompt, a text and a muted line, the status chips,
 /// a link, and the composer slice with its send dot.
-fn preview(s: &State, editor: &Editor) -> El {
+fn preview(_s: &State, editor: &Editor) -> El {
     let built = awui_view::theme_scheme::build_theme_vars(&editor.view_scheme());
     let base = if editor.dark { Theme::dark() } else { Theme::light() };
     let v = &built.vars;

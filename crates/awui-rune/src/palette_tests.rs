@@ -166,7 +166,6 @@ fn no_title_is_cut_at_phone_width_while_its_hint_gives_way_first() {
         // Web uses single-line ellipsis on long labels; never let that clip escape the option's row.
         let available = row.map_or(0.0, |r| r[2] - 48.0);
         assert!(title.rect[2] <= available + 1.0, "{label} escapes the option: {title:?} row {row:?}");
-        let label_text = crate::palette_ui::ITEMS[i].label;
         assert!(title.text_size.is_some_and(|size| size[0] > 0.0));
         assert!(title.rect[2] >= 16.0 || natural > 64.0, "narrow titles retain a readable share instead of the hint forcing them into a one-line clip");
     }

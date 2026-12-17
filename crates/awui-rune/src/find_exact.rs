@@ -20,12 +20,6 @@ pub enum Target {
 }
 
 impl Target {
-    pub fn turn_id(&self) -> &str {
-        match self {
-            Target::Prompt { turn_id } | Target::Answer { turn_id } | Target::Other { turn_id } | Target::Call { turn_id, .. } | Target::Thought { turn_id, .. } | Target::Reply { turn_id, .. } => turn_id,
-        }
-    }
-
     /// The native target and its fold key; prompt and answer already draw outside folds.
     pub fn key(&self) -> String {
         match self {
@@ -40,12 +34,6 @@ impl Target {
         }
     }
 
-    #[cfg(test)]
-    pub fn open_into(&self, folds: &mut std::collections::BTreeSet<String>) {
-        let process = match self { Target::Call { process_id, .. } | Target::Thought { process_id, .. } => Some(process_id), _ => None };
-        if let Some(process) = process { folds.insert(format!("proc-{process}")); }
-        if !matches!(self, Target::Prompt { .. } | Target::Answer { .. } | Target::Other { .. } | Target::Reply { .. }) { folds.insert(self.key()); }
-    }
 }
 
 fn tool_sentence(call: &crate::model::ToolCall) -> ToolSentence {

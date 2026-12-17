@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use awui_view::toast_stack::{self as model, ToastInput, ToastKind};
-use rune::{Align, Anim, Drag, El, Phase, Side, Transition, col, el, row, text};
+use rune::{Align, Anim, Drag, El, Phase, Side, Transition, el, row, text};
 
 use crate::feed::{Row, RowState};
 use crate::icons;
@@ -89,7 +89,6 @@ pub fn apply_arrivals(stack: &mut Stack, before: &[Row], rows: &[Row], open_chat
 }
 
 /// How many cards are drawn; the rest are only counted.
-pub const MAX_VISIBLE: usize = model::MAX_VISIBLE;
 const CARD_H: f32 = 44.0;
 const GAP: f32 = 6.0;
 const WIDTH: f32 = 360.0;
@@ -266,6 +265,7 @@ impl Stack {
         model::next_deadline(&self.toasts).map(|d| d / 1000.0)
     }
 
+#[cfg(test)]
     pub fn hidden(&self) -> usize {
         model::layout_toasts(&self.toasts).hidden
     }
