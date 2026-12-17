@@ -93,7 +93,7 @@ fn session_result(s: &State, index: usize) -> El {
     let t = &s.theme;
     let Some(session) = s.nav.results.get(index) else { return el() };
     let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| session.workspace_id.clone());
-    let harness = s.harnesses.iter().find(|harness| harness.id == session.harness_id).map(|harness| harness.display_name.as_str()).unwrap_or(session.harness_id.as_str());
+    let harness = s.harnesses.iter().find(|harness| harness.id == session.harness_id).map(|harness| harness.display_name.as_str()).unwrap_or_else(|| crate::inbox::harness_name(&session.harness_id));
     let state = awui_view::session_state::row_state(session, &Default::default());
     let word = state.word.map(|word| (word.text, word.tone));
     let age = session.updated_at.as_deref().map(|at| awui_view::words::ago(awui_view::session_groups::recency(session), crate::wall_ms())).unwrap_or_default();
@@ -113,7 +113,7 @@ fn session_result(s: &State, index: usize) -> El {
         body = body.child(text(format!("+{} more in this session", s.nav.hits[index].more)).font(theme::small()).color(t.muted));
     }
     let chosen = index == s.nav.selected;
-    row().key(format!("browse-result-{index}")).w_full().radius(10.0).px(10.0).py(8.0).gap(10.0).items_start().hover(t.hover()).role("option").label(format!("{}, {}, {}", session.title, project, harness)).focusable(false).a11y_selected(chosen).on_press(move |s: &mut State| { s.nav.selected = index; session_nav::select(s, false); })
+    row().key(format!("browse-result-{index}")).w_full().radius(10.0).px(10.0).py(8.0).gap(10.0).items_start().fill(if chosen { t.hover() } else { rune::Color::TRANSPARENT }).hover(t.hover()).role("option").label(format!("{}, {}, {}", session.title, project, harness)).focusable(false).a11y_selected(chosen).on_press(move |s: &mut State| { s.nav.selected = index; session_nav::select(s, false); })
         .child(if let Some(pixels) = crate::harness_mark::mark(&session.harness_id) { el().size(15.0, 15.0).pixels_fit(&pixels, rune::SurfaceFit::Fit).pixels_tint(crate::sidebar_ui::harness_hue(s, &session.harness_id)) } else { icon("search-mark", icons::CHAT, 15.0, t.muted) }).child(body)
 }
 
@@ -144,8 +144,8 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             _ => ((!s.nav.filters.age.is_empty()).then_some(s.nav.filters.age.clone()), "browse-filter-age"),
         };
         let caption = current.as_deref().and_then(|id| values.iter().find(|(value, _)| value == id).map(|(_, name)| name.as_str())).unwrap_or(label.as_str());
-        filter_controls = filter_controls.child(row().key(key).h(24.0).px(8.0).gap(6.0).radius(8.0).center_y().role("button").label(caption).focusable(true).fill(t.card()).border(1.0, t.hairline()).hover(t.hover()).on_press({let kind = kind.to_string(); move |s: &mut State| s.nav.browse_filter = (s.nav.browse_filter.as_deref() != Some(kind.as_str())).then_some(kind.clone())})
-            .child(text(caption).font(rune::TextStyle::new(12.0, 500.0).lh(17.0)).color(t.text_2))
+        filter_controls = filter_controls.child(row().key(key).h(32.0).px(10.0).gap(6.0).radius(8.0).center_y().role("button").label(caption).focusable(true).fill(t.card()).border(1.0, t.hairline()).hover(t.hover()).on_press({let kind = kind.to_string(); move |s: &mut State| s.nav.browse_filter = (s.nav.browse_filter.as_deref() != Some(kind.as_str())).then_some(kind.clone())})
+            .child(text(caption).font(rune::TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_2))
             .child(icon("chevron", icons::CHEVRON_DOWN, 10.0, t.muted)));
     }
     let mut body = col().key("browse-body").w_full().px(20.0).py(12.0).gap(8.0).child(fields).child(controls.clone()).child(filter_controls)
