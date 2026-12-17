@@ -14,7 +14,7 @@ pub fn search(s: &State) -> El {
         .on_key(|s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
             if key.key != rune::Key::Escape && key.key != rune::Key::Enter { return false; }
             if key.key == rune::Key::Enter {
-                if s.nav.query.text.trim().chars().count() >= 2 { session_nav::search_everywhere(s); }
+                if s.nav.query.text.trim().chars().count() >= 2 && session_nav::no_local_matches(s) { session_nav::search_everywhere(s); }
                 return true;
             }
             if key.key != rune::Key::Escape { return false; }
