@@ -169,8 +169,8 @@ pub(crate) fn head_tools(s: &State) -> El {
         .on_hover_change(|s: &mut State, inside, _tx: &mut rune::Tx| { s.nav.header_hover = inside; })
         .child(row().gap(6.0).center_y().child(text("Sessions").font(rune::TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted)).child(text(count.to_string()).font(theme::label()).color(t.muted)))
         .child(el().grow(1.0))
-        .child(rune::el().key("unified-options").size(24.0, 24.0).role("button").label("Session list options").focusable(true).radius(8.0).center().hover(t.hover()).hover_motion(theme::HOVER, theme::HOVER).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).expanded(s.nav.unified_options).on_press(|s: &mut State| s.nav.unified_options = !s.nav.unified_options)
-            .child(icon("options-glyph", icons::MORE, 16.0, t.muted).opacity(if s.nav.header_hover || s.nav.unified_options || crate::ui::narrow() { 1.0 } else { 0.0 }).transition_opacity_motion(theme::HOVER, theme::HOVER)))
+        .child(rune::el().key("unified-options").size(24.0, 24.0).role("button").label("Session list options").focusable(true).radius(8.0).center().hover(t.hover()).hover_motion(theme::HOVER, theme::HOVER).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).expanded(s.nav.unified_options).on_focus_change(|s: &mut State, focused, _tx: &mut rune::Tx| s.nav.options_focus = focused).on_press(|s: &mut State| s.nav.unified_options = !s.nav.unified_options)
+            .child(icon("options-glyph", icons::MORE, 16.0, t.muted).opacity(if s.nav.header_hover || s.nav.options_focus || s.nav.unified_options || crate::ui::narrow() { 1.0 } else { 0.0 }).transition_opacity_motion(theme::HOVER, theme::HOVER)))
 }
 
 pub(crate) fn navigation(s: &State) -> El {

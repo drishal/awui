@@ -332,6 +332,10 @@ fn unified_options_and_header_follow_hover_keeping_a_live_hit_target() {
     rt.click_by_role("button", "Session list options");
     let menu = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("unified-options-menu")).expect("list options menu");
     assert!((menu.rect[2] - 196.0).abs() < 0.5);
+    rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+    rt.update(|_, tx| tx.focus("unified-options", true));
+    for _ in 0..5 { rt.frame(1.0 / 60.0); }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("options-glyph") && e.opacity > 0.0), "keyboard focus also shows the options glyph");
 }
 
 #[test]
