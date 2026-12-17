@@ -1125,5 +1125,7 @@ test("closing during an outgoing role transition returns to the actual settings 
     await expect(page.getByRole("dialog", { name: "Chat settings" })).toHaveCount(0);
     await expect(outgoing).toHaveCount(0);
     await expect(page.getByTestId("config-chip")).toBeFocused();
+    // A cancelled resize/outgoing phase must not resurrect outer or inner focus through finishBack.
+    await expect(page.getByRole("dialog", { name: /Primary agent|Chat settings/ })).toHaveCount(0);
   } finally { await context.close(); }
 });
