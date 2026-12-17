@@ -1279,6 +1279,11 @@ class FakeLiveChat implements LiveChat {
         this.emit({ type: "assistant_end", text: "", thinking: "" });
         return;
       }
+      if (/\bmermaidedit\b/i.test(text)) {
+        // Match node ids across two complete layouts so the SVG can follow its own map.
+        await this.say(text.includes("TB") ? "```mermaid\nflowchart TB\nA[Start] --> B[Render]\nB --> C[SVG]\n  A --> D[Extra]\n```" : "```mermaid\nflowchart LR\nA[Start] --> B[Render]\nB --> C[SVG]\n  A --> D[Extra]\n```", signal, true);
+        return;
+      }
       if (/\bquietrun\b/i.test(text)) {
         await this.reply("QUIET: nothing needed today.", signal);
         return;
