@@ -377,6 +377,24 @@ pub fn body() -> TextStyle {
 pub fn body_medium() -> TextStyle {
     TextStyle::new(14.5, 500.0).lh(23.5)
 }
+/// A chat header's project crumb and title on one 20px line. These are web `header.css`, not a
+/// session sidebar row's 14/18 metrics.
+pub fn header_project() -> TextStyle {
+    TextStyle::new(15.0, 400.0).lh(20.0)
+}
+pub fn header_title() -> TextStyle {
+    TextStyle::new(15.0, 600.0).lh(20.0).tracking(-0.21)
+}
+/// The header's secondary facts (12 on a 20px line).
+pub fn header_fact() -> TextStyle {
+    TextStyle::new(12.0, 400.0).lh(20.0)
+}
+pub fn header_fact_medium() -> TextStyle {
+    TextStyle::new(12.0, 500.0).lh(20.0)
+}
+pub fn header_project_phone() -> TextStyle {
+    TextStyle::new(12.0, 400.0).lh(20.0)
+}
 /// A row's title: 14 / 500 on an 18px line, as the web's SessionRow measures it.
 pub fn row_title() -> TextStyle {
     TextStyle::new(14.0, 500.0).lh(18.0)

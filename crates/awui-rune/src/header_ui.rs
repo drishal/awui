@@ -79,26 +79,24 @@ fn tone_color(t: &Theme, tone: Tone) -> rune::Color {
 pub(crate) fn status_row(s: &State, status: &HeaderStatus) -> El {
     let t = &s.theme;
     let dot = tone_color(t, status.tone);
-    // A working or compacting chat turns the run's rays; every other state holds its dot still.
-    let mark = if status.tone == Tone::Accent {
-        icon("rays", icons::RAYS, 12.0, dot).looping(rune::LoopSpec::rotation(2.6))
-    } else {
-        el().key("dot").size(6.0, 6.0).radius(3.0).fill(dot)
-    };
+    // Web `--dur-pulse`: one aligned dot echoes Working. It swells on the shared work clock,
+    // never a rotating loader ray. Reduced motion still stops the loop.
+    let mut mark = el().key("dot").size(6.0, 6.0).radius(3.0).fill(dot);
+    if status.tone == Tone::Accent && !s.reduced { mark = mark.looping(crate::pulse()); }
     // The word holds whole (the web's sub row keeps its minimum content): the title yields
     // first as the header narrows, never the state word to a stub.
     let word = text(status.word.clone()).truncate().shrink_by(0.0);
     if status.asking_chip {
         return row()
             .key("state")
-            .h(28.0)
+            .h(20.0)
             .px(8.0)
             .gap(5.0)
-            .radius(6.0)
             .center_y()
             .fill(t.warn.alpha(0.16))
+            .radius(4.0)
             .child(mark)
-            .child(word.font(TextStyle::new(11.5, 600.0).lh(16.0)).color(t.text));
+            .child(word.font(TextStyle::new(12.0, 600.0).lh(20.0)).color(t.text));
     }
     // The run words darken one step from the idle grey, as a dropped stream's does; the rest
     // stay in the sub row's quiet ink and let the dot carry the state.
@@ -109,7 +107,7 @@ pub(crate) fn status_row(s: &State, status: &HeaderStatus) -> El {
         .center_y()
         .min_w(0.0)
         .child(mark)
-        .child(word.font(theme::label()).color(ink))
+        .child(word.font(theme::header_fact()).color(ink))
 }
 
 /// A bot thread's mark (`BotGlyph.tsx`): a small square in the bot's own accent, or its
@@ -163,7 +161,7 @@ pub(crate) fn memory_chip(s: &State) -> Option<El> {
             .radius(6.0)
             .center_y()
             .fill(t.hover())
-            .child(text(words).font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink()),
+            .child(text(words).font(theme::header_fact()).color(t.muted).truncate().min_w(0.0).shrink()),
     )
 }
 
@@ -194,7 +192,7 @@ pub(crate) fn lineage_chip(s: &State, max_ch: u32) -> Option<El> {
             .hover(t.accent.alpha(0.22))
             .on_press(move |s: &mut State| s.open_work_chat(&parent))
             .child(icon("lineage-glyph", icons::AGENTS, 11.0, t.accent))
-            .child(text(words).font(theme::label()).color(t.text_2).truncate().min_w(0.0).shrink()),
+            .child(text(words).font(theme::header_fact_medium()).color(t.text_2).truncate().min_w(0.0).shrink()),
     )
 }
 
@@ -211,7 +209,7 @@ pub(crate) fn agent_status(s: &State) -> Option<El> {
     Some(
         text(awui_view::header_identity::agent_status_text(line.state, &line.comment))
             .key("chat-agent-status")
-            .font(theme::label())
+            .font(theme::header_fact())
             .color(ink)
             .truncate()
             .min_w(0.0)
@@ -240,6 +238,6 @@ pub(crate) fn viewers_chip(s: &State) -> Option<El> {
             .gap(5.0)
             .center_y()
             .child(dots)
-            .child(text(format!("{viewers}")).font(theme::label()).color(t.text_2)),
+            .child(text(format!("{viewers}")).font(theme::header_fact()).color(t.text_2)),
     )
 }

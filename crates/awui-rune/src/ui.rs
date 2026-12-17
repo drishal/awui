@@ -826,13 +826,9 @@ pub(crate) fn harness_label(s: &State) -> &str {
 
 
 /// A just-created chat uses its returned project's name before the next session listing finds its row.
-fn breadcrumb_project(s: &State, t: &Theme) -> El {
+fn breadcrumb_project(s: &State, t: &Theme, phone: bool) -> El {
     let name = s.session.as_ref().and_then(|session| session.value.get("workspace")?.get("name")?.as_str()).unwrap_or("awui");
-    // The project holds its whole word (the web's `min-width: min-content`, capped at 24ch):
-    // the title is the piece that yields as the header narrows, never the project to a stub.
-    // On the phone's second line the caller caps it further (12ch there, as the web does).
-    // `truncate()` also sets flex-shrink 1; reset it so the title, not the project, yields.
-    text(name).font(theme::small()).color(t.muted).truncate().shrink_by(0.0).max_w(168.0)
+    text(name).font(if phone { theme::header_project_phone() } else { theme::header_project() }).color(t.muted).truncate().shrink_by(0.0).max_w(168.0)
 }
 
 /// The header's expand button when the folded sidebar has no rail (`App.tsx`: `collapsed && !railed`).
@@ -885,7 +881,7 @@ fn chat_header(s: &State) -> El {
         if let Some(line) = crate::header_ui::agent_status(s) { sub.push(line); }
     }
     if let Some(viewers) = crate::header_ui::viewers_chip(s) { sub.push(viewers); }
-    let harness = facts.show_harness.then(|| text(harness_label(s)).key("badge-harness").font(theme::label()).color(t.muted).truncate().shrink_by(0.0));
+    let harness = facts.show_harness.then(|| text(harness_label(s)).key("badge-harness").font(theme::header_fact()).color(t.muted).truncate().shrink_by(0.0));
 
     let review = row()
         .key("review-chip")
@@ -932,7 +928,7 @@ fn chat_header(s: &State) -> El {
             // On the second line the project may shrink after all (the web's phone crumb is
             // flex-shrink 1 capped at 12ch): at the narrowest widths it, and the lineage chip,
             // are what give line 2 its room, never the state or harness words.
-            .child(breadcrumb_project(s, t).max_w(96.0).shrink_by(1.0))
+            .child(breadcrumb_project(s, t, true).max_w(96.0).shrink_by(1.0))
             .children(crate::remote_ui::header_chip(s))
             .child(crate::header_ui::status_row(s, &status));
         if let Some(harness) = harness { line2 = line2.child(harness); }
@@ -945,7 +941,7 @@ fn chat_header(s: &State) -> El {
             .gap(2.0)
             .child(
                 line1
-                    .child(text(title).key("header-title").font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink())
+                    .child(text(title).key("header-title").font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
                     .child(el().grow(1.0))
                     .child(review)
                     .child(tools),
@@ -960,13 +956,13 @@ fn chat_header(s: &State) -> El {
             .center_y()
             .min_w(0.0)
             .shrink()
-            .child(breadcrumb_project(s, t))
-            .child(text("/").font(theme::small()).color(t.faint()))
+            .child(breadcrumb_project(s, t, false))
+            .child(text("/").font(theme::header_project()).color(t.faint()))
             // The title ellipsizes: `min_w(0)` + `shrink` (the composer's truncating texts'
             // pattern) let the crumb shrink it, so a long title cannot push the header tools
             // past the header's right edge, over the context rail, where two buttons would
             // share one press point and either could take it.
-            .child(text(title).font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink())
+            .child(text(title).font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
             .children(crate::remote_ui::header_chip(s))
             .child(crate::header_ui::status_row(s, &status)),
         harness,

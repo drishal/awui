@@ -97,6 +97,36 @@ fn calm(rt: &mut Runtime<State>) {
 }
 
 #[test]
+fn header_type_and_live_dot_match_the_web_values() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    crate::scene_header_order(&mut s);
+    let mut rt = rune::Runtime::new(s, crate::view,(1680.0,900.0), rune::Env::new(true, 1.0));
+    settle(&mut rt, 12);
+    calm(&mut rt);
+    // Facts and status dot assertions use already public element metadata.
+
+    let title = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Review the header tools") && !e.exiting).map(|e| e.text_style.expect("title has a resolved font"));
+    let desktop = title.expect("the desktop h1 draws");
+    assert_eq!(desktop.size, 15.0);
+    assert_eq!(desktop.line_height, 20.0);
+    assert_eq!(desktop.weight, 600.0);
+    // A fact has the web's 12px line and secondary weight.
+    let fact_style = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("badge-harness")).map(|e| e.text_style.expect("a fact has a resolved font")).expect("agent fact style");
+    assert_eq!(fact_style.size, 12.0);
+    assert_eq!(fact_style.line_height, 20.0);
+    assert_eq!(fact_style.weight, 400.0);
+    let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("dot") && e.path.contains("state/") && !e.exiting).expect("the active status dot");
+    assert_eq!(dot.rect[2..], [6.0, 6.0]);
+    rt.update(|s, _tx| {
+        if let Some(session) = s.session.as_mut() { session.value["status"] = serde_json::json!("compacting"); }
+    });
+    settle(&mut rt, 4);
+    let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("dot") && e.path.contains("state/") && !e.exiting).expect("the active status dot after the status changes");
+    assert!(dot.loop_phase.is_some(), "a working header swells its dot on the shared clock, not a rotating ray");
+}
+
+#[test]
 fn the_desktop_header_shows_every_identity_fact_in_the_webs_order() {
     let mut rt = runtime(identity_state(), 1680.0, 900.0);
     settle(&mut rt, 12);
