@@ -105,8 +105,8 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
     let t = &s.theme;
     let actions = actions(s);
     let mut m = surface(s, "running-send-menu", "composer-card");
+    let mut then_row: Option<(El, Option<El>)> = None;
     let mut children = Vec::new();
-    let mut subheader = false;
     for (index, (key, label, note, enabled, action)) in actions.iter().cloned().enumerate() {
         let selected = index == s.composer.send_menu_index;
         let next_action = action.clone();
@@ -125,22 +125,24 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
                 .rotate(if s.composer.then_menu { crate::fold_give::turn(s, RUNNING_HANDOFFS).map_or(std::f32::consts::FRAC_PI_2, |share| crate::fold_give::angle(0.0, std::f32::consts::FRAC_PI_2, share)) } else { 0.0 })
                 .rotate_motion(theme::FOLD_TURN))
         } else { row };
-        if matches!(action, Action::Handoffs) && !s.composer.then_menu {
-            m = m.child(col().child(row).child(rune::row().key("then-note").w_full().px(10.0).pb(4.0)
-                .child(text("After the run, even with the page closed").font(theme::label()).color(t.muted))));
-        } else if matches!(action, Action::Handoffs) && s.composer.then_menu {
-            m = m.child(row);
-            subheader = true;
+        if key == "send-action-then" {
+            let hint = (!s.composer.then_menu).then(|| rune::row().key("then-note").w_full().px(10.0).pb(4.0)
+                .child(text("After the run, even with the page closed").font(theme::label()).color(t.muted)));
+            then_row = Some((row, hint));
         } else if matches!(action, Action::Then) {
             children.push(col().key(format!("nested-{key}")).child(row)
                 .child(rune::row().key("after-run-note").w_full()
                     .child(text("After the run, even with the page closed, hand off to…").font(theme::label()).color(t.muted))));
         } else if matches!(action, Action::Handoff(_)) {
             children.push(col().key(format!("nested-{key}")).child(row));
+
         } else {
             m = m.child(row);
         }
     }
+    let (disclosure, hint) = then_row.expect("Then is always on the running-send menu");
+    let mut wrapper = col().key("then-fold").child(disclosure);
+    if let Some(hint) = hint { wrapper = wrapper.child(hint); }
     let shown = s.composer.then_menu || crate::fold_give::shutting(s, RUNNING_HANDOFFS);
     if shown {
         let inner_key = RUNNING_HANDOFFS.to_string();
@@ -154,7 +156,7 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
             })
             .on_key(key_navigation)
             .fill(s.theme.card()).border(1.0, t.hairline()).radius(8.0);
-        if subheader {
+        if s.composer.then_menu {
             nested = nested.child(col().key("after-run-note").w_full().pb(4.0)
                 .child(text("After the run, even with the page closed, hand off to…").font(theme::label()).color(t.muted)));
         }
@@ -165,7 +167,8 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
             .h(crate::fold_give::height(s, RUNNING_HANDOFFS).unwrap_or(if s.composer.then_menu { f32::NAN } else { 0.0 }))
             .fold_glide(crate::fold_give::spring(s, s.composer.then_menu)).clip_rounded(8.0)
             .child(inner);
-        m = m.child(body);
+        wrapper = wrapper.child(body);
     }
+    m = m.child(wrapper);
     layer.push(anchored(menu_up(m), "composer-card", Side::Top, Align::End, 6.0, true));
 }

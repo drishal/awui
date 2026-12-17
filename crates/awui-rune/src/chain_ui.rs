@@ -355,6 +355,8 @@ mod tests {
         let parent = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("running-send-menu")).expect("outer menu");
         assert!(panel.rect[0] - parent.rect[0] >= 6.0, "panel honors the outer inset: {panel:?}");
         assert!(parent.rect[0] + parent.rect[2] - (panel.rect[0] + panel.rect[2]) >= 6.0, "panel keeps a right inset too");
+        let body = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("then-children-body")).expect("animated hand-off body");
+        assert!(parent.rect[1] + parent.rect[3] + 6.0 >= body.rect[1] + body.rect[3], "menu height includes the panel, so the anchored menu unfolds without a clipped child: {parent:?} {body:?}");
         let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-action-chain")).expect("after-run row");
         let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("after-run-note")).expect("after-run helper");
         assert_eq!(title.rect[0], note.rect[0], "sub-hint shares the after-run row’s label edge");
