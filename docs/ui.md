@@ -160,6 +160,15 @@ banners-dialogs.css), so search rather than guess.
 Every component opens with a comment saying what it draws and why it is
 shaped that way; read it before changing the file.
 
+**Task completion.** A genuine live incomplete-to-done todo/plan flip draws its
+existing check over `--dur-check-draw` (180 ms) and a 1px label strike left to right
+over `--dur-completion` (220 ms, `--ease-out`). Rune's matching constants are
+`COMPLETION_CHECK` and `COMPLETION_STRIKE`. The original normal label tone fades
+into `--muted-text` at the end. Mounts/history show only that end state. Undo
+clears the completion phase immediately; reduced motion shows it at once. The
+phase stays latched across subsequent identical snapshots, so another render
+cannot truncate the draw.
+
 **Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
 `theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
 their curves. `adaptive-motion.ts` samples only visible CSS indicators, and stops
