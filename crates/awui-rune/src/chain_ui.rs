@@ -360,6 +360,9 @@ mod tests {
         let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-action-chain")).expect("after-run row");
         let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("after-run-note")).expect("after-run helper");
         assert_eq!(title.rect[0], note.rect[0], "sub-hint shares the after-run row’s label edge");
+        assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("after-run-note")).count(), 1, "the after-run hint is drawn once, not above each choice");
+        let stop = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-action-stop-send")).expect("stop row");
+        assert!(stop.rect[1] >= body.rect[1] + body.rect[3], "Stop and send sits after Then's choices, as on the web: {stop:?} {body:?}");
         rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
         for _ in 0..40 { rt.frame(1.0 / 60.0); }
         assert!(!rt.state.composer.then_menu);
