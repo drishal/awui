@@ -83,9 +83,6 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
         .pb(if phone { 8.0 } else { 14.0 })
         .pt(SCRIM_H)
         .items_center()
-        // A new height lands at once, as the web's dock does when a chip, a line, a card or a status row comes or goes:
-        // the dock sits over the transcript, so a sprung height drew its top edge (and every row above) through the move.
-        .frame_motion(rune::Anim::INSTANT)
         .linear_gradient(0.0, [(0.0, bg), (solid, bg), (1.0, bg.alpha(0.0))]);
     // The web renders the status stack first (`Composer.tsx`'s StatusStack), then the approval in
     // place of the composer card. The field and its draft stay in state, unsent and untouched, so
@@ -128,10 +125,49 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
     } else {
         dock = dock.child(composer(s, layer));
     }
+    // The web springs only the composer card's own resize (`useMorph` on a ResizeObserver: `--spring` over 0.38 s, the
+    // rows above riding its top); a row standing above the card, or the request card taking the composer's place, comes
+    // and goes with no move at all ("never its height": the dock sits over the transcript). So the dock follows a new
+    // height on the web's curve unless one of those rows has just come or gone, when it lands at once.
+    let rows = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&dock_rows(s), &mut hasher);
+        std::hash::Hasher::finish(&hasher)
+    };
+    let dock = dock
+        .frame_motion(if rows != s.dock_rows_seen { rune::Anim::INSTANT } else { theme::SPRING_ANIM.into() })
+        .on_layout_tx(move |s: &mut State, _rect: [f32; 4], tx: &mut rune::Tx| {
+            if s.dock_rows_seen == rows {
+                tx.live_only();
+                return;
+            }
+            s.dock_rows_seen = rows;
+        });
     match chip {
         Some(chip) => dock.child(chip),
         None => dock,
     }
+}
+
+/// The dock's rows that stand apart from the composer card, by key, and whether each is drawn now: one appearing or
+/// leaving is no resize of the card's, so the dock does not glide for it (the last laid-out set is `dock_rows_seen`).
+fn dock_rows(s: &State) -> Vec<(String, bool)> {
+    let in_panel = status_in_panel(s);
+    let stack = !s.stack_hidden && !in_panel && status_stack_shown(s);
+    let mut rows = vec![
+        ("status-stack".into(), stack),
+        ("status-chip".into(), status_count(s).is_some() && !in_panel),
+        ("approvals".into(), s.turns.is_empty() && !s.approvals.is_empty() && !s.messages.is_empty()),
+        ("limit-recovery".into(), limit_card(s).is_some()),
+        ("cold-resume".into(), cold_card(s).is_some()),
+        ("paste-offer".into(), s.requests.is_empty() && s.composer.pending_paste.is_some()),
+        ("composer-card".into(), s.requests.is_empty()),
+    ];
+    // The answered card's folded line arrives with a new id each time; its leaving is its own fade, not a resize.
+    if s.requests.is_empty() && let Some((folded, _)) = &s.request_drafts.folded {
+        rows.push((format!("folded-{}", folded.id), true));
+    }
+    rows
 }
 
 /// The cold-resume hint (`ColdResumeHint.tsx`): the chat sat idle past its prompt cache, so its next prompt re-sends a big
@@ -378,6 +414,13 @@ fn stack_card(s: &State, t: &Theme, key: &str) -> El {
 
 /// The cards above the prompt, in the web's order (`StatusStack.tsx`): the delegated-run line,
 /// Background's full job cards, the queue, the chain, the Work recap, then Todos.
+/// Whether the status stack has a row to draw (`status_stack`'s own test, without building it).
+fn status_stack_shown(s: &State) -> bool {
+    !(s.queued.is_empty() && s.recap().is_none() && s.todos.is_empty() && s.jobs.is_none() && crate::chain_ui::steps(s).is_empty()
+        && shown_background(s).is_empty() && crate::git_panel_ui::harness_notice(s).is_none() && crate::git_panel_ui::direnv_row(s).is_none()
+        && crate::git_panel_ui::git_row(s).is_none())
+}
+
 fn status_stack(s: &State) -> Option<El> {
     let t = &s.theme;
     let recap = s.recap();
@@ -1088,7 +1131,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .child(controls.mt(bar_top))
         .child(menu_anchor)
         .matched("start-card")
-        .matched_motion(theme::SPRING_ANIM);
+        .matched_motion(theme::SPRING_ANIM)
+        // Its resize runs on the dock's clock (`useMorph`'s `--spring`), so its bottom edge holds while its top rises.
+        .frame_motion(theme::SPRING_ANIM);
     if let Some(chips) = crate::composer_images::composer_chips(s) {
         card = card.child(chips);
     }

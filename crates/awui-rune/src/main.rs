@@ -584,6 +584,9 @@ struct State {
     shortcuts_query: TextEdit,
     /// The status stack is folded behind its "Show status" chip, and the pointer is over the dock (which shows the open chip).
     stack_hidden: bool,
+    /// Which of the dock's rows beside the composer card it last laid out (`composer_ui::dock_rows`, hashed): a row
+    /// coming or going is no resize of the card's, so the dock lands at once instead of gliding.
+    dock_rows_seen: u64,
     /// The pointer is over the open stack's chevron: the web keeps it out of sight until its own hover.
     chip_hover: bool,
     /// The pointer is over the transcript's stage: the jump button waits out of sight on a desk until then.
@@ -974,6 +977,7 @@ impl State {
             shortcuts_open: false,
             shortcuts_query: TextEdit::new(""),
             stack_hidden: false,
+            dock_rows_seen: 0,
             chip_hover: false,
             stage_hover: false,
             work: awui_view::work::WorkView::default(),
