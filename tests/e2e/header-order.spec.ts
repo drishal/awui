@@ -51,9 +51,12 @@ test("the header's icons drag into a new order, move by key, persist, and reset"
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveAttribute("aria-pressed", "false");
 
-  // Alt+Shift+→ moves the focused icon one place right, and the focus stays on it.
+  // Alt+Shift+→ moves the focused icon one place right, and the focus stays on it. Keyboard movement is instant,
+  // rather than sweeping the whole row through a new order:
   await page.getByRole("button", { name: "Commands", exact: true }).focus();
   await page.keyboard.press("Alt+Shift+ArrowRight");
+  // Press feedback on an unrelated icon is not a reorder. Only the row's own FLIP glides are in scope here.
+  expect(await page.locator(".head-tools > .head-tool").evaluateAll((slots) => slots.reduce((n, s) => n + s.getAnimations().length, 0))).toBe(0);
   await settled(page);
   const keyed = await drawnOrder(page);
   expect(keyed.at(-1)).toBe("Commands");

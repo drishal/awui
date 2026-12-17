@@ -62,6 +62,33 @@ export function toastSwipe(dx: number, dy: number): "dismiss" | "back" {
   return Math.abs(dx) >= TOAST_SWIPE_PX && Math.abs(dx) > Math.abs(dy) ? "dismiss" : "back";
 }
 
+/** A fling faster than this dismisses without insisting on the full gesture distance. */
+export const TOAST_FLICK_MS = 0.4;
+
+/** The release's last 80 ms, as full signed displacement and velocity (deltas, not absolute positions). */
+export function releaseIntent(samples: readonly { dx: number; dy: number; at: number }[], threshold: number, cancelled = false): { action: "dismiss" | "back"; dx: number; vx: number; vy: number } {
+  const end = samples.at(-1);
+  if (!end) return { action: "back", dx: 0, vx: 0, vy: 0 };
+  if (cancelled) return { action: "back", dx: end.dx, vx: 0, vy: 0 };
+  const start = samples.findLast((s) => end.at - s.at >= 80) ?? samples[0] as typeof end;
+  const elapsed = Math.max(1, end.at - start.at);
+  const vx = (end.dx - start.dx) / elapsed;
+  const vy = (end.dy - start.dy) / elapsed;
+  const mostlyHorizontal = Math.abs(end.dx) >= Math.abs(end.dy) && Math.abs(vx) >= Math.abs(vy);
+  const dismiss = (Math.abs(vx) > TOAST_FLICK_MS || Math.abs(end.dx) >= threshold) && end.dx * vx > 0 && mostlyHorizontal;
+  return { action: dismiss ? "dismiss" : "back", dx: end.dx, vx, vy };
+}
+
+/** Tiny bounded out-of-bounds damping; it never touches ordinary scrolling. */
+export function damped(dx: number): number {
+  return Math.max(-24, Math.min(24, dx * 0.25));
+}
+
+/** A completed branch releases ownership regardless of how it was mounted; it never waits on an exit. */
+export function releasePhase(phase: "entered" | "opening" | "leaving", pending: boolean): boolean {
+  return !pending && phase !== "opening";
+}
+
 export interface RowSwipe {
   /** The locked direction; a row only follows "x", so vertical scrolling wins. */
   axis: Axis | null;
@@ -131,6 +158,14 @@ export function useEdgeSwipe(open: boolean, setOpen: (open: boolean) => void): v
  * A sheet that follows a downward drag on `handle` and closes past the
  * threshold; let go short of it and it springs back. `sheet` is what moves.
  */
+/** The ordinary return position uses the native spring token; leaves always ease out. Damping is
+ *  for a drag in the wrong direction (up, past the sheet's closed position), not ordinary scrolling. */
+export function swipeOffset(dy: number): number {
+  return dy < 0 ? damped(dy) : dy;
+}
+
+/** What a release into its final resting value does, from the last point's displacement and velocity.
+ *  Every sample records its own timestamp, so there is no arbitrary browser event interval dependence. */
 export function useSwipeDown(handle: RefObject<HTMLElement | null>, sheet: RefObject<HTMLElement | null>, onClose: () => void): void {
   const close = useRef(onClose);
   close.current = onClose;
@@ -141,35 +176,49 @@ export function useSwipeDown(handle: RefObject<HTMLElement | null>, sheet: RefOb
     let dy = 0;
     const move = (y: number) => {
       const s = sheet.current;
-      if (s) s.style.transform = y > 0 ? `translateY(${y}px)` : "";
+      if (s) s.style.transform = y !== 0 ? `translateY(${y}px)` : "";
     };
+    const sample = (dy: number, at: number) => { samples.push({ dy, at }); if (samples.length > 25) samples.shift(); };
+    let samples: { dy: number; at: number }[] = [];
     const onStart = (e: TouchEvent) => {
       startY = e.touches.length === 1 ? (e.touches[0]?.clientY ?? null) : null;
+      samples = [];
       dy = 0;
       if (sheet.current) sheet.current.style.transition = "none";
+      if (startY !== null) sample(0, Date.now());
     };
     const onMove = (e: TouchEvent) => {
       if (startY === null) return;
       dy = (e.touches[0]?.clientY ?? startY) - startY;
-      move(Math.max(0, dy));
+      if (e.cancelable) e.preventDefault();
+      sample(dy, Date.now());
+      move(swipeOffset(dy));
     };
-    const onEnd = () => {
+    const onEnd = (cancelled: boolean) => {
       if (startY === null) return;
       startY = null;
       const s = sheet.current;
+      const decision = cancelled ? "back" : releaseIntent(samples.map(({ dy: x, at }) => ({ dx: x, dy: 0, at })), SHEET_CLOSE_PX).action;
+      const from = samples.at(-1)?.dy ?? 0;
+      samples = [];
       if (s) s.style.transition = "";
-      if (dragCloses(dy)) close.current();
-      else move(0);
+      if (decision === "dismiss") {
+        close.current();
+      } else if (s) {
+        const easing = getComputedStyle(s).getPropertyValue("--ease-out").trim() || "ease-out";
+        if (s.animate) s.animate([{ transform: `translateY(${swipeOffset(from)}px)` }, { transform: "none" }], { duration: 180, easing, fill: "backwards" });
+        else move(0);
+      }
     };
     el.addEventListener("touchstart", onStart, { passive: true });
-    el.addEventListener("touchmove", onMove, { passive: true });
-    el.addEventListener("touchend", onEnd, { passive: true });
-    el.addEventListener("touchcancel", onEnd, { passive: true });
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", () => { onEnd(false); }, { passive: true });
+    el.addEventListener("touchcancel", () => { onEnd(true); }, { passive: true });
     return () => {
       el.removeEventListener("touchstart", onStart);
       el.removeEventListener("touchmove", onMove);
-      el.removeEventListener("touchend", onEnd);
-      el.removeEventListener("touchcancel", onEnd);
+      el.removeEventListener("touchend", () => { onEnd(false); });
+      el.removeEventListener("touchcancel", () => { onEnd(true); });
     };
   }, [handle, sheet]);
 }

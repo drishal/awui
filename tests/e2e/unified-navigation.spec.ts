@@ -163,6 +163,24 @@ test("a chat joins the inbox once a message is sent, and the inbox groups by pro
   await expect(page.getByRole("button", { name: /^Harness: / })).toBeVisible();
 });
 
+test("a group click shows existing rows immediately, with at most three 20ms trailing steps", async ({ page }) => {
+  await signInAndOpen(page);
+  await unified(page);
+  // Its own words: the test above leaves a "joins once sent" row on this shared server.
+  await newChat(page);
+  await sendAndWait(page, "arrives in its group");
+  await listOption(page, "Group by project");
+  const head = sidebar(page).getByRole("heading", { name: /^alpha, \d+ session/ });
+  await expect(head).toBeVisible();
+  const group = sidebar(page).locator(".inbox-project").filter({ hasText: "arrives in its group" });
+  const delay = await group.evaluate((el) => Number.parseFloat(getComputedStyle(el).animationDelay));
+  expect(delay).toBeLessThanOrEqual(60);
+  expect([0, 20, 40, 60]).toContain(Math.round(delay));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(group).toHaveCSS("animation-duration", "0s");
+  await expect(group.locator(".session-title", { hasText: "arrives in its group" })).toBeEnabled();
+});
+
 // A run that keeps going until it is stopped, so the Working section is read while it holds a row.
 let runningChat: string | null = null;
 test.afterEach(async ({ request }) => {

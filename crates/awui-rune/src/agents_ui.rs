@@ -125,7 +125,7 @@ fn grip(t: &Theme, id: &str, index: usize, ids: &[String], name: &str, editable:
                 if d.cancelled() || drag.from != index || drag.ids.as_slice() != captured.as_ref() { tx.instant(); return; }
                 commit_move(s, drag.from, drag.to);
                 tx.focus(drop_grip.clone(), true);
-                tx.animated();
+                tx.instant();
             }
         });
     }
@@ -148,7 +148,7 @@ fn grip(t: &Theme, id: &str, index: usize, ids: &[String], name: &str, editable:
         if !editable || keyboard_ids.len() != total { return false; }
         commit_move(s, index, dest);
         tx.focus(refocus.clone(), true);
-        tx.animated();
+        tx.instant();
         true
     }).child(icon("grip-glyph", icons::GRIP, 14.0, t.muted))
 }
@@ -274,7 +274,7 @@ fn harness_row(s: &State, row_view: &HarnessView, index: usize, ids: &[String], 
         .border(1.0, if lifted { t.border } else { t.hairline() })
         .offset(0.0, offset)
         .offset_motion(if lifted { rune::Anim::INSTANT } else { theme::SPRING_CURVE.into() })
-        .motion(theme::SPRING)
+        .frame_motion(theme::ENTER)
         .child(body);
     if lifted { row.shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far()).scale(1.01).paint_order(2) } else { row }
 }
