@@ -648,10 +648,14 @@ class FakeLiveChat implements LiveChat {
       const msg = m as { role?: string; content?: unknown };
       return msg.role === "user" && typeof msg.content === "string" && /\btodo\b/i.test(msg.content);
     });
+    const flip = (name: RegExp) => this.session.messages.some((m) => {
+      const msg = m as { role?: string; content?: unknown };
+      return msg.role === "user" && typeof msg.content === "string" && name.test(msg.content);
+    });
+    if (flip(/todoflip/)) return [{ text: "Complete the live task", status: flip(/todoflip finish/) ? "completed" : "in_progress" }];
     if (!wanted) return [];
     return [
       { phase: "Plan", text: "Read the code", status: "completed" },
-      { phase: "Plan", text: "Write the fix", status: "in_progress" },
       { phase: "Verify", text: "Run the tests", status: "pending" },
     ];
   }
@@ -1217,6 +1221,15 @@ class FakeLiveChat implements LiveChat {
       if (/\btoolfail\b/i.test(text)) {
         await this.call({ name: "bash", args: { command: "npm run e2e" }, output: "Error: port 4791 is already in use\n    at Server.setupListenHandle", isError: true, details: { exit: 1 } }, signal);
       }
+      if (/\btodoflip\b/i.test(text)) {
+        // A running conversation reports the same todo going from active to completed.
+        const completed = /\bfinish\b/i.test(text);
+        this.emit({ type: "todos", todos: [{ text: "Complete the live task", status: completed ? "completed" : "in_progress" }] });
+      }
+      if (/\btodoevolving\b/i.test(text)) {
+        // A todo call's body and the dock's row use one action on the same task.
+        await this.call({ name: "todo", args: { action: "update", id: 1, status: "completed" }, output: "Updated #1", details: { tasks: [{ id: 1, subject: "Complete the live task", status: "completed" }] } }, signal);
+      }
       if (/\btodolist\b/i.test(text)) {
         // rpiv-todo (`todo`): one action on a numbered list, whose result carries the whole list again.
         // "todolist tail" ends the list on the row in progress (a spinner while the run goes, a still clock
@@ -1264,6 +1277,11 @@ class FakeLiveChat implements LiveChat {
         await this.pause(signal);
         this.record({ role: "assistant", content: [] });
         this.emit({ type: "assistant_end", text: "", thinking: "" });
+        return;
+      }
+      if (/\bmermaidedit\b/i.test(text)) {
+        // Match node ids across two complete layouts so the SVG can follow its own map.
+        await this.say(text.includes("TB") ? "```mermaid\nflowchart TB\nA[Start] --> B[Render]\nB --> C[SVG]\n  A --> D[Extra]\n```" : "```mermaid\nflowchart LR\nA[Start] --> B[Render]\nB --> C[SVG]\n  A --> D[Extra]\n```", signal, true);
         return;
       }
       if (/\bquietrun\b/i.test(text)) {

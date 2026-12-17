@@ -318,7 +318,7 @@ fn enter_tab(s: &State) -> El {
     if p.linking {
         let rays = icon("rays", icons::RAYS, 12.0, t.accent);
         status = status
-            .child(if s.reduced { rays } else { rays.looping(LoopSpec::rotation(2.6)) })
+            .child(if s.reduced { rays } else { crate::indicator::indicator(rays, LoopSpec::rotation(2.6)) })
             .child(text(words::link_progress(None, None, false)).font(theme::small()).color(t.muted).truncate());
     } else if let Some(error) = &p.link_error {
         status = status.child(icon("warn", icons::ALERT_CIRCLE, 14.0, t.danger)).child(text(error.clone()).font(theme::small()).color(t.danger).wrap().grow(1.0).min_w(0.0));

@@ -348,8 +348,8 @@ fn todo_body(s: &State, c: &ToolCall, item: &ToolItem, entries: &[awui_view::tod
         };
         card = card.child(
             row().key(format!("todo-row-{i}")).w_full().gap(6.0).items_start()
-                .child(el().key(format!("todo-icon-{i}")).w(18.0).center().child(icon(format!("todo-glyph-{i}"), glyph, 13.0, icon_ink)))
-                .child(text(entry.text.clone()).key(format!("todo-text-{i}")).font(font).color(ink).wrap().grow(1.0).min_w(0.0)),
+                .child(el().key(format!("todo-icon-{i}")).w(18.0).center().child(if entry.status == "done" { crate::completion::check(i, &entry.text, &entry.status, 13.0, t.ok) } else { icon(format!("todo-glyph-{i}"), glyph, 13.0, icon_ink) }))
+                .child(crate::completion::label(i, &entry.text, &entry.text, &entry.status, font, ink, t.muted)),
         );
         drawn = true;
     }
