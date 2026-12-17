@@ -117,7 +117,7 @@ import { projectScoped } from "./harness-policy.js";
 import { isBusy, wakeLabel } from "./session-groups.js";
 import { pendingImage, sentAttachments, type PendingImage } from "./images.js";
 
-import { usePaneWidths } from "./pane-widths.js";
+import { MAIN_MIN, PANE_MIN, layoutPanes, usePaneWidths } from "./pane-widths.js";
 import { useHeaderOrder } from "./header-order.js";
 import { PaneResizer } from "./components/PaneResizer.js";
 import { HeaderTools } from "./components/HeaderTools.js";
@@ -353,7 +353,9 @@ export function App() {
   const [toolWorkspace, setToolWorkspace] = useState<WorkspaceInfo | null>(null);
   // No whole-surface swap: the terminal and the GitHub panel are panes with their own arrival, and both still move
   // while a run streams (a view transition would not start then).
-  const openTool = (kind: "terminal" | "github", ws = workspace) => {
+  const openTool = (kind: "terminal" | "github" | null, ws = workspace) => {
+    activateWork("work");
+    if (kind === null) { setToolPanel(null); return; }
     setToolWorkspace(ws);
     setToolPanel(kind);
   };
@@ -405,9 +407,8 @@ export function App() {
   useFileRequests((request) => { setReadingDocument(null); setViewer({ request }); });
   /** Deliberately read a supported project document beside the conversation (not an implicit second chat). */
   const [readingDocument, setReadingDocument] = useState<{ workspaceId: string; path: string | null } | null>(null);
-  useDocumentRequests((path) => { if (chat) { setViewer(null); setReadingDocument({ workspaceId: chat.workspace.id, path }); } });
+  useDocumentRequests((path) => { if (chat) { activateWork("document"); setViewer(null); setReadingDocument({ workspaceId: chat.workspace.id, path }); } });
   if (readingDocument && (!chat || chat.workspace.id !== readingDocument.workspaceId || room.roomId)) setReadingDocument(null);
-  const documentPane = usePane(readingDocument);
   /** The saved prompts' manager: open, perhaps starting a new prompt from a draft. */
   const [promptsOpen, setPromptsOpen] = useState<{ draft?: string } | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -425,10 +426,44 @@ export function App() {
   // Every pane on the right is as wide as the person dragged it (pane-widths.ts); the chat takes the rest.
   const panes = usePaneWidths();
   const headerOrder = useHeaderOrder();
-  // The panes beside the chat open on the spring and leave quickly (usePane, motion.css): each keeps the last thing it
-  // showed while it slides out.
-  const sidePane = usePane(side);
-  const workPane = usePane(toolPanel && toolWorkspace ? { kind: toolPanel, workspace: toolWorkspace } : null);
+  // Activation controls the narrow work-slot winner without reordering the normal row. A side chat is eligible
+  // only at the unchanged 1180px split breakpoint; an explicitly opened work pane is always the newest.
+  const workActivation = useRef(new Map<string, number>());
+  const activationSerial = useRef(0);
+  const activateWork = (name: "side" | "work" | "document") => {
+    activationSerial.current += 1;
+    workActivation.current.set(name, activationSerial.current);
+  };
+  const [mainWorkBounds, setMainWorkBounds] = useState({ width: 0, workOverflow: false });
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = document.querySelector<HTMLElement>(".context-work");
+      if (!el) return;
+      const openKinds = [side ? "side" : null, toolPanel ? "work" : null, readingDocument ? "document" : null].filter((kind) => kind !== null);
+      const usedMinimum = openKinds.reduce((sum, kind) => sum + (kind === "work" ? PANE_MIN[toolPanel ?? "terminal"] : PANE_MIN[kind as "side" | "document"]) + 24, MAIN_MIN);
+      const overflows = openKinds.length > 1 && el.clientWidth < usedMinimum;
+      const next = { width: el.clientWidth, workOverflow: overflows };
+      setMainWorkBounds((current) => current.width === next.width && current.workOverflow === next.workOverflow ? current : next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    const el = document.querySelector<HTMLElement>(".context-work");
+    if (el) observer.observe(el);
+    return () => observer.disconnect();
+  }, [wide, side, toolPanel, readingDocument, mainWorkBounds.width]);
+  const openKinds = [side ? "side" : null, toolPanel ? "work" : null, readingDocument ? "document" : null].filter((kind): kind is "side" | "work" | "document" => kind !== null);
+  // Activity is recorded when a slot first opens, not on every render. Sort a clone: the DOM order stays existing.
+  const workLayout = layoutPanes({ viewportWidth: window.innerWidth, availableWidth: mainWorkBounds.width, mainMinimum: MAIN_MIN, panes: (!wide ? openKinds.filter((kind) => kind !== "side") : openKinds).map((kind) => { const pane = kind === "work" ? toolPanel ?? "terminal" : kind; return { kind: pane, width: PANE_MIN[pane], minimum: PANE_MIN[pane], activeAt: workActivation.current.get(kind) }; }) });
+  const crowdedKinds = new Set(workLayout.hidden);
+  const mainHiddenByWork = mainWorkBounds.workOverflow && workLayout.hidden.length > 0;
+  const visibleToolPanel = window.innerWidth < 820 ? toolPanel : crowdedKinds.has(toolPanel ?? "terminal") ? null : toolPanel;
+  // The panes below are all derived from one measured-row layout before their presence hooks run.
+  const visibleReadingDocument = window.innerWidth < 820 ? readingDocument : crowdedKinds.has("document") ? null : readingDocument;
+  const visibleSide = window.innerWidth < 1180 || crowdedKinds.has("side") ? null : side;
+  // The panes beside
+  const documentPane = usePane(visibleReadingDocument);
+  const sidePane = usePane(visibleSide);
+  const workPane = usePane(visibleToolPanel && toolWorkspace ? { kind: visibleToolPanel, workspace: toolWorkspace } : null);
   const mainDraft = useRef<(() => void) | null>(null);
   const sideDraft = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -439,6 +474,7 @@ export function App() {
   }, []);
   useEffect(() => {
     if (!wide) setSide(null);
+    else setSide((v) => v);
   }, [wide]);
   useManagePrompts((draft) => setPromptsOpen(draft ? { draft } : {}));
   /** A chat opened from that search: Find opens in it holding the word, once it is shown. */
@@ -1723,7 +1759,9 @@ export function App() {
 
   /** Open a chat beside the main one: `s` at once, or the pane's picker. */
   const openBeside = async (s?: ProjectSession) => {
-    if (!s) return setSide((v) => ({ initial: null, n: (v?.n ?? 0) + 1 }));
+    if (!s) {
+      return setSide((v) => { activateWork("side"); return { initial: null, n: (v?.n ?? 0) + 1 }; });
+    }
     const target = overview.workspaces.find((w) => w.id === s.workspaceId);
     if (!target) return;
     try {
@@ -3013,9 +3051,9 @@ export function App() {
               items={{
                 // On a phone the project tools fold into the chat menu (header-tool), so the title keeps its room. Each opens
                 // its pane beside the chat and closes it again.
-                document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null })}><IconFile size={16} /></button> : undefined,
-                terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? setToolPanel(null) : openTool("terminal")}><IconTerminal size={16} /></button> : undefined,
-                github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? setToolPanel(null) : openTool("github")}><IconBranch size={16} /></button> : undefined,
+                document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => { activateWork("document"); setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null }); }}><IconFile size={16} /></button> : undefined,
+                terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? openTool(null) : openTool("terminal")}><IconTerminal size={16} /></button> : undefined,
+                github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? openTool(null) : openTool("github")}><IconBranch size={16} /></button> : undefined,
                 context: !room.roomId && chat ? <ContextButton chatId={chat.chatId} wide={wide} closed={contextClosed} onClick={() => wide ? setContextClosed((value) => !value) : setContextSheet(true)} /> : undefined,
                 split: !room.roomId && wide && (chat || side) ? (
                   <button
@@ -3093,7 +3131,7 @@ export function App() {
                           {workspace ? (
                             <>
                               <li role="none" className="menu-phone-only">
-                                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setReadingDocument({ workspaceId: workspace.id, path: null }); }}>
+                                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); activateWork("document"); setReadingDocument({ workspaceId: workspace.id, path: null }); }}>
                                   Read a project document
                                 </button>
                               </li>
@@ -3219,9 +3257,12 @@ export function App() {
 
         <div className={`context-work${documentPane.value ? " has-document" : ""}`} style={panes.style}>
         <div
-          className={`chat-split${sidePane.value ? " is-split" : ""}${workPane.value ? ` has-work-panel is-${workPane.value.kind}` : ""}${documentPane.value && workspace ? " has-document-panel" : ""}`}
+          className={`chat-split${visibleSide ? " is-split" : ""}${workPane.value ? ` has-work-panel is-${visibleToolPanel ?? workPane.value.kind}` : ""}${documentPane.value && workspace ? " has-document-panel" : ""}`}
+          data-work-overflow={mainWorkBounds.workOverflow ? true : undefined}
+          data-main-min={mainWorkBounds.width}
+          data-overflow-main={mainHiddenByWork ? "hidden" : undefined}
         >
-          <div className="chat-body" data-pane="main">
+          <div className="chat-body" data-pane="main" inert={mainHiddenByWork || undefined}>
             {splash && !splash.leaving ? null : room.roomId ? (
               <Suspense fallback={<Loader label="Opening room…" />}>
               <RoomView
@@ -3424,20 +3465,21 @@ export function App() {
             )}
             {splash && (splash.leaving || splashReady) ? <SwitchSplash target={splash.target} leaving={splash.leaving} /> : null}
           </div>
-          {workPane.value && chat ? <div className={`work-panel-slot is-${workPane.value.kind}${workPane.motion}`}>
-            <PaneResizer kind={workPane.value.kind} label={workPane.value.kind === "github" ? "Resize the GitHub panel" : "Resize the terminal"} width={panes.widths[workPane.value.kind] ?? null} onCommit={panes.commit} />
-            <LazyPanel>{workPane.value.kind === "github"
-              ? <GitHubPanel workspace={workPane.value.workspace} chat={chat} agentName={boot.harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => setToolPanel(null)} />
-              : <TerminalPanel workspace={workPane.value.workspace} onClose={() => setToolPanel(null)} />}</LazyPanel>
+          {toolPanel && toolWorkspace && chat ? <div className={`work-panel-slot is-${toolPanel}${workPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("work") ?? 0)} inert={window.innerWidth >= 820 && crowdedKinds.has(toolPanel)}>
+            <PaneResizer kind={toolPanel} label={toolPanel === "github" ? "Resize the GitHub panel" : "Resize the terminal"} width={panes.widths[toolPanel] ?? null} onCommit={panes.commit} />
+            <div className="work-pane-face"><LazyPanel>{toolPanel === "github"
+              ? <GitHubPanel workspace={toolWorkspace} chat={chat} agentName={boot.harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId} onOpen={(snapshot) => showChat(snapshot, { keepDrawer: true })} onClose={() => openTool(null)} />
+              : <TerminalPanel workspace={toolWorkspace} onClose={() => openTool(null)} />}</LazyPanel></div>
           </div> : null}
           {(() => {
             // A leaving reader keeps its own project's folder: a chat switch to another project closes it, and the
             // new chat's folder must not be asked for the old document while it slides out.
             const doc = documentPane.value;
             const where = doc ? overview.workspaces.find((w) => w.id === doc.workspaceId) ?? workspace : null;
-            return doc && where ? <Suspense fallback={<Loader label="Opening the document…" overlay />}><DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion={documentPane.motion} resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /></Suspense> : null;
+            return doc && where ? <Suspense fallback={<Loader label="Opening the document…" overlay />}><div className={`document-pane-slot${documentPane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("document") ?? 0)} inert={window.innerWidth >= 820 && crowdedKinds.has("document")}><DocumentReader key={`${doc.workspaceId}:${doc.path ?? "picker"}`} workspace={where} request={doc.path} motion="" resizer={<PaneResizer kind="document" label="Resize the document" width={panes.widths.document ?? null} onCommit={panes.commit} />} onClose={() => setReadingDocument(null)} /></div></Suspense> : null;
           })()}
           {sidePane.value ? (
+            <div inert={crowdedKinds.has("side")} className={`side-slot-presence${sidePane.motion}`} data-work-active={activationSerial.current - (workActivation.current.get("side") ?? 0)}>
             <SidePane
               initial={sidePane.value.initial}
               generation={sidePane.value.n}
@@ -3460,6 +3502,7 @@ export function App() {
               onClose={() => setSide(null)}
               onSignedOut={() => setSignedOut(true)}
             />
+            </div>
           ) : null}
         </div>
           {chat && (!wide ? contextSheet : contextPane.render) && !room.roomId ? <LazyPanel contextPanel><ContextPanel chat={chat} motion={wide ? contextPane.motion : ""} resizer={wide ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null} expanded={!side && !toolPanel && !viewer && !readingDocument} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
