@@ -5,7 +5,7 @@ use std::sync::Arc;
 use awui_view::tab_order::{TabDrag, TabRect};
 use rune::{Anim, Align, Color, Drag, El, KeyEvent, Phase, ScrollSpec, Side, Transition, col, el, row, text};
 use crate::{State, theme, ui};
-use crate::ui::{icon, icon_button, icons};
+use crate::ui::{icon, icons};
 
 #[derive(Default)]
 pub(crate) struct Controls {
@@ -788,7 +788,6 @@ mod native_interaction_tests {
         s.sessions.workspaces = s.tab_lifecycle.state.tabs.iter().map(|tab| awui_client::Workspace {
             id: format!("ws-{}", tab.session_id.as_deref().unwrap_or_default()), name: "local".into(), path: tab.workspace_path.clone(), direnv: None,
         }).collect();
-        let key = s.tab_lifecycle.state.tabs[0].key.clone();
         let native = crate::tab_state::canonical(s.session.as_ref().unwrap());
         let mut rt = rune::Runtime::new(s, crate::view, (1000.0, 700.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);

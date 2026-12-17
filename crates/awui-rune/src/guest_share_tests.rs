@@ -170,7 +170,7 @@ fn guest_dialog_at_390px_keeps_every_control_inside_the_card_insets() {
     s.guest_share.open = true;
     s.guest_share.created_url = Some("http://127.0.0.1:4783/guest/tok.en-1_x".into());
     s.guest_share.links = Some(vec![
-        crate::guest_ui::GuestLink { id: "g1".into(), expires_at: expires, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "A queued question long enough to wrap onto a second line at phone width".into(), at: expires }] },
+        crate::guest_ui::GuestLink { id: "g1".into(), expires_at: expires, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "A queued question long enough to wrap onto a second line at phone width".into() }] },
     ]);
     let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);

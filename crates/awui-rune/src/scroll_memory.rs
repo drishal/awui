@@ -9,7 +9,6 @@
 //! the way the web's turn rules read it (`fold::Folded`): text, running state, files, plan and
 //! disclosed process shapes. A live record replacing a prior one re-keys every row through
 //! `keys_version`; appended turns only add keys (`virtual_rows_append_only`).
-use std::collections::HashMap;
 
 use crate::model::Turn;
 
@@ -36,6 +35,7 @@ pub struct TurnLedger {
 impl TurnLedger {
     /// Receives the next snapshot: appended turns only get new keys, changed turns bump their
     /// own revision, and a replaced or reordered record bumps the epoch and resets revisions.
+    #[cfg(test)]
     pub fn receive(turns: &[Turn]) -> TurnLedger {
         let mut ledger = TurnLedger::default();
         ledger.merge(&mut Vec::new(), turns);
@@ -97,74 +97,6 @@ impl TurnLedger {
     }
     pub fn as_slice(&self) -> &[u64] {
         &self.revisions
-    }
-}
-
-/// One chat's scroll intent and the row its reader was anchored to. No pixel offset into a
-/// different chat's content: a jump names a row key, and Rune's estimates place it from the
-/// first frame (`Tx::scroll_into_view_in`), clamped to real content.
-#[derive(Debug, Default)]
-pub struct ChatMemory {
-    /// The last navigation target's row key, taken once Rune acknowledges it. A streaming
-    /// arrival never re-sends it (the scroll request would fight the new content).
-    pub jump: Option<String>,
-    /// Whether the reader is pinned to the end (`ScrollSpec::stick_bottom` owns the pin
-    /// itself; this only remembers whether a jump left it).
-    pub at_end: bool,
-    /// Bumped when a choice or target changes. An appended turn alone does not.
-    pub revision: u64,
-}
-
-impl ChatMemory {
-    /// Record a navigation intent: the target row key, and that the reader left the end.
-    pub fn jump_to(&mut self, key: String) {
-        self.jump = Some(key);
-        self.at_end = false;
-        self.bump();
-    }
-
-    /// Forget a one-off target after Rune acknowledges it.
-    pub fn take_jump(&mut self) -> Option<String> {
-        let out = self.jump.take();
-        if out.is_some() { self.bump(); }
-        out
-    }
-
-    pub fn bump(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-    }
-}
-
-/// One book per chat id. A new chat starts fresh; a replaced chat id drops the old book, so
-/// switching tabs cannot leave the previous chat's jump target fighting this transcript.
-#[derive(Debug, Default)]
-pub struct ScrollMemory {
-    chats: HashMap<String, ChatMemory>,
-    current: Option<String>,
-}
-
-impl ScrollMemory {
-    /// Select the chat whose transcript is open. A new selection starts a fresh memory.
-    pub fn select(&mut self, chat: &str) {
-        if self.current.as_deref() != Some(chat) {
-            self.current = Some(chat.to_string());
-        }
-    }
-
-    /// The selected chat's memory, or a fresh one (allocated on first use).
-    pub fn current_mut(&mut self) -> &mut ChatMemory {
-        let id = self.current.clone().unwrap_or_else(|| "current".into());
-        self.chats.entry(id).or_default()
-    }
-
-    pub fn current(&self) -> Option<&ChatMemory> {
-        self.current.as_ref().and_then(|id| self.chats.get(id))
-    }
-
-    /// Drop every book but the current one, called when the transcript closes.
-    pub fn forget_others(&mut self) {
-        let keep = self.current.clone();
-        self.chats.retain(|id, _| Some(id) == keep.as_ref());
     }
 }
 
@@ -281,20 +213,5 @@ mod tests {
         let epoch = ledger.epoch;
         ledger.merge(&mut previous, &reordered);
         assert_ne!(ledger.epoch, epoch, "a reorder re-keys every row");
-    }
-
-    #[test]
-    fn scroll_intent_is_scoped_per_chat_and_taken_once() {
-        let mut memory = ScrollMemory::default();
-        memory.select("chat-a");
-        memory.current_mut().jump_to("virtual-u1-Prompt-1".into());
-        assert!(memory.current().is_some_and(|m| m.jump.as_deref() == Some("virtual-u1-Prompt-1")));
-        memory.select("chat-b");
-        assert!(memory.current().is_none_or(|m| m.jump.is_none()), "another chat starts fresh");
-        memory.select("chat-a");
-        assert_eq!(memory.current_mut().take_jump().as_deref(), Some("virtual-u1-Prompt-1"));
-        assert!(memory.current().is_some_and(|m| m.jump.is_none()), "a target is taken once");
-        memory.forget_others();
-        assert_eq!(memory.current().map(|_| ()), Some(()), "the selected book survives");
     }
 }

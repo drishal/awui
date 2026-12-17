@@ -2,7 +2,7 @@
 //! server; creates, toggles and one-off runs are explicit actions. No new harness starts on opening it.
 //! `routine_schedule` owns cadence validation and the words, so a native row matches the web's.
 
-use rune::{Color, El, TextEdit, Transition, col, el, row, text};
+use rune::{Color, El, TextEdit, col, el, row, text};
 use awui_view::routine_schedule::{RoutineCadence, cadence_label, cadence_problem, zone_problem};
 
 use crate::theme;
@@ -105,9 +105,11 @@ pub fn refresh(s: &mut State) {
 
 pub fn apply(s: &mut State, reply: Reply) {
     match reply {
-        Reply::Read(Ok(read)) => { s.routines.list = Some(read.routines); s.routines.runs = read.runs; s.routines.heartbeats = read.heartbeats; s.routines.projects = read.projects;
-            if s.routines.harness.text.is_empty() { s.routines.harness.text = s.team.harnesses.iter().find(|harness|harness.available).map(|harness|harness.id.clone()).unwrap_or_default(); } s.routines.error = None; s.routines.busy = false; }
-        Reply::Read(Ok(read)) if s.routines.workspace.text.is_empty() => { s.routines.workspace.text = read.projects.first().map(|project|project.0.clone()).unwrap_or_default(); }
+        Reply::Read(Ok(read)) => {
+            if s.routines.workspace.text.is_empty() { s.routines.workspace.text = read.projects.first().map(|project|project.0.clone()).unwrap_or_default(); }
+            s.routines.list = Some(read.routines); s.routines.runs = read.runs; s.routines.heartbeats = read.heartbeats; s.routines.projects = read.projects;
+            if s.routines.harness.text.is_empty() { s.routines.harness.text = s.team.harnesses.iter().find(|harness|harness.available).map(|harness|harness.id.clone()).unwrap_or_default(); } s.routines.error = None; s.routines.busy = false;
+        }
         Reply::Read(Err(error)) | Reply::Changed(Err(error)) => { s.routines.error = Some(error); s.routines.busy = false; }
         Reply::Changed(Ok(_)) => { s.routines.busy = false; if s.routines.saving_draft { s.routines.saving_draft = false; clear_draft(s); } s.routines.creating = false; refresh(s); }
     }
@@ -294,7 +296,7 @@ fn field(s: &State, key: &str, label: &str, placeholder: &str, edit: &TextEdit, 
 fn copy_icon(s: &State, key: &str, label: &str, content: String) -> El {
     let t = &s.theme;
     let key = key.to_string();
-    icon_button(key.clone(), icons::COPY, label, t.muted, t).size(24.0, 24.0).on_press(move |s: &mut State, tx: &mut rune::Tx| {
+    icon_button(key.clone(), icons::COPY, label, t.muted, t).size(24.0, 24.0).on_press(move |_s: &mut State, tx: &mut rune::Tx| {
         let k = key.clone();
         tx.copy_then(content.clone(), move |s: &mut State, result, _tx| s.copy_feedback(k, result.is_ok()));
     })
@@ -582,7 +584,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn draft_keeps_cadence_and_bot_harness() {
         let mut state=State::new();
         open(&mut state);
@@ -597,6 +598,7 @@ mod tests {
         assert!(routine_draft(&state).unwrap_err().contains("runs on claude"));
     }
 
+    #[test]
     fn fixtures_have_a_weekly_and_a_daily_schedule() {
         assert_eq!(samples().len(),2);
         let cadence:RoutineCadence=serde_json::from_value(samples()[1]["cadence"].clone()).unwrap();

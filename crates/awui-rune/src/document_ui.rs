@@ -376,7 +376,7 @@ pub fn panel(s: &State, width: f32) -> El {
     let showing_source = doc.source || kind.as_ref().is_none_or(|kind| kind.format != awui_view::document_reader::DocumentFormat::Markdown && kind.format != awui_view::document_reader::DocumentFormat::Table);
     let headings = if !showing_source { doc.headings() } else { Vec::new() };
 
-    let mut head = row().key("document-head").w_full().px(12.0).py(8.0).gap(8.0).center_y()
+    let head = row().key("document-head").w_full().px(12.0).py(8.0).gap(8.0).center_y()
         .child(icon("document-mark", icons::FILE, 16.0, t.muted))
         .child(text(path.clone().unwrap_or_else(|| "Read a document".into())).key("document-title").font(theme::body()).color(t.text).truncate().grow(1.0).min_w(0.0))
         .child(icon_button("document-close", icons::X, "Close document", t.muted, t).on_press(|s: &mut State| s.close_file()));

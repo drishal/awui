@@ -27,7 +27,7 @@ pub fn probe_from(init:&Value)->AcpProbe{
 }
 
 #[derive(Clone,Debug,Default)]
-struct Choice{value:String,name:String,description:Option<String>}
+struct Choice{value:String,name:String}
 #[derive(Clone,Debug,Default)]
 struct ConfigOption{id:String,category:String,current:String,choices:Vec<Choice>}
 fn options_from(raw:&Value)->HashMap<String,ConfigOption>{
@@ -37,7 +37,7 @@ fn options_from(raw:&Value)->HashMap<String,ConfigOption>{
         let choices=entry.get("options").and_then(Value::as_array).into_iter().flatten().flat_map(|option|{
             if option.get("options").and_then(Value::as_array).is_some(){option.get("options").and_then(Value::as_array).cloned().unwrap_or_default()}else if option.get("group").and_then(Value::as_str).is_some(){vec![]}else{vec![option.clone()]}
         }).filter_map(|option|{
-            let value=text(option.get("value")).to_string();if value.is_empty(){None}else{Some(Choice{name:{let name=text(option.get("name"));if name.is_empty(){value.clone()}else{name.to_string()}},description:option.get("description").and_then(Value::as_str).map(str::to_string),value})}
+            let value=text(option.get("value")).to_string();if value.is_empty(){None}else{Some(Choice{name:{let name=text(option.get("name"));if name.is_empty(){value.clone()}else{name.to_string()}},value})}
         }).collect();
         map.insert(id.to_string(),ConfigOption{id:id.to_string(),category:text(entry.get("category")).to_string(),current:text(entry.get("currentValue")).to_string(),choices});
     }
@@ -65,14 +65,14 @@ fn config_of(options:&HashMap<String,ConfigOption>,modes:&Option<Value>,adapter:
 #[derive(Clone)]
 struct Permission{wire:Value,choices:HashMap<String,String>,answered:bool}
 struct Shared{
-    client:Arc<Client>,native_id:Mutex<String>,ready:Notify,accepting:AtomicBool,replaying:AtomicBool,
+    client:Arc<Client>,native_id:Mutex<String>,ready:Notify,accepting:AtomicBool,
     events:UnboundedSender<HarnessEvent>,replay:Mutex<Vec<AcpFold>>,history:Mutex<Option<Vec<Value>>>,can_replay:AtomicBool,resumed:bool,display:String,
     config:Mutex<Value>,options:Mutex<HashMap<String,ConfigOption>>,modes:Mutex<Option<Value>>,commands:Mutex<Vec<Value>>,todos:Mutex<Vec<TodoItem>>,context:Mutex<Option<(f64,f64)>>,
     tools:Mutex<HashMap<String,(String,Value,String)>>,kinds:Mutex<HashMap<String,String>>,permissions:Mutex<HashMap<String,Permission>>,seen_wire:Mutex<BTreeSet<String>>,unknown:Mutex<BTreeSet<String>>,
-    subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,model:Mutex<Option<String>>,
+    subagents:Mutex<SubagentBook>,open_tools:Mutex<BTreeSet<String>>,turn_open:AtomicBool,turn_id:Mutex<u64>,cancelled:Mutex<BTreeSet<u64>>,
     /// AcpChat::dispose sets this after it kills the child and answers every open request.
     disposed:AtomicBool,
-    probe:Mutex<AcpProbe>,auth_method:Option<String>,tool_env:Vec<(String,String)>,tool_http:AtomicBool,mcp_seen:AtomicBool,failed:Mutex<Option<String>>,
+    probe:Mutex<AcpProbe>,auth_method:Option<String>,tool_env:Vec<(String,String)>,tool_http:AtomicBool,failed:Mutex<Option<String>>,
 }
 impl Shared{
     fn send(&self,event:HarnessEvent){let _=self.events.send(event);}
@@ -198,7 +198,7 @@ pub(crate) fn prompt_blocks(text: &str, images: &[Value]) -> Result<Vec<Value>,S
 }
 
 fn blank_shared(client:Arc<Client>,tx:UnboundedSender<HarnessEvent>,display:&str,resume:Option<&str>,auth_method:Option<String>,tool_env:Vec<(String,String)>)->Arc<Shared>{
-    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),replaying:AtomicBool::new(resume.is_some()),events:tx,replay:Mutex::new(vec![]),history:Mutex::new(None),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),model:Mutex::new(None),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),mcp_seen:AtomicBool::new(false),failed:Mutex::new(None)})
+    Arc::new(Shared{client,native_id:Mutex::new(resume.unwrap_or_default().to_string()),ready:Notify::new(),accepting:AtomicBool::new(false),events:tx,replay:Mutex::new(vec![]),history:Mutex::new(None),can_replay:AtomicBool::new(false),resumed:resume.is_some(),display:display.into(),config:Mutex::new(json!({"model":Value::Null,"models":[],"thinkingLevels":[]})),options:Mutex::new(HashMap::new()),modes:Mutex::new(None),commands:Mutex::new(vec![]),todos:Mutex::new(vec![]),context:Mutex::new(None),tools:Mutex::new(HashMap::new()),kinds:Mutex::new(HashMap::new()),permissions:Mutex::new(HashMap::new()),seen_wire:Mutex::new(BTreeSet::new()),unknown:Mutex::new(BTreeSet::new()),subagents:Mutex::new(SubagentBook::default()),open_tools:Mutex::new(BTreeSet::new()),turn_open:AtomicBool::new(false),turn_id:Mutex::new(0),cancelled:Mutex::new(BTreeSet::new()),disposed:AtomicBool::new(false),probe:Mutex::new(AcpProbe::default()),auth_method,tool_env,tool_http:AtomicBool::new(true),failed:Mutex::new(None)})
 }
 
 impl Adapter for AcpAdapter{

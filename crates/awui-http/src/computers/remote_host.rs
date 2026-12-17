@@ -15,7 +15,6 @@ use super::Computers;
 struct RemoteTask {
     data: TaskComputer,
     session_id: String,
-    isolated: Option<awui_orchestrate::WorktreeIsolation>,
     brief: String,
     settled: watch::Sender<Option<ChildSettled>>,
     last_seq: u64,
@@ -32,7 +31,6 @@ pub struct RemoteChatHost {
 }
 
 impl RemoteChatHost {
-    pub fn new(computers:Arc<Computers>,computer:String)->Self { Self { computers,computer,on_settled:std::sync::Arc::new(|_,_|{}),tasks:Default::default(),identities:Default::default() } }
     pub fn with_settlement(computers:Arc<Computers>,computer:String,on_settled:Arc<dyn Fn(ChatId,ChildSettled)+Send+Sync>)->Self {Self {computers,computer,on_settled,tasks:Default::default(),identities:Default::default()}}
     fn notify_settled(&self,child:&str,tx:&watch::Sender<Option<ChildSettled>>,outcome:ChildSettled){
         let _=tx.send(Some(outcome));
@@ -97,7 +95,7 @@ impl RemoteChatHost {
             }
         });
     }
-    async fn attach_and_follow(&self,proxy:&str,task_id:&str,session:&str,after:u64,record:Arc<AsyncMutex<RemoteTask>>)->bool {
+    async fn attach_and_follow(&self,proxy:&str,task_id:&str,_session:&str,after:u64,record:Arc<AsyncMutex<RemoteTask>>)->bool {
         let tx=record.lock().await.settled.clone();
         let Some(rpc)=self.computers.manager.connection(&self.computer) else{return false};
         let stream=format!("task:{}:{proxy}",self.computers.local_fingerprint());
@@ -163,7 +161,7 @@ impl ChatHost for RemoteChatHost {
             let resolved_folder=response.attach.snapshot.extra.get("workspace").and_then(|workspace|workspace.get("path")).and_then(Value::as_str).map(str::to_string).or_else(||response.config.get("workspacePath").and_then(Value::as_str).map(str::to_string)).or_else(||Some(launch.workspace_path.clone()));
             let proxy=super::remote_chats::proxy_id(&self.computer,&session_id);
             self.tasks.write().unwrap_or_else(|error|error.into_inner()).remove(&proxy);
-            self.insert(proxy.clone(),RemoteTask{data:TaskComputer{id:self.computer.clone(),name:self.name(),folder:resolved_folder,remote_task:Some(response.remote_task_id.clone()),link_origin:None},session_id:session_id.clone(),isolated:Self::isolate(response.isolated.clone()),brief:String::new(),settled:watch::channel(None).0,last_seq:response.attach.seq,watching:false});
+            self.insert(proxy.clone(),RemoteTask{data:TaskComputer{id:self.computer.clone(),name:self.name(),folder:resolved_folder,remote_task:Some(response.remote_task_id.clone()),link_origin:None},session_id:session_id.clone(),brief:String::new(),settled:watch::channel(None).0,last_seq:response.attach.seq,watching:false});
             let task=self.get(&ChatId::parse(&proxy).expect("generated proxy id"))?;
             task.lock().await.brief=String::new();
             self.watch_task(&proxy);

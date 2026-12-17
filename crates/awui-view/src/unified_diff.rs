@@ -166,6 +166,7 @@ mod tests {
         assert_eq!(shape(&diff), ["@|src/a.ts", "@|custom hunk", "-|old", "+|new"]);
     }
 
+    #[test]
     fn removes_only_encoded_rows_directly_under_a_binary_marker() {
         let diff = parse_unified("--- a/f\n+++ b/f\nGIT binary patch\nliteral 2\n+Zm9v\n-YmFy\nliteral 0\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
         assert_eq!(shape(&diff), [" |2", "+|Zm9v", "-|YmFy", "~|", "-1|a", "+1|b"]);

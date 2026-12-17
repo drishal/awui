@@ -8,7 +8,9 @@ use tokio::sync::broadcast;
 
 use awui_core::workspaces::WorkspaceInfo;
 
-use crate::fake::{FAKE_MODEL, FakeAdapter};
+use crate::fake::FAKE_MODEL;
+#[cfg(test)]
+use crate::fake::FakeAdapter;
 pub use awui_orchestrate::lifecycle::DelegateRequest;
 /// An in-process harness's only delegation transport: the server turns the event into the
 /// same stored task its token-gated endpoint creates, rather than a shadow in-memory row.
@@ -146,9 +148,6 @@ struct State {
     /// (Grok's own does), and the echo must not become a second row: the person said it once.
     expected_echo: Option<(String, String)>,
     steer_images: Vec<PendingSteerImages>,
-    /// Matching prompts already published from send(), as text. An echo of the same user item must
-    /// not send a second `item` frame; a later harness session replay must still reveal its prompt.
-    published_prompts: std::collections::BTreeSet<String>,
     usage: Option<Value>,
     /// The user's scheduled carry-on after a usage limit resets. The timer lives on
     /// the chat, so it fires with no viewer attached; null means none.
@@ -2700,11 +2699,6 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
     }
 }
 
-fn now_iso() -> String {
-    let millis = now_ms();
-    iso_of(millis)
-}
-
 /// The wire's timestamp for one moment in milliseconds.
 pub fn iso_of(millis: i64) -> String {
     let secs = millis.div_euclid(1000);
@@ -2754,25 +2748,6 @@ fn accumulate_usage(prior: Option<&Value>, usage: StepUsage, llm: Option<i64>, t
         "llmMs": llm,
         "ttftMs": ttft,
         "tokensPerSecond": tps,
-    })
-}
-
-fn usage_json(usage: StepUsage) -> Value {
-    usage_json_with(usage, None, None, None)
-}
-
-fn usage_json_with(usage: StepUsage, llm_ms: Option<i64>, ttft_ms: Option<i64>, tokens_per_second: Option<i64>) -> Value {
-    json!({
-        "turns": 1,
-        "steps": 1,
-        "input": usage.input,
-        "cachedInput": usage.cache_read,
-        "cacheWrite": usage.cache_write,
-        "output": usage.output,
-        "cost": usage.cost,
-        "llmMs": llm_ms,
-        "ttftMs": ttft_ms,
-        "tokensPerSecond": tokens_per_second,
     })
 }
 
@@ -3018,7 +2993,6 @@ impl Chats {
         // Explicit open options carry read-only and per-chat tool credentials. Ordinary callers
         // still use the adapter's defaults; no handler can accidentally turn a child writable.
         let chat_id = crate::chats::uuid_v4();
-        let bare_launch = options.is_some();
         let mut options = options.unwrap_or_else(|| {
             let mut options = adapter.open_options(std::path::Path::new(&workspace.path));
             if let Some(hook) = self.tool_env_hook.get().and_then(|hook| hook()) {
@@ -3088,7 +3062,6 @@ impl Chats {
                 pending: Vec::new(),
                 expected_echo: None,
                 steer_images: Vec::new(),
-                published_prompts: std::collections::BTreeSet::new(),
                 usage: None,
                 continue_at: None,
                 ran_before_compact: false,
@@ -3422,6 +3395,7 @@ pub fn session_preview(items: &[Value], cwd: &str) -> Value {
 }
 
 
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -3582,6 +3556,7 @@ mod tests {
         }
         assert_eq!(chat.status(),Status::Error);
     }
+    #[tokio::test]
     async fn a_steer_echo_is_one_inline_interjection_not_another_prompt() {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(), workspace());

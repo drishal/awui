@@ -6,7 +6,7 @@
 //! It arrives by fading and rising a few pixels on the spring and leaves quickly. The search keeps focus the whole time
 //! (Up/Down move the row, Enter runs it, Escape closes), so a pointer is never required.
 
-use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::TextInput;
 
 use crate::icons::Glyph;

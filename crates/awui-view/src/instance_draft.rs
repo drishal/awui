@@ -182,7 +182,6 @@ mod tests {
         assert_eq!(instance_id_for("claude", "Work", &["claude-work".into(), "claude-work-2".into()]), "claude-work-3");
         let long = "a".repeat(30);
         let stem = instance_id_for("pi", &long, &[]);
-        let stem = instance_id_for("pi", &long, &[]);
         assert_eq!(stem.len(), 27);
         let next = instance_id_for("pi", &long, &[stem.clone()]);
         assert_eq!(next.len(), 26, "{next}");

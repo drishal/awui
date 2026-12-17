@@ -140,8 +140,6 @@ fn safe_cut(text: &str, limit: usize) -> usize {
 mod tests {
     use super::*;
 
-    fn result(text: &str) -> TaskResult { TaskResult { final_text: text.into(), source_chars: Some(text.chars().count()), omitted_chars: Some(0), error: None, usage: None } }
-
     #[test]
     fn every_assistant_item_after_the_last_user_item_survives_a_final_numeric_message() {
         let report = assemble_report(&[ChildItem::assistant("old"), ChildItem::user("new work"), ChildItem::tool("search"), ChildItem::assistant("Detailed findings"), ChildItem::assistant("23617")]);
