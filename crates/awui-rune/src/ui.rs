@@ -132,8 +132,8 @@ pub(crate) fn sidebar_target(s: &State, shown: bool, window_w: f32) -> f32 {
 }
 
 /// The sidebar column's presented width: the tween's eased value while one runs (the web's
-/// 180 ms ease), else its rest width. Pure over the stored tween, so the view stays a function
-/// of state and the clock.
+/// `.app.is-toggling`: `grid-template-columns 0.18s ease`, CSS's own `ease` and not `--ease-out`), else its rest
+/// width. Pure over the stored tween, so the view stays a function of state and the clock.
 pub(crate) fn sidebar_width_now(s: &State, window_w: f32) -> f32 {
     sidebar_width_at(s, window_w, millis_now())
 }
@@ -143,8 +143,7 @@ pub(crate) fn sidebar_width_at(s: &State, window_w: f32, now: u64) -> f32 {
     if let Some((from, to, at)) = s.sidebar_anim {
         let elapsed = if now >= at.saturating_add(180) { 180.0 } else { now.saturating_sub(at) as f32 };
         let p = (elapsed / 180.0).clamp(0.0, 1.0);
-        let e = 1.0 - (1.0 - p).powi(3);
-        return from + (to - from) * e;
+        return from + (to - from) * rune::Easing::EASE.eval(p);
     }
     sidebar_target(s, sidebar_shown_at(s, window_w), window_w)
 }
