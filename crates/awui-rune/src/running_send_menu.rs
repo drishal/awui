@@ -34,6 +34,7 @@ fn actions(s: &State) -> Vec<(String, String, &'static str, bool, Action)> {
             rows.push((format!("send-handoff-{}", h.id), h.display_name.clone(), "With this message", true, Action::Handoff(h.id.clone())));
         }
     }
+    rows.push(("send-action-stop-send".into(), "Stop and send".into(), "Interrupt this run", enabled && draft, Action::StopAndSend));
     rows
 }
 
