@@ -529,8 +529,9 @@ fn rail_peek(s: &State, which: RowState) -> El {
         .border(1.0, t.hairline())
         .shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
+        // `SidebarRail.tsx`'s `menu-list rail-peek`: pop-down, and unmounted at once on close (it has no leave).
         .transition(theme::pop_down())
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_motion(theme::SPRING_ANIM, rune::Anim::INSTANT)
         .child(list)
 }
 

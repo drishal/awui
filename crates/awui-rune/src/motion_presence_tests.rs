@@ -212,3 +212,113 @@ fn reduced_motion_lands_popovers_and_dialogs_without_travel() {
     let shut = shots(&mut rt, "side-question-room", 30);
     assert!(shut.iter().flatten().all(|s| (s.y - rest[1]).abs() < 0.01), "the dialog does not drop: {shut:?}");
 }
+
+/// The session tabs against the web (`motion.css`'s `tab-in`, `TabStrip.tsx`): a new tab rises 4 px into the strip
+/// and fades in over 0.2 s on `--ease-out`; closing one takes it out at once and its neighbours close the gap at once
+/// (no exit, no reflow glide: React keeps the other tabs' elements); a tab's menu is a `menu-list` (pop-down on the
+/// spring) that unmounts at once on close.
+pub(crate) fn tab_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    let tabs = rt.state.tab_lifecycle.state.tabs.len();
+    press(rt, "tab-new-button");
+    let new_key = format!("tab-{tabs}");
+    let open = shots(rt, &new_key, 40);
+    settle(rt);
+    let rest = rt.presented(&new_key).expect("the new tab stands").0;
+    add("tab open y", table("tab open: y - rest", &open, |t| 4.0 * (1.0 - ease_out(t, 0.2)), |s| s.y - rest[1]));
+    add("tab open opacity", table("tab open: opacity", &open, |t| ease_out(t, 0.2), |s| s.opacity));
+    // Close the first tab: the strip reflows at once, so the tab now first stands at the old first slot from frame 0,
+    // and the slot past the last tab is empty from frame 0.
+    let first = rt.presented("tab-0").expect("a first tab").0;
+    let last = format!("tab-{tabs}");
+    press(rt, "tab-close-0");
+    let moved: Vec<(Option<Shot>, Option<Shot>)> = (0..30).map(|_| {
+        rt.frame(FRAME);
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
+        (at("tab-0"), at(&last))
+    }).collect();
+    let (head, tail): (Vec<_>, Vec<_>) = moved.into_iter().unzip();
+    add("tab close: first slot x", table("tab close: first slot x - its old x", &head, |_| 0.0, |s| s.x - first[0]));
+    add("tab close: first slot opacity", table("tab close: first slot opacity", &head, |_| 1.0, |s| s.opacity));
+    add("tab close: left slot opacity", table("tab close: the emptied last slot's opacity", &tail, |_| 0.0, |s| s.opacity));
+    // A tab's actions menu: pop-down on the spring, gone at once.
+    let key = rt.state.tab_lifecycle.state.tabs[0].key.clone();
+    press(rt, &format!("tab-actions-anchor-{key}"));
+    let open = shots(rt, "tab-actions-menu", 56);
+    settle(rt);
+    let rest = rt.presented("tab-actions-menu").expect("tab menu open").0;
+    add("tab menu open y", table("tab menu open: y - rest", &open, |t| -6.0 * (1.0 - spring(t)), |s| s.y - rest[1]));
+    add("tab menu open opacity", table("tab menu open: opacity", &open, |t| shown(spring(t)), |s| s.opacity));
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.tab_controls.action = None);
+    let shut = shots(rt, "tab-actions-menu", 20);
+    add("tab menu shut opacity", table("tab menu shut: opacity", &shut, |_| 0.0, |s| s.opacity));
+    out
+}
+
+#[test]
+fn tabs_enter_leave_and_reflow_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    let checks = tab_audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        let bound = if name.ends_with("opacity") { 0.01 } else { 0.05 };
+        assert!(*worst <= bound, "{name}: {worst} off the web (bound {bound})\n{report}");
+    }
+}
+
+/// The sidebar's anchored menus against the web: the harness menu under its row (`.is-row > .harness-menu`) pops down
+/// and furls back on `pop-down-leave`; the view menu (`SidebarViewMenu.tsx`, a plain `menu-list`) pops down and is
+/// unmounted at once.
+pub(crate) fn sidebar_menu_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    let opens: [(&str, &str, bool, fn(&mut State)); 2] = [
+        ("agent-switch", "sidebar-harness-menu", true, |s| s.nav.harness_menu = true),
+        ("view-menu", "classic-view-menu", false, |s| s.nav.view_menu = true),
+    ];
+    for (anchor, menu, leaves, open_it) in opens {
+        if rt.find(anchor).is_none() {
+            add(&format!("{menu} anchor present"), (format!("{anchor} is not drawn\n"), f32::INFINITY));
+            continue;
+        }
+        // Opened through its state, as its anchor's press does (a single-harness switch draws no button to press).
+        rt.settle_all();
+        rt.frame(FRAME);
+        rt.update(|s, _| open_it(s));
+        let open = shots(rt, menu, 56);
+        settle(rt);
+        let Some((rest, _)) = rt.presented(menu) else {
+            add(&format!("{menu} opens"), (format!("{menu} never opened\n"), f32::INFINITY));
+            continue;
+        };
+        add(&format!("{menu} open y"), table(&format!("{menu} open: y - rest"), &open, |t| -6.0 * (1.0 - spring(t)), |s| s.y - rest[1]));
+        add(&format!("{menu} open opacity"), table(&format!("{menu} open: opacity"), &open, |t| shown(spring(t)), |s| s.opacity));
+        rt.settle_all();
+        rt.frame(FRAME);
+        rt.update(|s, _| s.close_pops());
+        let shut = shots(rt, menu, 30);
+        if leaves {
+            add(&format!("{menu} shut y"), table(&format!("{menu} shut: y - rest"), &shut, |t| -6.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
+            add(&format!("{menu} shut opacity"), table(&format!("{menu} shut: opacity"), &shut, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
+        } else {
+            add(&format!("{menu} shut opacity"), table(&format!("{menu} shut: opacity"), &shut, |_| 0.0, |s| s.opacity));
+        }
+    }
+    out
+}
+
+#[test]
+fn sidebar_menus_pop_and_leave_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    let checks = sidebar_menu_audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        let bound = if name.ends_with("opacity") { 0.01 } else { 0.05 };
+        assert!(*worst <= bound, "{name}: {worst} off the web (bound {bound})\n{report}");
+    }
+}

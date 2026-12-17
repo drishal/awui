@@ -194,7 +194,7 @@ pub(crate) fn empty(s: &State) -> El {
 
 pub(crate) fn options_menu(s: &State) -> El {
     let t = &s.theme;
-    let mut menu = crate::menus_ui::menu_up(crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 244.0)).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
+    let mut menu = crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 244.0).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
     menu = menu.child(crate::menus_ui::item(t, "inbox-group".into(), "Group by project", "", grouped(s), |s| {
         s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(!grouped(s)));
         s.nav.unified_options = false;
@@ -206,5 +206,6 @@ pub(crate) fn options_menu(s: &State) -> El {
         s.nav.unified_options = false;
         crate::session_nav::choose_view(s, awui_view::sidebar_view::SidebarView::Recent);
     }));
-    rune_kit::popover::anchored(&s.kit, menu, "unified-options", rune_kit::Placement::BottomEnd, 6.0)
+    // `UnifiedRecentSidebar.tsx`'s `menu-list view-menu inbox-menu`: pop-down, and `pop-down-leave` as it closes.
+    crate::menus_ui::anchored(menu, "unified-options", rune::Side::Bottom, rune::Align::End, 6.0, true)
 }

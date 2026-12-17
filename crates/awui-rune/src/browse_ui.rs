@@ -23,7 +23,6 @@ pub fn filters(s: &State) -> El {
         .on_press(|_s: &mut State| {})
         .role("dialog").label("Filters")
         .on_escape(|s: &mut State, _tx| s.nav.filters_open = false)
-        .transition(theme::pop_down()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(text("View").font(theme::label()).color(t.muted));
     for view in [SidebarView::Recent, SidebarView::Projects, SidebarView::Team] {
         body = body.child(chip(format!("view-{}", view.as_str()), match view { SidebarView::Recent => "Recent", SidebarView::Projects => "Projects", SidebarView::Team => "Team" }.into(), s.nav.view == view, t, move |s| session_nav::choose_view(s, view)));
@@ -43,7 +42,8 @@ pub fn filters(s: &State) -> El {
             .child(text(hide_label(group)).font(theme::small()).color(t.text).grow(1.0))
             .child(text(count.to_string()).font(theme::label()).color(t.muted)));
     }
-    rune_kit::popover::anchored(&s.kit, body, "view-menu", rune_kit::Placement::BottomStart, 4.0)
+    // `SidebarFilters.tsx`'s `menu-list filter-menu`: pop-down, unmounted at once on close.
+    crate::menus_ui::anchored(body, "view-menu", rune::Side::Bottom, rune::Align::Start, 4.0, false)
 }
 
 fn session_result(s: &State, index: usize) -> El {
@@ -88,7 +88,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
     let unread = session.unread.unwrap_or(false);
     let archived = session.archived.unwrap_or(false);
     let busy = s.nav.busy_ids.contains(&session.id);
-    let mut list = col().key("session-actions").w(250.0).radius(12.0).px(12.0).py(8.0).fill(t.dock()).border(1.0, t.hairline_strong()).gap(2.0).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(|s: &mut State, _tx| s.nav.row_menu = None).transition(theme::pop_down()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+    let mut list = col().key("session-actions").w(250.0).radius(12.0).px(12.0).py(8.0).fill(t.dock()).border(1.0, t.hairline_strong()).gap(2.0).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(|s: &mut State, _tx| s.nav.row_menu = None);
     // The web's order (`Sidebar.tsx`'s RowMenu): every way out first, then the marks, then organise,
     // then Archive — a hairline between groups. Beside needs a main chat to sit beside; the bot row
     // needs the session tagged with a bot whose profiles have arrived; Reclaim needs the handover lock.
@@ -172,7 +172,8 @@ pub fn row_actions(s: &State, index: usize) -> El {
             }
         }
     }
-    rune_kit::popover::anchored(&s.kit, list, &format!("session-menu-anchor-{index}"), rune_kit::Placement::RightStart, 8.0)
+    // `Sidebar.tsx`'s `menu-list row-menu`: pop-down, unmounted at once on close.
+    crate::menus_ui::anchored(list, &format!("session-menu-anchor-{index}"), rune::Side::Right, rune::Align::Start, 8.0, false)
 }
 
 pub fn preview(s: &State) -> Option<El> {
