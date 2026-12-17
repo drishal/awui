@@ -225,7 +225,8 @@ test("each surface keeps its transcript in order, live and after a reload", asyn
     await page.getByRole("button", { name: "More send actions" }).click();
     await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
     await page.getByRole("menuitem", { name: "Then, after the run", exact: false }).click();
-    await expect(page.getByTestId("chain-row")).toHaveText([/Then\s*the queued step/]);
+    // This draft is the sole queued step; its Then chip marks the time at which it runs.
+    await expect(page.getByTestId("chain-row")).toHaveText([/Then, after the run\s*the queued step/]);
     await expect(promptsIn(main(page))).toHaveText([DELEGATED, CHAINED, QUEUED], { timeout: 60_000 });
     await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 30_000 });
     await expect.poll(() => transcriptOrder(page)).toEqual(CHAIN_ORDER);
