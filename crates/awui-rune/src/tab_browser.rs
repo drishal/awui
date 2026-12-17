@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use awui_view::tab_order::{TabDrag, TabRect};
-use rune::{Anim, Color, Drag, El, KeyEvent, Phase, ScrollSpec, Transition, col, el, row, text};
+use rune::{Anim, Align, Color, Drag, El, KeyEvent, Phase, ScrollSpec, Side, Transition, col, el, row, text};
 use crate::{State, theme, ui};
 use crate::ui::{icon, icon_button, icons};
 
@@ -16,6 +16,8 @@ pub(crate) struct Controls {
     pub drag: Option<TabDrag>,
     pub drag_keys: Vec<String>,
     /// The tab under the pointer, for the unread dot's swap with its ✕ (hover reveals the close).
+    /// Whether focus is inside the tab, which is the web's :focus-within close condition.
+    pub focus_tab: Option<usize>,
     pub hover_tab: Option<usize>,
     /// When the last lifted drag ended (app clock): a press landing within 100 ms of it is that
     /// release's trailing click, not a fresh one, and activates nothing (see the drag's Up).
@@ -161,7 +163,7 @@ pub fn strip(s: &State) -> El {
     let t = &s.theme;
     let tabs = &s.tab_lifecycle.state.tabs;
     let available = rune::memo::layout_with("tab-strip-wrap", |r| r[2]).unwrap_or(0.0);
-    let desired: Vec<f32> = tabs.iter().map(|tab| if tab.pinned == Some(true) { 160.0 } else { 220.0 }).collect();
+    let desired: Vec<f32> = tabs.iter().map(|tab| if tab.pinned == Some(true) { 104.0 } else { 220.0 }).collect();
     let separators = tabs.len().saturating_sub(1) as f32;
     let required = desired.iter().sum::<f32>() + separators;
     let needs_overflow = available > 0.0 && (required > available || s.tab_lifecycle.has_closed_tab());
@@ -224,15 +226,20 @@ pub fn strip(s: &State) -> El {
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
         .child(el().key("tabs-scroll").grow(1.0).min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
         .child(if needs_overflow {
-            icon_button("tab-overflow", icons::CHEVRON_DOWN, "All tabs", t.muted, t)
+            icon_button("tab-overflow", icons::CHEVRON_DOWN, "Open all tabs", t.muted, t)
+                .size(28.0, 32.0)
+                .child(icon("small-glyph", icons::CHEVRON_DOWN, 16.0, t.muted).scale(0.875))
                 .expanded(s.tab_controls.overflow)
                 .on_press(|s: &mut State| {
                     s.tab_controls.overflow = !s.tab_controls.overflow;
                     s.tab_controls.action = None;
                 })
         } else { el().key("tabs-fitting") })
-        .child(row().key("tab-new").h(ui::TAB_H).px(8.0).center_y().child(
-            icon_button("tab-new-button", icons::PLUS, "New tab", t.muted, t).on_press(|s: &mut State| s.show_start()),
+        .child(row().key("tab-new").h(ui::TAB_H).px(6.0).center_y().child(
+            icon_button("tab-new-button", icons::PLUS, "New chat in a new tab", t.muted, t)
+                .size(32.0, 32.0)
+                .child(icon("small-glyph", icons::PLUS, 16.0, t.muted).scale(0.875))
+                .on_press(|s: &mut State| s.show_start()),
         ));
     col().key("tab-strip-wrap").w_full().child(strip).child(el().w_full().h(1.0).fill(t.hairline()))
 }
@@ -267,7 +274,7 @@ fn action_menu(s: &State, key: &str) -> Option<El> {
             .on_press(|s: &mut State| s.reopen_closed_tab()));
     }
     // A `menu-list row-menu tab-menu`: pop-down on the spring; the web unmounts it at once on close, with no leave.
-    Some(crate::menus_ui::anchored(menu, &format!("tab-actions-anchor-{}", tab.key), rune::Side::Right, rune::Align::Start, 8.0, false))
+    Some(crate::menus_ui::anchored(menu, &format!("tab-actions-anchor-{}", tab.key), Side::Bottom, Align::Start, 4.0, false))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -318,7 +325,7 @@ fn all_tabs_menu(s: &State) -> El {
             .on_press(|s: &mut State| s.reopen_closed_tab()));
     }
     // `.menu-list.tab-overflow-menu`: pop-down on the spring, unmounted at once on close (no leave).
-    crate::menus_ui::anchored(menu, "tab-overflow", rune::Side::Right, rune::Align::Start, 8.0, false)
+    crate::menus_ui::anchored(menu, "tab-overflow", Side::Bottom, Align::End, 4.0, false)
 }
 
 /// What a tab's live chat is doing, for its leading mark and the state word its name carries.
@@ -384,7 +391,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
     if let Some(word) = state_word(mark, unread) { tab_label.push_str(" · "); tab_label.push_str(word); }
     if pinned { tab_label.push_str(", pinned"); }
     let mut body = row().key(format!("tab-{index}")).w(width).h(ui::TAB_H)
-        .pl(12.0).pr(10.0).gap(7.0).center_y().role("tab")
+        .pl(12.0).pr(if pinned { 10.0 } else { 33.0 }).gap(7.0).center_y().role("tab")
         .label(tab_label)
         .focusable(true).expanded(active)
         .fill(if lifted { t.card() } else if active { t.bg } else { Color::TRANSPARENT }).hover(t.hover())
@@ -402,6 +409,22 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         .transition_opacity_motion(theme::TAB_IN, Anim::INSTANT)
         .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
             s.tab_controls.hover_tab = inside.then_some(index);
+        })
+        .on_focus_within_change(move |s: &mut State, within: bool, _tx: &mut rune::Tx| {
+            s.tab_controls.focus_tab = within.then_some(index);
+        })
+        .on_secondary_press_local({
+            let key = tab.key.clone();
+            move |s: &mut State, _point, _tx: &mut rune::Tx| {
+                s.tab_controls.action = Some(key.clone());
+                s.tab_controls.overflow = false;
+            }
+        })
+        .on_button(move |s: &mut State, button, _tx: &mut rune::Tx| {
+            if button == rune::PointerButton::Middle {
+                if s.tab_lifecycle.state.tabs.get(index).is_some_and(|tab| tab.pinned != Some(true)) { s.close_tab(index); }
+                true
+            } else { false }
         })
         .on_key(move |s: &mut State, key: &KeyEvent, tx: &mut rune::Tx| {
             // The web strip's key map (`TabStrip.tsx`'s onKey), on the focused tab: Escape lets go
@@ -470,7 +493,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         }
     };
     surface = surface.child(el().key(format!("tab-mark-slot-{index}")).size(13.0, 13.0).center().child(mark_el));
-    surface = surface.child(text(shown_title).font(theme::small()).color(if active || lifted { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
+    surface = surface.child(text(shown_title).font(theme::body_medium_13()).color(if active || lifted { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
     // The drag rides on the tab body itself: a press that lifts is the drag's, a press that does
     // not is the tab's click, activated by the drag's own release below. Activating there, not in a
     // press handler, is what keeps a drag's release from activating the tab that lands under the
@@ -532,22 +555,34 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
                 }
             }
         });
-    }
     body = body.child(surface);
-    let key = tab.key.clone();
-    body = body.child(row().key(format!("tab-actions-anchor-{}", tab.key)).center()
-        .child(icon("tab-actions-glyph", icons::CHEVRON_DOWN, 8.0, t.muted))
-        .role("button").label("Tab actions").focusable(true)
-        .on_press(move |s: &mut State| { s.tab_controls.action = Some(key.clone()); s.tab_controls.overflow = false; }));
-    // A finished-while-away dot takes the ✕'s own place until the tab is hovered: the close slot is
-    // already reserved in every state, so the title never moves when the dot comes or goes.
-    if !pinned && unread && s.tab_controls.hover_tab != Some(index) {
-        body = body.child(el().key(format!("tab-unread-{index}")).size(28.0, 28.0).center().role("img").label("Finished while away")
+    }
+    // Context menus have no visible menu chevron. They open on secondary release or Shift+F10;
+    // both retain their explicit keyboard reorder rows and the matching inverse operations.
+    body = body.child(el().key(format!("tab-actions-anchor-{}", tab.key)).size(0.0, ui::TAB_H));
+    if pinned { return body; }
+    // A finished-while-away dot takes the ✕'s own place until hover. The 20 px close box stays
+    // reserved in every state, and an invisible close does not accept a press.
+            let shown_close = active || s.tab_controls.hover_tab == Some(index) || s.tab_controls.focus_tab == Some(index);
+    if unread && s.tab_controls.hover_tab != Some(index) && s.tab_controls.focus_tab != Some(index) {
+        body = body.child(el().key(format!("tab-unread-{index}")).size(20.0, 20.0).center().role("img").label("Finished while away")
             .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent)));
-    } else if !pinned {
+    } else {
         let name = format!("Close {}", tab.title);
-        body = body.child(icon_button(format!("tab-close-{index}"), icons::X, name.as_str(), t.muted, t)
-            .on_press(move |s: &mut State| s.close_tab(index)));
+        let mut close = el().key(format!("tab-close-{index}"))
+            .center().role("button").label(name.clone()).focusable(false).tab_always(shown_close)
+            .size(20.0, 20.0).radius(8.0)
+            .hover(t.hover())
+            .child(el().key("glyph").size(20.0,20.0).center().opacity(if shown_close {1.0} else {0.0}).transition(Transition::none()).child(icon("path", icons::X, 12.0, t.muted)));
+        // Even while invisible, a hover-capable wrapper must remain owned by this button, not
+        // let the parent's drag take the press. Read the state when the handler actually runs:
+        // by then a real pointer has made its parent hover active, hidden hit targets excluded.
+        close = close.on_press(move |s: &mut State| {
+            if s.active_tab == index || s.tab_controls.hover_tab == Some(index) || s.tab_controls.focus_tab == Some(index) {
+                s.close_tab(index);
+            }
+        });
+        body = body.child(close);
     }
     if active { body = body.child(el().absolute(0.0, ui::TAB_H - 2.0).w_full().h(2.0).fill(t.accent)); }
     body
@@ -613,7 +648,7 @@ mod native_interaction_tests {
         let new_tab = rt.elements().iter().find(|element| element.key.as_deref() == Some("tab-new-button")).map(|element| element.rect).expect("New tab stays beside the scroller");
         assert!(new_tab[0] >= scroll[0] + scroll[2], "the New tab button is not inside the scrolling tab list");
         let before = rt.state.tab_lifecycle.state.tabs.len();
-        rt.click_by_role("button", "New tab");
+        rt.click_by_role("button", "New chat in a new tab");
         assert_eq!(rt.state.tab_lifecycle.state.tabs.len(), before + 1);
         assert!(rt.state.is_draft_tab(rt.state.active_tab));
     }
@@ -700,15 +735,21 @@ mod native_interaction_tests {
         let native = crate::tab_state::canonical(s.session.as_ref().unwrap());
         let mut rt = rune::Runtime::new(s, crate::view, (1000.0, 700.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
-        rt.click(&format!("tab-actions-anchor-{key}"));
+        let open_menu = |rt: &mut rune::Runtime<State>| {
+            let rect = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-0") && !e.exiting).expect("the first tab").rect;
+            let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+            rt.button_down(x, y, rune::PointerButton::Secondary);
+            rt.button_up(x, y, rune::PointerButton::Secondary);
+        };
+        open_menu(&mut rt);
         rt.frame(0.0);
         rt.click_by_role("menuitem", "Pin tab");
         assert_eq!(rt.state.tab_lifecycle.state.tabs[0].pinned, Some(true));
         assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), native);
-        rt.click(&format!("tab-actions-anchor-{key}"));
+        open_menu(&mut rt);
         rt.frame(0.0);
         rt.click_by_role("menuitem", "Unpin tab");
-        rt.click(&format!("tab-actions-anchor-{key}"));
+        open_menu(&mut rt);
         rt.frame(0.0);
         rt.click_by_role("menuitem", "Move tab right");
         assert_eq!(rt.state.tab_lifecycle.state.tabs[0].session_id.as_deref(), Some(native.as_str()));

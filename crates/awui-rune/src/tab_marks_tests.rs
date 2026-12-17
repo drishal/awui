@@ -51,6 +51,65 @@ fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 }
 
 #[test]
+fn context_and_aux_clicks_pin_and_close_their_tab_without_starting_a_drag() {
+    let mut rt = runtime();
+    let row = rect(&rt, "tab-1");
+    let (x, y) = (row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.button_down(x, y, rune::PointerButton::Secondary);
+    rt.button_up(x, y, rune::PointerButton::Secondary);
+    settle(&mut rt, 2);
+    assert!(has_key(&rt, "tab-actions-menu"), "right-click opens the native tab menu");
+    assert!(rt.state.tab_controls.action.is_some());
+    rt.click_by_role("menuitem", "Close tab");
+    settle(&mut rt, 3);
+    assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:a", "closing a background tab keeps the foreground session");
+    // Shift+F10 uses the same secondary action from the keyboard, without a pointer target.
+    rt.update(|s, tx| tx.focus("tab-1", true));
+    rt.key(rune::KeyEvent { key: rune::Key::Function(10), mods: rune::Mods { shift: true, ..Default::default() } });
+    settle(&mut rt, 2);
+    assert!(has_key(&rt, "tab-actions-menu"), "Shift+F10 opens the same menu");
+    rt.update(|s, _tx| s.tab_controls.action = None);
+    rt.pointer_move(0.0, 500.0);
+    // Close the still-open context menu, since it intercepts the next native gesture.
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+    settle(&mut rt, 4);
+    rt.update(|s, _tx| s.tab_controls.overflow = false);
+    let row = rect(&rt, "tab-1");
+    let (x, y) = (row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(x, y, rune::PointerButton::Middle);
+    settle(&mut rt, 12);
+    assert_eq!(rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count(), 3, "middle click closes only the background tab");
+    assert!(rt.state.tab_controls.drag.is_none(), "neither aux path started a pointer drag");}
+
+#[test]
+fn inactive_close_is_small_and_visible_only_on_hover_or_tab_focus() {
+    let mut rt = runtime();
+    let close = |rt: &Runtime<State>, index: usize| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(format!("tab-close-{index}").as_str()) && !e.exiting).expect("a retained close box");
+settle(&mut rt, 26);
+    let active = close(&rt, 0);
+    let hidden = close(&rt, 1);
+    let hidden_glyph = rt.elements().into_iter().find(|e| e.path.contains(&format!("tab-close-1/glyph")) && e.key.as_deref() == Some("glyph")).expect("the close glyph wrapper");
+    assert_eq!(([active.rect[2], active.rect[3]], [hidden.rect[2], hidden.rect[3]]), ([20.0, 20.0], [20.0, 20.0]), "the web reserves a 20 px close target");
+    assert_eq!(hidden.opacity, 1.0, "the wrapper keeps the parent's hit event");
+    assert_eq!(hidden_glyph.opacity, 0.0, "the glyph alone stays hidden");
+    assert_eq!(hidden.rect[2..], [20.0, 20.0], "the inactive close box is web-size");
+
+    let glyph = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-actions-glyph"));
+    assert!(glyph.is_none(), "a tab's right-click menu needs no always-visible chevron");
+    rt.pointer_move(0.0, 250.0);
+    let row = rect(&rt, "tab-1");
+    rt.pointer_move(row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+    settle(&mut rt, 32);
+    assert_eq!(rt.presented("tab-close-1/glyph").expect("a settled glyph").1, 1.0, "hover reveals the X without moving its slot");
+    rt.focus_by_role("tab", "Beta · Working");
+    settle(&mut rt, 2);
+    assert_eq!(rt.presented("tab-close-1/glyph").expect("a focused glyph").1, 1.0, "focus-within keeps the close visible");
+}
+
+#[test]
 fn each_live_state_wears_its_mark_in_the_one_slot() {
     let mut rt = runtime();
     // d finished while away: its dot takes the close slot, and its ✕ is not drawn.
