@@ -586,7 +586,7 @@ fn output_diff_stat(output: &str) -> Option<(usize, usize)> {
     rest[end..].starts_with(')').then_some((added, removed))
 }
 
-fn script_output(text: &str) -> String {
+pub(crate) fn script_output(text: &str) -> String {
     let Some(rest) = text.strip_prefix("Script completed").or_else(|| text.strip_prefix("Script failed")) else { return text.to_string() };
     let Some(rest) = rest.trim_start_matches([' ', '\t', '\r']).strip_prefix('\n') else { return text.to_string() };
     let rest = rest.strip_prefix("Wall time ").and_then(|rest| rest.split_once('\n').map(|(_, rest)| rest)).unwrap_or(rest);

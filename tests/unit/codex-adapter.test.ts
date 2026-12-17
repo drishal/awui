@@ -4,6 +4,7 @@ import { ORCH_INSTRUCTIONS } from "../../src/server/orchestration/tools.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../../src/server/chats/chat.js";
 import { CodexAdapter, liveCodexChildren } from "../../src/server/harness/codex.js";
+import { codexExecCalls, codexExecOutput } from "../../src/server/harness/codex-exec.js";
 import type { HarnessEvent, LiveChat } from "../../src/server/harness/types.js";
 import type { WorkspaceInfo } from "../../src/shared/protocol.js";
 import { tempDir } from "../helpers/app.js";
@@ -137,7 +138,9 @@ describe("the codex adapter (scripted app-server)", () => {
     open.push(await adapter.openChat({ cwd: project, toolEnv }));
     expect(calls("thread/start").at(-1)?.params).toMatchObject({ developerInstructions: ORCH_INSTRUCTIONS });
     // A resumed thread is given them again: Codex keeps developer instructions per run, not in the rollout.
+    // Close the first writer before opening the second: Codex and awui both allow only one.
     const first = open.at(-1);
+    await first?.dispose();
     open.push(await adapter.openChat({ cwd: project, toolEnv, resumeNativeId: first?.nativeId ?? "" }));
     expect(calls("thread/resume").at(-1)?.params).toMatchObject({ developerInstructions: ORCH_INSTRUCTIONS });
   });
@@ -175,6 +178,51 @@ describe("the codex adapter (scripted app-server)", () => {
     await chat.send("use the tool", "normal");
     await until(() => chat.status === "idle" && answered(chat, "Listed the folder."));
     expect(toolItem(chat)).toMatchObject({ name: "shell", category: "command", summary: "ls", output: "fake output\n", status: "done", exitCode: 0 });
+  });
+
+  it("shows a code-mode exec as a script with its literal inner command", async () => {
+    const { chat } = await openChat();
+    await chat.send("exec the branch check", "normal");
+    await until(() => chat.status === "idle" && answered(chat, "Checked the branch."));
+    expect(toolItem(chat)).toMatchObject({
+      name: "exec", toolKind: "script", args: "text(await tools.exec_command({cmd:`git status -sb`}))\n",
+      summary: "git status -sb", output: "* rust...origin/rust\n", exitCode: 0,
+      script: { calls: [{ name: "exec_command", summary: "git status -sb", status: "done" }] },
+    });
+    expect(toolItem(chat).output).not.toContain("Script completed");
+    expect(toolItem(chat).output).not.toContain("chunk_id");
+  });
+
+  it("sends the prompt even when turn/started arrives after the turn/start reply", async () => {
+    process.env.FAKE_CODEX_TURN_NOTIFY_DELAY_MS = "30";
+    try {
+      const { chat } = await openChat();
+      await chat.send("exec with a delayed started notification", "normal");
+      await until(() => chat.status === "idle" && answered(chat, "Checked the branch."));
+      expect(toolItem(chat).name).toBe("exec");
+      expect(chat.snapshot().items.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).not.toContain("Nothing is running to steer");
+    } finally {
+      delete process.env.FAKE_CODEX_TURN_NOTIFY_DELAY_MS;
+    }
+  });
+
+  it("does not reopen a completed turn when its start notification arrives last", async () => {
+    process.env.FAKE_CODEX_TRACE = path.join(home, "frames.jsonl");
+    try {
+      const { live, chat } = await openChat();
+      await chat.send("exec with a completed turn arriving last", "normal");
+      await until(() => chat.status === "idle" && answered(chat, "Checked the branch."));
+      const completed = readFileSync(process.env.FAKE_CODEX_TRACE, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+      const frame = completed.findLast((item) => item.method === "turn/completed");
+      const turnStarted = completed.find((item) => item.method === "turn/started");
+      expect(frame && turnStarted).toBeTruthy();
+      (live as unknown as { onFrame(frame: unknown): void }).onFrame(turnStarted);
+      expect(chat.status).toBe("idle");
+      (live as unknown as { onFrame(frame: unknown): void }).onFrame(frame);
+      expect(chat.status).toBe("idle");
+    } finally {
+      delete process.env.FAKE_CODEX_TRACE;
+    }
   });
 
   it("states a result's facts beside its details: a command's exit, a change's diff", async () => {

@@ -5000,6 +5000,29 @@ fn scene_script_record(s: &mut State, light: bool) {
     }
 }
 
+/// Codex 0.178's code mode feeds the same normalized script card, with its own text only.
+fn scene_codex_exec(s: &mut State, light: bool) {
+    let record = serde_json::json!({
+        "items": [
+            {"id":"u-exec","kind":"user","text":"check the branch"},
+            {"id":"exec-1","kind":"tool","name":"exec","category":"command","toolKind":"script","status":"done","exitCode":0,
+             "args":"text(await tools.exec_command({cmd:`git status -sb`}))\n","paths":[],"output":"* rust...origin/rust\n","summary":"git status -sb","truncated":false,
+             "script":{"calls":[{"id":"exec:1","name":"exec_command","category":"command","args":"{\"cmd\":\"git status -sb\"}","summary":"git status -sb","paths":[],"status":"done","durationMs":5700}]}},
+            {"id":"a-exec","kind":"assistant","text":"Checked."}
+        ], "title":"codex script","status":"idle","pending":[]
+    }).to_string();
+    s.load_record(&record);
+    s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
+    s.kit = kit_for(&s.theme);
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            s.open.insert(format!("proc-{}", process.id));
+            s.open.insert("call-exec-1".into());
+            s.scene_into = Some(("transcript".into(), "call-exec-1".into()));
+        }
+    }
+}
+
 /// CHAT-06c stills: a generated script past every fold — twelve inner calls
 /// (eight shown), five dropped, an incomplete record, and the diff its edits
 /// made on the shared renderer.
@@ -6299,6 +6322,8 @@ fn main() {
             // CHAT-06c: a codemode script's calls, folded source, diff and output.
             ("script-record", |s| scene_script_record(s, false)),
             ("script-record-light", |s| scene_script_record(s, true)),
+            ("codex-exec", |s| scene_codex_exec(s, false)),
+            ("codex-exec-light", |s| scene_codex_exec(s, true)),
             ("script-many", |s| scene_script_many(s, false)),
             ("script-many-light", |s| scene_script_many(s, true)),
             // CHAT-06c: the same recorded showcase turn in each tool skin.

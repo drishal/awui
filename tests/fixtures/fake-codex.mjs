@@ -6,11 +6,14 @@
 //   "tool"      a shell call, then the answer          "ask"   the same, but it needs approval
 //   "diff"      a fileChange (one update, one add)     "question"  request_user_input
 //   "think"     reasoning deltas first                 "slow"  many small deltas (cancellable)
+//   "exec"      a code-mode dynamicToolCall, then the answer (recorded 0.178 shapes)
+//   FAKE_CODEX_HOLD_START=1 leaves thread/start unanswered until FAKE_CODEX_RELEASE is touched,
+//   FAKE_CODEX_TURN_NOTIFY_DELAY_MS delays turn/started without delaying the turn/start reply.
 //   "fail"      an error notification, then a failed turn
 // Every method call, approval decision, and steer is recorded in
 // $FAKE_CODEX_STATE so a test can see what went out on the wire.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { execFileSync, spawn } from "node:child_process";
@@ -87,7 +90,10 @@ const record = (key, value) => {
 record("args", argv);
 record("env", { AWUI_ORCH_URL: process.env.AWUI_ORCH_URL ?? null, AWUI_ORCH_TOKEN: process.env.AWUI_ORCH_TOKEN ?? null });
 
-const out = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
+const out = (frame) => {
+  if (process.env.FAKE_CODEX_TRACE) appendFileSync(process.env.FAKE_CODEX_TRACE, `${JSON.stringify(frame)}\n`);
+  process.stdout.write(`${JSON.stringify(frame)}\n`);
+};
 const respond = (id, result) => out({ id, result });
 const fail = (id, code, message) => out({ id, error: { code, message } });
 const notify = (method, params) => out({ method, params });
@@ -336,6 +342,21 @@ async function shellCall(thread, turn, command, { approval = false } = {}) {
   ]);
 }
 
+async function execScript(thread, turn) {
+  const id = `exec-${randomUUID()}`;
+  const source = "text(await tools.exec_command({cmd:`git status -sb`}))\n";
+  const output = JSON.stringify({ chunk_id: "2cc5c6", wall_time_seconds: 5.48, exit_code: 0, original_token_count: 211, output: "* rust...origin/rust\n" });
+  const item = { type: "dynamicToolCall", id, tool: "exec", arguments: source, status: "inProgress", contentItems: null, success: null };
+  turn.items.push(item);
+  emit({ method: "item/started", params: { item: { ...item }, threadId: thread.id, turnId: turn.id, startedAtMs: Date.now() } });
+  Object.assign(item, { status: "completed", success: true, contentItems: [{ type: "inputText", text: "Script completed\nWall time 5.7 seconds\nOutput:\n" }, { type: "inputText", text: output }] });
+  emit({ method: "item/completed", params: { item, threadId: thread.id, turnId: turn.id, completedAtMs: Date.now() } });
+  writeRollout(thread, [
+    { timestamp: new Date().toISOString(), type: "response_item", payload: { type: "custom_tool_call", status: "completed", call_id: id, name: "exec", input: source } },
+    { timestamp: new Date().toISOString(), type: "response_item", payload: { type: "custom_tool_call_output", call_id: id, output: [{ type: "input_text", text: "Script completed\nWall time 5.7 seconds\nOutput:\n" }, { type: "input_text", text: output }] } },
+  ]);
+}
+
 async function fileChange(thread, turn, { approval = false } = {}) {
   const id = `exec-${randomUUID()}`;
   const changes = [
@@ -435,6 +456,9 @@ async function runTurn(thread, input, { queued = false, turn: started = null } =
     } else if (text.includes("ask")) {
       await shellCall(thread, turn, "rm -rf build", { approval: true });
       await streamMessage(thread, turn, "Ran the command.");
+    } else if (text.includes("exec")) {
+      await execScript(thread, turn);
+      await streamMessage(thread, turn, "Checked the branch.");
     } else if (text.includes("tool")) {
       await shellCall(thread, turn, "ls");
       await streamMessage(thread, turn, "Listed the folder.");
@@ -463,6 +487,10 @@ const HANDLERS = {
     rateLimits: { limitId: "codex", limitName: null, planType: "plus", primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: now() + 3600 }, secondary: null, credits: { hasCredits: false, unlimited: false, balance: null }, rateLimitReachedType: null, spendControlReached: false },
   }),
   "thread/start": (params) => {
+    if (process.env.FAKE_CODEX_HOLD_START === "1") {
+      const file = process.env.FAKE_CODEX_RELEASE;
+      while (file && !existsSync(file)) execFileSync("sh", ["-c", "sleep 0.005"]);
+    }
     const thread = newThread({ cwd: params.cwd ?? process.cwd(), model: params.model, approvalPolicy: params.approvalPolicy, sandbox: params.sandbox });
     // Ownership is not announced until the real lock has been retained, including failures.
     acquireLock(thread.id);
@@ -587,7 +615,11 @@ const HANDLERS = {
     state.thread = thread;
     const turn = { id: randomUUID(), rootTurnId: null, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: now(), completedAt: null, durationMs: null, startedAtMs: Date.now() };
     turn.rootTurnId = turn.id;
-    notify("turn/started", { threadId: thread.id, turn });
+    const delay = Number(process.env.FAKE_CODEX_TURN_NOTIFY_DELAY_MS ?? 0);
+    void (async () => {
+      if (delay > 0) await sleep(delay);
+      notify("turn/started", { threadId: thread.id, turn });
+    })();
     void runTurn(thread, params.input ?? [], { turn });
     return { turn };
   },

@@ -27,6 +27,10 @@ fn has_text(elements: &[rune::ElementInfo], text: &str) -> bool {
     elements.iter().any(|e| e.text.as_deref() == Some(text))
 }
 
+fn contains(elements: &[rune::ElementInfo], text: &str) -> bool {
+    elements.iter().any(|e| e.text.as_deref().is_some_and(|part| part.contains(text)))
+}
+
 /// A record opened on its script call (`proc-…` and `call-…` in the open set).
 fn record_runtime(record: &str, call_id: &str) -> Runtime<State> {
     let mut s = State::new();
@@ -89,6 +93,33 @@ fn the_recorded_script_draws_calls_source_fold_console_and_returns() {
     let elements = rt.elements();
     assert!(has_key(&elements, "script-source-line-12"), "every source line is drawn once opened");
     assert!(has_text(&elements, "return [summary, \"done\"];"), "the last line is drawn once opened");
+}
+
+fn codex_record() -> String {
+    serde_json::json!({
+        "items": [
+            {"id": "u-exec", "kind": "user", "text": "check the branch"},
+            {"id": "exec-1", "kind": "tool", "name": "exec", "category": "command", "toolKind": "script", "status": "done", "exitCode": 0,
+             "args": "text(await tools.exec_command({cmd:`git status -sb`}))\n", "paths": [], "output": "* rust...origin/rust\n", "summary": "git status -sb", "truncated": false,
+             "script": {"calls": [{"id": "exec:1", "name": "exec_command", "category": "command", "args": "{\"cmd\":\"git status -sb\"}", "summary": "git status -sb", "paths": [], "status": "done", "durationMs": 5700}]}},
+            {"id": "a-exec", "kind": "assistant", "text": "Checked."}
+        ],
+        "title": "codex script", "status": "idle", "pending": []
+    }).to_string()
+}
+
+#[test]
+fn a_codex_exec_draws_the_existing_script_card_not_a_raw_input_row() {
+    let mut rt = record_runtime(&codex_record(), "exec-1");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Ran git status -sb")));
+    assert!(elements.iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("Run git status -sb") || text.contains("Ran git status -sb"))));
+    assert_eq!(by_key(&elements, "script-call-time-0").text.as_deref(), Some("5.7s"));
+    assert!(contains(&elements, "* rust...origin/rust"), "the command's own text is the returned value");
+    assert!(contains(&elements, "text(await tools.exec_command({cmd:`git status -sb`}))"), "the source draws, not input: …");
+    assert!(!elements.iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("Script completed") || text.contains("chunk_id"))));
 }
 
 fn many_record() -> String {

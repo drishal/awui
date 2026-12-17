@@ -305,10 +305,22 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 let name = if tool.is_empty() { "tool".to_string() } else { tool };
                 let output = item.get("contentItems").and_then(Value::as_array).into_iter().flatten().filter_map(|part| part.get("text").and_then(Value::as_str)).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
                 let args = item.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                if let Some(source) = crate::codex_exec::source(item) {
+                    let parsed = crate::codex_exec::shape(&source, item);
+                    let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("d{n}") } else { id } }),
+                        "name": "exec", "args": crate::chats::bound_text(&source, 4000).0,
+                        "status": if item.get("success").and_then(Value::as_bool) == Some(false) || parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { status_of(item.get("status")) },
+                        "output": parsed.output, "truncated": parsed.truncated || source.encode_utf16().count() > 4000,
+                        "category": "command", "summary": parsed.script["calls"][0]["summary"].as_str().unwrap_or("Run a script"),
+                        "paths": parsed.script["calls"][0]["paths"].clone(), "toolKind": "script", "script": parsed.script });
+                    if let Some(code) = parsed.exit_code { row["exitCode"] = json!(code); }
+                    row
+                } else {
                 json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("d{n}") } else { id } }),
                     "name": name, "args": args, "status": if item.get("success").and_then(Value::as_bool) == Some(false) { "error" } else { status_of(item.get("status")) },
                     "output": bound_output(&output), "truncated": output.encode_utf16().count() > 16_000,
                     "category": crate::tool_kind::tool_category(&name).as_str(), "summary": crate::history::tool_summary(&args, &name), "paths": crate::chats::tool_paths(&args) })
+                }
             }
             "webSearch" => {
                 let action = item.get("action").filter(|value| value.is_object()).unwrap_or(&Value::Null);
@@ -337,6 +349,19 @@ pub fn items_to_chat_items(items: &[Value]) -> Vec<Value> {
                 let name = { let name = text(item.get("name")); if name.is_empty() { "tool".to_string() } else { name } };
                 let args = item.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let category = crate::tool_kind::tool_category(&name);
+                if let Some(source) = crate::codex_exec::source(item) {
+                    let parsed = crate::codex_exec::shape(&source, item.get("output").unwrap_or(&Value::Null));
+                    let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("x{n}") } else { id } }),
+                        "name": "exec", "args": crate::chats::bound_text(&source, 4000).0,
+                        "status": if item.get("output").is_none_or(Value::is_null) { "running" } else if parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { "done" },
+                        "output": parsed.output, "truncated": parsed.truncated || source.encode_utf16().count() > 4000,
+                        "category": "command", "summary": parsed.script["calls"][0]["summary"].as_str().unwrap_or("Run a script"),
+                        "paths": parsed.script["calls"][0]["paths"].clone(), "toolKind": "script", "script": parsed.script });
+                    if let Some(code) = parsed.exit_code { row["exitCode"] = json!(code); }
+                    stamp(&mut row, item);
+                    out.push(row);
+                    continue;
+                }
                 let output = text(item.get("output"));
                 let status = if item.get("output").is_none_or(Value::is_null) { "running" } else if item.get("isError").and_then(Value::as_bool) == Some(true) { "error" } else { "done" };
                 let mut row = json!({ "kind": "tool", "id": format!("t:{}", { let id = text(item.get("id")); if id.is_empty() { format!("x{n}") } else { id } }),
@@ -559,6 +584,22 @@ mod tests {
         assert_eq!(rows[5]["summary"], "rust");
         assert_eq!(rows[6]["paths"][0], "/w/a.png");
         assert_eq!(rows[7]["plan"], "1. inspect");
+    }
+
+    #[test]
+    fn recorded_exec_is_the_same_script_card_as_the_typescript_reference() {
+        let input = "text(await tools.exec_command({cmd:`git status -sb`}))\n";
+        let output = "{\"chunk_id\":\"2cc5c6\",\"wall_time_seconds\":5.48,\"exit_code\":0,\"original_token_count\":211,\"output\":\"* rust...origin/rust\\n\"}";
+        let lines = parse_rollout(&format!("{}\n{}",
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"call_X","name":"exec","input":input}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_X","output":[{"type":"input_text","text":"Script completed\nWall time 5.7 seconds\nOutput:\n"},{"type":"input_text","text":output}]}})));
+        let rows = items_to_chat_items(&rollout_items(&lines));
+        assert_eq!(rows, vec![json!({
+            "kind":"tool", "id":"t:call_X", "name":"exec", "args":input,
+            "status":"done", "output":"* rust...origin/rust\n", "truncated":false,
+            "category":"command", "summary":"git status -sb", "paths":[], "exitCode":0,
+            "toolKind":"script", "script":{"calls":[{"id":"exec:1","name":"exec_command","args":"{\"cmd\":\"git status -sb\"}","category":"command","summary":"git status -sb","paths":[],"status":"done","durationMs":5700}]},
+        })]);
     }
 
     #[test]
