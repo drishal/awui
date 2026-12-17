@@ -224,6 +224,8 @@ impl GrokAdapter {
         let agent = grok_home(&home, &crate::launch::child_env(&env.0));
         Self { home, command, extra_args, env, state_dir, store: GrokStore::new(agent), models: Arc::new(Mutex::new(None)) }
     }
+    #[cfg(test)]
+    fn agent(&self) -> PathBuf { grok_home(&self.home, &self.child_env()) }
     /// A launch from config.yml: the command may be replaced, its arguments join the agent's,
     /// and its variables sit over the server's own. Instances keep the same adapter.
     pub fn with_launch(launch: Option<&LaunchSetting>, home: PathBuf, state_dir: PathBuf) -> Self {
@@ -232,7 +234,6 @@ impl GrokAdapter {
         let (args, env) = launch.map(|launch| (launch.args.clone(), launch.env.clone())).unwrap_or_default();
         Self::new(home, command, args, env, state_dir)
     }
-    fn agent(&self) -> PathBuf { grok_home(&self.home, &self.child_env()) }
     /// The agent, no leader, config.yml's arguments, then the mode. Listing children leave the
     /// configured arguments out: they belong to a chat.
     fn argv(&self) -> Vec<String> { let mut args = vec!["agent".into(), "--no-leader".into()]; args.extend(self.extra_args.clone()); args.push(MODE.into()); args }

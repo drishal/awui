@@ -315,12 +315,6 @@ fn row_messages(row: &Value) -> Vec<Value> {
     }
 }
 
-/// A tiny pipe shim, so a freshly built value can go through one more step inline.
-trait Pipe: Sized {
-    fn pipe<R>(self, next: impl FnOnce(Self) -> R) -> R { next(self) }
-}
-impl<T> Pipe for T {}
-
 /// Stored transcript rows (`role`/`text`/`reasoning`/`tool`) as display items.
 fn transcript_items(messages: &[Value]) -> Vec<Value> {
     let mut rows = Vec::new();
@@ -2729,7 +2723,7 @@ mod tests {
         }, 15_000);
         assert!(ref_received, "the queued prompt and its original refs appear as ordinary next turn: {:?}", chat.items());
         let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
-        let mut actual_types = recorded["submits"].as_array().unwrap().iter().map(|submit| submit["type"].as_str()).collect::<Vec<_>>();
+        let actual_types = recorded["submits"].as_array().unwrap().iter().map(|submit| submit["type"].as_str()).collect::<Vec<_>>();
         assert_eq!(actual_types, [Some("prompt"), Some("image"), Some("prompt")], "the gateway receives an image upload before the follow-up: {recorded}");
         assert_eq!(recorded["attachments"].as_array().unwrap().len(), 1, "there is exactly one uploaded image, not a text-only degraded queue entry");
         assert!(recorded["busySubmits"].as_array().into_iter().flatten().any(|submit| submit["text"]=="use this image next" && submit["queued"] == true), "this follow-up itself was queued with its uploaded bytes: {recorded}");
@@ -3072,7 +3066,7 @@ mod attach_tests {
         let workspace = awui_core::workspaces::WorkspaceInfo { id: "w".to_string(), path: owner.home.to_string_lossy().to_string(), name: "w".to_string(), direnv: None };
         let chat = chats.create(&adapter, workspace);
         assert!(until(|| chat.session_id().is_some(), 15_000));
-        chat.set_config(&json!({ "model": "fake/fake-mini", "thinkingLevel": "xhigh" }));
+        chat.set_config(&json!({ "model": "fake/fake-mini", "thinkingLevel": "xhigh" })).expect("the fake configuration is accepted");
         let calls = canonical_calls(&owner);
         let model = calls.iter().find(|call| str_of(call.get("name")) == "session.mutate" && str_of(call.get("params").and_then(|params| params.get("operation"))) == "model").expect("a model mutation");
         let params = model.get("params").unwrap();
