@@ -98,7 +98,10 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
         let row = if let Action::Handoffs = &action {
             row.child(crate::ui::icon("then-arrow", icons::CHEVRON_RIGHT, 13.0, t.muted))
         } else { row };
-        let row = if matches!(action, Action::Then) {
+        let row = if matches!(action, Action::Handoffs) && !s.composer.then_menu {
+            col().child(row).child(rune::row().key("then-note").w_full().px(10.0).pb(4.0)
+                .child(text("After the run, even with the page closed").font(theme::label()).color(t.muted)))
+        } else if matches!(action, Action::Then) {
             // The submenu's complete explanation belongs to the send following Then. Its wrapper
             // carries the sidebar's own inset; the label and helper share one left text edge.
             col().child(row).child(rune::row().key("then-note").w_full().px(10.0).pb(4.0)
