@@ -991,14 +991,6 @@ mod tests {
     use awui_core::workspaces::WorkspaceInfo;
     use std::time::Duration;
 
-    async fn fake_host(root: &std::path::Path) -> (Arc<Chats>, OrchestrationService, Arc<Chat>, Arc<dyn Adapter>) {
-        let adapter: Arc<dyn Adapter> = Arc::new(awui_harness::fake::FakeAdapter::default());
-        let chats = Arc::new(Chats::new()); chats.set_self();
-        let service = OrchestrationService::open(chats.clone(), vec![adapter.clone()], root, 4977, Arc::new(|| (OrchestrationLimits::default(), Vec::new())), Arc::new(|_|{})).await.unwrap();
-        let parent = chats.create(adapter.as_ref(), WorkspaceInfo { id:"project".into(),path:root.to_string_lossy().into(),name:"root".into(),direnv:None });
-        (chats, service, parent, adapter)
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn pending_ask_persists_between_service_instances() {
         let root = std::env::temp_dir().join(format!("awui-o3b-restart-{}", std::process::id()));

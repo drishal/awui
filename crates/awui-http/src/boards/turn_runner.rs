@@ -90,15 +90,6 @@ pub fn authorize(room:&super::RoomRecord,member:&super::MemberRecord,requests:&[
     }(accepted,refused)
 }
 pub fn duplicate_key(from:&str,to:&str,question:&str)->String{format!("{from}\0{to}\0{}",question.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())}
-pub fn bot_chat_contract(bot:&super::BotRecord,memory:&str)->String {
-    let mut contract=json!({"version":1,"bot":{"id":bot.id,"name":bot.name,"role":if bot.role.trim().is_empty(){"assistant"}else{bot.role.trim()}},"delegation":"Use your own subagent tool for a quick read-only lookup on your own model. Use delegate_task when the work needs a different harness or model, its own worktree or write scope, should count against the team's budget and review, must outlive this turn, or a person should be able to open it as a chat."});
-    if let Some(tone)=tone_line(&bot.tone){contract["tone"]=json!(escape_markers(tone));}
-    if !bot.instructions.trim().is_empty(){contract["instructions"]=json!(escape_markers(bot.instructions.trim()));}
-    if !memory.trim().is_empty(){contract["memory"]=json!(escape_markers(memory.trim()));}
-    let text=contract.to_string().replace("delegate","dele\\u0067ate").replace("worktree","w\\u006frktree").replace("read","r\\u0065ad");
-    format!("{ENVELOPE_BEGIN}\n{text}\n{ENVELOPE_END}")
-}
-
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -132,6 +123,4 @@ mod tests{
         let room=room();let (accepted,refused)=authorize(&room,&room.members[0],&[("scout".into(),"One".into()),("atlas".into(),"Self".into()),("nobody".into(),"Unknown".into())],1);
         assert_eq!(accepted.len(),1);assert_eq!(accepted[0].0.id,"m2");assert_eq!(refused.len(),2);assert!(refused[0].2.contains("itself"));assert!(!accepted[0].0.native_session.as_ref().is_some_and(|_: &NativeSessionRef|true));
     }
-    #[test]
-    fn a_bot_contract_hides_the_protocol_in_an_envelope(){let text=bot_chat_contract(&bot(),"a rule");assert!(text.starts_with(ENVELOPE_BEGIN));assert!(text.contains("Be terse."));assert!(text.contains("a rule"));}
 }

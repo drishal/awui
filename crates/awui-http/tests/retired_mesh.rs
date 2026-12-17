@@ -6,7 +6,7 @@ use awui_core::saved_prompts::SavedPrompts;
 use awui_core::workspaces::Workspaces;
 use awui_harness::fake::FakeAdapter;
 use awui_harness::chats::Chats;
-use awui_http::app::{build_app, AppOptions, AppState, Trusted};
+use awui_http::app::{build_app, AppOptions, Trusted};
 use awui_http::assets::WebAssets;
 use awui_http::boards::Board;
 use awui_http::invites::InviteStore;
