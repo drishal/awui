@@ -224,7 +224,11 @@ pub fn strip(s: &State) -> El {
         if drawn > 0 { widgets.push(el().w(1.0).h(ui::TAB_H).fill(t.hairline())); }
         widgets.push(tab_widget(s, *index, widths[*index], tab, &rects, drag));
     }
-    let list = row().key("tab-list").h(ui::TAB_H).fill(t.surface).children(widgets);
+    let list = row().key("tab-list").h(ui::TAB_H).fill(t.surface)
+        // SlidingIndicator on web: one box under the active tab, never a fresh line under each.
+        // The identity is shared, so width and x glide between settled tab boxes on the spring.
+        .children(widgets)
+        .child(active_line(s, drag.map_or(s.active_tab, |drag| drag.from), drag));
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
         .child(el().key("tabs-scroll").grow(1.0).min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
         .child(if needs_overflow {
@@ -380,6 +384,26 @@ fn display_title(tab: &awui_view::tabs::Tab) -> String {
 /// A harness's hue for its tab dot and working ring, from the server's accent token; muted when unknown.
 fn harness_ink(s: &State, harness_id: &str) -> Color {
     s.harnesses.iter().find(|h| h.id == harness_id).map_or(s.theme.muted, |h| crate::harness_mark::accent(&s.theme, &h.accent))
+}
+
+/// One underline that follows the active tab. Its measured box does not recreate per active
+/// tab, so activating or lifting a tab slides from the previous box on the web's spring.
+fn active_line(s: &State, index: usize, drag: Option<&TabDrag>) -> El {
+    let box_of_tab = |key: &str| rune::memo::layout_with(key, |rect| rect).unwrap_or([0.0, 0.0, 0.0, ui::TAB_H]);
+    let list_left = box_of_tab("tab-list")[0];
+    let selected = box_of_tab(&format!("tab-{index}"));
+    let offset = drag.map_or(0.0, |drag| drag.shift(index) as f32);
+    el()
+        .key("tab-active-line")
+        .matched("tab-active-line")
+        .matched_in_place()
+        .matched_motion(theme::SPRING_CURVE)
+        .frame_motion(theme::SPRING_CURVE)
+        .absolute((selected[0] - list_left + offset).max(0.0), ui::TAB_H - 2.0)
+        .w(selected[2])
+        .h(2.0)
+        .paint_order(3)
+        .fill(s.theme.accent)
 }
 
 fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, rects: &Arc<[TabRect]>, drag: Option<&TabDrag>) -> El {
@@ -589,7 +613,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         });
         body = body.child(close);
     }
-    if active { body = body.child(el().absolute(0.0, ui::TAB_H - 2.0).w_full().h(2.0).fill(t.accent)); }
+    // Only `active_line` draws the accent line; a per-tab child would jump on selection.
     body
 }
 

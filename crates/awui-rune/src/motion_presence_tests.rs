@@ -278,6 +278,31 @@ pub(crate) fn tab_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
 }
 
 #[test]
+fn the_active_line_glides_between_selected_tabs_but_reduced_motion_lands_at_once() {
+    for reduced in [false, true] {
+        let mut rt = runtime(reduced);
+        let first = rt.presented("tab-active-line").expect("the active underline").0;
+        let destination_tab = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-1")).expect("the second tab").rect;
+        let destination_left = destination_tab[0];
+        rt.update(|s, _tx| s.activate_tab(1));
+        rt.frame(1.0 / 60.0);
+        let current = rt.presented("tab-active-line").expect("the line while active changes").0;
+        assert_eq!(current[2], destination_tab[2], "the indicatory measures against the selected tab's box");
+        if reduced {
+            assert!((current[0] - destination_left).abs() < 0.5, "reduced motion lands the underline at once: {current:?}");
+        } else {
+            assert!(current[0] < destination_left, "a spring lets the underline settle toward its target instead of teleporting");
+            assert!(current[0] > first[0], "the selected underline moves right at the start of its flight");
+            rt.settle_all();
+            settle(&mut rt);
+            let landed = rt.presented("tab-active-line").expect("the landed underline").0;
+            assert!((landed[0] - destination_left).abs() < 0.5, "after settling the underline reaches its target: {landed:?}");
+        }
+        assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("tab-active-line") && !e.exiting).count(), 1, "one indicator, not one line per tab");
+    }
+}
+
+#[test]
 fn tabs_enter_leave_and_reflow_as_the_web_frame_by_frame() {
     let mut rt = runtime(false);
     let checks = tab_audit(&mut rt);
