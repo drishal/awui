@@ -10,6 +10,7 @@ enum Action {
     Handoffs,
     Then,
     Handoff(String),
+    StopAndSend,
 }
 
 /// Every action is one row; a separate Handoffs submenu keeps the main list tidy.
@@ -18,7 +19,7 @@ fn actions(s: &State) -> Vec<(String, String, &'static str, bool, Action)> {
     let mut rows = Vec::new();
     for (id, label, mode) in [("steer", "Steer now", SendMode::Steer), ("queue", "Queue (follow-up)", SendMode::FollowUp)] {
         let supported = mode == SendMode::Steer && s.supports_steer() || mode == SendMode::FollowUp && s.supports_follow_up();
-        let note = if !supported { "Unavailable" } else if s.effective_followup() == mode { "Default · Enter" } else { "One time · Enter" };
+        let note = if !supported { "Unavailable" } else if s.effective_followup() == mode { "Default · Enter" } else { "One time" };
         rows.push((format!("send-action-{id}"), label.into(), note, enabled && supported, Action::Send(mode)));
     }
     let visible_prose = crate::composer_send::image_only_text(&s.draft.text, &s.composer.refs);
@@ -32,7 +33,7 @@ fn actions(s: &State) -> Vec<(String, String, &'static str, bool, Action)> {
             rows.push((format!("send-handoff-{}", h.id), h.display_name.clone(), "With this message", true, Action::Handoff(h.id.clone())));
         }
     }
-    rows.push(("send-action-stop-send".into(), "Stop and send".into(), "Interrupt this run", enabled && draft, Action::Send(SendMode::StopAndSend)));
+    rows.push(("send-action-stop-send".into(), "Stop and send".into(), "Interrupt this run", enabled && draft, Action::StopAndSend));
     rows
 }
 
@@ -45,6 +46,7 @@ pub fn activate(s: &mut State, tx: &mut rune::Tx) {
         Action::Handoffs => { s.composer.then_menu = !s.composer.then_menu; s.composer.send_menu_index = 3; }
         Action::Then => { crate::chain_ui::add_then(s); s.close_pops(); }
         Action::Handoff(id) => { crate::chain_ui::add_handoff(s, &id); s.close_pops(); }
+        Action::StopAndSend => { s.send_stop_and_send(tx); s.close_pops(); }
     }
 }
 
@@ -89,13 +91,14 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
                 Action::Handoffs => { s.composer.then_menu = !s.composer.then_menu; s.composer.send_menu_index = 3; }
                 Action::Then => { crate::chain_ui::add_then(s); s.close_pops(); }
                 Action::Handoff(id) => { crate::chain_ui::add_handoff(s, &id); s.close_pops(); }
+                Action::StopAndSend => { s.send_stop_and_send(tx); s.close_pops(); }
             }
         }).focus_selected(selected);
         let row = if let Action::Handoffs = &action {
             row.child(crate::ui::icon("then-arrow", icons::CHEVRON_RIGHT, 13.0, t.muted))
         } else { row };
         let row = if s.composer.then_menu && index == 3 {
-            col().child(row).child(text("After the run, even with the page closed, hand off to…").key("then-note").font(theme::label()).color(t.muted).px(10.0).py(4.0))
+            col().child(row).child(text("After the run, even with the page closed, hand off to…").key("then-note").font(theme::label()).color(t.muted).px(12.0).py(4.0).ml(6.0).mr(6.0))
         } else { col().child(row) };
         m = m.child(row);
     }

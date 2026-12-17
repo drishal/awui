@@ -1093,7 +1093,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         if s.working {
             let mode = s.effective_followup();
             bar = bar.child(el().w(10.0));
-            bar = bar.child(text(format!("{} · Enter", crate::composer_send::send_label(mode))).font(theme::label()).color(t.faint()).truncate().min_w(0.0));
             bar = bar.child(segment_with_ink(t, "running-send", crate::composer_send::send_label(mode), true, t.accent_fg).fill(t.accent).on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx)).child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg)));
             bar = bar.child(send_more(s));
             bar = bar.child(el().w(8.0));
