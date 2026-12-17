@@ -972,7 +972,9 @@ fn native_scroll_restores_a_saved_offset_once_on_the_real_transcript() {
     assert!(rt.state.pending_scroll.is_none(), "scroll intent is consumed once");
     assert_eq!(rt.scroll_offset_f64("transcript").map(|offset| offset.1), Some(180.0));
     let later_scroll_max = rt.scroll_max_f64("transcript").expect("transcript has a real vertical range").1;
-    assert!(later_scroll_max >= 520.0, "the real long transcript is longer than the restored position: {later_scroll_max}");
+    // With no tabs the strip is hidden like the web's (`tabs.length >= 1`), so the transcript is taller;
+    // the range only has to reach well past both positions this test uses (180, then 260).
+    assert!(later_scroll_max >= 400.0, "the real long transcript is longer than the restored position: {later_scroll_max}");
     rt.update(|_, tx| tx.scroll_to_y("transcript", 260.0));
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| { poll(s, 2.0 / 60.0, tx); });

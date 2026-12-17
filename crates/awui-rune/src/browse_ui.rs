@@ -276,7 +276,8 @@ pub fn preview(s: &State) -> Option<El> {
         // `session-card`'s `fade-in 0.14s ease-out`; the web unmounts it at once.
         .transition(Transition::opacity()).transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(text(data.title).font(theme::row_title()).color(t.text).truncate())
-        .child(text(data.subtitle).font(theme::label()).color(t.accent));
+        // The agent's status sentence wraps inside the card like the web's `session-card-status` block.
+        .child(text(data.subtitle).font(theme::label()).color(t.accent).wrap());
     if let Some(turns) = data.turns { card = card.child(text(turns).font(theme::label()).color(t.muted)); }
     if let Some(model) = data.model { card = card.child(text(model).font(theme::label()).color(t.muted).truncate()); }
     if let Some(provenance) = data.provenance { card = card.child(text(provenance).font(theme::small()).color(t.muted).wrap()); }
