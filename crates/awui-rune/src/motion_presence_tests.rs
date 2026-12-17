@@ -350,7 +350,8 @@ fn chip_table(name: &str, got: &[Option<ChipShot>], web: impl Fn(f64) -> f32, pi
 
 /// The composer's chips against the web (`composer.css`): a parked paste (`.composer-paste`) and a picture
 /// (`.composer-image`) settle in, 10 px up and from 0.97 scale while fading in, over 0.24 s on `--ease-out`; the
-/// strip they stand in (`.composer-pastes`, `.composer-images`) has no motion of its own; removing one is immediate.
+/// strip they stand in (`.composer-pastes`, `.composer-images`) has no motion of its own but rides the card's top as the
+/// card springs to its new height; removing one is immediate.
 pub(crate) fn chip_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     let mut out = Vec::new();
     let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
@@ -358,10 +359,18 @@ pub(crate) fn chip_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> 
     for (n, (label, key)) in [("first paste", "paste-chip-p1"), ("second paste", "paste-chip-p2")].into_iter().enumerate() {
         rt.settle_all();
         rt.frame(FRAME);
+        let card_before = rt.presented("composer-card").expect("the composer card stands").0;
         let id = format!("p{}", n + 1);
         rt.update(move |s, _| s.composer.pastes.push(crate::composer_send::ParkedPaste { id: id.clone(), path: format!("/tmp/{id}.txt"), bytes: 4096, lines: 120 }));
-        let got = chip_shots(rt, key, 40);
+        let mut card_bottoms = Vec::new();
+        let got: Vec<Option<ChipShot>> = (0..40).map(|_| {
+            let shot = chip_shots(rt, key, 1).pop().flatten();
+            card_bottoms.push(rt.presented("composer-card").map(|(r, _)| r[1] + r[3]));
+            shot
+        }).collect();
         settle(rt);
+        let bottom = rt.presented("composer-card").map(|(r, _)| r[1] + r[3]).unwrap_or(0.0);
+        let card_bottoms: Vec<Option<ChipShot>> = card_bottoms.into_iter().map(|b| b.map(|b| ChipShot { dy: 0.0, scale: 1.0, opacity: 1.0, strip_opacity: 1.0, strip_y: b - bottom })).collect();
         let (chip, _) = rt.presented(key).expect("the chip stands");
         let strip = rt.presented("composer-chips").expect("the strip stands").0;
         let rest = chip[1] + chip[3] / 2.0 - strip[1];
@@ -370,7 +379,12 @@ pub(crate) fn chip_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> 
         add(&format!("{label} scale"), chip_table(&format!("{label}: scale"), &got, |t| 0.97 + 0.03 * settle_p(t), |c| c.scale / chip[2]));
         add(&format!("{label} opacity"), chip_table(&format!("{label}: opacity"), &got, |t| settle_p(t), |c| c.opacity));
         add(&format!("{label} strip opacity"), chip_table(&format!("{label}: the strip's opacity"), &got, |_| 1.0, |c| c.strip_opacity));
-        add(&format!("{label} strip y"), chip_table(&format!("{label}: the strip's top - rest"), &got, |_| 0.0, |c| c.strip_y - strip[1]));
+        // The card springs to its new height from its bottom edge (`useMorph`: `--spring` over 0.38 s), so the strip at its top
+        // starts where the card's top stood and rides it up.
+        let card = rt.presented("composer-card").expect("the composer card stands").0;
+        let grew = card[3] - card_before[3];
+        add(&format!("{label} strip y"), chip_table(&format!("{label}: the strip's top - rest"), &got, |t| grew * (1.0 - spring(t)), |c| c.strip_y - strip[1]));
+        add(&format!("{label} card bottom"), chip_table(&format!("{label}: the card's bottom - rest"), &card_bottoms, |_| 0.0, |c| c.strip_y));
     }
     // Removing the second: gone in the next frame.
     rt.settle_all();
