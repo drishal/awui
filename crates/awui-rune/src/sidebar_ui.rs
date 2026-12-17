@@ -292,7 +292,8 @@ pub(crate) fn harness_menu(s: &State) -> El {
             .child(el().grow(1.0)).child(text(note).font(theme::label()).color(t.muted).truncate().max_w(108.0))
             .child(if id == s.nav.harness { icon("harness-check", icons::CHECK, 13.0, t.accent) } else { el() }));
     }
-    rune_kit::popover::anchored(&s.kit, menu, "agent-switch", rune_kit::Placement::BottomStart, 8.0)
+    // `.is-row > .harness-menu`: pop-down under its row, and `pop-down-leave` as it closes.
+    crate::menus_ui::anchored(menu, "agent-switch", rune::Side::Bottom, rune::Align::Start, 8.0, true)
 }
 
 fn harnesses(s: &State) -> Vec<awui_client::HarnessStatus> {

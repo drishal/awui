@@ -32,6 +32,20 @@ pub(crate) fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
         .transition_motion(theme::PICK_IN, theme::PICK_OUT)
 }
 
+/// A `menu-list` anchored beside `anchor` that opens on the web's pop-down: a clip from the anchor's side and 6 px on
+/// the spring. Placed with `El::anchored_fit` (kept inside the window, as the kit's placement does), not the kit's
+/// `popover::anchored`, whose own fade and overlay motion token would win over it. `leaves` is whether the web keeps the list mounted through `pop-down-leave` (`.is-leaving`,
+/// 0.12 s on `--ease-out`); a list the web unmounts at once (the tab, row, filter and view menus) goes at once here too.
+pub(crate) fn anchored(menu: El, anchor: &str, side: Side, align: Align, gap: f32, leaves: bool) -> El {
+    let exit: rune::Anim = if leaves { theme::LEAVE.into() } else { rune::Anim::INSTANT };
+    // Its rows land on a changed layout at once (a fold opened inside it), as a menu list's do.
+    menu.anchored_fit(anchor.to_string(), side, align, gap)
+        .instant_changes()
+        .transition(theme::pop_down())
+        .transition_motion(theme::SPRING_ANIM, exit)
+        .transition_opacity_motion(theme::SPRING_ANIM, exit)
+}
+
 /// A menu list (`menu-list`) built on the popover face above its anchor: it unclips upward from the anchor and
 /// settles 6 px (`pop-up`, as the stash and "Then" menus), and furls back down into it (`pop-up-leave`).
 pub(crate) fn menu_up(el: El) -> El {

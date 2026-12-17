@@ -72,7 +72,7 @@ fn active_filter(s: &State) -> Vec<El> {
 /// Recent / Projects / Team lives beside the inline query, not inside the Filters dialog.
 pub fn view_menu(s: &State) -> El {
     let t = &s.theme;
-    let mut menu = crate::menus_ui::menu_up(crate::menus_ui::popup(t, "classic-view-menu", "view-menu", 180.0))
+    let mut menu = crate::menus_ui::popup(t, "classic-view-menu", "view-menu", 180.0)
         .role("menu").label("Sidebar view").focus_group()
         .on_escape(|s: &mut State, _tx| s.nav.view_menu = false);
     for view in session_nav::views(s) {
@@ -83,7 +83,8 @@ pub fn view_menu(s: &State) -> El {
             awui_view::sidebar_view::SidebarView::Team => "Team",
         }, "", current, move |s: &mut State| session_nav::choose_view(s, view)));
     }
-    rune_kit::popover::anchored(&s.kit, menu, "view-menu", rune_kit::Placement::BottomStart, 4.0)
+    // `SidebarViewMenu.tsx`'s `menu-list view-menu`: pop-down, unmounted at once on close.
+    crate::menus_ui::anchored(menu, "view-menu", rune::Side::Bottom, rune::Align::Start, 4.0, false)
 }
 
 /// Search failure names itself without replacing the local narrowing with a modal.

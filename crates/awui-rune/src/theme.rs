@@ -75,6 +75,8 @@ pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
 pub const LEAVE: Curve = Curve::tween(0.12, EASE_OUT);
 /// The jump arrow's `sink-out`: the same 0.12 s, on CSS `ease-in`, so it gathers speed as it drops.
 pub const SINK: Curve = Curve::tween(0.12, Easing::EASE_IN);
+/// `tab-in`: a new session tab's rise and fade, 0.2 s on `--ease-out`.
+pub const TAB_IN: Curve = Curve::tween(0.2, EASE_OUT);
 /// A modal's scrim dims in over 0.22 s on CSS `ease` (`scrim-in`) and out on the quick clock on CSS
 /// `ease-out` (`scrim-out`).
 pub const SCRIM_IN: Curve = Curve::tween(0.22, Easing::EASE);

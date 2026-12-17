@@ -237,13 +237,15 @@ pub fn strip(s: &State) -> El {
 }
 
 /// Popovers live at the root so neither the horizontally scrolling tabs nor the sidebar can swallow them.
+/// The tab menus' layer. It comes and goes with its menus, so it has no presence of its own: a fade here would
+/// multiply into each menu's pop and outlive a menu the web unmounts at once.
 pub fn overlays(s: &State) -> Option<El> {
     let mut overlays = Vec::new();
     if let Some(key) = &s.tab_controls.action {
         if let Some(menu) = action_menu(s, key) { overlays.push(menu); }
     }
     if s.tab_controls.overflow { overlays.push(all_tabs_menu(s)); }
-    if overlays.is_empty() { None } else { Some(col().key("session-tab-overlays").children(overlays)) }
+    if overlays.is_empty() { None } else { Some(col().key("session-tab-overlays").transition(Transition::none()).children(overlays)) }
 }
 
 fn action_menu(s: &State, key: &str) -> Option<El> {
@@ -254,7 +256,7 @@ fn action_menu(s: &State, key: &str) -> Option<El> {
     let mut menu = col().key("tab-actions-menu").w(220.0).radius(12.0).px(12.0).py(8.0).gap(2.0)
         .fill(s.theme.dock()).border(1.0, s.theme.hairline_strong()).role("menu").label("Tab actions")
         .on_escape(|s: &mut State, _| s.tab_controls.action = None)
-        .transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE);
+;
     menu = menu.child(action(s, index, "tab-pin-action", if pinned { "Unpin tab" } else { "Pin tab" }, Action::Pin, false));
     menu = menu.child(action(s, index, "tab-move-left", "Move tab left", Action::Left, start == index as i64));
     menu = menu.child(action(s, index, "tab-move-right", "Move tab right", Action::Right, end == index as i64));
@@ -263,7 +265,8 @@ fn action_menu(s: &State, key: &str) -> Option<El> {
         menu = menu.child(menu_item("tab-reopen", "Reopen closed tab", s, false)
             .on_press(|s: &mut State| s.reopen_closed_tab()));
     }
-    Some(rune_kit::popover::anchored(&s.kit, menu, &format!("tab-actions-anchor-{}", tab.key), rune_kit::Placement::RightStart, 8.0))
+    // A `menu-list row-menu tab-menu`: pop-down on the spring; the web unmounts it at once on close, with no leave.
+    Some(crate::menus_ui::anchored(menu, &format!("tab-actions-anchor-{}", tab.key), rune::Side::Right, rune::Align::Start, 8.0, false))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -308,13 +311,13 @@ fn all_tabs_menu(s: &State) -> El {
     let mut menu = col().key("tab-overflow-menu").w(280.0).radius(12.0).px(12.0).py(8.0).gap(2.0)
         .fill(s.theme.dock()).border(1.0, s.theme.hairline_strong()).role("menu").label("All tabs")
         .on_escape(|s: &mut State, _| s.tab_controls.overflow = false)
-        .transition(Transition::opacity()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(col().key("tab-overflow-rows").max_h(380.0).scroll(ScrollSpec { stick_bottom: false }).children(items));
     if s.base.is_some() && s.tab_lifecycle.has_closed_tab() {
         menu = menu.child(menu_item("tabs-reopen", "Reopen closed tab", s, false)
             .on_press(|s: &mut State| s.reopen_closed_tab()));
     }
-    rune_kit::popover::anchored(&s.kit, menu, "tab-overflow", rune_kit::Placement::RightStart, 8.0)
+    // `.menu-list.tab-overflow-menu`: pop-down on the spring, unmounted at once on close (no leave).
+    crate::menus_ui::anchored(menu, "tab-overflow", rune::Side::Right, rune::Align::Start, 8.0, false)
 }
 
 /// What a tab's live chat is doing, for its leading mark and the state word its name carries.
@@ -391,6 +394,11 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         .offset_motion(if lifted { Anim::INSTANT } else { theme::SPRING_CURVE.into() })
         .frame_motion(theme::SPRING_CURVE)
         .motion(theme::SPRING)
+        // `tab-in`: a new tab rises 4 px into the strip as it fades in, 0.2 s on `--ease-out`. A closed one goes at
+        // once and the strip reflows at once, as the web's (React keeps the other tabs' elements; nothing plays).
+        .transition(Transition::asymmetric(Transition::offset(0.0, 4.0).combined(Transition::opacity()), Transition::opacity()))
+        .transition_motion(theme::TAB_IN, Anim::INSTANT)
+        .transition_opacity_motion(theme::TAB_IN, Anim::INSTANT)
         .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
             s.tab_controls.hover_tab = inside.then_some(index);
         })
