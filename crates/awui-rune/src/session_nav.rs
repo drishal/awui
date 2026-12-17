@@ -48,11 +48,14 @@ pub struct SessionNav {
     pub scope: Scope,
     pub text: TextEdit,
     pub mode: SearchMode,
+    pub filters: awui_view::unified_navigation::SessionBrowserFilters,
+    /// The busy one of the four inline selects (changing a select never opens two menus).
+    pub browse_filter: Option<String>,
     pub case_sensitive: bool,
     pub selected: usize,
     pub search_at: f64,
     pub results: Vec<ProjectSession>,
-    pub hits: Vec<Vec<awui_api::ChatSearchHit>>,
+    pub hits: Vec<awui_api::ChatSearchResult>,
     pub matches: Vec<awui_api::ProjectSearchMatch>,
     /// How many project matches the dialog currently draws (the web's `shown`).
     pub shown: usize,
@@ -73,6 +76,9 @@ pub struct SessionNav {
     pub harness_menu: bool,
     pub view_menu: bool,
     pub unified_options: bool,
+    /// Header row whose hints and ⋯ are shown while it is hovered or focused.
+    pub header_hover: bool,
+    pub unified_hover_row: Option<String>,
     pub quick: Option<QuickFilter>,
     pub hide: Vec<HideGroup>,
     pub project_focus: Option<String>,
@@ -113,7 +119,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, header_hover: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
     }
 }
 
@@ -239,7 +245,7 @@ pub fn search_wanted(s: &State) -> bool {
 pub fn request_search(s: &mut State) {
     if s.nav.browse && s.nav.scope == Scope::Sessions && s.nav.mode == SearchMode::Titles {
         s.nav.results = titles(s);
-        s.nav.hits = s.nav.results.iter().map(|_| Vec::new()).collect();
+        s.nav.hits = s.nav.results.iter().map(|session| awui_api::ChatSearchResult { session: serde_json::to_value(session).unwrap_or(serde_json::Value::Null), hits: vec![], more: 0, content_available: None }).collect();
         s.nav.answered_seq = s.nav.seq;
         s.nav.sent_seq = s.nav.seq;
         return;
@@ -251,7 +257,7 @@ pub fn request_search(s: &mut State) {
         let query = s.nav.text.text.to_lowercase();
         let out = s.sessions.sessions.iter().filter(|session| session.title.to_lowercase().contains(&query)).take(60).cloned().collect::<Vec<_>>();
         s.nav.results = out;
-        s.nav.hits = s.nav.results.iter().map(|_| Vec::new()).collect();
+        s.nav.hits = s.nav.results.iter().map(|session| awui_api::ChatSearchResult { session: serde_json::to_value(session).unwrap_or(serde_json::Value::Null), hits: vec![], more: 0, content_available: None }).collect();
         s.nav.busy = false;
         s.nav.answered_seq = s.nav.seq;
         return;
@@ -262,11 +268,12 @@ pub fn request_search(s: &mut State) {
     s.nav.sent_query = query.clone();
     let scope = s.nav.scope;
     let sensitive = s.nav.case_sensitive;
+    let filters = s.nav.filters.clone();
     let workspace = s.session.as_ref().and_then(|session| session.file_client()).map(|(_, workspace)| workspace);
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let reply = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| match scope {
-            Scope::Sessions => client.search_sessions(&query, None).map_err(|error| error.to_string()).map(|answer| Reply::Search { scope, seq, result: Ok(answer) }),
+            Scope::Sessions => client.search_sessions(&query, filters.harness_id.as_deref()).map_err(|error| error.to_string()).map(|answer| Reply::Search { scope, seq, result: Ok(answer) }),
             Scope::Project => client.search_project(&workspace.unwrap_or_default(), &query, sensitive).map_err(|error| error.to_string()).map(|answer| Reply::ProjectSearch { seq, result: Ok(answer) }),
         });
         let reply = match reply { Ok(reply) => reply, Err(error) if scope == Scope::Sessions => Reply::Search { scope, seq, result: Err(error) }, Err(error) => Reply::ProjectSearch { seq, result: Err(error) } };
@@ -798,8 +805,14 @@ pub fn apply(s: &mut State, reply: Reply) {
             s.nav.busy = false;
             match result {
                 Ok(answer) => {
-                    match answer.results.into_iter().map(|result| match serde_json::from_value::<ProjectSession>(result.session) { Ok(session) => Ok((session, result.hits)), Err(error) => Err(error.to_string()) }).collect::<Result<Vec<_>, _>>() {
-                        Ok(found) => { s.nav.results = found.iter().map(|(session, _)| session.clone()).collect(); s.nav.hits = found.into_iter().map(|(_, hits)| hits).collect(); s.nav.truncated = answer.truncated; s.nav.unavailable = answer.titular_only + answer.failed; s.nav.error = None; }
+                    match answer.results.into_iter().map(|result| match serde_json::from_value::<ProjectSession>(result.session.clone()) { Ok(_) => Ok(result), Err(error) => Err(error.to_string()) }).collect::<Result<Vec<_>, _>>() {
+                        Ok(found) => {
+                            let filters = s.nav.filters.clone();
+                            let found = found.into_iter().filter(|result| serde_json::from_value::<ProjectSession>(result.session.clone()).is_ok_and(|session| awui_view::unified_navigation::matches_browser_filters_at(&session, &filters, wall_ms(), local_offset_ms()))).collect::<Vec<_>>();
+                            s.nav.results = found.iter().filter_map(|result| serde_json::from_value::<ProjectSession>(result.session.clone()).ok()).collect();
+                            s.nav.hits = found;
+                            s.nav.truncated = answer.truncated; s.nav.unavailable = answer.titular_only + answer.failed; s.nav.error = None;
+                        }
                         Err(error) => s.nav.error = Some(format!("Could not read the search answer: {error}")),
                     }
                 }
@@ -881,11 +894,8 @@ pub fn apply(s: &mut State, reply: Reply) {
 }
 
 pub fn titles(s: &State) -> Vec<ProjectSession> {
-    let query = s.nav.text.text.trim().to_lowercase();
-    s.sessions.sessions.iter().filter(|session| {
-        let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.as_str()).unwrap_or(session.workspace_id.as_str());
-        [&session.title, &session.harness_id, &session.model.clone().unwrap_or_default()].iter().any(|text| text.to_lowercase().contains(&query)) || project.to_lowercase().contains(&query)
-    }).take(200).cloned().collect()
+    let names = s.harnesses.iter().map(|harness| (harness.id.clone(), harness.display_name.clone())).collect::<std::collections::HashMap<String, String>>();
+    awui_view::unified_navigation::browser_sessions_at(&s.sessions, &s.nav.filters, &s.nav.text.text, &names, wall_ms(), local_offset_ms()).into_iter().take(200).collect()
 }
 
 pub fn order(s: &mut State, source: usize, up: bool) {
@@ -1099,6 +1109,29 @@ mod tests {
         s.nav.browse = false;
         apply(&mut s, Reply::Search { scope: Scope::Sessions, seq: 3, result: Ok(awui_api::ChatSearch::default()) });
         assert_eq!(s.nav.results.len(), 1);
+    }
+
+    #[test]
+    fn browse_titles_matches_whole_words_in_stable_recency_order() {
+        let mut s = state();
+        s.harnesses = vec![serde_json::from_value(serde_json::json!({"id":"fake","displayName":"Fake Agent","available":true,"accent":"blue","capabilities":{}})).unwrap()];
+        s.sessions.sessions.clear();
+        s.sessions.workspaces = vec![awui_client::Workspace { id: "a".into(), path: "/a".into(), name: "awui".into(), direnv: None }];
+        s.sessions.sessions = vec![
+            ProjectSession { id: "older".into(), title: "Review navigate".into(), workspace_id: "a".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), ..Default::default() },
+            ProjectSession { id: "newer".into(), title: "Other navigate".into(), workspace_id: "a".into(), updated_at: Some("2026-12-10T10:00:00Z".into()), ..Default::default() },
+            ProjectSession { id: "last".into(), title: "Different title".into(), workspace_id: "a".into(), updated_at: Some("2026-12-11T10:00:00Z".into()), ..Default::default() },
+        ];
+        s.nav.text = rune::TextEdit::new("navigate awui");
+        assert_eq!(titles(&s).iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["newer", "older"], "every word can match, including project names; recency wins");
+        // The display-name map matches by harness family, including a non-null harness id.
+        for session in &mut s.sessions.sessions { session.harness_id = "fake".into(); }
+        s.nav.text = rune::TextEdit::new("fake navigate");
+        assert_eq!(titles(&s).len(), 2, "display harness names participate in the combined searchable string");
+        s.nav.text = rune::TextEdit::new("unmatched-suffix");
+        assert!(titles(&s).is_empty(), "all words must match one session, not timestamps or the state seed");
+        s.nav.text = rune::TextEdit::new("2026 navigate");
+        assert!(titles(&s).is_empty(), "timestamps do not make up matches");
     }
 
     #[test]

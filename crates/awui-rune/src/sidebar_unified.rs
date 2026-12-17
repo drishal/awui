@@ -165,21 +165,33 @@ pub(crate) fn hover(s: &mut State, index: Option<usize>, now: f64) {
 pub(crate) fn head_tools(s: &State) -> El {
     let t = &s.theme;
     let count = { let sections = sections(s); sections.pinned.len() + sections.needs.len() + sections.working.len() + sections.idle.len() + sections.done.len() };
-    row().key("unified-inbox-head").w_full().h(32.0).px(10.0).center_y()
-        .child(row().gap(6.0).center_y().child(text("Sessions").font(rune::TextStyle::new(12.0, 600.0).lh(16.0)).color(t.text_2)).child(text(count.to_string()).font(theme::label()).color(t.muted)))
+    row().key("unified-inbox-head").w_full().min_h(28.0).pt(6.0).pb(2.0).pl(8.0).pr(4.0).center_y()
+        .on_hover_change(|s: &mut State, inside, _tx: &mut rune::Tx| { s.nav.header_hover = inside; })
+        .child(row().gap(6.0).center_y().child(text("Sessions").font(rune::TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted)).child(text(count.to_string()).font(theme::label()).color(t.muted)))
         .child(el().grow(1.0))
-        .child(icon_button("unified-options", icons::MORE, "Session list options", t.muted, t).expanded(s.nav.unified_options).on_press(|s: &mut State| s.nav.unified_options = !s.nav.unified_options))
+        .child(rune::el().key("unified-options").size(24.0, 24.0).role("button").label("Session list options").focusable(true).radius(8.0).center().hover(t.hover()).hover_motion(theme::HOVER, theme::HOVER).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).expanded(s.nav.unified_options).on_press(|s: &mut State| s.nav.unified_options = !s.nav.unified_options)
+            .child(icon("options-glyph", icons::MORE, 16.0, t.muted).opacity(if s.nav.header_hover || s.nav.unified_options || crate::ui::narrow() { 1.0 } else { 0.0 }).transition_opacity_motion(theme::HOVER, theme::HOVER)))
 }
 
 pub(crate) fn navigation(s: &State) -> El {
     let t = &s.theme;
-    let action = |key: &str, glyph: crate::icons::Glyph, label: &str, on_press: fn(&mut State)| row().key(key).role("button").label(label).focusable(true).h(32.0).px(10.0).radius(8.0).center_y().hover(t.active()).on_press(on_press)
-        .child(icon("nav-glyph", glyph, 16.0, t.muted)).child(el().w(8.0)).child(text(label).font(theme::small()).color(t.text_2));
-    let mut list = col().key("unified-nav").w_full().px(6.0).gap(1.0)
-        .child(action("unified-new", icons::PLUS, "New chat", |s| s.show_start()))
-        .child(action("unified-search", icons::SEARCH, "Search sessions", crate::browse_ui::open));
+    let action = |key: &'static str, glyph: crate::icons::Glyph, label: &'static str, hint: &'static str, on_press: fn(&mut State)| {
+        let hint_shown = s.nav.unified_hover_row.as_deref() == Some(key);
+        row().key(key).role("button").label(label).focusable(true).h(if crate::ui::narrow() { 44.0 } else { 32.0 }).px(8.0).gap(8.0).radius(8.0).center_y().hover(t.active()).on_press(on_press)
+            .child(icon("nav-glyph", glyph, 14.0, t.muted)).child(text(label).font(theme::small()).color(t.text_2).grow(1.0))
+            .child(if crate::ui::narrow() { el() } else {
+                text(hint).font(rune::TextStyle::new(11.0, 400.0).lh(16.0).mono()).color(t.muted).opacity(if hint_shown { 1.0 } else { 0.0 }).transition_opacity_motion(theme::HOVER, theme::HOVER)
+            })
+            .on_hover_change({let key = key.to_string(); let current = key.clone(); move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+                if inside { s.nav.unified_hover_row = Some(key.clone()); }
+                else if s.nav.unified_hover_row.as_deref() == Some(current.as_str()) { s.nav.unified_hover_row = None; }
+            }})
+    };
+    let mut list = col().key("unified-nav").w_full().gap(1.0)
+        .child(action("unified-new", icons::PLUS, "New chat", "Ctrl+N", |s| s.show_start()))
+        .child(action("unified-search", icons::SEARCH, "Search sessions", "Ctrl+Shift+H", crate::browse_ui::open));
     if s.harnesses.iter().any(|h| h.id == "awui") || s.sessions.sessions.iter().any(|session| session.bot.is_some()) {
-        list = list.child(action("unified-team", icons::AGENTS, "Team", |s| crate::team_ui::open_sidebar(s)));
+        list = list.child(action("unified-team", icons::AGENTS, "Team", "", |s| crate::team_ui::open_sidebar(s)));
     }
     list
 }
@@ -194,7 +206,7 @@ pub(crate) fn empty(s: &State) -> El {
 
 pub(crate) fn options_menu(s: &State) -> El {
     let t = &s.theme;
-    let mut menu = crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 244.0).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
+    let mut menu = crate::menus_ui::popup(t, "unified-options-menu", "unified-options", 196.0).on_escape(|s: &mut State, _tx| s.nav.unified_options = false);
     menu = menu.child(crate::menus_ui::item(t, "inbox-group".into(), "Group by project", "", grouped(s), |s| {
         s.prefs.set_value("inboxGrouped", serde_json::Value::Bool(!grouped(s)));
         s.nav.unified_options = false;

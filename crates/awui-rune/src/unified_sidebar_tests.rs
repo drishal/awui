@@ -240,6 +240,39 @@ fn options_select_and_return_to_classic_and_team_has_a_back_button() {
 }
 
 #[test]
+fn browse_filters_and_results_change_through_the_real_control() {
+    let mut s = state();
+    s.nav.browse = true;
+    s.nav.mode = crate::session_nav::SearchMode::Titles;
+    s.nav.results = crate::session_nav::titles(&s);
+    s.nav.hits = vec![];
+    let mut rt = runtime(s);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("0 sessions, newest first")), "Browse status does not report an empty listing as matches");
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Any harness")));
+    let initial = rt.state.nav.results.len();
+    rt.click_by_role("button", "Any harness");
+    for _ in 0..3 { rt.frame(0.0); }
+    let Fake = harness_fixture(true, "fake", "Fake");
+    assert_eq!(Fake.display_name, "Fake");
+    rt.click_by_role("menuitem", "Fake");
+    for _ in 0..4 { rt.frame(0.0); }
+    assert_eq!(rt.state.nav.filters.harness_id.as_deref(), Some("fake"));
+    assert!(rt.state.nav.results.len() <= initial);
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Fake")));
+    rt.click_by_role("button", "Fake");
+    for _ in 0..3 { rt.frame(0.0); }
+    assert!(rt.state.nav.browse_filter.is_some(), "second activation opens the harness menu");
+    rt.update(|_, tx| tx.focus("browse-fake", true));
+    rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+    for _ in 0..4 { rt.frame(0.0); }
+    assert!(rt.state.nav.browse_filter.is_none());
+    let heading = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("browse-room")).expect("dialog bounds");
+    assert!((heading.rect[2] - 820.0).abs() < 0.5, "the dialog uses the browser's 820 px cap");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains('·'))), "session meta is real, not invented");
+}
+
+#[test]
 fn purpose_built_empty_state_leads_back_to_session_browse() {
     let mut s = state();
     s.sessions.sessions.clear();
@@ -279,6 +312,42 @@ fn a_row_glides_from_idle_to_working_and_reduced_motion_swaps_in_place() {
         rt.settle_all();
         let landed = rt.presented("session-demo-4").map(|(rect, _)| rect).unwrap();
         assert_eq!(landed[1], actual, "the spring lands at its Working layout position");
+    }
+}
+
+#[test]
+fn unified_options_and_header_follow_hover_keeping_a_live_hit_target() {
+    let mut rt = runtime(state());
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let trigger = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("unified-options")).expect("live options trigger");
+    assert_eq!((trigger.rect[2], trigger.rect[3]), (24.0, 24.0));
+    rt.pointer_move(0.0, 0.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let hidden = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("options-glyph")).expect("hint glyph");
+    assert_eq!(hidden.opacity, 0.0, "at rest only the options glyph is transparent, not its target");
+    let point = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("unified-options")).map(|e| (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0)).unwrap();
+    rt.pointer_move(point.0, point.1);
+    for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("options-glyph") && e.opacity > 0.0));
+    rt.click_by_role("button", "Session list options");
+    let menu = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("unified-options-menu")).expect("list options menu");
+    assert!((menu.rect[2] - 196.0).abs() < 0.5);
+}
+
+#[test]
+fn browse_search_stays_inside_a_390_window() {
+    let mut s = state();
+    s.nav.browse = true;
+    s.nav.mode = crate::session_nav::SearchMode::Messages;
+    s.nav.text = rune::TextEdit::new("sidebar");
+    s.nav.results = s.sessions.sessions.clone();
+    let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    for _ in 0..8 { rt.frame(1.0 / 60.0); }
+    let room = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("browse-room")).expect("dialog bounds");
+    for kind in ["titles", "messages", "harness", "project", "state", "age"] {
+        let key = if matches!(kind, "titles" | "messages") { format!("browse-{kind}") } else { format!("browse-filter-{kind}") };
+        let control = rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key.as_str())).unwrap_or_else(|| panic!("{kind}"));
+        assert!(control.rect[0] >= room.rect[0] && control.rect[0] + control.rect[2] <= room.rect[0] + room.rect[2] + 0.5, "{kind} clips: {control:?} room {room:?}");
     }
 }
 

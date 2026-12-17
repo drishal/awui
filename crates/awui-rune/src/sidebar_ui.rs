@@ -96,7 +96,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .center_y()
         .child(if s.team.sidebar { team_back(s) } else { agent_chip(s) })
         .child(el().grow(1.0))
-        .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
+        .child(if unified_sidebar::enabled(s) { el() } else { icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()) })
         .child(if crate::ui::narrow() {
             icon_button("drawer-close", icons::X, "Close menu", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| { s.drawer_open = false; s.sidebar_pref = None; tx.return_focus("drawer-open", true); })
         } else {
@@ -248,7 +248,7 @@ pub(crate) fn sidebar_resizer_at(s: &State, width: f32) -> El {
 fn agent_chip(s: &State) -> El {
     let t = &s.theme;
     if unified_sidebar::enabled(s) {
-        return row().key("agent-app").h(32.0).px(8.0).center_y().child(icon("agent-mark", icons::SPARK, 16.0, t.accent)).child(el().w(8.0)).child(text("awui").font(theme::title()).color(t.text));
+        return row().key("agent-app").h(30.0).px(8.0).center_y().child(text("awui").font(rune::TextStyle::new(14.0, 650.0).lh(20.0)).color(t.text));
     }
     let name = s.harnesses.iter().find(|h| h.id == s.nav.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| crate::inbox::harness_name(&s.nav.harness).to_string());
     let chip = row()
