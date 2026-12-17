@@ -362,7 +362,7 @@ fn unified_head(s: &State, name: &str, count: usize) -> El {
         .child(el()
             .size(12.0, 12.0)
             .rotate(if open { 90f32.to_radians() } else { 0.0 })
-            .motion(theme::SPRING)
+            .rotate_motion(theme::FOLD_TURN)
             .child(icon("unified-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)),
         )
         .child(el().grow(1.0))
@@ -418,7 +418,7 @@ fn unified_project(s: &State, id: &str, count: usize) -> El {
         .on_press(move |s: &mut State| unified_sidebar::toggle_project(s, &fold_id))
         .child(views::project_badge(s, &id, &name, 14.0, 3.5, rune::TextStyle::new(9.0, 700.0).lh(12.0)))
         .child(text(name).font(theme::heading()).color(t.text_2))
-        .child(el().w(12.0).rotate(if open { 90f32.to_radians() } else { 0.0 }).motion(theme::SPRING).child(icon("unified-project-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)))
+        .child(el().w(12.0).rotate(if open { 90f32.to_radians() } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("unified-project-chevron", icons::CHEVRON_RIGHT, 12.0, t.muted)))
         .child(el().grow(1.0))
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
 }
@@ -458,7 +458,7 @@ fn section_head(s: &State, i: usize, group: usize, count: usize) -> El {
             el()
                 .size(12.0, 12.0)
                 .rotate(if folded { 0.0 } else { 90f32.to_radians() })
-                .motion(theme::SPRING)
+                .rotate_motion(theme::FOLD_TURN)
                 .child(icon("group-chevron", icons::CHEVRON_RIGHT, 12.0, t.faint())),
         )
         .on_press(move |s: &mut State| s.toggle_fold(group))

@@ -235,7 +235,7 @@ fn view_turn(s: &State, turn: &awui_view::model::Turn, i: usize) -> El {
                 .on_press(move |s: &mut State| {
                     if !s.side.process_open.remove(&key) { s.side.process_open.insert(key.clone()); }
                 })
-                .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }).child(icon("side-process-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
+                .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("side-process-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
                 .child(text(label).font(theme::label()).color(if process.live { t.ok } else { t.muted }));
             if spaced { header = header.mt(8.0); }
             card = card.child(header);
@@ -288,7 +288,7 @@ fn tool_row(s: &State, call: &awui_view::model::ToolCall, i: usize) -> El {
     let label = text(call.verb.clone()).font(theme::label()).color(t.muted);
     let target = text(call.target.clone()).font(theme::mono_target()).color(t.text_2).truncate().grow(1.0).min_w(0.0);
     let fact = text(call.fact.clone()).font(theme::label()).color(t.muted);
-    let chevron = el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("side-tool-chevron", icons::CHEVRON_RIGHT, 13.0, color));
+    let chevron = el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("side-tool-chevron", icons::CHEVRON_RIGHT, 13.0, color));
     let header = row().w_full().gap(7.0).center_y().hover(t.hover()).role("button").label(call.target.clone()).expanded(open).focusable(true)
         .on_press(move |s: &mut State| { if !s.side.tool_open.remove(&key) { s.side.tool_open.insert(key.clone()); } })
         .child(chevron).child(label).child(target).child(fact);

@@ -439,3 +439,59 @@ fn the_status_stack_fades_in_as_the_web_frame_by_frame() {
         assert!(*worst <= bound, "{name}: {worst} off the web (bound {bound})\n{report}");
     }
 }
+
+/// A chevron's turn over `frames` frames, as a share of `full` radians.
+fn turns(rt: &mut Runtime<State>, key: &str, full: f32, frames: usize) -> Vec<Option<Shot>> {
+    (0..frames).map(|_| {
+        rt.frame(FRAME);
+        rt.presented_pose(key).map(|p| Shot { x: 0.0, y: p.rotation() / full, w: 0.0, h: 0.0, opacity: 1.0 })
+    }).collect()
+}
+
+/// Chevrons outside the transcript against the web: a pill trigger's (`.pill-trigger > .icon:last-child`, the composer's
+/// chips) turns half a turn over 150 ms on `--ease-out` both ways; a disclosure's (`.fold-chevron`, here the status
+/// stack's chip) turns on `--spring` over `--dur-open` both ways.
+pub(crate) fn chevron_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    let pi = std::f32::consts::PI;
+    // The effort chip's chevron.
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.effort_open = true);
+    let open = turns(rt, "effort-chevron", pi, 30);
+    add("pill chevron open", table("pill chevron open: share of its half turn", &open, |t| ease_out(t, 0.15), |s| s.y));
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.close_pops());
+    let shut = turns(rt, "effort-chevron", pi, 30);
+    add("pill chevron shut", table("pill chevron shut: share of its half turn", &shut, |t| 1.0 - ease_out(t, 0.15), |s| s.y));
+    // The stack chip's chevron: the stack needs a row (a queued prompt, held with the poll hook off).
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| { s.working = true; s.queue.follow_up.push("then the docs".into()); s.queued = crate::queue_ui::rows(&s.queue); });
+    settle(rt);
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.stack_hidden = true);
+    let fold = turns(rt, "stack-chip-turn", pi, 56);
+    add("disclosure chevron shut", table("stack chip chevron: share of its half turn", &fold, spring, |s| s.y));
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.stack_hidden = false);
+    let unfold = turns(rt, "stack-chip-turn", pi, 56);
+    add("disclosure chevron open", table("stack chip chevron back: share of its half turn", &unfold, |t| 1.0 - spring(t), |s| s.y));
+    out
+}
+
+#[test]
+fn chevrons_outside_the_transcript_turn_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    rt.poll = None;
+    let checks = chevron_audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        assert!(*worst <= 0.005, "{name}: {worst} of a half turn off the web\n{report}");
+    }
+}
