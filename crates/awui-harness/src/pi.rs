@@ -271,7 +271,6 @@ impl PiChat {
             if std::time::Instant::now() >= deadline { return None }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        None
     }
 }
 
@@ -863,6 +862,7 @@ mod tests {
         assert_eq!(extension_file("awui-packaged-probe.ts"), Some(file));
     }
 
+    #[test]
     fn read_only_and_awui_launch_arguments_cannot_be_loosened_by_configuration() {
         let scratch = crate::testing::Scratch::new("arguments");
         let config = awui_core::user_config::LaunchSetting { command:Some("node".to_string()),args:vec!["--tools".to_string(),"bash".to_string()],env:Default::default() };
