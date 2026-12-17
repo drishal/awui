@@ -192,6 +192,13 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
     transitioning.current = true;
     restoreRoleFocus.current = true;
     setReturning(true);
+    const finishBack = () => {
+      transitioning.current = false;
+      setReturning(false);
+      setConfigError(null);
+      setChoosing(false);
+    };
+    // Cancellation of the outgoing animation is an ordinary exit: leave no lock and do not wait for a future frame.
     if (!motionOff() && typeof root.animate === "function" && typeof body.animate === "function") {
       // Earlier entrance takes precedence. Repeated Escape/click cannot start another outgoing call.
       const entry = root.getAnimations().find(run => run.id === "morph:pane" && run.playState !== "finished");
@@ -204,26 +211,26 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
         );
         // Exit toward Back. Pushing the bottom choice down would clip it through
         // the sheet before its container had finished moving into its next size.
-        const left = await leave.finished.then(() => true, () => false);
-        if (!left || !root.isConnected) return;
+      const left = await leave.finished.then(() => true, () => false);
+        if (!left) return finishBack();
+        if (!root.isConnected) return finishBack();
         if (target !== null && target !== current) {
           resized.current = body.animate(
             [{ height: `${current}px` }, { height: `${target}px` }],
             { id: "morph:pane-size", duration: POPUP_LEAVE_MS, easing: "cubic-bezier(.65,0,.35,1)", fill: "forwards" },
           );
           const sized = await resized.current.finished.then(() => true, () => false);
-          if (!sized) return;
+            if (!sized) {
+              return finishBack();
+            }
           // Preserve this completed size until settings commits; cancellation and
           // native focus then belong to that same replacement, not a newer RAF.
         }
+        finishBack();
         // Settings mount only after the outgoing pane has left and its native body fits.
       }
     }
-    transitioning.current = false;
-    setReturning(false);
-    setConfigError(null);
-    setChoosing(false);
-    // The returning effect releases ownership after these replacements commit.
+    finishBack();
   };
   const openAgent = () => {
     if (applying || returning) return;
