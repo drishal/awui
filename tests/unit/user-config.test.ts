@@ -48,6 +48,7 @@ chat_width: full
 density: compact
 sidebar_style: compact
 tool_style: lines
+followup_mode: queue
 font: system
 autocollapse_sidebar: false
 show_status_bar: false
@@ -63,7 +64,7 @@ herdr_socket: ~/run/herdr.sock
       WORKSPACE_ROOTS: `/home/x/code${path.delimiter}/srv`,
       ALLOWED_HOSTS: "box.tail.ts.net",
     });
-    expect(uiSettings(read?.config, {})).toEqual({ theme: "base16", themeScheme: null, textScale: null, chatWidth: "full", density: "compact", sidebarStyle: "compact", toolStyle: "lines", statusPlace: null, font: "system", autocollapseSidebar: false, showStatusBar: false, herdr: false });
+    expect(uiSettings(read?.config, {})).toEqual({ theme: "base16", themeScheme: null, textScale: null, chatWidth: "full", density: "compact", sidebarStyle: "compact", toolStyle: "lines", statusPlace: null, followupMode: "queue", font: "system", autocollapseSidebar: false, showStatusBar: false, herdr: false });
     // AWUI_HERDR wins over the file, as every variable does.
     expect(uiSettings(read?.config, { AWUI_HERDR: "1" }).herdr).toBe(true);
     expect(read?.config.herdr_socket).toBe("~/run/herdr.sock");
@@ -72,7 +73,7 @@ herdr_socket: ~/run/herdr.sock
   });
 
   it("defaults the browser settings, and an empty file is no settings", () => {
-    expect(uiSettings(undefined, {})).toEqual({ theme: null, themeScheme: null, textScale: null, chatWidth: null, density: null, sidebarStyle: null, toolStyle: null, statusPlace: null, font: null, autocollapseSidebar: true, showStatusBar: false, herdr: true });
+    expect(uiSettings(undefined, {})).toEqual({ theme: null, themeScheme: null, textScale: null, chatWidth: null, density: null, sidebarStyle: null, toolStyle: null, statusPlace: null, followupMode: null, font: null, autocollapseSidebar: true, showStatusBar: false, herdr: true });
     expect(readUserConfig(folder(""))?.config).toEqual({});
   });
 

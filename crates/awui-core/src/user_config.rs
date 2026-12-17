@@ -390,6 +390,8 @@ pub struct UserConfig {
     pub sidebar_style: Option<String>,
     pub tool_style: Option<String>,
     pub status_place: Option<String>,
+    /// `steer` during a run, or `queue` for after it; absent is Steer.
+    pub followup_mode: Option<String>,
     pub font: Option<String>,
     pub herdr: Option<bool>,
     pub settle_after_days: Option<i64>,
@@ -551,6 +553,8 @@ pub fn check_user_config(doc: &Value, file: &Path) -> Result<UserConfig, UserCon
     config.sidebar_style = optional_string(file, doc, "sidebar_style")?;
     config.tool_style = optional_string(file, doc, "tool_style")?;
     config.status_place = optional_string(file, doc, "status_place")?;
+    config.followup_mode = optional_string(file, doc, "followup_mode")?;
+    if config.followup_mode.as_deref().is_some_and(|value| !matches!(value, "steer" | "queue")) { return Err(type_error(file, "followup_mode", "Expected 'steer' or 'queue'")); }
     config.font = optional_string(file, doc, "font")?;
     config.herdr = optional_bool(file, doc, "herdr")?;
     config.settle_after_days = optional_int(file, doc, "settle_after_days")?;
@@ -1415,6 +1419,13 @@ mod tests {
         );
         assert_eq!(theme_choice(Some(&config)).as_deref(), Some("base16"));
         assert_eq!(config.theme_scheme.as_deref(), Some("dracula"));
+        let queued: Value = serde_norway::from_str("followup_mode: queue\n").unwrap();
+        let queued = check_user_config(&queued, &file()).expect("follow-up behaviour");
+        assert_eq!(queued.followup_mode.as_deref(), Some("queue"));
+        for invalid in ["followup_mode: stop\n", "followup_mode: true\n"] {
+            let parsed: Value = serde_norway::from_str(invalid).unwrap();
+            assert!(check_user_config(&parsed, &file()).unwrap_err().0.contains("followup_mode"));
+        }
         let env = config_env_of(&config);
         assert!(env.contains(&("PORT".to_string(), "4800".to_string())));
     }
