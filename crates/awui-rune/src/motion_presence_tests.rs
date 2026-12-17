@@ -257,9 +257,13 @@ pub(crate) fn tab_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     add("tab close: first slot x", table("tab close: first slot x - its old x", &head, |_| 0.0, |s| s.x - first[0]));
     add("tab close: first slot opacity", table("tab close: first slot opacity", &head, |_| 1.0, |s| s.opacity));
     add("tab close: left slot opacity", table("tab close: the emptied last slot's opacity", &tail, |_| 0.0, |s| s.opacity));
-    // A tab's actions menu: pop-down on the spring, gone at once.
-    let key = rt.state.tab_lifecycle.state.tabs[0].key.clone();
-    press(rt, &format!("tab-actions-anchor-{key}"));
+    // A secondary release opens the same menu as Web `onContextMenu`. A modern view has no
+    // extra menu chevron just to reproduce the right-click / Shift+F10 entry points.
+    let tab_rect = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-0") && !e.exiting).expect("the first tab").rect;
+    let (x, y) = (tab_rect[0] + tab_rect[2] / 2.0, tab_rect[1] + tab_rect[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.button_down(x, y, rune::PointerButton::Secondary);
+    rt.button_up(x, y, rune::PointerButton::Secondary);
     let open = shots(rt, "tab-actions-menu", 56);
     settle(rt);
     let rest = rt.presented("tab-actions-menu").expect("tab menu open").0;
