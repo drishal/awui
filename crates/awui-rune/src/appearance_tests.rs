@@ -79,13 +79,14 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
             if text.starts_with("PUT /api/settings ") {
                 let split = text.find("\r\n\r\n").unwrap() + 4;
                 let body: serde_json::Value = serde_json::from_str(&text[split..]).unwrap();
-                assert_eq!(body.as_object().unwrap().len(), 7);
-                for key in ["theme", "themeScheme", "textScale", "sidebarStyle", "toolStyle", "density", "showStatusBar"] { assert!(body.get(key).is_some(), "missing {key}"); }
+                assert_eq!(body.as_object().unwrap().len(), 8);
+                for key in ["theme", "themeScheme", "textScale", "sidebarStyle", "toolStyle", "density", "showStatusBar", "followupMode"] { assert!(body.get(key).is_some(), "missing {key}"); }
                 assert_eq!(body["theme"], "base16");
                 assert_eq!(body["themeScheme"], "ocean");
                 assert!((body["textScale"].as_f64().unwrap() - 1.22).abs() < 0.001);
                 assert_eq!(body["sidebarStyle"], "compact");
                 assert_eq!(body["toolStyle"], "zen");
+                assert_eq!(body["followupMode"], "queue");
                 assert_eq!(body["density"], "compact");
                 assert_eq!(body["showStatusBar"], true);
                 let mut accepted = settings_json.clone();
@@ -156,6 +157,11 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
     rt.click("density-1");
     rt.frame(0.1);
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.density, Some(awui_client::Density::Compact));
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-pane", "followup-1".to_string()));
+    rt.frame(0.1);
+    rt.click("followup-1");
+    rt.frame(0.1);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().values.followup_mode, Some(awui_client::FollowupMode::Queue));
     rt.click_by_role("tab", "Layout");
     rt.frame(0.1);
     rt.click("switch-Status bar");
@@ -173,6 +179,7 @@ fn appearance_controls_edit_and_save_the_exact_web_patch_and_apply_live() {
     assert_eq!(rt.state.appearance.tool_style, Some(awui_client::ToolStyle::Zen));
     assert_eq!(rt.state.appearance.sidebar_style, Some(awui_client::SidebarStyle::Compact));
     assert!(rt.state.appearance.show_status_bar);
+    assert_eq!(rt.state.followup_mode, Some(awui_client::FollowupMode::Queue));
     for step in 0..1000 {
         rt.update(|s, tx| { poll(s, (100 + step) as f64 / 60.0, tx); });
         rt.frame(0.02);

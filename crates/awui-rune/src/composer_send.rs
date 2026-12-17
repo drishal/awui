@@ -47,6 +47,12 @@ pub struct Attempt {
 
 #[derive(Debug, Default)]
 pub struct ComposerSend {
+    /// The running send alternatives and its second-level hand-off list.
+    pub send_menu: bool,
+    pub send_menu_index: usize,
+    pub then_menu: bool,
+    /// The last queued hand-off destination, named by the next Then choice.
+    pub last_handoff: Option<String>,
     /// Images chosen for the next prompt, in chip order (`PendingImage.id` is the stable local key).
     pub images: Vec<PendingImage>,
     /// The id counter that matches the JS module (images.ts).
@@ -98,9 +104,22 @@ impl SendMode {
     }
 }
 
-/// How the mode segments beside Send look while a run is going (Composer.tsx:1476-1494).
-pub fn segments_available(supports_steer: bool, supports_follow_up: bool, running: bool) -> (bool, bool) {
-    (running && supports_steer, running && supports_follow_up)
+/// Steer is the default; the harness's capability declarations override a preference.
+pub fn effective_followup(preference: Option<&awui_api::FollowupMode>, steer: bool, follow_up: bool) -> SendMode {
+    if !steer { return SendMode::FollowUp; }
+    if !follow_up { return SendMode::Steer; }
+    match preference {
+        Some(awui_api::FollowupMode::Queue) => SendMode::FollowUp,
+        _ => SendMode::Steer,
+    }
+}
+
+/// The same action as a button, menu choice and status label.
+pub fn send_label(mode: SendMode) -> &'static str {
+    match mode {
+        SendMode::FollowUp => "Queue (follow-up)",
+        _ => "Steer now",
+    }
 }
 
 /// True when the draft alone may not be sent but image-only content may (web: `imageOnlyText`).
@@ -217,6 +236,14 @@ pub fn new_key() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_and_capabilities_choose_the_running_send() {
+        assert_eq!(effective_followup(None, true, true), SendMode::Steer);
+        assert_eq!(effective_followup(Some(&awui_api::FollowupMode::Queue), true, true), SendMode::FollowUp);
+        assert_eq!(effective_followup(None, false, true), SendMode::FollowUp);
+        assert_eq!(effective_followup(Some(&awui_api::FollowupMode::Queue), true, false), SendMode::Steer);
+    }
 
     #[test]
     fn strip_image_tokens_leaves_real_prose() {
