@@ -288,19 +288,27 @@ pub fn has_chips(s: &State) -> bool { !s.composer.images.is_empty() || !s.compos
 /// the same 26 px pill face as the queue chip (composer.css), with a hover × inside its own padding.
 pub fn composer_chips(s: &State) -> Option<El> {
     if !has_chips(s) { return None; }
-    let mut strip = row().key("composer-chips").w_full().gap(8.0).center_y().flex_wrap();
+    // The strip has no motion of its own (`.composer-pastes`, `.composer-images`): each chip settles in by itself.
+    let mut strip = row().key("composer-chips").w_full().gap(8.0).center_y().flex_wrap().transition(rune::Transition::none());
     let pending: Vec<String> = s.composer.images.iter().map(|image| crate::image_store::pending_key(image.id)).collect();
     let shown: Vec<(usize, String)> = pending.iter().enumerate().filter(|(_, key)| s.images.picture(key).is_some()).map(|(at, key)| (at, key.clone())).collect();
     for (at, image) in s.composer.images.iter().enumerate() {
-        strip = strip.child(composer_image_tile(s, image, &shown, at));
+        strip = strip.child(settling(composer_image_tile(s, image, &shown, at)));
     }
     for paste in &s.composer.pastes {
         let id = paste.id.clone();
         let label = format!("Pasted {} lines", paste.lines);
         let remove_id = id.clone();
-        strip = strip.child(chip_pill(s, format!("paste-chip-{id}"), label, "Remove this pasted file".to_string(), move |st: &mut State| drop_parked_paste(st, &remove_id)));
+        strip = strip.child(settling(chip_pill(s, format!("paste-chip-{id}"), label, "Remove this pasted file".to_string(), move |st: &mut State| drop_parked_paste(st, &remove_id))));
     }
     Some(strip)
+}
+
+/// A chip's `settle-in` (`theme::settle_in`), and its removal at once.
+fn settling(chip: El) -> El {
+    chip.transition(theme::settle_in())
+        .transition_motion(theme::SETTLE_IN, rune::Anim::INSTANT)
+        .transition_opacity_motion(theme::SETTLE_IN, rune::Anim::INSTANT)
 }
 
 /// The web's `.composer-image`: a 112 px tile, its `#N · size` label on the lower edge, and the ×

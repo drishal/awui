@@ -75,6 +75,16 @@ pub const ENTER: Curve = Curve::tween(0.18, EASE_OUT);
 pub const LEAVE: Curve = Curve::tween(0.12, EASE_OUT);
 /// The jump arrow's `sink-out`: the same 0.12 s, on CSS `ease-in`, so it gathers speed as it drops.
 pub const SINK: Curve = Curve::tween(0.12, Easing::EASE_IN);
+/// `settle-in` as the composer's chips run it (`.composer-paste`, `.composer-image`): 10 px up and from 0.97 scale
+/// while fading in, over 0.24 s on `--ease-out`; the web unmounts a removed chip at once.
+pub fn settle_in() -> Transition {
+    Transition::asymmetric(Transition::offset(0.0, 10.0).combined(Transition::scale(0.97)).combined(Transition::opacity()), Transition::opacity())
+}
+pub const SETTLE_IN: Curve = Curve::tween(0.24, EASE_OUT);
+
+/// `.limit-recovery`'s `rise-in`: 0.2 s on cubic-bezier(0.2, 0.8, 0.2, 1).
+pub const LIMIT_IN: Curve = Curve::tween(0.2, Easing::cubic(0.2, 0.8, 0.2, 1.0));
+
 /// `tab-in`: a new session tab's rise and fade, 0.2 s on `--ease-out`.
 pub const TAB_IN: Curve = Curve::tween(0.2, EASE_OUT);
 /// A modal's scrim dims in over 0.22 s on CSS `ease` (`scrim-in`) and out on the quick clock on CSS
