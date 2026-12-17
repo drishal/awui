@@ -58,8 +58,7 @@
   transform: translateX(var(--dx, 0px)) translateY(var(--rest-y)) scale(var(--rest-scale));
   /* Faded by slot: the lip is depth, not a second card to read. */
   opacity: calc(1 - var(--slot) * 0.35);
-  /* Arriving, and fanning out or back, land on the spring; a dismissed card leaves on the same
-     transition, which only moves it 10 px. */
+  /* Arriving, and fanning out or back, land on the spring; a dismissed card leaves quickly ([data-leaving]). */
   transition:
     transform var(--dur-spring) var(--spring),
     opacity var(--dur-enter) var(--ease-out);
@@ -109,6 +108,10 @@
 .toast[data-leaving] {
   opacity: 0 !important;
   pointer-events: none;
+  /* Leaving is never sprung (motion.css): the sink eases out as quickly as the fade. */
+  transition:
+    transform var(--dur-enter) var(--ease-out),
+    opacity var(--dur-enter) var(--ease-out);
   transform: translateX(var(--dx, 0px)) translateY(calc(var(--rest-y) + 10px)) scale(var(--rest-scale));
 }
 

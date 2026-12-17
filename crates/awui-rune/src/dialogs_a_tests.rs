@@ -776,3 +776,37 @@ fn row_menu_escape_restores_focus_and_outside_press_dismisses() {
     for _ in 0..6 { rt.frame(1.0 / 60.0); }
     assert!(rt.state.nav.row_menu.is_none(), "an outside press closes the menu");
 }
+
+/// A long agent status line wraps inside the hover card (the web's `session-card-status` block), never
+/// running past the card's right edge.
+#[test]
+fn hover_card_status_line_wraps_inside_the_card() {
+    let mut s = State::new();
+    crate::scene_session_nav(&mut s, "row-hover");
+    let long = "working · Building the Neomacs Home Manager profile; will validate daemon activation if the build completes. · dotfiles";
+    // Row 0 is a section header in this list; hover the first drawn session row with a preview cached.
+    let index = 1;
+    s.nav.hover = Some(index);
+    let session = s.sessions.sessions.iter().find(|session| session.id == s.rows[index].id).expect("row 1 is a session").clone();
+    let key = awui_view::session_preview::preview_key(&session.id, session.updated_at.as_deref());
+    s.nav.previews.push((key, Some(awui_view::session_preview::SessionPreview { prompt: Some("p".into()), answer: None, turns: 2.0, model: None, files: vec![] })));
+    s.rows[index].subtitle = long.into();
+    let rt = runtime(s);
+    let card = by_key(&rt, "session-preview-card");
+    let line = by_text(&rt, long);
+    assert!(line.rect[0] + line.rect[2] <= card.rect[0] + card.rect[2] - 11.0, "status right {} vs card right {} less its 12 px inset", line.rect[0] + line.rect[2], card.rect[0] + card.rect[2]);
+    assert!(line.rect[3] > 20.0, "the sentence wraps to more than one line; height {}", line.rect[3]);
+}
+
+#[test]
+fn browse_results_name_the_harness_and_show_the_matched_message() {
+    let mut s = State::new();
+    crate::scene_session_nav(&mut s, "browse");
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let first = rt.elements().iter().find(|e| e.key.as_deref() == Some("browse-result-0")).expect("a first result").clone();
+    // Without the server's harness list the row still names the harness, as the sidebar does, never a raw id.
+    assert!(first.label.as_deref().is_some_and(|label| label.ends_with("Claude Code")), "first result: {:?}", first.label);
+    by_text(&rt, "The stale result was rejected and this answer opened the right session.");
+}

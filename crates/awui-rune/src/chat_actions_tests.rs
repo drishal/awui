@@ -81,7 +81,11 @@ fn the_opinion_cards_open_chat_keeps_its_inset_at_phone_and_desktop_widths() {
 fn the_header_crumb_never_reaches_the_review_chip_at_phone_widths() {
     for width in [390.0f32, 500.0] {
         let mut rt = runtime_with_snapshot_size(json!({}), (width, 800.0));
-        rt.update(|s, _tx| s.tabs = vec!["A very long session title that keeps going and going".into()]);
+        rt.update(|s, _tx| {
+            s.tabs = vec!["A very long session title that keeps going and going".into()];
+            // Review draws only once the chat changed a file (web App.tsx's `changedFiles > 0`).
+            s.turns[0].files = crate::fixture::showcase().files;
+        });
         settle(&mut rt, 20);
         // The phone header is two lines now: the title and Review share the first, the crumb
         // and its facts the second. The crumb must still never reach the Review chip's box.
@@ -92,6 +96,16 @@ fn the_header_crumb_never_reaches_the_review_chip_at_phone_widths() {
         let disjoint = crumb[0] + crumb[2] <= review[0] + 0.5 || review[0] + review[2] <= crumb[0] + 0.5 || crumb[1] + crumb[3] <= review[1] + 0.5 || review[1] + review[3] <= crumb[1] + 0.5;
         assert!(disjoint, "at {width}px the crumb {crumb:?} never reaches Review {review:?}");
     }
+}
+
+#[test]
+fn review_hides_until_the_chat_changes_a_file() {
+    let mut rt = runtime_with_snapshot(json!({}));
+    settle(&mut rt, 10);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("review-chip")), "no Review chip at 0 changed files, like the web");
+    rt.update(|s, _tx| s.turns[0].files = crate::fixture::showcase().files);
+    settle(&mut rt, 10);
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Review, 2 files")), "Review appears once a file changed");
 }
 
 /// A runtime whose web turns are folded from a recorded snapshot, as a live chat's are.

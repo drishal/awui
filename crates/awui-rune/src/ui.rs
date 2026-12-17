@@ -362,6 +362,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(match s.nav.scope { crate::session_nav::Scope::Sessions => crate::browse_ui::dialog(s, cx.window_size()), crate::session_nav::Scope::Project => crate::project_search_ui::dialog(s, cx.window_size()) });
     }
     if s.nav.harness_menu { layer.push(crate::sidebar_ui::harness_menu(s)); }
+    if s.nav.browse_filter.is_some() { layer.push(crate::browse_ui::filter_choices(s)); }
     if s.appearance.theme_menu { layer.push(crate::theme_menu::menu(s)); }
         if s.nav.unified_options { layer.push(crate::unified_sidebar::options_menu(s)); }
         if let Some(tab_overlay) = crate::tab_browser::overlays(s) { layer.push(tab_overlay); }
@@ -583,6 +584,24 @@ pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color:
     crate::ripple::on(control, &key, 8.0, t.text, 0.14)
 }
 
+pub fn icon_button_sized(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme, size: f32, glyph_size: f32) -> El {
+    let key: String = key.memo_key_str().to_string();
+    let control = el()
+        .key(key.clone())
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(size, size)
+        .radius(8.0)
+        .hover(t.hover())
+        // `.icon-btn:active`: it gives to `--pill-press` on `--spring-press` and comes back on `--spring`.
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+        .center()
+        .child(icon("glyph", path, glyph_size, color));
+    crate::ripple::on(control, &key, 8.0, t.text, 0.14)
+}
+
 /// The web's glass rim (`--glass-rim`): a 1 px inset specular along the top and leading edge, sharing the
 /// surface radius so the step reads as glass rather than a flat card.
 pub(crate) fn glass_rim(mut e: El, t: &Theme) -> El {
@@ -693,11 +712,9 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
     let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty() && !s.room_ui.view;
     let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center()
         .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| crate::code_ui::record_main_width(s, width));
-    // A new tab opens the start screen over the chats already open: their strip stays so
-    // the person can go back to one, as the web keeps its tabs.
-    if !starting || !s.tabs.is_empty() {
-        column = column.child(tab_strip(s));
-    }
+    // The web always shows one first tab on desktop. There is no blank toolbar above a start,
+    // even before the first draft or live chat opens.
+    if !starting || !s.tabs.is_empty() { column = column.child(tab_strip(s)); }
     if starting {
         return column.child(chat_header(s)).child(crate::start_ui::view(s, layer));
     }
@@ -801,13 +818,9 @@ pub(crate) fn harness_label(s: &State) -> &str {
 
 
 /// A just-created chat uses its returned project's name before the next session listing finds its row.
-fn breadcrumb_project(s: &State, t: &Theme) -> El {
+fn breadcrumb_project(s: &State, t: &Theme, phone: bool) -> El {
     let name = s.session.as_ref().and_then(|session| session.value.get("workspace")?.get("name")?.as_str()).unwrap_or("awui");
-    // The project holds its whole word (the web's `min-width: min-content`, capped at 24ch):
-    // the title is the piece that yields as the header narrows, never the project to a stub.
-    // On the phone's second line the caller caps it further (12ch there, as the web does).
-    // `truncate()` also sets flex-shrink 1; reset it so the title, not the project, yields.
-    text(name).font(theme::small()).color(t.muted).truncate().shrink_by(0.0).max_w(168.0)
+    text(name).font(if phone { theme::header_project_phone() } else { theme::header_project() }).color(t.muted).truncate().shrink_by(0.0).max_w(168.0)
 }
 
 /// The header's expand button when the folded sidebar has no rail (`App.tsx`: `collapsed && !railed`).
@@ -860,9 +873,11 @@ fn chat_header(s: &State) -> El {
         if let Some(line) = crate::header_ui::agent_status(s) { sub.push(line); }
     }
     if let Some(viewers) = crate::header_ui::viewers_chip(s) { sub.push(viewers); }
-    let harness = facts.show_harness.then(|| text(harness_label(s)).key("badge-harness").font(theme::label()).color(t.muted).truncate().shrink_by(0.0));
+    let harness = facts.show_harness.then(|| text(harness_label(s)).key("badge-harness").font(theme::header_fact()).color(t.muted).truncate().shrink_by(0.0));
 
-    let review = row()
+    let changed = s.turns.iter().map(|t| t.files.len()).sum::<usize>();
+    // Web App.tsx: the Review chip shows only once the chat has changed files.
+    let review = (changed > 0).then(|| row()
         .key("review-chip")
         .h(28.0)
         .px(9.0)
@@ -870,7 +885,7 @@ fn chat_header(s: &State) -> El {
         .radius(8.0)
         .center_y()
         .role("button")
-        .label(format!("Review, {} files", s.turns.iter().map(|t| t.files.len()).sum::<usize>()))
+        .label(format!("Review, {changed} files"))
         .focusable(true)
         .fill(t.accent.alpha(0.10))
         .border(1.0, t.accent.alpha(0.45))
@@ -878,7 +893,7 @@ fn chat_header(s: &State) -> El {
         .on_press(|s: &mut State| s.open_review())
         .child(icon("review-glyph", icons::EDIT, 13.0, t.accent))
         .child(text("Review").font(theme::label()).color(t.accent))
-        .child(text(format!("{}", s.turns.iter().map(|t| t.files.len()).sum::<usize>())).font(theme::label()).color(t.accent.alpha(0.8)));
+        .child(text(format!("{changed}")).font(theme::label()).color(t.accent.alpha(0.8))));
     let tools = crate::header_tools::tools(s);
     // The zero-size stand-in stays in both layouts: without it the growth runtime paces every
     // fold below at its streaming cap (see the single-line row's own note).
@@ -907,7 +922,7 @@ fn chat_header(s: &State) -> El {
             // On the second line the project may shrink after all (the web's phone crumb is
             // flex-shrink 1 capped at 12ch): at the narrowest widths it, and the lineage chip,
             // are what give line 2 its room, never the state or harness words.
-            .child(breadcrumb_project(s, t).max_w(96.0).shrink_by(1.0))
+            .child(breadcrumb_project(s, t, true).max_w(96.0).shrink_by(1.0))
             .children(crate::remote_ui::header_chip(s))
             .child(crate::header_ui::status_row(s, &status));
         if let Some(harness) = harness { line2 = line2.child(harness); }
@@ -920,9 +935,9 @@ fn chat_header(s: &State) -> El {
             .gap(2.0)
             .child(
                 line1
-                    .child(text(title).key("header-title").font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink())
+                    .child(text(title).key("header-title").font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
                     .child(el().grow(1.0))
-                    .child(review)
+                    .children(review)
                     .child(tools),
             )
             .child(line2.children(sub))
@@ -935,13 +950,13 @@ fn chat_header(s: &State) -> El {
             .center_y()
             .min_w(0.0)
             .shrink()
-            .child(breadcrumb_project(s, t))
-            .child(text("/").font(theme::small()).color(t.faint()))
+            .child(breadcrumb_project(s, t, false))
+            .child(text("/").font(theme::header_project()).color(t.faint()))
             // The title ellipsizes: `min_w(0)` + `shrink` (the composer's truncating texts'
             // pattern) let the crumb shrink it, so a long title cannot push the header tools
             // past the header's right edge, over the context rail, where two buttons would
             // share one press point and either could take it.
-            .child(text(title).font(theme::row_title()).color(t.text).truncate().min_w(0.0).shrink())
+            .child(text(title).font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
             .children(crate::remote_ui::header_chip(s))
             .child(crate::header_ui::status_row(s, &status)),
         harness,
@@ -963,7 +978,7 @@ fn chat_header(s: &State) -> El {
     if let Some(button) = expand_button(s, t) { head = head.child(button); }
     head.child(crumb)
         .child(el().grow(1.0))
-        .child(review)
+        .children(review)
         .child(tools)
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }

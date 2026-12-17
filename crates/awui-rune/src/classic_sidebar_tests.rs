@@ -102,6 +102,58 @@ fn view_choice_working_fold_and_filter_use_the_web_keys() {
 }
 
 #[test]
+fn inline_query_enter_opens_search_only_when_the_list_has_no_local_matches() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.sidebar_pref = Some(true);
+    s.player.no_stream = true;
+    s.nav.harness = "fake".into();
+    s.sessions.workspaces = vec![awui_client::Workspace { id:"ws".into(), path:"/ws".into(), name:"ws".into(), direnv:None }];
+    s.sessions.sessions = vec![awui_view::session_groups::ProjectSession { id:"one".into(), harness_id:"fake".into(), workspace_id:"ws".into(), title:"Keep".into(), ..Default::default() }];
+    s.apply_listing(&s.sessions.clone());
+    session_nav::set_query(&mut s, "Keep".into());
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("sidebar-query", true));
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent { key:rune::Key::Enter, mods:rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.nav.browse, "a local match stays in the inline list");
+    rt.update(|s, _| session_nav::set_query(s, "other".into()));
+    rt.update(|_, tx| tx.focus("sidebar-query", true));
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent { key:rune::Key::Enter, mods:rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.nav.browse, "no local match opens the full session search");
+}
+
+#[test]
+fn filter_menu_uses_its_funnel_and_the_web_controls() {
+    let mut s = State::new();
+    s.sidebar_pref = Some(true);
+    s.reduced = true;
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click_by_role("button", "Filters");
+    for _ in 0..4 { rt.frame(0.0); }
+    let trigger = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("filter")).expect("the funnel trigger");
+    let menu = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("filter-menu")).expect("filter menu");
+    assert!((menu.rect[0] - trigger.rect[0]).abs() < 0.5, "the popover starts at the funnel, not the view switch");
+    assert!((menu.rect[1] - trigger.rect[1] - trigger.rect[3] - 4.0).abs() < 0.5, "the popover starts 4 px under its trigger");
+    assert!((menu.rect[2] - 272.0).abs() < 0.5, "desktop width: min(272, sidebar-w - 20, viewport - 24)");
+    assert!(rt.elements().iter().all(|el| el.label.as_deref() != Some("Recent")), "desktop hides the duplicate view choices");
+    for (view, role) in [("Today", "radio")] {
+        let row = rt.elements().into_iter().find(|el| el.label.as_deref().is_some_and(|label| label.starts_with(view)) && el.role == role).unwrap_or_else(|| panic!("{role} {view}"));
+        assert!((row.rect[3] - 32.0).abs() < 0.5, "{view} measures 32 px");
+    }
+    let today = rt.elements().into_iter().find(|el| el.label.as_deref().is_some_and(|label| label.starts_with("Today"))).expect("Today");
+    assert_eq!(today.role, "radio", "quick filters are a single-choice radio group");
+    assert!(today.focusable, "today stays present when nothing is running");
+    let sleeping = rt.elements().into_iter().find(|el| el.label.as_deref().is_some_and(|label| label.starts_with("Sleeping"))).expect("Sleeping");
+    assert_eq!(sleeping.role, "checkbox");
+}
+
+#[test]
 fn title_metrics_and_status_words_follow_the_web_model() {
     assert_eq!(theme::row_title().size, 14.0);
     assert_eq!(theme::row_title().line_px(), 18.0);

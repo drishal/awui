@@ -5,14 +5,16 @@
 #                         the user service (Linux)
 #   ./setup.sh --update   git pull, rebuild, relink, restart the service, and rebuild awui-rune when installed
 #   ./setup.sh --debug    build the debug profile instead of release (with install or --update)
+#   ./setup.sh --rune     also build the desktop client and link ~/.local/bin/awui-rune (with install or
+#                         --update); when awui is already installed, builds and links only the client
 #
 # Builds are release unless --debug is given.
 #
-# The desktop client is awui-rune, its own cargo workspace: this script installs no desktop app, but
-# --update rebuilds and relinks it when ~/.local/bin/awui-rune (or awui-rune on PATH) exists.
+# The desktop client is awui-rune, its own cargo workspace: only --rune installs it, and once it is
+# installed (~/.local/bin/awui-rune or awui-rune on PATH) --update rebuilds and relinks it too.
 #
 # Inside a checkout with devenv (NixOS), every build runs in `devenv shell` for its Rust toolchain.
-# Elsewhere it needs Node 22.19+, npm, and a Rust toolchain.
+# Elsewhere it needs Node 22.19+, npm, and a Rust toolchain (and Zig for --rune's terminal engine).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,10 +51,12 @@ usage() {
 
 MODE=install
 DEBUG=0
+RUNE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --update) MODE=update ;;
     --debug) DEBUG=1 ;;
+    --rune) RUNE=1 ;;
     -h | --help) usage; exit 0 ;;
     *)
       usage >&2
@@ -83,6 +87,8 @@ check_prereqs() {
   command -v npm >/dev/null 2>&1 || die "npm is needed (it comes with Node)"
   command -v cargo >/dev/null 2>&1 || die "a Rust toolchain is needed (https://rustup.rs); on NixOS use ./setup.sh inside devenv"
   version_at_least "$(node -p 'process.versions.node')" 22.19.0 || die "Node $(node -p 'process.versions.node') is too old: 22.19+ is needed"
+  # libghostty-vt-sys builds the desktop client's terminal engine with Zig.
+  if [ "$RUNE" = 1 ]; then command -v zig >/dev/null 2>&1 || die "--rune needs Zig (https://ziglang.org) to build the desktop client"; fi
 }
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -109,8 +115,8 @@ build() {
 }
 
 # The desktop client is a separate cargo workspace, so the server build never touches it. Rebuild it
-# only when the user has the client installed, so a server-only install needs no desktop toolchain.
-has_rune() { [ -e "$LOCAL_BIN/awui-rune" ] || command -v awui-rune >/dev/null 2>&1; }
+# only when asked (--rune) or the user has the client installed, so a server-only install needs no desktop toolchain.
+has_rune() { [ "$RUNE" = 1 ] || [ -e "$LOCAL_BIN/awui-rune" ] || command -v awui-rune >/dev/null 2>&1; }
 
 build_rune() {
   has_rune || return 0
@@ -219,6 +225,14 @@ done_hint() {
 cmd_install() {
   local existing
   if existing=$(command -v awui 2>/dev/null); then
+    if [ "$RUNE" = 1 ]; then
+      say "awui is already installed ($existing): adding only the desktop client"
+      check_prereqs
+      build_rune
+      link_rune
+      path_hint
+      exit 0
+    fi
     warn "awui is already installed ($existing): run ./setup.sh --update to update it"
     exit 0
   fi
@@ -226,6 +240,8 @@ cmd_install() {
   check_prereqs
   build
   link_awui
+  build_rune
+  link_rune
   install_service
   path_hint
   done_hint

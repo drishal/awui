@@ -92,7 +92,7 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
         .center_y()
         .child(if s.team.sidebar { team_back(s) } else { agent_chip(s) })
         .child(el().grow(1.0))
-        .child(icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()))
+        .child(if unified_sidebar::enabled(s) { el() } else { icon_button("new-chat-button", icons::PLUS, "New chat", t.text_2, t).on_press(|s: &mut State| s.show_start()) })
         .child(if crate::ui::narrow() {
             icon_button("drawer-close", icons::X, "Close menu", t.muted, t).on_press(|s: &mut State, tx: &mut rune::Tx| { s.drawer_open = false; s.sidebar_pref = None; tx.return_focus("drawer-open", true); })
         } else {
@@ -135,18 +135,20 @@ pub fn sidebar_at(s: &State, width: f32) -> El {
                     move |_: &State, i| match key_items.get(i) {
                         Some(ListItem::Group(group, _)) => format!("head-{group}").into(),
                         Some(ListItem::Session(row)) => format!("session-{row}").into(),
-                        Some(ListItem::Project(id, ..)) => format!("project-{id}").into(),
+                        Some(ListItem::Project { id, .. }) => format!("project-{id}").into(),
+                        Some(ListItem::ProjectDate(label)) => format!("project-date-{label}").into(),
                         Some(ListItem::RecentDivider(label, ..)) => format!("date-{label}").into(),
-                        Some(ListItem::ShowMore(_)) => "recent-more".into(),
+                        Some(ListItem::ShowMore(_)) | Some(ListItem::ProjectMore(_)) => "recent-more".into(),
                         Some(ListItem::Tail) => "recent-tail".into(),
                         None => format!("none-{i}").into(),
                     },
                     move |s: &State, i| match build_items.get(i).cloned() {
                         Some(ListItem::Group(group, count)) => section_head(s, i, group, count),
                         Some(ListItem::Session(row)) => session_row(s, i, row),
-                        Some(ListItem::Project(id, count, current)) => project_head(s, &id, count, current),
+                        Some(ListItem::Project { id, count, current, .. }) => project_head(s, &id, count, current),
+                        Some(ListItem::ProjectDate(label)) => views::project_date_head(s, label),
                         Some(ListItem::RecentDivider(label, count, shown)) => date_head(s, label, count, shown),
-                        Some(ListItem::ShowMore(count)) => show_more(s, count),
+                        Some(ListItem::ProjectMore(count)) | Some(ListItem::ShowMore(count)) => show_more(s, count),
                         Some(ListItem::Tail) => tail(s),
                         None => el(),
                     },
@@ -242,7 +244,7 @@ pub(crate) fn sidebar_resizer_at(s: &State, width: f32) -> El {
 fn agent_chip(s: &State) -> El {
     let t = &s.theme;
     if unified_sidebar::enabled(s) {
-        return row().key("agent-app").h(32.0).px(8.0).center_y().child(icon("agent-mark", icons::SPARK, 16.0, t.accent)).child(el().w(8.0)).child(text("awui").font(theme::title()).color(t.text));
+        return row().key("agent-app").h(30.0).px(8.0).center_y().child(text("awui").font(rune::TextStyle::new(14.0, 650.0).lh(20.0)).color(t.text));
     }
     let name = s.harnesses.iter().find(|h| h.id == s.nav.harness).map(|h| h.display_name.clone()).unwrap_or_else(|| crate::inbox::harness_name(&s.nav.harness).to_string());
     let chip = row()
