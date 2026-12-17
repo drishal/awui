@@ -2160,6 +2160,7 @@ impl State {
         self.nav.harness_menu = false;
         self.nav.view_menu = false;
         self.nav.unified_options = false;
+        self.nav.row_menu = None;
         self.menu_open = false;
         self.effort_open = false;
         self.perm_open = false;
@@ -2181,6 +2182,7 @@ impl State {
             || self.nav.harness_menu
             || self.nav.view_menu
             || self.nav.unified_options
+            || self.nav.row_menu.is_some()
             || self.tab_controls.action.is_some() || self.tab_controls.overflow
     }
 
