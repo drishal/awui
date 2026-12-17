@@ -98,8 +98,7 @@ mod tests {
     use crate::dashboard::RoomSummary;
 
     fn room(id: &str, name: &str, bots: &[&str], archived: bool) -> RoomSummary {
-        let mut room = RoomSummary { id: id.into(), name: name.into(), topic: None, archived, workspace_id: "w".into(), lead_name: None, member_count: 0.0, bot_ids: bots.iter().map(|bot| bot.to_string()).collect(), status: "idle".into(), pending_count: 0.0, last_activity_at: None, extra: Default::default() };
-        room
+        RoomSummary { id: id.into(), name: name.into(), topic: None, archived, workspace_id: "w".into(), lead_name: None, member_count: 0.0, bot_ids: bots.iter().map(|bot| bot.to_string()).collect(), status: "idle".into(), pending_count: 0.0, last_activity_at: None, extra: Default::default() }
     }
 
     fn bot(id: &str, name: &str) -> BotProfile {

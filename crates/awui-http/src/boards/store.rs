@@ -159,7 +159,11 @@ impl BoardStore {
         let at=records.len().saturating_sub(limit.max(1));Ok(records[at..].to_vec())
     }
     pub fn save_runtime(&self,id:&str,runtime:&StoredRuntime)->Result<(),BoardError>{self.ensure_schema()?;validate_runtime(runtime)?;atomic_write(&self.runtime_file(id)?,&pretty(runtime.clone())) }
-    pub fn read_runtime(&self,id:&str)->Result<Option<StoredRuntime>,BoardError>{let value=read_json(&self.runtime_file(id)?)?;if let Some(value)=&value{validate_runtime(value)?;}Ok(value)}
+    pub fn read_runtime(&self,id:&str)->Result<Option<StoredRuntime>,BoardError>{
+        let value=read_json(&self.runtime_file(id)?)?;
+        if let Some(value)=&value{validate_runtime(value)?;}
+        Ok(value)
+    }
 }
 
 fn validate_runtime(raw:&Value)->Result<(),BoardError>{

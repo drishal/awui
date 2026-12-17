@@ -5,7 +5,7 @@
 use std::{collections::BTreeMap,net::SocketAddr,sync::{Arc,Mutex}};
 use axum::{Json,Router,extract::{Path,Request,State},response::{IntoResponse,Response},routing::{get,post}};
 use awui_api::{NearbyComputerResponse,NearbyLinkResponse,NearbyRequest as NearbyView};
-use awui_link::{discovery::{DiscoveredComputer,Discovery,MdnsAdvertisement,MdnsRegistration},pairing::{NearbyRequest,sas_words},protocol::*,rpc::{CloseReason,RpcConnection},tls::Fingerprint};
+use awui_link::{discovery::{DiscoveredComputer,Discovery,MdnsAdvertisement,MdnsRegistration},pairing::{NearbyRequest,sas_words},rpc::{CloseReason,RpcConnection},tls::Fingerprint};
 use serde_json::Value;
 
 use super::*;
@@ -13,9 +13,7 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct NearbySocket {
     pub(crate) name:String,
-    pub(crate) address:String,
     pub(crate) rpc:Arc<RpcConnection>,
-    pub(crate) words:[String;4],
 }
 /// Feature-local companions to `Computers`; the standard fields stay independent of linking codes.
 pub(crate) struct Nearby {
@@ -27,11 +25,6 @@ pub(crate) struct Nearby {
 }
 impl Nearby {
     pub(crate) fn new(discovery:Arc<dyn Discovery>,advertiser:Box<dyn MdnsRegistration>)->Self{Self{discovery:std::sync::RwLock::new(discovery),advertiser,advertisement:Default::default(),incoming:Default::default(),outgoing:Default::default()}}
-    pub(crate) fn clear(&self){
-        self.outgoing.lock().expect("nearby outgoing lock poisoned").clear();
-        self.incoming.lock().expect("nearby incoming lock poisoned").clear();
-        self.advertisement.lock().expect("nearby advertisement lock poisoned").take();
-    }
 }
 
 pub(crate) fn routes()->Router<AppState>{
@@ -91,7 +84,7 @@ impl Computers {
         if response.words!=expected {rpc.close(CloseReason::Closed);return Err(ComputerError::new(StatusCode::FORBIDDEN,"words_mismatch","The comparison words changed"));};
         if self.manager.address().is_none() {self.manager.listen(self.settings.socket).await.map_err(|_|ComputerError::new(StatusCode::BAD_GATEWAY,"nearby_listener","Nearby discovery cannot start its temporary listener"))?;}
         self.manager.pairing_window().open();
-        self.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").insert(peer,NearbySocket{rpc:rpc.clone(),words:response.words.clone(),address:computer.address,name:computer.name});
+        self.nearby.outgoing.lock().expect("nearby outgoing lock poisoned").insert(peer,NearbySocket{rpc:rpc.clone(),name:computer.name});
         Ok(NearbyLinkResponse{words:response.words})
     }
     fn expire_nearby(&self){

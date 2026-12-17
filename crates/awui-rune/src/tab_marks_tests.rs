@@ -65,7 +65,7 @@ fn context_and_aux_clicks_pin_and_close_their_tab_without_starting_a_drag() {
     settle(&mut rt, 3);
     assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:a", "closing a background tab keeps the foreground session");
     // Shift+F10 uses the same secondary action from the keyboard, without a pointer target.
-    rt.update(|s, tx| tx.focus("tab-1", true));
+    rt.update(|_, tx| tx.focus("tab-1", true));
     rt.key(rune::KeyEvent { key: rune::Key::Function(10), mods: rune::Mods { shift: true, ..Default::default() } });
     settle(&mut rt, 2);
     assert!(has_key(&rt, "tab-actions-menu"), "Shift+F10 opens the same menu");

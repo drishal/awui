@@ -2,7 +2,7 @@
 //! from the server's confined browser, never from a native directory walk. Recent places are a device choice,
 //! while the live folder applies only after the server accepts `open_workspace`. A read sequence makes a late
 //! answer harmless; the card follows the same spring and quick close as Rename, and Escape returns to Message.
-use rune::{Color, El, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 use crate::State;
 use crate::theme::{self, Theme};

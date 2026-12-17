@@ -8,7 +8,7 @@
 //! the one control here that is not a list.
 
 use crate::icons::Glyph;
-use rune::{Align, Color, El, Side, Transition, col, el, row, text};
+use rune::{Align, Color, El, Side, col, el, row, text};
 
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};

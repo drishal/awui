@@ -5,7 +5,6 @@ mod budgets;
 mod store;
 pub(crate) mod manager;
 mod sessions;
-mod scheduler;
 mod turn_runner;
 use std::path::{Path,PathBuf};
 use std::sync::Mutex;
@@ -209,8 +208,6 @@ pub struct Board {
     append_lock: Mutex<()>,
     /// Each room's viewers, one broadcast per room: a frame is a RoomEvent.
     events: Mutex<std::collections::HashMap<String, tokio::sync::broadcast::Sender<Value>>>,
-    file: Option<PathBuf>,
-    #[allow(dead_code)]
     sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String,Arc<awui_harness::chats::Chat>>>>,
     store: Option<store::BoardStore>,
     load_problem: Option<BoardError>,
@@ -248,23 +245,36 @@ impl Board {
         let state=runtime.get(id);
         let previous=store.read_runtime(id)?.unwrap_or_else(||json!({}));
         let client_turns=state.map(|state|state.client_turns.iter().map(|(id,turn)|json!({"clientId":id,"turn":turn})).collect::<Vec<_>>()).unwrap_or_else(||previous["clientTurns"].as_array().cloned().unwrap_or_default());
-        let generation=state.map_or_else(||previous["generation"].as_u64().unwrap_or(0),|state|state.generation);
-        store.save_runtime(id,&json!({"activeTurnId":active.as_ref().and_then(|turn|turn["id"].as_str()),"queue":queued,"generation":generation,"clientTurns":client_turns}))
+        store.save_runtime(id,&json!({"activeTurnId":active.as_ref().and_then(|turn|turn["id"].as_str()),"queue":queued,"generation":state.map_or_else(||previous["generation"].as_u64().unwrap_or(0),|state|state.generation),"clientTurns":client_turns}))
     }
     fn restore_interrupted(&self) {
         if self.store.is_none(){return;}
+        let now=now_ms();
         for room in self.rooms() {
             let runtime=self.store.as_ref().and_then(|store|store.read_runtime(&room.id).ok()).flatten().unwrap_or(json!({"activeTurnId":null,"queue":[],"generation":0}));
-            if runtime.get("activeTurnId").is_some_and(|id|!id.is_null())||runtime.get("queue").and_then(Value::as_array).is_some_and(|queue|!queue.is_empty()){
-                let _=self.try_append_records(&room.id,vec![json!({"kind":"notice","id":uuid(),"turnId":Value::Null,"level":"warning","text":"A running turn was interrupted by a server restart; nothing was resumed."})]);
+            let active_id=runtime.get("activeTurnId").and_then(Value::as_str);
+            let queued=runtime.get("queue").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut notices=Vec::new();
+            if let Some(turn_id)=active_id { notices.push(json!({"kind":"notice","id":uuid(),"turnId":turn_id,"level":"warning","text":"A running turn was interrupted by a server restart; nothing was resumed."})); }
+            notices.extend(queued.iter().map(|turn|json!({"kind":"notice","id":uuid(),"turnId":turn["id"].as_str().unwrap_or(""),"level":"warning","text":format!("A queued turn was interrupted by a server restart and was not resumed: {}",turn["text"].as_str().unwrap_or("").chars().take(120).collect::<String>())})));
+            let prior=self.runtime_of(&room.id).0;
+            notices.retain(|notice|!prior.iter().any(|record|record["kind"]=="notice"&&record["turnId"]==notice["turnId"]&&record["text"]==notice["text"]));
+            if !notices.is_empty() { let _=self.try_append_records(&room.id,notices); }
+            // A retry of either a running or queued turn must resolve as interrupted, never queued again.
+            // TS repairs these keys before draining the saved queue (`manager.start`).
+            for entry in runtime.get("clientTurns").and_then(Value::as_array).into_iter().flatten() {
+                let Some((client, mut turn))=entry.get("clientId").and_then(Value::as_str).map(str::to_string).zip(entry.get("turn").cloned()) else { continue };
+                if matches!(turn["state"].as_str(),Some("queued"|"running"|"waiting_for_user"|"stopping")) { turn["state"]=json!("interrupted");turn["endedAt"]=json!(now); }
+                let _=self.runtime.lock().map(|mut runtime|runtime.entry(room.id.clone()).or_default().client_turns.insert(client,turn));
             }
+            self.runtime.lock().unwrap().entry(room.id.clone()).or_default().generation=runtime.get("generation").and_then(Value::as_u64).unwrap_or(0).saturating_add(1);
             let _=self.save_runtime(&room.id);
         }
     }
 
     pub fn open(file: Option<PathBuf>) -> Self {
         if file.is_none() {
-            return Self { chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),append_lock:Mutex::new(()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:None,load_problem:None,memory:Arc::new(memory::MemoryStore::memory()),file:None };
+            return Self { chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),append_lock:Mutex::new(()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:None,load_problem:None,memory:Arc::new(memory::MemoryStore::memory()) };
         }
         // The legacy flat file was this port's own pre-durable format. It is imported explicitly,
         // not presented as a TS version-1 store. The durable <file parent>/boards tree wins.
@@ -279,7 +289,8 @@ impl Board {
         let durable=file.as_ref().map(|_|store::BoardStore::new(root.join("boards")));
         let (contents,problem)=match durable.as_ref().map(|store|store.load()){None=>(store::Contents::default(),None),Some(Ok(contents))=>(contents,None),Some(Err(error))=>(store::Contents::default(),Some(error))};
         if problem.is_some() {
-            return Self {chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),append_lock:Mutex::new(()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:problem,memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file};
+            let memory=Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory"))));
+            return Self {chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),append_lock:Mutex::new(()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:problem,memory};
         }
         let legacy=migrate_legacy(legacy);
         let bots=if contents.bots.is_empty(){legacy.bots}else{contents.bots};
@@ -287,20 +298,26 @@ impl Board {
         let mut runtime_records=std::collections::HashMap::new();
         for room in &rooms {
             let records=match durable.as_ref() {
-                Some(store)=>match store.read_records(&room.id,None,100_000) {Ok(records)=>records,Err(error)=>return Self{chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),append_lock:Mutex::new(()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:Some(error),memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),file}},
+                Some(store)=>match store.read_records(&room.id,None,100_000) {
+                    Ok(records)=>records,
+                    Err(error)=>{
+                        let memory=Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory"))));
+                        return Self{chats:std::sync::OnceLock::new(),bots:Mutex::new(Vec::new()),rooms:Mutex::new(Vec::new()),runtime:Mutex::new(std::collections::HashMap::new()),append_lock:Mutex::new(()),sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),events:Mutex::new(std::collections::HashMap::new()),store:durable,load_problem:Some(error),memory};
+                    }
+                },
                 None=>Vec::new(),
             };
             let next_seq=records.last().and_then(|row|row["seq"].as_i64()).unwrap_or(0);
-            let scheduler=durable.as_ref().and_then(|store|store.read_runtime(&room.id).ok().flatten()).map(|runtime|scheduler::Scheduler::from_runtime(&runtime));
-            let client_turns=scheduler.map(|scheduler|scheduler.runtime()["clientTurns"].as_array().cloned().unwrap_or_default()).unwrap_or_default().into_iter().filter_map(|entry|Some((entry["clientId"].as_str()?.to_string(),entry["turn"].clone()))).collect();
-            runtime_records.insert(room.id.clone(),RoomRuntime{records,next_seq,client_turns,..Default::default()});
+            let runtime=durable.as_ref().and_then(|store|store.read_runtime(&room.id).ok().flatten()).unwrap_or_else(||json!({}));
+            let client_turns=runtime["clientTurns"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|entry|Some((entry["clientId"].as_str()?.to_string(),entry["turn"].clone()))).collect();
+            runtime_records.insert(room.id.clone(),RoomRuntime{records,next_seq,client_turns,generation:runtime["generation"].as_u64().unwrap_or(0),..Default::default()});
         }
         let board=Self {
             chats:std::sync::OnceLock::new(),
             bots: Mutex::new(bots),rooms:Mutex::new(rooms),runtime:Mutex::new(runtime_records),append_lock:Mutex::new(()),events:Mutex::new(std::collections::HashMap::new()),
             sessions:std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             memory:Arc::new(memory::MemoryStore::open(file.as_ref().and_then(|path|path.parent()).map(|path|path.join("bot-memory")))),
-            store:durable,load_problem:None,file,
+            store:durable,load_problem:None,
         };
         board.restore_interrupted();
         board
@@ -1186,10 +1203,10 @@ pub fn start_live(&self,room_id:&str,record:Value){
         self.require_room(room_id)?;
         let mut runtime = self.runtime.lock().expect("the room runtime map");
         let state = runtime.entry(room_id.to_string()).or_default();
+        state.generation=state.generation.saturating_add(1);
         if let Some(stop) = &state.stop {
             stop.store(true, Ordering::SeqCst);
         }
-        state.generation=state.generation.saturating_add(1);
         if let Some(chat) = &state.active_chat {
             chat.abort();
         }
@@ -1293,7 +1310,18 @@ fn restarting_persists_an_interruption_without_resuming_the_turn(){
     assert_eq!(snapshot["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="bot_run").count(),0);
     assert!(!std::fs::read_to_string(root.join("boards/rooms").join(&id).join("runtime.json")).unwrap().contains("turn1"),"stale active turn survived restart");
     drop(restarted);
-    let again=Board::open(Some(root.join("boards.json")));assert_eq!(again.snapshot(&room)["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="notice").count(),1,"one restart must not repeat the interruption");
+    let board=Board::open(Some(root.join("boards.json")));
+    board.queue_or_start(&id,json!({"id":"turn1","state":"running","text":"slow","mentions":[],"directMemberIds":["member1"],"queuedAt":1,"startedAt":1,"endedAt":null,"invocationCount":0,"consultCount":0})).unwrap();
+    board.queue_or_start(&id,json!({"id":"queued-turn","state":"queued","text":"do not run me","mentions":[] ,"clientId":"repeat", "queuedAt":2,"invocationCount":0,"consultCount":0})).unwrap();
+    drop(board);
+    let restarted=Board::open(Some(root.join("boards.json")));
+    let snapshot=restarted.snapshot(&room);
+    assert!(snapshot["records"].as_array().unwrap().iter().any(|row|row["turnId"]=="queued-turn"&&row["text"].as_str().is_some_and(|text|text.contains("A queued turn was interrupted"))),"the queued turn is interrupted explicitly, not silently restored: {snapshot}");
+    assert_eq!(restarted.client_retry(&id,"repeat").unwrap()["state"],"interrupted");
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(root.join("boards/rooms").join(&id).join("runtime.json")).unwrap()).unwrap();
+    assert_eq!(stored["queue"].as_array().unwrap().len(),0,"the durable queue is drained; the client id still maps to the interrupted turn, not a repeat");
+    drop(restarted);
+    let again=Board::open(Some(root.join("boards.json")));assert_eq!(again.snapshot(&room)["records"].as_array().unwrap().iter().filter(|row|row["kind"]=="notice").count(),2,"one restart must not repeat either interruption");
 }
 
 #[test]

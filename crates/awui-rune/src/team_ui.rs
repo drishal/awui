@@ -125,19 +125,6 @@ pub fn set_lead(s: &mut State,id:String) {
     });
 }
 
-pub fn set_member_enabled(s: &mut State,id:String,enabled:bool) {
-    let Some(room)=s.room_ui.state.clone() else{return};
-    let Some(base)=s.base.clone() else{return};
-    if room.room["leadMemberId"].as_str()==Some(id.as_str())&&!enabled{s.room_ui.error=Some("Choose another lead before disabling that bot.".into());return;}
-    s.room_ui.busy=Some("member");let seq=s.room_seq;let (tx,rx)=std::sync::mpsc::channel();s.room_rx=Some(rx);
-    std::thread::spawn(move||{
-        let client=awui_client::Client::new(&base);
-        let value=client.map_err(|e|e.to_string()).and_then(|client|client.patch_member(&room.room_id,&id,&serde_json::json!({"enabled":enabled})).map_err(|e|e.to_string())).and_then(|_|awui_client::Client::new(&base).and_then(|client|client.room(&room.room_id)).map_err(|e|e.to_string()));
-        let _=tx.send(super::team_ui::RoomReply::RoomEdited {seq,value});
-    });
-}
-
-
 /// A live room's responses. The generation belongs to State, so a late read cannot replace a newer room.
 pub enum RoomReply {
     Snapshot { seq: u64, value: Result<serde_json::Value, String> },
@@ -424,10 +411,9 @@ fn rooms_section(s: &State) -> El {
     head = head.child(icon_button("new-room", icons::PLUS, "New room", t.muted, t).size(24.0, 24.0).on_press(|s: &mut State| crate::room_ui::new_room(s)));
     head = head.child(icon_button("refresh-rooms", icons::REFRESH, "Refresh rooms", t.muted, t).size(24.0, 24.0).on_press(|s: &mut State| refresh(s)));
     head = head.child(icon("rooms-chevron", icons::CHEVRON_DOWN, 12.0, t.faint()).rotate(if open { 0.0 } else { -90f32.to_radians() }).rotate_motion(theme::FOLD_TURN));
-    let mut section = col().key("rooms-group").w_full().child(head);
+    let section = col().key("rooms-group").w_full().child(head);
     if !open { return section; }
     let mut body = col().key("rooms-open").w_full().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
-    if s.team.rooms.is_none() { body = body.child(text("Loading rooms…").font(theme::small()).color(t.muted).px(8.0).py(6.0)); }
     for room in rooms.iter().filter(|room| !room.archived || s.team.archived_open) {
         // The room's pinned pages sit under its row (`RoomPageRows`).
         let mut block = col().key(format!("room-block-{}", room.id)).w_full().child(room_row(s, room));
@@ -441,7 +427,7 @@ fn rooms_section(s: &State) -> El {
     section.child(body)
 }
 
-fn badge(t: &Theme, count: usize, ink: Color) -> El {
+fn badge(_t: &Theme, count: usize, ink: Color) -> El {
     row().key("pending-badge").min_w(18.0).h(18.0).px(5.0).radius(9.0).center().fill(ink.alpha(0.18)).child(text(format!("{count}")).font(theme::label()).color(ink))
 }
 

@@ -278,7 +278,7 @@ pub fn run_stdio() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read as _, Write as _};
+    use std::io::Read as _;
 
     /// One local render endpoint: `/render` answers a page reference, `/render/action`
     /// echoes the fields it was given, so the bridge's two calls are proven against a

@@ -1502,7 +1502,7 @@ mod tests {
         assert_eq!(start["params"]["sandbox"], "workspace-write");
         chat.set_config(&json!({"permissionMode":"full-access"})).expect("native modes are accepted through this seam");
         assert_eq!(chat.config_json()["permissionMode"], "full-access");
-        chat.rename("a native title");
+        chat.rename("a native title").expect("the native session accepts its title");
         chat.send_with_images("look at this", vec![json!({"mimeType":"image/png","data":"aGk="})]);
         fixture.until(|| fixture.record("prompts").contains(&json!("look at this"))).await;
         let input = fixture.record("calls").into_iter().find(|call| call["method"] == "turn/start" && call["params"]["input"][1]["text"] == "look at this").unwrap();

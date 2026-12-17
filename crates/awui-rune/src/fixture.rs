@@ -304,21 +304,6 @@ pub fn secret_request() -> Request {
     }
 }
 
-/// A plain text question (the same `input` kind without its secret flag).
-pub fn text_request() -> Request {
-    Request {
-        id: "txt1".into(),
-        kind: RequestKind::Text { secret: false },
-        title: "What should the release branch be called?".into(),
-        detail: String::new(),
-        subject: String::new(),
-        waited: 4,
-        details: Vec::new(),
-        prefill: "release/rune".into(),
-        placeholder: "branch name".into(),
-    }
-}
-
 /// The form request `formquestion` raises; its HTML is loaded per request, live or fixture.
 pub fn form_request() -> Request {
     Request {

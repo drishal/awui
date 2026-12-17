@@ -334,6 +334,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
 }
 
 /// The phone's sheet takes the window; desktop keeps its established panel width.
+#[cfg(test)]
 pub fn placement_width(window: f32, narrow: bool) -> f32 {
     if narrow { window } else { PANEL_W }
 }
@@ -436,7 +437,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
             .rotate_motion(theme::FOLD_TURN)
             .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted)),
     );
-    let mut card = col()
+    let card = col()
         .key(format!("ctx-{id}"))
         .w_full()
         .radius(12.0)
