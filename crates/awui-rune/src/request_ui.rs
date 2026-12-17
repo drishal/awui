@@ -64,7 +64,9 @@ impl Drafts {
         self.checks.retain(|id, _| ids.contains(id.as_str()));
         self.form_source.retain(|id, _| ids.contains(id.as_str()));
         if self.focused.as_ref().is_some_and(|id| !ids.contains(id.as_str())) { self.focused = None; }
-        if self.folded.as_ref().is_some_and(|(_, at)| now - at >= 2.6) { self.folded = None; }
+        // The web's line fades away from 2.3 s over 0.3 s (`approval-fold-away`) and unmounts at 2.6 s: it leaves here at
+        // 2.3 s on that fade, so it is gone at the same moment.
+        if self.folded.as_ref().is_some_and(|(_, at)| now - at >= 2.3) { self.folded = None; }
     }
 
     /// The answer field for this request, seeded from its prefill once (never a secret's).
@@ -530,8 +532,11 @@ pub fn folded_line(s: &State, folded: &awui_view::approval_fold::FoldedRequest) 
         .radius(12.0)
         .child(el().w(14.0).h(14.0).child(icon("mark", if folded.ok { crate::icons::CHECK } else { crate::icons::X }, 14.0, ink)))
         .child(text(folded.text.clone()).font(theme::small()).color(th.muted).truncate())
-        .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        // `approval-fold`: it comes up from 0.4 opacity on the spring where it stands (no travel; the web's 5 px blur has no
+        // Rune counterpart), and `approval-fold-away` takes it out over 0.3 s on `--ease-out`.
+        .transition(Transition::asymmetric(Transition { insertion: rune_motion::Effect { opacity: 0.4, ..rune_motion::Effect::IDENTITY }, ..Transition::opacity() }, Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::FOLD_AWAY)
+        .transition_opacity_motion(theme::SPRING_ANIM, theme::FOLD_AWAY)
 }
 
 /// The title's first line, used for the input's accessible name.

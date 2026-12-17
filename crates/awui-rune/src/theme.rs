@@ -88,6 +88,9 @@ pub const SETTLE_IN: Curve = Curve::tween(0.24, EASE_OUT);
 /// `.limit-recovery`'s `rise-in`: 0.2 s on cubic-bezier(0.2, 0.8, 0.2, 1).
 pub const LIMIT_IN: Curve = Curve::tween(0.2, Easing::cubic(0.2, 0.8, 0.2, 1.0));
 
+/// `approval-fold-away`: the answered card's folded line fades out over 0.3 s on `--ease-out`.
+pub const FOLD_AWAY: Curve = Curve::tween(0.3, EASE_OUT);
+
 /// `tab-in`: a new session tab's rise and fade, 0.2 s on `--ease-out`.
 pub const TAB_IN: Curve = Curve::tween(0.2, EASE_OUT);
 /// A modal's scrim dims in over 0.22 s on CSS `ease` (`scrim-in`) and out on the quick clock on CSS
