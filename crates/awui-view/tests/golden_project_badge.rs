@@ -2,7 +2,7 @@
 mod common;
 use awui_view::project_badge;
 use common::{arg, check, str};
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[test]
 fn project_badge_answers_as_the_web_does() {

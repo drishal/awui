@@ -2,7 +2,7 @@
 mod common;
 use awui_view::instance_draft;
 use common::{arg, check, num, str};
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[test]
 fn instance_draft_answers_as_the_web_does() {

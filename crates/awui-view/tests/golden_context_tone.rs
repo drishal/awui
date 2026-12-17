@@ -1,7 +1,7 @@
 //! `src/web/context-tone.ts` against `awui_view::context_tone`.
 mod common;
 use awui_view::context_tone::{self, ContextTone};
-use common::{arg, check, num};
+use common::{check, num};
 use serde_json::json;
 
 #[test]

@@ -1,7 +1,7 @@
 //! `src/web/context-swatch.ts` against `awui_view::context_swatch`.
 mod common;
 use awui_view::context_swatch;
-use common::{check, num, str};
+use common::{check, num};
 use serde_json::json;
 
 #[test]
