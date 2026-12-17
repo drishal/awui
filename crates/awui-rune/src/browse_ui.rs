@@ -19,22 +19,31 @@ fn chip(key: String, name: String, on: bool, t: &crate::theme::Theme, press: imp
 pub fn filters(s: &State) -> El {
     let t = &s.theme;
     let (quick_counts, hide_counts) = session_nav::counts(s);
-    let mut body = col().key("filter-menu").w(300.0).radius(12.0).fill(t.dock()).border(1.0, t.hairline_strong()).px(12.0).py(10.0).gap(6.0)
+    let width = crate::sidebar_ui::sidebar_width(s, crate::ui::window_width());
+    let menu_width = 272.0f32.min(width - 20.0).min(crate::ui::window_width() - 24.0);
+    let mut body = col().key("filter-menu").w(menu_width).radius(10.0).fill(t.dock()).border(1.0, t.hairline_strong()).px(8.0).py(8.0).gap(4.0)
         .on_press(|_s: &mut State| {})
         .role("dialog").label("Filters")
         .on_escape(|s: &mut State, _tx| s.nav.filters_open = false)
         .child(text("View").font(theme::label()).color(t.muted));
+    fn filter_row(key: String, name: String, count: Option<usize>, selected: bool, radio: bool, t: &crate::theme::Theme, press: impl Fn(&mut State) + 'static) -> rune::El {
+        row().key(key).w_full().h(32.0).px(8.0).gap(8.0).radius(8.0).center_y().role(if radio { "radio" } else { "checkbox" }).label(name.clone()).checked(selected).focusable(true).hover(t.hover()).on_press(press)
+            .child(icon("filter-check", if selected { icons::CHECK_SQUARE } else { icons::CIRCLE }, 14.0, if selected { t.accent } else { t.muted }))
+            .child(text(name).font(theme::small()).color(t.text).grow(1.0).min_w(0.0).truncate())
+            .children(count.into_iter().map(|count: usize| text(count.to_string()).font(theme::small()).color(t.muted)))
+    }
     for view in [SidebarView::Recent, SidebarView::Projects, SidebarView::Team] {
-        body = body.child(chip(format!("view-{}", view.as_str()), match view { SidebarView::Recent => "Recent", SidebarView::Projects => "Projects", SidebarView::Team => "Team" }.into(), s.nav.view == view, t, move |s| session_nav::choose_view(s, view)));
+        if !crate::ui::narrow() { break; }
+        body = body.child(filter_row(format!("view-{}", view.as_str()), match view { SidebarView::Recent => "Recent", SidebarView::Projects => "Projects", SidebarView::Team => "Team" }.into(), None, s.nav.view == view, true, t, move |s| session_nav::choose_view(s, view)));
     }
     body = body.child(text("Show").font(theme::label()).color(t.muted));
-    for filter in session_nav::quick_filters().iter().copied() {
+    for filter in awui_view::sidebar_filter::chips_shown(quick_counts, s.nav.quick) {
         let count = match filter { awui_view::sidebar_filter::QuickFilter::Running => quick_counts.running, awui_view::sidebar_filter::QuickFilter::Needs => quick_counts.needs, awui_view::sidebar_filter::QuickFilter::Today => quick_counts.today };
-        body = body.child(chip(format!("quick-{filter:?}"), format!("{}  {count}", quick_label(filter)), s.nav.quick == Some(filter), t, move |s| session_nav::toggle_quick(s, filter)));
+        body = body.child(filter_row(format!("quick-{filter:?}"), quick_label(filter).into(), Some(count), s.nav.quick == Some(filter), true, t, move |s| session_nav::toggle_quick(s, filter)));
     }
     let mut heading = row().w_full().center_y().child(text("Hide").font(theme::label()).color(t.muted)).child(el().grow(1.0));
     if !s.nav.hide.is_empty() { heading = heading.child(Button::new("Show all").variant(ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| { for group in HIDE_GROUPS.iter().copied() { if s.nav.hide.contains(&group) { session_nav::toggle_hide(s, group); } } }).build(&s.kit).key("filters-reset")); }
-    body = body.child(heading);
+    body = body.child(el().w_full().h(1.0).fill(t.hairline())).child(heading);
     for group in HIDE_GROUPS.iter().copied() {
         let count = match group { HideGroup::Sleeping => hide_counts.sleeping, HideGroup::DefaultBranch => hide_counts.default_branch, HideGroup::Automation => hide_counts.automation, HideGroup::Agent => hide_counts.agent, HideGroup::Bot => hide_counts.bot };
         body = body.child(row().key(format!("hide-{group:?}")).w_full().h(32.0).radius(8.0).px(10.0).gap(7.0).center_y().role("checkbox").label(format!("{}; {}", hide_label(group), awui_view::sidebar_filter::hide_hint(group))).checked(s.nav.hide.contains(&group)).focusable(true).fill(if s.nav.hide.contains(&group) { t.active() } else { t.hover() }).hover(t.active()).on_press(move |s: &mut State| session_nav::toggle_hide(s, group))
@@ -42,8 +51,8 @@ pub fn filters(s: &State) -> El {
             .child(text(hide_label(group)).font(theme::small()).color(t.text).grow(1.0))
             .child(text(count.to_string()).font(theme::label()).color(t.muted)));
     }
-    // `SidebarFilters.tsx`'s `menu-list filter-menu`: pop-down, unmounted at once on close.
-    crate::menus_ui::anchored(body, "view-menu", rune::Side::Bottom, rune::Align::Start, 4.0, false)
+    // `SidebarFilters`: under the funnel, with no exit animation.
+    crate::menus_ui::anchored(body, "filter", rune::Side::Bottom, rune::Align::Start, 4.0, false)
 }
 
 fn session_result(s: &State, index: usize) -> El {

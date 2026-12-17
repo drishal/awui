@@ -239,19 +239,30 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
 pub fn project_head(s: &State, id: &str, count: usize, current: bool) -> El {
     let t = &s.theme;
     let name = s.sessions.workspaces.iter().find(|workspace| workspace.id == id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| id.into());
+    let folded = current || s.nav.project_folds.contains(id);
     row().key(format!("project-{id}")).w_full().h(HEAD_H).px(10.0).gap(7.0).radius(10.0).center_y()
         .role("button").label(format!("{name}, {count} sessions; {}", if current { "current project; Shift F10 folds" } else { "focus project" })).focusable(true).fill(if current { t.hover() } else { t.surface }).hover(t.active())
+        .expanded(!folded)
         .on_key({ let id = id.to_string(); move |s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
             if key.mods.shift && key.key == rune::Key::Function(10) { crate::session_nav::toggle_project(s, &id); true } else { false }
         } })
-        .on_press({ let id = id.to_string(); move |s: &mut State| crate::session_nav::focus_project(s, Some(id.clone())) })
-        .child(project_badge(s, id, &name, 16.0, 4.0, theme::monogram())).child(text(if current { format!("{name} · current") } else { name }).font(theme::row_title()).color(t.text).truncate().grow(1.0))
-        .child(crate::ui::icon_button(format!("project-icon-open-{id}"), icons::IMAGE, "Set an icon…", t.muted, t).on_press({ let id = id.to_string(); move |s: &mut State| {
-            if let Some(workspace) = s.sessions.workspaces.iter().find(|workspace| workspace.id == id).cloned() {
-                crate::project_icon_ui::open_for(s, workspace);
+        .on_press({ let id = id.to_string(); move |s: &mut State| {
+            if current {
+                crate::session_nav::toggle_project(s, &id);
+            } else if s.nav.project_focus.is_some() {
+                crate::session_nav::focus_project(s, Some(id.clone()));
+            } else {
+                crate::session_nav::toggle_project(s, &id);
             }
-        } }))
+        } })
+        .child(project_badge(s, id, &name, 16.0, 4.0, theme::monogram())).child(text(if current { format!("{name} · current") } else { name }).font(theme::row_title()).color(t.text).truncate().grow(1.0))
+        .child(el().size(12.0, 12.0).rotate(if folded { 0.0 } else { std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("project-fold", icons::CHEVRON_RIGHT, 12.0, t.muted)))
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
+}
+
+/// A date within a focused project's history. Other projects' previews suppress it.
+pub fn project_date_head(s: &State, label: String) -> El {
+    row().key(format!("project-date-{label}")).w_full().h(HEAD_H).px(10.0).center_y().role("heading").label(label.clone()).child(text(label).font(theme::label()).color(s.theme.muted))
 }
 
 pub fn show_more(s: &State, count: usize) -> El {

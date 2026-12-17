@@ -7,7 +7,7 @@ use std::time::Duration;
 use awui_api::{SessionMarkChange, SessionMarkState};
 use awui_view::recent_view::{RECENT_PAGE, RecentRow, recent_rows};
 use awui_view::session_groups::{GroupOptions, ProjectSession, SessionsOverview};
-use awui_view::sidebar_filter::{HideContext, HideGroup, QUICK_FILTERS, QuickFilter, apply_hidden, apply_quick, hide_counts, quick_counts};
+use awui_view::sidebar_filter::{HideContext, HideGroup, QuickFilter, apply_hidden, apply_quick, hide_counts, quick_counts};
 use awui_view::sidebar_view::SidebarView;
 use rune::TextEdit;
 use crate::unified_sidebar;
@@ -125,7 +125,8 @@ pub fn filtered(s: &State) -> SessionsOverview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, bool), RecentDivider(String, usize, usize), ShowMore(usize), Tail }
+pub enum ListItem { Group(usize, usize), Session(usize), Project { id: String, count: usize, current: bool, heading: bool }, ProjectDate(String), ProjectMore(usize), RecentDivider(String, usize, usize), ShowMore(usize), Tail }
+
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
@@ -145,10 +146,12 @@ pub fn items(s: &State) -> Vec<ListItem> {
     let listed = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
-        let opts = group_options(s);
+        let opts = GroupOptions { query: s.nav.query.text.clone(), ..group_options(s) };
         let filtered = filtered(s);
-        // Classic Recent draws Needs you, Working and Pinned ahead of the ordinary dated page,
-        // just as Sidebar.tsx does. recent_rows excludes them precisely to avoid two occurrences.
+        // Classic Recent draws Needs you, Working and Pinned ahead of the ordinary dated page.
+        // `sidebarSections` returns no attention lists during a title search. Searching only
+        // narrows the ordinary page; prepending Needs you / Working / Pinned here would resurrect
+        // rows the query missed and leave their empty headings behind.
         let sections = awui_view::session_groups::sidebar_sections(&filtered, &opts);
         for (index, sessions) in [(1, sections.needs), (2, sections.working), (0, sections.pinned)] {
             if sessions.is_empty() { continue; }
@@ -167,13 +170,7 @@ pub fn items(s: &State) -> Vec<ListItem> {
         return out;
     }
     if s.nav.view == SidebarView::Projects {
-        for row in project_rows(s) {
-            match row {
-                awui_view::sidebar_nav::SidebarRow::Project { workspace, count, current, .. } => out.push(ListItem::Project(workspace.id.clone(), count, current)),
-                awui_view::sidebar_nav::SidebarRow::Section { id, count, .. } => { let section = match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }; out.push(ListItem::Group(section, count)); },
-                awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => if let Some(row) = row_index(&session.id) { out.push(ListItem::Session(row)); },
-            }
-        }
+        out.extend(project_rows(s));
     } else {
         let shown = filtered(s);
         let shown: std::collections::HashSet<&str> = shown.sessions.iter().map(|session| session.id.as_str()).collect();
@@ -385,6 +382,11 @@ impl SessionNav {
 
 /// The classic local query follows the web's immediate title-only narrowing.
 pub fn edit_query(s: &mut State) { set_query(s, s.nav.query.text.clone()); }
+
+/// Enter falls through to the full-text form only when the title query has no local matches.
+pub fn no_local_matches(s: &State) -> bool {
+    awui_view::session_groups::visible_sessions(&filtered(s), &group_options(s)).is_empty()
+}
 
 pub fn set_query(s: &mut State, query: String) {
     s.nav.query.text = query;
@@ -752,16 +754,41 @@ pub fn tail_counts(s: &State) -> awui_view::session_groups::PlaceCounts {
     awui_view::session_groups::sidebar_sections(&filtered(s), &group_options(s)).counts
 }
 
-pub fn project_rows(s: &State) -> Vec<awui_view::sidebar_nav::SidebarRow> {
-    let current = s.nav.project_focus.clone().or_else(|| current_project(s));
-    let opts = GroupOptions { current_id: current.clone(), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..group_options(s) };
-    let mut folded = if current.is_some() { HashSet::new() } else { awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| format!("shut:project:{}", project.workspace.id)).collect() };
-    if let Some(current) = current { for id in awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| project.workspace.id.clone()).filter(|id| *id != current) { folded.insert(format!("shut:project:{id}")); } }
-    folded.extend(s.nav.project_folds.iter().map(|id| format!("shut:project:{id}")));
-    awui_view::sidebar_nav::sidebar_rows(&filtered(s), &opts, &folded)
+pub fn project_rows(s: &State) -> Vec<ListItem> {
+    let mut out = awui_view::sidebar_nav::sidebar_rows(&filtered(s), &group_options(s), &HashSet::new()).into_iter().filter_map(|row| match row {
+        awui_view::sidebar_nav::SidebarRow::Section { id, label, count } => Some(ListItem::Group(match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }, count)),
+        awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => s.rows.iter().position(|row| row.id == session.id).map(ListItem::Session),
+        _ => None,
+    }).collect::<Vec<_>>();
+    out.extend(project_rows_impl(s));
+    out
 }
 
-pub fn quick_filters() -> &'static [QuickFilter] { QUICK_FILTERS }
+fn project_rows_impl(s: &State) -> Vec<ListItem> {
+    let overview = filtered(s);
+    let opts = GroupOptions { current_id: s.nav.project_focus.clone().or_else(|| current_project(s)), query: s.nav.query.text.clone(), ..group_options(s) };
+    let listed = &overview;
+    let mut out = Vec::new();
+    for project in awui_view::sidebar_nav::sidebar_projects(&overview, &opts) {
+        let id = project.workspace.id.clone();
+        let focused = s.nav.project_focus.as_deref() == Some(id.as_str());
+        out.push(ListItem::Project { id, count: project.sessions.len(), current: focused, heading: true });
+        if focused {
+            for row in awui_view::session_groups::project_rows(&project.sessions, &opts).into_iter().take(8 + s.nav.recent_page.saturating_sub(RECENT_PAGE)) {
+                match row {
+                    awui_view::session_groups::ProjectRow::Divider { label, .. } => out.push(ListItem::ProjectDate(label)),
+                    awui_view::session_groups::ProjectRow::Session { s: session, .. } => if let Some(row) = s.rows.iter().position(|row| row.id == session.id) { out.push(ListItem::Session(row)); },
+                }
+            }
+            let remaining = project.sessions.len().saturating_sub(8 + s.nav.recent_page.saturating_sub(RECENT_PAGE));
+            if remaining > 0 { out.push(ListItem::ProjectMore(remaining)); }
+        } else if !s.nav.project_folds.contains(&project.workspace.id) && s.nav.project_focus.is_none() {
+            // A preview is VISIBLE_OTHER=4. An explicitly focused page hides other folders' sessions.
+            out.extend(project.sessions.iter().take(4).filter_map(|session| s.rows.iter().position(|row| row.id == session.id).map(ListItem::Session)));
+        }
+    }
+    out
+}
 
 /// Adopt only the server's confirmed state. Refusals leave the previous listing untouched.
 pub fn apply(s: &mut State, reply: Reply) {
@@ -921,7 +948,9 @@ mod tests {
             ListItem::RecentDivider(label, ..) => label,
             ListItem::ShowMore(count) => format!("Show {count} more"),
             ListItem::Tail => "Tail".into(),
-            ListItem::Project(id, ..) => format!("Project {id}"),
+            ListItem::Project { id, .. } => format!("Project {id}"),
+            ListItem::ProjectDate(label) => label,
+            ListItem::ProjectMore(count) => format!("Show {count} more"),
         }).collect()
     }
 
@@ -958,7 +987,13 @@ mod tests {
 
         set_query(&mut s, "Fix an empty".into());
         let day = awui_view::session_groups::date_group(awui_view::session_groups::recency(&s.sessions.sessions[0]), wall_ms(), 1, local_offset_ms()).label;
-        assert_eq!(item_names(&s), vec![day, "needs".into()], "search keeps active matches in the flat list without section heads");
+        assert_eq!(item_names(&s), vec![day.clone(), "needs".into()], "search keeps active matches in the flat list without section heads");
+        set_query(&mut s, "plain".into());
+        let names = item_names(&s);
+        assert!(!names.iter().any(|name| matches!(name.as_str(), "Needs you" | "Working" | "Pinned" | "needs" | "working" | "pinned")), "a search that misses the active rows drops their empty headings and rows");
+        assert_eq!(names.get(1).map(String::as_str), Some("plain-0"), "the ordinary dates and matches remain");
+        set_query(&mut s, "Fix an empty".into());
+        assert_eq!(item_names(&s), vec![day, "needs".into()], "clearing and restoring the query leaves no repeated sections");
         set_query(&mut s, String::new());
         toggle_quick(&mut s, QuickFilter::Needs);
         let names = item_names(&s);
@@ -976,6 +1011,63 @@ mod tests {
         assert!(!names.iter().any(|name| name == "Show 8 more" || name == "Today"));
         assert_eq!(&names[..6], ["Pinned", "pinned", "Needs you", "needs", "Working", "working"], "unified keeps its own Pinned-first sections");
         assert_eq!(names.iter().filter(|name| *name == "needs").count(), 1);
+    }
+
+    #[test]
+    fn projects_show_four_session_previews_counts_and_fold_inverses() {
+        let mut s = classic_state();
+        s.sessions.sessions.truncate(20);
+        s.apply_listing(&s.sessions.clone());
+        s.nav.view = SidebarView::Projects;
+        s.open_row = None;
+        s.opening = None;
+        s.session = None;
+        assert!(!items(&s).is_empty(), "projects list the grouped rows");
+        let names = item_names(&s);
+        assert_eq!(names.iter().filter(|name| name.starts_with("plain-")).count(), 4, "a preview is four ordinary sessions, not a head alone or the whole folder");
+        assert!(names.contains(&"Project ws".into()), "the group keeps its name");
+        toggle_project(&mut s, "ws");
+        assert!(item_names(&s).iter().all(|name| !name.starts_with("plain-")), "folding withdraws the preview");
+        toggle_project(&mut s, "ws");
+        assert_eq!(item_names(&s).iter().filter(|name| name.starts_with("plain-")).count(), 4, "opening restores the same four rows");
+        assert!(items(&s).iter().any(|row| matches!(row, ListItem::Project { count: 20, .. })), "group counts include active rows, not just the preview");
+    }
+
+    #[test]
+    fn project_current_is_a_flag_not_a_date_or_an_implicit_focus() {
+        let mut s = state();
+        s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/ws".into(), name: "ws".into(), direnv: None }];
+        s.sessions.sessions = vec![ProjectSession { id: "mine".into(), live_chat_id: Some("live".into()), workspace_id: "ws".into(), harness_id: "fake".into(), updated_at: Some("2026-12-17T10:00:00Z".into()), ..Default::default() }];
+        s.apply_listing(&s.sessions.clone());
+        s.nav.harness = "fake".into();
+        s.open_row = Some(0);
+        s.sessions.sessions[0].live_chat_id = None;
+        s.sessions.sessions[0].status = None;
+        s.apply_listing(&s.sessions.clone());
+        s.nav.view = SidebarView::Projects;
+        assert_eq!(items(&s), vec![ListItem::Project { id: "ws".into(), count: 1, current: false, heading: true }, ListItem::Session(0)], "the current project keeps its four-row preview");
+        assert!(project_rows(&s).iter().all(|row| !matches!(row, ListItem::Group(_, _))), "no Needs-you section without a pending request");
+    }
+
+    #[test]
+    fn focused_project_has_dates_and_an_eight_row_first_page() {
+        let mut s = classic_state();
+        s.sessions.sessions.truncate(20);
+        s.apply_listing(&s.sessions.clone());
+        s.nav.view = SidebarView::Projects;
+        focus_project(&mut s, Some("ws".into()));
+        for session in &mut s.sessions.sessions { session.updated_at = Some("2026-12-09T10:00:00Z".into()); }
+        s.sessions.sessions.push(ProjectSession { id: "older".into(), title: "older".into(), harness_id: "pi".into(), workspace_id: "ws".into(), updated_at: Some("2026-11-01T10:00:00Z".into()), ..Default::default() });
+        s.apply_listing(&s.sessions.clone());
+        assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 8, "a project's first page is eight ordinary sessions");
+        s.nav.recent_page += awui_view::recent_view::SHOW_MORE;
+        assert!(items(&s).iter().any(|row| matches!(row, ListItem::ProjectDate(label) if label == "November")), "the older divider follows its new rows in the expanded page");
+        assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 21, "Show more follows the focused page");
+        focus_project(&mut s, None);
+        s.nav.project_focus = None;
+        s.nav.recent_page = RECENT_PAGE;
+        assert_eq!(s.nav.view, SidebarView::Projects, "the focus clearing restores Projects");
+        assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 4, "returning to all projects restores the four-row ordinary preview");
     }
 
     #[test]
@@ -1091,7 +1183,7 @@ mod tests {
         // Rows opened in a different project do not replace the current-project scope.
         s.open_row = Some(0);
         assert_eq!(s.nav.project_focus.as_deref(), Some("current"));
-        assert!(project_rows(&s).into_iter().all(|row| !matches!(row, awui_view::sidebar_nav::SidebarRow::Project { current: true, .. })));
+        assert!(project_rows(&s).into_iter().all(|row| !matches!(row, ListItem::Project { current: true, .. })));
         toggle_project(&mut s, "current");
         assert!(s.nav.project_folds.contains("current"));
         toggle_project(&mut s, "current");
