@@ -10,11 +10,6 @@ import { useMenuKeys } from "../menu-focus.js";
 
 type Sending = Extract<SendMode, "steer" | "followUp" | "stopAndSend">;
 
-/** The choice the menu says is active: the setting, not the capability fallback. */
-function defaultLabel(mode: Extract<Sending, "steer" | "followUp">): string {
-  return mode === "steer" ? "Default" : "Default · steering is unavailable";
-}
-
 export function RunningSendRow({
   preference,
   steer,
@@ -74,7 +69,7 @@ export function RunningSendRow({
       </span>
       <span className="running-send-actions">
       <button type="button" className="pill-btn running-send-primary" aria-label={primary} disabled={disabled || sending || stopping} title={`${primary} (Enter)`} onClick={() => onSubmit(effective)}>
-        <IconArrowUp size={14} /> {effective === "followUp" ? "Queue" : "Steer"}
+        <IconArrowUp size={14} /><span>{effective === "followUp" ? "Queue (follow-up)" : "Steer now"}</span>
       </button>
       <span className="then-split running-send-more">
         <button ref={trigger} type="button" className="pill-btn then-more" aria-label="More send actions" aria-haspopup="menu" aria-expanded={open} onClick={() => { if (open) keys.leave(); else setOpen(true); }}>
@@ -87,14 +82,14 @@ export function RunningSendRow({
               {choices.map(({ action, label, supported, enabled }) => (
                 <li key={action} role="none">
                   <button type="button" role="menuitem" aria-label={label} disabled={!supported || !enabled} title={!supported ? "This harness cannot do that" : undefined} onClick={() => send(action === "steer" ? "steer" : "followUp")}>
-                    <span>{label}<kbd>Enter</kbd></span>
-                    <span className="muted menu-choice-note">{!supported ? "Unavailable" : effective === action ? defaultLabel(action) : "One time"}</span>
+                    <span>{label}</span>
+                    <kbd>{!supported ? "" : effective === action ? "Default" : "One time"}</kbd>
                   </button>
                 </li>
               ))}
               <li role="none" className="running-send-submenu">
                 <button ref={handoffButton} type="button" role="menuitem" aria-label="Then…" aria-haspopup="menu" aria-expanded={handoffs} onClick={() => setHandoffs(!handoffs)}>
-                  <span>Then… <kbd>{keyHint("Mod+Shift+Enter")}</kbd></span><IconChevronRight size={13} />
+                  <span>Then…</span><kbd>{keyHint("Mod+Shift+Enter")}</kbd><IconChevronRight size={13} />
                 </button>
                 {renderHandoffs ? (
                   <ul ref={handoffMenu} className={`menu-list then-menu running-send-handoffs${handoffLeaving ? " is-leaving" : ""}`} inert={!handoffs} role="menu" aria-label="Then hand off to" onKeyDown={handoffKeys.onKeyDown}>
@@ -106,7 +101,7 @@ export function RunningSendRow({
               </li>
               <li role="none">
                 <button type="button" role="menuitem" disabled={disabled || sending || stopping} onClick={() => send("stopAndSend")}>
-                  <span>Stop and send</span><span className="muted menu-choice-note">Interrupt this run</span>
+                  <span>Stop and send</span><span className="muted menu-choice-note" aria-hidden="true">Interrupt this run</span>
                 </button>
               </li>
             </ul>
