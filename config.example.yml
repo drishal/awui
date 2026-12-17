@@ -1,7 +1,7 @@
 # awui settings: copy to ~/.config/awui/config.yml.
 # Every key is optional. Restart the server after changing port, host, auth,
 # or the lists (systemctl --user restart awui); theme, text_scale, chat_width,
-# density, sidebar_style, tool_style, status_place, font, autocollapse_sidebar, and herdr apply on the next page load, and orchestration
+# density, sidebar_style, tool_style, status_place, followup_mode, font, autocollapse_sidebar, and herdr apply on the next page load, and orchestration
 # every couple of seconds. Environment
 # variables (PORT, HOST, AUTH_USERNAME, ...) win over this file.
 # The file can hold keys and a login, so keep it mode 0600 and never render it
@@ -46,6 +46,9 @@ auth:
 # status_place is auto (the composer's status pills — git, direnv, the queue,
 # todos, jobs — sit in the context panel's sheet on a phone and above the
 # composer elsewhere), panel (in the context panel on every screen), or composer;
+# followup_mode chooses what Enter does while the agent works: steer (the default)
+# corrects the active run, or queue holds the message until it settles. A harness
+# that cannot steer always queues; one that cannot queue always steers.
 # font is bundled (Inter and JetBrains Mono, shipped with awui, the same on every
 # device) or system (each device's own fonts). tui_icons is nerd (Nerd Font Mono)
 # or unicode; the native terminal reads it at startup, with AWUI_TUI_ICONS as override.
@@ -57,6 +60,7 @@ theme: system
 # sidebar_style: compact
 # tool_style: lines
 # status_place: panel
+# followup_mode: queue
 # font: system
 tui_icons: nerd
 

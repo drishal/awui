@@ -52,6 +52,7 @@ describe("settings", () => {
       sidebarStyle: null,
       toolStyle: null,
       statusPlace: null,
+      followupMode: null,
       font: null,
       autocollapseSidebar: true,
       showStatusBar: false,
@@ -134,6 +135,25 @@ describe("settings", () => {
     expect(writeSettings(ctx, { statusPlace: null }).values.statusPlace).toBeNull();
     expect(readFileSync(file, "utf8")).not.toContain("status_place");
     expect(settingsPatchSchema.safeParse({ statusPlace: "header" }).success).toBe(false);
+  });
+
+  it("round-trips follow-up behaviour, saving Steer as the default choice", () => {
+    const { ctx, file } = setup(FILE);
+    expect(readSettings(ctx, true).values.followupMode).toBeNull();
+    expect(uiSettings(readUserConfig(path.dirname(file))?.config).followupMode).toBeNull();
+    // Queue is an explicit file value, and a Settings save reaches the bootstrap without a restart.
+    const saved = writeSettings(ctx, { followupMode: "queue" });
+    expect(saved.values.followupMode).toBe("queue");
+    expect(saved.restartPending).toEqual([]);
+    expect(readFileSync(file, "utf8")).toContain("followup_mode: queue");
+    expect(uiSettings(readUserConfig(path.dirname(file))?.config).followupMode).toBe("queue");
+    expect(writeSettings(ctx, { followupMode: null }).values.followupMode).toBeNull();
+    expect(readFileSync(file, "utf8")).not.toContain("followup_mode");
+    expect(writeSettings(ctx, { followupMode: "steer" }).values.followupMode).toBe("steer");
+    expect(readFileSync(file, "utf8")).toContain("followup_mode: steer");
+    expect(settingsPatchSchema.safeParse({ followupMode: "stop" }).success).toBe(false);
+    expect(() => writeSettings(ctx, { followupMode: "stop" } as never)).toThrow(/followup_mode/);
+    expect(readFileSync(file, "utf8")).toContain("followup_mode: steer");
   });
 
   it("round-trips sidebar_style and saves the default as no setting at all", () => {

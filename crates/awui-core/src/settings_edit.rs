@@ -17,6 +17,7 @@ fn yaml_key(name: &str) -> Option<&'static str> {
         "sidebarStyle" => "sidebar_style",
         "toolStyle" => "tool_style",
         "statusPlace" => "status_place",
+        "followupMode" => "followup_mode",
         "font" => "font",
         "tuiIcons" => "tui_icons",
         "autocollapseSidebar" => "autocollapse_sidebar",
@@ -848,6 +849,9 @@ pub fn write_patch(
             && !crate::theme_library::valid_id(id) {
             return Err(SettingsError::schema("themeScheme: a theme id is lower-case letters, digits, and dashes"));
         }
+        if name == "followupMode" && value.as_str().is_some_and(|mode| !matches!(mode, "steer" | "queue")) {
+            return Err(SettingsError::schema("followupMode: must be steer or queue"));
+        }
         if name.starts_with("normalizer") {
             check_normalizer_patch(name, value)?;
         }
@@ -1339,13 +1343,15 @@ mod tests {
             "density": "compact",
             "toolStyle": "zen",
             "statusPlace": "panel",
+            "followupMode": "queue",
             "username": "alice",
             "modelPrefs": {"harness":"fake","custom":[{"key":"local/llama-4"}]},
         });
         let saved = write_patch(&file, patch.as_object().unwrap()).expect("save");
         assert_eq!(saved.tool_style.as_deref(), Some("zen"));
+        assert_eq!(saved.followup_mode.as_deref(), Some("queue"));
         let text = std::fs::read_to_string(&file).unwrap();
-        for expected in ["theme: dark", "chat_width: wide", "density: compact", "tool_style: zen", "status_place: panel", "  username: alice", "    - key: local/llama-4\n"] {
+        for expected in ["theme: dark", "chat_width: wide", "density: compact", "tool_style: zen", "status_place: panel", "followup_mode: queue", "  username: alice", "    - key: local/llama-4\n"] {
             assert!(text.contains(expected), "{expected:?} missing from {text}");
         }
         assert!(!text.contains("name: null"));
@@ -1355,6 +1361,10 @@ mod tests {
             let config: serde_norway::Value = serde_norway::from_str(&rendered_key("setting", serde_json::json!(input)).unwrap()).unwrap();
             assert_eq!(config.get("setting").unwrap().as_str(), Some(expected), "{input:?}");
         }
+        let saved = write_patch(&file, serde_json::json!({"followupMode":null}).as_object().unwrap()).expect("a clear saves");
+        assert_eq!(saved.followup_mode, None);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("followup_mode"));
+        assert!(write_patch(&file, serde_json::json!({"followupMode":"stop"}).as_object().unwrap()).is_err());
     }
 
     #[test]

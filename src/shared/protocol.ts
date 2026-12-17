@@ -1699,6 +1699,9 @@ export type ToolStyle = z.infer<typeof toolStyleSchema>;
  */
 export const statusPlaceSchema = z.enum(["auto", "panel", "composer"]);
 export type StatusPlace = z.infer<typeof statusPlaceSchema>;
+/** What Enter does during a run, before the harness's supported actions limit the choice. */
+export const followupModeSchema = z.enum(["steer", "queue"]);
+export type FollowupMode = z.infer<typeof followupModeSchema>;
 /** Which type the web UI sets in: the font it ships (the same on every machine), or this device's system font. */
 export const uiFontSchema = z.enum(["bundled", "system"]);
 export type UiFont = z.infer<typeof uiFontSchema>;
@@ -1716,7 +1719,7 @@ export interface Bootstrap {
   home: string;
   theme: { active: string; problem?: string };
   /** From config.yml: the shared look (theme null lets theme.yml decide, scale null is 100%). Re-read on every page load. */
-  ui: { theme: ThemeChoice | null; themeScheme: string | null; textScale: number | null; chatWidth: ChatWidth | null; density: Density | null; sidebarStyle: SidebarStyle | null; toolStyle: ToolStyle | null; statusPlace: StatusPlace | null; font: UiFont | null; autocollapseSidebar: boolean; showStatusBar: boolean; herdr: boolean };
+  ui: { theme: ThemeChoice | null; themeScheme: string | null; textScale: number | null; chatWidth: ChatWidth | null; density: Density | null; sidebarStyle: SidebarStyle | null; toolStyle: ToolStyle | null; statusPlace: StatusPlace | null; followupMode: FollowupMode | null; font: UiFont | null; autocollapseSidebar: boolean; showStatusBar: boolean; herdr: boolean };
   pairing: { urls: string[] };
   /** From config.yml's `breakdown:`: which changed paths a card counts as tests and as generated output (shared/breakdown.ts holds the defaults). */
   breakdown: BreakdownRules;
@@ -2674,6 +2677,8 @@ export interface ServerSettingsValues {
   toolStyle: ToolStyle | null;
   /** null is auto. */
   statusPlace: StatusPlace | null;
+  /** While the agent works, Enter steers (null) or queues for after this run. */
+  followupMode: FollowupMode | null;
   /** null is the bundled font. */
   font: UiFont | null;
   autocollapseSidebar: boolean;
@@ -3090,6 +3095,7 @@ export const settingsPatchSchema = z
     sidebarStyle: sidebarStyleSchema.nullable().optional(),
     toolStyle: toolStyleSchema.nullable().optional(),
     statusPlace: statusPlaceSchema.nullable().optional(),
+    followupMode: followupModeSchema.nullable().optional(),
     font: uiFontSchema.nullable().optional(),
     autocollapseSidebar: z.boolean().optional(),
     showStatusBar: z.boolean().optional(),

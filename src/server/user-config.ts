@@ -9,7 +9,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { BUILT_IN_HARNESS_IDS } from "../shared/acp-command.js";
 import { DEFAULT_BREAKDOWN_RULES, type BreakdownRules } from "../shared/breakdown.js";
-import { chatWidthSchema, densitySchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
+import { chatWidthSchema, densitySchema, followupModeSchema, INSTANCE_BASE_IDS, modelPrefsSchema, INSTANCE_FOLDER_VARS, NORMALIZER_BACKENDS, sidebarStyleSchema, statusPlaceSchema, themeChoiceSchema, themeIdSchema, toolStyleSchema, uiFontSchema, type ChatWidth, type FollowupMode, type InstanceBaseId, type ModelPrefs, type Density, type SidebarStyle, type StatusPlace, type ThemeChoice, type ToolStyle, type UiFont } from "../shared/protocol.js";
 import { IS_WINDOWS, defaultConfigDir } from "./platform-win.js";
 
 export const CONFIG_FILE = "config.yml";
@@ -38,6 +38,8 @@ export interface UiSettings {
   toolStyle: ToolStyle | null;
   /** Where the composer's status pills sit; null: auto (the context sheet on a phone, above the composer elsewhere). */
   statusPlace: StatusPlace | null;
+  /** Enter during a run; null: Steer. A harness's capabilities decide what is available. */
+  followupMode: FollowupMode | null;
   /** The web UI's type; null: the bundled font. */
   font: UiFont | null;
   /** Work with herdr (config.yml's `herdr`, or AWUI_HERDR): atui reads it to report its chats to a herdr pane. */
@@ -252,6 +254,8 @@ const schema = z
     tool_style: toolStyleSchema.optional(),
     /** Where the composer's status pills sit: auto (the context sheet on a phone), panel (the context panel everywhere), or composer. */
     status_place: statusPlaceSchema.optional(),
+    /** While the agent works, Enter steers now or queues for after this run. */
+    followup_mode: followupModeSchema.optional(),
     /** The web UI's type: the bundled font (the same on every machine), or each device's system font. */
     font: uiFontSchema.optional(),
     /** Work with herdr (herdr.ts, atui/herdr.ts); on unless false. */
@@ -581,6 +585,7 @@ export function uiSettings(c: UserConfig | undefined, env: NodeJS.ProcessEnv = p
     sidebarStyle: c?.sidebar_style ?? null,
     toolStyle: c?.tool_style ?? null,
     statusPlace: c?.status_place ?? null,
+    followupMode: c?.followup_mode ?? null,
     font: c?.font ?? null,
     herdr: herdrEnabled(c, env),
   };

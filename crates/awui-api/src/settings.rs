@@ -41,6 +41,7 @@ open_string_enum!(Density, "lowercase", { Comfortable => "comfortable", Compact 
 open_string_enum!(SidebarStyle, "lowercase", { Separated => "separated", Compact => "compact" });
 open_string_enum!(ToolStyle, "lowercase", { Cards => "cards", Lines => "lines", Zen => "zen" });
 open_string_enum!(StatusPlace, "lowercase", { Auto => "auto", Panel => "panel", Composer => "composer" });
+open_string_enum!(FollowupMode, "lowercase", { Steer => "steer", Queue => "queue" });
 open_string_enum!(UiFont, "lowercase", { Bundled => "bundled", System => "system" });
 open_string_enum!(NormalizerBackend, "kebab-case", {
     LocalClefFlash => "local-clef-flash",
@@ -206,6 +207,8 @@ pub struct SettingsValues {
     pub sidebar_style: Option<SidebarStyle>,
     pub tool_style: Option<ToolStyle>,
     pub status_place: Option<StatusPlace>,
+    #[serde(default)]
+    pub followup_mode: Option<FollowupMode>,
     pub font: Option<UiFont>,
     #[serde(default = "default_tui_icons")]
     pub tui_icons: String,
@@ -409,7 +412,7 @@ mod tests {
                 "port": 4800, "host": "0.0.0.0", "username": "me", "hasPassword": true,
                 "workspaceRoots": ["/home/me/code"], "allowedHosts": ["box.tail.ts.net"], "allowedTailscaleUsers": ["Me@Example.com"],
                 "theme": "base16", "themeScheme": "ocean", "textScale": 1.22, "chatWidth": "wide", "density": "compact",
-                "sidebarStyle": "separated", "toolStyle": "lines", "statusPlace": "panel", "font": "system",
+                "sidebarStyle": "separated", "toolStyle": "lines", "statusPlace": "panel", "followupMode": "queue", "font": "system",
                 "autocollapseSidebar": true, "showStatusBar": false, "herdr": true, "desktopBackground": true,
                 "orchestrationEnabled": true, "orchestrationAllowedModels": [], "orchestrationDeniedModels": [],
                 "orchestrationRoles": [{"id":"explorer","route":"Read paths.","access":"read-only","isolation":"none","harness":"pi","model":"acme/good","maxDepth":0}],
@@ -428,6 +431,7 @@ mod tests {
         assert_eq!(settings.values.host, ListenHost::Everywhere);
         assert_eq!(settings.values.normalizer_backend, NormalizerBackend::WorkersAiClefFlash);
         assert_eq!(settings.values.tui_icons, "nerd");
+        assert_eq!(settings.values.followup_mode, Some(FollowupMode::Queue));
         assert_eq!(settings.restart_pending[1], RestartSetting::Other("futureRestart".into()));
         assert_eq!(settings.extra["futureServer"], json!({"kept":true}));
         assert_eq!(settings.values.extra["futureValue"], json!([1,2]));
@@ -445,6 +449,7 @@ mod tests {
         assert_eq!(complete.extra.get("env").and_then(|field| field.get("HIDDEN")), Some(&json!("value")));
         let back = serde_json::to_value(settings).unwrap();
         assert_eq!(back["values"]["normalizerBackend"], "workers-ai-clef-flash");
+        assert_eq!(back["values"]["followupMode"], "queue");
         assert_eq!(back["restartPending"][1], "futureRestart");
         assert_eq!(back["futureServer"], json!({"kept":true}));
     }
@@ -459,6 +464,7 @@ mod tests {
             serde_json::to_value(SidebarStyle::Separated).unwrap(),
             serde_json::to_value(ToolStyle::Lines).unwrap(),
             serde_json::to_value(StatusPlace::Panel).unwrap(),
+            serde_json::to_value(FollowupMode::Queue).unwrap(),
             serde_json::to_value(UiFont::System).unwrap(),
             serde_json::to_value(NormalizerBackend::CommandCodeJev).unwrap(),
             serde_json::to_value(NormalizerBackend::Jev).unwrap(),
@@ -475,6 +481,7 @@ mod tests {
                 "separated" => assert_eq!(serde_json::from_value::<SidebarStyle>(value).unwrap(), SidebarStyle::Separated),
                 "lines" => assert_eq!(serde_json::from_value::<ToolStyle>(value).unwrap(), ToolStyle::Lines),
                 "panel" => assert_eq!(serde_json::from_value::<StatusPlace>(value).unwrap(), StatusPlace::Panel),
+                "queue" => assert_eq!(serde_json::from_value::<FollowupMode>(value).unwrap(), FollowupMode::Queue),
                 "system" => assert_eq!(serde_json::from_value::<UiFont>(value).unwrap(), UiFont::System),
                 "command-code-jev" => assert_eq!(serde_json::from_value::<NormalizerBackend>(value).unwrap(), NormalizerBackend::CommandCodeJev),
                 "jev" => assert_eq!(serde_json::from_value::<NormalizerBackend>(value).unwrap(), NormalizerBackend::Jev),
