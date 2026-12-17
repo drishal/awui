@@ -52,7 +52,7 @@ fn face(t: &Theme, label: &str, tone: Tone, size: Size) -> El {
         .hover(hover)
         .border(1.0, edge)
         .motion(theme::PRESS)
-        .press_scale(0.97)
+        .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(text(label).font(font).color(ink))
 }
 

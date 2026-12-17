@@ -509,3 +509,37 @@ fn chevrons_outside_the_transcript_turn_as_the_web_frame_by_frame() {
         assert!(*worst <= 0.005, "{name}: {worst} of a half turn off the web\n{report}");
     }
 }
+
+/// A press against the web (`motion.css`'s `:active` rules): an icon button gives to `--pill-press` (0.96) over
+/// `--dur-press` on `--spring-press` while held, and comes back on `--spring` over 0.38 s when let go.
+pub(crate) fn press_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    let key = "tab-new-button";
+    rt.settle_all();
+    rt.frame(FRAME);
+    let rest = rt.presented(key).expect("the button stands").0;
+    let (x, y) = rt.find(key).expect("the button is drawn");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    let down = shots(rt, key, 30);
+    let press = Easing::Piecewise(&crate::theme::SPRING_PRESS_STOPS);
+    add("press down", table("press down: scale", &down, |t| 1.0 - 0.04 * press.eval(((t / 0.22) as f32).min(1.0)), |s| s.w / rest[2]));
+    // Let go away from it, so the press does not open a tab.
+    rt.pointer_move(x, y + 200.0);
+    rt.pointer_up(x, y + 200.0);
+    let up = shots(rt, key, 50);
+    add("press up", table("press up: scale", &up, |t| 0.96 + 0.04 * spring(t), |s| s.w / rest[2]));
+    out
+}
+
+#[test]
+fn a_press_gives_and_springs_back_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    let checks = press_audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        assert!(*worst <= 0.002, "{name}: {worst} off the web's scale\n{report}");
+    }
+}

@@ -374,7 +374,7 @@ fn choice_row(th: &Theme, request_id: &str, i: usize, count: usize, c: awui_view
         .fill(if c.recommended { th.accent.alpha(0.07) } else { Color::TRANSPARENT })
         .hover(th.hover())
         .motion(theme::PRESS)
-        .press_scale(0.99)
+        .press_scale(0.99).press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         // Picking a row folds the card first, as every other way of answering does; the fold's line
         // is the record of the pick while the card sinks away.
         .on_press({ let id = id.clone(); move |st: &mut State| {

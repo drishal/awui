@@ -255,7 +255,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     if s.spike_open {
         body = body.child(spike_panel(s));
     }
-    let mut frame = col().key("root").w_full().h_full().fill(t.bg).overlay_target(crate::dialog::MODALS).child(body)
+    // Every hover wash below without its own curves fades over `--dur-hover` on `ease`, in and out, as the web's do.
+    let mut frame = col().key("root").w_full().h_full().fill(t.bg).overlay_target(crate::dialog::MODALS).hover_motion_within(theme::HOVER, theme::HOVER).child(body)
         .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| sync_sidebar_window(s, width));
     if narrow {
         frame = frame.child(sidebar_sheet(s, shown, window_w));
@@ -583,6 +584,9 @@ pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color:
         .size(28.0, 28.0)
         .radius(8.0)
         .hover(t.hover())
+        // `.icon-btn:active`: it gives to `--pill-press` on `--spring-press` and comes back on `--spring`.
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .center()
         .child(icon("glyph", path, 16.0, color));
     crate::ripple::on(control, &key, 8.0, t.text, 0.14)
@@ -659,7 +663,7 @@ pub(crate) fn small_action(t: &Theme, key: impl Into<String>, label: &str, tone:
         .hover(hover)
         .border(1.0, edge)
         .motion(theme::PRESS)
-        .press_scale(0.96);
+        .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP);
     if !enabled && !matches!(tone, SmallTone::Primary) { e = e.opacity(0.5); }
     if let Some(glyph) = lead { e = e.child(icon("lead", glyph, 13.0, ink)); }
     e.child(text(label.to_string()).font(theme::body_medium_13()).color(ink))

@@ -57,6 +57,19 @@ pub const PILL_TURN: Curve = Curve::tween(0.15, EASE_OUT);
 pub const SPRING: Spring = Spring::new(core::f32::consts::TAU / 28.95, 0.28);
 /// `--spring-press`: damping 0.82, the mark at 32 % of 0.22 s, settling by 62 %.
 pub const PRESS: Spring = Spring::new(core::f32::consts::TAU / 62.9, 0.18);
+/// `--spring-press`'s own `linear()` stops (motion.css): the give a press runs over `--dur-press`.
+pub static SPRING_PRESS_STOPS: [[f32; 2]; 15] = [
+    [0.0, 0.0], [0.04, 0.34], [0.07, 0.55], [0.10, 0.71], [0.13, 0.83], [0.16, 0.91], [0.19, 0.97], [0.225, 1.005],
+    [0.26, 1.02], [0.29, 1.028], [0.32, 1.028], [0.37, 1.024], [0.45, 1.012], [0.62, 1.0], [1.0, 1.0],
+];
+/// A press goes down on `--spring-press` over `--dur-press` (0.22 s) and comes back on `--spring` (0.38 s): the `:active` rule's
+/// transition, then the control's own.
+pub const PRESS_DOWN: Curve = Curve::tween(0.22, Easing::Piecewise(&SPRING_PRESS_STOPS));
+pub const PRESS_UP: Curve = SPRING_CURVE;
+/// `--pill-press`: how far a pressed button, pill or chip gives.
+pub const PILL_PRESS: f32 = 0.96;
+/// `--dur-hover` on CSS `ease`: a hover wash fades in and out.
+pub const HOVER: Curve = Curve::tween(0.12, Easing::EASE);
 /// What streams in during a run stays eased out, never sprung.
 pub const EASE_OUT: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
 

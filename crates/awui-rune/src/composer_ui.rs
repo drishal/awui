@@ -1466,7 +1466,7 @@ fn send_button(s: &State) -> El {
             .size(40.0, 40.0)
             .radius(20.0)
             .motion(theme::PRESS)
-            .press_scale(0.94)
+            .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
             .center();
         if stopping {
             return btn
@@ -1494,7 +1494,7 @@ fn send_button(s: &State) -> El {
             .size(40.0, 40.0)
             .radius(20.0)
             .motion(theme::PRESS)
-            .press_scale(0.94)
+            .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
             .center();
         if disabled {
             return btn
