@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
 import { parse as parseYaml } from "yaml";
-import { openSettings } from "./helpers.js";
+import { openSettings, showSidebar } from "./helpers.js";
 
 // A localhost server with its own settings folder, so the shared look
 // (theme, text size) can be saved to config.yml without signing in.
@@ -559,6 +559,12 @@ test.describe("shared look in config.yml", () => {
     await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "slow work", mode: "normal" } });
     await page.setViewportSize({ width: 700, height: 900 });
     await page.goto(`${base}/#chat=${chatId}`);
+    const side = page.getByRole("region", { name: "Chat beside" });
+    // Both pills before this test can leave the linked chat beside a new main screen; a real
+    // narrow navigating person promotes it instead of assuming a particular pane assignment.
+    if (await side.getByRole("button", { name: "Make main" }).isVisible()) {
+      await side.getByRole("button", { name: "Make main" }).click();
+    }
     await expect(page.getByTestId("chat-status")).toHaveText("Working");
     const box = page.locator('.composer:not(.is-hero)').getByRole('textbox', { name: 'Message' });
     await expect(page.getByRole("button", { name: "Queue (follow-up)", exact: true })).toBeVisible();
@@ -577,6 +583,7 @@ test.describe("shared look in config.yml", () => {
 
     // The inverse puts the key and its config value back to Steer without a session restart.
     await page.reload();
+    await showSidebar(page);
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await choice.getByRole("button", { name: "Steer", exact: true }).click();
     await settings.getByRole("button", { name: "Save", exact: true }).click();
