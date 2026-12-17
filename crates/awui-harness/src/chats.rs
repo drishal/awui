@@ -1850,6 +1850,14 @@ impl Chat {
                     if let Some(plan) = crate::tool_kind::plan_from_args(&name,Some(&args)) { item["plan"] = json!(plan); }
                     if crate::tool_kind::is_render_call(&name,Some(&args)) { item["toolKind"] = json!("render"); }
                     if name.eq_ignore_ascii_case("codemode") && let Some(code) = args.get("code").and_then(Value::as_str) { item["args"] = json!(code); item["script"] = json!({"calls":[]}); }
+                    if name == "exec" && let Some(source) = args.as_str().map(str::to_string).or_else(|| crate::codex_exec::source(&args)) {
+                        let parsed = crate::codex_exec::shape(&source, &Value::Null);
+                        item["args"] = json!(crate::chats::bound_text(&source, 4000).0);
+                        item["script"] = parsed.script;
+                        item["summary"] = json!(item["script"]["calls"][0]["summary"].as_str().unwrap_or("Run a script"));
+                        item["paths"] = item["script"]["calls"][0]["paths"].clone();
+                        item["toolKind"] = json!("script");
+                    }
                 }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
@@ -1973,7 +1981,12 @@ impl Chat {
                     }
                     // A codemode call is the script it ran: the harness's record of the calls made
                     // from inside it, worded here so every client draws one row and not ten.
-                    if name.eq_ignore_ascii_case("codemode") {
+                    if name == "exec" && let Some(source) = args.as_str().map(str::to_string).or_else(|| item.get("args").and_then(Value::as_str).map(str::to_string).or_else(|| crate::codex_exec::source(&args))) {
+                        let parsed = crate::codex_exec::shape(&source, details.as_ref().unwrap_or(&Value::Null));
+                        item["output"] = json!(parsed.output);
+                        item["status"] = json!(if is_error || parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { "done" });
+                        if let Some(code) = parsed.exit_code { item["exitCode"] = json!(code); }
+                        } else if name.eq_ignore_ascii_case("codemode") {
                         // Pi's report header ("Script completed", a wall time, "Output:") is the
                         // server's to take off: what is left is the log, a failure, and the values.
                         if let Some(text) = item.get("output").and_then(Value::as_str)
@@ -2246,7 +2259,7 @@ impl Chat {
     /// script record. Normalize all shapes through the one pure codemode merger.
     fn fold_script(item: &mut Value, details: Option<&Value>, settle: bool) {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-        if name.eq_ignore_ascii_case("codemode") {
+        if name.eq_ignore_ascii_case("codemode") || name == "exec" {
             let previous = item.get("script").cloned().unwrap_or_else(||json!({"calls":[]}));
             item["script"] = crate::codemode::merge(&previous,details);
             if settle && let Some(script) = item.get_mut("script") { crate::codemode::settle(script); }
@@ -2756,7 +2769,7 @@ fn accumulate_usage(prior: Option<&Value>, usage: StepUsage, llm: Option<i64>, t
 /// Keep the head and the tail of oversized text, and say that it was cut
 /// (agent-events.ts's `boundText`): payloads stay bounded on the wire, and a client
 /// can tell a short answer from a long one that was trimmed.
-fn bound_text(text: &str, max: usize) -> (String, bool) {
+pub(crate) fn bound_text(text: &str, max: usize) -> (String, bool) {
     let length = text.chars().count();
     if length <= max {
         return (text.to_string(), false);
