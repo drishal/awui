@@ -42,6 +42,7 @@ import {
   rolloutUsage,
 } from "./codex-transcript.js";
 import { DialogTracker, EventHub } from "./event-hub.js";
+import { codexExecShape, codexExecSource } from "./codex-exec.js";
 import { HTML_RENDER_MCP_SERVER, splitRenderMarker } from "./render-token.js";
 import { resultDiff } from "./tool-diff.js";
 import { planFromDetails } from "./plans.js";
@@ -349,6 +350,8 @@ class CodexLiveChat implements LiveChat {
   private permissionMode: string;
   private running = false;
   private turnId: string | null = null;
+  /** A late start belongs to a turn that already completed: it must not make the chat busy again. */
+  private settledTurns = new Set<string>();
   private queue: Array<{ id: string; text: string }> = [];
   private steering: Array<{ text: string; turnId: string }> = [];
   /** Assistant rows in flight, by Codex item id: its own text and thinking so far. */
@@ -417,6 +420,9 @@ class CodexLiveChat implements LiveChat {
       await rpc.init;
       if (this.resumeId) {
         const resumed = await rpc.request<Obj>("thread/resume", { threadId: this.resumeId, cwd: this.cwd, ...developer }, READY_TIMEOUT_MS);
+        const turnList = isObj(resumed.thread) && Array.isArray(resumed.thread.turns) ? resumed.thread.turns : [];
+        const knownTurns = turnList.filter(isObj);
+        this.settledTurns = new Set(knownTurns.flatMap((turn) => str(turn.status) === "inProgress" ? [] : str(turn.id) ? [str(turn.id)] : []));
         this.threadId = str(isObj(resumed.thread) ? resumed.thread.id : "") || this.resumeId;
         this.sessionTitle = str(isObj(resumed.thread) ? resumed.thread.name : "") || null;
         this.setUsableModel(str(resumed.model) || null);
@@ -485,7 +491,9 @@ class CodexLiveChat implements LiveChat {
     switch (method) {
       case "turn/started": {
         const turn = isObj(params.turn) ? params.turn : {};
-        this.turnId = str(turn.id) || this.turnId;
+        const id = str(turn.id) || this.turnId;
+        if (id && (str(turn.status) !== "inProgress" || this.settledTurns.has(id))) return;
+        this.turnId = id;
         if (!this.running) {
           this.running = true;
           this.emit({ type: "busy" });
@@ -497,6 +505,7 @@ class CodexLiveChat implements LiveChat {
         const status = str(turn.status);
         const error = isObj(turn.error) ? turn.error : null;
         const turnId = str(turn.id) || this.turnId;
+        if (turnId) this.settledTurns.add(turnId);
         this.turnId = null;
         this.running = false;
         this.drafts.clear();
@@ -637,6 +646,12 @@ class CodexLiveChat implements LiveChat {
       }
       case "dynamicToolCall": {
         if (!id) return;
+        const source = codexExecSource(item);
+        if (source !== null) {
+          const parsed = codexExecShape(source, null);
+          this.emit({ type: "tool_start", toolCallId: id, name: "exec", args: source, toolKind: "script", script: parsed.script });
+          return;
+        }
         this.emit({ type: "tool_start", toolCallId: id, name: str(item.tool) || "tool", args: item.arguments ?? {} });
         return;
       }
@@ -734,6 +749,16 @@ class CodexLiveChat implements LiveChat {
       }
       case "dynamicToolCall": {
         const content = Array.isArray(item.contentItems) ? item.contentItems : [];
+        const source = codexExecSource(item);
+        if (source !== null) {
+          const parsed = codexExecShape(source, content);
+          this.emit({
+            type: "tool_end", toolCallId: id, output: parsed.output,
+            isError: item.success === false || (parsed.exitCode !== null && parsed.exitCode !== 0),
+            toolKind: "script", facts: { script: parsed.script, ...(parsed.exitCode !== null ? { exitCode: parsed.exitCode } : {}) },
+          });
+          return;
+        }
         const output = content.map((c) => (isObj(c) && typeof c.text === "string" ? c.text : "")).filter(Boolean).join("\n");
         this.emit({ type: "tool_end", toolCallId: id, output, isError: item.success === false });
         return;
@@ -1134,6 +1159,11 @@ class CodexLiveChat implements LiveChat {
     this.compactWaiter?.();
     const rpc = this.rpc;
     this.rpc = null;
+    if (rpc && !rpc.exited && this.threadId) {
+      // Codex owns one writer per thread. Releasing it before the child dies lets an immediate
+      // reopen resume this session; killing first leaves its writer lock held by the old writer.
+      await rpc.request("thread/unsubscribe", { threadId: this.threadId }, 5_000).catch(() => undefined);
+    }
     await rpc?.kill().catch(() => undefined);
   }
 }

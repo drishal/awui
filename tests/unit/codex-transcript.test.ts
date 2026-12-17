@@ -51,6 +51,19 @@ describe("codex rollout files", () => {
     expect(tool).toMatchObject({ kind: "tool", name: "exec_command", category: "command", status: "done", output: "a.txt\nb.txt", summary: "ls" });
   });
 
+  it("draws a recorded exec custom tool as the script it ran", () => {
+    const input = "text(await tools.exec_command({cmd:`git status -sb`}))\n";
+    const output = "{\"chunk_id\":\"2cc5c6\",\"wall_time_seconds\":5.48,\"exit_code\":0,\"original_token_count\":211,\"output\":\"* rust...origin/rust\\n\"}";
+    const items = itemsToChatItems(rolloutItems(parseRollout([
+      line("response_item", { type: "custom_tool_call", status: "completed", call_id: "call_X", name: "exec", input }),
+      line("response_item", { type: "custom_tool_call_output", call_id: "call_X", output: [{ type: "input_text", text: "Script completed\nWall time 5.7 seconds\nOutput:\n" }, { type: "input_text", text: output }] }),
+    ].join("\n"))));
+    expect(items[0]).toMatchObject({
+      kind: "tool", name: "exec", toolKind: "script", args: input, category: "command", summary: "git status -sb", output: "* rust...origin/rust\n", exitCode: 0,
+      script: { calls: [{ name: "exec_command", args: "{\"cmd\":\"git status -sb\"}", summary: "git status -sb", status: "done", durationMs: 5700 }] },
+    });
+  });
+
   it("turns an apply_patch input into the lines it changed", () => {
     const tool = itemsToChatItems(rolloutItems(parseRollout(ROLLOUT)))[4];
     expect(tool).toMatchObject({ kind: "tool", category: "edit", status: "done", diffStat: { added: 1, removed: 1 } });

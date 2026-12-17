@@ -8,6 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { boundText, editShape, isObj, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
+import { codexExecShape, codexExecSource } from "./codex-exec.js";
 import { argsDiff, resultDiff } from "./tool-diff.js";
 import type { ChatItem, ToolItem } from "../../shared/protocol.js";
 import type { UsageEntry } from "./types.js";
@@ -335,16 +336,30 @@ export function itemsToChatItems(items: Obj[]): ChatItem[] {
         const args = item.arguments ?? {};
         const content = Array.isArray(item.contentItems) ? item.contentItems : [];
         const output = content.map((c) => (isObj(c) ? str(c.text) : "")).filter(Boolean).join("\n");
+        const name = str(item.tool) || "tool";
+        const source = codexExecSource(item);
+        if (source !== null) {
+          const parsed = codexExecShape(source, content);
+          out.push({
+            kind: "tool", id: `t:${str(item.id) || `d${n++}`}`, name: "exec", args: boundText(source, 4000).text,
+            status: item.success === false || (parsed.exitCode !== null && parsed.exitCode !== 0) ? "error" : statusOf(item.status),
+            output: parsed.output, truncated: outputText(output).length > 16_000 || source.length > 4000,
+            category: "command", summary: parsed.script.calls[0]?.summary ?? "Run a script", paths: parsed.script.calls[0]?.paths ?? [],
+            toolKind: "script", script: parsed.script,
+            ...(parsed.exitCode !== null ? { exitCode: parsed.exitCode } : {}), ...stamp,
+          });
+          break;
+        }
         out.push({
           kind: "tool",
           id: `t:${str(item.id) || `d${n++}`}`,
-          name: str(item.tool) || "tool",
+          name,
           args: JSON.stringify(args),
           status: item.success === false ? "error" : statusOf(item.status),
           output: boundText(output).text,
           truncated: boundText(output).truncated,
-          category: toolCategory(str(item.tool)),
-          summary: toolSummary(args, str(item.tool)),
+          category: toolCategory(name),
+          summary: toolSummary(args, name),
           paths: toolPaths(args),
           ...stamp,
         });
@@ -414,6 +429,19 @@ export function itemsToChatItems(items: Obj[]): ChatItem[] {
         // (exec_command, apply_patch, update_plan, browser `run`).
         const name = str(item.name) || "tool";
         const args = item.arguments ?? {};
+        const source = codexExecSource(item);
+        if (source !== null) {
+          const parsed = codexExecShape(source, item.output);
+          out.push({
+            kind: "tool", id: `t:${str(item.id) || `x${n++}`}`, name: "exec", args: boundText(source, 4000).text,
+            status: item.output === null || item.output === undefined ? "running" : parsed.exitCode !== null && parsed.exitCode !== 0 ? "error" : "done",
+            output: parsed.output, truncated: str(item.output).length > 16_000 || source.length > 4000,
+            category: "command", summary: parsed.script.calls[0]?.summary ?? "Run a script", paths: parsed.script.calls[0]?.paths ?? [],
+            toolKind: "script", script: parsed.script,
+            ...(parsed.exitCode !== null ? { exitCode: parsed.exitCode } : {}), ...stamp,
+          });
+          break;
+        }
         const category = toolCategory(name);
         const output = boundText(str(item.output)).text;
         const edits = category === "edit" || category === "write";

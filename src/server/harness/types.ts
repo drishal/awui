@@ -142,7 +142,7 @@ export type HarnessEvent =
   | { type: "assistant_start"; model?: string }
   | { type: "assistant_delta"; field: "text" | "thinking"; delta: string }
   | { type: "assistant_end"; text: string; thinking: string; error?: string; usage?: StepUsage }
-  | { type: "tool_start"; toolCallId: string; name: string; args: unknown; /** What the harness itself says the call is (ACP's kind, Codex's plan item), when it says so at the start. */ toolKind?: ToolKind }
+  | { type: "tool_start"; toolCallId: string; name: string; args: unknown; /** What the harness itself says the call is (ACP's kind, Codex's plan item), when it says so at the start. */ toolKind?: ToolKind; /** Static inner calls a script's source states (Codex's exec); the reducer merges them like Pi's record. */ script?: ScriptInfo }
   | { type: "tool_update"; toolCallId: string; output: string; details?: unknown; /** Leave the call's own output alone. A subagent's report can arrive after that result is already on the row. */ keepOutput?: boolean; /** The calls a script has made so far (Pi's codemode's live record), merged by id into what the row holds. */ script?: ScriptInfo }
   /** A call a script made from inside itself (Pi's nested `tool_execution_*` with a `parentToolCallId`), folded into that script's row, never a row of its own. */
   | { type: "script_call"; toolCallId: string; call: ScriptCall; /** Facts read from the inner result, applied to its caller, not a second top-level call. */ facts?: { todos?: TodoItem[]; todoSnapshot?: boolean; jobs?: BackgroundJob[] } }

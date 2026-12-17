@@ -39,7 +39,7 @@ import type {
 } from "../../shared/protocol.js";
 import { MAX_CONTEXT_HISTORY } from "../../shared/protocol.js";
 import { promises as fs } from "node:fs";
-import { boundText, categoryOf, editShape, exitCodeOf, historyToItems, NO_RESULT_TEXT, stringifyArgs, toolCategory, toolKindOf, toolPaths, toolSummary } from "../harness/agent-events.js";
+import { boundText, categoryOf, editShape, exitCodeOf, historyToItems, isObj, MAX_TOOL_ARGS_CHARS, NO_RESULT_TEXT, stringifyArgs, toolCategory, toolKindOf, toolPaths, toolSummary } from "../harness/agent-events.js";
 import { argsDiff, resultDiff } from "../harness/tool-diff.js";
 import { applyReports, detailReports, hasAgentCells, runsFromArgs, runsFromDetails, settleRuns, transcriptFile, transcriptRecords, type AgentReport } from "../harness/subagents.js";
 import { applyJobReports, jobsFromCall, mergeCallJobs, mergeJob } from "../harness/jobs.js";
@@ -518,7 +518,7 @@ class EventReducer {
           kind: "tool",
           id: `t:${event.toolCallId}`,
           name: event.name,
-          args: stringifyArgs(event.args, category === "edit" ? true : event.name === "codemode" ? "code" : false),
+          args: event.toolKind === "script" && isObj(event.args) && typeof event.args.input === "string" ? boundText(event.args.input, MAX_TOOL_ARGS_CHARS).text : stringifyArgs(event.args, category === "edit" ? true : event.name === "codemode" ? "code" : false),
           status: "running",
           output: "",
           truncated: false,
@@ -532,6 +532,12 @@ class EventReducer {
         };
         // The row family from what the call already says; a result that settles it (a test run's
         // summary, a job) is read again at the end.
+        if (event.script) {
+          tool.script = mergeScript(tool.script, event.script);
+          // An exec's `{input}` is implementation detail. Its literal inner call names what it does.
+          tool.summary = event.script.calls[0]?.summary ?? "Run a script";
+          tool.paths = event.script.calls[0]?.paths ?? [];
+        }
         tool.toolKind = event.toolKind ?? toolKindOf(tool);
         if (isHtmlRenderCall(event.name, event.args)) this.renderCalls.add(event.toolCallId);
         this.toolArgs.set(event.toolCallId, event.args);
