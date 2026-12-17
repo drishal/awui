@@ -339,6 +339,8 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32
         .opacity_motion(theme::ENTER)
         .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        // `toast-in` fades on the same `--spring` it rises on (the keyframe's opacity, clamped at 1), not the slower default.
+        .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
         // The 3 px rule in the card's meaning, full height at the card's left edge like the web's
         // `.toast::before` (inset 0 auto 0 0): its rounded ends ride the card's own corners, and
         // only the front card carries it — the ones behind are depth, not a louder notice.
@@ -470,6 +472,9 @@ pub fn stack(s: &State, layer: &mut Vec<El>) {
     };
     let mut cards = cards.w(width)
         .h(h)
+        // The stack has no motion of its own (`.toast-stack`): mounted with the first notice, it must not fade in over the
+        // card's own `toast-in`, which only plays when the card is the outermost node to arrive.
+        .transition(Transition::none())
         .on_hover_change(|s: &mut State, on: bool, _tx: &mut rune::Tx| {
             let now = s.now;
             s.toasts.hold(on, now)

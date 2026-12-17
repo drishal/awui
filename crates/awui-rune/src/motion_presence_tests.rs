@@ -543,3 +543,71 @@ fn a_press_gives_and_springs_back_as_the_web_frame_by_frame() {
         assert!(*worst <= 0.002, "{name}: {worst} off the web's scale\n{report}");
     }
 }
+
+/// A notice against the web (`toasts.css`): it arrives on `toast-in` (10 px above its slot and transparent, on `--spring`
+/// over `--dur-open`, whose opacity the browser clamps), and a dismissed one sinks 10 px on the card's `transform`
+/// transition (`--spring`) while fading over `--dur-enter` on `--ease-out`.
+pub(crate) fn toast_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| s.toasts.push("bg", "Background chat finished", crate::toasts::Kind::Ok, 0.0));
+    let id = rt.state.toasts.toasts.first().expect("the notice is queued").id.clone();
+    let key = format!("toast-{id}");
+    let arrive = shots(rt, &key, 56);
+    settle(rt);
+    let rest = rt.presented(&key).expect("the notice stands").0;
+    add("toast in y", table("toast in: y - rest", &arrive, |t| -10.0 * (1.0 - spring(t)), |s| s.y - rest[1]));
+    add("toast in opacity", table("toast in: opacity", &arrive, |t| shown(spring(t)), |s| s.opacity));
+    rt.settle_all();
+    rt.frame(FRAME);
+    let now = rt.state.wall_now();
+    rt.update(move |s, _| s.toasts.dismiss(&id, now));
+    let leave = shots(rt, &key, 21);
+    add("toast out y", table("toast out: y - rest", &leave, |t| 10.0 * spring(t), |s| s.y - rest[1]));
+    add("toast out opacity", table("toast out: opacity", &leave, |t| 1.0 - ease_out(t, 0.18), |s| s.opacity));
+    out
+}
+
+#[test]
+fn toasts_arrive_and_leave_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    rt.poll = None;
+    let checks = toast_audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        assert!(*worst <= 0.01, "{name}: {worst} off the web\n{report}");
+    }
+}
+
+/// A pane beside the chat against the web (`motion.css`'s `pane-in`/`pane-out`): it lands 16 px in from its edge and fades
+/// in on `--spring` over `--dur-spring`, and leaves 16 px back out fading over `--dur-hover` on `--ease-out`.
+pub(crate) fn pane_audit(rt: &mut Runtime<State>, open: &str, close: &str, key: &str) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    press(rt, open);
+    let arrive = shots(rt, key, 50);
+    settle(rt);
+    let rest = rt.presented(key).unwrap_or_else(|| panic!("{key} stands")).0;
+    add(&format!("{key} in x"), table(&format!("{key} in: x - rest"), &arrive, |t| 16.0 * (1.0 - spring(t)), |s| s.x - rest[0]));
+    add(&format!("{key} in opacity"), table(&format!("{key} in: opacity"), &arrive, |t| shown(spring(t)), |s| s.opacity));
+    press(rt, close);
+    let leave = shots(rt, key, 16);
+    add(&format!("{key} out x"), table(&format!("{key} out: x - rest"), &leave, |t| 16.0 * ease_out(t, 0.12), |s| s.x - rest[0]));
+    add(&format!("{key} out opacity"), table(&format!("{key} out: opacity"), &leave, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
+    out
+}
+
+#[test]
+fn panes_land_and_leave_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    let mut checks = pane_audit(&mut rt, "expand-context", "collapse-context", "context-panel");
+    checks.extend(pane_audit(&mut rt, "head-tool-terminal", "close-terminal", "file-slot-terminal"));
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        assert!(*worst <= 0.02, "{name}: {worst} off the web\n{report}");
+    }
+}
