@@ -87,16 +87,18 @@ pub(crate) fn status_row(s: &State, status: &HeaderStatus) -> El {
     // first as the header narrows, never the state word to a stub.
     let word = text(status.word.clone()).truncate().shrink_by(0.0);
     if status.asking_chip {
+        // The compact status pill is 28 high with a 16px label. This leaves its 6px inner
+        // vertical slack; ordinary header facts keep the web's separate 12/20 metrics.
         return row()
             .key("state")
-            .h(20.0)
+            .h(28.0)
             .px(8.0)
             .gap(5.0)
             .center_y()
             .fill(t.warn.alpha(0.16))
-            .radius(4.0)
+            .radius(6.0)
             .child(mark)
-            .child(word.font(TextStyle::new(12.0, 600.0).lh(20.0)).color(t.text));
+            .child(word.font(theme::label()).color(t.text));
     }
     // The run words darken one step from the idle grey, as a dropped stream's does; the rest
     // stay in the sub row's quiet ink and let the dot carry the state.
@@ -161,7 +163,7 @@ pub(crate) fn memory_chip(s: &State) -> Option<El> {
             .radius(6.0)
             .center_y()
             .fill(t.hover())
-            .child(text(words).font(theme::header_fact()).color(t.muted).truncate().min_w(0.0).shrink()),
+            .child(text(words).font(theme::subline()).color(t.muted).truncate().min_w(0.0).shrink()),
     )
 }
 
