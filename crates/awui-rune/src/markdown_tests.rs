@@ -440,3 +440,18 @@ fn mermaid_source_toggles_are_scoped_by_chat_and_turn() {
     assert_eq!(rt.elements().iter().filter(|e| !e.exiting && e.text.as_deref() == Some("flowchart LR")).count(), 0, "another chat does not inherit the source toggle");
     assert_eq!(rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref() == Some("n:A")).count(), 2, "both diagrams draw in the other chat");
 }
+
+#[test]
+fn matching_mermaid_node_moves_between_layouts_with_a_real_offset() {
+    let mut rt = runtime_at(markdown_state(&mermaid_panel(D13_FLOWCHART)), (1280.0, 800.0));
+    let before = rect_of(&rt, "n:A");
+    rt.update(|s, _tx| {
+        s.turns[0].answer = mermaid_panel("flowchart TD\n  A[Prompt] --> B[Next]\n  A --> C[Other]");
+        s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+    });
+    rt.frame(0.016);
+    let mid = rect_of(&rt, "n:A");
+    assert_ne!(before, mid, "a matching id is carried through the update");
+    rt.frame(0.4);
+    assert_ne!(mid, rect_of(&rt, "n:A"), "the mid-frame centre is not the settled centre");
+}

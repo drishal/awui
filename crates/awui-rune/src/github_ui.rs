@@ -447,7 +447,7 @@ fn tour_card(s: &State, tour: &Tour) -> El {
     }
     if let Some(kind) = tour.loading {
         let words = if kind == "rebuild" || tour.view.is_some() { "Rebuilding from the PR's current head…" } else { "Reading the PR diff…" };
-        body = body.child(row().key("tour-loading").gap(8.0).center_y().child(icon("tour-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text(words).font(theme::small()).color(t.muted)));
+        body = body.child(row().key("tour-loading").gap(8.0).center_y().child(crate::indicator::indicator(icon("tour-rays", icons::RAYS, 12.0, t.accent), rune::LoopSpec::rotation(2.6))).child(text(words).font(theme::small()).color(t.muted)));
     }
     if let Some(alert) = tour.view.as_ref().and_then(|v| v.stale_alert) {
         body = body.child(notice(t, "tour-stale", alert, t.info));
@@ -615,7 +615,7 @@ fn write_button(s: &State) -> El {
         let b = Button::new("Writing…")
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
-            .leading(icon("write-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6)))
+            .leading(crate::indicator::indicator(icon("write-rays", icons::RAYS, 12.0, t.accent), rune::LoopSpec::rotation(2.6)))
             .trailing(icon("write-stop", icons::STOP, 12.0, t.text_2))
             .on_press(|s: &mut State| s.github_draft_stop())
             .build(&s.kit)

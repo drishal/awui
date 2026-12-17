@@ -199,8 +199,9 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
                     tx.instant();
                     return;
                 }
-                tx.animated();
                 commit(s, drag.from, drag.to, &drag.shown);
+                tx.animated();
+                return;
             }
         });
         slot = slot.on_key(move |s: &mut State, key: &KeyEvent, tx: &mut rune::Tx| {
@@ -224,6 +225,7 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
             }
             commit(s, from, to as usize, &key_items);
             tx.focus(focus_id.clone(), true);
+            tx.instant();
             true
         });
     }

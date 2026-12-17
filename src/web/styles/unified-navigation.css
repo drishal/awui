@@ -298,6 +298,10 @@
   transition: none;
 }
 
+.unified-session-list > .inbox-project {
+  animation: row-in var(--dur-enter) var(--ease-out) var(--batch-delay, 0ms);
+}
+
 .unified-session-list > .inbox-project + .inbox-project {
   margin-top: 4px;
 }

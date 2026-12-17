@@ -18,6 +18,8 @@ import type { MountOptions, Mounted } from "pele/lazy";
 import { IconCopy } from "../icons.js";
 import { loadPele, MERMAID_MAX_ZOOM, mermaidNote, mermaidOptions, nextMermaidId, rejectedMermaid, rejectionOf, takeStyles, type DiagramRejection } from "../mermaid.js";
 import { CopyButton } from "./CopyButton.js";
+import { animateMermaidLayout, centresOf } from "../mermaid-motion.js";
+import { durationMs, motionOff } from "../morph.js";
 
 /** The least time between two redraws while the answer streams. */
 const REDRAW_MS = 70;
@@ -44,6 +46,7 @@ export function MermaidDiagram({ code, streaming }: { code: string; streaming: b
   const host = useRef<HTMLDivElement>(null);
   const mounted = useRef<Mounted | null>(null);
   const destroyed = useRef(false);
+  const motionDone = useRef<(() => void) | null>(null);
   // Draws run one after another, so the picture always belongs to the last text queued.
   const queue = useRef<Promise<void>>(Promise.resolve());
   const painted = useRef(0);
@@ -78,6 +81,8 @@ export function MermaidDiagram({ code, streaming }: { code: string; streaming: b
   useEffect(
     () => () => {
       destroyed.current = true;
+      motionDone.current?.();
+      motionDone.current = null;
       mounted.current?.destroy();
       mounted.current = null;
     },
@@ -105,7 +110,12 @@ export function MermaidDiagram({ code, streaming }: { code: string; streaming: b
     try {
       const instance = mounted.current;
       if (instance) {
+        const previous = el.querySelector<SVGSVGElement>("svg");
+        const before = previous ? centresOf(previous) : new Map();
         instance.update(source, options);
+        motionDone.current?.();
+        const after = el.querySelector<SVGSVGElement>("svg");
+        if (after) motionDone.current = animateMermaidLayout(after, before, centresOf(after), previous);
         syncZoom();
         return;
       }
@@ -116,6 +126,9 @@ export function MermaidDiagram({ code, streaming }: { code: string; streaming: b
       if (destroyed.current) fresh.destroy();
       else {
         mounted.current = fresh;
+        const diagram = el.querySelector<SVGSVGElement>("svg");
+        // First mount is a plain fade, never a match-by-id flight.
+        diagram?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: motionOff() ? 0 : diagram ? durationMs(diagram, "--dur-enter", 180) : 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
         syncZoom();
       }
     } catch (error) {

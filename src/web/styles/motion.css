@@ -33,7 +33,37 @@
      sidebar's ring, a card's rays, a spinner, the header's dot — so no two of them beat against each
      other. Slow enough to read as breathing, never a spinner's flicker. */
   --dur-pulse: 2.6s;
+  /* Persistent indicators sample at this cadence, on both surfaces (`theme::INDICATOR_FPS`). */
+  --indicator-fps: 30fps;
+  --indicator-step: calc(1s / 30);
+  /* Task completion: a 180 ms check stroke and a 220 ms eased-out line sweep. */
+  --dur-check-draw: 0.18s;
+  --dur-completion: 0.22s;
 }
+
+@keyframes task-strike {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.task-strike {
+  position: absolute;
+  inset: 50% 0 auto 0;
+  height: 1px;
+  background: var(--muted-text);
+  transform-origin: left;
+  pointer-events: none;
+  animation: task-strike var(--dur-completion) var(--ease-out) both;
+}
+
+:is(.stack-text, .todo-card-text).is-finishing {
+  position: relative;
+  color: var(--text-2);
+  text-decoration: none;
+  animation: task-dim var(--dur-hover) var(--ease-out) var(--dur-completion) forwards;
+}
+
+@keyframes task-dim { to { color: var(--muted-text); } }
 
 /* The pops unfurl from the side they open on: a clip uncovers them from their anchor while they settle a few
    pixels, as a tool card unfurls. Never a scale: while a scale animates, the browser draws the text once and
@@ -847,7 +877,7 @@
 
 .check-draw path {
   stroke-dasharray: 1 2;
-  animation: check-draw 0.36s var(--ease-out) 0.08s backwards;
+  animation: check-draw var(--dur-check-draw) var(--ease-out) backwards;
 }
 
 /* A status word that swapped in place (StatusWord.tsx) comes in from a 2px blur. It starts at 0.4 opacity, not 0, so the

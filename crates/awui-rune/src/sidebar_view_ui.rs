@@ -229,6 +229,9 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     }
     let housing = col().key(format!("slot-{index}")).w_full().h(row_height(s)).child(if unified { unified_sidebar::travelling(s, line, index) } else { line });
     housing
+    // Group command's arrival budget follows the same four 20ms steps as the web, not a streamed
+    // status/listing update. A preview update never conceals newly enabled interactive sessions.
+    .enter_delay(if s.reduced { 0.0 } else {         s.nav.grouped_index(position, unified_sidebar::grouped(s), s.now) })
 }
 
 pub fn project_head(s: &State, id: &str, count: usize, current: bool) -> El {

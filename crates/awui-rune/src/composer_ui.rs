@@ -513,7 +513,7 @@ fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
         icon("jobs-mark", icons::AGENTS, 13.0, t.muted)
     } else {
         let rays = icon("jobs-mark", icons::RAYS, 12.0, t.accent);
-        if s.reduced { rays } else { rays.looping(rune::LoopSpec::rotation(2.6)) }
+        if s.reduced { rays } else { crate::indicator::indicator(rays, rune::LoopSpec::rotation(2.6)) }
     };
     row()
         .key("jobs-row")
@@ -671,15 +671,15 @@ fn background_card(s: &State, jobs: &[awui_view::jobs::JobView]) -> El {
 
 /// One todo row's mark (`TodoTree.tsx`'s `TodoIcon`): a check when done; while the chat works an
 /// in-progress task turns, and at rest it wears the clock — started, not running now.
-fn todo_mark(s: &State, status: &str) -> El {
+fn todo_mark(s: &crate::State, status: &str, text: &str, index: usize) -> El {
     let t = &s.theme;
     let slot = |child: El| el().key("todo-icon").size(18.0, 18.0).center().child(child);
     if awui_view::todo_tree::is_done(status) {
-        slot(icon("todo-check", icons::CHECK, 13.0, t.ok))
+        slot(crate::completion::check(index, text, status, 13.0, t.ok))
     } else if awui_view::todo_tree::is_active(status) {
         if s.working {
             let rays = icon("todo-running", icons::RAYS, 12.0, t.accent);
-            slot(if s.reduced { rays } else { rays.looping(rune::LoopSpec::rotation(2.6)) })
+            slot(if s.reduced { rays } else { crate::indicator::indicator(rays, rune::LoopSpec::rotation(2.6)) })
         } else {
             slot(icon("todo-stalled", icons::CLOCK, 13.0, t.muted))
         }
@@ -700,7 +700,7 @@ fn todo_job_chip(s: &State, job: &awui_view::jobs::ChatJob) -> El {
         other => (other, t.muted, icons::X),
     };
     let mark = icon("todo-job-glyph", glyph, 10.0, ink);
-    let mark = if job.status() == "running" && !s.reduced { mark.looping(rune::LoopSpec::rotation(2.6)) } else { mark };
+    let mark = if job.status() == "running" && !s.reduced { crate::indicator::indicator(mark, rune::LoopSpec::rotation(2.6)) } else { mark };
     row()
         .key(format!("todo-job-{}", job.id()))
         .gap(4.0)
@@ -769,8 +769,8 @@ fn todos_card(s: &State) -> El {
                 .min_h(26.0)
                 .gap(6.0)
                 .center_y()
-                .child(todo_mark(s, &item.status))
-                .child(text(item.text.clone()).key(format!("todo-text-{index}")).font(font).color(ink).truncate().grow(1.0).min_w(0.0));
+                .child(todo_mark(s, &item.status, &item.text, index))
+                .child(crate::completion::label(index, &item.text, &item.text, &item.status, font, if finished { t.muted } else { ink }, t.muted));
             for chip in job_row(&item.text) {
                 r = r.child(chip);
             }
@@ -1491,7 +1491,7 @@ fn send_button(s: &State) -> El {
             return btn
                 .fill(t.hover())
                 .hover(t.hover())
-                .child(icon("sending", icons::RAYS, 14.0, t.muted).looping(rune::LoopSpec::rotation(2.6)));
+                .child(crate::indicator::indicator(icon("sending", icons::RAYS, 14.0, t.muted), rune::LoopSpec::rotation(2.6)));
         }
         let b = btn
             .fill(t.danger.alpha(0.30))
