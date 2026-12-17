@@ -93,6 +93,9 @@ fn the_agent_list_moves_rows_names_its_default_and_keeps_one_agent_on() {
     rt.click("agent-claude-grip");
     rt.key(rune::KeyEvent { key: rune::Key::Up, mods: rune::Mods::default() });
     rt.frame(0.0);
+    let presented = rt.presented("agent-claude-row").expect("moved row painted").0;
+    let laid = rt.elements().iter().find(|e| e.key.as_deref() == Some("agent-claude-row")).unwrap().rect;
+    assert!((presented[1] - laid[1]).abs() < 0.01, "a keyboard reorder is already in its new slot: {presented:?} vs {laid:?}");
     let draft = rt.state.settings.draft.as_ref().unwrap();
     let ids: Vec<String> = draft.view().harnesses.iter().map(|row| row.id.clone()).collect();
     assert_eq!(&ids[..3], ["pi", "claude", "omp"]);

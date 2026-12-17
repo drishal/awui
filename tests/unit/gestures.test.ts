@@ -1,7 +1,7 @@
 // Phones' gestures, the deciding part: which swipe opens or closes the
 // drawer, how far a sheet is dragged to close, and what counts as a long press.
 import { describe, expect, it } from "vitest";
-import { dragCloses, EDGE_PX, lockAxis, LONG_PRESS_MS, pressIntent, ROW_ACTION_PX, rowRelease, rowSwipe, SHEET_CLOSE_PX, SWIPE_PX, swipeIntent, TOAST_SWIPE_PX, toastSwipe } from "../../src/web/gestures.js";
+import { dragCloses, EDGE_PX, lockAxis, LONG_PRESS_MS, pressIntent, ROW_ACTION_PX, rowRelease, rowSwipe, damped, releaseIntent, releasePhase, SHEET_CLOSE_PX, SWIPE_PX, swipeIntent, TOAST_SWIPE_PX, toastSwipe } from "../../src/web/gestures.js";
 
 describe("gestures", () => {
   it("opens the drawer only from the left edge, and closes it with a swipe left", () => {
@@ -36,6 +36,36 @@ describe("gestures", () => {
     expect(toastSwipe(TOAST_SWIPE_PX + 10, 0)).toBe("dismiss");
     expect(toastSwipe(-(TOAST_SWIPE_PX - 1), 0)).toBe("back");
     expect(toastSwipe(-TOAST_SWIPE_PX, TOAST_SWIPE_PX * 2)).toBe("back");
+  });
+
+  it("uses the last 80 ms of motion, not the whole drag's average", () => {
+    const samples = [
+      { dx: 0, dy: 0, at: 100 },
+      { dx: 20, dy: 1, at: 120 },
+      { dx: 80, dy: 3, at: 160 },
+    ];
+    expect(releaseIntent(samples, 64)).toEqual({ action: "dismiss", dx: 80, vx: 1.3333333333333333, vy: 0.05 });
+    expect(releaseIntent([...samples.slice(0, 2), { dx: 100, dy: 3, at: 200 }], 64)).toMatchObject({ action: "dismiss", vx: 1 });
+    expect(releaseIntent([...samples.slice(0, 2), { dx: 7, dy: 0, at: 170 }], 64)).toMatchObject({ action: "back", dx: 7 });
+  });
+
+  it("honours pointercancel and a reversal before release", () => {
+    const samples = [{ dx: 92, dy: 4, at: 0 }, { dx: -15, dy: 2, at: 70 }];
+    expect(releaseIntent(samples, 64, true)).toEqual({ action: "back", dx: -15, vx: 0, vy: 0 });
+    expect(releaseIntent([{ dx: 92, dy: 4, at: 0 }, { dx: 15, dy: 2, at: 70 }], 90)).toMatchObject({ action: "back" });
+    expect(releaseIntent([{ dx: 120, dy: 4, at: 0 }, { dx: 15, dy: -2, at: 200 }], 90)).toMatchObject({ action: "back" });
+  });
+
+  it("returns clipped out-of-bounds travel instead of inventing more movement", () => {
+    expect(damped(-100)).toBe(-24);
+    expect(damped(0)).toBe(0);
+    expect(damped(400)).toBe(24);
+  });
+
+  it("recognises a completed entry even though it started while the sheet mounted", () => {
+    expect(releasePhase("entered", false)).toBe(true);
+    expect(releasePhase("opening", false)).toBe(false);
+    expect(releasePhase("entered", true)).toBe(false);
   });
 
   describe("rowSwipe", () => {
