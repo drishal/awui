@@ -1015,7 +1015,7 @@ impl State {
         let (tx, rx) = std::sync::mpsc::channel();
         self.start_rx = Some(rx);
         std::thread::spawn(move || {
-            let send_body = crate::composer_send::body_for(&draft, crate::composer_send::SendMode::Normal, &prepared_images, &attachment_ids, false);
+            let send_body = crate::composer_send::body_for(&draft, "normal", &prepared_images, &attachment_ids, false);
             let result = client.create_chat_with_body(&workspace.path, &choices, &send_body).map(|chat| (chat.chat_id, None)).map_err(|error| (serde_json::to_value(error.chat).ok().filter(|value| !value.is_null()), error.error.to_string()));
             let _ = tx.send(StartReply::Created { base, result });
         });

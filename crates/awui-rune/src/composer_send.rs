@@ -37,7 +37,7 @@ pub struct ParkedPaste {
 pub struct Attempt {
     pub key: String,
     pub text: String,
-    pub mode: SendMode,
+    pub mode: &'static str,
     pub image_ids: Vec<f64>,
     /// The data of every image in the attempt, compared by reference equality on the web; here we
     /// hash the (id, len) pair because preparing an image is deterministic per id.
@@ -141,7 +141,7 @@ fn push_slice(out: &mut String, text: &str, from: i64, to: i64) {
 }
 
 /// Pick a fresh idempotency key, or keep the prior one when nothing differs. Returns the key to send.
-pub fn attempt_key(previous: Option<&Attempt>, text: &str, mode: SendMode, images: &[PendingImage], attachments: &[String], compact_first: bool, fresh: &str) -> String {
+pub fn attempt_key(previous: Option<&Attempt>, text: &str, mode: &'static str, images: &[PendingImage], attachments: &[String], compact_first: bool, fresh: &str) -> String {
     let image_ids: Vec<f64> = images.iter().map(|p| p.id).collect();
     match previous {
         Some(a) if a.text == text && a.mode == mode && a.image_ids == image_ids && a.attachments == *attachments && a.compact_first == compact_first => a.key.clone(),
@@ -159,8 +159,8 @@ pub fn attachments_of(pastes: &[ParkedPaste]) -> Vec<String> {
 }
 
 /// `Session::send_with` body for this send, borrowing the staged images and attachments.
-pub fn body_for<'a>(text: &'a str, mode: SendMode, images: &'a [awui_api::endpoints::OutgoingImage], attachments: &'a [String], compact_first: bool) -> awui_api::endpoints::SendBody<'a> {
-    awui_api::endpoints::SendBody { text, mode: mode.as_str(), images, attachments, compact_first }
+pub fn body_for<'a>(text: &'a str, mode: &'a str, images: &'a [awui_api::endpoints::OutgoingImage], attachments: &'a [String], compact_first: bool) -> awui_api::endpoints::SendBody<'a> {
+    awui_api::endpoints::SendBody { text, mode, images, attachments, compact_first }
 }
 
 /// Build a pending image from raw bytes we loaded from disk or the clipboard PNG. Returns the
@@ -253,15 +253,15 @@ mod tests {
 
     #[test]
     fn attempt_keys_reused_only_when_everything_matches() {
-        let prior = Attempt { key: "k1".into(), text: "hi".into(), mode: SendMode::Normal, image_ids: vec![], attachments: vec![], compact_first: false };
-        // Same text/mode → same key.
-        assert_eq!(attempt_key(Some(&prior), "hi", SendMode::Normal, &[], &[], false, "fresh"), "k1");
-        // Different mode → new key.
-        assert_eq!(attempt_key(Some(&prior), "hi", SendMode::Steer, &[], &[], false, "fresh"), "fresh");
-        // Different text → new key.
-        assert_eq!(attempt_key(Some(&prior), "hi!", SendMode::Normal, &[], &[], false, "fresh"), "fresh");
-        // No prior → always fresh.
-        assert_eq!(attempt_key(None, "hi", SendMode::Normal, &[], &[], false, "fresh"), "fresh");
+        let stopped = Attempt { key: "k1".into(), text: "hi".into(), mode: "stopAndSend", image_ids: vec![], attachments: vec![], compact_first: false };
+        // The server-owned stop-and-send retry keeps the exact mode across a failed acceptance.
+        assert_eq!(attempt_key(Some(&stopped), "hi", "stopAndSend", &[], &[], false, "fresh"), "k1");
+        // Different mode → new key, including switching to or from the stopped run.
+        assert_eq!(attempt_key(Some(&stopped), "hi", "steer", &[], &[], false, "fresh"), "fresh");
+        assert_eq!(attempt_key(None, "hi", "normal", &[], &[], false, "fresh"), "fresh");
+        let prior = Attempt { mode: "normal", ..stopped };
+        assert_eq!(attempt_key(Some(&prior), "hi", "normal", &[], &[], false, "fresh"), "k1");
+        assert_eq!(attempt_key(Some(&prior), "hi!", "normal", &[], &[], false, "fresh"), "fresh");
     }
 
     #[test]

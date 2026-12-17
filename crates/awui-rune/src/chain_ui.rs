@@ -258,7 +258,7 @@ mod tests {
         std::thread::spawn(move || {
             while let Ok((mut socket, _)) = listener.accept() {
                 let body = read_request(&mut socket);
-                if body.starts_with("PUT /api/chats/chat-1/chain") {
+                if body.starts_with("PUT /api/chats/chat-1/chain") || body.starts_with("POST /api/chats/chat-1/messages") {
                     let _ = tx.send(body.clone());
                 }
                 let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
@@ -352,6 +352,20 @@ mod tests {
         let handoff = put_body(&rx);
         assert!(handoff["steps"].as_array().expect("steps").iter().any(|step| step["kind"] == "handoff" && step["harness"] == "fake-b"), "{handoff}");
         assert_eq!(rt.state.composer.last_handoff.as_deref(), Some("fake-b"));
+    }
+
+    #[test]
+    fn stop_and_send_uses_the_servers_one_send_transition() {
+        let (base, rx) = serve_chain();
+        let mut s = chain_state(&base);
+        s.composer.send_menu = true;
+        s.draft = rune::TextEdit::new("stop here and take this");
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click("send-action-stop-send");
+        let body = rx.recv_timeout(std::time::Duration::from_secs(3)).expect("send message");
+        assert!(body.ends_with(r#"{"text":"stop here and take this","mode":"stopAndSend"}"#), "{body}");
+        assert!(rt.state.draft.text.is_empty());
     }
 
     #[test]

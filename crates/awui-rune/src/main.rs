@@ -2606,8 +2606,8 @@ impl State {
         composer_send::effective_followup(self.followup_mode.as_ref(), self.supports_steer(), self.supports_follow_up())
     }
 
-    /// Send the draft with the given mode. Driven by the three buttons (and Enter, which is Normal
-    /// or Steer on the image-only path, mirroring `Composer.tsx:781`).
+    /// Send through the primary action, a caret override or Enter, which resolves Steer/Queue while
+    /// the harness is settling. The shared wire send preserves attachments and idempotent retries.
     pub(crate) fn send_mode(&mut self, mode: crate::composer_send::SendMode, tx: &mut rune::Tx) {
         if self.composer.sending { return; }
         if remote_ui::open_remote(self).is_some_and(|remote| remote.read_only) {
@@ -2626,6 +2626,21 @@ impl State {
             self.toasts.push("send-unsupported", "This harness has no follow-up queue", toasts::Kind::Danger, now);
             return;
         }
+        self.send_wire_mode(mode.as_str(), tx);
+    }
+
+    /// This one menu action goes through the same send body as the other modes. Stopping and the
+    /// next prompt are the server's one transition; calling Session::stop here would lose a race.
+    pub(crate) fn send_stop_and_send(&mut self, tx: &mut rune::Tx) {
+        self.send_wire_mode("stopAndSend", tx);
+    }
+
+    fn send_wire_mode(&mut self, mode: &'static str, tx: &mut rune::Tx) {
+        if self.composer.sending { return; }
+        if remote_ui::open_remote(self).is_some_and(|remote| remote.read_only) {
+            self.toasts.push("remote-read-only", "The linked chat is read only", toasts::Kind::Warn, self.now);
+            return;
+        }
         // The web's submit: only the visible prose decides the prompt; image tokens aren't content.
         let value = crate::composer_send::image_only_text(&self.draft.text, &self.composer.refs);
         // But the text the server receives is the draft verbatim (with its `[Image #N]` placeholders).
@@ -2633,9 +2648,9 @@ impl State {
         if value.is_empty() || self.draft.text.len() > crate::composer_send::MAX_MESSAGE_CHARS {
             return;
         }
-        // /side stays a special-case chat command, handled by ui::send. The mode segments never
-        // trigger it (they are about the in-flight run only).
-        if matches!(mode, crate::composer_send::SendMode::Normal) {
+        // Only a normal Enter interprets slash commands. A steer, queued follow-up or stop-and-send
+        // carries its text through the mode chosen for the active run, never as a command.
+        if mode == "normal" {
             if awui_view::chat_actions::side_command(&raw).is_some() {
                 crate::ui::send(self, tx);
                 return;
@@ -5997,6 +6012,7 @@ fn main() {
                 s.draft.focused = true;
             }),
             ("composer-send-menu", |s| {
+                s.set_scheme(false);
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.working = true;
                 s.fixture_steer = true;
@@ -6005,6 +6021,7 @@ fn main() {
                 s.draft.focused = true;
             }),
             ("composer-handoff-menu", |s| {
+                s.set_scheme(false);
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.working = true;
                 s.fixture_steer = true;
@@ -6517,6 +6534,7 @@ fn main() {
                 s.settings.draft = Some(settings_ui::sample_draft());
                 s.settings.reseed();
                 s.settings.section = 1;
+                s.scene_scroll = Some("followup-1".into());
             }),
             ("usage", |s| s.open_usage()),
             ("dashboard", |s| { s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); crate::dashboard_ui::sample(s); crate::dashboard_ui::open(s); crate::dashboard_ui::sample(s); s.dashboard.open = true; }),
