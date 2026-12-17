@@ -5756,6 +5756,14 @@ fn main() {
             ("tabs", |st| scene_tabs(st, false)),
             ("tabs-overflow", |st| scene_tabs(st, true)),
             ("tabs-live", scene_tabs_live),
+            ("tabs-first", |s| {
+                s.show_start();
+            }),
+            ("tabs-hover", |s| {
+                crate::scene_tabs(s, false);
+                s.tab_controls.hover_tab = Some(0);
+                s.tab_controls.action = Some(s.tab_lifecycle.state.tabs[0].key.clone());
+            }),
             ("tabs-drag", scene_tabs_drag),
             ("tabs-base16", |s| {
                 scene_tabs(s, false);

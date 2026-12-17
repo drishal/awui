@@ -701,11 +701,9 @@ fn centre(s: &State, layer: &mut Vec<El>) -> El {
     let starting = s.session.is_none() && s.opening.is_none() && s.messages.is_empty() && s.turns.is_empty() && !s.room_ui.view;
     let mut column = col().key("centre").grow(1.0).h_full().min_w(0.0).items_center()
         .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| crate::code_ui::record_main_width(s, width));
-    // A new tab opens the start screen over the chats already open: their strip stays so
-    // the person can go back to one, as the web keeps its tabs.
-    if !starting || !s.tabs.is_empty() {
-        column = column.child(tab_strip(s));
-    }
+    // The web always shows one first tab on desktop. There is no blank toolbar above a start,
+    // even before the first draft or live chat opens.
+    if !starting || !s.tabs.is_empty() { column = column.child(tab_strip(s)); }
     if starting {
         return column.child(chat_header(s)).child(crate::start_ui::view(s, layer));
     }

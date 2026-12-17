@@ -157,6 +157,7 @@ impl State {
 }
 
 pub fn strip(s: &State) -> El {
+    if s.tab_lifecycle.state.tabs.is_empty() { return col().key("tab-strip-empty"); }
     let t = &s.theme;
     let tabs = &s.tab_lifecycle.state.tabs;
     let available = rune::memo::layout_with("tab-strip-wrap", |r| r[2]).unwrap_or(0.0);
@@ -563,6 +564,32 @@ mod native_interaction_tests {
             "chatId": native, "sessionId": native,             "harnessId": "fake", "title":native, "status":"running",
             "workspace": {"id":"ws", "name":"local", "path":"/tmp/demo"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
         }))
+    }
+
+    #[test]
+    fn an_untouched_start_has_no_strip_and_a_retained_draft_becomes_one_tab() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.tab_lifecycle.new_draft("fake", "/tmp/demo");
+        s.sync_tab_projection();
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        for _ in 0..3 { rt.frame(0.0); }
+        assert_eq!(rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count(), 1, "a draft is a tab, not an empty strip");
+        rt.update(|s, _tx| s.adopt_native_session(fixture("fake:only")));
+        for _ in 0..3 { rt.frame(0.0); }
+        assert_eq!(rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count(), 1, "a live session keeps the same tab slot");
+        assert_eq!(rt.state.tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_new_start_tab_is_drawn_once_without_an_empty_toolbar() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.show_start();
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        for _ in 0..3 { rt.frame(0.0); }
+        assert_eq!(rt.elements().iter().filter(|e| e.role == "tab" && !e.exiting).count(), 1);
+        assert!(rt.state.is_draft_tab(rt.state.active_tab));
     }
 
     #[test]
