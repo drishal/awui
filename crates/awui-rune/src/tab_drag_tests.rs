@@ -79,6 +79,10 @@ fn a_drag_reorders_steps_aside_and_saves_without_activating() {
     let stepped = centre(presented(&rt, "tab-2")).0;
     assert!((stepped - (centre(c).0 - 220.0)).abs() < 1.0, "c stepped aside one dragged width on the spring: {stepped} vs {}", centre(c).0 - 220.0);
     let pose = rt.presented_pose("tab-1").expect("lifted pose");
+    let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-active-line") && !e.exiting).expect("the shared underline").rect;
+    assert!((line[0] + line[2] / 2.0 - lifted).abs() < 0.5, "the underline follows the lifted tab not the stale slot: {line:?}");
+    let line_drawn = rt.presented("tab-active-line").expect("the line is visible above the lifted face").0;
+    assert_eq!(line_drawn[3], 2.0, "the pressed tab never hides its 2px active underline");
     assert!(pose.scale() > 1.01, "the lifted tab is 1.02x (got {})", pose.scale());
     assert!(!pose.shadows().is_empty(), "the lifted tab carries the float shadow");
 
