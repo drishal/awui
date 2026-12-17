@@ -38,17 +38,46 @@ fn actions(s: &State) -> Vec<(String, String, &'static str, bool, Action)> {
     rows
 }
 
+const RUNNING_HANDOFFS: &str = "running-handoffs";
+
+/// The menu’s own close also folds rather than switching a flat child list on or off.
+fn close(s: &mut State, tx: &mut rune::Tx) {
+    if s.composer.then_menu { crate::fold_give::start(s, RUNNING_HANDOFFS, false, tx); }
+    s.close_pops();
+}
+
+fn toggle_then(s: &mut State, tx: &mut rune::Tx) {
+    let open = !s.composer.then_menu;
+    s.composer.then_menu = open;
+    s.composer.send_menu_index = if open { 3 } else { 2 };
+    crate::fold_give::start(s, RUNNING_HANDOFFS, open, tx);
+}
+
 /// A keyboard Enter must do exactly what the corresponding pointer press does.
 pub fn activate(s: &mut State, tx: &mut rune::Tx) {
     let Some((_, _, _, enabled, action)) = actions(s).get(s.composer.send_menu_index).cloned() else { return; };
     if !enabled { return; }
     match action {
-        Action::Send(mode) => { s.send_mode(mode, tx); s.close_pops(); }
-        Action::Handoffs => { s.composer.then_menu = !s.composer.then_menu; s.composer.send_menu_index = 3; }
-        Action::Then => { crate::chain_ui::add_then(s); s.close_pops(); }
-        Action::Handoff(id) => { crate::chain_ui::add_handoff(s, &id); s.close_pops(); }
-        Action::StopAndSend => { s.send_stop_and_send(tx); s.close_pops(); }
+        Action::Send(mode) => { s.send_mode(mode, tx); close(s, tx); }
+        Action::Handoffs => toggle_then(s, tx),
+        Action::Then => { crate::chain_ui::add_then(s); close(s, tx); }
+        Action::Handoff(id) => { crate::chain_ui::add_handoff(s, &id); close(s, tx); }
+        Action::StopAndSend => { s.send_stop_and_send(tx); close(s, tx); }
     }
+}
+
+/// One roving-key table for both the parent list and its nested hand-off children.
+fn key_navigation(s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    let last = actions(s).len().saturating_sub(1);
+    match key.key {
+        rune::Key::Down => { s.composer.send_menu_index = (s.composer.send_menu_index + 1).min(last); }
+        rune::Key::Up => { s.composer.send_menu_index = s.composer.send_menu_index.saturating_sub(1); }
+        rune::Key::Home => { s.composer.send_menu_index = 0; }
+        rune::Key::End => { s.composer.send_menu_index = last; }
+        rune::Key::Enter => activate(s, tx),
+        _ => return false,
+    }
+    true
 }
 
 /// One menu surface at a time, both stacked on the caret as the web's hand-off submenu is.
@@ -60,54 +89,83 @@ fn surface(s: &State, key: &str, anchor: &str) -> El {
         .shadow(16.0, 28.0, s.theme.bg.alpha(0.55))
         .focus_group()
         .on_escape(|s: &mut State, tx: &mut rune::Tx| {
-            if s.composer.then_menu { s.composer.then_menu = false; s.composer.send_menu_index = 2; }
-            else { s.close_pops(); }
-            tx.return_focus(if s.composer.send_menu { "send-action-then" } else { "seg-send-more" }, true);
-        })
-        .on_key(|s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| {
-            let last = actions(s).len().saturating_sub(1);
-            match key.key {
-                rune::Key::Down => { s.composer.send_menu_index = (s.composer.send_menu_index + 1).min(last); }
-                rune::Key::Up => { s.composer.send_menu_index = s.composer.send_menu_index.saturating_sub(1); }
-                rune::Key::Home => { s.composer.send_menu_index = 0; }
-                rune::Key::End => { s.composer.send_menu_index = last; }
-                rune::Key::Enter => activate(s, tx),
-                _ => return false,
+            if s.composer.then_menu {
+                toggle_then(s, tx);
+                s.composer.send_menu = true;
+                tx.return_focus("send-action-then", true);
+            } else {
+                close(s, tx);
+                tx.return_focus("seg-send-more", true);
             }
-            true
         })
+        .on_key(key_navigation)
 }
 
 pub fn menu(s: &State, layer: &mut Vec<El>) {
     let t = &s.theme;
     let actions = actions(s);
     let mut m = surface(s, "running-send-menu", "composer-card");
+    let mut children = Vec::new();
+    let mut subheader = false;
     for (index, (key, label, note, enabled, action)) in actions.iter().cloned().enumerate() {
         let selected = index == s.composer.send_menu_index;
         let next_action = action.clone();
-        let row = item_tx(t, key, &label, note, false, enabled, move |s: &mut State, tx: &mut rune::Tx| {
+        let row = item_tx(t, key.clone(), &label, note, false, enabled, move |s: &mut State, tx: &mut rune::Tx| {
             if !enabled { return; }
             match &next_action {
-                Action::Send(mode) => { s.send_mode(*mode, tx); s.close_pops(); }
-                Action::Handoffs => { s.composer.then_menu = !s.composer.then_menu; s.composer.send_menu_index = 3; }
-                Action::Then => { crate::chain_ui::add_then(s); s.close_pops(); }
-                Action::Handoff(id) => { crate::chain_ui::add_handoff(s, &id); s.close_pops(); }
-                Action::StopAndSend => { s.send_stop_and_send(tx); s.close_pops(); }
+                Action::Send(mode) => { s.send_mode(*mode, tx); close(s, tx); }
+                Action::Handoffs => toggle_then(s, tx),
+                Action::Then => { crate::chain_ui::add_then(s); close(s, tx); }
+                Action::Handoff(id) => { crate::chain_ui::add_handoff(s, id); close(s, tx); }
+                Action::StopAndSend => { s.send_stop_and_send(tx); close(s, tx); }
             }
         }).focus_selected(selected);
         let row = if let Action::Handoffs = &action {
-            row.child(crate::ui::icon("then-arrow", icons::CHEVRON_RIGHT, 13.0, t.muted))
+            row.child(crate::ui::icon("then-arrow", icons::CHEVRON_RIGHT, 13.0, t.muted)
+                .rotate(if s.composer.then_menu { crate::fold_give::turn(s, RUNNING_HANDOFFS).map_or(std::f32::consts::FRAC_PI_2, |share| crate::fold_give::angle(0.0, std::f32::consts::FRAC_PI_2, share)) } else { 0.0 })
+                .rotate_motion(theme::FOLD_TURN))
         } else { row };
-        let row = if matches!(action, Action::Handoffs) && !s.composer.then_menu {
-            col().child(row).child(rune::row().key("then-note").w_full().px(10.0).pb(4.0)
-                .child(text("After the run, even with the page closed").font(theme::label()).color(t.muted)))
+        if matches!(action, Action::Handoffs) && !s.composer.then_menu {
+            m = m.child(col().child(row).child(rune::row().key("then-note").w_full().px(10.0).pb(4.0)
+                .child(text("After the run, even with the page closed").font(theme::label()).color(t.muted))));
+        } else if matches!(action, Action::Handoffs) && s.composer.then_menu {
+            m = m.child(row);
+            subheader = true;
         } else if matches!(action, Action::Then) {
-            // The submenu's complete explanation belongs to the send following Then. Its wrapper
-            // carries the sidebar's own inset; the label and helper share one left text edge.
-            col().child(row).child(rune::row().key("then-note").w_full().px(10.0).pb(4.0)
-                .child(text("After the run, even with the page closed, hand off to…").font(theme::label()).color(t.muted)))
-        } else { col().child(row) };
-        m = m.child(row);
+            children.push(col().key(format!("nested-{key}")).child(row)
+                .child(rune::row().key("after-run-note").w_full()
+                    .child(text("After the run, even with the page closed, hand off to…").font(theme::label()).color(t.muted))));
+        } else if matches!(action, Action::Handoff(_)) {
+            children.push(col().key(format!("nested-{key}")).child(row));
+        } else {
+            m = m.child(row);
+        }
+    }
+    let shown = s.composer.then_menu || crate::fold_give::shutting(s, RUNNING_HANDOFFS);
+    if shown {
+        let inner_key = RUNNING_HANDOFFS.to_string();
+        let mut nested = col().key("then-children").role("menu").label("Then hand off to").w_full().px(12.0).pt(6.0).pb(6.0)
+            .focus_group()
+            .on_escape(|s: &mut State, tx: &mut rune::Tx| {
+                // Closing only the child returns to Then without closing its parent menu.
+                toggle_then(s, tx);
+                s.composer.send_menu = true;
+                tx.return_focus("send-action-then", true);
+            })
+            .on_key(key_navigation)
+            .fill(s.theme.card()).border(1.0, t.hairline()).radius(8.0);
+        if subheader {
+            nested = nested.child(col().key("after-run-note").w_full().pb(4.0)
+                .child(text("After the run, even with the page closed, hand off to…").font(theme::label()).color(t.muted)));
+        }
+        for child in children { nested = nested.child(child); }
+        let inner = if s.composer.then_menu { nested } else { nested.inert() };
+        let inner = crate::fold_give::measured(inner, &inner_key);
+        let body = col().key("then-children-body").w_full()
+            .h(crate::fold_give::height(s, RUNNING_HANDOFFS).unwrap_or(if s.composer.then_menu { f32::NAN } else { 0.0 }))
+            .fold_glide(crate::fold_give::spring(s, s.composer.then_menu)).clip_rounded(8.0)
+            .child(inner);
+        m = m.child(body);
     }
     layer.push(anchored(menu_up(m), "composer-card", Side::Top, Align::End, 6.0, true));
 }

@@ -339,7 +339,8 @@ mod tests {
         let mut s = chain_state(&base);
         s.composer.send_menu = true;
         s.draft = rune::TextEdit::new("hand this message over once this run is finished");
-        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        let rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        let mut rt = crate::fold_give::stepped(rt);
         rt.frame(0.0);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("running-send-menu")));
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("send-action-steer")));
@@ -347,6 +348,23 @@ mod tests {
         rt.click("send-action-then");
         rt.frame(0.0);
         assert!(rt.state.composer.then_menu);
+        for _ in 0..30 { rt.frame(1.0 / 60.0); }
+        let panel = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("then-children")).expect("nested hand-off panel");
+        assert_eq!(panel.radius, 8.0);
+        assert!(panel.fill.a > 0.0 && panel.border_color.is_some_and(|c| c.a > 0.0), "children are nested in a bordered panel, not flattened rows");
+        let parent = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("running-send-menu")).expect("outer menu");
+        assert!(panel.rect[0] - parent.rect[0] >= 6.0, "panel honors the outer inset: {panel:?}");
+        assert!(parent.rect[0] + parent.rect[2] - (panel.rect[0] + panel.rect[2]) >= 6.0, "panel keeps a right inset too");
+        let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-action-chain")).expect("after-run row");
+        let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("after-run-note")).expect("after-run helper");
+        assert_eq!(title.rect[0], note.rect[0], "sub-hint shares the after-run row’s label edge");
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        for _ in 0..40 { rt.frame(1.0 / 60.0); }
+        assert!(!rt.state.composer.then_menu);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("send-action-then")));
+        assert!(rt.state.composer.send_menu, "closing only the nested hand-off leaves the caret menu open");
+        rt.click("send-action-then");
+        for _ in 0..30 { rt.frame(1.0 / 60.0); }
         rt.click("send-handoff-fake-b");
         rt.frame(0.0);
         let handoff = put_body(&rx);
