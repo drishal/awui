@@ -47,7 +47,7 @@ async fn explicit_accept_creates_one_routine_enabled_and_decline_creates_none(){
 async fn edit_uses_the_answered_prompt_and_another_bot_refuses_ownership(){
     let app=Arc::new(start().await);let token=token(app.as_ref());
     let pending=proposed(app.clone(),token,json!({"name":"Morning check","prompt":"Check the open PRs and report.","schedule":{"kind":"interval","minutes":1440},"botId":"missing-not-used","waitMs":300_000})).await;
-    let card=wait_card(app.as_ref()).await;let outcome=respond(app.clone(),card,json!({"kind":"select","value":"Edit"})).await;let edit=app.parent.pending_requests().into_iter().find(|request|request["id"].as_str().is_some_and(|id|id.ends_with("-edit"))).unwrap();assert_eq!(edit["message"],"Check the open PRs and report.");
+    let card=wait_card(app.as_ref()).await;respond(app.clone(),card,json!({"kind":"select","value":"Edit"})).await;let edit=app.parent.pending_requests().into_iter().find(|request|request["id"].as_str().is_some_and(|id|id.ends_with("-edit"))).unwrap();assert_eq!(edit["message"],"Check the open PRs and report.");
     let outcome=respond(app.clone(),edit,json!({"kind":"input","value":"Check the tests instead."})).await;assert_eq!(outcome["outcome"],"Added, switched off","{outcome}");
     let(_,answer)=pending.await.unwrap();assert_eq!(answer["data"]["enabled"],false);assert!(routines(app.as_ref()).to_string().contains("Check the tests instead."));
     let(_,foreign)=request(app.as_ref(),"POST","/api/orchestration/call",Some(json!({"tool":"routine_propose","args":{"name":"Nope","prompt":"safe","schedule":{"kind":"interval","minutes":1440},"botId":"not-mine"}})),None).await;let _=foreign;

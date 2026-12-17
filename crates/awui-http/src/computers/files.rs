@@ -4,7 +4,7 @@
 
 use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
@@ -24,8 +24,6 @@ pub(crate) struct WritePace {
 }
 impl Default for WritePace { fn default() -> Self { Self { calls: Arc::new(Mutex::new(HashMap::new())), clock: Arc::new(now_ms) } } }
 impl WritePace {
-    #[cfg(test)]
-    pub(crate) fn with_clock(clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self { Self { calls: Default::default(), clock } }
     fn take(&self, caller: &str) -> Result<(), LinkError> {
         let now = (self.clock)();
         let mut calls = self.calls.lock().unwrap_or_else(|error| error.into_inner());

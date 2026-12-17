@@ -227,7 +227,7 @@ impl Terms {
         if request.stream.as_deref().is_some_and(|stream| stream.len() > MAX_VIEWER_ID || !stream.starts_with("term:")) { return Err(refusal(ErrorCode::InvalidParams, "A terminal stream must use the term namespace")); }
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
-        let terminal = self.record_mut(caller, &request.term_id)?;
+        self.record_mut(caller, &request.term_id)?;
         let (sender, receiver) = mpsc::channel(256);
         let response = self.replay(caller, request, request_id)?;
         let terminal = self.record_mut(caller, &request.term_id)?;
@@ -261,6 +261,7 @@ impl Terms {
     }
 
     /// Attaching and its generation check replace that generation's monitoring only.
+    #[cfg(test)]
     pub(crate) fn viewer_count(&self, id: &str, viewer_id: &str) -> Option<(usize, Option<i64>)> {
         let (_, terminal) = self.records.get(id)?;
         Some((terminal.viewers.get(viewer_id).map_or(0, |_| 1), self.detached.get(id).copied()))
@@ -333,9 +334,9 @@ mod replay_tests {
     #[test]
     fn adversarial_replay_is_bounded_and_continues_at_its_actual_sequence() {
         let original=(1..=40).map(|seq|frame(seq,64*1024)).collect::<Vec<_>>();
-        let mut all=Vec::new();let mut cursor=0;
+        let mut all=Vec::new();
         for request_id in [1, u64::MAX] {
-            all.clear();cursor=0;
+            all.clear();let mut cursor=0;
             while cursor<40 {
                 let page=replay_page(request_id,cursor, original.iter().filter(|frame|frame.seq>cursor).cloned().collect(), false);
                 assert!(page.fits_response(request_id));

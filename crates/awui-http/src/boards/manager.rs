@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 use super::{
-    BoardError, MemberRecord, RoomRecord,
+    MemberRecord, RoomRecord,
     sessions::{InvocationContext, Sessions, resolve_workspace},
     turn_runner::{
         Control, PromptInput, Task, authorize, build_prompt, duplicate_key, parse_control,
@@ -23,7 +23,6 @@ pub struct Manager {
 #[derive(Clone, Debug)]
 struct LiveTurn {
     turn: Value,
-    generation: u64,
     wall_ms: u64,
     invocations: usize,
     consults: usize,
@@ -99,7 +98,6 @@ impl Manager {
             .collect::<Vec<_>>();
         let mut live = LiveTurn {
             turn: turn.clone(),
-            generation: 0,
             wall_ms: room.budgets.turn_wall_clock_ms,
             invocations: 0,
             consults: 0,
@@ -485,7 +483,6 @@ fn last_assistant(record: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BotRecord, MemberRecord, NativeSessionRef};
     use super::*;
     #[test]
     fn duplicate_control_does_not_reenter() {
