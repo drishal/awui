@@ -213,6 +213,7 @@ mod review_threads_ui;
 mod render_ui;
 mod pinned_page_ui;
 mod clocks;
+mod completion;
 mod indicator;
 mod image_store;
 #[cfg(test)]
@@ -4249,6 +4250,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(200));
     }
     // Last, once the frame's data has landed: what a run brought while the chat is on screen slides in (`arrivals`).
+    // The completion paint owns a short bounded clock; history and settled rows request nothing.
+    completion::tick(t, tx);
     changed |= arrivals::tick(s, t, tx);
     // The composer's context ring sweeps to the figure this frame brought.
     changed |= context_sweep::tick(s, t, tx);
