@@ -433,7 +433,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
             .key(format!("ctx-{id}-chev"))
             .size(14.0, 14.0)
             .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-            .motion(if open { theme::SPRING } else { theme::FOLD_CLOSE })
+            .rotate_motion(theme::FOLD_TURN)
             .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted)),
     );
     let mut card = col()

@@ -1502,7 +1502,7 @@ fn tool_row(s: &State, i: usize) -> El {
                 .key("tool-chevron")
                 .size(12.0, 12.0)
                 .rotate(if open { 90f32.to_radians() } else { 0.0 })
-                .motion(theme::SPRING)
+                .rotate_motion(theme::FOLD_TURN)
                 .child(icon("tool-chevron-glyph", icons::CHEVRON_RIGHT, 12.0, t.faint())),
         )
         .child(icon("tool-glyph", icons::TOOL, 13.0, t.muted))
@@ -1739,7 +1739,7 @@ fn tool_card(s: &State) -> El {
         .key("card-chevron")
         .size(12.0, 12.0)
         .rotate(if s.card_open { 90f32.to_radians() } else { 0.0 })
-        .motion(theme::SPRING)
+        .rotate_motion(theme::FOLD_TURN)
         .child(icon("card-chevron-glyph", icons::CHEVRON_RIGHT, 12.0, t.text_2));
     let header = row()
         .key("card-header")

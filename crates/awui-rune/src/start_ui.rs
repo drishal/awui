@@ -232,7 +232,7 @@ fn start_model_chip(s: &State) -> El {
             }
         })
         .child(text(words).font(theme::pill_small_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
 }
 
 /// A lone start pill (the role chooser): 32 px high, the web's .pill-trigger insets and medium 13 type.
@@ -285,7 +285,7 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
             }
         })
         .child(text(shown).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
 }
 
 /// The harness chip (HarnessMenu's chip): the agent's own mark in its hue, its name, then a chevron. A
@@ -323,7 +323,7 @@ fn harness_chip(s: &State) -> El {
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("agent")).then(|| "agent".into()); s.close_pops(); })
         .child(mark)
         .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
 }
 
 /// The start permission chip (.pill-trigger + permission mark): the shield reads guarded (green) or
@@ -352,7 +352,7 @@ fn start_permission_chip(s: &State) -> El {
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("permission")).then(|| "permission".into()); s.close_pops(); })
         .child(icon("shield", icons::SHIELD, 14.0, if caution { t.warn } else { t.ok }))
         .child(text(s.start_permission_label()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }));
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
     chip
 }
@@ -486,7 +486,7 @@ fn folder_chip(s: &State) -> El {
         Some(workspace) => crate::project_icon_ui::badge_el(s, Some(&workspace.id), &workspace.name, 16.0, 4.0, theme::monogram()),
         None => icon("folder", icons::FOLDER, 13.0, t.accent),
     };
-    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }));
+    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
     if open { chip = chip.fill(t.active()); }
     chip
 }

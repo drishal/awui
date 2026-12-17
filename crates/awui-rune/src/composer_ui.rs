@@ -345,9 +345,9 @@ fn status_chip(s: &State, count: usize) -> El {
         .on_hover_change(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.chip_hover = inside)
         .on_press(|s: &mut State| s.stack_hidden = !s.stack_hidden)
         .child(
-            el().size(12.0, 12.0)
+            el().key("stack-chip-turn").size(12.0, 12.0)
                 .rotate(if hidden { std::f32::consts::PI } else { 0.0 })
-                .motion(theme::SPRING)
+                .rotate_motion(theme::FOLD_TURN)
                 .child(icon("chip-chevron", icons::CHEVRON_DOWN, 12.0, t.muted)),
         );
     if hidden {
@@ -511,7 +511,7 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
         .focusable(true)
         .hover(t.hover())
         .on_press(move |st: &mut State| pick_group(st, "recap", open))
-        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
+        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
         // The recap is evidence, not news: its head is quieter than the other groups' (weight 500, muted), as the web's is.
         .child(text("Work recap").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.muted))
         .child(el().grow(1.0))
@@ -605,7 +605,7 @@ fn background_card(s: &State, jobs: &[awui_view::jobs::JobView]) -> El {
         .focusable(true)
         .hover(t.hover())
         .on_press(move |st: &mut State| pick_group(st, "background", open))
-        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
+        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
         .child(text("Background").font(theme::small()).color(t.text_2))
         .child(el().grow(1.0))
         .child(text(background_meta(running)).font(theme::label()).color(t.muted));
@@ -695,7 +695,7 @@ fn todos_card(s: &State) -> El {
         .focusable(true)
         .hover(t.hover())
         .on_press(move |st: &mut State| pick_group(st, "todos", open))
-        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
+        .child(el().size(14.0, 14.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("g", icons::CHEVRON_RIGHT, 14.0, t.muted)))
         .child(text("Todos").font(theme::small()).color(t.text_2))
         .child(el().grow(1.0))
         .child(text(format!("{done}/{}", s.todos.len())).font(theme::label()).color(t.muted));
@@ -772,7 +772,7 @@ fn todos_card(s: &State) -> El {
             if tree.len() > 1 {
                 head = head.child(text(format!("{}/{}", phase.done, total)).font(theme::label()).color(t.muted));
             }
-            head = head.child(el().size(12.0, 12.0).rotate(if phase_open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).motion(theme::SPRING).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)));
+            head = head.child(el().size(12.0, 12.0).rotate(if phase_open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)));
             body = body.child(head);
             if phase_open {
                 // The branch indent (15 px margin + 11 px padding in the web): the tasks hang
@@ -1187,7 +1187,7 @@ fn agent_chip(s: &State, tier: u8) -> El {
     if tier < 3 {
         chip = chip.child(text(crate::picker_ui::agent_chip_text(s).as_str()).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0).max_w(150.0));
     }
-    chip.child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }))
+    chip.child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
 }
 
 /// The chat's harness name, falling back to the capitalised harness id before bootstrap loads the list.
@@ -1296,7 +1296,7 @@ fn chip_group(s: &State) -> El {
             }
         })
         .child(text(s.model.as_str()).font(theme::pill_small_label()).color(if model_open { t.text } else { t.text_2 }).min_w(MODEL_MIN_W).truncate().max_w(170.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if model_open { std::f32::consts::PI } else { 0.0 }).motion(if model_open { theme::SPRING } else { theme::FOLD_CLOSE }));
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if model_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     let effort = row()
         .key("effort-chip")
         .role("button")
@@ -1313,7 +1313,7 @@ fn chip_group(s: &State) -> El {
         .hover(t.active())
         .on_press(|s: &mut State| s.pop(1))
         .child(text(effort_title).font(theme::pill_small_label()).color(t.text))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if s.effort_open { std::f32::consts::PI } else { 0.0 }).motion(if s.effort_open { theme::SPRING } else { theme::FOLD_CLOSE }));
+        .child(icon("effort-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if s.effort_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     let settings = row().key("chip-group-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(model).child(effort);
     group.child(settings)
 }
@@ -1363,7 +1363,7 @@ fn permission_pill(s: &State, compact: bool) -> El {
         .hover(if caution { t.warn.alpha(0.16) } else { t.active() })
         .child(icon("shield", icons::SHIELD, 14.0, if caution { t.warn } else { t.ok }))
         .child(if compact { el() } else { text(s.permission.clone()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0) })
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).motion(if open { theme::SPRING } else { theme::FOLD_CLOSE }));
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
     chip
 }

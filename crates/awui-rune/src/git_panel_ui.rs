@@ -536,7 +536,7 @@ fn file_row(s: &State, path: &str, entry: &awui_view::git_words::GroupedFile) ->
         .expanded(open_row)
         .focusable(true)
         .hover(t.hover())
-        .child(el().size(12.0, 12.0).rotate(if open_row { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).motion(theme::SPRING).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)))
+        .child(el().size(12.0, 12.0).rotate(if open_row { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("chev", icons::CHEVRON_DOWN, 12.0, t.muted)))
         .child(text(state_letter(entry.state).to_string()).key("git-file-state").font(theme::mono_small()).color(tone_ink).w(14.0).shrink())
         .child(text(dir.to_string()).font(theme::mono_small_plain()).color(t.muted).truncate().shrink())
         .child(text(name.to_string()).key("git-file-name").font(theme::mono_small_plain()).color(t.text).truncate().grow(1.0).min_w(0.0));

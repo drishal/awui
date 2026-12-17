@@ -315,7 +315,7 @@ fn member_row(s: &State, member: &serde_json::Value, members: &[serde_json::Valu
             .child(row().key(format!("member-allowlist-head-{id}")).w_full().h(28.0).gap(6.0).center_y().role("button").label(head_label.clone()).expanded(open).focusable(true).hover(t.hover())
                 .on_press(move |s: &mut State| { if !s.room_ui.members.consults_open.remove(&toggle_id) { s.room_ui.members.consults_open.insert(toggle_id.clone()); } })
                 .child(text(head_label).font(theme::label()).color(t.text_2))
-                .child(icon("allowlist-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { 0.0 } else { -90f32.to_radians() }).motion(theme::SPRING)));
+                .child(icon("allowlist-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { 0.0 } else { -90f32.to_radians() }).rotate_motion(theme::FOLD_TURN)));
         if open {
             let mut chips = row().key(format!("member-consults-{id}")).w_full().gap(6.0).wrap();
             for other in others {

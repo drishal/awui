@@ -404,7 +404,7 @@ fn body(s: &State) -> El {
             .py(2.0)
             .center_y()
             .on_press(|s: &mut State| s.github.stack_open = !s.github.stack_open)
-            .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(theme::SPRING).child(icon("stack-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
+            .child(el().size(13.0, 13.0).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).rotate_motion(theme::FOLD_TURN).child(icon("stack-chevron", icons::CHEVRON_RIGHT, 13.0, t.muted)))
             .child(text("Stack it on another pull request").font(theme::small()).color(t.text_2));
         let mut form = form.child(field(s, "base", "Into", &g.base, |s| &mut s.github.base, "main")).child(fold);
         if open {

@@ -423,7 +423,7 @@ fn rooms_section(s: &State) -> El {
     if pending > 0 { head = head.child(badge(t, pending, t.warn)); }
     head = head.child(icon_button("new-room", icons::PLUS, "New room", t.muted, t).size(24.0, 24.0).on_press(|s: &mut State| crate::room_ui::new_room(s)));
     head = head.child(icon_button("refresh-rooms", icons::REFRESH, "Refresh rooms", t.muted, t).size(24.0, 24.0).on_press(|s: &mut State| refresh(s)));
-    head = head.child(icon("rooms-chevron", icons::CHEVRON_DOWN, 12.0, t.faint()).rotate(if open { 0.0 } else { -90f32.to_radians() }).motion(theme::SPRING));
+    head = head.child(icon("rooms-chevron", icons::CHEVRON_DOWN, 12.0, t.faint()).rotate(if open { 0.0 } else { -90f32.to_radians() }).rotate_motion(theme::FOLD_TURN));
     let mut section = col().key("rooms-group").w_full().child(head);
     if !open { return section; }
     let mut body = col().key("rooms-open").w_full().transition(Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
