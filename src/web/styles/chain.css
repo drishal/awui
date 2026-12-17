@@ -109,6 +109,8 @@
   font-size: 11px;
 }
 
+.running-send-submenu > button[aria-expanded="true"] > .fold-chevron { transform: rotate(90deg); }
+
 .running-send-submenu > .menu-list.running-send-handoffs {
   position: static;
   min-width: 0;

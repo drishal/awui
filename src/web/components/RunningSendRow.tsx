@@ -89,7 +89,7 @@ export function RunningSendRow({
               ))}
               <li role="none" className="running-send-submenu">
                 <button ref={handoffButton} type="button" role="menuitem" aria-label="Then…" aria-haspopup="menu" aria-expanded={handoffs} onClick={() => setHandoffs(!handoffs)}>
-                  <span>Then…</span><IconChevronRight size={13} />
+                  <span>Then…</span><IconChevronRight size={13} className="fold-chevron" />
                 </button>
                 {renderHandoffs ? (
                   <ul ref={handoffMenu} className={`menu-list then-menu running-send-handoffs${handoffLeaving ? " is-leaving" : ""}`} inert={!handoffs} role="menu" aria-label="Then hand off to" onKeyDown={handoffKeys.onKeyDown}>
