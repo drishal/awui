@@ -191,8 +191,11 @@ impl Stack {
         self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.held, &mut self.counter);
     }
 
-    fn finish_swipe(&mut self, id: &str, dx: f32, dy: f32, cancelled: bool, now: f64) {
-        if !cancelled && model::toast_swipe(dx as f64, dy as f64) {
+    fn finish_swipe(&mut self, id: &str, dx: f32, dy: f32, cancelled: bool, now: f64, velocity: [f32; 2]) {
+        // Rune measures the current pointer's speed in points/s (0.4px/ms = 400pt/s).
+        // Distance and vertical/horizontal dominance are the model's decision; no intent is faked.
+        let flick = velocity[0].abs() >= 400.0 && dx * velocity[0] > 0.0;
+        if !cancelled && (model::toast_swipe(dx as f64, dy as f64) || flick) {
             self.swipe = Some((id.to_string(), dx));
             self.dismiss(id, now);
         }
@@ -309,7 +312,7 @@ fn swipe_drag(id: String) -> impl Fn(&mut State, &mut Drag, &mut rune::Tx) + 'st
             tx.animated();
         }
         Phase::Up => {
-            s.toasts.finish_swipe(&id, d.dx, d.dy, d.cancelled(), s.now);
+            s.toasts.finish_swipe(&id, d.dx, d.dy, d.cancelled(), s.now, d.velocity());
         }
     }
 }
@@ -573,7 +576,7 @@ mod tests {
         stack.push("a", "A", Kind::Plain, 0.0);
         let id = stack.toasts[0].id.clone();
         stack.swipe = Some((id.clone(), -120.0));
-        stack.finish_swipe(&id, -120.0, 0.0, false, 1.0);
+        stack.finish_swipe(&id, -120.0, 0.0, false, 1.0, [0.0, 0.0]);
         assert!(stack.swipe.is_none());
         assert_eq!(stack.swipe_dx(&id), -120.0, "the outgoing card stays horizontally swiped while it sinks");
         assert!(stack.sweep(1.2));
