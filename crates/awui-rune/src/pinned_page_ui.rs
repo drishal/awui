@@ -11,7 +11,7 @@
 use std::sync::mpsc::Receiver;
 
 use rune::{El, TextStyle, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonMarginNone as _, ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonMetrics, ButtonVariant, BySize, ControlSize};
 use serde_json::Value;
 
 use awui_view::computers::expiry_words;
@@ -304,20 +304,20 @@ fn keep_version(s: &mut State, page: PinnedPageView) {
 }
 
 /// The dialog's kit over the window's: the web's press-button boxes per
-/// `ControlSize` (web `settings.html` styles: `.btn` 28 px high, 24 a side, 16 px
-/// text; `.btn-small` 28, 20, 14) on the runtime's 6 px line gut, so the kit's
-/// buttons measure the web's dialog rows. The label ramp rises with the size.
+/// `ControlSize` (controls.css: `.btn-small` 28 px high, 10 a side, 13 px text;
+/// `.btn` 34, 14, 13.5->14) at the theme's radius, so the kit's buttons measure
+/// the web's dialog rows. The label ramps rise with the size.
 fn dialog_kit(s: &State) -> rune_kit::Kit {
     let mut kit = s.kit.clone();
-    kit.ty.ui_medium = rune::TextStyle { size: 14.0, ..rune::TextStyle::new(14.0, 500.0) };
-    kit.ty.small_medium = rune::TextStyle { line_height: 16.0, ..rune::TextStyle::new(13.0, 500.0) };
-    let m = |height, padding_x| rune_kit::ButtonMargins { height, padding_x, radius: 6.0, icon: 16.0 };
-    kit.metrics.button = Some(rune_kit::ButtonSizes {
-        mini: m(28.0, 10.0),
-        small: m(28.0, 10.0),
-        regular: m(36.0, 14.0),
-        large: m(28.0, 14.0),
-        extra_large: m(36.0, 18.0),
+    kit.ty.ui_medium = TextStyle::new(14.0, 500.0).lh(20.0);
+    kit.ty.small_medium = TextStyle::new(13.0, 500.0).lh(16.0);
+    let m = |height, padding_x, radius| ButtonMetrics { height, padding_x, radius, icon: 14.0 };
+    kit.metrics.button = Some(BySize {
+        mini: m(28.0, 10.0, 8.0),
+        small: m(28.0, 10.0, 8.0),
+        regular: m(34.0, 14.0, 8.0),
+        large: m(28.0, 14.0, 8.0),
+        extra_large: m(36.0, 18.0, 10.0),
     });
     kit
 }
@@ -367,15 +367,17 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let busy = s.pinned_page.busy.is_some();
     let version = s.pinned_page.version.min(page.versions.len() - 1);
     let current = &page.versions[version];
-    let mut body = col().key("pinned-page-body").w_full().px(18.0).pb(18.0).gap(12.0);
-    body = body.child(text(format!("{} page", owner_words(&page.owner_kind))).font(theme::label()).color(t.muted));
-    // The version bar (`PageVersionFrame`): Previous and Next keep the web's
-    // disabled rules — no version before the first, none after the newest.
-    let mut bar = row().key("pinned-page-versions").w_full().gap(8.0).center_y().role("group").label("Page versions");
+    let mut body = col().key("pinned-page-body").w_full().px(18.0).pb(18.0);
+    body = body.child(text(format!("{} page", owner_words(&page.owner_kind))).font(theme::small()).color(t.muted).mb(12.0));
+    // The version bar (`page-version-bar`): a left-aligned row with an 8 px gap,
+    // Previous and Next beside the 12 px muted label — the web's disabled rules
+    // (no version before the first, none after the newest) and wrap.
+    let kit = dialog_kit(s);
+    let mut bar = row().key("pinned-page-versions").w_full().gap(8.0).center_y().flex_wrap().role("group").label("Page versions").mb(10.0);
     let prev = Button::new("Previous").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
         .disabled(version == 0)
         .on_press(move |s: &mut State| { s.pinned_page.version = s.pinned_page.version.saturating_sub(1); })
-        .build(&s.kit).key("pinned-page-prev").label("Previous page version");
+        .build(&kit).key("pinned-page-prev").label("Previous page version");
     let next = Button::new("Next").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
         .disabled(version >= page.versions.len().saturating_sub(1))
         .on_press(move |s: &mut State| {
@@ -383,17 +385,22 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 if s.pinned_page.version + 1 < open.versions.len() { s.pinned_page.version += 1; }
             }
         })
-        .build(&s.kit).key("pinned-page-next").label("Next page version");
+        .build(&kit).key("pinned-page-next").label("Next page version");
     bar = bar
         .child(prev)
-        .child(text(version_words(page, version)).font(theme::small()).color(t.text_2))
-        .child(rune::el().key("pinned-page-versions-grow").grow(1.0).min_w(0.0))
+        .child(text(version_words(page, version)).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted))
         .child(next);
     body = body.child(bar);
     // The frame: the web's bordered 12 px box at the version's measured height,
     // its title centred — the native empty frame, keyed by version so a version
     // change fades in on the standard opacity transition.
-    let frame_h = awui_view::rendered_page::empty_frame_height(current.height, current.heights.as_deref(), awui_view::rendered_page::COLUMN_WIDTH) as f32;
+    let frame_h = awui_view::rendered_page::empty_frame_height(
+        current.height,
+        current.heights.as_deref(),
+        // The heights were measured at column widths, so the fallback interpolates
+        // against this dialog's own content width, not the transcript's.
+        (dialog::width(960.0, window) - 36.0).max(200.0) as f64,
+    ) as f32;
     let inner = el().key(format!("pinned-page-frame-{}", current.id)).w_full().h(frame_h).center()
         .role("img").label(format!("{}, version {}", awui_view::rendered_page::page_title(&page.title), version + 1))
         .transition(Transition::opacity())
@@ -403,12 +410,13 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         let copied = s.pinned_page.copied;
         let copy_url = url.clone();
         body = body.child(
-            col().key("pinned-page-link").w_full().gap(6.0)
-                .child(text("Guest link for 24 hours").font(theme::label()).color(t.muted))
+            // `page-guest-url`: 11.5 px words 4 px over a bordered field on the page colour, 10 px under the frame.
+            col().key("pinned-page-link").w_full().gap(4.0).pt(10.0)
+                .child(text("Guest link for 24 hours").font(theme::meta()).color(t.muted))
                 .child(row().w_full().gap(8.0).center_y()
-                    .child(row().grow(1.0).min_w(0.0).px(8.0).py(6.0).radius(8.0).fill(t.hover()).role("textbox").label("Page guest URL").child(text(url.clone()).font(theme::mono_small()).color(t.text).truncate()))
+                    .child(row().grow(1.0).min_w(0.0).px(10.0).py(8.0).radius(8.0).fill(t.bg).border(1.0, t.hairline_strong()).role("textbox").label("Page guest URL").child(text(url.clone()).font(theme::meta()).color(t.text).truncate()))
                     .child(Button::new(if copied { "Copied" } else { "Copy link" })
-                        .variant(ButtonVariant::Outline).control_size(ControlSize::Small).build(&s.kit).key("pinned-page-copy")
+                        .variant(ButtonVariant::Outline).control_size(ControlSize::Small).build(&kit).key("pinned-page-copy")
                         .on_press(move |s: &mut State, tx: &mut rune::Tx| { s.pinned_page.copied = true; tx.copy(copy_url.clone()); }))),
         );
     }
@@ -416,28 +424,30 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         body = body.child(text(error.clone()).key("pinned-page-error").role("alert").font(theme::small()).color(t.danger).wrap());
     }
     body = body.child(
-        row().key("pinned-page-actions").w_full().gap(8.0).center_y()
+        row().key("pinned-page-actions").w_full().gap(8.0).center_y().pt(14.0)
             .child(rune::el().key("pinned-page-actions-grow").grow(1.0).min_w(0.0))
-            .child(small_button(s, "pinned-page-unpin".to_string(), "Unpin page", ButtonVariant::Danger, busy, unpin))
-            .child(small_button(s, "pinned-page-share".to_string(), "Share as guest link", ButtonVariant::Outline, busy, share)),
+            .child(small_button(&kit, "pinned-page-unpin".to_string(), "Unpin page", ButtonVariant::Danger, busy, unpin))
+            .child(small_button(&kit, "pinned-page-share".to_string(), "Share as guest link", ButtonVariant::Outline, busy, share)),
     );
     if !page.guests.is_empty() {
-        body = body.child(text("Guest links").font(theme::label()).color(t.muted));
+        // `page-guest-links`: a plain list of rows — text and its Revoke, no card
+        // wash — each row as tall as its 28 px button.
+        body = body.child(text("Guest links").font(theme::small()).color(t.muted).mt(14.0));
         for guest in &page.guests {
             let state = if guest.claimed { "Claimed" } else { "Unused" };
             let expires = expiry_words(guest.expires_at as i64, crate::wall_ms());
             let guest_id = guest.id.clone();
             body = body.child(
-                row().key(format!("pinned-guest-{}", guest.id)).w_full().gap(8.0).center_y().px(12.0).py(10.0).radius(10.0).fill(t.card()).border(1.0, t.hairline())
-                    .child(text(format!("{state}; {expires}")).font(theme::small()).color(t.text).truncate().grow(1.0).min_w(0.0))
-                    .child(small_button(s, format!("pinned-guest-revoke-{}", guest.id), "Revoke", ButtonVariant::Ghost, busy, move |s: &mut State| revoke(s, &guest_id))),
+                row().key(format!("pinned-guest-{}", guest.id)).w_full().gap(8.0).center_y().pt(6.0)
+                    .child(text(format!("{state}; {expires}")).font(theme::label()).color(t.muted).truncate().grow(1.0).min_w(0.0))
+                    .child(small_button(&kit, format!("pinned-guest-revoke-{}", guest.id), "Revoke", ButtonVariant::Ghost, busy, move |s: &mut State| revoke(s, &guest_id))),
             );
         }
     }
     body = body.child(
-        row().key("pinned-page-close-row").w_full().gap(8.0).center_y()
+        row().key("pinned-page-close-row").w_full().gap(8.0).center_y().pt(14.0)
             .child(rune::el().key("pinned-page-close-grow").grow(1.0).min_w(0.0))
-            .child(small_button(s, "pinned-page-done".to_string(), "Close", ButtonVariant::Ghost, false, close)),
+            .child(Button::new("Close").variant(ButtonVariant::Outline).on_press(close).build(&kit).key("pinned-page-done").label("Close")),
     );
     Some(dialog::web_shell(s, "pinned-page", &page.title, 960.0, window, close, body))
 }
