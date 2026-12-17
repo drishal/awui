@@ -15,8 +15,89 @@ export const PANE_MIN: Record<PaneKind, number> = { side: 320, terminal: 320, gi
 const PANE_CAP: Partial<Record<PaneKind, number>> = { context: 560 };
 /** What a drag always leaves the main chat: a composer's controls and a readable line. */
 export const MAIN_MIN = 360;
+/** The notice stack's existing gap, shared by the inset dock row: one scale constant, not a new token. */
+export const DOCK_GAP = 12;
+/** A chat beside the main chat is a split view, not a glance; it keeps the existing 1180px breakpoint. */
+export const SPLIT_MIN = 1180;
 
 export type PaneWidths = Partial<Record<PaneKind, number>>;
+
+export interface DockRequest {
+  kind: PaneKind;
+  /** The requested border-box width. A stale stored number is clamped for this layout only, never written back. */
+  width: number;
+  minimum: number;
+  /** The newest activation wins if all requested panes cannot keep a useful main column beside them. */
+  activeAt?: number;
+}
+
+export interface PaneLayout {
+  main: number;
+  /** The row's existing defaults leave MAIN_MIN here; a resized main pane may consume more. */
+  gapsBefore: number[];
+  docks: Array<{ kind: PaneKind; x: number; width: number }>;
+  hidden: PaneKind[];
+  trailingGap: number;
+}
+
+/**
+ * Inset dock geometry in CSS pixels. Each requested width is a border-box width, excluding the 12px of air
+ * around it. Fit the minima before shrinking the requested widths. A context peek is not one of these requests:
+ * it overlays the work area and leaves this row unchanged. `viewportWidth` decides only whether a phone permits
+ * a split at all; `availableWidth` is the real free row, after the sidebar has taken its space.
+ */
+export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes }: { viewportWidth: number; availableWidth: number; mainMinimum: number; panes: readonly DockRequest[] }): PaneLayout {
+  const hidden = panes.map((pane) => pane.kind);
+  if (viewportWidth < 820 || panes.length === 0 || availableWidth <= 0) return { main: Math.max(0, availableWidth), gapsBefore: [], docks: [], hidden, trailingGap: 0 };
+  const floor = Math.max(MAIN_MIN, mainMinimum);
+  let shown = panes.filter((pane) => viewportWidth >= SPLIT_MIN || pane.kind !== "side");
+  const activeAt = (pane: DockRequest) => pane.activeAt ?? panes.indexOf(pane);
+  const fitMinima = (list: readonly DockRequest[]) => floor + list.reduce((sum, pane) => sum + pane.minimum, 0) + DOCK_GAP * (list.length + 1) <= availableWidth;
+  // The Context dock suspends rather than evicting a workspace; its explicit float remains an overlay elsewhere.
+  if (shown.length > 1 && shown.some((pane) => pane.kind === "context") && !fitMinima(shown)) shown = shown.filter((pane) => pane.kind !== "context");
+  while (shown.length > 1 && !fitMinima(shown)) {
+    let oldest = 0;
+    for (let at = 1; at < shown.length; at += 1) {
+      if (activeAt(shown[at]!) < activeAt(shown[oldest]!)) oldest = at;
+    }
+    shown.splice(oldest, 1);
+  }
+  const widths = shown.map((pane) => ({ pane, width: Math.max(pane.minimum, Math.min(pane.kind === "context" ? 560 : Infinity, pane.width)) }));
+  let overage = Math.max(0, floor - (availableWidth - widths.reduce((sum, item) => sum + item.width, 0) - DOCK_GAP * (shown.length + 1)));
+  let growable = widths.reduce((sum, item) => sum + item.width - item.pane.minimum, 0);
+  for (const item of widths) {
+    if (growable <= 0 || overage <= 0) break;
+    const reduction = Math.min(item.width - item.pane.minimum, overage * (item.width - item.pane.minimum) / growable);
+    item.width -= reduction;
+    overage -= reduction;
+    growable -= item.width - item.pane.minimum;
+  }
+  const main = Math.max(0, availableWidth - widths.reduce((sum, item) => sum + item.width, 0) - DOCK_GAP * (shown.length + 1));
+  let x = main + DOCK_GAP;
+  const docks = widths.map(({ pane, width }) => {
+    const dock = { kind: pane.kind, x, width };
+    x += width + DOCK_GAP;
+    return dock;
+  });
+  return { main, gapsBefore: docks.map(() => DOCK_GAP), docks, hidden: panes.filter((pane) => !shown.includes(pane)).map((pane) => pane.kind), trailingGap: shown.length > 0 ? DOCK_GAP : 0 };
+}
+
+/** The context dock's actual width, whether suspended by a work pane, or 40px for the still-allocated shortcut rail. */
+export function contextDockWidth({ viewportWidth, availableWidth, context, workOpen }: { viewportWidth: number; availableWidth: number; context: "closed" | "floating" | "pinned"; workOpen: boolean }): number {
+  if (viewportWidth < SPLIT_MIN || workOpen) return 0;
+  if (context === "floating") return 40;
+  if (context !== "pinned") return 0;
+  const width = Math.min(560, Math.max(220, Math.min(280, Math.max(240, viewportWidth * 0.20))));
+  // The context pin requires a second 360px main, 12px inside each edge and a single gutter at each boundary.
+  return availableWidth >= MAIN_MIN + width + DOCK_GAP * 3 ? width : 0;
+}
+
+/** Clamp the saved context dock width for a real split. Empty output means float instead; persist nothing. */
+export function clampDockWidths({ availableWidth, mainWidth, contextWidth, panes }: { availableWidth: number; mainWidth: number; contextWidth: number; panes: readonly DockRequest[] }): { context: number; terminal: number } {
+  const terminal = panes.find((pane) => pane.kind === "terminal")?.width ?? 0;
+  const remaining = availableWidth - Math.max(MAIN_MIN, mainWidth) - terminal - DOCK_GAP * 3;
+  return { context: remaining >= 220 ? Math.min(560, Math.max(220, Math.min(contextWidth, remaining))) : 0, terminal };
+}
 
 /** How far one pane may go, given its width now and the main chat's: the chat gives up room down to MAIN_MIN. */
 export function paneBounds(kind: PaneKind, width: number, mainWidth: number): { min: number; max: number } {
