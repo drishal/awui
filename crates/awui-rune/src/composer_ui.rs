@@ -513,7 +513,7 @@ fn jobs_row(s: &State, jobs: &awui_view::job_progress::JobProgress) -> El {
         icon("jobs-mark", icons::AGENTS, 13.0, t.muted)
     } else {
         let rays = icon("jobs-mark", icons::RAYS, 12.0, t.accent);
-        if s.reduced { rays } else { rays.looping(rune::LoopSpec::rotation(2.6)) }
+        if s.reduced { rays } else { crate::indicator::indicator(rays, rune::LoopSpec::rotation(2.6)) }
     };
     row()
         .key("jobs-row")
@@ -679,7 +679,7 @@ fn todo_mark(s: &State, status: &str) -> El {
     } else if awui_view::todo_tree::is_active(status) {
         if s.working {
             let rays = icon("todo-running", icons::RAYS, 12.0, t.accent);
-            slot(if s.reduced { rays } else { rays.looping(rune::LoopSpec::rotation(2.6)) })
+            slot(if s.reduced { rays } else { crate::indicator::indicator(rays, rune::LoopSpec::rotation(2.6)) })
         } else {
             slot(icon("todo-stalled", icons::CLOCK, 13.0, t.muted))
         }
@@ -700,7 +700,7 @@ fn todo_job_chip(s: &State, job: &awui_view::jobs::ChatJob) -> El {
         other => (other, t.muted, icons::X),
     };
     let mark = icon("todo-job-glyph", glyph, 10.0, ink);
-    let mark = if job.status() == "running" && !s.reduced { mark.looping(rune::LoopSpec::rotation(2.6)) } else { mark };
+    let mark = if job.status() == "running" && !s.reduced { crate::indicator::indicator(mark, rune::LoopSpec::rotation(2.6)) } else { mark };
     row()
         .key(format!("todo-job-{}", job.id()))
         .gap(4.0)
@@ -1471,7 +1471,7 @@ fn send_button(s: &State) -> El {
             return btn
                 .fill(t.hover())
                 .hover(t.hover())
-                .child(icon("sending", icons::RAYS, 14.0, t.muted).looping(rune::LoopSpec::rotation(2.6)));
+                .child(crate::indicator::indicator(icon("sending", icons::RAYS, 14.0, t.muted), rune::LoopSpec::rotation(2.6)));
         }
         let b = btn
             .fill(t.danger.alpha(0.30))

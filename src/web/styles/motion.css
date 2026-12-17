@@ -33,6 +33,9 @@
      sidebar's ring, a card's rays, a spinner, the header's dot — so no two of them beat against each
      other. Slow enough to read as breathing, never a spinner's flicker. */
   --dur-pulse: 2.6s;
+  /* Persistent indicators sample at this cadence, on both surfaces (`theme::INDICATOR_FPS`). */
+  --indicator-fps: 30fps;
+  --indicator-step: calc(1s / 30);
 }
 
 /* The pops unfurl from the side they open on: a clip uncovers them from their anchor while they settle a few

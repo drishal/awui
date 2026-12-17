@@ -99,7 +99,7 @@ pub fn banner(s: &State) -> El {
     let t = &s.theme;
     let (fill, border, ink) = tone(t, b.kind);
     let glyph = match b.kind {
-        BannerKind::Reconnecting => { let rays = icon("glyph", icons::RAYS, 14.0, ink); if s.reduced { rays } else { rays.looping(LoopSpec::rotation(theme::PULSE_SECONDS)) } }
+        BannerKind::Reconnecting => { let rays = icon("glyph", icons::RAYS, 14.0, ink); if s.reduced { rays } else { crate::indicator::indicator(rays, LoopSpec::rotation(theme::PULSE_SECONDS)) } }
         BannerKind::Offline | BannerKind::ReadOnly => icon("glyph", icons::MONITOR, 14.0, ink),
         BannerKind::BackOnline => icon("glyph", icons::CHECK, 14.0, ink),
     };

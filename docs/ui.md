@@ -160,6 +160,16 @@ banners-dialogs.css), so search rather than guess.
 Every component opens with a comment saying what it draws and why it is
 shaped that way; read it before changing the file.
 
+**Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
+`theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
+their curves. `adaptive-motion.ts` samples only visible CSS indicators, and stops
+RAF for an offscreen element, hidden/unfocused window, reduced motion or
+reduced-data mode. `useNow` uses `aligned-clock.ts`: elapsed labels tick on
+coherent period boundaries and stay parked while hidden. Rune's `indicator.rs`
+applies the same helper to every persistent rotation/pulse, leaving its native
+offscreen/hidden-window loop gating intact. A loading spinner keeps its turn
+since a static quarter arc reads as frozen; reduced-data uses a static ring.
+
 **Narrow screens and touch.** `responsive.css` (≤ 819 px: one column, the
 sidebar becomes a drawer) and `phones.css` (touch sizes, sheets) override the areas
 imported before them; the areas imported after them carry their own `@media`

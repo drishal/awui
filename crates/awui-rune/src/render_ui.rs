@@ -431,7 +431,7 @@ pub fn card(s: &State, chat_id: &str, render: &HtmlRenderRef) -> El {
         let h = awui_view::rendered_page::empty_frame_height(render.height, heights, frame_w) as f32;
         let inner = if busy {
             el().key("render-frame-loading").w_full().h(h).center()
-                .child(row().key("render-loading").gap(8.0).center_y().child(icon("render-rays", icons::RAYS, 12.0, t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("Capturing the page…").font(theme::small()).color(t.muted)))
+                .child(row().key("render-loading").gap(8.0).center_y().child(crate::indicator::indicator(icon("render-rays", icons::RAYS, 12.0, t.accent), rune::LoopSpec::rotation(2.6))).child(text("Capturing the page…").font(theme::small()).color(t.muted)))
         } else {
             el().key("render-frame-title").w_full().h(h).center()
                 .child(text(title.clone()).key("render-frame-title-text").font(theme::small()).color(t.muted).px(12.0).truncate())
