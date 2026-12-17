@@ -230,7 +230,8 @@ pub fn strip(s: &State) -> El {
         .children(widgets)
         .child(active_line(s, drag.map_or(s.active_tab, |drag| drag.from), drag));
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
-        .child(el().key("tabs-scroll").grow(1.0).min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
+        // Web `.tab-list { flex: 0 1 auto }`: the scroller hugs its tabs, so New tab follows the last one.
+        .child(el().key("tabs-scroll").shrink().min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
         .child(if needs_overflow {
             crate::ui::icon_button_sized("tab-overflow", icons::CHEVRON_DOWN, "Open all tabs", t.muted, t, 28.0, 14.0)
                 .size(28.0, 32.0)
@@ -243,7 +244,8 @@ pub fn strip(s: &State) -> El {
         .child(row().key("tab-new").h(ui::TAB_H).px(6.0).center_y().child(
             crate::ui::icon_button_sized("tab-new-button", icons::PLUS, "New chat in a new tab", t.muted, t, 32.0, 14.0)
                 .on_press(|s: &mut State| s.show_start()),
-        ));
+        ))
+        .child(el().key("tabs-rest").grow(1.0));
     col().key("tab-strip-wrap").w_full().child(strip).child(el().w_full().h(1.0).fill(t.hairline()))
 }
 
@@ -680,12 +682,30 @@ mod native_interaction_tests {
         let scroll = rt.elements().iter().find(|element| element.key.as_deref() == Some("tabs-scroll")).map(|element| element.rect).expect("tab scroller");
         let new_tab = rt.elements().iter().find(|element| element.key.as_deref() == Some("tab-new-button")).map(|element| element.rect).expect("New tab stays beside the scroller");
         assert!(new_tab[0] >= scroll[0] + scroll[2], "the New tab button is not inside the scrolling tab list");
+        assert!(new_tab[0] - (scroll[0] + scroll[2]) <= 6.0 + 28.0 + 1.0, "New tab follows the tabs (past the overflow chevron), not the strip's far edge");
         // Existing 760px fixture: exactly two whole tabs fit before overflow takes the rest.
         assert_eq!(rt.elements().iter().find(|element| element.key.as_deref() == Some("tab-new-button")).expect("new-tab control").rect[2], 32.0);
         let before = rt.state.tab_lifecycle.state.tabs.len();
         rt.click_by_role("button", "New chat in a new tab");
         assert_eq!(rt.state.tab_lifecycle.state.tabs.len(), before + 1);
         assert!(rt.state.is_draft_tab(rt.state.active_tab));
+    }
+
+    #[test]
+    fn new_tab_follows_the_last_tab_when_the_strip_has_room() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.adopt_native_session(fixture("fake:a"));
+        s.activate_tab(0);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let rect = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).unwrap_or_else(|| panic!("{key} draws"));
+        let (tab, plus, strip) = (rect("tab-0"), rect("tab-new-button"), rect("tab-strip-wrap"));
+        // Web `.tab-list { flex: 0 1 auto }`: + sits 6px past the last tab, the rest of the strip stays empty.
+        assert!((plus[0] - (tab[0] + tab[2]) - 6.0).abs() <= 1.5, "+ follows the tab: tab {tab:?} plus {plus:?}");
+        assert!(plus[0] + plus[2] < strip[0] + strip[2] - 200.0, "+ is not pushed to the strip's far edge");
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("tab-overflow")), "one tab never shows the overflow chevron");
     }
 
     #[test]

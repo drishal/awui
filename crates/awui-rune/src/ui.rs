@@ -883,7 +883,9 @@ fn chat_header(s: &State) -> El {
     if let Some(viewers) = crate::header_ui::viewers_chip(s) { sub.push(viewers); }
     let harness = facts.show_harness.then(|| text(harness_label(s)).key("badge-harness").font(theme::header_fact()).color(t.muted).truncate().shrink_by(0.0));
 
-    let review = row()
+    let changed = s.turns.iter().map(|t| t.files.len()).sum::<usize>();
+    // Web App.tsx: the Review chip shows only once the chat has changed files.
+    let review = (changed > 0).then(|| row()
         .key("review-chip")
         .h(28.0)
         .px(9.0)
@@ -891,7 +893,7 @@ fn chat_header(s: &State) -> El {
         .radius(8.0)
         .center_y()
         .role("button")
-        .label(format!("Review, {} files", s.turns.iter().map(|t| t.files.len()).sum::<usize>()))
+        .label(format!("Review, {changed} files"))
         .focusable(true)
         .fill(t.accent.alpha(0.10))
         .border(1.0, t.accent.alpha(0.45))
@@ -899,7 +901,7 @@ fn chat_header(s: &State) -> El {
         .on_press(|s: &mut State| s.open_review())
         .child(icon("review-glyph", icons::EDIT, 13.0, t.accent))
         .child(text("Review").font(theme::label()).color(t.accent))
-        .child(text(format!("{}", s.turns.iter().map(|t| t.files.len()).sum::<usize>())).font(theme::label()).color(t.accent.alpha(0.8)));
+        .child(text(format!("{changed}")).font(theme::label()).color(t.accent.alpha(0.8))));
     let tools = crate::header_tools::tools(s);
     // The zero-size stand-in stays in both layouts: without it the growth runtime paces every
     // fold below at its streaming cap (see the single-line row's own note).
@@ -943,7 +945,7 @@ fn chat_header(s: &State) -> El {
                 line1
                     .child(text(title).key("header-title").font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
                     .child(el().grow(1.0))
-                    .child(review)
+                    .children(review)
                     .child(tools),
             )
             .child(line2.children(sub))
@@ -984,7 +986,7 @@ fn chat_header(s: &State) -> El {
     if let Some(button) = expand_button(s, t) { head = head.child(button); }
     head.child(crumb)
         .child(el().grow(1.0))
-        .child(review)
+        .children(review)
         .child(tools)
         .child(el().w_full().absolute(0.0, HEADER_H - 1.0).h(1.0).fill(t.hairline()))
 }
