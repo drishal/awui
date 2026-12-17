@@ -34,7 +34,6 @@ fn actions(s: &State) -> Vec<(String, String, &'static str, bool, Action)> {
             rows.push((format!("send-handoff-{}", h.id), h.display_name.clone(), "With this message", true, Action::Handoff(h.id.clone())));
         }
     }
-    rows.push(("send-action-stop-send".into(), "Stop and send".into(), "Interrupt this run", enabled && draft, Action::StopAndSend));
     rows
 }
 
@@ -106,6 +105,8 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
     let actions = actions(s);
     let mut m = surface(s, "running-send-menu", "composer-card");
     let mut then_row: Option<(El, Option<El>)> = None;
+    // Stop and send is drawn after Then's fold, as the web menu orders it.
+    let mut stop_row: Option<El> = None;
     let mut children = Vec::new();
     for (index, (key, label, note, enabled, action)) in actions.iter().cloned().enumerate() {
         let selected = index == s.composer.send_menu_index;
@@ -130,12 +131,11 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
                 .child(text("After the run, even with the page closed").font(theme::label()).color(t.muted)));
             then_row = Some((row, hint));
         } else if matches!(action, Action::Then) {
-            children.push(col().key(format!("nested-{key}")).child(row)
-                .child(rune::row().key("after-run-note").w_full()
-                    .child(text("After the run, even with the page closed, hand off to…").font(theme::label()).color(t.muted))));
+            children.push(col().key(format!("nested-{key}")).child(row));
         } else if matches!(action, Action::Handoff(_)) {
             children.push(col().key(format!("nested-{key}")).child(row));
-
+        } else if matches!(action, Action::StopAndSend) {
+            stop_row = Some(row);
         } else {
             m = m.child(row);
         }
@@ -170,5 +170,6 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
         wrapper = wrapper.child(body);
     }
     m = m.child(wrapper);
+    if let Some(stop) = stop_row { m = m.child(stop); }
     layer.push(anchored(menu_up(m), "composer-card", Side::Top, Align::End, 6.0, true));
 }
