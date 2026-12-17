@@ -10,7 +10,7 @@ use rune::{El, col, el, row, text};
 
 use crate::{State, theme};
 use crate::sidebar_ui::UnifiedItem;
-use crate::ui::{icon, icon_button, icons};
+use crate::ui::{icon, icons};
 
 pub(crate) const DONE_PAGE: usize = 12;
 pub(crate) const DONE_STEP: usize = awui_view::recent_view::SHOW_MORE;

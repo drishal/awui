@@ -2574,35 +2574,6 @@ async fn list_sessions(State(state): State<AppState>, req: Request) -> Response 
     Json(body).into_response()
 }
 
-fn chrono_now_iso() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
-    let days = secs.div_euclid(86_400);
-    let time = secs.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
-        time / 3600,
-        (time % 3600) / 60,
-        time % 60
-    )
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
 /// `GET /api/workspaces/browse`: the configured roots, or one folder's entries.
 async fn browse_workspaces(State(state): State<AppState>, req: Request) -> Response {
     if let Some(refusal) = require_grant(&state, trusted_of(&req).as_ref(), "workspaces.manage") {
@@ -8110,15 +8081,6 @@ async fn sessions_resume_command(State(state): State<AppState>, req: Request) ->
         answer["held"] = json!(true);
     }
     Json(answer).into_response()
-}
-
-fn shell_quote(value: &str) -> String {
-    if value.chars().all(|c| {
-        c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@' | '+' | '=')
-    }) {
-        return value.to_string();
-    }
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// A word needing no quotes: no spaces, globs, expansions, or quotes in any shell

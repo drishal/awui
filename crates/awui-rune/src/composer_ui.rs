@@ -12,7 +12,6 @@
 
 use crate::icons::Glyph;
 use rune::{Color, El, GrowthSpec, TextStyle, Transition, col, el, row, text};
-use rune_kit::TextInput;
 
 use crate::theme::{self, Theme};
 use crate::ui::{self, icon, icons};
@@ -239,7 +238,7 @@ fn limit_card(s: &State) -> Option<El> {
         (None, Some(when)) => format!("resets {when} ({})", awui_view::limit_words::resets_in(stop.resets_at, now).unwrap_or_else(|| "soon".into())),
         _ => "reset time unknown".into(),
     };
-    let button = |label: &str, key: &str, variant: rune_kit::ButtonVariant| rune_kit::Button::new(label).variant(variant).control_size(rune_kit::ControlSize::Small);
+    let button = |label: &str, _key: &str, variant: rune_kit::ButtonVariant| rune_kit::Button::new(label).variant(variant).control_size(rune_kit::ControlSize::Small);
     let primary = match (s.continue_at, stop.resets_at) {
         (Some(_), _) => Some(button("Cancel", "limit-cancel", rune_kit::ButtonVariant::Ghost).on_press(|s: &mut State| s.schedule_continue(None)).build(&s.kit).key("limit-cancel")),
         (None, Some(reset)) => Some(

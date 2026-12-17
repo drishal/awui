@@ -55,7 +55,6 @@ struct Sample {
     x: f32,
     y: f32,
     w: f32,
-    h: f32,
     opacity: f32,
     inert: bool,
 }
@@ -64,7 +63,7 @@ struct Sample {
 fn sample_one(rt: &Runtime<State>, key: &str) -> Option<Sample> {
     let (rect, opacity) = rt.presented(key)?;
     let inert = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map_or(false, |e| e.inert);
-    Some(Sample { x: rect[0], y: rect[1], w: rect[2], h: rect[3], opacity, inert })
+    Some(Sample { x: rect[0], y: rect[1], w: rect[2], opacity, inert })
 }
 
 fn pointer_click(rt: &mut Runtime<State>, x: f32, y: f32) {

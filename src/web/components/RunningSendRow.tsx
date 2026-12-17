@@ -93,7 +93,7 @@ export function RunningSendRow({
                 </li>
               ))}
               <li role="none" className="running-send-submenu">
-                <button ref={handoffButton} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={handoffs} onClick={() => setHandoffs(!handoffs)}>
+                <button ref={handoffButton} type="button" role="menuitem" aria-label="Then…" aria-haspopup="menu" aria-expanded={handoffs} onClick={() => setHandoffs(!handoffs)}>
                   <span>Then… <kbd>{keyHint("Mod+Shift+Enter")}</kbd></span><IconChevronRight size={13} />
                 </button>
                 {renderHandoffs ? (

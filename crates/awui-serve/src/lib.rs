@@ -15,7 +15,6 @@ use awui_core::state::write_json;
 use awui_core::user_config::ReadUserConfig;
 use awui_core::workspaces::Workspaces;
 use awui_harness::chats::Chats;
-use awui_harness::fake::FakeAdapter;
 use awui_harness::types::{Adapter,Capabilities,HarnessStatus};
 use awui_http::app::{AppOptions, build_app, load_or_create_secret, login_password};
 use awui_http::assets::WebAssets;
@@ -136,7 +135,7 @@ pub async fn serve(mut config: ServerConfig, settings: Option<ReadUserConfig>, e
     }
 
     // One fake per id for the suite; real built-ins and instances share this construction path.
-    let (mut adapters, harness_ids) = registry::adapters(&config, &startup_env);
+    let (adapters, harness_ids) = registry::adapters(&config, &startup_env);
     materialize_extensions(&config.state_dir);
     for adapter in &adapters { adapter.bind_state_dir(&config.state_dir); }
     let harnesses = harness_rows(&harness_ids, &adapters);

@@ -454,7 +454,7 @@ mod tests {
     }
     #[tokio::test]
     async fn row_changes_and_undo_are_durable_and_only_undo_once(){
-        let root=std::env::temp_dir().join(format!("awui-wp6-memory-{}",uuid()));std::fs::create_dir_all(&root);let store=MemoryStore::open(Some(root.clone()));
+        let root=std::env::temp_dir().join(format!("awui-wp6-memory-{}",uuid()));std::fs::create_dir_all(&root).unwrap();let store=MemoryStore::open(Some(root.clone()));
         store.apply_row("bot",&serde_json::json!({"op":"add","kind":"preference","text":"Short answers."})).await.unwrap();
         store.apply_row("bot",&serde_json::json!({"op":"pin","kind":"preference","index":0})).await.unwrap();
         store.apply_row("bot",&serde_json::json!({"op":"edit","kind":"rule","index":0,"text":"Short answers, always."})).await.unwrap();

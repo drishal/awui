@@ -11,7 +11,7 @@
 
 use awui_client::Client;
 use awui_view::turns::HtmlRenderRef;
-use rune::{El, Pixels, SurfaceFit, TextEdit, col, el, row, text};
+use rune::{El, Pixels, SurfaceFit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::ui::{icon, icons};
@@ -21,6 +21,7 @@ use crate::theme;
 
 /// The theme variables the web caller reads from `:root`'s computed styles (`THEME_VAR_NAMES`), the
 /// server's own allow-list in `render_routes::valid_theme`.
+#[cfg(test)]
 pub const THEME_VAR_NAMES: [&str; 19] = ["--bg", "--surface", "--surface-2", "--border", "--text", "--text-2", "--muted", "--accent", "--accent-hover", "--link", "--ok", "--danger", "--warn", "--info", "--orange", "--thinking", "--font-sans", "--font-mono", "--accent-fg"];
 
 /// What the preview pane keeps: the captured shot, what the page printed, and what is in flight.
@@ -32,8 +33,6 @@ pub struct RenderState {
     pub busy: Option<&'static str>,
     /// The server's own refusal or a decode failure, worded as it came.
     pub error: Option<String>,
-    /// The scratch editor the runtime hands a focus race; records nothing.
-    pub scratch: TextEdit,
     /// `(chat id, render id)` for the outstanding and most recently accepted capture. A new
     /// request supersedes the old one; no other chat's worker can replace this result.
     pub key: Option<(String, String)>,
@@ -52,14 +51,13 @@ pub struct Shot {
     pub console: Vec<String>,
     pub width: u32,
     pub height: u32,
-    pub appearance: &'static str,
     /// The image store id returned by the server; never synthesized from the render id.
     pub image_id: String,
 }
 
 impl Default for RenderState {
     fn default() -> Self {
-        RenderState { shot: None, busy: None, error: None, scratch: TextEdit::new(""), key: None, pin_for: None, pin_busy: false, note: None }
+        RenderState { shot: None, busy: None, error: None, key: None, pin_for: None, pin_busy: false, note: None }
     }
 }
 
@@ -132,7 +130,7 @@ impl RenderState {
 
 /// Capture the owning chat's stored page: the exact body the web caller sends, this window's theme
 /// as bounded variables over the active appearance.
-pub fn capture(client: &Client, chat_id: &str, render_id: &str, appearance: &'static str, vars: &[(&str, String)]) -> Result<CaptureRef, String> {
+pub fn capture(client: &Client, chat_id: &str, render_id: &str, _appearance: &'static str, vars: &[(&str, String)]) -> Result<CaptureRef, String> {
     let theme = serde_json::json!(vars.iter().cloned().collect::<std::collections::BTreeMap<_, _>>());
     let value = client.render_preview(chat_id, render_id, &theme).map_err(|e| e.to_string())?;
     let id = value.get("id").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
@@ -145,10 +143,10 @@ pub fn capture(client: &Client, chat_id: &str, render_id: &str, appearance: &'st
 
 /// Fetch one stored image by the capture's id and decode the real raster bytes; a non-PNG body is
 /// a decode failure, never a fake frame.
-pub fn fetch_image(client: &Client, id: &str, console: Vec<String>, width: u32, height: u32, appearance: &'static str) -> Result<Shot, String> {
+pub fn fetch_image(client: &Client, id: &str, console: Vec<String>, width: u32, height: u32, _appearance: &'static str) -> Result<Shot, String> {
     let bytes = client.image(id).map_err(|e| e.to_string())?;
     let (_, _, pixels) = decode_png(&bytes)?;
-    Ok(Shot { pixels, console, width, height, appearance, image_id: id.to_string() })
+    Ok(Shot { pixels, console, width, height, image_id: id.to_string() })
 }
 
 // ---- the window's presses ----
@@ -494,7 +492,7 @@ pub fn scene(s: &mut State, shot: bool) {
                 rgba.extend_from_slice(&px);
             }
         }
-        s.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(w, h, rgba), console: vec!["chart ready".into(), "rendered in 42 ms".into()], width: w, height: h, appearance: "dark", image_id: "img1".into() });
+        s.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(w, h, rgba), console: vec!["chart ready".into(), "rendered in 42 ms".into()], width: w, height: h, image_id: "img1".into() });
     }
     for turn in &s.turns {
         if let Some(process) = &turn.process {
@@ -537,7 +535,7 @@ mod tests {
         state.session = Some(crate::session::Session::recorded("http://127.0.0.1:4783/", "chat-a", serde_json::json!({"chatId":"chat-a"})));
         let reference = HtmlRenderRef { id: "page-a".into(), title: String::new(), height: 0.0, heights: None, extra: Default::default() };
         state.render_ui.key = Some(("chat-a".into(), reference.id.clone()));
-        state.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 800, height: 720, appearance: "light", image_id: "actual-image".into() });
+        state.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 800, height: 720, image_id: "actual-image".into() });
         let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &HtmlRenderRef { id: "page-a".into(), title: String::new(), height: 0.0, heights: None, extra: Default::default() }), (760.0, 240.0), rune::Env::new(true, 1.0));
         runtime.frame(0.0);
         runtime.click("render-open-page-a");
@@ -551,7 +549,7 @@ mod tests {
         let mut state = RenderState::default();
         state.busy = Some("image");
         state.key = Some(("chat-a".into(), "page-a".into()));
-        state.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 800, height: 720, appearance: "light", image_id: "outdated-picture".into() });
+        state.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 800, height: 720, image_id: "outdated-picture".into() });
         assert!(receive_state(&mut state, ("chat-a", "page-a"), RenderReply::Image(Err("invalid image".into()))));
         assert!(state.key.is_none());
         assert_eq!(state.error.as_deref(), Some("invalid image"));
@@ -592,10 +590,9 @@ mod tests {
         let mut state = RenderState::default();
         state.error = Some("stale".into());
         let pixels = Pixels::from_rgba(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]);
-        state.apply(RenderReply::Image(Ok(Shot { pixels, console: vec![], width: 2, height: 2, appearance: "dark", image_id: "img1".into() })));
+        state.apply(RenderReply::Image(Ok(Shot { pixels, console: vec![], width: 2, height: 2, image_id: "img1".into() })));
         let shot = state.shot.as_ref().unwrap();
         assert_eq!((shot.width, shot.height), (2, 2));
-        assert_eq!(shot.appearance, "dark");
         assert_eq!(state.error, None);
         assert_eq!(state.busy, None);
     }
@@ -623,7 +620,7 @@ mod tests {
         state.key = Some(("chat-a".into(), "page-a".into()));
         state.busy = Some("capture");
         let pixels = Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
-        assert!(receive_state(&mut state, ("chat-a", "page-a"), RenderReply::Image(Ok(Shot { pixels, console: vec!["chart ready".into()], width: 1, height: 1, appearance: "dark", image_id: "img1".into() }))));
+        assert!(receive_state(&mut state, ("chat-a", "page-a"), RenderReply::Image(Ok(Shot { pixels, console: vec!["chart ready".into()], width: 1, height: 1, image_id: "img1".into() }))));
         assert_eq!(state.key, Some(("chat-a".into(), "page-a".into())), "the shot's page keeps its key");
         let mut full = bot_state("http://127.0.0.1:4783/");
         full.render_ui = state;
@@ -722,7 +719,7 @@ mod tests {
     fn at_phone_width_every_tool_stays_inside_the_frame_row() {
         let mut state = bot_state("http://127.0.0.1:4783/");
         state.render_ui.key = Some(("chat-a".into(), "page-a".into()));
-        state.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 640, height: 400, appearance: "dark", image_id: "img1".into() });
+        state.render_ui.shot = Some(Shot { pixels: Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]), console: Vec::new(), width: 640, height: 400, image_id: "img1".into() });
         crate::ui::set_window_width(390.0);
         let mut runtime = rune::Runtime::new(state, |s: &State, _cx: &mut rune::Cx<State>| card(s, "chat-a", &page()), (390.0, 560.0), rune::Env::new(true, 1.0));
         runtime.frame(0.0);
@@ -786,7 +783,6 @@ mod tests {
         let shot = fetch_image(&client, &reference.id, reference.console.clone(), reference.width, reference.height, "dark").unwrap();
         assert_eq!((shot.width, shot.height), (1, 2));
         assert_eq!(shot.console, ["page log"]);
-        assert_eq!(shot.appearance, "dark");
         assert_eq!(shot.image_id, "img1");
         server.join().unwrap();
     }

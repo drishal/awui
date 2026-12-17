@@ -98,7 +98,8 @@ fn each_header_uses_enter_and_space_and_the_folds_survive_a_rebuilt_state() {
         rt.update(|_, tx| tx.scroll_into_view_in("sessions-list", format!("uhead-{name}")));
         rt.frame(0.1);
         assert!(unified_sidebar::enabled(&rt.state), "unified mode stays on: old={:?}, new={:?}", rt.state.prefs.value("unifiedSessions"), rt.state.prefs.value("unifiedNavigation"));
-        assert!(rt.elements().iter().any(|element| element.key.as_deref() == Some(format!("uhead-{name}").as_str()) && element.role == "button" && element.label.as_deref() == Some(label.as_str())), "mounted header: {:#?}", rt.elements().iter().filter(|element| element.key.as_deref().is_some_and(|key| key.contains("uhead") || key.starts_with("session"))).map(|element| (element.key.clone(), element.role.clone(), element.label.clone())).collect::<Vec<_>>());
+        let mounted = rt.elements();
+        assert!(mounted.iter().any(|element| element.key.as_deref() == Some(format!("uhead-{name}").as_str()) && element.role == "button" && element.label.as_deref() == Some(label.as_str())), "mounted header: {:#?}", mounted.iter().filter(|element| element.key.as_deref().is_some_and(|key| key.contains("uhead") || key.starts_with("session"))).map(|element| (element.key.clone(), element.role, element.label.as_deref())).collect::<Vec<_>>());
         rt.focus_by_role("button", &label);
         rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
         rt.frame(1.0 / 60.0);
@@ -253,8 +254,8 @@ fn browse_filters_and_results_change_through_the_real_control() {
     let initial = rt.state.nav.results.len();
     rt.click_by_role("button", "Any harness");
     for _ in 0..3 { rt.frame(0.0); }
-    let Fake = harness_fixture(true, "fake", "Fake");
-    assert_eq!(Fake.display_name, "Fake");
+    let fake = harness_fixture(true, "fake", "Fake");
+    assert_eq!(fake.display_name, "Fake");
     rt.click_by_role("menuitem", "Fake");
     for _ in 0..4 { rt.frame(0.0); }
     assert_eq!(rt.state.nav.filters.harness_id.as_deref(), Some("fake"));
@@ -355,9 +356,3 @@ fn browse_search_stays_inside_a_390_window() {
     }
 }
 
-fn position_of(s: &State, id: &str) -> usize {
-    let row = sidebar_row(s, id);
-    sidebar_ui::unified_items(s).iter().position(|item| matches!(item, sidebar_ui::UnifiedItem::Session(index) if *index == row)).unwrap()
-}
-
-fn sidebar_row(s: &State, id: &str) -> usize { s.rows.iter().position(|row| row.id == id).unwrap() }

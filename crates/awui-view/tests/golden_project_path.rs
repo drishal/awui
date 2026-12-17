@@ -2,7 +2,7 @@
 mod common;
 use awui_view::project_path;
 use common::{check, num, str};
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[test]
 fn project_path_answers_as_the_web_does() {

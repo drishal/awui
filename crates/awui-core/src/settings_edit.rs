@@ -1383,6 +1383,8 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("theme: custom") && text.contains("theme_scheme: gruvbox-dark"), "{text}");
         let saved = write_patch(&file, serde_json::json!({"theme":null,"themeScheme":null}).as_object().unwrap()).expect("a clear saves");
+        assert_eq!(saved.theme, None);
+        assert_eq!(saved.theme_scheme, None);
         assert!(!std::fs::read_to_string(&file).unwrap().contains("theme_scheme"));
     }
 

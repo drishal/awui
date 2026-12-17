@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [[example]]
 name = "tui-shot"
-path = "src/main.rs"
+path = "examples/tui-shot.rs"
 
 [dependencies]
 awui-client.workspace = true

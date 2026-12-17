@@ -12,7 +12,7 @@ use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
 use crate::inbox::{SECTIONS, Section};
 use crate::session_nav::ListItem;
 use crate::unified_sidebar;
-use crate::theme::{self, Theme};
+use crate::theme;
 #[path = "sidebar_view_ui.rs"]
 mod views;
 pub(crate) use views::session_row;
@@ -79,10 +79,6 @@ fn sidebar_resizer(s: &State, drawn_width: f32, root_w: f32) -> El {
             if name == "Enter" { s.set_sidebar_width(None, true); } else { s.set_sidebar_width(Some(clamp_sidebar_width(next as f32, root_w)), true); }
             true
         })
-}
-
-pub fn sidebar(s: &State) -> El {
-    sidebar_at(s, SIDEBAR_W)
 }
 
 /// The sidebar at a given width: its own 292 px inline, the phone drawer's `min(88vw, 340px)` as a sheet.
@@ -330,7 +326,7 @@ pub(crate) fn unified_items(s: &State) -> Vec<UnifiedItem> {
     unified_sidebar::projected_items(s)
 }
 
-pub(crate) fn grouped(s: &State) -> bool { unified_sidebar::enabled(s) && unified_sidebar::grouped(s) }
+
 
 /// In Team the wordmark is a plain way back, not a harness menu.
 pub(crate) fn team_back(s: &State) -> El {

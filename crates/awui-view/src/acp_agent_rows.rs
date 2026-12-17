@@ -140,8 +140,6 @@ mod tests {
 
     #[test]
     fn omits_what_the_row_left_blank() {
-    #[test]
-    fn omits_what_the_row_left_blank() {
         let saved = acp_row_to_patch(&AcpAgentRow { id: "x".into(), command: "x".into(), ..Default::default() });
         assert_eq!(saved.name, None);
         assert_eq!(saved.args, None);
@@ -151,5 +149,4 @@ mod tests {
         let cleared = patch(json!({"id": "x", "command": "x", "authMethod": null}));
         assert_eq!(cleared.auth_method, None);
     }
-}
 }

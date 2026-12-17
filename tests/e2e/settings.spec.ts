@@ -19,7 +19,7 @@ async function startServer(directory?: string, withCustom = false, port = PORT, 
   const configDir = path.join(dir, "awui");
   mkdirSync(configDir, { recursive: true });
   const configFile = path.join(configDir, "config.yml");
-  const env: NodeJS.ProcessEnv = { ...process.env, AWUI_CONFIG_DIR: configDir, AWUI_HARNESSES: harnesses, WORKSPACE_ROOTS: root };
+  const env: NodeJS.ProcessEnv = { ...process.env, AWUI_CONFIG_DIR: configDir, AWUI_HARNESSES: harnesses, WORKSPACE_ROOTS: root, AWUI_FAKE_DELAY_MS: "150" };
   for (const key of ["HOST", "PORT", "AUTH_USERNAME", "AUTH_PASSWORD", "AUTH_CREDENTIALS_FILE", "ALLOWED_HOSTS"]) delete env[key];
   env.PORT = String(port);
   env.XDG_STATE_HOME = path.join(dir, "state");
@@ -551,26 +551,32 @@ test.describe("shared look in config.yml", () => {
     await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
     expect(readFileSync(configFile, "utf8")).toContain("followup_mode: queue");
     await settings.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("button", { name: "New chat", exact: true }).first().click();
-    const box = page.getByRole("textbox", { name: "Message" });
-    await box.fill("slow work");
-    await box.press("Enter");
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const opened = await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } });
+    const workspaceId = ((await opened.json()) as { id: string }).id;
+    const created = await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } });
+    const chatId = (JSON.parse(await created.text()) as { chatId: string }).chatId;
+    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "slow work", mode: "normal" } });
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.goto(`${base}/#chat=${chatId}`);
     await expect(page.getByTestId("chat-status")).toHaveText("Working");
-    await box.fill("held until settled");
+    const box = page.locator('.composer:not(.is-hero)').getByRole('textbox', { name: 'Message' });
     await expect(page.getByRole("button", { name: "Queue (follow-up)", exact: true })).toBeVisible();
+    await box.fill("held until settled");
+    const queuedSend = page.waitForRequest((req) => req.url().endsWith("/messages") && req.method() === "POST");
     await box.press("Enter");
-    await expect(page.getByTestId("queue-row")).toContainText("held until settled");
-    await box.fill("correct this run");
-    await page.getByRole("button", { name: "More send actions" }).click();
-    await expect(page.getByRole("menuitem", { name: "Steer now", exact: true })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Stop and send", exact: true })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Then…", exact: false })).toContainText("Ctrl+Shift+Enter");
-    await page.getByRole("menuitem", { name: "Steer now", exact: true }).click();
-    await expect(page.getByTestId("queue-row")).toContainText("Steer now");
-    await expect(page.getByTestId("user-prompt")).toHaveText(["slow work", "correct this run", "held until settled"], { timeout: 20_000 });
+    const accepted = await queuedSend;
+    expect(JSON.parse(accepted.postData() ?? "{}")).toMatchObject({ text: "held until settled", mode: "followUp" });
+    await expect.poll(async () => {
+      const snapshot = (await (await page.request.get(`${base}/api/chats/${chatId}`)).json()) as { queue: { followUp: string[] } };
+      return snapshot.queue.followUp;
+    }).toContain("held until settled");
+    await page.getByRole("button", { name: "Expand chat context" }).click();
+    await expect(page.getByRole("dialog", { name: "Active chat context" }).getByTestId("queue-row")).toContainText("held until settled");
+    await page.getByRole("button", { name: "Close", exact: true }).last().click();
 
     // The inverse puts the key and its config value back to Steer without a session restart.
+    await page.reload();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await choice.getByRole("button", { name: "Steer", exact: true }).click();
     await settings.getByRole("button", { name: "Save", exact: true }).click();

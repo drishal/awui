@@ -382,7 +382,7 @@ impl ComputerPeerHost {
         if !host.visible_chat(&chat){return Err(LinkError::new(ErrorCode::Forbidden,"The current grant no longer allows this session"));}
         Ok(grant)
     }
-    async fn current_task_projection(service:&Arc<Computers>,peer:[u8;32],task_id:&str,session_id:&str)->Result<Grant,LinkError>{
+    async fn current_task_projection(service:&Arc<Computers>,peer:[u8;32],task_id:&str,_session_id:&str)->Result<Grant,LinkError>{
         let grant=Self::grant(service,peer)?;
         if !grant.allows(Capability::TaskRun){return Err(LinkError::new(ErrorCode::Forbidden,"This computer's grant does not allow task.run"));}
         let host=local_host::LocalComputerHost::named(service.state.clone(),grant.clone(),"task attachment").with_caller(Fingerprint(peer).to_hex());

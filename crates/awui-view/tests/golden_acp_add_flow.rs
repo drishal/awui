@@ -4,8 +4,6 @@ use awui_view::acp_add_flow::{self, AcpDraft, AcpEnvRow};
 use common::{arg, check, num, str};
 use serde_json::{json, Map, Value};
 
-fn env_rows(value: &Value) -> Vec<AcpEnvRow> { serde_json::from_value(value.clone()).unwrap() }
-
 fn draft(args: &[Value]) -> AcpDraft { arg(args, 0) }
 
 fn taken(args: &[Value], at: usize) -> std::collections::BTreeMap<String, bool> {

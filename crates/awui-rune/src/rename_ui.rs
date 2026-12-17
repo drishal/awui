@@ -2,7 +2,7 @@
 //! renames, Escape or the dim closes. A live chat sends the new title to the server and shows the title it kept (trimmed,
 //! bounded); a refusal stays under the field in the server's words. A demo window renames the tab locally.
 
-use rune::{Color, El, TextEdit, Transition, col, el, row, text};
+use rune::{Color, El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 
 use crate::theme;

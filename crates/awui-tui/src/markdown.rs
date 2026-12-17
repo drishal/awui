@@ -411,6 +411,7 @@ mod tests {
             let text = text(&rows("# Heading\n\nA [link](https://example.test)\n\n- [x] long item\n", width, Role::Text));
             assert!(!text.contains('\0'));
         }
+    }
 
     #[test]
     fn lists_hang_inline_code_and_fences_have_desktop_cells() {
@@ -424,7 +425,7 @@ mod tests {
         let line = crate::view::line(&theme, &rendered.iter().flatten().cloned().collect::<Vec<_>>());
         assert!(line.spans.iter().any(|span| span.style.bg == theme.code_bg));
     }
-    }
+
     #[test]
     fn quotes_and_soft_breaks_do_not_leave_markdown_delimiters_behind() {
         let text = text(&rows("> quoted line\n> continued\n\n***\n\nsite", 40, Role::Muted));

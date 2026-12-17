@@ -23,7 +23,6 @@ use crate::State;
 pub struct GuestMessage {
     pub id: String,
     pub text: String,
-    pub at: f64,
 }
 
 /// One live guest link of this chat (the server's `GuestView`).
@@ -89,8 +88,7 @@ fn parse_links(value: &Value) -> Vec<GuestLink> {
                             Some(GuestMessage {
                                 id: m.get("id")?.as_str()?.to_string(),
                                 text: m.get("text")?.as_str()?.to_string(),
-                                at: m.get("at").and_then(Value::as_f64).unwrap_or(0.0),
-                            })
+                                })
                         })
                         .collect()
                 })

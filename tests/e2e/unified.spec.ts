@@ -452,11 +452,11 @@ test("Then queues a message on the server for after the run, and a stop pauses t
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   await box(page).fill("the second, by itself");
   await page.getByRole("button", { name: "More send actions" }).click();
-  await page.getByRole("menuitem", { name: "Then…", exact: false }).click();
+  await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
   await page.getByRole("menuitem", { name: "Then, after the run", exact: false }).click();
   await expectDraft(box(page)).toBe("");
   const chain = page.getByTestId("chain");
-  await expect(chain.getByTestId("chain-row")).toHaveText([/Then\s*the second, by itself/]);
+  await expect(chain.getByTestId("chain-row")).toHaveText([/Then, after the run\s*the second, by itself/]);
   // With the page reloaded mid-run, the server still holds it, and runs it once the run is over.
   await page.reload();
   await expect(page.getByTestId("turn")).toHaveCount(2, { timeout: 20_000 });
