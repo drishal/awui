@@ -317,6 +317,7 @@ pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestP
         fill = fill.looping(crate::pulse());
     }
     let mut track = row().key("test-meter-track").role("progressbar").label(format!("Tests: {words}")).w_full().h(6.0).radius(3.0).clip_rounded(3.0).fill(th.hover())
+        .animate_layout()
         .child(fill);
     if fail_share > 0.0 {
         track = track.child(el().key("test-meter-fail").h(6.0).grow(fail_share).fill(th.danger).frame_motion(ease));

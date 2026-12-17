@@ -346,6 +346,36 @@ fn denying_a_request_folds_it_and_brings_the_input_back() {
 }
 
 #[test]
+fn answered_request_fades_on_the_poll_clock_and_expires_without_another_event() {
+    let mut rt = runtime(queued_state());
+    rt.update(|s, _| {
+        let ids: Vec<_> = s.requests.iter().map(|r| r.id.clone()).collect();
+        for id in ids {
+            s.fold_answer_with(&id, crate::session::Answer::Approve);
+            s.answer_request(&id, crate::session::Answer::Approve);
+        }
+    });
+    let (fold, at) = rt.state.request_drafts.folded.as_ref().unwrap();
+    let key = format!("folded-{}", fold.id);
+    let start = *at;
+    for _ in 0..160 {
+        rt.frame(1.0 / 60.0);
+        let age = rt.state.now - start;
+        if age >= 2.6 {
+            assert!(rt.state.request_drafts.folded.is_none(), "expired at age {age}");
+            assert!(rt.presented(&key).is_none(), "no second exit after the timed fade");
+            return;
+        }
+        if age >= 2.3 {
+            let alpha = rt.presented(&key).expect("fold stays mounted during fade").1;
+            let expected = 1.0 - crate::motion_presence_tests::ease_out(age - 2.3, 0.3);
+            assert!((alpha - expected).abs() < 0.01, "age {age}: expected {expected}, saw {alpha}");
+        }
+    }
+    panic!("the poll clock never reached expiry");
+}
+
+#[test]
 fn stopping_from_the_request_keeps_the_card_and_does_not_add_a_second_stop() {
     let mut rt = runtime(queued_state());
     rt.click("req-stop");

@@ -22,6 +22,10 @@ pub(crate) struct Sweep {
     from: f32,
     to: f32,
     start: Option<f64>,
+    /// Its owner: the web's Composer is keyed by chat, so switching chats never animates the ring.
+    chat: Option<String>,
+    /// The last effective preference, so enabling reduced motion also snaps an active sweep.
+    reduced: bool,
 }
 
 impl Sweep {
@@ -33,7 +37,22 @@ impl Sweep {
 
 /// The chat's context share as the composer's ring would draw it at rest.
 fn target(s: &State) -> Option<f32> {
-    crate::context_details::data(s).and_then(|d| d.share()).map(|share| share.clamp(0.0, 1.0))
+    crate::context_details::data(s).and_then(|data| data.share()).map(|share| share.clamp(0.0, 1.0))
+}
+
+/// Replace the active chat's figure and establish a new first paint for the ring.
+pub(crate) fn reset(s: &mut State, data: Option<crate::context_details::ContextData>) {
+    s.context_data = data;
+    s.context_sweep = Sweep::default();
+}
+
+#[cfg(test)]
+fn chat_session(native: &str, percent: f64) -> crate::session::Session {
+    crate::session::Session::recorded("http://127.0.0.1:1", native, serde_json::json!({
+        "chatId": native, "sessionId": native, "harnessId": "fake", "title": native, "status": "idle",
+        "workspace": {"id": "ws", "name": "local", "path": "/tmp/demo"}, "config": {}, "capabilities": {}, "items": [], "pending": [],
+        "context": {"window": 100000, "tokens": percent * 1000.0, "percent": percent},
+    }))
 }
 
 /// The poll hook's step: a new figure starts a sweep, a running one takes the frame's time.
@@ -42,16 +61,16 @@ pub(crate) fn tick(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.context_sweep = Sweep::default();
         return false;
     };
+    let reduced = s.reduced_motion();
     let sweep = &mut s.context_sweep;
     let Some(shown) = sweep.shown else {
-        *sweep = Sweep { shown: Some(to), from: to, to, start: None };
+        *sweep = Sweep { shown: Some(to), from: to, to, start: None, chat: s.session.as_ref().map(|session| session.chat_id.clone()), reduced };
         return false;
     };
-    if s.reduced {
-        sweep.start = None;
-        sweep.to = to;
-        let moved = shown != to;
-        sweep.shown = Some(to);
+    let chat = s.session.as_ref().map(|session| session.chat_id.clone());
+    if reduced || chat != sweep.chat || reduced != sweep.reduced {
+        let moved = shown != to || reduced != sweep.reduced;
+        *sweep = Sweep { shown: Some(to), from: to, to, start: None, chat, reduced };
         return moved;
     }
     if to != sweep.to {
@@ -91,6 +110,7 @@ mod tests {
     fn runtime(reduced: bool) -> Runtime<State> {
         let mut s = State::new();
         s.reduced = reduced;
+        s.session = Some(super::chat_session("fake:a", 20.0));
         s.context_data = Some(figure(20.0));
         let mut rt = Runtime::new(s, blank, (200.0, 100.0), rune::Env::new(true, 1.0));
         rt.poll = Some(|s: &mut State, t: f64, tx: &mut rune::Tx| super::tick(s, t, tx));
@@ -137,5 +157,35 @@ mod tests {
         rt.state.context_data = Some(figure(70.0));
         rt.frame(FRAME);
         assert_eq!(rt.state.context_sweep.shown(0.0), 0.7);
+    }
+
+    #[test]
+    fn os_reduced_motion_alone_lands_the_ring_at_once() {
+        let mut rt = crate::motion_presence_tests::runtime(false);
+        rt.set_system_reduced_motion(true);
+        super::tick(&mut rt.state, 1.0, &mut rune::Tx::default());
+        assert!(rt.state.context_sweep.start.is_none(), "the OS flag retires a pending sweep");
+        rt.state.context_data = Some(figure(70.0));
+        if let Some(session) = rt.state.session.as_mut() {
+            session.value["context"] = json!({"window": 100000, "tokens": 70000.0, "percent": 70.0});
+        }
+        rt.frame(FRAME);
+        assert_eq!(rt.state.context_sweep.shown(0.0), 0.7);
+    }
+
+    #[test]
+    fn switching_chats_lands_the_ring_at_the_new_chat_share() {
+        let mut s = State::new();
+        for native in ["fake:a", "fake:b"] {
+            let mut session = crate::motion_presence_tests::fixture(native);
+            let percent = if native == "fake:a" { 20.0 } else { 70.0 };
+            session.value["context"] = json!({"window": 100000, "tokens": percent * 1000.0, "percent": percent});
+            s.adopt_native_session(session);
+        }
+        s.activate_tab(1);
+        assert_eq!(s.session.as_ref().map(|session| session.chat_id.as_str()), Some("fake:b"));
+        let mut tx = rune::Tx::default();
+        super::tick(&mut s, FRAME, &mut tx);
+        assert_eq!(s.context_sweep.shown(0.0), 0.7, "a new chat's own share establishes a new first paint");
     }
 }

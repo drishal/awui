@@ -41,10 +41,10 @@ fn classic_search_row_holds_the_view_picker_and_filter_with_no_empty_band() {
     assert!(inside(view, field), "view picker sits in the search field: {view:?} in {field:?}");
     assert!(inside(filter, field), "filter sits in the search field: {filter:?} in {field:?}");
     assert!(query[0] >= field[0] && query[0] + query[2] <= view[0] + 0.6, "query input stays between the icon and the view picker: {query:?} view {view:?}");
-    let heading = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("date-"))).expect("first date heading").rect;
+    let heading = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("head-") || k.starts_with("date-"))).expect("first section or date heading").rect;
     let band = heading[1] - (field[1] + field[3]);
-    assert!(band <= 44.0, "no empty band between the search row and the first date heading: {band} px (field bottom {}, heading top {})", field[1] + field[3], heading[1]);
-    assert!(band >= 0.0, "the date heading follows the field: {band}");
+    assert!(band <= 44.0, "no empty band between the search row and the first heading: {band} px (field bottom {}, heading top {})", field[1] + field[3], heading[1]);
+    assert!(band >= 0.0, "the first heading follows the field: {band}");
 }
 
 #[test]

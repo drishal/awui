@@ -55,7 +55,7 @@ pub struct Drafts {
 
 impl Drafts {
     /// Forget requests the server resolved or replaced, so an answer never crosses to another question.
-    pub fn retain(&mut self, pending: &[Request], now: f64) {
+    pub fn retain(&mut self, pending: &[Request], now: f64) -> bool {
         let ids: std::collections::HashSet<&str> = pending.iter().map(|r| r.id.as_str()).collect();
         self.answers.retain(|id, _| ids.contains(id.as_str()));
         self.reasons.retain(|id, _| ids.contains(id.as_str()));
@@ -64,9 +64,11 @@ impl Drafts {
         self.checks.retain(|id, _| ids.contains(id.as_str()));
         self.form_source.retain(|id, _| ids.contains(id.as_str()));
         if self.focused.as_ref().is_some_and(|id| !ids.contains(id.as_str())) { self.focused = None; }
-        // The web's line fades away from 2.3 s over 0.3 s (`approval-fold-away`) and unmounts at 2.6 s: it leaves here at
-        // 2.3 s on that fade, so it is gone at the same moment.
-        if self.folded.as_ref().is_some_and(|(_, at)| now - at >= 2.3) { self.folded = None; }
+        // The line must still be present through its 0.3 s fade: an unprompted commit drops the
+        // node at once, so removing it here at 2.3 s would skip `approval-fold-away` entirely.
+        // `folded_line` therefore computes its opacity from this timestamp for the full interval.
+        if self.folded.as_ref().is_some_and(|(_, at)| now - at >= 2.6) { self.folded = None; return true; }
+        false
     }
 
     /// The answer field for this request, seeded from its prefill once (never a secret's).
@@ -518,6 +520,9 @@ pub fn reason_field(s: &State, r: &Request) -> El {
 /// The answered card's last moment (`ApprovalFolded`): one quiet line, mark then "Denied: Allow tool: read".
 pub fn folded_line(s: &State, folded: &awui_view::approval_fold::FoldedRequest) -> El {
     let th = &s.theme;
+    let progress = s.request_drafts.folded.as_ref().map_or(0.0, |(_, at)| {
+        ((s.now - at - 2.3) / 0.3).clamp(0.0, 1.0) as f32
+    });
     let ink = if folded.ok { th.ok } else { th.warn };
     row()
         .key(format!("folded-{}", folded.id))
@@ -532,11 +537,13 @@ pub fn folded_line(s: &State, folded: &awui_view::approval_fold::FoldedRequest) 
         .radius(12.0)
         .child(el().w(14.0).h(14.0).child(icon("mark", if folded.ok { crate::icons::CHECK } else { crate::icons::X }, 14.0, ink)))
         .child(text(folded.text.clone()).font(theme::small()).color(th.muted).truncate())
-        // `approval-fold`: it comes up from 0.4 opacity on the spring where it stands (no travel; the web's 5 px blur has no
-        // Rune counterpart), and `approval-fold-away` takes it out over 0.3 s on `--ease-out`.
-        .transition(Transition::asymmetric(Transition { insertion: rune_motion::Effect { opacity: 0.4, ..rune_motion::Effect::IDENTITY }, ..Transition::opacity() }, Transition::opacity()))
+        // Spring in once. Drive the exit directly from the answer time so rebuilding
+        // the card cannot restart its delay or trigger a second fade on removal.
+        .transition(Transition::asymmetric(Transition { insertion: rune_motion::Effect { opacity: 0.4, ..rune_motion::Effect::IDENTITY }, ..Transition::opacity() }, Transition::none()))
         .transition_motion(theme::SPRING_ANIM, theme::FOLD_AWAY)
         .transition_opacity_motion(theme::SPRING_ANIM, theme::FOLD_AWAY)
+        .opacity_motion(rune::Anim::INSTANT)
+        .opacity(if s.reduced_motion() { 1.0 } else { 1.0 - theme::EASE_OUT.eval(progress) })
 }
 
 /// The title's first line, used for the input's accessible name.
@@ -609,6 +616,19 @@ mod tests {
         let folded = fold_request(&input, &InteractionAnswer::Input { value: "hunter2-live-secret".into() });
         assert_eq!(folded.text, "Answered: Sudo password");
         assert!(!folded.text.contains("hunter2"));
+    }
+
+    #[test]
+    fn expiry_does_not_skip_the_outgoing_fold() {
+        let mut drafts = Drafts::default();
+        let folded = awui_view::approval_fold::fold_request(&awui_view::turns::InteractionRequest { id: "r1".into(), kind: "confirm".into(), title: "Allow tool: read".into(), options: None, extra: Default::default() }, &awui_view::approval_fold::InteractionAnswer::Confirm { confirmed: false });
+        drafts.folded = Some((folded, 0.0));
+        assert!(!drafts.retain(&[], 2.29));
+        assert!(drafts.folded.is_some(), "the outgoing line is still mounted at 2.3 s");
+        assert!(!drafts.retain(&[], 2.3));
+        assert!(!drafts.retain(&[], 2.59));
+        assert!(drafts.retain(&[], 2.6), "the outgoing line is removed only after its 0.3 s fade");
+        assert!(drafts.folded.is_none());
     }
 
     #[test]

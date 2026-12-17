@@ -47,7 +47,7 @@ fn shell_at(s: &State, key: &str, title: &str, width: f32, window: (f32, f32), c
     let room = col().key(format!("{key}-room")).w(width.clamp(280.0, (window.0 - 32.0).max(280.0))).max_h(max_h)
         .radius(14.0).clip_rounded(14.0).fill(t.card()).border(1.0, t.hairline())
         .on_press(|_s: &mut State| {}).on_escape({ let close = close.clone(); move |s: &mut State, _tx| close(s) })
-        .transition(if window.0 < 820.0 { theme::phone_dialog() } else { theme::dialog() }).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition(if window.0 <= 640.0 { theme::phone_dialog() } else { theme::dialog() }).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(scroll);
     let room = crate::ui::float_shadow(room, t);
     let scrim = col().key(format!("{key}-scrim")).absolute(0.0, 0.0).w(window.0).h(window.1).center()
