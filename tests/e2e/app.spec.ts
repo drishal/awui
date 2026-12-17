@@ -557,7 +557,11 @@ test("steer and follow-up while running, shown in the status stack", async ({ pa
   expect(geometry.gap).toBeGreaterThanOrEqual(6);
   await page.getByRole("button", { name: "More send actions" }).click();
   await expect(page.getByRole("menuitem", { name: "Steer now", exact: true })).toHaveText("Steer nowDefault");
-  await expect(page.getByRole("menuitem", { name: "Then…", exact: true })).toContainText("Ctrl+Shift+Enter");
+  await expect(page.getByRole("menuitem", { name: "Then…", exact: true })).not.toContainText("Ctrl+Shift+Enter");
+  await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Then, after the run" })).toContainText("Ctrl+Shift+Enter");
+  await expect(page.getByRole("menuitem", { name: "Fake B" })).toContainText("With this message");
+  await page.getByRole("menuitem", { name: "Then…", exact: true }).click();
   await page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true }).click();
   await expect(page.getByTestId("queue-row").filter({ hasText: "then summarize" })).toContainText("Queue (follow-up)");
   await box.fill("focus on tests");
