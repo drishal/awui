@@ -10,6 +10,7 @@ export interface CodexExecShape {
   source: string;
   script: ScriptInfo;
   output: string;
+  truncated: boolean;
   exitCode: number | null;
   durationMs: number | null;
 }
@@ -133,7 +134,7 @@ function outputBlocks(output: unknown): string[] {
 }
 
 /** The report's wall time is a fact; its header is not output. exec_command's own JSON becomes its command output. */
-export function codexExecOutput(output: unknown): { output: string; exitCode: number | null; durationMs: number | null } {
+export function codexExecOutput(output: unknown): { output: string; truncated: boolean; exitCode: number | null; durationMs: number | null } {
   let durationMs: number | null = null;
   let exitCode: number | null = null;
   const rendered: string[] = [];
@@ -159,7 +160,8 @@ export function codexExecOutput(output: unknown): { output: string; exitCode: nu
     if (typeof value.exit_code === "number") exitCode = value.exit_code;
     if (durationMs === null && typeof value.wall_time_seconds === "number") durationMs = Math.round(value.wall_time_seconds * 1000);
   }
-  return { output: boundText(rendered.join("\n").replace(/^\n+/, "")).text, exitCode, durationMs };
+  const bounded = boundText(rendered.join("\n").replace(/^\n+/, ""));
+  return { output: bounded.text, truncated: bounded.truncated, exitCode, durationMs };
 }
 
 /** One exec call as the source card Pi's codemode already draws. */
@@ -171,7 +173,7 @@ export function codexExecShape(source: string, output: unknown): CodexExecShape 
     for (const call of exited) call.status = "error";
   }
   if (parsed.durationMs !== null && script.calls.length === 1) script.calls[0]!.durationMs = parsed.durationMs;
-  return { source, script, output: parsed.output, exitCode: parsed.exitCode, durationMs: parsed.durationMs };
+  return { source, script, output: parsed.output, truncated: parsed.truncated, exitCode: parsed.exitCode, durationMs: parsed.durationMs };
 }
 
 /** The app-server reports source either as a raw string or as `{code, input}`. */
