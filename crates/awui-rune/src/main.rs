@@ -5320,7 +5320,7 @@ fn scene_session_nav(s: &mut State, scene: &str) {
             session_nav::edit(s);
             s.nav.sent_seq = s.nav.seq;
             s.nav.results = s.sessions.sessions.iter().take(3).cloned().collect();
-            s.nav.hits = s.nav.results.iter().map(|session| awui_api::ChatSearchResult { session: serde_json::to_value(session).unwrap_or(serde_json::Value::Null), hits: if session.title.starts_with("Review") { vec![awui_api::ChatSearchHit { kind: "answer".into(), turn: Some(1), snippet: "The stale result was rejected and this answer opened the right session.".into(), ranges: vec![] }] } else { vec![] }, more: 0, content_available: None }).collect();
+            s.nav.hits = s.nav.results.iter().enumerate().map(|(index, session)| awui_api::ChatSearchResult { session: serde_json::to_value(session).unwrap_or(serde_json::Value::Null), hits: if index == 0 { vec![awui_api::ChatSearchHit { kind: "answer".into(), turn: Some(1), snippet: "The stale result was rejected and this answer opened the right session.".into(), ranges: vec![] }] } else { vec![] }, more: 0, content_available: None }).collect();
             s.nav.answered_seq = s.nav.seq;
             s.nav.busy = false;
         }

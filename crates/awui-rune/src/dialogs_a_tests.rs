@@ -797,3 +797,16 @@ fn hover_card_status_line_wraps_inside_the_card() {
     assert!(line.rect[0] + line.rect[2] <= card.rect[0] + card.rect[2] - 11.0, "status right {} vs card right {} less its 12 px inset", line.rect[0] + line.rect[2], card.rect[0] + card.rect[2]);
     assert!(line.rect[3] > 20.0, "the sentence wraps to more than one line; height {}", line.rect[3]);
 }
+
+#[test]
+fn browse_results_name_the_harness_and_show_the_matched_message() {
+    let mut s = State::new();
+    crate::scene_session_nav(&mut s, "browse");
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let first = rt.elements().iter().find(|e| e.key.as_deref() == Some("browse-result-0")).expect("a first result").clone();
+    // Without the server's harness list the row still names the harness, as the sidebar does, never a raw id.
+    assert!(first.label.as_deref().is_some_and(|label| label.ends_with("Claude Code")), "first result: {:?}", first.label);
+    by_text(&rt, "The stale result was rejected and this answer opened the right session.");
+}
