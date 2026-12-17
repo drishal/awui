@@ -164,6 +164,11 @@ fn the_running_row_obeys_the_setting_and_keeps_stop_separate() {
     assert_eq!(el(&rt, "seg-running-send").label.as_deref(), Some("Queue (follow-up)"));
     assert_eq!(el(&rt, "composer-send").label.as_deref(), Some("Stop the agent"));
     assert_eq!(el(&rt, "seg-send-more").label.as_deref(), Some("More send actions"));
+    let (primary, caret, arrow, label) = (el(&rt, "seg-running-send"), el(&rt, "seg-send-more"), el(&rt, "running-send-arrow"), el(&rt, "running-send-label"));
+    assert_eq!((primary.rect[3], caret.rect[3]), (32.0, 32.0), "primary and icon-only caret share the web pill height");
+    assert!(caret.text.as_deref().is_none_or(str::is_empty), "the caret's accessible name is not visible text");
+    assert!(label.rect[0] >= arrow.rect[0] + arrow.rect[2] + 6.0, "arrow precedes the one-line label with a 6px gap: {arrow:?} {label:?}");
+    assert_eq!(el(&rt, "composer-send").rect[3], 40.0, "Stop remains the separate round 40px action, centered vertically by the bar");
     rt.update(|s, _| { s.followup_mode = None; s.session.as_mut().unwrap().value["capabilities"]["supportsSteer"] = serde_json::json!(false); });
     settle(&mut rt);
     assert_eq!(el(&rt, "seg-running-send").label.as_deref(), Some("Queue (follow-up)"));

@@ -1059,7 +1059,18 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     }
     fn send_more(s: &State) -> El {
         let t = &s.theme;
-        segment(t, "send-more", "More send actions", true)
+        // The web's icon-only caret: its accessible name is never visible text.
+        row()
+            .key("seg-send-more")
+            .role("button")
+            .label("More send actions")
+            .focusable(true)
+            .h(32.0)
+            .px(8.0)
+            .radius(8.0)
+            .center_y()
+            .border(1.0, t.hairline_strong())
+            .hover(t.hover())
             .expanded(s.composer.send_menu)
             .on_press(|s: &mut State| s.pop(4))
             .press_on_return()
@@ -1073,8 +1084,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         let mut actions = row().key("composer-actions-narrow").w_full().h(40.0).gap(6.0).center_y();
         if permission { actions = actions.child(permission_pill(s, false)); }
         if s.working {
-            let mode = s.effective_followup();
-            actions = actions.child(segment_with_ink(t, "running-send", crate::composer_send::send_label(mode), true, t.accent_fg).fill(t.accent).on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx)).child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg)));
+            actions = actions.child(running_send_action(s));
             actions = actions.child(send_more(s));
         }
         actions = actions.child(el().grow(1.0).min_w(0.0)).child(send_button(s));
@@ -1091,9 +1101,8 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
             if let Some(context) = context_figure(s) { bar = bar.child(context); }
         }
         if s.working {
-            let mode = s.effective_followup();
             bar = bar.child(el().w(10.0));
-            bar = bar.child(segment_with_ink(t, "running-send", crate::composer_send::send_label(mode), true, t.accent_fg).fill(t.accent).on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx)).child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg)));
+            bar = bar.child(running_send_action(s));
             bar = bar.child(send_more(s));
             bar = bar.child(el().w(8.0));
         } else {
@@ -1417,23 +1426,27 @@ fn permission_pill(s: &State, compact: bool) -> El {
 }
 
 /// A composer action: outlined by default; optionally interrupted by a capability's disabled state.
-fn segment(t: &Theme, key: &str, label: &str, enabled: bool) -> El {
-    segment_with_ink(t, key, label, enabled, if enabled { t.text_2 } else { t.muted })
-}
-
-fn segment_with_ink(t: &Theme, key: &str, label: &str, enabled: bool, ink: Color) -> El {
+/// The solid primary action: arrow first and the shared 6px gap before its one-line label.
+/// One whole element keeps the entire glyph-and-label area clickable, like the web pill.
+fn running_send_action(s: &State) -> El {
+    let t = &s.theme;
+    let mode = s.effective_followup();
+    let label = crate::composer_send::send_label(mode);
     row()
-        .key(format!("seg-{key}"))
+        .key("seg-running-send")
         .role("button")
-        .label(label.to_string())
-        .focusable(enabled)
+        .label(label)
+        .focusable(true)
         .h(32.0)
         .px(12.0)
+        .gap(6.0)
         .radius(8.0)
         .center_y()
-        .border(1.0, if enabled { t.hairline_strong() } else { t.hairline() })
-        .hover(if enabled { t.hover() } else { t.card() })
-        .child(text(label.to_string()).font(theme::label()).color(ink))
+        .fill(t.accent)
+        .hover(t.accent_hover)
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx))
+        .child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg))
+        .child(text(label).key("running-send-label").font(theme::label()).color(t.accent_fg))
 }
 
 /// The context figure: a small ring that fills, and its share beside it.

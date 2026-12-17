@@ -19,12 +19,13 @@ fn actions(s: &State) -> Vec<(String, String, &'static str, bool, Action)> {
     let mut rows = Vec::new();
     for (id, label, mode) in [("steer", "Steer now", SendMode::Steer), ("queue", "Queue (follow-up)", SendMode::FollowUp)] {
         let supported = mode == SendMode::Steer && s.supports_steer() || mode == SendMode::FollowUp && s.supports_follow_up();
-        let note = if !supported { "Unavailable" } else if s.effective_followup() == mode { "Default · Enter" } else { "One time" };
+        let note = if !supported { "Unavailable" } else if s.effective_followup() == mode { "Default" } else { "One time" };
         rows.push((format!("send-action-{id}"), label.into(), note, enabled && supported, Action::Send(mode)));
     }
     let visible_prose = crate::composer_send::image_only_text(&s.draft.text, &s.composer.refs);
     let draft = !visible_prose.is_empty() && s.draft.text.len() <= MAX_MESSAGE_CHARS;
-    rows.push(("send-action-then".into(), "Then…".into(), "Ctrl+Shift+Enter", enabled && draft, Action::Handoffs));
+    // Then expands the choices; only its after-run send owns Ctrl+Shift+Enter.
+    rows.push(("send-action-then".into(), "Then…".into(), "", enabled && draft, Action::Handoffs));
     if s.composer.then_menu {
         let name = s.composer.last_handoff.as_ref().map_or_else(|| "Then, after the run".into(), |id| format!("Then, after the run → {}", crate::chain_ui::harness_name(s, id)));
         rows.push(("send-action-chain".into(), name, "Ctrl+Shift+Enter", enabled && draft, Action::Then));
@@ -54,7 +55,7 @@ pub fn activate(s: &mut State, tx: &mut rune::Tx) {
 fn surface(s: &State, key: &str, anchor: &str) -> El {
     col().key(key.to_string()).role("menu").label(if key == "running-send-menu" { "Send actions" } else { "Then hand off to" })
         .anchored(anchor.to_string(), Side::Top, Align::End, 6.0)
-        .w(340.0).padding(6.0).gap(2.0).radius(12.0)
+        .w((crate::ui::window_width() - 24.0).min(340.0)).padding(6.0).gap(2.0).radius(12.0)
         .fill(s.theme.raised()).border(1.0, s.theme.hairline())
         .shadow(16.0, 28.0, s.theme.bg.alpha(0.55))
         .focus_group()
@@ -80,7 +81,7 @@ fn surface(s: &State, key: &str, anchor: &str) -> El {
 pub fn menu(s: &State, layer: &mut Vec<El>) {
     let t = &s.theme;
     let actions = actions(s);
-    let mut m = surface(s, "running-send-menu", "seg-send-more");
+    let mut m = surface(s, "running-send-menu", "composer-card");
     for (index, (key, label, note, enabled, action)) in actions.iter().cloned().enumerate() {
         let selected = index == s.composer.send_menu_index;
         let next_action = action.clone();
@@ -97,10 +98,13 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
         let row = if let Action::Handoffs = &action {
             row.child(crate::ui::icon("then-arrow", icons::CHEVRON_RIGHT, 13.0, t.muted))
         } else { row };
-        let row = if s.composer.then_menu && index == 3 {
-            col().child(row).child(text("After the run, even with the page closed, hand off to…").key("then-note").font(theme::label()).color(t.muted).px(12.0).py(4.0).ml(6.0).mr(6.0))
+        let row = if matches!(action, Action::Then) {
+            // The submenu's complete explanation belongs to the send following Then. Its wrapper
+            // carries the sidebar's own inset; the label and helper share one left text edge.
+            col().child(row).child(rune::row().key("then-note").w_full().px(10.0).pb(4.0)
+                .child(text("After the run, even with the page closed, hand off to…").font(theme::label()).color(t.muted)))
         } else { col().child(row) };
         m = m.child(row);
     }
-    layer.push(anchored(menu_up(m), "seg-send-more", Side::Top, Align::End, 6.0, true));
+    layer.push(anchored(menu_up(m), "composer-card", Side::Top, Align::End, 6.0, true));
 }
