@@ -160,6 +160,14 @@ banners-dialogs.css), so search rather than guess.
 Every component opens with a comment saying what it draws and why it is
 shaped that way; read it before changing the file.
 
+**Mermaid.** `MermaidDiagram` keeps Pele's mount/viewBox/zoom, and
+`mermaid-motion.ts` carries matching ids between genuine edited layouts on
+`--spring`. New nodes arrive at 0.96 on `--dur-enter`; removed ids fade on
+`--dur-hover`. A frame-bound endpoint sampler follows moving centres. First
+render and unkeyed diagram families fade, not glide. `finishSvg()` restores the
+newest geometry, removes outgoing nodes and stops sampling on completion/cancel
+or reduced motion. Rune uses its Mermaid canvas's own keyed native offsets.
+
 **Task completion.** A genuine live incomplete-to-done todo/plan flip draws its
 existing check over `--dur-check-draw` (180 ms) and a 1px label strike left to right
 over `--dur-completion` (220 ms, `--ease-out`). Rune's matching constants are
