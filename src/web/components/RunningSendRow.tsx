@@ -89,13 +89,13 @@ export function RunningSendRow({
               ))}
               <li role="none" className="running-send-submenu">
                 <button ref={handoffButton} type="button" role="menuitem" aria-label="Then…" aria-haspopup="menu" aria-expanded={handoffs} onClick={() => setHandoffs(!handoffs)}>
-                  <span>Then…</span><kbd>{keyHint("Mod+Shift+Enter")}</kbd><IconChevronRight size={13} />
+                  <span>Then…</span><IconChevronRight size={13} />
                 </button>
                 {renderHandoffs ? (
                   <ul ref={handoffMenu} className={`menu-list then-menu running-send-handoffs${handoffLeaving ? " is-leaving" : ""}`} inert={!handoffs} role="menu" aria-label="Then hand off to" onKeyDown={handoffKeys.onKeyDown}>
                     <li className="then-menu-head muted" role="none">After the run, even with the page closed, hand off to…</li>
-                    <li role="none"><button type="button" role="menuitem" disabled={disabled} onClick={() => then()}>Then, after the run{targetName ? ` → ${targetName}` : ""}</button></li>
-                    {targets.map((h) => <li key={h.id} role="none"><button type="button" role="menuitem" onClick={() => then(h.id)}>{h.displayName}</button></li>)}
+                    <li role="none"><button type="button" role="menuitem" disabled={disabled} onClick={() => then()}><span>Then, after the run{targetName ? ` → ${targetName}` : ""}</span><span className="menu-choice-note muted">{keyHint("Mod+Shift+Enter")}</span></button></li>
+                    {targets.map((h) => <li key={h.id} role="none"><button type="button" role="menuitem" onClick={() => then(h.id)}><span>{h.displayName}</span><span className="menu-choice-note muted">With this message</span></button></li>)}
                   </ul>
                 ) : <span className="muted">After the run, even with the page closed</span>}
               </li>
