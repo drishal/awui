@@ -30,7 +30,7 @@ fn shown(p: f32) -> f32 {
     p.clamp(0.0, 1.0)
 }
 
-fn fixture(native: &str) -> Session {
+pub(crate) fn fixture(native: &str) -> Session {
     Session::recorded("http://127.0.0.1:1", native, json!({
         "chatId": native, "sessionId": native, "harnessId": "fake", "title": native, "status": "idle",
         "workspace": {"id": "ws", "name": "local", "path": "/tmp/demo"}, "config": {}, "capabilities": {}, "items": [], "pending": []
@@ -100,22 +100,37 @@ pub(crate) fn shots(rt: &mut Runtime<State>, key: &str, frames: usize) -> Vec<Op
 }
 
 /// `t | web | rune | err` for one value, and the largest error over the frames where Rune still draws it.
+/// Missing presence is compared with the expected value too: an early removal is not a successful fade.
 ///
 /// A presence transition's clock starts at the commit that handled the press, so Rune's first drawn frame is
 /// already one frame in, where the browser draws its t = 0 pose: sample `i` is the web at `(i + 1)` frames.
 pub(crate) fn table(name: &str, got: &[Option<Shot>], web: impl Fn(f64) -> f32, pick: impl Fn(&Shot) -> f32) -> (String, f32) {
+    samples(name, got, web, |shot| Some(shot.map_or(0.0, &pick)))
+}
+
+// Once unmounted, an element has zero opacity and no position. Every exit comparison
+// pairs its position with a separate opacity table to catch premature removal.
+fn exit_position(name: &str, got: &[Option<Shot>], web: impl Fn(f64) -> f32, pick: impl Fn(&Shot) -> f32) -> (String, f32) {
+    samples(name, got, web, |shot| shot.map(&pick))
+}
+
+#[test]
+fn missing_exit_frames_have_zero_opacity_and_no_coordinates() {
+    assert_eq!(table("opacity", &[None], |_| 0.5, |s| s.opacity).1, 0.5);
+    assert_eq!(exit_position("y", &[None], |_| -6.0, |s| s.y).1, 0.0);
+}
+
+fn samples(name: &str, got: &[Option<Shot>], web: impl Fn(f64) -> f32, read: impl Fn(Option<&Shot>) -> Option<f32>) -> (String, f32) {
     let mut out = format!("{name}\n  t(ms)    web     rune    err\n");
     let mut worst = 0.0f32;
     for (i, s) in got.iter().enumerate() {
         let t = (i + 1) as f64 * FRAME;
         let w = web(t);
-        match s {
-            Some(s) => {
-                let r = pick(s);
-                worst = worst.max((w - r).abs());
-                out += &format!("  {:6.1} {:7.3} {:7.3} {:6.3}\n", t * 1000.0, w, r, r - w);
-            }
-            None => out += &format!("  {:6.1} {:7.3}    gone\n", t * 1000.0, w),
+        if let Some(r) = read(s.as_ref()) {
+            worst = worst.max((w - r).abs());
+            out += &format!("  {:6.1} {:7.3} {:7.3} {:6.3}\n", t * 1000.0, w, r, r - w);
+        } else {
+            out += &format!("  {:6.1} {:7.3}  absent\n", t * 1000.0, w);
         }
     }
     out += &format!("  max |err| {worst:.3}\n");
@@ -136,7 +151,7 @@ pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     add("menu open opacity", table("menu open: opacity", &open, |t| shown(spring(t)), |s| s.opacity));
     press(rt, "head-tool-menu");
     let shut = shots(rt, "more-menu", 30);
-    add("menu shut y", table("menu shut: y - rest", &shut, |t| -6.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
+    add("menu shut y", exit_position("menu shut: y - rest", &shut, |t| -6.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
     add("menu shut opacity", table("menu shut: opacity", &shut, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
     // A composer picker (`usePopupMorph`): 8 px toward its chip at 0.96 in 190 ms, back and out in 140 ms.
     let glide = Easing::cubic(0.2, 0.0, 0.0, 1.0);
@@ -149,7 +164,7 @@ pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     add("picker open opacity", table("picker open: opacity", &open, |t| 0.96 + 0.04 * g(t, 0.19), |s| s.opacity));
     press(rt, "model-chip");
     let shut = shots(rt, "model-menu", 30);
-    add("picker shut y", table("picker shut: y - rest", &shut, |t| 8.0 * g(t, 0.14), |s| s.y - rest[1]));
+    add("picker shut y", exit_position("picker shut: y - rest", &shut, |t| 8.0 * g(t, 0.14), |s| s.y - rest[1]));
     add("picker shut opacity", table("picker shut: opacity", &shut, |t| 1.0 - g(t, 0.14), |s| s.opacity));
     // The shared dialog shell (`dialog-in` 18 px on the spring, `dialog-out` 8 px quick), and its scrim.
     rt.settle_all();
@@ -174,7 +189,7 @@ pub(crate) fn audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
         (at("side-question-room"), at("side-question-dim"))
     }).collect();
     let (room, dim): (Vec<_>, Vec<_>) = shut.into_iter().unzip();
-    add("dialog shut y", table("dialog shut: y - rest", &room, |t| 8.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
+    add("dialog shut y", exit_position("dialog shut: y - rest", &room, |t| 8.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
     add("dialog shut opacity", table("dialog shut: opacity", &room, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
     add("scrim shut opacity", table("scrim shut: opacity", &dim, |t| 1.0 - Easing::EASE_OUT.eval(((t / 0.12) as f32).min(1.0)), |s| s.opacity));
     out
@@ -302,7 +317,7 @@ pub(crate) fn sidebar_menu_audit(rt: &mut Runtime<State>) -> Vec<(String, String
         rt.update(|s, _| s.close_pops());
         let shut = shots(rt, menu, 30);
         if leaves {
-            add(&format!("{menu} shut y"), table(&format!("{menu} shut: y - rest"), &shut, |t| -6.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
+            add(&format!("{menu} shut y"), exit_position(&format!("{menu} shut: y - rest"), &shut, |t| -6.0 * ease_out(t, 0.12), |s| s.y - rest[1]));
             add(&format!("{menu} shut opacity"), table(&format!("{menu} shut: opacity"), &shut, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
         } else {
             add(&format!("{menu} shut opacity"), table(&format!("{menu} shut: opacity"), &shut, |_| 0.0, |s| s.opacity));
@@ -565,7 +580,7 @@ pub(crate) fn toast_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)>
     let now = rt.state.wall_now();
     rt.update(move |s, _| s.toasts.dismiss(&id, now));
     let leave = shots(rt, &key, 21);
-    add("toast out y", table("toast out: y - rest", &leave, |t| 10.0 * spring(t), |s| s.y - rest[1]));
+    add("toast out y", exit_position("toast out: y - rest", &leave, |t| 10.0 * spring(t), |s| s.y - rest[1]));
     add("toast out opacity", table("toast out: opacity", &leave, |t| 1.0 - ease_out(t, 0.18), |s| s.opacity));
     out
 }
@@ -595,7 +610,7 @@ pub(crate) fn pane_audit(rt: &mut Runtime<State>, open: &str, close: &str, key: 
     add(&format!("{key} in opacity"), table(&format!("{key} in: opacity"), &arrive, |t| shown(spring(t)), |s| s.opacity));
     press(rt, close);
     let leave = shots(rt, key, 16);
-    add(&format!("{key} out x"), table(&format!("{key} out: x - rest"), &leave, |t| 16.0 * ease_out(t, 0.12), |s| s.x - rest[0]));
+    add(&format!("{key} out x"), exit_position(&format!("{key} out: x - rest"), &leave, |t| 16.0 * ease_out(t, 0.12), |s| s.x - rest[0]));
     add(&format!("{key} out opacity"), table(&format!("{key} out: opacity"), &leave, |t| 1.0 - ease_out(t, 0.12), |s| s.opacity));
     out
 }

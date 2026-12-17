@@ -3,13 +3,12 @@
 //! nothing over 450 ms on cubic-bezier(0.2, 0, 0, 1), and a click's ink holds 220 ms (340 ms once it reaches past 300 px, so a
 //! wide row's sweep is seen) before it fades over 280 ms on CSS `ease-out`.
 //!
-//! A ripple is a few points of time, not app state, so the live ones sit in a process-wide list a press writes and the frame reads;
+//! A ripple is a few points of time, not app state, so the live ones sit in a UI-thread list a press writes and the frame reads;
 //! `tick` (from the window's per-frame update) ages them out and says whether another frame is wanted. Reduced motion starts none.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::{Cell, RefCell};
 
-use rune::{Color, Drag, El, Phase, el};
+use rune::{Color, Drag, El, Phase, Transition, el};
 
 /// How long the circle takes to reach the farthest corner (`ripple-grow`).
 const GROW: f64 = 0.45;
@@ -18,9 +17,6 @@ const HOLD: f64 = 0.22;
 const HOLD_WIDE: f64 = 0.34;
 const WIDE_RADIUS: f32 = 300.0;
 const FADE: f64 = 0.28;
-/// How long one ripple lives at most, in seconds on the frame clock.
-pub const LIFE: f64 = HOLD_WIDE + FADE;
-
 struct Ink {
     key: String,
     x: f32,
@@ -28,48 +24,79 @@ struct Ink {
     w: f32,
     h: f32,
     at: f64,
+    /// Release time: the fade starts after this and the minimum-visibility delay.
+    release: Option<f64>,
 }
 
-static INK: Mutex<Vec<Ink>> = Mutex::new(Vec::new());
-static NOW: AtomicU64 = AtomicU64::new(0);
+// Press handlers and painting run on the same thread. Independent runtimes must
+// never age or release each other's waves with a different frame clock.
+thread_local! {
+    static INK: RefCell<Vec<Ink>> = const { RefCell::new(Vec::new()) };
+    static NOW: Cell<f64> = const { Cell::new(0.0) };
+}
 
 /// The frame clock the drawing reads, set once a frame before the view is built.
 pub fn set_now(t: f64) {
-    NOW.store(t.to_bits(), Ordering::Relaxed);
+    NOW.set(t);
 }
 
 fn now() -> f64 {
-    f64::from_bits(NOW.load(Ordering::Relaxed))
+    NOW.get()
 }
 
 /// Begin a ripple for `key` where the press landed, in the control's own points. A second press on the same control replaces its first.
+fn spawn(key: &str, x: f32, y: f32, w: f32, h: f32, at: f64) {
+    INK.with_borrow_mut(|list| {
+        list.retain(|ink| ink.key != key);
+        list.push(Ink { key: key.to_string(), x, y, w, h, at, release: None });
+    });
+}
+
 pub fn start(key: &str, d: &Drag, at: f64) {
-    if let Ok(mut list) = INK.lock() {
-        list.retain(|i| i.key != key);
-        list.push(Ink { key: key.to_string(), x: d.x, y: d.y, w: d.w, h: d.h, at });
-    }
+    spawn(key, d.x, d.y, d.w, d.h, at);
+}
+
+/// Release a ripple, scheduling its fade from now. No-op if it has already been released.
+fn release(key: &str, at: f64) {
+    INK.with_borrow_mut(|list| {
+        for ink in list.iter_mut().filter(|i| i.key == key && i.release.is_none()) {
+            ink.release = Some(at);
+        }
+    });
 }
 
 /// Age out finished ripples. True while any is still moving, so the window asks for another frame.
 pub fn tick(t: f64) -> bool {
-    let Ok(mut list) = INK.lock() else { return false };
-    list.retain(|i| t - i.at < LIFE);
-    !list.is_empty()
+    INK.with_borrow_mut(|list| {
+        let before = list.len();
+        list.retain(|i| {
+            let reach = (i.x.max(i.w - i.x)).hypot(i.y.max(i.h - i.y));
+            let hold = if reach > WIDE_RADIUS { HOLD_WIDE } else { HOLD };
+            i.release.is_none_or(|release| t < release.max(i.at + hold) + FADE)
+        });
+        // Paint the removal once. A held wave can sleep as soon as it fills the control.
+        before != list.len() || list.iter().any(|i| i.release.is_some() || t - i.at <= GROW)
+    })
 }
 
 /// A ripple already running at an age, for a still (`--scene`) to freeze one mid-spread.
 pub fn start_at(key: &str, x: f32, y: f32, w: f32, h: f32, at: f64) {
-    if let Ok(mut list) = INK.lock() {
-        list.push(Ink { key: key.to_string(), x, y, w, h, at });
-    }
+    INK.with_borrow_mut(|list| {
+        list.push(Ink { key: key.to_string(), x, y, w, h, at, release: Some(at) });
+    });
 }
 
-/// Where a ripple is `age` seconds after its press: its radius out of `reach` and its strength. The circle grows on its own clock; the
-/// colour holds for the click's hold and then fades, so the wave is seen crossing the control before it goes.
-fn shape(age: f64, reach: f32) -> (f32, f32) {
+/// Where a ripple is `age` seconds after its press: its radius out of `reach` and its strength.
+/// The grow keeps running; the fade begins after release and its minimum-visibility delay.
+/// `released` is the fade start on the same absolute clock as `age`. Held ink never fades;
+/// release asks for a fade once the press has stayed visible for its minimum time.
+fn shape(age: f64, released: Option<f64>, reach: f32) -> (f32, f32) {
     let r = reach * rune::Easing::cubic(0.2, 0.0, 0.0, 1.0).eval(((age / GROW) as f32).clamp(0.0, 1.0));
     let hold = if reach > WIDE_RADIUS { HOLD_WIDE } else { HOLD };
-    let fade = 1.0 - rune::Easing::EASE_OUT.eval((((age - hold) / FADE) as f32).clamp(0.0, 1.0));
+    let fade = released.map_or(1.0, |released| {
+        let start = released.max(hold);
+        1.0 - rune::Easing::EASE_OUT.eval((((age - start).max(0.0) / FADE) as f32).clamp(0.0, 1.0))
+    });
     (r, fade)
 }
 
@@ -77,18 +104,22 @@ fn shape(age: f64, reach: f32) -> (f32, f32) {
 pub fn press(control: El, key: &str, radius: f32) -> El {
     let k = key.to_string();
     control.clip_rounded(radius).on_drag(move |s: &mut crate::State, d: &mut Drag, _: &mut rune::Tx| {
-        if d.phase == Phase::Down && !s.reduced {
-            start(&k, d, s.now);
+        match d.phase {
+            Phase::Down if !s.reduced_motion() => start(&k, d, s.now),
+            Phase::Up => release(&k, s.now),
+            _ => {}
         }
     })
 }
 
 /// The circle for `key`'s live ripple, if it has one. A control with layers puts this between its fill and its content.
 pub fn wave(key: &str, color: Color, strength: f32) -> Option<El> {
-    let (x, y, w, h, at) = INK.lock().ok().and_then(|list| list.iter().find(|i| i.key == key).map(|i| (i.x, i.y, i.w, i.h, i.at)))?;
+    let ink = INK.with_borrow(|list| list.iter().find(|ink| ink.key == key).map(|ink| (ink.x, ink.y, ink.w, ink.h, ink.at, ink.release)))?;
+    let (x, y, w, h, at, release) = ink;
     let reach = (x.max(w - x)).hypot(y.max(h - y));
-    let (r, fade) = shape((now() - at).max(0.0), reach);
-    Some(el().key("ripple").absolute(x - r, y - r).size(r * 2.0, r * 2.0).radius(r).fill(color.alpha(strength * fade)))
+    let (r, fade) = shape((now() - at).max(0.0), release.map(|t| t - at), reach);
+    // Its explicit clock owns the fade. When `tick` retires it, Rune must not schedule a second removal fade.
+    Some(el().key("ripple").absolute(x - r, y - r).size(r * 2.0, r * 2.0).radius(r).fill(color).opacity(strength * fade).opacity_motion(rune::Anim::INSTANT).transition(Transition::none()))
 }
 
 /// `press` and `wave` for a control whose face is one fill: the ripple goes over everything in it.
@@ -103,19 +134,62 @@ pub fn on(control: El, key: &str, radius: f32, color: Color, strength: f32) -> E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::State;
+    use rune::{Cx, Runtime};
+
+    fn harness(s: &State, _: &mut Cx<State>) -> El {
+        on(el().key("button").size(80.0, 40.0), "button", 8.0, s.theme.text, 0.2)
+    }
+
+    fn clear() {
+        INK.with_borrow_mut(Vec::clear);
+    }
 
     #[test]
     fn the_wave_runs_the_web_ripple_clocks() {
-        let (r0, f0) = shape(0.0, 40.0);
+        let (r0, f0) = shape(0.0, Some(0.0), 40.0);
         assert!(r0.abs() < 1e-3 && (f0 - 1.0).abs() < 1e-3, "it grows from nothing at full ink");
         // `ripple-grow`: cubic-bezier(0.2, 0, 0, 1) over 450 ms, to the farthest corner.
         for ms in [50.0, 150.0, 300.0, 450.0] {
             let want = 40.0 * rune::Easing::cubic(0.2, 0.0, 0.0, 1.0).eval((ms / 450.0) as f32);
-            assert!((shape(ms / 1000.0, 40.0).0 - want).abs() < 1e-3, "radius at {ms} ms");
+            assert!((shape(ms / 1000.0, Some(0.0), 40.0).0 - want).abs() < 1e-3, "radius at {ms} ms");
         }
         // A click's ink holds 220 ms, then fades over 280 ms on CSS ease-out; a wide one holds 340 ms.
-        assert!(shape(0.21, 40.0).1 == 1.0 && shape(0.30, 40.0).1 < 1.0 && shape(0.50, 40.0).1.abs() < 1e-3);
-        assert!(shape(0.33, 400.0).1 == 1.0 && shape(0.62, 400.0).1.abs() < 1e-3);
-        assert!(((1.0 - shape(0.36, 40.0).1) - rune::Easing::EASE_OUT.eval(0.5)).abs() < 1e-3, "half its fade at 360 ms");
+        assert!(shape(0.21, Some(0.0), 40.0).1 == 1.0 && shape(0.30, Some(0.0), 40.0).1 < 1.0 && shape(0.50, Some(0.0), 40.0).1.abs() < 1e-3);
+        assert!(shape(0.33, Some(0.0), 400.0).1 == 1.0 && shape(0.62, Some(0.0), 400.0).1.abs() < 1e-3);
+        assert!(((1.0 - shape(0.36, Some(0.0), 40.0).1) - rune::Easing::EASE_OUT.eval(0.5)).abs() < 1e-3, "half its fade at 360 ms");
+        // Held ink keeps full strength. An early release still waits out minimum visibility.
+        assert_eq!(shape(0.4, None, 40.0).1, 1.0);
+        assert_eq!(shape(0.21, Some(0.1), 40.0).1, 1.0);
+        assert!(shape(0.62, Some(0.4), 40.0).1 > 0.0);
+        assert!(shape(0.68, Some(0.4), 40.0).1 < 1e-3);
+    }
+
+    #[test]
+    fn a_held_pointer_keeps_ink_then_releases_it_after_minimum_visibility() {
+        clear();
+        let mut rt = Runtime::new(State::new(), harness, (100.0, 60.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(|_s: &mut State, now: f64, _tx: &mut rune::Tx| {
+            set_now(now);
+            tick(now)
+        });
+        for _ in 0..3 { rt.frame(0.0); }
+        rt.state.now = 0.0;
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.frame(0.0);
+        assert!(rt.presented("ripple").is_some(), "pressing paints ink");
+        for _ in 0..60 { rt.frame(0.02); }
+        let opacity = rt.presented("ripple").expect("held ink has no lifetime cap").1;
+        assert_eq!(opacity, 0.2, "held ink stays at its full strength");
+        rt.state.now = 1.2;
+        rt.pointer_up(20.0, 20.0);
+        // A long press has already satisfied minimum visibility. Fade immediately on release.
+        for _ in 0..7 { rt.frame(0.02); }
+        let fading = rt.presented("ripple").expect("fading ink").1;
+        assert!(fading > 0.0 && fading < opacity);
+        for _ in 0..9 { rt.frame(0.02); }
+        assert!(rt.presented("ripple").is_none(), "released ink is retired after its fade");
+        clear();
     }
 }

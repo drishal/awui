@@ -10,8 +10,8 @@
 
 use std::sync::mpsc::Receiver;
 
-use rune::{El, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune::{El, TextStyle, Transition, col, el, row, text};
+use rune_kit::{Button, ButtonMarginNone as _, ButtonVariant, ControlSize};
 use serde_json::Value;
 
 use awui_view::computers::expiry_words;
@@ -303,13 +303,32 @@ fn keep_version(s: &mut State, page: PinnedPageView) {
     s.pinned_page.error = None;
 }
 
-fn small_button(s: &State, key: String, label: &str, variant: ButtonVariant, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
+/// The dialog's kit over the window's: the web's press-button boxes per
+/// `ControlSize` (web `settings.html` styles: `.btn` 28 px high, 24 a side, 16 px
+/// text; `.btn-small` 28, 20, 14) on the runtime's 6 px line gut, so the kit's
+/// buttons measure the web's dialog rows. The label ramp rises with the size.
+fn dialog_kit(s: &State) -> rune_kit::Kit {
+    let mut kit = s.kit.clone();
+    kit.ty.ui_medium = rune::TextStyle { size: 14.0, ..rune::TextStyle::new(14.0, 500.0) };
+    kit.ty.small_medium = rune::TextStyle { line_height: 16.0, ..rune::TextStyle::new(13.0, 500.0) };
+    let m = |height, padding_x| rune_kit::ButtonMargins { height, padding_x, radius: 6.0, icon: 16.0 };
+    kit.metrics.button = Some(rune_kit::ButtonSizes {
+        mini: m(28.0, 10.0),
+        small: m(28.0, 10.0),
+        regular: m(36.0, 14.0),
+        large: m(28.0, 14.0),
+        extra_large: m(36.0, 18.0),
+    });
+    kit
+}
+
+fn small_button(kit: &rune_kit::Kit, key: String, label: &str, variant: ButtonVariant, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
     Button::new(label.to_string())
         .variant(variant)
         .control_size(ControlSize::Small)
         .disabled(disabled)
         .on_press(act)
-        .build(&s.kit)
+        .build(kit)
         .key(key)
 }
 

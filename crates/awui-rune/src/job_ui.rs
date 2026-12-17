@@ -57,9 +57,11 @@ fn track(s: &State, key: &str, label: &str, share: f32, failed: f32, fill_ink: C
     let t = &s.theme;
     let share = share.clamp(0.0, 1.0);
     let failed = failed.clamp(0.0, share);
+    // The parent is a growth row: without this opt-in its children's horizontal edges still snap.
     let mut track = row().key(key.to_string()).w_full().h(4.0).radius(999.0).clip_rounded(999.0).fill(t.hover())
         .role("progressbar")
-        .label(label.to_string());
+        .label(label.to_string())
+        .animate_layout();
     // `.job-track-fill` and `.job-track-fail` move their edges over 0.5 s on `--ease-out`, never on a spring.
     let ease = rune::Curve::tween(0.5, crate::theme::EASE_OUT);
     track = track.child(el().key("job-track-fill").h(4.0).grow((share - failed).max(0.001)).fill(fill_ink).frame_motion(ease));
@@ -336,22 +338,29 @@ pub fn flat_jobs(s: &State, jobs: &[JobView]) -> El {
 
 #[cfg(test)]
 mod tests {
-    //! A job meter's fill against the web's (`jobs.css`: `.job-track-fill` moves its width over 0.5 s on `--ease-out`), frame by frame.
+    //! A job/test meter's fill against the web's width transition: `.job-track-fill` and `.test-meter-fill`
+    //! both change over 0.5 s on `--ease-out`, across growth rows too.
     use std::cell::Cell;
+    use std::sync::Mutex;
 
-    use rune::{Cx, El, Runtime, col};
+    use rune::{Cx, El, GrowthSpec, Runtime, col};
 
     use crate::State;
     use crate::motion_presence_tests::{FRAME, ease_out};
 
+    // The two meter tests share this process-wide static: serialize them.
+    static METER: Mutex<()> = Mutex::new(());
+
     thread_local! { static SHARE: Cell<f32> = const { Cell::new(0.2) }; }
 
     fn meter(s: &State, _: &mut Cx<State>) -> El {
-        col().w(400.0).child(super::track(s, "job-track", "Progress", SHARE.with(Cell::get), 0.0, s.theme.ok))
+        // Exercise the actual growth-row case, since Rune otherwise snaps the fill's horizontal edges.
+        col().w(400.0).growth(GrowthSpec::default()).child(super::track(s, "job-track", "Progress", SHARE.with(Cell::get), 0.0, s.theme.ok))
     }
 
     #[test]
     fn a_job_meter_moves_its_fill_as_the_web_frame_by_frame() {
+        let _guard = METER.lock().unwrap();
         let mut rt = Runtime::new(State::new(), meter, (400.0, 40.0), rune::Env::new(true, 1.0));
         rt.settle_all();
         rt.frame(FRAME);
@@ -376,5 +385,26 @@ mod tests {
         }
         println!("job meter fill {from:.1} -> {to:.1}\n{report}");
         assert!(worst <= 0.5, "the fill is {worst} px off the web's 0.5 s ease-out\n{report}");
+    }
+
+    #[test]
+    fn a_meter_eases_inside_a_growth_row_as_well() {
+        let _guard = METER.lock().unwrap();
+        let mut rt = Runtime::new(State::new(), meter, (400.0, 40.0), rune::Env::new(true, 1.0));
+        rt.settle_all();
+        rt.frame(FRAME);
+        assert!(rt.presented("job-track").is_some(), "the track is drawn");
+        let from = rt.presented("job-track-fill").expect("the fill stands").0[2];
+        SHARE.with(|c| c.set(0.7));
+        rt.update(|_, _| {});
+        let mut worst = 0.0f32;
+        for i in 0..72 {
+            rt.frame(FRAME);
+            let w = rt.presented("job-track-fill").expect("the fill stands").0[2];
+            let t = (i + 1) as f64 * FRAME;
+            let web = from + (280.0 - from) * ease_out(t, 0.5);
+            worst = worst.max((web - w).abs());
+        }
+        assert!(worst <= 0.5, "growth-row meter is {worst} px off the web curve");
     }
 }

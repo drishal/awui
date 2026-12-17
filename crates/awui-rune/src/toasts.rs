@@ -141,6 +141,8 @@ pub struct Stack {
     actions: HashMap<String, Action>,
     /// The card being swiped sideways, and how far it has travelled (px, signed).
     pub swipe: Option<(String, f32)>,
+    /// A dismissed card keeps its last horizontal displacement for its outgoing sink.
+    swiped_leaving: HashMap<String, f32>,
     counter: u64,
 }
 
@@ -190,8 +192,23 @@ impl Stack {
         self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.held, &mut self.counter);
     }
 
+    fn finish_swipe(&mut self, id: &str, dx: f32, dy: f32, cancelled: bool, now: f64) {
+        if !cancelled && model::toast_swipe(dx as f64, dy as f64) {
+            self.swipe = Some((id.to_string(), dx));
+            self.dismiss(id, now);
+        }
+        self.swipe = None;
+    }
+
     /// Dismiss one: it sinks from its slot and the cards behind move up into its place.
     pub fn dismiss(&mut self, id: &str, now: f64) {
+        // Once the pointer has gone, the outgoing card must still start at the swiped x, not spring back first.
+        if !self.toasts.iter().any(|toast| toast.id == id && toast.leaving.is_some()) {
+            let dx = self.swipe_dx(id);
+            if dx != 0.0 {
+                self.swiped_leaving.insert(id.to_string(), dx);
+            }
+        }
         self.toasts = model::dismiss_toast(&self.toasts, id, ms(now));
     }
 
@@ -232,6 +249,7 @@ impl Stack {
             self.held = false;
         }
         self.actions.retain(|id, _| self.toasts.iter().any(|t| &t.id == id));
+        self.swiped_leaving.retain(|id, _| self.toasts.iter().any(|t| &t.id == id));
         before != self.toasts.len()
     }
 
@@ -239,7 +257,7 @@ impl Stack {
     pub fn swipe_dx(&self, id: &str) -> f32 {
         match &self.swipe {
             Some((swiped, dx)) if swiped == id => *dx,
-            _ => 0.0,
+            _ => self.swiped_leaving.get(id).copied().unwrap_or(0.0),
         }
     }
 
@@ -291,12 +309,7 @@ fn swipe_drag(id: String) -> impl Fn(&mut State, &mut Drag, &mut rune::Tx) + 'st
             tx.animated();
         }
         Phase::Up => {
-            let (dx, dy) = (d.dx as f64, d.dy as f64);
-            s.toasts.swipe = None;
-            if !d.cancelled() && model::toast_swipe(dx, dy) {
-                let now = s.now;
-                s.toasts.dismiss(&id, now);
-            }
+            s.toasts.finish_swipe(&id, d.dx, d.dy, d.cancelled(), s.now);
         }
     }
 }
@@ -552,6 +565,19 @@ mod tests {
         assert!(s.toasts[0].leaving.is_some());
         assert!(!s.sweep(1.1));
         assert!(s.sweep(1.2));
+    }
+
+    #[test]
+    fn a_swiped_card_keeps_its_horizontal_position_as_it_sinks() {
+        let mut stack = Stack::default();
+        stack.push("a", "A", Kind::Plain, 0.0);
+        let id = stack.toasts[0].id.clone();
+        stack.swipe = Some((id.clone(), -120.0));
+        stack.finish_swipe(&id, -120.0, 0.0, false, 1.0);
+        assert!(stack.swipe.is_none());
+        assert_eq!(stack.swipe_dx(&id), -120.0, "the outgoing card stays horizontally swiped while it sinks");
+        assert!(stack.sweep(1.2));
+        assert_eq!(stack.swipe_dx(&id), 0.0, "the displacement dies with the card");
     }
 
     #[test]

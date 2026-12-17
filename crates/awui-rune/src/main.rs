@@ -777,6 +777,8 @@ struct State {
     context_data: Option<context_details::ContextData>,
     /// The composer ring's share as it sweeps to the context figure (`context_sweep`).
     context_sweep: context_sweep::Sweep,
+    /// The OS preference shared with the read-only view; F11 remains the app's local `reduced` flag.
+    effective_reduced: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Whether the context/usage/timing modal is open.
     context_details_open: bool,
     /// The Active work cards' open state for this window (`context-panel.ts`): the web's
@@ -1092,6 +1094,7 @@ impl State {
             context_at: 0.0,
             context_data: None,
             context_sweep: context_sweep::Sweep::default(),
+            effective_reduced: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             context_details_open: false,
             ctx_cards: std::collections::BTreeMap::new(),
             ctx_seen: std::collections::BTreeMap::new(),
@@ -2301,10 +2304,9 @@ impl State {
     }
 
     /// Seed answer fields for the current pending list, and fetch any form the card needs, once each.
-    fn request_data(&mut self) {
-        let now = self.now;
+    fn request_data(&mut self, now: f64) -> bool {
         let pending = self.requests.clone();
-        self.request_drafts.retain(&pending, now);
+        let expired = self.request_drafts.retain(&pending, now);
         for r in &pending {
             if matches!(r.kind, model::RequestKind::Form) {
                 self.load_form(&r.id);
@@ -2322,10 +2324,12 @@ impl State {
         }
         // The form answer arrives from its own channel; a stale id is dropped with its request.
         let ready: Vec<(String, request_ui::FormSource)> = self.form_rx.iter_mut().filter_map(|(id, rx)| rx.try_recv().ok().map(|reply| (id.clone(), reply))).collect();
+        let arrived = !ready.is_empty();
         for (id, source) in ready {
             self.form_rx.remove(&id);
             self.request_drafts.form_source.insert(id, source);
         }
+        expired || arrived
     }
 
     /// Send the new title. A live chat asks the server and shows the title it kept; a demo window renames its tab.
@@ -2788,7 +2792,8 @@ impl State {
         // The queue changes on its own event too, so the redraw must not wait for a snapshot.
         self.queue = folded.queue;
         self.queued = queued;
-        self.context_data = Some(context_details::ContextData::from_value(&session.value, &self.draft.text, self.wall_now()));
+        // A chat switch is a new composer mount: its own share lands, the prior chat never sweeps into it.
+        context_sweep::reset(self, Some(context_details::ContextData::from_value(&session.value, &self.draft.text, self.wall_now())));
         self.clear_turn_retry_if_settled();
         self.load_opinions_if_new_chat();
         self.read_config();
@@ -3240,6 +3245,10 @@ impl State {
 }
 
 impl State {
+    fn reduced_motion(&self) -> bool {
+        self.reduced || self.effective_reduced.load(Ordering::Relaxed)
+    }
+
     fn room_id(&self) -> String { self.room_ui.state.as_ref().map(|room| room.room_id.clone()).or_else(|| self.team.active_room.clone()).unwrap_or_default() }
     fn open_bot_thread(&mut self, id: &str) {
         self.room_ui.view = false;
@@ -3464,9 +3473,19 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= dashboard_ui::poll(s, tx);
     changed |= agent_transcript_ui::poll(s, tx);
     // Request cards own typed state: forms arrive from their worker, a folded answer sinks on its timer.
-    s.request_data();
+    changed |= s.request_data(t);
     request_ui::focus_front(s, tx);
-    if !s.form_rx.is_empty() || s.request_drafts.folded.is_some() { tx.wake_after(Duration::from_millis(50)); changed = true; }
+    if !s.form_rx.is_empty() { tx.wake_after(Duration::from_millis(50)); }
+    if let Some((_, at)) = &s.request_drafts.folded {
+        let age = t - at;
+        if s.reduced_motion() || age < 2.3 {
+            let next = if s.reduced_motion() { 2.6 } else { 2.3 };
+            tx.wake_after(Duration::from_secs_f64(next - age));
+        } else {
+            tx.wake_after(Duration::from_millis(16));
+            changed = true;
+        }
+    }
     // The picker's two background answers: a saved model-prefs map replaces the local one, and only
     // the newest refresh seq may settle its spinner (a late reply after a newer click is dropped).
     if let Some(rx) = &s.prefs_rx {
@@ -3505,7 +3524,6 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(25));
     }
     s.scale_hint = tx.scale();
-    let mut changed = false;
     // A pressed fold's bounce moves on to its next phase (`fold_give`).
     changed |= fold_give::tick(s, t, tx);
     if let Some(rx) = &s.bot_rx {
@@ -5358,8 +5376,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         });
     }
-    // The system preference and F11 both turn motion off.
-    cx.reduced_motion(s.reduced || cx.system_reduced_motion());
+    // The system preference and F11 both turn motion off; hand-driven effects use the same published flag.
+    let reduced = s.reduced || cx.system_reduced_motion();
+    s.effective_reduced.store(cx.system_reduced_motion(), Ordering::Relaxed);
+    cx.reduced_motion(reduced);
     ui::view(s, cx)
 }
 
@@ -6258,7 +6278,7 @@ fn main() {
                 let secret = fixture::secret_request();
                 s.request_drafts.answers.insert(secret.id.clone(), rune::TextEdit::new("hunter2-not-real").secure());
                 s.requests = vec![secret];
-                s.request_data();
+                s.request_data(s.now);
             }),
             ("denial-reason", |s| {
                 s.load_fixture("ask");
@@ -6269,7 +6289,7 @@ fn main() {
             ("form-question", |s| {
                 s.load_fixture("quiz");
                 s.requests = vec![fixture::form_request()];
-                s.request_data();
+                s.request_data(s.now);
             }),
             ("request-folded", |s| {
                 s.load_fixture("ask");

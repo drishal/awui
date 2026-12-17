@@ -143,10 +143,23 @@ pub fn items(s: &State) -> Vec<ListItem> {
     let listed = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
-        for row in recent(s) {
+        let opts = group_options(s);
+        let filtered = filtered(s);
+        // Classic Recent draws Needs you, Working and Pinned ahead of the ordinary dated page,
+        // just as Sidebar.tsx does. recent_rows excludes them precisely to avoid two occurrences.
+        let sections = awui_view::session_groups::sidebar_sections(&filtered, &opts);
+        for (index, sessions) in [(1, sections.needs), (2, sections.working), (0, sections.pinned)] {
+            if sessions.is_empty() { continue; }
+            out.push(ListItem::Group(index, sessions.len()));
+            if !s.folded[index] {
+                out.extend(sessions.iter().filter_map(|session| row_index(&session.id).map(ListItem::Session)));
+            }
+        }
+        let page = recent_rows(&filtered, &opts, s.nav.recent_page);
+        for row in page.rows {
             match row { RecentRow::Divider { label, count, shown, .. } => out.push(ListItem::RecentDivider(label, count, shown)), RecentRow::Session { s: session, .. } => if let Some(row) = row_index(&session.id) { out.push(ListItem::Session(row)); } }
         }
-        let hidden = recent_hidden(s);
+        let hidden = page.hidden;
         if hidden > 0 { out.push(ListItem::ShowMore(hidden)); }
         if s.nav.quick.is_none() && s.remote.filter.is_none() && s.nav.project_focus.is_none() && s.nav.query.text.trim().is_empty() { out.push(ListItem::Tail); }
         return out;
@@ -881,6 +894,102 @@ mod tests {
         let mut state = State::new();
         state.base = None;
         state
+    }
+
+    fn classic_state() -> State {
+        let mut s = state();
+        s.prefs = crate::prefs::Prefs::memory();
+        s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/ws".into(), name: "Workspace".into(), direnv: None }];
+        s.sessions.sessions = (0..20).map(|index| ProjectSession { id: format!("plain-{index}"), title: format!("Plain {index}"), harness_id: "pi".into(), workspace_id: "ws".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), ..Default::default() }).collect();
+        s.sessions.sessions.extend([
+            ProjectSession { id: "needs".into(), title: "Fix an empty state".into(), asking: Some(true), live_chat_id: Some("needs-live".into()), ..s.sessions.sessions[0].clone() },
+            ProjectSession { id: "working".into(), title: "Add the approval card".into(), status: Some(awui_client::ChatStatus::Running), ..s.sessions.sessions[1].clone() },
+            ProjectSession { id: "pinned".into(), title: "Keep this chat".into(), pinned: Some(true), ..s.sessions.sessions[2].clone() },
+        ]);
+        s.apply_listing(&s.sessions.clone());
+        s
+    }
+
+    fn item_names(s: &State) -> Vec<String> {
+        items(s).into_iter().map(|item| match item {
+            ListItem::Session(index) => s.rows[index].id.clone(),
+            ListItem::Group(1, _) => "Needs you".into(),
+            ListItem::Group(2, _) => "Working".into(),
+            ListItem::Group(_, _) => "Pinned".into(),
+            ListItem::RecentDivider(label, ..) => label,
+            ListItem::ShowMore(count) => format!("Show {count} more"),
+            ListItem::Tail => "Tail".into(),
+            ListItem::Project(id, ..) => format!("Project {id}"),
+        }).collect()
+    }
+
+    #[test]
+    fn classic_recent_prepends_active_rows_once_then_dates_and_show_more() {
+        let mut s = classic_state();
+        s.prefs.set_flag("unifiedSessions", false);
+        let names = item_names(&s);
+        assert_eq!(&names[..6], ["Needs you", "needs", "Working", "working", "Pinned", "pinned"]);
+        assert_eq!(names.get(names.len() - 2).map(String::as_str), Some("Show 8 more"));
+        assert_eq!(names.last().map(String::as_str), Some("Tail"));
+        for id in ["needs", "working", "plain-0", "pinned"] {
+            assert_eq!(names.iter().filter(|name| *name == id).count(), 1, "{id} has one session occurrence");
+        }
+        assert!(names.iter().any(|name| name == "plain-0"), "the fixture's first ordinary session remains in its twelve-row page");
+        assert!(!names.contains(&"Show 9 more".into()), "active rows never count toward the ordinary page");
+
+        s.nav.recent_page += awui_view::recent_view::SHOW_MORE;
+        assert!(!item_names(&s).iter().any(|name| name.starts_with("Show ")), "active rows never count toward the ordinary page");
+    }
+
+    #[test]
+    fn classic_recent_sections_share_fold_search_filter_and_view_rules() {
+        let mut s = classic_state();
+        s.prefs.set_flag("unifiedSessions", false);
+        s.toggle_fold(1);
+        s.toggle_fold(2);
+        let names = item_names(&s);
+        assert_eq!(&names[..4], ["Needs you", "Working", "Pinned", "pinned"]);
+        assert!(!names.iter().any(|name| name == "needs" || name == "working"));
+        s.toggle_fold(1);
+        s.toggle_fold(2);
+        assert_eq!(&item_names(&s)[..6], ["Needs you", "needs", "Working", "working", "Pinned", "pinned"]);
+
+        set_query(&mut s, "Fix an empty".into());
+        let day = awui_view::session_groups::date_group(awui_view::session_groups::recency(&s.sessions.sessions[0]), wall_ms(), 1, local_offset_ms()).label;
+        assert_eq!(item_names(&s), vec![day, "needs".into()], "search keeps active matches in the flat list without section heads");
+        set_query(&mut s, String::new());
+        toggle_quick(&mut s, QuickFilter::Needs);
+        let names = item_names(&s);
+        assert_eq!(&names[..2], ["Needs you", "needs"]);
+        assert!(!names.iter().any(|name| name == "working" || name == "plain-0"));
+
+        let mut projects = classic_state();
+        projects.prefs.set_flag("unifiedSessions", false);
+        projects.nav.view = SidebarView::Projects;
+        assert_eq!(&item_names(&projects)[..6], ["Needs you", "needs", "Working", "working", "Pinned", "pinned"], "Projects' existing active sections stay in place");
+
+        let mut unified = classic_state();
+        unified.prefs.set_flag("unifiedSessions", true);
+        let names = item_names(&unified);
+        assert!(!names.iter().any(|name| name == "Show 8 more" || name == "Today"));
+        assert_eq!(&names[..6], ["Pinned", "pinned", "Needs you", "needs", "Working", "working"], "unified keeps its own Pinned-first sections");
+        assert_eq!(names.iter().filter(|name| *name == "needs").count(), 1);
+    }
+
+    #[test]
+    fn classic_recent_respects_harness_and_hide_choices() {
+        let mut s = classic_state();
+        s.prefs.set_flag("unifiedSessions", false);
+        s.sessions.sessions.push(ProjectSession { id: "omp-needs".into(), harness_id: "omp".into(), title: "Elsewhere".into(), asking: Some(true), ..s.sessions.sessions[0].clone() });
+        s.apply_listing(&s.sessions.clone());
+        assert!(!item_names(&s).iter().any(|name| name == "omp-needs"));
+        choose_harness(&mut s, "omp");
+        assert!(item_names(&s).contains(&"omp-needs".into()));
+        assert!(!item_names(&s).contains(&"needs".into()));
+        choose_harness(&mut s, "pi");
+        s.nav.hide.push(HideGroup::DefaultBranch);
+        s.sessions.checkouts.insert("ws".into(), awui_view::session_groups::Checkout { repo: "awui".into(), branch: Some("main".into()), primary: true });
+        assert_eq!(item_names(&s), ["Tail"], "hidden-section sessions stay hidden from Recent and its active heads");
     }
 
     #[test]
