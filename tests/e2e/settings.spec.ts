@@ -601,7 +601,7 @@ test.describe("shared look in config.yml", () => {
     await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "make a todo list", mode: "normal" } });
     await page.goto(`${base}/#chat=${chatId}`);
     const composer = page.locator(".composer");
-    const panel = page.getByRole("complementary", { name: "Chat context" });
+    let panel = page.locator(".context-panel.is-expanded");
     // Automatic on a desk: the todos sit above the composer, as they always have.
     await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
 
@@ -616,7 +616,8 @@ test.describe("shared look in config.yml", () => {
     expect(readFileSync(configFile, "utf8")).toContain("status_place: panel");
     await settings.getByRole("button", { name: "Close" }).click();
 
-    // At once: the panel opens for them and they lead its cards; the composer has no stack and no chip left.
+    // At once: the badges stay visible when shut. Ask explicitly for Content; the composer has no duplicate status stack.
+    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
     await expect(composer.locator(".status-stack")).toHaveCount(0);
     // Hiding the panel sends the count to its button, and showing it brings the cards back.
@@ -625,6 +626,8 @@ test.describe("shared look in config.yml", () => {
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
     // And on the next page load.
     await page.reload();
+    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+    panel = page.locator(".context-panel.is-expanded");
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
 
     // Back to automatic leaves no setting behind, and the todos return above the composer.
@@ -635,6 +638,11 @@ test.describe("shared look in config.yml", () => {
     await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
     expect(readFileSync(configFile, "utf8")).not.toContain("status_place");
     await settings.getByRole("button", { name: "Close" }).click();
+    if (await page.getByRole("button", { name: "Show chat context", exact: true }).count()) {
+      await page.getByRole("button", { name: "Show chat context", exact: true }).click();
+      await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
+    }
+    await page.getByRole("button", { name: "Hide chat context", exact: true }).click();
     await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
     await expect(panel.getByRole("button", { name: /^Todos/ })).toHaveCount(0);
   });

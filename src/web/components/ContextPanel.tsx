@@ -47,6 +47,13 @@ export interface ContextRailProps extends ContextActions {
   onOpen: () => void;
   /** Close the selected detail without removing the rail. */
   onClose: () => void;
+  /** The frame around the same real cards. Pin owns layout, while `presentation` changes only the container. */
+  pinned?: boolean;
+  onPin?: () => void;
+  /** Float (default) or pinned: same cards, scroller and fold model, only the frame's geometry. */
+  presentation?: "floating" | "pinned" | "rail";
+  pinAvailable?: boolean;
+  pinReason?: string;
   /** The composer shows the branch, diff, and context ring while this is true; the rail never repeats them. */
   composerVisible: boolean;
   /** The pane's arrival or exit class when its header button opens or shuts it (App's usePane); the inline panel only. */
@@ -77,13 +84,10 @@ function ChapterMarkView({ mark }: { mark: ChapterMark }) {
   );
 }
 
-export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
-  // The rail is always there, being 240–280px wide is a choice: its rows are the reason for the width, so an
-  // empty rail keeps its 40px and one with something to say opens by itself. `asked` is the person overruling
-  // that — true when they opened an empty rail, false when they folded a busy one away.
+export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, onOpen, mode, onClose, composerVisible, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents, pinned = false, presentation = "floating", onPin, pinAvailable = true, pinReason: pinDisabledReason }: Props) {
+  // The rail and all content remain mounted across a quick exit. Only an explicit request opens the card;
+  // activity changes groups and badges, not whether the surface covers the work beside it.
   const [asked, setAsked] = useState<boolean | null>(null);
-  // Set while a person's own fold is animating the rail's width; the stylesheet keys the transition on it.
-  const [toggling, setToggling] = useState(false);
   // Groups that have been there while this panel was mounted; a new one may open for live work,
   // but a person's later fold of it stays put. An explicit saved fold has the same precedence.
   const seenGroups = useRef<Partial<OpenState>>({});
@@ -115,22 +119,13 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   const dock = useDockContents(inPanel ? chatId : null);
   const dockRef = useCallback((element: HTMLDivElement | null) => setDockSlot(chatId, element), [chatId]);
   const idle = !dock.present && runs.length === 0 && !chat.lineage && tasks.length === 0 && jobs.length === 0 && sides.length === 0 && !hasQuestions && inWorkspace.length === 0 && (opinions?.length ?? 0) === 0 && (threads?.length ?? 0) === 0;
-  // `expanded` is the room the panel has (no viewer, tool panel or split beside it); `asked` outranks it, and
-  // a rail with nothing in it does not claim the width on its own.
-  const detail = mode === "sheet" || (expanded && (asked ?? !idle));
+  // The same actual widgets fill a transient float or a full-height dock. This is not a second demo surface.
+  const detail = expanded && presentation !== "rail";
   // Only a side chat that runs or waits on the person is attention; a finished one is only a row.
   const hasAttention = running + chat.pending.length + sides.filter(sideChatWantsAttention).length;
 
   const [noteError, setNoteError] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
-
-  // Reduced motion turns every transition off, so the width never ends: clear the mark on a timer as well
-  // (a little over the fold's own 160 ms).
-  useEffect(() => {
-    if (!toggling) return;
-    const timer = window.setTimeout(() => setToggling(false), 240);
-    return () => window.clearTimeout(timer);
-  }, [toggling]);
 
   useEffect(() => {
     let active = true;
@@ -158,9 +153,6 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   }, [chatId]);
   // A row landing is what the width is for, so it overrules a fold made while the rail was empty. A busy
   // rail folded away stays folded until it empties and fills again: the ask outranks the rows, not the reverse.
-  useEffect(() => {
-    if (!idle) setAsked((value) => (value === false ? null : value));
-  }, [idle]);
 
   // A group's count is what announces work waiting on the person: it opens once, when the group
   // appears. A person's fold of it afterwards is a choice, so the group's being there (not the
@@ -213,7 +205,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   useEffect(() => {
     if (!activeChapterId || !detail || !open.chapters) return;
     scrollerRef.current?.querySelector<HTMLElement>(`[data-chapter="${CSS.escape(activeChapterId)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeChapterId, detail, open.chapters]);
+  }, [activeChapterId, detail, open.chapters, presentation]);
   const error = noteError ?? reviewError;
 
   const cards = (
@@ -332,24 +324,21 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   }
   // Opening the detail is an ask and closing it is the answer. `onOpen`/`onClose` still carry the sheet's
   // own state beside this one; the inline panel answers the panel glyph itself.
-  const openDetail = () => { setToggling(true); setAsked(true); onOpen(); };
-  const closeDetail = () => { setToggling(true); setAsked(false); onClose(); };
+  const openDetail = () => { setAsked(true); onOpen(); };
+  const closeDetail = () => { setAsked(false); onClose(); };
   return <aside
-    className={`context-panel${detail ? " is-expanded" : " is-collapsed"}${motion}`}
+    className={`context-panel${detail ? " is-expanded" : " is-collapsed"}${presentation === "rail" ? " is-collapsed" : pinned ? " is-pinned" : " is-floating"}${motion}`}
     aria-label="Chat context"
-    // The rail's width animates for a person's own fold only (the stylesheet listens for this attribute):
-    // a session switch changes the width because the new chat has other rows, and sliding it re-lays-out
-    // every label while the transcript beside it is already in its final place.
-    data-toggling={toggling ? "" : undefined}
-    onTransitionEnd={(e) => {
-      if (e.target === e.currentTarget && e.propertyName === "flex-basis") setToggling(false);
-    }}
+    id={detail ? "chat-context-panel" : undefined}
   >
     {detail ? resizer : null}
     <div className={`context-top${detail ? " is-expanded" : ""}`}>
-      {detail ? <h2 className="context-eyebrow">Active work</h2> : null}
-      {/* The sidebar's two silhouettes describe the panel's fold; the chevron names a row or a heading instead. */}
-      <button className={detail ? "icon-btn" : "context-rail-button"} aria-label={detail ? "Collapse context panel" : "Expand context panel"} title={detail ? "Hide active work detail" : "Open active work detail"} onClick={() => (detail ? closeDetail() : openDetail())}>{detail ? <IconSidebar size={16} className="icon-flip-x" /> : <IconSidebar size={16} />}</button>
+      {detail ? <>
+        <h2 className="context-eyebrow">Active work</h2>
+        {onPin ? <button type="button" className={`icon-btn context-head-dock${pinned ? " is-on" : ""}`} aria-label={pinned ? "Unpin chat context" : "Pin chat context"} aria-pressed={pinned} disabled={!pinAvailable} aria-description={!pinAvailable ? pinDisabledReason : undefined} title={pinDisabledReason} onClick={onPin}><IconSidebar size={16} className="icon-flip-x" /></button> : null}
+        <button type="button" className="icon-btn" aria-label="Close chat context" onClick={closeDetail}><IconStop size={16} /></button>
+      </> : null}
+      {detail ? null : <button className="context-rail-button" aria-label="Expand context panel" title="Open active work detail" onClick={openDetail}><IconSidebar size={16} /></button>}
       {!detail ? <div className="context-rails">
         {/* Chapters first: it is navigation, and the two under it are live state. It opens the panel on its
             own list, so a person who wants a prompt does not land on an unrelated folded card. */}
