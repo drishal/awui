@@ -309,7 +309,9 @@ pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestP
     }
     meter = meter.child(top);
     // The fill is the passed share; what failed sits at its end, so the bar reads green, then red, then the rest.
-    let mut fill = el().key("test-meter-fill").h(6.0).grow((share - fail_share).max(0.0)).fill(th.ok);
+    // `.test-meter-fill` and `.test-meter-fail` move their widths over 0.5 s on `--ease-out`, never on a spring.
+    let ease = rune::Curve::tween(0.5, theme::EASE_OUT);
+    let mut fill = el().key("test-meter-fill").h(6.0).grow((share - fail_share).max(0.0)).fill(th.ok).frame_motion(ease);
     if running && !s.reduced {
         // The running sheen: the fill breathes on the working pulse clock.
         fill = fill.looping(crate::pulse());
@@ -317,9 +319,9 @@ pub(crate) fn test_meter_at(s: &State, progress: &awui_view::output_facts::TestP
     let mut track = row().key("test-meter-track").role("progressbar").label(format!("Tests: {words}")).w_full().h(6.0).radius(3.0).clip_rounded(3.0).fill(th.hover())
         .child(fill);
     if fail_share > 0.0 {
-        track = track.child(el().key("test-meter-fail").h(6.0).grow(fail_share).fill(th.danger));
+        track = track.child(el().key("test-meter-fail").h(6.0).grow(fail_share).fill(th.danger).frame_motion(ease));
     }
-    track = track.child(el().key("test-meter-rest").h(6.0).grow((1.0 - share).max(0.0)));
+    track = track.child(el().key("test-meter-rest").h(6.0).grow((1.0 - share).max(0.0)).frame_motion(ease));
     meter = meter.child(track);
     if let Some(current) = progress.current.as_deref() {
         meter = meter.child(text(current.to_string()).key("test-meter-now").label(format!("Running now: {current}")).font(theme::mono_small_plain()).color(th.muted).truncate().grow(1.0).min_w(0.0));

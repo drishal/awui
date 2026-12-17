@@ -60,12 +60,14 @@ fn track(s: &State, key: &str, label: &str, share: f32, failed: f32, fill_ink: C
     let mut track = row().key(key.to_string()).w_full().h(4.0).radius(999.0).clip_rounded(999.0).fill(t.hover())
         .role("progressbar")
         .label(label.to_string());
-    track = track.child(el().key("job-track-fill").h(4.0).grow((share - failed).max(0.001)).fill(fill_ink));
+    // `.job-track-fill` and `.job-track-fail` move their edges over 0.5 s on `--ease-out`, never on a spring.
+    let ease = rune::Curve::tween(0.5, crate::theme::EASE_OUT);
+    track = track.child(el().key("job-track-fill").h(4.0).grow((share - failed).max(0.001)).fill(fill_ink).frame_motion(ease));
     if failed > 0.0 {
         // Eight points at least: a segment too small to see still reads as a colour.
-        track = track.child(el().key("job-track-fail").h(4.0).grow(failed).min_w(8.0).fill(t.danger));
+        track = track.child(el().key("job-track-fail").h(4.0).grow(failed).min_w(8.0).fill(t.danger).frame_motion(ease));
     }
-    track.child(el().key("job-track-rest").h(4.0).grow((1.0 - share).max(0.001)))
+    track.child(el().key("job-track-rest").h(4.0).grow((1.0 - share).max(0.001)).frame_motion(ease))
 }
 
 fn block_top(s: &State, key: &str, left: &str, right: &str) -> El {
@@ -330,4 +332,49 @@ pub fn flat_jobs(s: &State, jobs: &[JobView]) -> El {
         list = list.child(job_card(s, job, Variant::Flat));
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    //! A job meter's fill against the web's (`jobs.css`: `.job-track-fill` moves its width over 0.5 s on `--ease-out`), frame by frame.
+    use std::cell::Cell;
+
+    use rune::{Cx, El, Runtime, col};
+
+    use crate::State;
+    use crate::motion_presence_tests::{FRAME, ease_out};
+
+    thread_local! { static SHARE: Cell<f32> = const { Cell::new(0.2) }; }
+
+    fn meter(s: &State, _: &mut Cx<State>) -> El {
+        col().w(400.0).child(super::track(s, "job-track", "Progress", SHARE.with(Cell::get), 0.0, s.theme.ok))
+    }
+
+    #[test]
+    fn a_job_meter_moves_its_fill_as_the_web_frame_by_frame() {
+        let mut rt = Runtime::new(State::new(), meter, (400.0, 40.0), rune::Env::new(true, 1.0));
+        rt.settle_all();
+        rt.frame(FRAME);
+        let from = rt.presented("job-track-fill").expect("the fill stands").0[2];
+        SHARE.with(|c| c.set(0.7));
+        rt.update(|_, _| {});
+        let mut worst = 0.0f32;
+        let mut report = String::from("t ms | web w | rune w | diff\n");
+        let mut got = Vec::new();
+        for i in 0..72 {
+            rt.frame(FRAME);
+            got.push((i, rt.presented("job-track-fill").expect("the fill stands").0[2]));
+        }
+        rt.settle_all();
+        rt.frame(FRAME);
+        let to = rt.presented("job-track-fill").unwrap().0[2];
+        for (i, w) in got {
+            let t = (i + 1) as f64 * FRAME;
+            let web = from + (to - from) * ease_out(t, 0.5);
+            worst = worst.max((web - w).abs());
+            report.push_str(&format!("{:5.1} | {web:6.2} | {w:6.2} | {:5.2}\n", t * 1000.0, w - web));
+        }
+        println!("job meter fill {from:.1} -> {to:.1}\n{report}");
+        assert!(worst <= 0.5, "the fill is {worst} px off the web's 0.5 s ease-out\n{report}");
+    }
 }

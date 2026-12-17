@@ -80,7 +80,12 @@ pub fn data(s: &State) -> Option<&ContextData> {
 
 /// A cheap arc is decorative only: its accessible parent always carries the true percentage.
 pub fn pie(data: &ContextData, t: &Theme, size: f32) -> El {
-    let share = data.share().unwrap_or(0.0).clamp(0.0,1.0);
+    pie_at(data, t, size, data.share().unwrap_or(0.0))
+}
+
+/// The pie drawn at `share` rather than the figure's own: the composer's ring sweeps through the shares between (`context_sweep`).
+pub fn pie_at(data: &ContextData, t: &Theme, size: f32, share: f32) -> El {
+    let share = share.clamp(0.0,1.0);
     let (c,r) = (9.0f32,6.5f32);
     let a = share*std::f32::consts::TAU;
     let (sx,sy) = (c+r*(a-std::f32::consts::FRAC_PI_2).cos(),c+r*(a-std::f32::consts::FRAC_PI_2).sin());

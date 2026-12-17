@@ -1446,7 +1446,7 @@ fn context_figure(s: &State) -> Option<El> {
         .hover(s.theme.active())
         .motion(theme::PRESS)
         .on_press(|s: &mut State| s.context_details_open = true)
-        .child(crate::context_details::pie(data, &s.theme, 18.0))
+        .child(crate::context_details::pie_at(data, &s.theme, 18.0, s.context_sweep.shown(data.share().unwrap_or(0.0).clamp(0.0, 1.0))))
         .child(text(format!("{:.0}%", data.percent().round())).font(theme::label()).color(data.ink(&s.theme))))
 }
 

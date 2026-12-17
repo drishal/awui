@@ -266,6 +266,7 @@ mod restore_notice;
 mod transcript_rows;
 mod arrivals;
 mod fold_give;
+mod context_sweep;
 mod scroll_memory;
 mod tab_browser;
 #[cfg(test)]
@@ -774,6 +775,8 @@ struct State {
     context_at: f64,
     /// The chat's own context record; None on an ordinary demo, not a replacement report.
     context_data: Option<context_details::ContextData>,
+    /// The composer ring's share as it sweeps to the context figure (`context_sweep`).
+    context_sweep: context_sweep::Sweep,
     /// Whether the context/usage/timing modal is open.
     context_details_open: bool,
     /// The Active work cards' open state for this window (`context-panel.ts`): the web's
@@ -1088,6 +1091,7 @@ impl State {
             context: 0.0,
             context_at: 0.0,
             context_data: None,
+            context_sweep: context_sweep::Sweep::default(),
             context_details_open: false,
             ctx_cards: std::collections::BTreeMap::new(),
             ctx_seen: std::collections::BTreeMap::new(),
@@ -4254,6 +4258,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // Last, once the frame's data has landed: what a run brought while the chat is on screen slides in (`arrivals`).
     changed |= arrivals::tick(s, t, tx);
+    // The composer's context ring sweeps to the figure this frame brought.
+    changed |= context_sweep::tick(s, t, tx);
     changed
 }
 
