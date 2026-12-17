@@ -798,6 +798,7 @@ function SectionList({
   onToggle,
   showHarness,
   row,
+  style,
 }: {
   className: string;
   testId: string;
@@ -810,11 +811,12 @@ function SectionList({
   /** Passed to its rows, and to the list: the rows' leading column is drawn only where it shows a harness. */
   showHarness: boolean;
   row: (s: ProjectSession) => React.ReactNode;
+  /** Optional entrance delay for an explicitly exposed group; never defers the actual row. */
+  style?: React.CSSProperties;
 }) {
-  // A foldable head carries its own name: the label and the count would run together as one string
   // ("Working3 sessions") read from its contents, so it says them as words instead.
   return (
-    <li className={`project-group section-group ${className}${open ? " is-open" : ""}`} data-testid={testId} data-marks={showHarness ? "harness" : "none"}>
+    <li className={`project-group section-group ${className}${open ? " is-open" : ""}`} data-testid={testId} data-marks={showHarness ? "harness" : "none"} style={style}>
       <div className="project-head" role="heading" aria-level={3} aria-label={`${title}, ${sessions.length} ${sessions.length === 1 ? "session" : "sessions"}`}>
         {onToggle ? (
           // The heading is the outer project head: button labels otherwise flatten away its semantics.

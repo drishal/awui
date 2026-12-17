@@ -1151,13 +1151,23 @@ test.describe("shared look in config.yml", () => {
     await expect.poll(async () => (await list.getByRole("listitem").first().boundingBox())?.y ?? 0).toBeGreaterThan(first.y + 20);
     await page.mouse.up();
     await expect.poll(firstTwo).toEqual(["fake-b", "fake"]);
+    await expect.poll(() => list.locator(":scope > .agent-row").evaluateAll((rows) => rows.reduce((n, row) => n + row.getAnimations().length, 0))).toBe(0);
     await expect(list.getByRole("listitem").first().getByText("Default", { exact: true })).toBeVisible();
 
-    // ↓ on a grip moves its row back down, and the focus stays on it; ↑ takes it up again.
+    // ↓ on a grip moves its row back down, and the focus stays on it; the order and focus move at once.
     await list.getByRole("button", { name: new RegExp(`^Move Fake B, 1 of ${total}`) }).focus();
     await page.keyboard.press("ArrowDown");
     await expect.poll(firstTwo).toEqual(["fake", "fake-b"]);
+    expect(await list.locator(":scope > .agent-row").evaluateAll((rows) => rows.reduce((n, row) => n + row.getAnimations().length, 0))).toBe(0);
     await expect(list.getByRole("button", { name: new RegExp(`^Move Fake B, 2 of ${total}`) })).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(firstTwo).toEqual(["fake-b", "fake"]);
+    expect(await list.locator(":scope > .agent-row").evaluateAll((rows) => rows.reduce((n, row) => n + row.getAnimations().length, 0))).toBe(0);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(firstTwo).toEqual(["fake", "fake-b"]);
+    expect(await list.locator(":scope > .agent-row").evaluateAll((rows) => rows.reduce((n, row) => n + row.getAnimations().length, 0))).toBe(0);
+    await page.emulateMedia({ reducedMotion: undefined });
     await page.keyboard.press("ArrowUp");
     await expect.poll(firstTwo).toEqual(["fake-b", "fake"]);
 

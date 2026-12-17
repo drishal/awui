@@ -170,7 +170,7 @@ fn body(s: &State, t: &Theme) -> El {
     }
     if let Some(title) = &s.side.opening {
         return col().w_full().h_full().center().gap(12.0)
-            .child(icon("side-loading", icons::RAYS, 20.0, t.accent).looping(LoopSpec::rotation(0.8)))
+            .child(crate::indicator::indicator(icon("side-loading", icons::RAYS, 20.0, t.accent), LoopSpec::rotation(0.8)))
             .child(text(format!("Opening {title}…")).font(theme::small()).color(t.muted));
     }
     let mut body = col().key("side-picker").w_full().grow(1.0).scroll(rune::ScrollSpec { stick_bottom: false }).px(16.0).py(20.0).gap(14.0);

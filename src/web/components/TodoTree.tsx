@@ -8,22 +8,16 @@ import type { BackgroundJob, TodoItem } from "../../shared/protocol.js";
 import { IconCheck, IconChevronDown, IconCircle, IconClock, IconX, Spinner } from "../icons.js";
 import { jobIdsIn, todoTree, type TodoPhase } from "../todo-tree.js";
 import { Collapse } from "./Collapse.js";
+import { completionTransition } from "../completion.js";
 
 /**
  * A todo's mark. One the agent marked as in progress spins only while the chat is working: a run that
  * was stopped, or a session reopened later, leaves its last list behind, and a spinner there reads as
  * work going on when nothing is.
  */
-function TodoIcon({ status, working }: { status: string; working: boolean }) {
+function TodoIcon({ status, working, draw }: { status: string; working: boolean; draw: boolean }) {
   const done = /done|complete/.test(status);
-  // The check draws only when this row changes to done while it is on screen (not when a list first appears), and keeps its class
-  // after, so a later re-render does not cut the drawing short.
-  const was = useRef(status);
-  const drew = useRef(false);
-  if (!done) drew.current = false;
-  else if (was.current !== status && !/done|complete/.test(was.current)) drew.current = true;
-  was.current = status;
-  if (done) return <IconCheck size={13} draw={drew.current} />;
+  if (done) return <IconCheck size={13} draw={draw} />;
   if (/progress|active|doing/.test(status)) {
     return working ? (
       <Spinner size={12} />
@@ -64,19 +58,27 @@ function TodoRows({ items, working, jobs }: { items: TodoItem[]; working: boolea
   return (
     <>
       {items.map((todo, i) => (
-        <li key={`${i}:${todo.text}`} className={`stack-row todo-row todo-${todo.status.replace(/[^a-z_]/gi, "")}`}>
-          <span className="stack-icon">
-            <TodoIcon status={todo.status} working={working} />
-          </span>
-          <span className="stack-text">{todo.text}</span>
-          {jobIdsIn(todo.text, known).map((id) => {
-            const job = jobs.get(id);
-            return job ? <JobChip key={id} job={job} /> : null;
-          })}
-        </li>
+        <TodoRow key={`${i}:${todo.text}`} status={todo.status} text={todo.text} working={working} jobs={jobs} known={known} />
       ))}
     </>
   );
+}
+
+/** A todo's icon and label share this row's persistent live-transition memory. */
+function TodoRow({ status, text, working, jobs, known }: { status: string; text: string; working: boolean; jobs: ReadonlyMap<string, BackgroundJob>; known: ReadonlySet<string> }) {
+  const was = useRef(status);
+  const drew = useRef(false);
+  const transition = completionTransition(was.current, status, drew.current);
+  was.current = status;
+  drew.current = transition.drawn;
+  return <li className={`stack-row todo-row todo-${status.replace(/[^a-z_]/gi, "")}`}>
+    <span className="stack-icon"><TodoIcon status={status} working={working} draw={transition.phase.check} /></span>
+    <span className={`stack-text${transition.phase.strike ? " is-finishing" : ""}`}>{text}{transition.phase.strike ? <span className="task-strike" aria-hidden="true" /> : null}</span>
+    {jobIdsIn(text, known).map((id) => {
+      const job = jobs.get(id);
+      return job ? <JobChip key={id} job={job} /> : null;
+    })}
+  </li>;
 }
 
 /** `lone`: the list's only phase, whose count would repeat the Todos header's. */
