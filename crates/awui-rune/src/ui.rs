@@ -1317,7 +1317,16 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
                 if let Some(marks) = marks.and_then(|marks| crate::find_ui::markdown(s, source, marks)) { page = page.highlights(marks); }
                 page.render(style).key(format!("md-{i}-{j}-{k}"))
             }
-            Block::Code { lang, lines } => code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines, streaming),
+            Block::Code { lang, lines } => {
+                let scope = marks.map_or_else(|| format!("md-{i}-{j}"), |marks| marks.key.to_string());
+                // The web's `MermaidDiagram` waits for the answer item's own streaming flag; keep
+                // the turn's run flag too so an answer still under a running turn stays quiet.
+                let answer_streaming = marks
+                    .and_then(|marks| marks.key.strip_prefix("find-ans-"))
+                    .and_then(|id| s.turns.iter().find(|turn| turn.id == id))
+                    .is_some_and(|turn| turn.answer_streaming);
+                code_panel(s, format!("code-{i}-{j}-{k}"), lang, lines, streaming || answer_streaming, &scope)
+            }
             Block::Table { head, rows } => table_block(s, format!("table-{i}-{j}-{k}"), head, rows),
         });
     }
@@ -1337,9 +1346,9 @@ pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming:
 /// syntax colours and a line-number gutter once settled and small enough, wrapped or scrolled
 /// sideways by the device's one `codeWrap` choice. An unwrapped long line scrolls; it never
 /// truncates.
-fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: bool) -> El {
+fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: bool, scope: &str) -> El {
     if awui_view::code_blocks::is_mermaid_fence(Some(lang)) {
-        return crate::code_ui_actions::mermaid_panel(s, key, lines);
+        return crate::code_ui_actions::mermaid_panel(s, key, lines, scope, streaming);
     }
     let t = &s.theme;
     let code = lines.join("\n");
