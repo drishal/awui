@@ -590,7 +590,7 @@ fn a_press_gives_and_springs_back_as_the_web_frame_by_frame() {
 
 /// A notice against the web (`toasts.css`): it arrives on `toast-in` (10 px above its slot and transparent, on `--spring`
 /// over `--dur-open`, whose opacity the browser clamps), and a dismissed one sinks 10 px on the card's `transform`
-/// transition (`--spring`) while fading over `--dur-enter` on `--ease-out`.
+/// and fades over `--dur-enter` on `--ease-out` (`[data-leaving]`: leaving is never sprung).
 pub(crate) fn toast_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
     let mut out = Vec::new();
     let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
@@ -609,7 +609,7 @@ pub(crate) fn toast_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)>
     let now = rt.state.wall_now();
     rt.update(move |s, _| s.toasts.dismiss(&id, now));
     let leave = shots(rt, &key, 21);
-    add("toast out y", exit_position("toast out: y - rest", &leave, |t| 10.0 * spring(t), |s| s.y - rest[1]));
+    add("toast out y", exit_position("toast out: y - rest", &leave, |t| 10.0 * ease_out(t, 0.18), |s| s.y - rest[1]));
     add("toast out opacity", table("toast out: opacity", &leave, |t| 1.0 - ease_out(t, 0.18), |s| s.opacity));
     out
 }
