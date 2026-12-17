@@ -73,6 +73,9 @@ pub const HOVER: Curve = Curve::tween(0.12, Easing::EASE);
 /// What streams in during a run stays eased out, never sprung.
 pub const EASE_OUT: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
 
+/// Persistent marks' paint sample cap (`--indicator-fps`, 30 Hz).
+pub const INDICATOR_FPS: f32 = 30.0;
+
 /// The working clock: one slow swell for everything that says "running" (`--dur-pulse`).
 pub const PULSE_SECONDS: f64 = 2.6;
 

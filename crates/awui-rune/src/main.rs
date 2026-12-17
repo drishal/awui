@@ -212,6 +212,8 @@ mod github_ui;
 mod review_threads_ui;
 mod render_ui;
 mod pinned_page_ui;
+mod clocks;
+mod indicator;
 mod image_store;
 #[cfg(test)]
 mod image_tests;
@@ -4147,6 +4149,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // The SSE reader has no cross-thread waker: an idle chat polls slowly for remote changes.
         tx.wake_after(Duration::from_millis(500));
     }
+    // Foreground live labels tick on the second; the reader's wake while hidden is not a redraw request.
+    if s.window_focused && s.session.is_some() {
+        tx.wake_after(clocks::next_second_after(wall_ms()));
+    }
     // The ring is measured state, never a clock-driven approximation. Context events update it through the fold.
     if let Some(context) = crate::context_details::data(s) {
         let share = context.share().unwrap_or(0.0);
@@ -7239,5 +7245,5 @@ fn demo_approvals() -> Vec<Approval> {
 
 /// awui's working pulse on a status dot (`--dur-pulse` 2.6 s, opacity 1 -> 0.55 -> 1).
 pub(crate) fn pulse() -> LoopSpec {
-    LoopSpec::opacity(theme::PULSE_SECONDS, 0.0, 0.55, 1.0)
+    LoopSpec::opacity(theme::PULSE_SECONDS, 0.0, 0.55, 1.0).fps(theme::INDICATOR_FPS)
 }

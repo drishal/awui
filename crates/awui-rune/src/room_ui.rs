@@ -307,7 +307,7 @@ pub fn body(s: &State) -> El {
     }
     for live in awui_view::room_state::live_invocations(room) {
         let mut card = col().key(format!("live-{}", value(&live,"invocationId"))).w_full().gap(8.0)
-            .child(row().gap(8.0).center_y().child(icon("live-rays",icons::RAYS,12.0,t.accent).looping(rune::LoopSpec::rotation(2.6))).child(text("A bot is working…").font(theme::heading()).color(t.text)));
+            .child(row().gap(8.0).center_y().child(crate::indicator::indicator(icon("live-rays",icons::RAYS,12.0,t.accent), rune::LoopSpec::rotation(2.6))).child(text("A bot is working…").font(theme::heading()).color(t.text)));
         for item in live["items"].as_array().into_iter().flatten() {
             if item["kind"].as_str() == Some("assistant") { card = card.child(Markdown::new(value(item,"text")).build(&s.kit).key(format!("live-reply-{}",value(item,"id")))); }
             if item["kind"].as_str() == Some("tool") { card = card.child(text(value(item,"summary").to_string()).font(theme::small()).color(t.text_2).wrap().min_w(0.0)); }

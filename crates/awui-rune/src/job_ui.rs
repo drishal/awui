@@ -49,7 +49,7 @@ fn mark(t: &Theme, status: &str) -> El {
     };
     let ink = if status == "running" { t.info } else { edge_ink(t, status) };
     let icon = icon("job-glyph", glyph, 13.0, ink);
-    let icon = if status == "running" { icon.looping(LoopSpec::rotation(2.6)) } else { icon };
+    let icon = if status == "running" { crate::indicator::indicator(icon, LoopSpec::rotation(2.6)) } else { icon };
     el().key("job-mark").size(14.0, 14.0).center().child(icon)
 }
 

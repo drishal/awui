@@ -620,7 +620,7 @@ pub(super) fn working_rays(t: &Theme) -> El {
     for (k, ray) in RAY_PATHS.iter().enumerate() {
         let shape = rune::Shape::new().view_box(16.0, 16.0).stroke_svg(ray, 1.5 * 14.0 / 16.0, rune::LineCap::Round, t.muted);
         // A negative delay of k/8 of the clock on the web: this ray stands k/8 further on.
-        let fade = rune::Cycle { period: theme::PULSE_SECONDS as f32, phase: -(k as f32) / 8.0, stops: RAY_FADE, still: 1.0, fps: rune::Cycle::DISPLAY_RATE };
+        let fade = rune::Cycle { period: theme::PULSE_SECONDS as f32, phase: -(k as f32) / 8.0, stops: RAY_FADE, still: 1.0, fps: theme::INDICATOR_FPS };
         ring = ring.child(el().key(format!("ray-{k}")).absolute(0.0, 0.0).size(14.0, 14.0).shape(shape).looping(LoopSpec::cycle(fade)));
     }
     rays = rays.child(ring);
@@ -649,7 +649,7 @@ pub(crate) fn spinner(s: &State, key: &str, size: f32, color: rune::Color) -> El
         .stroke_svg("M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0", width, rune::LineCap::Round, color.alpha(0.25))
         .stroke_svg("M8 2a6 6 0 0 1 6 6", width, rune::LineCap::Round, color);
     let mark = el().key(key.to_string()).size(size, size).shape(shape);
-    if s.reduced { mark } else { mark.looping(LoopSpec::rotation(0.8)) }
+    if s.reduced { mark } else { crate::indicator::indicator(mark, LoopSpec::rotation(0.8)) }
 }
 
 fn step_row(s: &State, t: &Turn, p: &Process, _i: usize, step: &Step) -> El {

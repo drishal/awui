@@ -518,7 +518,7 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     let disabled = blocked.is_some();
     let (fill, ink, hover) = if disabled { (t.hover(), t.muted, t.hover()) } else { (t.accent, t.accent_fg, t.accent_hover) };
     let mut send = el().key("composer-send").role("button").label("Send").disabled(disabled).focusable(!disabled).size(if phone { 44.0 } else { 40.0 }, if phone { 44.0 } else { 40.0 }).radius(if phone { 22.0 } else { 20.0 }).center().motion(theme::PRESS).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).fill(fill).hover(hover)
-        .child(if s.start.busy { icon("sending", icons::RAYS, 16.0, ink).looping(rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, ink) });
+        .child(if s.start.busy { crate::indicator::indicator(icon("sending", icons::RAYS, 16.0, ink), rune::LoopSpec::rotation(2.6)) } else { icon("send-arrow", icons::ARROW_UP, 16.0, ink) });
     if !disabled {
         send = send.on_press(|s: &mut State, tx: &mut rune::Tx| { if !s.start.busy { s.submit_start(); launch_first_prompt(s, tx); } });
         send = crate::ripple::on(send, "composer-send", if phone { 22.0 } else { 20.0 }, t.accent_fg, 0.30);
