@@ -29,7 +29,7 @@ pub enum Reply {
     /// `undo` is each session's mark state from before the change (the web's `before`, restored
     /// with `replace`); `toast` is the change's notice text, present only on a fresh mark call.
     Marks { seq: u64, ids: Vec<String>, undo: Vec<(String, SessionMarkChange)>, toast: Option<String>, result: Result<std::collections::BTreeMap<String, SessionMarkState>, String> },
-    Order { seq: u64, key: String, result: Result<Vec<String>, String> },
+    Order { seq: u64, key: String, result: Result<Vec<String>, String>, before: Option<Vec<String>> },
     Preview { key: String, result: Result<Option<awui_view::session_preview::SessionPreview>, String> },
     Resume { session: String, result: Result<String, String> },
     /// The latest full limit window's reset (`limitResetAt`), read when a snooze fold first opens.
@@ -876,10 +876,12 @@ pub fn apply(s: &mut State, reply: Reply) {
             }
             for id in ids { s.nav.busy_ids.remove(&id); }
         }
-        Reply::Order { seq, key, result } if seq == s.nav.order_seq => {
-            if let Ok(ids) = result { s.sessions.orders.insert(key, ids); rebuild(s); }
-            else if let Err(error) = result { s.nav.error = Some(format!("Order change refused: {error}")); }
-        }
+        Reply::Order { seq, key, result, before } if seq == s.nav.order_seq => {
+            match result {
+                Ok(ids) => { s.sessions.orders.insert(key, ids); rebuild(s); s.nav.error = None; }
+                Err(error) => { match before { Some(previous) => { s.sessions.orders.insert(key, previous); }, None => { s.sessions.orders.remove(&key); } } s.nav.error = Some(format!("Order change refused: {error}")); }
+            }
+        },
         Reply::Preview { key, result } => {
             // Cache whatever arrived, hovered or not: dropping a reply because the pointer moved on
             // meant every pass over a row refetched it.
@@ -898,30 +900,28 @@ pub fn titles(s: &State) -> Vec<ProjectSession> {
     awui_view::unified_navigation::browser_sessions_at(&s.sessions, &s.nav.filters, &s.nav.text.text, &names, wall_ms(), local_offset_ms()).into_iter().take(200).collect()
 }
 
+/// Same-group order permutations; a cross-group move stays entirely local.
+pub fn move_permutation(s: &State, source: usize, up: bool) -> Option<Vec<String>> {
+    if s.nav.selecting || !s.nav.query.text.trim().is_empty() || unified_sidebar::enabled(s) { return None; }
+    let current = s.rows.get(source)?;
+    let values = filtered(s).sessions.iter().filter(|session| session.workspace_id == current.workspace).cloned().collect::<Vec<_>>();
+    let opts = GroupOptions { current_id: current_project(s), ..group_options(s) };
+    awui_view::session_groups::moved_order(&awui_view::session_groups::project_rows(&values, &opts), &current.id, &awui_view::session_groups::MoveTo::Delta { delta: if up { -1 } else { 1 } })
+}
+
 pub fn order(s: &mut State, source: usize, up: bool) {
     let Some(current) = s.rows.get(source).cloned() else { return };
-    let harness = current.harness_id.clone();
-    let workspace = current.workspace.clone();
-    let key = format!("{harness}:{workspace}");
-    let fallback = s.rows.iter().filter(|row| row.workspace == workspace && row.harness_id == harness).map(|row| row.id.clone()).collect::<Vec<_>>();
-    let saved = s.sessions.orders.get(&key).cloned().unwrap_or(fallback.clone());
-    let ids = saved.into_iter().filter(|id| fallback.contains(id)).collect::<Vec<_>>();
-    let known = ids.iter().cloned().collect::<HashSet<_>>();
-    let ids = ids.into_iter().chain(fallback.into_iter().filter(|id| !known.contains(id))).collect::<Vec<_>>();
-    let mut ids = ids;
-    let Some(from) = ids.iter().position(|id| id == &current.id) else { return; };
-    let to = if up { from.saturating_sub(1) } else { (from + 1).min(ids.len().saturating_sub(1)) };
-    if from == to { return; }
-    let moved = ids.remove(from);
-    ids.insert(to, moved);
-    let Some(base) = s.base.clone() else { return; };
+    let Some(ids) = move_permutation(s, source, up) else { return };
+    let key = format!("{}:{}", current.harness_id, current.workspace);
+    let before = s.sessions.orders.get(&key).cloned();
+    let Some(base) = s.base.clone() else { return };
     s.nav.order_seq = s.nav.order_seq.wrapping_add(1);
     let seq = s.nav.order_seq;
     s.nav.row_menu = None;
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
-        let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.set_session_order(&harness, &workspace, &ids).map_err(|error| error.to_string()));
-        let _ = tx.send(Reply::Order { seq, key, result });
+        let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.set_session_order(&current.harness_id, &current.workspace, &ids).map_err(|error| error.to_string()));
+        let _ = tx.send(Reply::Order { seq, key, before, result });
     });
 }
 
@@ -1221,6 +1221,47 @@ mod tests {
         assert!(s.nav.project_folds.contains("current"));
         toggle_project(&mut s, "current");
         assert!(!s.nav.project_folds.contains("current"));
+    }
+
+    #[test]
+    fn move_stays_inside_the_current_project_or_date_group() {
+        let mut s = classic_state();
+        s.sessions.sessions.truncate(20);
+        s.sessions.sessions.reverse();
+        s.nav.view = SidebarView::Projects;
+        s.apply_listing(&s.sessions.clone());
+        s.open_row = None;
+        s.session = None;
+        let index = s.rows.iter().position(|row| row.id == "plain-0").unwrap();
+        let rows = awui_view::session_groups::project_rows(&s.sessions.sessions, &group_options(&s));
+        let expected = awui_view::session_groups::moved_order(&rows, "plain-0", &awui_view::session_groups::MoveTo::Delta { delta: -1 });
+        assert!(expected.is_some(), "fixture has a move inside its date/group");
+        assert_eq!(move_permutation(&s, index, true), expected);
+    }
+
+    #[test]
+    fn no_move_can_cross_a_project_or_date_or_search_boundary() {
+        let mut s = classic_state();
+        let row = s.rows.iter().position(|row| row.id == "plain-0").unwrap_or_else(|| panic!("fixture rows {:?}", s.rows.iter().map(|row| row.id.as_str()).take(15).collect::<Vec<_>>()));
+        s.nav.project_focus = Some("another".into());
+        s.nav.view = SidebarView::Projects;
+        assert!(move_permutation(&s, row, true).is_none(), "unfocused project has no move");
+        s.nav.project_focus = Some("ws".into());
+        s.nav.selecting = true;
+        assert!(move_permutation(&s, row, true).is_none(), "selection mode owns bulk actions, not hand order");
+        s.nav.selecting = false;
+        s.nav.query.text = "plain".into();
+        assert!(move_permutation(&s, row, true).is_none(), "search results are not a hand-ordered list");
+    }
+
+    #[test]
+    fn an_order_refusal_restores_the_order_before_the_request() {
+        let mut s = classic_state();
+        s.sessions.orders.insert("pi:ws".into(), vec!["a".into(), "b".into()]);
+        s.nav.order_seq = 3;
+        apply(&mut s, Reply::Order { seq: 3, key: "pi:ws".into(), before: None, result: Err("read-only".into()) });
+        assert_eq!(s.sessions.orders.get("pi:ws").map(Vec::as_slice), Some([String::from("a"), String::from("b")].as_slice()), "a refusal retains the prior order");
+        assert!(s.nav.error.as_deref().is_some_and(|error| error.contains("Order change refused")));
     }
 
     #[test]

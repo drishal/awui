@@ -181,7 +181,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
     // The web's Move pair: real only while arranging (not selecting, not searching) and when the
     // moved order stands at either end (`Sidebar.tsx` passes `onMove` only then); elsewhere the
     // two rules leave Select alone in its group.
-    let can_move = !s.nav.selecting && s.nav.query.text.trim().is_empty();
+    let can_move = !s.nav.selecting && s.nav.query.text.trim().is_empty() && !crate::unified_sidebar::enabled(s);
     let mut actions: Vec<(&'static str, String, crate::icons::Glyph)> = vec![("new-tab", "Open in new tab".into(), icons::NEW_TAB)];
     if can_beside { actions.push(("beside", "Open beside".into(), icons::SPLIT)); }
     if let Some(bot) = &bot { actions.push(("bot", format!("Open {} in Team", bot.name), icons::AGENTS)); }
