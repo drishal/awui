@@ -43,6 +43,12 @@
 
 .running-send-primary,
 .composer-actions .running-send-primary {
+  display: inline-flex;
+  flex-flow: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
   border: 0;
   border-radius: var(--r-control);
   background: var(--accent);
@@ -86,7 +92,7 @@
 }
 
 .running-send-menu button kbd {
-  margin-left: 6px;
+  margin-left: 12px;
   white-space: nowrap;
 }
 
@@ -113,6 +119,7 @@
 .menu-choice-note {
   font-size: 11px;
   text-align: right;
+  white-space: nowrap;
 }
 
 /* Over the composer, opening upwards: below it is the edge of the window. */

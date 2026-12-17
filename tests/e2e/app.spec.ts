@@ -487,7 +487,8 @@ test("switch harness without reloading; capabilities change the composer", async
   await openChat(page, "Fake B");
   await expect(page.locator(".chat-sub .badge")).toHaveText("Fake B");
   await expect(page.getByTestId("permission-picker")).toHaveCount(0);
-  await send(page, "slow please");
+  // Waiting for the stop keeps this held until the caret's two real clicks have happened.
+  await send(page, "halfdone interrupt");
   await expect(page.getByRole("button", { name: "Queue (follow-up)", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Steer now", exact: true })).toHaveCount(0);
   await page.getByRole("textbox", { name: "Message" }).fill("change of plan");
@@ -543,8 +544,20 @@ test("steer and follow-up while running, shown in the status stack", async ({ pa
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   const box = page.getByRole("textbox", { name: "Message" });
   await box.fill("then summarize");
-  await expect(page.getByRole("button", { name: "Steer now", exact: true })).toBeVisible();
+  const primary = page.getByRole("button", { name: "Steer now", exact: true });
+  await expect(primary).toBeVisible();
+  const geometry = await primary.evaluate((el) => {
+    const parent = el.getBoundingClientRect();
+    const icon = el.querySelector("svg")!.getBoundingClientRect();
+    const text = el.querySelector("span")!.getBoundingClientRect();
+    return { height: parent.height, gap: text.left - icon.right, textHeight: text.height, parentHeight: parent.height };
+  });
+  expect(geometry.height).toBe(32);
+  expect(geometry.textHeight).toBeLessThanOrEqual(geometry.parentHeight);
+  expect(geometry.gap).toBeGreaterThanOrEqual(6);
   await page.getByRole("button", { name: "More send actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Steer now", exact: true })).toHaveText("Steer nowDefault");
+  await expect(page.getByRole("menuitem", { name: "Then…", exact: true })).toContainText("Ctrl+Shift+Enter");
   await page.getByRole("menuitem", { name: "Queue (follow-up)", exact: true }).click();
   await expect(page.getByTestId("queue-row").filter({ hasText: "then summarize" })).toContainText("Queue (follow-up)");
   await box.fill("focus on tests");
