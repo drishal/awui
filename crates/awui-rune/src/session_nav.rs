@@ -76,7 +76,8 @@ pub struct SessionNav {
     pub harness_menu: bool,
     pub view_menu: bool,
     pub unified_options: bool,
-    /// Header row whose hints and ⋯ are shown while it is hovered or focused.
+    /// Timestamp of the user's last Group by project choice for bounded arrival painting.
+    pub grouped_changed_at: Option<f64>,
     pub header_hover: bool,
     pub options_focus: bool,
     pub unified_hover_row: Option<String>,
@@ -120,7 +121,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, grouped_changed_at: None, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
     }
 }
 
@@ -189,6 +190,14 @@ pub fn items(s: &State) -> Vec<ListItem> {
         }
     }
     out
+}
+
+impl SessionNav {
+    pub fn grouped_index(&self, position: usize, grouping: bool, now: f64) -> f32 {
+        if !grouping || self.grouped_changed_at.is_none() { return 0.0; }
+        if now - self.grouped_changed_at.unwrap_or(f64::NEG_INFINITY) > 0.24 { return 0.0; }
+        (position.min(3) as f32 * 0.02).max(0.0)
+    }
 }
 
 pub fn view_name(s: &State) -> &'static str {

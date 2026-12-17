@@ -4,7 +4,7 @@
 // (the server's `inbox` mark), leaving it when settled. Rows are the classic SessionRow with the harness's
 // own logo in the leading column, so they keep every native open/resume/reclaim action and row menu.
 // Team opens the classic list's Team page; nothing here keeps a second session store.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { ProjectSession } from "../../shared/protocol.js";
 import { Sidebar, SessionRow, ActiveWash, SectionList, useListKeys, type SidebarProps } from "./Sidebar.js";
 import { heldPlaces, inboxByProject, inboxPlaces, inboxSections, stableOrder, useInboxGrouped, useUnifiedNavigation, type InboxPlace } from "../unified-navigation.js";
@@ -18,6 +18,7 @@ import { ProjectBadge } from "./ProjectBadge.js";
 import { load, save } from "../storage.js";
 import { useSelectionMode, enterSelection, leaveSelection, setSelectionOrder } from "../selection-mode.js";
 import { useFocusTrap } from "../focus-trap.js";
+import { batchEntry } from "../batch-arrival.js";
 import { useMenuKeys } from "../menu-focus.js";
 import { useDismiss, useLeave, useNow } from "../hooks.js";
 import { glide, tokenMs, type Box } from "../morph.js";
@@ -116,6 +117,16 @@ function InboxOptions({ grouped, onGrouped, onSelect, onRefresh }: { grouped: bo
 
 function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
   const [grouped, setGrouped] = useInboxGrouped();
+  const [batching, setBatching] = useState(false);
+  const toggleGrouped = (next: boolean) => {
+    setGrouped(next);
+    setBatching(next);
+  };
+  useEffect(() => {
+    if (!batching) return;
+    const timer = window.setTimeout(() => setBatching(false), 4 * 20 + 180);
+    return () => window.clearTimeout(timer);
+  }, [batching]);
   const [doneOpen, setDoneOpen] = useState(() => load<boolean>("inboxDoneOpen", false));
   const [snoozedOpen, setSnoozedOpen] = useState(() => load<boolean>("inboxSnoozedOpen", false));
   // The attention lists fold like the project folders: open until the person closes them, then they stay closed.
@@ -370,7 +381,7 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
                 Sessions
                 {count > 0 ? <span className="inbox-count">{count}</span> : null}
               </h2>
-              <InboxOptions grouped={grouped} onGrouped={setGrouped} onSelect={() => enterSelection()} onRefresh={props.onRefresh} />
+              <InboxOptions grouped={grouped} onGrouped={toggleGrouped} onSelect={() => enterSelection()} onRefresh={props.onRefresh} />
             </div>
           )}
           {props.sessionsError ? <p className="sidebar-note is-warning">{props.sessionsError}</p> : null}
@@ -387,6 +398,7 @@ function Inbox(props: SidebarProps & { onTeam: (() => void) | null }) {
                       testId={`inbox-project-${group.workspaceId}`}
                       icon={<ProjectBadge id={group.workspaceId} name={name} size={14} slot={slots.get(name)} />}
                       title={name}
+                      style={batching ? { "--batch-delay": `${batchEntry(projects.indexOf(group), true, false)}ms` } as React.CSSProperties : undefined}
                       sessions={group.sessions}
                       open={!folded.has(group.workspaceId)}
                       onToggle={() => toggleProject(group.workspaceId)}
