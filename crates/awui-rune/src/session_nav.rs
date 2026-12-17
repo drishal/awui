@@ -29,7 +29,7 @@ pub enum Reply {
     /// `undo` is each session's mark state from before the change (the web's `before`, restored
     /// with `replace`); `toast` is the change's notice text, present only on a fresh mark call.
     Marks { seq: u64, ids: Vec<String>, undo: Vec<(String, SessionMarkChange)>, toast: Option<String>, result: Result<std::collections::BTreeMap<String, SessionMarkState>, String> },
-    Order { seq: u64, key: String, result: Result<Vec<String>, String>, before: Option<Vec<String>> },
+    Order { seq: u64, key: String, before: Option<Vec<String>>, result: Result<Vec<String>, String> },
     Preview { key: String, result: Result<Option<awui_view::session_preview::SessionPreview>, String> },
     Resume { session: String, result: Result<String, String> },
     /// The latest full limit window's reset (`limitResetAt`), read when a snooze fold first opens.
@@ -78,6 +78,7 @@ pub struct SessionNav {
     pub unified_options: bool,
     /// Header row whose hints and ⋯ are shown while it is hovered or focused.
     pub header_hover: bool,
+    pub options_focus: bool,
     pub unified_hover_row: Option<String>,
     pub quick: Option<QuickFilter>,
     pub hide: Vec<HideGroup>,
@@ -119,7 +120,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, header_hover: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
     }
 }
 
@@ -879,7 +880,7 @@ pub fn apply(s: &mut State, reply: Reply) {
         Reply::Order { seq, key, result, before } if seq == s.nav.order_seq => {
             match result {
                 Ok(ids) => { s.sessions.orders.insert(key, ids); rebuild(s); s.nav.error = None; }
-                Err(error) => { match before { Some(previous) => { s.sessions.orders.insert(key, previous); }, None => { s.sessions.orders.remove(&key); } } s.nav.error = Some(format!("Order change refused: {error}")); }
+                Err(error) => { if let Some(previous) = before { s.sessions.orders.insert(key, previous); } s.nav.error = Some(format!("Order change refused: {error}")); }
             }
         },
         Reply::Preview { key, result } => {
