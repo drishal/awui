@@ -322,3 +322,120 @@ fn sidebar_menus_pop_and_leave_as_the_web_frame_by_frame() {
         assert!(*worst <= bound, "{name}: {worst} off the web (bound {bound})\n{report}");
     }
 }
+
+/// One frame of a composer chip: its centre's offset from its strip's top, its presented width, its opacity, and the strip's
+/// own opacity and top.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChipShot {
+    pub dy: f32,
+    pub scale: f32,
+    pub opacity: f32,
+    pub strip_opacity: f32,
+    pub strip_y: f32,
+}
+
+fn chip_shots(rt: &mut Runtime<State>, key: &str, frames: usize) -> Vec<Option<ChipShot>> {
+    (0..frames).map(|_| {
+        rt.frame(FRAME);
+        let (chip, o) = rt.presented(key)?;
+        let (strip, so) = rt.presented("composer-chips")?;
+        Some(ChipShot { dy: chip[1] + chip[3] / 2.0 - strip[1], scale: chip[2], opacity: o, strip_opacity: so, strip_y: strip[1] })
+    }).collect()
+}
+
+fn chip_table(name: &str, got: &[Option<ChipShot>], web: impl Fn(f64) -> f32, pick: impl Fn(&ChipShot) -> f32) -> (String, f32) {
+    let shots: Vec<Option<Shot>> = got.iter().map(|c| c.map(|c| Shot { x: 0.0, y: pick(&c), w: 0.0, h: 0.0, opacity: 0.0 })).collect();
+    table(name, &shots, web, |s| s.y)
+}
+
+/// The composer's chips against the web (`composer.css`): a parked paste (`.composer-paste`) and a picture
+/// (`.composer-image`) settle in, 10 px up and from 0.97 scale while fading in, over 0.24 s on `--ease-out`; the
+/// strip they stand in (`.composer-pastes`, `.composer-images`) has no motion of its own; removing one is immediate.
+pub(crate) fn chip_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    let settle_p = |t: f64| ease_out(t, 0.24);
+    for (n, (label, key)) in [("first paste", "paste-chip-p1"), ("second paste", "paste-chip-p2")].into_iter().enumerate() {
+        rt.settle_all();
+        rt.frame(FRAME);
+        let id = format!("p{}", n + 1);
+        rt.update(move |s, _| s.composer.pastes.push(crate::composer_send::ParkedPaste { id: id.clone(), path: format!("/tmp/{id}.txt"), bytes: 4096, lines: 120 }));
+        let got = chip_shots(rt, key, 40);
+        settle(rt);
+        let (chip, _) = rt.presented(key).expect("the chip stands");
+        let strip = rt.presented("composer-chips").expect("the strip stands").0;
+        let rest = chip[1] + chip[3] / 2.0 - strip[1];
+        add(&format!("{label} y"), chip_table(&format!("{label}: centre y - rest"), &got, |t| 10.0 * (1.0 - settle_p(t)), |c| c.dy - rest));
+        // The scale as the presented width over the width at rest.
+        add(&format!("{label} scale"), chip_table(&format!("{label}: scale"), &got, |t| 0.97 + 0.03 * settle_p(t), |c| c.scale / chip[2]));
+        add(&format!("{label} opacity"), chip_table(&format!("{label}: opacity"), &got, |t| settle_p(t), |c| c.opacity));
+        add(&format!("{label} strip opacity"), chip_table(&format!("{label}: the strip's opacity"), &got, |_| 1.0, |c| c.strip_opacity));
+        add(&format!("{label} strip y"), chip_table(&format!("{label}: the strip's top - rest"), &got, |_| 0.0, |c| c.strip_y - strip[1]));
+    }
+    // Removing the second: gone in the next frame.
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| { s.composer.pastes.pop(); });
+    let gone = shots(rt, "paste-chip-p2", 20);
+    add("paste removed opacity", table("paste removed: opacity", &gone, |_| 0.0, |s| s.opacity));
+    out
+}
+
+#[test]
+fn composer_chips_settle_in_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    let checks = chip_audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        let bound = if name.ends_with("opacity") || name.ends_with("scale") { 0.01 } else { 0.05 };
+        assert!(*worst <= bound, "{name}: {worst} off the web (bound {bound})\n{report}");
+    }
+}
+
+/// The dock's status stack against the web (`motion.css`'s `stack-grow`): the stack fades in where it belongs over
+/// 0.18 s on `--ease-out`, never rising, and a queued row added to a standing stack fades in alone on the same clock.
+/// A row mounted with the stack rides the stack's fade here (Rune plays only the outermost new node's entrance) where
+/// CSS multiplies the two; that residual is in docs/ui.md and is not asserted.
+pub(crate) fn stack_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, (table, worst): (String, f32)| out.push((name.to_string(), table, worst));
+    let grow = |t: f64| ease_out(t, 0.18);
+    rt.settle_all();
+    rt.frame(FRAME);
+    // A run is going, so the queue waits (an idle chat sends it at once).
+    rt.update(|s, _| { s.working = true; s.queue.follow_up.push("then the docs".into()); s.queued = crate::queue_ui::rows(&s.queue); });
+    let first = format!("queued-{}-0", rt.state.queued.first().expect("a queued row").id);
+    let both: Vec<(Option<Shot>, Option<Shot>)> = (0..40).map(|_| {
+        rt.frame(FRAME);
+        let at = |k: &str| rt.presented(k).map(|(r, o)| Shot { x: r[0], y: r[1], w: r[2], h: r[3], opacity: o });
+        (at("status-stack"), at(&first))
+    }).collect();
+    settle(rt);
+    let rest = rt.presented("status-stack").expect("the stack stands").0;
+    let (stack, row): (Vec<_>, Vec<_>) = both.into_iter().unzip();
+    add("stack open y", table("stack open: y - rest", &stack, |_| 0.0, |s| s.y - rest[1]));
+    add("stack open opacity", table("stack open: opacity", &stack, grow, |s| s.opacity));
+    let _ = row;
+    rt.settle_all();
+    rt.frame(FRAME);
+    rt.update(|s, _| { s.queue.follow_up.push("and the changelog".into()); s.queued = crate::queue_ui::rows(&s.queue); });
+    let second = format!("queued-{}-1", rt.state.queued.get(1).expect("a second queued row").id);
+    let second = shots(rt, &second, 40);
+    add("second row opacity", table("second queued row: opacity", &second, grow, |s| s.opacity));
+    out
+}
+
+#[test]
+fn the_status_stack_fades_in_as_the_web_frame_by_frame() {
+    let mut rt = runtime(false);
+    // The app's poll hook re-reads the recorded (idle) session's queue every frame; this one holds what the test sets.
+    rt.poll = None;
+    let checks = stack_audit(&mut rt);
+    let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
+    println!("{report}");
+    for (name, _, worst) in &checks {
+        let bound = if name.ends_with("opacity") { 0.01 } else { 0.05 };
+        assert!(*worst <= bound, "{name}: {worst} off the web (bound {bound})\n{report}");
+    }
+}

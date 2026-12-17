@@ -83,6 +83,9 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
         .pb(if phone { 8.0 } else { 14.0 })
         .pt(SCRIM_H)
         .items_center()
+        // A new height lands at once, as the web's dock does when a chip, a line, a card or a status row comes or goes:
+        // the dock sits over the transcript, so a sprung height drew its top edge (and every row above) through the move.
+        .frame_motion(rune::Anim::INSTANT)
         .linear_gradient(0.0, [(0.0, bg), (solid, bg), (1.0, bg.alpha(0.0))]);
     // The web renders the status stack first (`Composer.tsx`'s StatusStack), then the approval in
     // place of the composer card. The field and its draft stay in state, unsent and untouched, so
@@ -157,8 +160,8 @@ fn cold_card(s: &State) -> Option<El> {
     Some(
         stack_card(s, t, "cold-resume")
             .role("status")
-            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            // `.cold-resume` has no motion: it stands and goes at once.
+            .transition(Transition::none())
             .child(
                 row()
                     .w_full()
@@ -230,8 +233,10 @@ fn limit_card(s: &State) -> Option<El> {
             .fill(theme::srgb_mix(t.card(), t.warn, 0.09))
             .border(1.0, t.warn.alpha(0.42))
             .growth(GrowthSpec::default())
-            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-            .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+            // `.limit-recovery`: `rise-in` 8 px over 0.2 s on cubic-bezier(0.2, 0.8, 0.2, 1); it has no leave.
+            .transition(Transition::asymmetric(Transition::offset(0.0, 8.0).combined(Transition::opacity()), Transition::opacity()))
+            .transition_motion(theme::LIMIT_IN, rune::Anim::INSTANT)
+            .transition_opacity_motion(theme::LIMIT_IN, rune::Anim::INSTANT)
             .child(
                 row()
                     .w_full()
@@ -384,7 +389,11 @@ fn status_stack(s: &State) -> Option<El> {
     if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() && background.is_empty() && notice.is_none() && direnv.is_none() && git.is_none() {
         return None;
     }
-    let mut stack = col().key("status-stack").w_full().max_w(ui::chat_col(s)).gap(6.0).growth(GrowthSpec::default());
+    // `stack-grow`: the stack fades in where it belongs over 0.18 s on `--ease-out`, never moving or growing, and goes at once.
+    let mut stack = col().key("status-stack").w_full().max_w(ui::chat_col(s)).gap(6.0).growth(GrowthSpec::default())
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, rune::Anim::INSTANT)
+        .transition_opacity_motion(theme::ENTER, rune::Anim::INSTANT);
     if let Some(direnv) = direnv {
         stack = stack.child(direnv);
     }
@@ -847,6 +856,10 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .key(format!("queued-{}-{index}",q.id))
         .matched(crate::queue_ui::motion_key(&s.queued, index))
         .matched_motion(theme::SPRING_ANIM)
+        // `.stack-queue > .stack-row`: a queued row fades in with `stack-grow` (0.18 s, `--ease-out`).
+        .transition(Transition::opacity())
+        .transition_motion(theme::ENTER, rune::Anim::INSTANT)
+        .transition_opacity_motion(theme::ENTER, rune::Anim::INSTANT)
         .w_full()
         .min_h(36.0)
         .px(12.0)
