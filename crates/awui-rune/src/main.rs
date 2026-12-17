@@ -873,6 +873,10 @@ fn kit_for(theme: &Theme) -> Kit {
     kit.ty.ui_medium = theme::small();
     kit.ty.mono = theme::mono();
     kit.ty.small = theme::label();
+    // The web's press and hover on every kit control: `--pill-press` given over `--spring-press` and back on `--spring`,
+    // and a hover wash over `--dur-hover` on `ease` both ways.
+    kit.motion.press = Some((theme::PRESS_DOWN.into(), theme::PRESS_UP.into()));
+    kit.motion.hover = Some((theme::HOVER.into(), theme::HOVER.into()));
     kit
 }
 
