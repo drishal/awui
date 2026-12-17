@@ -51,8 +51,12 @@ export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes 
   if (viewportWidth < 820 || panes.length === 0 || availableWidth <= 0) return { main: Math.max(0, availableWidth), gapsBefore: [], docks: [], hidden, trailingGap: 0 };
   const floor = Math.max(MAIN_MIN, mainMinimum);
   let shown = panes.filter((pane) => viewportWidth >= SPLIT_MIN || pane.kind !== "side");
-  const activeAt = (pane: DockRequest) => pane.activeAt ?? panes.indexOf(pane);
-  const fitMinima = (list: readonly DockRequest[]) => floor + list.reduce((sum, pane) => sum + pane.minimum, 0) + DOCK_GAP * (list.length + 1) <= availableWidth;
+  // Newer activation wins at equal absence, not the newest kind alphabetically. Explicit DOM order is a
+  // different concern (work before document before side before the context dock) retained in the caller's list.
+  const activeAt = (pane: DockRequest) => pane.activeAt ?? -panes.indexOf(pane);
+  // A single narrow work pane reserves its own minimum plus outer edges, not the transcript on top of it.
+  // Close returns the transcript; below the normal split minimum one workspace takes the work area alone.
+  const fitMinima = (list: readonly DockRequest[]) => availableWidth >= MAIN_MIN + list.reduce((sum, pane) => sum + pane.minimum, 0) + DOCK_GAP * (list.length + 1) || (list.length === 1 && list[0]!.minimum + DOCK_GAP * 2 <= availableWidth);
   // The Context dock suspends rather than evicting a workspace; its explicit float remains an overlay elsewhere.
   if (shown.length > 1 && shown.some((pane) => pane.kind === "context") && !fitMinima(shown)) shown = shown.filter((pane) => pane.kind !== "context");
   while (shown.length > 1 && !fitMinima(shown)) {
