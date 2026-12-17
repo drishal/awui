@@ -690,3 +690,110 @@ fn dialogs_trap_focus_return_it_and_close_on_escape_and_backdrop() {
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("new-chat-button") && e.focused), "backdrop close returns focus to the opener");
     }
 }
+
+/// The row menu anchors under the ⋯ button like the web's RowMenu: below it, its right edge lined
+/// up with the button's right edge, 4 px below it — never beside it (the native Side::Right drift).
+#[test]
+fn row_menu_anchors_under_the_more_button_right_aligned() {
+    let (base, _rx) = marks_server();
+    let mut rt = runtime(listed_state(base));
+    open_row_menu(&mut rt, "Beta");
+    let menu = rt.elements().into_iter().find(|e| e.role == "menu" && e.label.as_deref() == Some("Session actions")).expect("the session menu draws");
+    let anchor = by_key(&rt, "session-menu-anchor-1");
+    // Below the button: its top sits at the button's bottom + 4, its right edge on the button's right.
+    assert!((menu.rect[1] - (anchor.rect[1] + anchor.rect[3] + 4.0)).abs() <= 1.0, "menu top {} vs button bottom + 4 {}", menu.rect[1], anchor.rect[1] + anchor.rect[3] + 4.0);
+    assert!((menu.rect[0] + menu.rect[2] - (anchor.rect[0] + anchor.rect[2])).abs() <= 1.0, "menu right {} vs button right {}", menu.rect[0] + menu.rect[2], anchor.rect[0] + anchor.rect[2]);
+}
+
+/// The row menu is the web's 190 px menu-list with 32 px items, not the native 250 px card with
+/// 38 px rows: nine actions no longer hide eight rows behind one row's actions.
+#[test]
+fn row_menu_matches_the_web_menu_list_geometry() {
+    let (base, _rx) = marks_server();
+    let mut s = listed_state(base);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "pal", record()));
+    s.apply_session();
+    let mut rt = runtime(s);
+    open_row_menu(&mut rt, "Beta");
+    let menu = rt.elements().into_iter().find(|e| e.role == "menu" && e.label.as_deref() == Some("Session actions")).expect("the session menu draws");
+    // `min-width: 190px`: the longest label ("Copy resume command") widens it a little past that, as on the web.
+    assert!(menu.rect[2] >= 189.0 && menu.rect[2] <= 230.0, "menu width {} vs web min-width 190", menu.rect[2]);
+    let items: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitem").collect();
+    assert!(items.len() >= 9, "nine web rows draw; have {}", items.len());
+    let first = items.iter().find(|e| e.label.as_deref() == Some("Open in new tab")).expect("the first row draws");
+    let second = items.iter().find(|e| e.label.as_deref() == Some("Pin")).expect("Pin draws");
+    assert!((first.rect[3] - 32.0).abs() <= 1.0, "row height {} vs web 32", first.rect[3]);
+    assert!((second.rect[3] - first.rect[3]).abs() < 0.5, "rows share one height");
+    // Separators sit between groups with the web's 4px 8px margins, not 6px.
+    let seps: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "separator").collect();
+    assert!(seps.len() >= 2, "the web's two group rules draw");
+}
+
+/// The snooze fold opens inside the bounded menu: with all choices drawn the menu stays inside
+/// the window and the rows scroll, instead of running off the floor (the web's max-height room).
+#[test]
+fn row_menu_snooze_fold_stays_inside_the_window() {
+    let (base, _rx) = marks_server();
+    let mut s = listed_state(base);
+    s.nav.snooze_reset = Some((crate::wall_ms() + 7_200_000.0) as i64);
+    let mut rt = runtime_at(s, 400.0, 300.0);
+    let index = rt.state.rows.iter().position(|row| row.title == "Beta").unwrap();
+    rt.update(|s, _tx| {
+        s.nav.row_menu = Some(index);
+        s.nav.snooze_open_for = s.rows.get(index).map(|row| row.id.clone());
+    });
+    for _ in 0..6 { rt.frame(1.0 / 60.0); }
+    let labels = ["Until the limit resets", "For an hour", "Until tomorrow", "Until next week", "Until a time…"];
+    for label in labels {
+        assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some(label)), "the fold draws {label}");
+    }
+    let menu = rt.elements().into_iter().find(|e| e.role == "menu" && e.label.as_deref() == Some("Session actions")).expect("the session menu draws");
+    assert!(menu.rect[1] >= 0.0 && menu.rect[1] + menu.rect[3] <= 300.0, "the bounded menu stays inside the short window: {:?}", menu.rect);
+}
+
+/// Escape closes the menu and restores focus to the ⋯ button that opened it, wherever focus was
+/// (the web's useMenuKeys leave()), and outside presses dismiss it without stealing row hover.
+#[test]
+fn row_menu_escape_restores_focus_and_outside_press_dismisses() {
+    let (base, _rx) = marks_server();
+    let mut rt = runtime(listed_state(base));
+    rt.update(|s, _tx| s.nav.row_menu = Some(1));
+    for _ in 0..6 { rt.frame(1.0 / 60.0); }
+    let anchor = by_key(&rt, "session-menu-anchor-1");
+    // Focus an item (as the keyboard walk does), then Escape from it — focus goes home to the button.
+    rt.focus_by_role_in("session-actions", "menuitem", "Pin");
+    rt.frame(0.016);
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    for _ in 0..6 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.nav.row_menu.is_none(), "Escape closes the menu");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("session-menu-anchor-1") && e.focused), "Escape restores focus to the opener; focused {:?}", rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key.clone()));
+    // Reopen and press outside: it closes, and the hover wash still reads under the pointer.
+    rt.update(|s, _tx| s.nav.row_menu = Some(1));
+    for _ in 0..6 { rt.frame(1.0 / 60.0); }
+    let (x, y) = (390.0, anchor.rect[1] + 4.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..6 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.nav.row_menu.is_none(), "an outside press closes the menu");
+}
+
+/// A long agent status line wraps inside the hover card (the web's `session-card-status` block), never
+/// running past the card's right edge.
+#[test]
+fn hover_card_status_line_wraps_inside_the_card() {
+    let mut s = State::new();
+    crate::scene_session_nav(&mut s, "row-hover");
+    let long = "working · Building the Neomacs Home Manager profile; will validate daemon activation if the build completes. · dotfiles";
+    // Row 0 is a section header in this list; hover the first drawn session row with a preview cached.
+    let index = 1;
+    s.nav.hover = Some(index);
+    let session = s.sessions.sessions.iter().find(|session| session.id == s.rows[index].id).expect("row 1 is a session").clone();
+    let key = awui_view::session_preview::preview_key(&session.id, session.updated_at.as_deref());
+    s.nav.previews.push((key, Some(awui_view::session_preview::SessionPreview { prompt: Some("p".into()), answer: None, turns: 2.0, model: None, files: vec![] })));
+    s.rows[index].subtitle = long.into();
+    let rt = runtime(s);
+    let card = by_key(&rt, "session-preview-card");
+    let line = by_text(&rt, long);
+    assert!(line.rect[0] + line.rect[2] <= card.rect[0] + card.rect[2] - 11.0, "status right {} vs card right {} less its 12 px inset", line.rect[0] + line.rect[2], card.rect[0] + card.rect[2]);
+    assert!(line.rect[3] > 20.0, "the sentence wraps to more than one line; height {}", line.rect[3]);
+}

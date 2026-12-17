@@ -4,7 +4,7 @@
 
 use awui_view::sidebar_filter::{HIDE_GROUPS, HideGroup, quick_label, hide_label};
 use awui_view::sidebar_view::SidebarView;
-use rune::{El, Transition, col, el, row, text};
+use rune::{Color, El, Transition, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 use crate::{State, session_nav, theme};
 use crate::ui::{icon, icons};
@@ -88,7 +88,10 @@ pub fn row_actions(s: &State, index: usize) -> El {
     let unread = session.unread.unwrap_or(false);
     let archived = session.archived.unwrap_or(false);
     let busy = s.nav.busy_ids.contains(&session.id);
-    let mut list = col().key("session-actions").w(250.0).radius(12.0).px(12.0).py(8.0).fill(t.dock()).border(1.0, t.hairline_strong()).gap(2.0).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(|s: &mut State, _tx| s.nav.row_menu = None);
+    // The web's menu-list (at least 190 px, wider for a long label) with 5 px padding and 32 px items: nine actions no longer hide
+    // eight rows behind one row's actions (sidebar.css's `.menu-list.row-menu`). Escape hands the
+    // focus back to the ⋯ button that opened it (`El::focus_return`, as the web's useMenuKeys does).
+    let mut list = col().key("session-actions").min_w(190.0).radius(10.0).px(5.0).py(5.0).fill(t.dock()).border(1.0, t.hairline_strong()).on_press(|_s: &mut State| {}).role("menu").label("Session actions").on_escape(move |s: &mut State, _tx| { s.nav.row_menu = None; s.nav.more_focus = Some(index); }).focus_return(format!("session-menu-anchor-{index}"));
     // The web's order (`Sidebar.tsx`'s RowMenu): every way out first, then the marks, then organise,
     // then Archive — a hairline between groups. Beside needs a main chat to sit beside; the bot row
     // needs the session tagged with a bot whose profiles have arrived; Reclaim needs the handover lock.
@@ -96,6 +99,10 @@ pub fn row_actions(s: &State, index: usize) -> El {
     let can_beside = s.session.is_some() && main_native != Some(session.id.as_str());
     let bot = awui_view::team::bot_of(&session, s.team.bots.as_deref());
     let handed_over = session.handover.unwrap_or(false);
+    // The web's Move pair: real only while arranging (not selecting, not searching) and when the
+    // moved order stands at either end (`Sidebar.tsx` passes `onMove` only then); elsewhere the
+    // two rules leave Select alone in its group.
+    let can_move = !s.nav.selecting && s.nav.query.text.trim().is_empty();
     let mut actions: Vec<(&'static str, String, crate::icons::Glyph)> = vec![("new-tab", "Open in new tab".into(), icons::NEW_TAB)];
     if can_beside { actions.push(("beside", "Open beside".into(), icons::SPLIT)); }
     if let Some(bot) = &bot { actions.push(("bot", format!("Open {} in Team", bot.name), icons::AGENTS)); }
@@ -106,10 +113,14 @@ pub fn row_actions(s: &State, index: usize) -> El {
     actions.push(("unread", if unread { "Mark read".into() } else { "Mark unread".into() }, icons::EYE));
     actions.push(("settle", if settled { "Unsettle".into() } else { "Settle".into() }, icons::CHECK));
     actions.push(("snooze", if snoozed { "Wake now".into() } else { "Snooze".into() }, icons::CLOCK));
-    actions.push(("sep", String::new(), icons::COPY));
+    // With Move up/down the pair is a real organise group and keeps the rule between it and Select
+    // (the web's `{onMove ? <MenuSeparator /> : null}`); without it Select joins the state group.
+    if can_move { actions.push(("sep", String::new(), icons::COPY)); }
     actions.push(("select", "Select sessions".into(), icons::CHECK_SQUARE));
-    actions.push(("up", "Move up".into(), icons::ARROW_UP));
-    actions.push(("down", "Move down".into(), icons::CHEVRON_DOWN));
+    if can_move {
+        actions.push(("up", "Move up".into(), icons::ARROW_UP));
+        actions.push(("down", "Move down".into(), icons::CHEVRON_DOWN));
+    }
     actions.push(("sep", String::new(), icons::COPY));
     actions.push(("archive", if archived { "Unarchive".into() } else { "Archive".into() }, icons::ARCHIVE));
     let bot_id = bot.map(|bot| bot.id);
@@ -120,7 +131,8 @@ pub fn row_actions(s: &State, index: usize) -> El {
     for (action, name, glyph) in actions {
         if action == "sep" {
             separates += 1;
-            list = list.child(el().key(format!("row-sep-{index}-{separates}")).w_full().h(1.0).mt(6.0).mb(6.0).fill(t.hairline()));
+            // The rule inset 8 px each side, 4 px above and below (`margin: 4px 8px`): a padded line, since w_full plus a margin overruns the menu.
+            list = list.child(row().key(format!("row-sep-{index}-{separates}")).w_full().px(8.0).py(4.0).role("separator").child(el().w_full().h(1.0).fill(t.hairline())));
             continue;
         }
         let index_of = index;
@@ -128,7 +140,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
         let owned_session = session.clone();
         let name = name.as_str();
         let bot_id = bot_id.clone();
-        let mut menu_row = row().key(format!("row-{action}-{index}")).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { t.card() }).role("menuitem").label(if busy { format!("{name}; waiting for server") } else { name.to_string() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
+        let mut menu_row = row().key(format!("row-{action}-{index}")).w_full().h(32.0).radius(8.0).px(10.0).py(6.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { Color::TRANSPARENT }).role("menuitem").label(if busy { format!("{name}; waiting for server") } else { name.to_string() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
             if s.nav.busy_ids.contains(&id) { return; }
             match action {
                 "new-tab" => { s.nav.row_menu = None; session_nav::retain_tab(s, &owned_session); s.open_row(index_of); }
@@ -162,18 +174,19 @@ pub fn row_actions(s: &State, index: usize) -> El {
             choices.push(("Until a time…".into(), None));
             for (choice_index, (label, until)) in choices.into_iter().enumerate() {
                 let id = entry.id.clone();
-                list = list.child(row().key(format!("row-snooze-choice-{choice_index}-{index}")).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y().hover(t.active()).fill(if busy { t.hover() } else { t.card() }).role("menuitem").label(if busy { format!("{label}; waiting for server") } else { label.clone() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
+                list = list.child(row().key(format!("row-snooze-choice-{choice_index}-{index}")).w_full().h(32.0).radius(8.0).px(10.0).py(6.0).gap(8.0).center_y().hover(t.active()).fill(Color::TRANSPARENT).role("menuitem").label(if busy { format!("{label}; waiting for server") } else { label.clone() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
                     if s.nav.busy_ids.contains(&id) { return; }
                     match until {
                         Some(at) => session_nav::snooze_until(s, &id, at),
                         None => session_nav::open_snooze_until(s, &id),
                     }
-                }).child(el().size(14.0, 14.0)).child(text(label).font(theme::small()).color(t.text)));
+                }).child(el().size(14.0, 14.0)).child(text(label).font(theme::small()).color(t.text_2)));
             }
         }
     }
-    // `Sidebar.tsx`'s `menu-list row-menu`: pop-down, unmounted at once on close.
-    crate::menus_ui::anchored(list, &format!("session-menu-anchor-{index}"), rune::Side::Right, rune::Align::Start, 8.0, false)
+    // `Sidebar.tsx`'s `menu-list row-menu`: under the ⋯ button, its right edge on the button's right
+    // edge, 4 px below it; pop-down, unmounted at once on close (no leave keyframe in the web).
+    crate::menus_ui::anchored(list, &format!("session-menu-anchor-{index}"), rune::Side::Bottom, rune::Align::End, 4.0, false)
 }
 
 pub fn preview(s: &State) -> Option<El> {
@@ -184,7 +197,8 @@ pub fn preview(s: &State) -> Option<El> {
         // `session-card`'s `fade-in 0.14s ease-out`; the web unmounts it at once.
         .transition(Transition::opacity()).transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(text(data.title).font(theme::row_title()).color(t.text).truncate())
-        .child(text(data.subtitle).font(theme::label()).color(t.accent));
+        // The agent's status sentence wraps inside the card like the web's `session-card-status` block.
+        .child(text(data.subtitle).font(theme::label()).color(t.accent).wrap());
     if let Some(turns) = data.turns { card = card.child(text(turns).font(theme::label()).color(t.muted)); }
     if let Some(model) = data.model { card = card.child(text(model).font(theme::label()).color(t.muted).truncate()); }
     if let Some(provenance) = data.provenance { card = card.child(text(provenance).font(theme::small()).color(t.muted).wrap()); }

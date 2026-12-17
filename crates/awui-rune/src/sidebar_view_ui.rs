@@ -139,8 +139,8 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     let quiet = r.state == RowState::Done || r.detail.as_ref().is_some_and(|session| session.snoozed_until.is_some_and(|at| at as f64 > crate::wall_ms()));
     let marker_position = position;
     // The ⋯ is for the pointer: it fades in over a hovered or menu-open row and is out of the tab order while it is not drawn
-    // (Shift+F10 on the row opens the same menu). It keeps its 28px (4px past the text, the row's 10px gap pulled in by 6), so a row never reflows on hover.
-    let shown = s.nav.hover == Some(index) || s.nav.row_menu == Some(index);
+    // (Shift+F10 on the row opens the same menu). It stays drawn while it holds focus, so a closed menu can hand focus back to it. It keeps its 28px (4px past the text, the row's 10px gap pulled in by 6), so a row never reflows on hover.
+    let shown = s.nav.hover == Some(index) || s.nav.row_menu == Some(index) || s.nav.more_focus == Some(index);
     let project = r.subtitle.split(" · ").last().unwrap_or_default();
     let project_id = s.sessions.workspaces.iter().find(|workspace| workspace.name == project).map(|workspace| workspace.id.clone());
     let row_tag = if unified_sidebar::grouped(s) { "" } else { project };
@@ -217,7 +217,8 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
     if !s.nav.selecting {
         let mut menu = el().key(format!("session-menu-anchor-{index}")).size(28.0, 28.0).role("button").label("Session actions").focusable(shown).radius(8.0).hover(t.active()).motion(theme::SPRING).opacity(if shown { 1.0 } else { 0.0 }).center()
             .child(icon(format!("session-menu-{index}"), icons::MORE, 16.0, t.muted))
-            .on_press(move |s: &mut State| s.nav.row_menu = Some(index));
+            .on_press(move |s: &mut State| s.nav.row_menu = Some(index))
+            .on_focus_change(move |s: &mut State, on, _tx| { if on { s.nav.more_focus = Some(index) } else if s.nav.more_focus == Some(index) { s.nav.more_focus = None } });
         menu = if unified {
             let row_w = rune::memo::layout_with(&format!("session-{}", r.id), |rect| rect[2]).unwrap_or(258.0);
             menu.absolute((row_w - 38.0).max(0.0), (row_height(s) - 2.0 - 28.0) / 2.0)
