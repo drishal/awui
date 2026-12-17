@@ -537,10 +537,10 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
         match method {
             "turn/started" => {
                 let incoming = params.get("turn").and_then(|turn| turn.get("id")).and_then(Value::as_str).map(str::to_string).or_else(|| state.turn.clone());
-                if incoming.is_some() && !state.settled_turns.contains(incoming.as_deref().unwrap_or("")) {
-                    if !state.running { folded.push(HarnessEvent::Busy); }
-                    state.running = true;
-                }
+                let already_completed = params.get("turn").and_then(|turn| turn.get("status")).and_then(Value::as_str).is_some_and(|status| status != "inProgress");
+                if incoming.is_none() || already_completed || state.settled_turns.contains(incoming.as_deref().unwrap_or("")) { return false; }
+                if !state.running { folded.push(HarnessEvent::Busy); }
+                state.running = true;
                 state.turn = incoming;
             }
             "turn/completed" => {
@@ -587,7 +587,10 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                     Some("commandExecution") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "shell".to_string(), args: json!({ "command": crate::codex_transcript::shell_command(&string_field(item.get("command"))), "cwd": string_field(item.get("cwd")) }) }),
                     Some("fileChange") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "apply_patch".to_string(), args: json!({ "files": item.get("changes").and_then(Value::as_array).into_iter().flatten().filter_map(|change| change.get("path").and_then(Value::as_str)).collect::<Vec<_>>() }) }),
                     Some("mcpToolCall") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: mcp_name(item), args: item.get("arguments").cloned().unwrap_or_else(|| json!({})) }),
-                    Some("dynamicToolCall") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: { let name = string_field(item.get("tool")); if name.is_empty() { "tool".to_string() } else { name } }, args: item.get("arguments").cloned().unwrap_or_else(|| json!({})) }),
+                    Some("dynamicToolCall") if !id.is_empty() => {
+                        let args = crate::codex_exec::source(item).map(Value::String).unwrap_or_else(|| item.get("arguments").cloned().unwrap_or_else(|| json!({})));
+                        folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: { let name = string_field(item.get("tool")); if name.is_empty() { "tool".to_string() } else { name } }, args });
+                    }
                     Some("webSearch") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "web_search".to_string(), args: json!({ "query": string_field(item.get("action").and_then(|action| action.get("query").or_else(|| action.get("url")))) }) }),
                     Some("imageView") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "view_image".to_string(), args: json!({ "path": string_field(item.get("path")) }) }),
                     Some("plan") if !id.is_empty() => folded.push(HarnessEvent::ToolStart { tool_call_id: id, name: "update_plan".to_string(), args: json!({}) }),
@@ -640,6 +643,11 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
                         let render = crate::history::render_from_output(&mcp_name(item), item.get("arguments").unwrap_or(&Value::Null), &output);
                         let output = if render.is_some() { crate::history::strip_render_marker(&output) } else { output };
                         folded.push(HarnessEvent::ToolEnd { tool_call_id: id, output, is_error, details: render.map(|render| json!({ "htmlRender": render })) });
+                    }
+                    Some("dynamicToolCall") if crate::codex_exec::source(item).is_some() => {
+                        let source = crate::codex_exec::source(item).unwrap_or_default();
+                        let parsed = crate::codex_exec::shape(&source, item);
+                        folded.push(HarnessEvent::ToolEnd { tool_call_id: id, output: parsed.output, is_error: item.get("success").and_then(Value::as_bool) == Some(false) || parsed.exit_code.is_some_and(|code| code != 0), details: Some(item.clone()) });
                     }
                     Some("dynamicToolCall") => folded.push(HarnessEvent::ToolEnd { tool_call_id: id, output: item.get("contentItems").and_then(Value::as_array).into_iter().flatten().filter_map(|part| part.get("text").and_then(Value::as_str)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"), is_error: item.get("success").and_then(Value::as_bool) == Some(false), details: None }),
                     Some("webSearch") => folded.push(HarnessEvent::ToolEnd { tool_call_id: id, output: string_field(item.get("status")), is_error: false, details: None }),
@@ -987,6 +995,12 @@ impl CodexAdapter {
                 };
                 let result = tokio::time::timeout(READY_TIMEOUT, client.call(method, params)).await.map_err(|_| format!("codex did not answer {method}"))??;
                 let thread = result.get("thread").unwrap_or(&Value::Null);
+                if let Ok(mut state) = state.lock() {
+                    for turn in thread.get("turns").and_then(Value::as_array).into_iter().flatten().filter(|turn| turn.get("status").and_then(Value::as_str) != Some("inProgress")) {
+                        let id = string_field(turn.get("id"));
+                        if !id.is_empty() { state.settled_turns.insert(id); }
+                    }
+                }
                 if let Some(path) = thread.get("path").and_then(Value::as_str).filter(|path| path.ends_with(".jsonl")) {
                     if let Ok(mut cached) = file_task.lock() { *cached = Some(PathBuf::from(path)); }
                 }
@@ -1319,6 +1333,34 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_exec_is_a_script_in_the_stream_and_history() {
+        let fixture = Fixture::new(); let adapter = fixture.adapter();
+        let (chat, mut events) = adapter.open(None, &fixture.project(), OpenChat::default());
+        fixture.ready(&chat).await;
+        chat.prompt("exec the branch check".to_string(), None);
+        fixture.until(|| chat.usage().is_some_and(|usage| usage["turns"] == 1)).await;
+        let events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        let start = events.iter().find_map(|event| match event {
+            HarnessEvent::ToolStart { name, args, .. } if name == "exec" => Some(args.clone()),
+            _ => None,
+        }).expect("the exec start names its source");
+        let item = events.iter().find_map(|event| match event {
+            HarnessEvent::ToolEnd { details: Some(item), .. } => Some(item),
+            _ => None,
+        }).expect("the exec frame stayed on the normalized boundary");
+        assert_eq!(crate::codex_exec::source(item).as_deref(), Some("text(await tools.exec_command({cmd:`git status -sb`}))\n"));
+        assert!(start.to_string().contains("tools.exec_command"));
+        let history = chat.history();
+        let script = history.iter().find(|item| item["name"] == "exec").expect("the script's row");
+        assert_eq!(script["toolKind"], "script");
+        assert_eq!(script["output"], "* rust...origin/rust\n");
+        assert_eq!(script["exitCode"], 0);
+        assert_eq!(script["summary"], "git status -sb");
+        assert_eq!(script["script"]["calls"][0]["summary"], "git status -sb");
+        chat.dispose();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn recorded_turns_approvals_history_and_fork_follow_the_reference() {
         let fixture = Fixture::new(); let adapter = fixture.adapter();
         assert!(adapter.capabilities().supports_interactive_requests);
@@ -1601,6 +1643,18 @@ mod tests {
         adapter.program = silent.to_string_lossy().to_string();
         let status = adapter.status();
         assert!(status.warnings.iter().any(|warning| warning.contains("model catalog")), "warnings={:?}", status.warnings);
+    }
+
+    #[test]
+    fn a_late_start_cannot_reopen_a_settled_turn() {
+        let state = Arc::new(Mutex::new(State::default()));
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        fold_notification("turn/started", &json!({"turn":{"id":"t1","status":"inProgress"}}), &state, &events);
+        fold_notification("turn/completed", &json!({"turn":{"id":"t1","status":"completed"}}), &state, &events);
+        fold_notification("turn/started", &json!({"turn":{"id":"t1","status":"completed"}}), &state, &events);
+        assert_eq!(state.lock().unwrap().turn.as_deref(), None);
+        let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(matches!(events.as_slice(), [HarnessEvent::Busy, HarnessEvent::Settled]));
     }
 
     #[test]
