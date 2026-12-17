@@ -379,9 +379,9 @@ export function StartScreen({
               className="composer-input"
               rows={2}
               value={text}
-              // Held for the morph, the box is a picture of what was sent: without the readOnly its inert
-              // textarea still answers a programmatic fill, and the words leave with the screen.
-              readOnly={busy || landing !== null}
+              // Startup only gates a second send. A slow harness must not take away the draft box:
+              // only the final morph is a held picture of the words already sent.
+              readOnly={landing !== null}
               placeholder={`Ask ${name} to…`}
               aria-label="Message"
               onChange={(e) => setText(e.target.value)}
