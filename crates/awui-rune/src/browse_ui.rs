@@ -19,22 +19,31 @@ fn chip(key: String, name: String, on: bool, t: &crate::theme::Theme, press: imp
 pub fn filters(s: &State) -> El {
     let t = &s.theme;
     let (quick_counts, hide_counts) = session_nav::counts(s);
-    let mut body = col().key("filter-menu").w(300.0).radius(12.0).fill(t.dock()).border(1.0, t.hairline_strong()).px(12.0).py(10.0).gap(6.0)
+    let width = crate::sidebar_ui::sidebar_width(s, crate::ui::window_width());
+    let menu_width = 272.0f32.min(width - 20.0).min(crate::ui::window_width() - 24.0);
+    let mut body = col().key("filter-menu").w(menu_width).radius(10.0).fill(t.dock()).border(1.0, t.hairline_strong()).px(8.0).py(8.0).gap(4.0)
         .on_press(|_s: &mut State| {})
         .role("dialog").label("Filters")
         .on_escape(|s: &mut State, _tx| s.nav.filters_open = false)
         .child(text("View").font(theme::label()).color(t.muted));
+    fn filter_row(key: String, name: String, count: Option<usize>, selected: bool, radio: bool, t: &crate::theme::Theme, press: impl Fn(&mut State) + 'static) -> rune::El {
+        row().key(key).w_full().h(32.0).px(8.0).gap(8.0).radius(8.0).center_y().role(if radio { "radio" } else { "checkbox" }).label(name.clone()).checked(selected).focusable(true).hover(t.hover()).on_press(press)
+            .child(icon("filter-check", if selected { icons::CHECK_SQUARE } else { icons::CIRCLE }, 14.0, if selected { t.accent } else { t.muted }))
+            .child(text(name).font(theme::small()).color(t.text).grow(1.0).min_w(0.0).truncate())
+            .children(count.into_iter().map(|count: usize| text(count.to_string()).font(theme::small()).color(t.muted)))
+    }
     for view in [SidebarView::Recent, SidebarView::Projects, SidebarView::Team] {
-        body = body.child(chip(format!("view-{}", view.as_str()), match view { SidebarView::Recent => "Recent", SidebarView::Projects => "Projects", SidebarView::Team => "Team" }.into(), s.nav.view == view, t, move |s| session_nav::choose_view(s, view)));
+        if !crate::ui::narrow() { break; }
+        body = body.child(filter_row(format!("view-{}", view.as_str()), match view { SidebarView::Recent => "Recent", SidebarView::Projects => "Projects", SidebarView::Team => "Team" }.into(), None, s.nav.view == view, true, t, move |s| session_nav::choose_view(s, view)));
     }
     body = body.child(text("Show").font(theme::label()).color(t.muted));
-    for filter in session_nav::quick_filters().iter().copied() {
+    for filter in awui_view::sidebar_filter::chips_shown(quick_counts, s.nav.quick) {
         let count = match filter { awui_view::sidebar_filter::QuickFilter::Running => quick_counts.running, awui_view::sidebar_filter::QuickFilter::Needs => quick_counts.needs, awui_view::sidebar_filter::QuickFilter::Today => quick_counts.today };
-        body = body.child(chip(format!("quick-{filter:?}"), format!("{}  {count}", quick_label(filter)), s.nav.quick == Some(filter), t, move |s| session_nav::toggle_quick(s, filter)));
+        body = body.child(filter_row(format!("quick-{filter:?}"), quick_label(filter).into(), Some(count), s.nav.quick == Some(filter), true, t, move |s| session_nav::toggle_quick(s, filter)));
     }
     let mut heading = row().w_full().center_y().child(text("Hide").font(theme::label()).color(t.muted)).child(el().grow(1.0));
     if !s.nav.hide.is_empty() { heading = heading.child(Button::new("Show all").variant(ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| { for group in HIDE_GROUPS.iter().copied() { if s.nav.hide.contains(&group) { session_nav::toggle_hide(s, group); } } }).build(&s.kit).key("filters-reset")); }
-    body = body.child(heading);
+    body = body.child(el().w_full().h(1.0).fill(t.hairline())).child(heading);
     for group in HIDE_GROUPS.iter().copied() {
         let count = match group { HideGroup::Sleeping => hide_counts.sleeping, HideGroup::DefaultBranch => hide_counts.default_branch, HideGroup::Automation => hide_counts.automation, HideGroup::Agent => hide_counts.agent, HideGroup::Bot => hide_counts.bot };
         body = body.child(row().key(format!("hide-{group:?}")).w_full().h(32.0).radius(8.0).px(10.0).gap(7.0).center_y().role("checkbox").label(format!("{}; {}", hide_label(group), awui_view::sidebar_filter::hide_hint(group))).checked(s.nav.hide.contains(&group)).focusable(true).fill(if s.nav.hide.contains(&group) { t.active() } else { t.hover() }).hover(t.active()).on_press(move |s: &mut State| session_nav::toggle_hide(s, group))
@@ -42,21 +51,70 @@ pub fn filters(s: &State) -> El {
             .child(text(hide_label(group)).font(theme::small()).color(t.text).grow(1.0))
             .child(text(count.to_string()).font(theme::label()).color(t.muted)));
     }
-    // `SidebarFilters.tsx`'s `menu-list filter-menu`: pop-down, unmounted at once on close.
-    crate::menus_ui::anchored(body, "view-menu", rune::Side::Bottom, rune::Align::Start, 4.0, false)
+    // `SidebarFilters`: under the funnel, with no exit animation.
+    crate::menus_ui::anchored(body, "filter", rune::Side::Bottom, rune::Align::Start, 4.0, false)
+}
+
+// Browse filter options use a tiny anchored menu rather than another model picker.
+pub fn filter_choices(s: &State) -> El {
+    let Some(kind) = s.nav.browse_filter.clone() else { return el() };
+    let t = &s.theme;
+    let mut options: Vec<(String, String)> = match kind.as_str() {
+        "harness" => [(String::new(), "Any harness".into())].into_iter().chain(s.harnesses.iter().map(|harness| (harness.id.clone(), harness.display_name.clone()))).collect(),
+        "project" => [(String::new(), "Any project".into())].into_iter().chain(s.sessions.workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.name.clone()))).collect(),
+        "status" => [(String::new(), String::from("Any state")), ("needs".into(), "Needs you".into()), ("working".into(), "Working".into()), ("settled".into(), "Settled".into()), ("snoozed".into(), "Snoozed".into()), ("archived".into(), "Archived".into())].into_iter().map(|(id, name)| (id.into(), name.into())).collect(),
+        _ => [(String::new(), String::from("Any time")), ("today".into(), "Today".into()), ("week".into(), "Past 7 days".into()), ("month".into(), "Past 30 days".into()), ("older".into(), "Before today".into())].into_iter().map(|(id, name)| (id.into(), name.into())).collect(),
+    };
+    let key = format!("browse-filter-{}", if kind == "status" { "state".into() } else { kind.clone() });
+    let mut menu = col().key(format!("{key}-menu")).w(196.0).px(5.0).py(5.0).radius(10.0).fill(t.dock()).border(1.0, t.hairline()).role("menu").label(kind.clone()).focus_group().on_escape(|s: &mut State, _tx| s.nav.browse_filter = None);
+    for (value, name) in options.drain(..) {
+        let chosen = match kind.as_str() {
+            "harness" => s.nav.filters.harness_id.as_deref().unwrap_or_default() == value.as_str(),
+            "project" => s.nav.filters.workspace_id.as_deref().unwrap_or_default() == value.as_str(),
+            "status" => s.nav.filters.status == value,
+            _ => s.nav.filters.age == value,
+        };
+        menu = menu.child(crate::menus_ui::item(t, format!("browse-{kind}-{value}"), &name, "", chosen, {let chosen_value = value.clone(); let id = kind.to_string(); move |s: &mut State| {
+            match id.as_str() {
+                "harness" => s.nav.filters.harness_id = (!chosen_value.is_empty()).then_some(chosen_value.clone()),
+                "project" => s.nav.filters.workspace_id = (!chosen_value.is_empty()).then_some(chosen_value.clone()),
+                "status" => s.nav.filters.status = chosen_value.clone(),
+                _ => s.nav.filters.age = chosen_value.clone(),
+            }
+            s.nav.browse_filter = None;
+            session_nav::edit(s);
+            if s.nav.mode == session_nav::SearchMode::Titles { s.nav.results = session_nav::titles(s); }
+        }}));
+    }
+    crate::menus_ui::anchored(menu, &key, rune::Side::Bottom, rune::Align::Start, 4.0, false)
 }
 
 fn session_result(s: &State, index: usize) -> El {
     let t = &s.theme;
     let Some(session) = s.nav.results.get(index) else { return el() };
     let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| session.workspace_id.clone());
-    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(text(session.title.clone()).font(theme::row_title()).color(t.text).truncate()).child(text(format!("{} · {}", project, crate::inbox::harness_name(&session.harness_id))).font(theme::label()).color(t.muted).truncate());
-    for hit in s.nav.hits.get(index).into_iter().flatten().filter(|hit| hit.kind != "title") {
+    let harness = s.harnesses.iter().find(|harness| harness.id == session.harness_id).map(|harness| harness.display_name.as_str()).unwrap_or_else(|| crate::inbox::harness_name(&session.harness_id));
+    let state = awui_view::session_state::row_state(session, &Default::default());
+    let word = state.word.map(|word| (word.text, word.tone));
+    let age = session.updated_at.as_deref().map(|_| awui_view::words::ago(awui_view::session_groups::recency(session), crate::wall_ms())).unwrap_or_default();
+    let mut body = col().grow(1.0).min_w(0.0).gap(3.0)
+        .child(row().gap(8.0).center_y()
+            .child(text(session.title.clone()).font(theme::row_title()).color(t.text).truncate().grow(1.0))
+            .children(word.map(|(words, tone)| text(words).font(theme::meta_strong()).color(if tone == "warn" { t.muted } else { t.accent })))
+            .child(text(age).font(theme::meta()).color(t.muted)))
+        .child(row().gap(5.0).child(text(project.clone()).font(theme::subline()).color(t.muted))
+            .child(text(format!("· {harness}")).font(theme::subline()).color(t.muted))
+            .children(session.live_chat_id.as_ref().map(|_| text("· Open").font(theme::subline()).color(t.accent))));
+    let entries = s.nav.hits.get(index).into_iter().flat_map(|result| result.hits.iter().filter(|hit| hit.kind != "title"));
+    for hit in entries {
         body = body.child(row().w_full().gap(6.0).child(text(match hit.kind.as_str() { "answer" => "Reply", "prompt" => "You", "tool" => "Tool", _ => "Hit" }).font(theme::label()).color(t.accent)).child(text(hit.snippet.clone()).font(theme::small()).color(t.text_2).truncate()));
     }
+    if s.nav.hits.get(index).is_some_and(|result| result.more > 0) {
+        body = body.child(text(format!("+{} more in this session", s.nav.hits[index].more)).font(theme::small()).color(t.muted));
+    }
     let chosen = index == s.nav.selected;
-    row().key(format!("browse-result-{index}")).w_full().min_h(54.0).radius(10.0).px(12.0).py(6.0).gap(10.0).center_y().fill(if chosen { t.active() } else { t.card() }).hover(t.hover()).role("option").label(format!("{}, {}, {}", session.title, project, crate::inbox::harness_name(&session.harness_id))).focusable(false).a11y_selected(chosen).on_press(move |s: &mut State| { s.nav.selected = index; session_nav::select(s, false); })
-        .child(icon("search-mark", icons::CHAT, 18.0, t.muted)).child(body)
+    row().key(format!("browse-result-{index}")).w_full().radius(10.0).px(10.0).py(8.0).gap(10.0).items_start().fill(if chosen { t.hover() } else { rune::Color::TRANSPARENT }).hover(t.hover()).role("option").label(format!("{}, {}, {}", session.title, project, harness)).focusable(false).a11y_selected(chosen).on_press(move |s: &mut State| { s.nav.selected = index; session_nav::select(s, false); })
+        .child(if let Some(pixels) = crate::harness_mark::mark(&session.harness_id) { el().size(15.0, 15.0).pixels_fit(&pixels, rune::SurfaceFit::Fit).pixels_tint(crate::sidebar_ui::harness_hue(s, &session.harness_id)) } else { icon("search-mark", icons::CHAT, 15.0, t.muted) }).child(body)
 }
 
 /// The overlay stays closed in ordinary mode, so the transcript retains keyboard focus.
@@ -66,15 +124,36 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         .on_edit(|s: &mut State| { session_nav::edit(s); &mut s.nav.text })
         .on_key(|s: &mut State, key: &rune::KeyEvent, tx: &mut rune::Tx| session_nav::key(s, key, tx))
         .on_submit(|s: &mut State, _tx: &mut rune::Tx| session_nav::select(s, false)).build(&s.kit).key("browse-input");
-    let status = if let Some(error) = &s.nav.error { error.clone() } else if s.nav.mode == session_nav::SearchMode::Messages && s.nav.text.text.trim().chars().count() < 2 { "Type two characters or more to search what was said in every session.".into() } else if s.nav.busy || s.nav.answered_seq != s.nav.sent_seq { "Searching…".into() } else if s.nav.results.is_empty() { "No title, message, project, or harness matches".into() } else if s.nav.unavailable > 0 { format!("{} sessions · {} transcripts could not be read", s.nav.results.len(), s.nav.unavailable) } else { format!("{} sessions, newest first", s.nav.results.len()) };
-    let mut body = col().key("browse-body").w_full().px(20.0).py(12.0).gap(8.0).child(fields).child(row().gap(6.0)
-        .child(chip("browse-titles".into(), "Titles".into(), s.nav.mode == session_nav::SearchMode::Titles, t, |s| { s.nav.mode = session_nav::SearchMode::Titles; s.nav.text.focused = true; session_nav::edit(s); }))
-        .child(chip("browse-messages".into(), "Messages".into(), s.nav.mode == session_nav::SearchMode::Messages, t, |s| { s.nav.mode = session_nav::SearchMode::Messages; s.nav.text.focused = true; session_nav::edit(s); })))
+    let status = if let Some(error) = &s.nav.error { error.clone() } else if s.nav.mode == session_nav::SearchMode::Messages && s.nav.text.text.trim().chars().count() < 2 { "Type two characters or more to search what was said in every session.".into() } else if s.nav.busy || s.nav.answered_seq != s.nav.sent_seq { "Searching…".into() } else if s.nav.results.is_empty() && !s.nav.text.text.trim().is_empty() { "No title, message, project, or harness matches".into() } else if s.nav.results.is_empty() { "No sessions match these filters".into() } else if s.nav.unavailable > 0 { format!("{} sessions · {} transcripts could not be read", s.nav.results.len(), s.nav.unavailable) } else { format!("{} sessions, newest first", s.nav.results.len()) };
+    let options: Vec<(&'static str, String, Vec<(String, String)>)> = vec![
+        ("harness", "Any harness".into(), [(String::new(), "Any harness".into())].into_iter().chain(s.harnesses.iter().map(|harness| (harness.id.clone(), harness.display_name.clone()))).collect()),
+        ("project", "Any project".into(), [(String::new(), "Any project".into())].into_iter().chain(s.sessions.workspaces.iter().map(|workspace| (workspace.id.clone(), workspace.name.clone()))).collect()),
+        ("status", "Any state".into(), [(String::new(), String::from("Any state")), ("needs".to_string(), "Needs you".to_string()), ("working".to_string(), "Working".to_string()), ("settled".to_string(), "Settled".to_string()), ("snoozed".to_string(), "Snoozed".to_string()), ("archived".to_string(), "Archived".to_string())].into_iter().collect()),
+        ("age", "Any time".into(), [(String::new(), String::from("Any time")), ("today".to_string(), "Today".into()), ("week".to_string(), "Past 7 days".into()), ("month".to_string(), "Past 30 days".to_string()), ("older".to_string(), "Before today".to_string())].into_iter().map(|(id, name)| (id.into(), name.into())).collect()),
+    ];
+    let controls = row().flex_wrap().gap(6.0).child(chip("browse-titles".into(), "Titles".into(), s.nav.mode == session_nav::SearchMode::Titles, t, |s| { s.nav.mode = session_nav::SearchMode::Titles; s.nav.text.focused = true; session_nav::edit(s); }))
+        .child(chip("browse-messages".into(), "Messages".into(), s.nav.mode == session_nav::SearchMode::Messages, t, |s| { s.nav.mode = session_nav::SearchMode::Messages; s.nav.text.focused = true; session_nav::edit(s); }));
+    let control_span = controls;
+    let controls = col().gap(6.0).child(control_span);
+    let mut filter_controls = row().flex_wrap().gap(6.0);
+    for (kind, label, values) in options {
+        let (current, key) = match kind {
+            "harness" => (s.nav.filters.harness_id.clone(), "browse-filter-harness"),
+            "project" => (s.nav.filters.workspace_id.clone(), "browse-filter-project"),
+            "status" => ((!s.nav.filters.status.is_empty()).then_some(s.nav.filters.status.clone()), "browse-filter-state"),
+            _ => ((!s.nav.filters.age.is_empty()).then_some(s.nav.filters.age.clone()), "browse-filter-age"),
+        };
+        let caption = current.as_deref().and_then(|id| values.iter().find(|(value, _)| value == id).map(|(_, name)| name.as_str())).unwrap_or(label.as_str());
+        filter_controls = filter_controls.child(row().key(key).h(32.0).px(10.0).gap(6.0).radius(8.0).center_y().role("button").label(caption).focusable(true).fill(t.card()).border(1.0, t.hairline()).hover(t.hover()).on_press({let kind = kind.to_string(); move |s: &mut State| s.nav.browse_filter = (s.nav.browse_filter.as_deref() != Some(kind.as_str())).then_some(kind.clone())})
+            .child(text(caption).font(rune::TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_2))
+            .child(icon("chevron", icons::CHEVRON_DOWN, 10.0, t.muted)));
+    }
+    let mut body = col().key("browse-body").w_full().px(20.0).py(12.0).gap(8.0).child(fields).child(controls.clone()).child(filter_controls)
         .child(text(status).font(theme::small()).color(if s.nav.error.is_some() { t.danger } else { t.muted }).wrap())
         .child(el().w_full().h(1.0).fill(t.hairline()));
     for index in 0..s.nav.results.len() { body = body.child(session_result(s, index)); }
     body = body.child(text("↑ ↓ move · Enter open · Ctrl Enter new tab · Hermes offline sessions can match only by title.").font(theme::label()).color(t.muted).wrap());
-    crate::dialog::shell(s, "browse", "Browse sessions", 650.0, window, close, body)
+    crate::dialog::shell(s, "browse", "Browse sessions", 820.0, window, close, body)
 }
 
 /// A title's menu is independent of the transcript: no optimistic mark is painted while the server decides.
@@ -102,7 +181,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
     // The web's Move pair: real only while arranging (not selecting, not searching) and when the
     // moved order stands at either end (`Sidebar.tsx` passes `onMove` only then); elsewhere the
     // two rules leave Select alone in its group.
-    let can_move = !s.nav.selecting && s.nav.query.text.trim().is_empty();
+    let can_move = !s.nav.selecting && s.nav.query.text.trim().is_empty() && !crate::unified_sidebar::enabled(s);
     let mut actions: Vec<(&'static str, String, crate::icons::Glyph)> = vec![("new-tab", "Open in new tab".into(), icons::NEW_TAB)];
     if can_beside { actions.push(("beside", "Open beside".into(), icons::SPLIT)); }
     if let Some(bot) = &bot { actions.push(("bot", format!("Open {} in Team", bot.name), icons::AGENTS)); }
@@ -197,7 +276,8 @@ pub fn preview(s: &State) -> Option<El> {
         // `session-card`'s `fade-in 0.14s ease-out`; the web unmounts it at once.
         .transition(Transition::opacity()).transition_motion(rune::Curve::tween(0.14, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .child(text(data.title).font(theme::row_title()).color(t.text).truncate())
-        .child(text(data.subtitle).font(theme::label()).color(t.accent));
+        // The agent's status sentence wraps inside the card like the web's `session-card-status` block.
+        .child(text(data.subtitle).font(theme::label()).color(t.accent).wrap());
     if let Some(turns) = data.turns { card = card.child(text(turns).font(theme::label()).color(t.muted)); }
     if let Some(model) = data.model { card = card.child(text(model).font(theme::label()).color(t.muted).truncate()); }
     if let Some(provenance) = data.provenance { card = card.child(text(provenance).font(theme::small()).color(t.muted).wrap()); }

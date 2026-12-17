@@ -7,7 +7,7 @@ use std::time::Duration;
 use awui_api::{SessionMarkChange, SessionMarkState};
 use awui_view::recent_view::{RECENT_PAGE, RecentRow, recent_rows};
 use awui_view::session_groups::{GroupOptions, ProjectSession, SessionsOverview};
-use awui_view::sidebar_filter::{HideContext, HideGroup, QUICK_FILTERS, QuickFilter, apply_hidden, apply_quick, hide_counts, quick_counts};
+use awui_view::sidebar_filter::{HideContext, HideGroup, QuickFilter, apply_hidden, apply_quick, hide_counts, quick_counts};
 use awui_view::sidebar_view::SidebarView;
 use rune::TextEdit;
 use crate::unified_sidebar;
@@ -29,7 +29,7 @@ pub enum Reply {
     /// `undo` is each session's mark state from before the change (the web's `before`, restored
     /// with `replace`); `toast` is the change's notice text, present only on a fresh mark call.
     Marks { seq: u64, ids: Vec<String>, undo: Vec<(String, SessionMarkChange)>, toast: Option<String>, result: Result<std::collections::BTreeMap<String, SessionMarkState>, String> },
-    Order { seq: u64, key: String, result: Result<Vec<String>, String> },
+    Order { seq: u64, key: String, before: Option<Vec<String>>, result: Result<Vec<String>, String> },
     Preview { key: String, result: Result<Option<awui_view::session_preview::SessionPreview>, String> },
     Resume { result: Result<String, String> },
     /// The latest full limit window's reset (`limitResetAt`), read when a snooze fold first opens.
@@ -48,11 +48,14 @@ pub struct SessionNav {
     pub scope: Scope,
     pub text: TextEdit,
     pub mode: SearchMode,
+    pub filters: awui_view::unified_navigation::SessionBrowserFilters,
+    /// The busy one of the four inline selects (changing a select never opens two menus).
+    pub browse_filter: Option<String>,
     pub case_sensitive: bool,
     pub selected: usize,
     pub search_at: f64,
     pub results: Vec<ProjectSession>,
-    pub hits: Vec<Vec<awui_api::ChatSearchHit>>,
+    pub hits: Vec<awui_api::ChatSearchResult>,
     pub matches: Vec<awui_api::ProjectSearchMatch>,
     /// How many project matches the dialog currently draws (the web's `shown`).
     pub shown: usize,
@@ -73,6 +76,10 @@ pub struct SessionNav {
     pub harness_menu: bool,
     pub view_menu: bool,
     pub unified_options: bool,
+    /// Header row whose hints and ⋯ are shown while it is hovered or focused.
+    pub header_hover: bool,
+    pub options_focus: bool,
+    pub unified_hover_row: Option<String>,
     pub quick: Option<QuickFilter>,
     pub hide: Vec<HideGroup>,
     pub project_focus: Option<String>,
@@ -113,7 +120,7 @@ pub struct SessionNav {
 
 impl Default for SessionNav {
     fn default() -> Self {
-        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
+        Self { browse: false, scope: Scope::Sessions, text: TextEdit::new(""), query: TextEdit::new(""), mode: SearchMode::Titles, filters: awui_view::unified_navigation::empty_browser_filters(), browse_filter: None, case_sensitive: false, selected: 0, search_at: 0.0, results: Vec::new(), hits: Vec::new(), matches: Vec::new(), shown: SEARCH_WINDOW, sent_query: String::new(), answered_query: String::new(), truncated: false, unavailable: 0, busy: false, error: None, seq: 0, sent_seq: 0, answered_seq: 0, filters_open: false, view: SidebarView::Recent, harness: "pi".into(), harness_menu: false, view_menu: false, unified_options: false, header_hover: false, options_focus: false, unified_hover_row: None, quick: None, hide: Vec::new(), project_focus: None, project_folds: HashSet::new(), unified_places: Vec::new(), unified_hover_since: None, unified_focus: false, unified_marks: String::new(), recent_page: RECENT_PAGE, row_menu: None, selection: HashSet::new(), selecting: false, copy_notice: None, previews: Vec::new(), preview_pending: Vec::new(), hover: None, more_focus: None, marks_seq: 0, busy_ids: HashSet::new(), order_seq: 0, snooze_open_for: None, snooze_dialog: None, snooze_value: TextEdit::new(""), snooze_error: None, snooze_reset: None, snooze_limits_tried: false }
     }
 }
 
@@ -125,7 +132,8 @@ pub fn filtered(s: &State) -> SessionsOverview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ListItem { Group(usize, usize), Session(usize), Project(String, usize, bool), RecentDivider(String, usize, usize), ShowMore(usize), Tail }
+pub enum ListItem { Group(usize, usize), Session(usize), Project { id: String, count: usize, current: bool, heading: bool }, ProjectDate(String), ProjectMore(usize), RecentDivider(String, usize, usize), ShowMore(usize), Tail }
+
 
 /// Ordinary rows keep their original indices, so `open_row` and mark actions retain session identity.
 pub fn items(s: &State) -> Vec<ListItem> {
@@ -145,10 +153,12 @@ pub fn items(s: &State) -> Vec<ListItem> {
     let listed = crate::inbox::inbox_for(&s.sessions, crate::wall_ms(), s.remote.filter.as_deref());
     let mut out = Vec::new();
     if s.nav.view == SidebarView::Recent {
-        let opts = group_options(s);
+        let opts = GroupOptions { query: s.nav.query.text.clone(), ..group_options(s) };
         let filtered = filtered(s);
-        // Classic Recent draws Needs you, Working and Pinned ahead of the ordinary dated page,
-        // just as Sidebar.tsx does. recent_rows excludes them precisely to avoid two occurrences.
+        // Classic Recent draws Needs you, Working and Pinned ahead of the ordinary dated page.
+        // `sidebarSections` returns no attention lists during a title search. Searching only
+        // narrows the ordinary page; prepending Needs you / Working / Pinned here would resurrect
+        // rows the query missed and leave their empty headings behind.
         let sections = awui_view::session_groups::sidebar_sections(&filtered, &opts);
         for (index, sessions) in [(1, sections.needs), (2, sections.working), (0, sections.pinned)] {
             if sessions.is_empty() { continue; }
@@ -167,13 +177,7 @@ pub fn items(s: &State) -> Vec<ListItem> {
         return out;
     }
     if s.nav.view == SidebarView::Projects {
-        for row in project_rows(s) {
-            match row {
-                awui_view::sidebar_nav::SidebarRow::Project { workspace, count, current, .. } => out.push(ListItem::Project(workspace.id.clone(), count, current)),
-                awui_view::sidebar_nav::SidebarRow::Section { id, count, .. } => { let section = match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }; out.push(ListItem::Group(section, count)); },
-                awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => if let Some(row) = row_index(&session.id) { out.push(ListItem::Session(row)); },
-            }
-        }
+        out.extend(project_rows(s));
     } else {
         let shown = filtered(s);
         let shown: std::collections::HashSet<&str> = shown.sessions.iter().map(|session| session.id.as_str()).collect();
@@ -242,7 +246,7 @@ pub fn search_wanted(s: &State) -> bool {
 pub fn request_search(s: &mut State) {
     if s.nav.browse && s.nav.scope == Scope::Sessions && s.nav.mode == SearchMode::Titles {
         s.nav.results = titles(s);
-        s.nav.hits = s.nav.results.iter().map(|_| Vec::new()).collect();
+        s.nav.hits = s.nav.results.iter().map(|session| awui_api::ChatSearchResult { session: serde_json::to_value(session).unwrap_or(serde_json::Value::Null), hits: vec![], more: 0, content_available: None }).collect();
         s.nav.answered_seq = s.nav.seq;
         s.nav.sent_seq = s.nav.seq;
         return;
@@ -254,7 +258,7 @@ pub fn request_search(s: &mut State) {
         let query = s.nav.text.text.to_lowercase();
         let out = s.sessions.sessions.iter().filter(|session| session.title.to_lowercase().contains(&query)).take(60).cloned().collect::<Vec<_>>();
         s.nav.results = out;
-        s.nav.hits = s.nav.results.iter().map(|_| Vec::new()).collect();
+        s.nav.hits = s.nav.results.iter().map(|session| awui_api::ChatSearchResult { session: serde_json::to_value(session).unwrap_or(serde_json::Value::Null), hits: vec![], more: 0, content_available: None }).collect();
         s.nav.busy = false;
         s.nav.answered_seq = s.nav.seq;
         return;
@@ -265,11 +269,12 @@ pub fn request_search(s: &mut State) {
     s.nav.sent_query = query.clone();
     let scope = s.nav.scope;
     let sensitive = s.nav.case_sensitive;
+    let filters = s.nav.filters.clone();
     let workspace = s.session.as_ref().and_then(|session| session.file_client()).map(|(_, workspace)| workspace);
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let reply = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| match scope {
-            Scope::Sessions => client.search_sessions(&query, None).map_err(|error| error.to_string()).map(|answer| Reply::Search { seq, result: Ok(answer) }),
+            Scope::Sessions => client.search_sessions(&query, filters.harness_id.as_deref()).map_err(|error| error.to_string()).map(|answer| Reply::Search { seq, result: Ok(answer) }),
             Scope::Project => client.search_project(&workspace.unwrap_or_default(), &query, sensitive).map_err(|error| error.to_string()).map(|answer| Reply::ProjectSearch { seq, result: Ok(answer) }),
         });
         let reply = match reply { Ok(reply) => reply, Err(error) if scope == Scope::Sessions => Reply::Search { seq, result: Err(error) }, Err(error) => Reply::ProjectSearch { seq, result: Err(error) } };
@@ -385,6 +390,11 @@ impl SessionNav {
 
 /// The classic local query follows the web's immediate title-only narrowing.
 pub fn edit_query(s: &mut State) { set_query(s, s.nav.query.text.clone()); }
+
+/// Enter falls through to the full-text form only when the title query has no local matches.
+pub fn no_local_matches(s: &State) -> bool {
+    awui_view::session_groups::visible_sessions(&filtered(s), &group_options(s)).is_empty()
+}
 
 pub fn set_query(s: &mut State, query: String) {
     s.nav.query.text = query;
@@ -747,16 +757,40 @@ pub fn tail_counts(s: &State) -> awui_view::session_groups::PlaceCounts {
     awui_view::session_groups::sidebar_sections(&filtered(s), &group_options(s)).counts
 }
 
-pub fn project_rows(s: &State) -> Vec<awui_view::sidebar_nav::SidebarRow> {
-    let current = s.nav.project_focus.clone().or_else(|| current_project(s));
-    let opts = GroupOptions { current_id: current.clone(), show_archived: Some(true), show_snoozed: Some(true), show_settled: Some(true), ..group_options(s) };
-    let mut folded = if current.is_some() { HashSet::new() } else { awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| format!("shut:project:{}", project.workspace.id)).collect() };
-    if let Some(current) = current { for id in awui_view::sidebar_nav::sidebar_projects(&filtered(s), &opts).iter().map(|project| project.workspace.id.clone()).filter(|id| *id != current) { folded.insert(format!("shut:project:{id}")); } }
-    folded.extend(s.nav.project_folds.iter().map(|id| format!("shut:project:{id}")));
-    awui_view::sidebar_nav::sidebar_rows(&filtered(s), &opts, &folded)
+pub fn project_rows(s: &State) -> Vec<ListItem> {
+    let mut out = awui_view::sidebar_nav::sidebar_rows(&filtered(s), &group_options(s), &HashSet::new()).into_iter().filter_map(|row| match row {
+        awui_view::sidebar_nav::SidebarRow::Section { id, count, .. } => Some(ListItem::Group(match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }, count)),
+        awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => s.rows.iter().position(|row| row.id == session.id).map(ListItem::Session),
+        _ => None,
+    }).collect::<Vec<_>>();
+    out.extend(project_rows_impl(s));
+    out
 }
 
-pub fn quick_filters() -> &'static [QuickFilter] { QUICK_FILTERS }
+fn project_rows_impl(s: &State) -> Vec<ListItem> {
+    let overview = filtered(s);
+    let opts = GroupOptions { current_id: s.nav.project_focus.clone().or_else(|| current_project(s)), query: s.nav.query.text.clone(), ..group_options(s) };
+    let mut out = Vec::new();
+    for project in awui_view::sidebar_nav::sidebar_projects(&overview, &opts) {
+        let id = project.workspace.id.clone();
+        let focused = s.nav.project_focus.as_deref() == Some(id.as_str());
+        out.push(ListItem::Project { id, count: project.sessions.len(), current: focused, heading: true });
+        if focused {
+            for row in awui_view::session_groups::project_rows(&project.sessions, &opts).into_iter().take(8 + s.nav.recent_page.saturating_sub(RECENT_PAGE)) {
+                match row {
+                    awui_view::session_groups::ProjectRow::Divider { label, .. } => out.push(ListItem::ProjectDate(label)),
+                    awui_view::session_groups::ProjectRow::Session { s: session, .. } => if let Some(row) = s.rows.iter().position(|row| row.id == session.id) { out.push(ListItem::Session(row)); },
+                }
+            }
+            let remaining = project.sessions.len().saturating_sub(8 + s.nav.recent_page.saturating_sub(RECENT_PAGE));
+            if remaining > 0 { out.push(ListItem::ProjectMore(remaining)); }
+        } else if !s.nav.project_folds.contains(&project.workspace.id) && s.nav.project_focus.is_none() {
+            // A preview is VISIBLE_OTHER=4. An explicitly focused page hides other folders' sessions.
+            out.extend(project.sessions.iter().take(4).filter_map(|session| s.rows.iter().position(|row| row.id == session.id).map(ListItem::Session)));
+        }
+    }
+    out
+}
 
 /// Adopt only the server's confirmed state. Refusals leave the previous listing untouched.
 pub fn apply(s: &mut State, reply: Reply) {
@@ -766,8 +800,14 @@ pub fn apply(s: &mut State, reply: Reply) {
             s.nav.busy = false;
             match result {
                 Ok(answer) => {
-                    match answer.results.into_iter().map(|result| match serde_json::from_value::<ProjectSession>(result.session) { Ok(session) => Ok((session, result.hits)), Err(error) => Err(error.to_string()) }).collect::<Result<Vec<_>, _>>() {
-                        Ok(found) => { s.nav.results = found.iter().map(|(session, _)| session.clone()).collect(); s.nav.hits = found.into_iter().map(|(_, hits)| hits).collect(); s.nav.truncated = answer.truncated; s.nav.unavailable = answer.titular_only + answer.failed; s.nav.error = None; }
+                    match answer.results.into_iter().map(|result| match serde_json::from_value::<ProjectSession>(result.session.clone()) { Ok(_) => Ok(result), Err(error) => Err(error.to_string()) }).collect::<Result<Vec<_>, _>>() {
+                        Ok(found) => {
+                            let filters = s.nav.filters.clone();
+                            let found = found.into_iter().filter(|result| serde_json::from_value::<ProjectSession>(result.session.clone()).is_ok_and(|session| awui_view::unified_navigation::matches_browser_filters_at(&session, &filters, wall_ms(), local_offset_ms()))).collect::<Vec<_>>();
+                            s.nav.results = found.iter().filter_map(|result| serde_json::from_value::<ProjectSession>(result.session.clone()).ok()).collect();
+                            s.nav.hits = found;
+                            s.nav.truncated = answer.truncated; s.nav.unavailable = answer.titular_only + answer.failed; s.nav.error = None;
+                        }
                         Err(error) => s.nav.error = Some(format!("Could not read the search answer: {error}")),
                     }
                 }
@@ -831,10 +871,12 @@ pub fn apply(s: &mut State, reply: Reply) {
             }
             for id in ids { s.nav.busy_ids.remove(&id); }
         }
-        Reply::Order { seq, key, result } if seq == s.nav.order_seq => {
-            if let Ok(ids) = result { s.sessions.orders.insert(key, ids); rebuild(s); }
-            else if let Err(error) = result { s.nav.error = Some(format!("Order change refused: {error}")); }
-        }
+        Reply::Order { seq, key, result, before } if seq == s.nav.order_seq => {
+            match result {
+                Ok(ids) => { s.sessions.orders.insert(key, ids); rebuild(s); s.nav.error = None; }
+                Err(error) => { if let Some(previous) = before { s.sessions.orders.insert(key, previous); } s.nav.error = Some(format!("Order change refused: {error}")); }
+            }
+        },
         Reply::Preview { key, result } => {
             // Cache whatever arrived, hovered or not: dropping a reply because the pointer moved on
             // meant every pass over a row refetched it.
@@ -849,37 +891,32 @@ pub fn apply(s: &mut State, reply: Reply) {
 }
 
 pub fn titles(s: &State) -> Vec<ProjectSession> {
-    let query = s.nav.text.text.trim().to_lowercase();
-    s.sessions.sessions.iter().filter(|session| {
-        let project = s.sessions.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map(|workspace| workspace.name.as_str()).unwrap_or(session.workspace_id.as_str());
-        [&session.title, &session.harness_id, &session.model.clone().unwrap_or_default()].iter().any(|text| text.to_lowercase().contains(&query)) || project.to_lowercase().contains(&query)
-    }).take(200).cloned().collect()
+    let names = s.harnesses.iter().map(|harness| (harness.id.clone(), harness.display_name.clone())).collect::<std::collections::HashMap<String, String>>();
+    awui_view::unified_navigation::browser_sessions_at(&s.sessions, &s.nav.filters, &s.nav.text.text, &names, wall_ms(), local_offset_ms()).into_iter().take(200).collect()
+}
+
+/// Same-group order permutations; a cross-group move stays entirely local.
+pub fn move_permutation(s: &State, source: usize, up: bool) -> Option<Vec<String>> {
+    if s.nav.selecting || !s.nav.query.text.trim().is_empty() || unified_sidebar::enabled(s) { return None; }
+    let current = s.rows.get(source)?;
+    let values = filtered(s).sessions.iter().filter(|session| session.workspace_id == current.workspace).cloned().collect::<Vec<_>>();
+    let opts = GroupOptions { current_id: current_project(s), ..group_options(s) };
+    awui_view::session_groups::moved_order(&awui_view::session_groups::project_rows(&values, &opts), &current.id, &awui_view::session_groups::MoveTo::Delta { delta: if up { -1 } else { 1 } })
 }
 
 pub fn order(s: &mut State, source: usize, up: bool) {
     let Some(current) = s.rows.get(source).cloned() else { return };
-    let harness = current.harness_id.clone();
-    let workspace = current.workspace.clone();
-    let key = format!("{harness}:{workspace}");
-    let fallback = s.rows.iter().filter(|row| row.workspace == workspace && row.harness_id == harness).map(|row| row.id.clone()).collect::<Vec<_>>();
-    let saved = s.sessions.orders.get(&key).cloned().unwrap_or(fallback.clone());
-    let ids = saved.into_iter().filter(|id| fallback.contains(id)).collect::<Vec<_>>();
-    let known = ids.iter().cloned().collect::<HashSet<_>>();
-    let ids = ids.into_iter().chain(fallback.into_iter().filter(|id| !known.contains(id))).collect::<Vec<_>>();
-    let mut ids = ids;
-    let Some(from) = ids.iter().position(|id| id == &current.id) else { return; };
-    let to = if up { from.saturating_sub(1) } else { (from + 1).min(ids.len().saturating_sub(1)) };
-    if from == to { return; }
-    let moved = ids.remove(from);
-    ids.insert(to, moved);
-    let Some(base) = s.base.clone() else { return; };
+    let Some(ids) = move_permutation(s, source, up) else { return };
+    let key = format!("{}:{}", current.harness_id, current.workspace);
+    let before = s.sessions.orders.get(&key).cloned();
+    let Some(base) = s.base.clone() else { return };
     s.nav.order_seq = s.nav.order_seq.wrapping_add(1);
     let seq = s.nav.order_seq;
     s.nav.row_menu = None;
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
-        let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.set_session_order(&harness, &workspace, &ids).map_err(|error| error.to_string()));
-        let _ = tx.send(Reply::Order { seq, key, result });
+        let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.set_session_order(&current.harness_id, &current.workspace, &ids).map_err(|error| error.to_string()));
+        let _ = tx.send(Reply::Order { seq, key, before, result });
     });
 }
 
@@ -916,7 +953,9 @@ mod tests {
             ListItem::RecentDivider(label, ..) => label,
             ListItem::ShowMore(count) => format!("Show {count} more"),
             ListItem::Tail => "Tail".into(),
-            ListItem::Project(id, ..) => format!("Project {id}"),
+            ListItem::Project { id, .. } => format!("Project {id}"),
+            ListItem::ProjectDate(label) => label,
+            ListItem::ProjectMore(count) => format!("Show {count} more"),
         }).collect()
     }
 
@@ -953,7 +992,13 @@ mod tests {
 
         set_query(&mut s, "Fix an empty".into());
         let day = awui_view::session_groups::date_group(awui_view::session_groups::recency(&s.sessions.sessions[0]), wall_ms(), 1, local_offset_ms()).label;
-        assert_eq!(item_names(&s), vec![day, "needs".into()], "search keeps active matches in the flat list without section heads");
+        assert_eq!(item_names(&s), vec![day.clone(), "needs".into()], "search keeps active matches in the flat list without section heads");
+        set_query(&mut s, "plain".into());
+        let names = item_names(&s);
+        assert!(!names.iter().any(|name| matches!(name.as_str(), "Needs you" | "Working" | "Pinned" | "needs" | "working" | "pinned")), "a search that misses the active rows drops their empty headings and rows");
+        assert_eq!(names.get(1).map(String::as_str), Some("plain-0"), "the ordinary dates and matches remain");
+        set_query(&mut s, "Fix an empty".into());
+        assert_eq!(item_names(&s), vec![day, "needs".into()], "clearing and restoring the query leaves no repeated sections");
         set_query(&mut s, String::new());
         toggle_quick(&mut s, QuickFilter::Needs);
         let names = item_names(&s);
@@ -971,6 +1016,63 @@ mod tests {
         assert!(!names.iter().any(|name| name == "Show 8 more" || name == "Today"));
         assert_eq!(&names[..6], ["Pinned", "pinned", "Needs you", "needs", "Working", "working"], "unified keeps its own Pinned-first sections");
         assert_eq!(names.iter().filter(|name| *name == "needs").count(), 1);
+    }
+
+    #[test]
+    fn projects_show_four_session_previews_counts_and_fold_inverses() {
+        let mut s = classic_state();
+        s.sessions.sessions.truncate(20);
+        s.apply_listing(&s.sessions.clone());
+        s.nav.view = SidebarView::Projects;
+        s.open_row = None;
+        s.opening = None;
+        s.session = None;
+        assert!(!items(&s).is_empty(), "projects list the grouped rows");
+        let names = item_names(&s);
+        assert_eq!(names.iter().filter(|name| name.starts_with("plain-")).count(), 4, "a preview is four ordinary sessions, not a head alone or the whole folder");
+        assert!(names.contains(&"Project ws".into()), "the group keeps its name");
+        toggle_project(&mut s, "ws");
+        assert!(item_names(&s).iter().all(|name| !name.starts_with("plain-")), "folding withdraws the preview");
+        toggle_project(&mut s, "ws");
+        assert_eq!(item_names(&s).iter().filter(|name| name.starts_with("plain-")).count(), 4, "opening restores the same four rows");
+        assert!(items(&s).iter().any(|row| matches!(row, ListItem::Project { count: 20, .. })), "group counts include active rows, not just the preview");
+    }
+
+    #[test]
+    fn project_current_is_a_flag_not_a_date_or_an_implicit_focus() {
+        let mut s = state();
+        s.sessions.workspaces = vec![awui_client::Workspace { id: "ws".into(), path: "/ws".into(), name: "ws".into(), direnv: None }];
+        s.sessions.sessions = vec![ProjectSession { id: "mine".into(), live_chat_id: Some("live".into()), workspace_id: "ws".into(), harness_id: "fake".into(), updated_at: Some("2026-12-17T10:00:00Z".into()), ..Default::default() }];
+        s.apply_listing(&s.sessions.clone());
+        s.nav.harness = "fake".into();
+        s.open_row = Some(0);
+        s.sessions.sessions[0].live_chat_id = None;
+        s.sessions.sessions[0].status = None;
+        s.apply_listing(&s.sessions.clone());
+        s.nav.view = SidebarView::Projects;
+        assert_eq!(items(&s), vec![ListItem::Project { id: "ws".into(), count: 1, current: false, heading: true }, ListItem::Session(0)], "the current project keeps its four-row preview");
+        assert!(project_rows(&s).iter().all(|row| !matches!(row, ListItem::Group(_, _))), "no Needs-you section without a pending request");
+    }
+
+    #[test]
+    fn focused_project_has_dates_and_an_eight_row_first_page() {
+        let mut s = classic_state();
+        s.sessions.sessions.truncate(20);
+        s.apply_listing(&s.sessions.clone());
+        s.nav.view = SidebarView::Projects;
+        focus_project(&mut s, Some("ws".into()));
+        for session in &mut s.sessions.sessions { session.updated_at = Some("2026-12-09T10:00:00Z".into()); }
+        s.sessions.sessions.push(ProjectSession { id: "older".into(), title: "older".into(), harness_id: "pi".into(), workspace_id: "ws".into(), updated_at: Some("2026-11-01T10:00:00Z".into()), ..Default::default() });
+        s.apply_listing(&s.sessions.clone());
+        assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 8, "a project's first page is eight ordinary sessions");
+        s.nav.recent_page += awui_view::recent_view::SHOW_MORE;
+        assert!(items(&s).iter().any(|row| matches!(row, ListItem::ProjectDate(label) if label == "November")), "the older divider follows its new rows in the expanded page");
+        assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 21, "Show more follows the focused page");
+        focus_project(&mut s, None);
+        s.nav.project_focus = None;
+        s.nav.recent_page = RECENT_PAGE;
+        assert_eq!(s.nav.view, SidebarView::Projects, "the focus clearing restores Projects");
+        assert_eq!(items(&s).iter().filter(|row| matches!(row, ListItem::Session(_))).count(), 4, "returning to all projects restores the four-row ordinary preview");
     }
 
     #[test]
@@ -1002,6 +1104,29 @@ mod tests {
         s.nav.browse = false;
         apply(&mut s, Reply::Search { seq: 3, result: Ok(awui_api::ChatSearch::default()) });
         assert_eq!(s.nav.results.len(), 1);
+    }
+
+    #[test]
+    fn browse_titles_matches_whole_words_in_stable_recency_order() {
+        let mut s = state();
+        s.harnesses = vec![serde_json::from_value(serde_json::json!({"id":"fake","displayName":"Fake Agent","available":true,"accent":"blue","capabilities":{}})).unwrap()];
+        s.sessions.sessions.clear();
+        s.sessions.workspaces = vec![awui_client::Workspace { id: "a".into(), path: "/a".into(), name: "awui".into(), direnv: None }];
+        s.sessions.sessions = vec![
+            ProjectSession { id: "older".into(), title: "Review navigate".into(), workspace_id: "a".into(), updated_at: Some("2026-12-09T10:00:00Z".into()), ..Default::default() },
+            ProjectSession { id: "newer".into(), title: "Other navigate".into(), workspace_id: "a".into(), updated_at: Some("2026-12-10T10:00:00Z".into()), ..Default::default() },
+            ProjectSession { id: "last".into(), title: "Different title".into(), workspace_id: "a".into(), updated_at: Some("2026-12-11T10:00:00Z".into()), ..Default::default() },
+        ];
+        s.nav.text = rune::TextEdit::new("navigate awui");
+        assert_eq!(titles(&s).iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["newer", "older"], "every word can match, including project names; recency wins");
+        // The display-name map matches by harness family, including a non-null harness id.
+        for session in &mut s.sessions.sessions { session.harness_id = "fake".into(); }
+        s.nav.text = rune::TextEdit::new("fake navigate");
+        assert_eq!(titles(&s).len(), 2, "display harness names participate in the combined searchable string");
+        s.nav.text = rune::TextEdit::new("unmatched-suffix");
+        assert!(titles(&s).is_empty(), "all words must match one session, not timestamps or the state seed");
+        s.nav.text = rune::TextEdit::new("2026 navigate");
+        assert!(titles(&s).is_empty(), "timestamps do not make up matches");
     }
 
     #[test]
@@ -1086,11 +1211,52 @@ mod tests {
         // Rows opened in a different project do not replace the current-project scope.
         s.open_row = Some(0);
         assert_eq!(s.nav.project_focus.as_deref(), Some("current"));
-        assert!(project_rows(&s).into_iter().all(|row| !matches!(row, awui_view::sidebar_nav::SidebarRow::Project { current: true, .. })));
+        assert!(project_rows(&s).into_iter().all(|row| !matches!(row, ListItem::Project { current: true, .. })));
         toggle_project(&mut s, "current");
         assert!(s.nav.project_folds.contains("current"));
         toggle_project(&mut s, "current");
         assert!(!s.nav.project_folds.contains("current"));
+    }
+
+    #[test]
+    fn move_stays_inside_the_current_project_or_date_group() {
+        let mut s = classic_state();
+        s.sessions.sessions.truncate(20);
+        s.sessions.sessions.reverse();
+        s.nav.view = SidebarView::Projects;
+        s.apply_listing(&s.sessions.clone());
+        s.open_row = None;
+        s.session = None;
+        let index = s.rows.iter().position(|row| row.id == "plain-0").unwrap();
+        let rows = awui_view::session_groups::project_rows(&s.sessions.sessions, &group_options(&s));
+        let expected = awui_view::session_groups::moved_order(&rows, "plain-0", &awui_view::session_groups::MoveTo::Delta { delta: -1 });
+        assert!(expected.is_some(), "fixture has a move inside its date/group");
+        assert_eq!(move_permutation(&s, index, true), expected);
+    }
+
+    #[test]
+    fn no_move_can_cross_a_project_or_date_or_search_boundary() {
+        let mut s = classic_state();
+        let row = s.rows.iter().position(|row| row.id == "plain-0").unwrap_or_else(|| panic!("fixture rows {:?}", s.rows.iter().map(|row| row.id.as_str()).take(15).collect::<Vec<_>>()));
+        s.nav.project_focus = Some("another".into());
+        s.nav.view = SidebarView::Projects;
+        assert!(move_permutation(&s, row, true).is_none(), "unfocused project has no move");
+        s.nav.project_focus = Some("ws".into());
+        s.nav.selecting = true;
+        assert!(move_permutation(&s, row, true).is_none(), "selection mode owns bulk actions, not hand order");
+        s.nav.selecting = false;
+        s.nav.query.text = "plain".into();
+        assert!(move_permutation(&s, row, true).is_none(), "search results are not a hand-ordered list");
+    }
+
+    #[test]
+    fn an_order_refusal_restores_the_order_before_the_request() {
+        let mut s = classic_state();
+        s.sessions.orders.insert("pi:ws".into(), vec!["a".into(), "b".into()]);
+        s.nav.order_seq = 3;
+        apply(&mut s, Reply::Order { seq: 3, key: "pi:ws".into(), before: None, result: Err("read-only".into()) });
+        assert_eq!(s.sessions.orders.get("pi:ws").map(Vec::as_slice), Some([String::from("a"), String::from("b")].as_slice()), "a refusal retains the prior order");
+        assert!(s.nav.error.as_deref().is_some_and(|error| error.contains("Order change refused")));
     }
 
     #[test]

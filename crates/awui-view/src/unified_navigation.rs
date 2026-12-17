@@ -96,7 +96,7 @@ pub fn empty_browser_filters() -> SessionBrowserFilters { SessionBrowserFilters:
 fn status_matches(session: &ProjectSession, status: &str, now: f64) -> bool {
     match status {
         "needs" => session.asking == Some(true) && session.archived != Some(true) && session.settled != Some(true) && session.snoozed_until.is_none_or(|at| at as f64 <= now),
-        "working" => session.status.as_ref().is_some_and(|status| !matches!(status, awui_client::ChatStatus::Idle | awui_client::ChatStatus::Error))
+        "working" => session.status.as_ref().is_some_and(|status| !matches!(status, awui_client::ChatStatus::Idle | awui_client::ChatStatus::Error | awui_client::ChatStatus::Disposed))
             && session.asking != Some(true) && session.archived != Some(true) && session.settled != Some(true) && session.snoozed_until.is_none_or(|at| at as f64 <= now),
         "all" => true,
         "archived" => session.archived == Some(true),
@@ -135,7 +135,7 @@ pub fn browser_sessions_at(overview: &SessionsOverview, filters: &SessionBrowser
         if !matches_browser_filters_at(session, filters, now, utc_offset_ms) { return false; }
         let project = overview.workspaces.iter().find(|workspace| workspace.id == session.workspace_id).map_or("", |workspace| workspace.name.as_str());
         let harness = names.get(&session.harness_id).map_or(session.harness_id.as_str(), String::as_str);
-        let haystack = format!("{} {project} {harness} {}", session.title, session.harness_id).to_lowercase();
+        let haystack = format!("{title} {project} {harness} {native}", title=session.title, harness=harness, native=session.harness_id).to_lowercase();
         words.iter().all(|word| haystack.contains(word))
     }).cloned().collect::<Vec<_>>();
     rows.sort_by(|a, b| recency(b).total_cmp(&recency(a)));

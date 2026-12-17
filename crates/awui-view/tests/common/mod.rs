@@ -62,7 +62,12 @@ fn well_formed_json(text: &str) -> String {
 /// field equals one that is `null` (`JSON.stringify` drops `undefined`, and a port may say `None` either way).
 pub fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            // V8's `**` and Rust's `powf` (the platform libm) may round a transcendental one ulp apart; a few ulps is the
+            // same answer, anything wider is a real difference. Integers and exact values still compare exactly.
+            (Some(x), Some(y)) => x == y || (x.is_finite() && y.is_finite() && x.signum() == y.signum() && x.to_bits().abs_diff(y.to_bits()) <= 4),
+            _ => x == y,
+        },
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
         (Value::Object(x), Value::Object(y)) => {
             let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
