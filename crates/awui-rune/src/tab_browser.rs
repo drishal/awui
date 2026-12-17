@@ -166,7 +166,9 @@ pub fn strip(s: &State) -> El {
     let desired: Vec<f32> = tabs.iter().map(|tab| if tab.pinned == Some(true) { 104.0 } else { 220.0 }).collect();
     let separators = tabs.len().saturating_sub(1) as f32;
     let required = desired.iter().sum::<f32>() + separators;
-    let needs_overflow = available > 0.0 && (required > available || s.tab_lifecycle.has_closed_tab());
+    // Closed-session restore remains available on the overflow menu's own last row; that extra
+    // history never invents an overflow button when the visible tabs already fit.
+    let needs_overflow = available > 0.0 && required > available;
     // The web shrinks its tabs together toward a 120 px floor and scrolls what is left; a tab the
     // scrollport cuts in half hard-clipped its title mid-word at the chevron. Rune shrinks the same
     // way, then draws only the whole tabs that fit (the window follows the active tab): the rest
@@ -226,9 +228,8 @@ pub fn strip(s: &State) -> El {
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
         .child(el().key("tabs-scroll").grow(1.0).min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
         .child(if needs_overflow {
-            icon_button("tab-overflow", icons::CHEVRON_DOWN, "Open all tabs", t.muted, t)
+            crate::ui::icon_button_sized("tab-overflow", icons::CHEVRON_DOWN, "Open all tabs", t.muted, t, 28.0, 14.0)
                 .size(28.0, 32.0)
-                .child(icon("small-glyph", icons::CHEVRON_DOWN, 16.0, t.muted).scale(0.875))
                 .expanded(s.tab_controls.overflow)
                 .on_press(|s: &mut State| {
                     s.tab_controls.overflow = !s.tab_controls.overflow;
@@ -236,9 +237,7 @@ pub fn strip(s: &State) -> El {
                 })
         } else { el().key("tabs-fitting") })
         .child(row().key("tab-new").h(ui::TAB_H).px(6.0).center_y().child(
-            icon_button("tab-new-button", icons::PLUS, "New chat in a new tab", t.muted, t)
-                .size(32.0, 32.0)
-                .child(icon("small-glyph", icons::PLUS, 16.0, t.muted).scale(0.875))
+            crate::ui::icon_button_sized("tab-new-button", icons::PLUS, "New chat in a new tab", t.muted, t, 32.0, 14.0)
                 .on_press(|s: &mut State| s.show_start()),
         ));
     col().key("tab-strip-wrap").w_full().child(strip).child(el().w_full().h(1.0).fill(t.hairline()))
@@ -310,16 +309,22 @@ fn menu_item(key: &str, label: &str, s: &State, disabled: bool) -> El {
 
 fn all_tabs_menu(s: &State) -> El {
     let items = s.tab_lifecycle.state.tabs.iter().enumerate().map(|(index, tab)| {
-        row().key(format!("overflow-tab-{}", tab.key)).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y()
-            .role("menuitem").label(format!("Open {}", display_title(tab))).focusable(true)
-            .hover(s.theme.active()).fill(if index == s.active_tab { s.theme.active() } else { s.theme.card() })
+        let word = state_word(live_mark(s, index, tab), tab.unread == Some(true));
+        let current = index == s.active_tab;
+        let spoken = format!("Open {}{}", display_title(tab), word.map(|word| format!(", {word}")).unwrap_or_default());
+        row().key(format!("overflow-tab-{}", tab.key)).w_full().h(32.0).radius(8.0).px(10.0).gap(8.0).center_y()
+            .role("menuitem").label(spoken).focusable(true)
+            .hover(s.theme.hover()).fill(if current { s.theme.hover() } else { Color::TRANSPARENT })
             .on_press(move |s: &mut State| s.activate_tab(index))
-            .child(text(display_title(tab)).font(theme::small()).color(s.theme.text).truncate())
+            .child(text(display_title(tab)).font(rune::TextStyle::new(13.5, 400.0).lh(19.5)).color(s.theme.text).truncate().min_w(0.0).shrink())
+            .children(word.map(|word| text(word).font(theme::subline()).color(s.theme.muted)))
+            .children(current.then(|| icon("current", icons::CHECK, 13.0, s.theme.accent)))
     }).collect::<Vec<_>>();
-    let mut menu = col().key("tab-overflow-menu").w(280.0).radius(12.0).px(12.0).py(8.0).gap(2.0)
+    let max_rows = rune::memo::layout_with("root", |rect| (rect[3] * 0.6).min(480.0)).unwrap_or(480.0);
+    let mut menu = col().key("tab-overflow-menu").w(if ui::narrow() { (ui::window_width() - 24.0).clamp(260.0, 420.0) } else { 420.0 }).radius(12.0).px(5.0).py(6.0).gap(2.0)
         .fill(s.theme.dock()).border(1.0, s.theme.hairline_strong()).role("menu").label("All tabs")
         .on_escape(|s: &mut State, _| s.tab_controls.overflow = false)
-        .child(col().key("tab-overflow-rows").max_h(380.0).scroll(ScrollSpec { stick_bottom: false }).children(items));
+        .child(col().key("tab-overflow-rows").max_h(max_rows).scroll(ScrollSpec { stick_bottom: false }).children(items));
     if s.base.is_some() && s.tab_lifecycle.has_closed_tab() {
         menu = menu.child(menu_item("tabs-reopen", "Reopen closed tab", s, false)
             .on_press(|s: &mut State| s.reopen_closed_tab()));
@@ -637,7 +642,11 @@ mod native_interaction_tests {
         rt.frame(0.0);
         rt.click("tab-overflow");
         rt.frame(0.0);
-        rt.click_by_role("menuitem", "Open fake:f");
+        // Closing selects its cached tab; no history-row changes happen until reopen is used.
+
+        assert_eq!(rt.elements().iter().find(|e| e.key.as_deref() == Some("tab-overflow-menu")).expect("the live overflow list").rect[2], 420.0);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("current")), "the shown tab is marked");
+        rt.click_by_role("menuitem", "Open fake:f, Working");
         assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:f");
         assert!(!rt.state.tab_controls.overflow);
         rt.click("tab-overflow");
@@ -647,6 +656,8 @@ mod native_interaction_tests {
         let scroll = rt.elements().iter().find(|element| element.key.as_deref() == Some("tabs-scroll")).map(|element| element.rect).expect("tab scroller");
         let new_tab = rt.elements().iter().find(|element| element.key.as_deref() == Some("tab-new-button")).map(|element| element.rect).expect("New tab stays beside the scroller");
         assert!(new_tab[0] >= scroll[0] + scroll[2], "the New tab button is not inside the scrolling tab list");
+        // Existing 760px fixture: exactly two whole tabs fit before overflow takes the rest.
+        assert_eq!(rt.elements().iter().find(|element| element.key.as_deref() == Some("tab-new-button")).expect("new-tab control").rect[2], 32.0);
         let before = rt.state.tab_lifecycle.state.tabs.len();
         rt.click_by_role("button", "New chat in a new tab");
         assert_eq!(rt.state.tab_lifecycle.state.tabs.len(), before + 1);
