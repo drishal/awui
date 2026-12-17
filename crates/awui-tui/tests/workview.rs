@@ -157,7 +157,7 @@ fn active_work_joins_the_five_routes_and_the_snapshot_sections() {
     // One pending question in the snapshot: the pane reads it from the same record.
     app.session.as_mut().expect("session").value["pending"] = json!([{"id": "ask-1", "kind": "select", "title": "Save?", "options": ["Approve", "Deny"]}]);
     app.recompute(true);
-    let mut state = workview::active::State::open(&mut app);
+    let state = workview::active::State::open(&mut app);
     // The five routes must be reached before the rows draw; a 404 on tasks is a bug.
     for call in requests(&server) { eprintln!("call: {call}"); }
     let view = workview::active::view(&state, &app);
@@ -180,7 +180,7 @@ fn active_work_joins_the_five_routes_and_the_snapshot_sections() {
 #[test]
 fn active_work_with_no_chat_is_the_panels_own_error_not_a_crash() {
     let mut app = App::recorded(json!({"status": "idle", "items": []}));
-    let mut state = workview::active::State::open(&mut app);
+    let state = workview::active::State::open(&mut app);
     let text = rows(&workview::active::view(&state, &app));
     assert!(text.contains("Open a chat first"), "{text}");
     // Esc closes the pane.
@@ -224,7 +224,7 @@ fn terminal_panels_write_exit_and_visible_actions_are_proven_through_a_socket_fi
     // The scripted socket answers through a fixed port; point the client's terminal
     // origin at it by building the app against the HTTP fixture and swapping the SSE
     // read for the same frames the worker applies.
-    let mut app = with_transport(snapshot(Value::Null), &server.base);
+    let app = with_transport(snapshot(Value::Null), &server.base);
     let client = awui_client::Client::builder(&server.base).build().expect("client");
     // The create route answers; the state is built through the real worker path.
     let created = client.terminal_create("project", 80, 24).expect("terminal created");

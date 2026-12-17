@@ -285,6 +285,7 @@ mod tests {
         assert!(parse_keybinds(&["--keybinds".into()]).is_err());
     }
 
+    #[test]
     fn normal_keys_never_type_into_the_draft_and_insert_is_explicit() {
         let mut app = app();
         app.action(Action::Home, 12);
