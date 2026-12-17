@@ -666,13 +666,13 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn model_catalog_and_limit_queries_are_explicit_and_escaped() {
         let request = harness_models("fake/one?#", "workspace with spaces", false);
         assert_eq!(request.path, "/api/harnesses/fake%2Fone%3F%23/models");
         assert_eq!(request.query, [("workspaceId".into(), "workspace with spaces".into())]);
         assert_get_without_body(&limits(), "/api/limits");
     }
+    #[test]
     fn side_handoff_restore_and_handover_routes_escape_opaque_ids() {
         let id = "chat/one?#";
         let escaped = "chat%2Fone%3F%23";
@@ -740,7 +740,6 @@ mod tests {
         assert_eq!(terminal_close("w", "t").unwrap().method, Method::Delete);
     }
 
-    #[test]
     #[test]
     fn code_run_posts_an_escaped_one_line_command() {
         let request = run_command("chat/one?#", "sh", "printf 'hello world'").unwrap();
