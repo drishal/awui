@@ -10,7 +10,7 @@
 //! header draws it.
 
 use awui_view::header_identity::{Conn, HeaderStatus, Tone};
-use rune::{El, SurfaceFit, TextStyle, el, row, text};
+use rune::{El, SurfaceFit, el, row, text};
 
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};

@@ -12,14 +12,14 @@
 
 use std::collections::HashMap;
 
-use awui_view::interaction_form::{self, FormControl, NativeForm};
+use awui_view::interaction_form::{FormControl, NativeForm};
 use awui_view::model::{Request, RequestKind};
 use rune::{Color, El, TextEdit, Transition, col, el, row, text};
 use rune_kit::{TextArea, TextInput};
 
 use crate::chat_ui::{Size, Tone, button_sized, sized_button_tx};
 use crate::session;
-use crate::theme::{self, Theme};
+use crate::theme;
 use crate::ui::icon;
 use crate::State;
 
@@ -231,7 +231,6 @@ pub fn question_foot(s: &State, r: &Request) -> El {
 /// `approvals.css`: `.approval-form` is a column with an 8 px gap, `.input` pads 8 px 12 px at `--r-sm`.
 pub fn input_body(s: &State, r: &Request) -> El {
     let th = &s.theme;
-    let id = r.id.clone();
     let editor = matches!(r.kind, RequestKind::Editor);
     let secret = matches!(r.kind, RequestKind::Text { secret: true });
     let r_for_edit = r.clone();
@@ -303,7 +302,6 @@ pub fn input_body(s: &State, r: &Request) -> El {
 /// in this card's drafts; no DOM ever exists, and no secret from any other field can be echoed here.
 pub fn form_body(s: &State, r: &Request) -> El {
     let th = &s.theme;
-    let id = r.id.clone();
     let source = s.request_drafts.form_source.get(&r.id).cloned().unwrap_or_default();
     let mut body = col().key(format!("req-native-form-{}", r.id)).w_full().gap(8.0).pt(4.0);
     match source {
@@ -410,7 +408,6 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
         FormControl::Field { label, name, number, placeholder, value, min, max, .. } => {
             let rid = r.id.clone();
             let rid_for_key = r.id.clone();
-            let r_for_edit = r.clone();
             let r_for_cap = r.clone();
             let field_name = name.clone();
             let field_name_cap = name.clone();

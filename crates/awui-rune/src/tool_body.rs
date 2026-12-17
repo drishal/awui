@@ -7,8 +7,7 @@
 
 use awui_view::json_tree::{JsonKind, flatten_json, parse_json_container};
 use awui_view::turns::ToolItem;
-use awui_view::tool_row::tool_sentence;
-use rune::{Color, El, Transition, col, el, row, text};
+use rune::{Color, El, col, el, row, text};
 use serde_json::Value;
 
 use crate::model::{Kind, Status, ToolCall};
@@ -445,6 +444,7 @@ pub(crate) fn labelled_text(s: &State, label: &str, content: String, ink: Color)
 }
 
 /// The item's original raw JSON survives Copy even while its tree is folded.
+#[cfg(test)]
 pub fn arg_json(item: &ToolItem) -> Option<Value> {
     serde_json::from_str::<Value>(&item.args).ok().filter(|value| matches!(value, Value::Object(_) | Value::Array(_)))
 }

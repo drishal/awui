@@ -65,11 +65,8 @@ pub struct ComposerSend {
     pub sending: bool,
     /// The most recent attachment/paste error, shown under the input (web's `imageError`).
     pub error: Option<String>,
-    /// The sheet that shows an attached image enlarged (`viewing` in Composer.tsx).
-    pub viewing: Option<usize>,
     /// True while a drop is over the composer: draws the dashed frame and the drop hint.
     pub dragging: bool,
-    pub drag_hint: String,
     /// The stash menu is up (`stash_ui.rs`); the entries themselves live in prefs, as in browser storage.
     pub stash_open: bool,
     /// The "Stashed" note and when it showed (State.now seconds); the web clears it after 2.5 s.
@@ -84,7 +81,6 @@ pub enum SendMode {
     Normal,
     Steer,
     FollowUp,
-    StopAndSend,
 }
 
 impl SendMode {
@@ -93,14 +89,8 @@ impl SendMode {
             Self::Normal => "normal",
             Self::Steer => "steer",
             Self::FollowUp => "followUp",
-            Self::StopAndSend => "stopAndSend",
         }
     }
-}
-
-/// How the mode segments beside Send look while a run is going (Composer.tsx:1476-1494).
-pub fn segments_available(supports_steer: bool, supports_follow_up: bool, running: bool) -> (bool, bool) {
-    (running && supports_steer, running && supports_follow_up)
 }
 
 /// True when the draft alone may not be sent but image-only content may (web: `imageOnlyText`).

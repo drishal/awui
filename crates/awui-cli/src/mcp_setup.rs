@@ -369,6 +369,8 @@ pub fn setup_json(report: &McpSetupReport) -> String {
 /// One child's captured output; both streams are cut at the same cap.
 pub struct ExecOutput {
     pub stdout: String,
+    /// Tests also assert that a successful child's bounded stderr was drained, not discarded.
+    #[cfg(test)]
     pub stderr: String,
 }
 
@@ -378,7 +380,7 @@ pub struct ExecOutput {
 /// it at the deadline. A non-zero status is an error carrying the child's own stderr words.
 pub fn exec_bounded(program: &Path, args: &[String], timeout: Duration) -> Result<ExecOutput, String> {
     match awui_core::process::bounded(program, args, timeout) {
-        Ok(output) if output.status.success() => Ok(ExecOutput { stdout: String::from_utf8_lossy(&output.stdout).into_owned(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }),
+        Ok(output) if output.status.success() => Ok(ExecOutput { stdout: String::from_utf8_lossy(&output.stdout).into_owned(), #[cfg(test)] stderr: String::from_utf8_lossy(&output.stderr).into_owned() }),
         Ok(output) => Err(match String::from_utf8_lossy(&output.stderr).trim().to_string().as_str() {
             "" => format!("{} exited {}", program.display(), output.status),
             words => words.to_string(),
@@ -794,6 +796,7 @@ set -e
 state="{state}"
 printf '%s\n' "$*" >> "$state/calls.log"
 case "$1 $2" in
+  "--version ") printf 'hermes 0.0.1\n' ;;
   "mcp list")
     if [ -f "$state/list.txt" ]; then cat "$state/list.txt"; else printf '  No MCP servers configured.\n'; fi
     if [ -n "${{FAKE_HERMES_LIST_EXIT:-}}" ]; then exit "$FAKE_HERMES_LIST_EXIT"; fi

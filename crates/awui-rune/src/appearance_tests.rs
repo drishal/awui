@@ -1,7 +1,6 @@
 //! Loopback and Runtime proof for Rune's server-backed Appearance controls.
 use crate::appearance_ui;
 use crate::appearance_scene;
-use crate::model::{Kind, Process, Step, ToolCall, Turn};
 use crate::prefs::Prefs;
 use crate::{State, appearance_state, poll};
 use std::io::{Read, Write};

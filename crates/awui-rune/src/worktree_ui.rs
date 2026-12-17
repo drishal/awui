@@ -6,7 +6,7 @@
 use awui_api::worktree::{ProjectConfigStatus, RunResult, WorktreeCreated, WorktreeInfo};
 use awui_view::project_config::{can_run_setup, default_base, project_config_wants, trust_label};
 use awui_view::worktree_seed::worktree_seed_summary;
-use rune::{Color, El, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 
 use crate::theme;

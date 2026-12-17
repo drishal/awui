@@ -24,14 +24,14 @@ pub const PROJECT_KEY: &str = "sidebarFocusProject";
 pub const SEARCH_WINDOW: usize = 80;
 
 pub enum Reply {
-    Search { scope: Scope, seq: u64, result: Result<awui_api::ChatSearch, String> },
+    Search { seq: u64, result: Result<awui_api::ChatSearch, String> },
     ProjectSearch { seq: u64, result: Result<awui_api::ProjectSearch, String> },
     /// `undo` is each session's mark state from before the change (the web's `before`, restored
     /// with `replace`); `toast` is the change's notice text, present only on a fresh mark call.
     Marks { seq: u64, ids: Vec<String>, undo: Vec<(String, SessionMarkChange)>, toast: Option<String>, result: Result<std::collections::BTreeMap<String, SessionMarkState>, String> },
     Order { seq: u64, key: String, before: Option<Vec<String>>, result: Result<Vec<String>, String> },
     Preview { key: String, result: Result<Option<awui_view::session_preview::SessionPreview>, String> },
-    Resume { session: String, result: Result<String, String> },
+    Resume { result: Result<String, String> },
     /// The latest full limit window's reset (`limitResetAt`), read when a snooze fold first opens.
     Limits(Option<i64>),
 }
@@ -274,10 +274,10 @@ pub fn request_search(s: &mut State) {
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let reply = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| match scope {
-            Scope::Sessions => client.search_sessions(&query, filters.harness_id.as_deref()).map_err(|error| error.to_string()).map(|answer| Reply::Search { scope, seq, result: Ok(answer) }),
+            Scope::Sessions => client.search_sessions(&query, filters.harness_id.as_deref()).map_err(|error| error.to_string()).map(|answer| Reply::Search { seq, result: Ok(answer) }),
             Scope::Project => client.search_project(&workspace.unwrap_or_default(), &query, sensitive).map_err(|error| error.to_string()).map(|answer| Reply::ProjectSearch { seq, result: Ok(answer) }),
         });
-        let reply = match reply { Ok(reply) => reply, Err(error) if scope == Scope::Sessions => Reply::Search { scope, seq, result: Err(error) }, Err(error) => Reply::ProjectSearch { seq, result: Err(error) } };
+        let reply = match reply { Ok(reply) => reply, Err(error) if scope == Scope::Sessions => Reply::Search { seq, result: Err(error) }, Err(error) => Reply::ProjectSearch { seq, result: Err(error) } };
         let _ = tx.send(reply);
     });
 }
@@ -553,7 +553,7 @@ fn bulk_text(count: usize) -> String {
 
 pub fn mark(s: &mut State, ids: Vec<String>, kind: &str) {
     if ids.is_empty() || s.nav.busy_ids.iter().any(|id| ids.contains(id)) { return; }
-    let Some(base) = s.base.clone() else { s.nav.row_menu = None; return; };
+    if s.base.is_none() { s.nav.row_menu = None; return; }
     let Some(first) = ids.first().and_then(|id| s.sessions.sessions.iter().find(|session| &session.id == id)).cloned() else { return; };
     // The bulk bar's Pin and hour-snooze set absolutes (the web's selection bar), never toggles.
     let change = match kind {
@@ -701,7 +701,7 @@ pub fn resume(s: &mut State, index: usize) {
     let tx = s.nav_reply_tx.clone();
     std::thread::spawn(move || {
         let result = awui_client::Client::new(base).map_err(|error| error.to_string()).and_then(|client| client.resume_command(&harness, &workspace, &id).map(|answer| answer.command).map_err(|error| error.to_string()));
-        let _ = tx.send(Reply::Resume { session: id, result });
+        let _ = tx.send(Reply::Resume { result });
     });
 }
 
@@ -750,13 +750,8 @@ pub fn group_options(s: &State) -> GroupOptions {
     GroupOptions { query: s.nav.query.text.clone(), current_id: current_project(s), harness_id: Some(s.nav.harness.clone()), now: Some(wall_ms()), utc_offset_ms: Some(local_offset_ms()), show_archived: Some(s.prefs.flag("classicArchived")), show_snoozed: Some(s.prefs.flag("classicSnoozed")), show_settled: Some(s.prefs.flag("classicSettled")), ..Default::default() }
 }
 
-pub fn recent(s: &State) -> Vec<RecentRow> {
-    recent_rows(&filtered(s), &group_options(s), s.nav.recent_page).rows
-}
-
-pub fn recent_hidden(s: &State) -> usize {
-    recent_rows(&filtered(s), &group_options(s), s.nav.recent_page).hidden
-}
+#[cfg(test)]
+pub fn recent_hidden(s: &State) -> usize { recent_rows(&filtered(s), &group_options(s), s.nav.recent_page).hidden }
 
 pub fn tail_counts(s: &State) -> awui_view::session_groups::PlaceCounts {
     awui_view::session_groups::sidebar_sections(&filtered(s), &group_options(s)).counts
@@ -764,7 +759,7 @@ pub fn tail_counts(s: &State) -> awui_view::session_groups::PlaceCounts {
 
 pub fn project_rows(s: &State) -> Vec<ListItem> {
     let mut out = awui_view::sidebar_nav::sidebar_rows(&filtered(s), &group_options(s), &HashSet::new()).into_iter().filter_map(|row| match row {
-        awui_view::sidebar_nav::SidebarRow::Section { id, label, count } => Some(ListItem::Group(match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }, count)),
+        awui_view::sidebar_nav::SidebarRow::Section { id, count, .. } => Some(ListItem::Group(match id { awui_view::sidebar_nav::SectionId::Needs => 1, awui_view::sidebar_nav::SectionId::Working => 2, awui_view::sidebar_nav::SectionId::Pinned => 0 }, count)),
         awui_view::sidebar_nav::SidebarRow::Session { s: session, .. } => s.rows.iter().position(|row| row.id == session.id).map(ListItem::Session),
         _ => None,
     }).collect::<Vec<_>>();
@@ -775,7 +770,6 @@ pub fn project_rows(s: &State) -> Vec<ListItem> {
 fn project_rows_impl(s: &State) -> Vec<ListItem> {
     let overview = filtered(s);
     let opts = GroupOptions { current_id: s.nav.project_focus.clone().or_else(|| current_project(s)), query: s.nav.query.text.clone(), ..group_options(s) };
-    let listed = &overview;
     let mut out = Vec::new();
     for project in awui_view::sidebar_nav::sidebar_projects(&overview, &opts) {
         let id = project.workspace.id.clone();
@@ -801,7 +795,7 @@ fn project_rows_impl(s: &State) -> Vec<ListItem> {
 /// Adopt only the server's confirmed state. Refusals leave the previous listing untouched.
 pub fn apply(s: &mut State, reply: Reply) {
     match reply {
-        Reply::Search { seq, result, scope: _ } => {
+        Reply::Search { seq, result } => {
             if !s.nav.browse || s.nav.scope != Scope::Sessions || seq != s.nav.seq { return; }
             s.nav.busy = false;
             match result {
@@ -890,7 +884,7 @@ pub fn apply(s: &mut State, reply: Reply) {
             let value = result.ok().flatten();
             awui_view::session_preview::preview_fetch(&mut s.nav.previews, &key, value);
         }
-        Reply::Resume { result, .. } => match result { Ok(command) => s.pending_copy = Some(command), Err(error) => s.nav.error = Some(format!("Could not copy the resume command: {error}")) },
+        Reply::Resume { result } => match result { Ok(command) => s.pending_copy = Some(command), Err(error) => s.nav.error = Some(format!("Could not copy the resume command: {error}")) },
         Reply::Limits(reset) => s.nav.snooze_reset = reset,
         Reply::Order { .. } => {}
     }
@@ -1103,12 +1097,12 @@ mod tests {
         s.nav.browse = true;
         s.nav.seq = 2;
         s.nav.results = vec![ProjectSession { id: "new".into(), title: "new".into(), ..Default::default() }];
-        apply(&mut s, Reply::Search { scope: Scope::Sessions, seq: 1, result: Ok(awui_api::ChatSearch { results: vec![awui_api::ChatSearchResult { session: serde_json::json!({"id":"old", "harnessId":"fake", "workspaceId":"w", "title":"old"}), hits: vec![], more: 0, content_available: None }], ..Default::default() }) });
+        apply(&mut s, Reply::Search { seq: 1, result: Ok(awui_api::ChatSearch { results: vec![awui_api::ChatSearchResult { session: serde_json::json!({"id":"old", "harnessId":"fake", "workspaceId":"w", "title":"old"}), hits: vec![], more: 0, content_available: None }], ..Default::default() }) });
         assert_eq!(s.nav.results[0].id, "new");
-        apply(&mut s, Reply::Search { scope: Scope::Sessions, seq: 2, result: Ok(awui_api::ChatSearch { results: vec![awui_api::ChatSearchResult { session: serde_json::json!({"id":"old", "harnessId":"fake", "workspaceId":"w", "title":"old"}), hits: vec![], more: 0, content_available: None }], ..Default::default() }) });
+        apply(&mut s, Reply::Search { seq: 2, result: Ok(awui_api::ChatSearch { results: vec![awui_api::ChatSearchResult { session: serde_json::json!({"id":"old", "harnessId":"fake", "workspaceId":"w", "title":"old"}), hits: vec![], more: 0, content_available: None }], ..Default::default() }) });
         assert_eq!(s.nav.results[0].id, "old");
         s.nav.browse = false;
-        apply(&mut s, Reply::Search { scope: Scope::Sessions, seq: 3, result: Ok(awui_api::ChatSearch::default()) });
+        apply(&mut s, Reply::Search { seq: 3, result: Ok(awui_api::ChatSearch::default()) });
         assert_eq!(s.nav.results.len(), 1);
     }
 

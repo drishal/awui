@@ -65,13 +65,13 @@ fn sync(rt: &mut Runtime<State>) {
 
 #[test]
 fn agents_start_folded_and_a_saved_fold_opens_them() {
-    let mut rt = panel(state_with(&agent_record("done")));
+    let rt = panel(state_with(&agent_record("done")));
     assert!(drawn(&rt.elements(), "ctx-agents-head"), "the agents card stands");
     assert!(!body_open(&rt.elements(), "ctx-agents-body"), "agents start folded (web DEFAULT_OPEN)");
 
     let mut saved = state_with(&agent_record("done"));
     saved.prefs.set_value("context.folds", serde_json::json!({"agents": true}));
-    let mut rt = panel(saved);
+    let rt = panel(saved);
     assert!(body_open(&rt.elements(), "ctx-agents-body"), "a saved open fold wins over the default");
 }
 

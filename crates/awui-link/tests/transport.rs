@@ -1,6 +1,9 @@
 //! The first transport proof uses actual loopback TCP and two independent identities.
 //! Loopback is deliberately not trusted: every rejection goes through the production TLS verifier.
 
+#[path = "support/mod.rs"]
+mod support_core;
+#[path = "support/transport.rs"]
 mod support;
 
 use std::{sync::{Arc, Mutex}, time::Duration};

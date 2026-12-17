@@ -11,12 +11,12 @@
 //! reads the server's persisted threads and writes through its routes.
 
 use awui_client::{Client, DiffLine, ReviewThread, ReviewThreadStatus};
-use awui_view::atui_review::{ReviewRow, first_stop, open_gaps, review_rows};
-use awui_view::review::{FileChanges, LineOrigin, OriginMarks, PinMove, PlacedThread, PlacedThreads, anchor_of, batch_prompt, pin_moves, place_threads};
-use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
+use awui_view::atui_review::{ReviewRow, open_gaps, review_rows};
+use awui_view::review::{FileChanges, LineOrigin, OriginMarks, PinMove, PlacedThread, PlacedThreads, anchor_of, pin_moves, place_threads};
+use rune::{Color, El, ScrollSpec, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextArea};
 
-use crate::theme::{self, Theme};
+use crate::theme;
 use crate::ui::{hairline, icon, icons};
 use crate::State;
 use crate::github_ui;
@@ -49,8 +49,6 @@ impl Default for ReviewState {
 
 /// What a worker sends back to the window, so `poll` folds it without a second dispatch.
 pub enum ReviewReply {
-    /// A fresh read of the chat's threads.
-    Threads(Result<Vec<ReviewThread>, String>),
     /// A save or reply: its confirmation words and the fresh list behind them.
     Saved(Result<(String, Vec<ReviewThread>), String>),
     /// A status flip: the words and the server's returned thread.
@@ -78,11 +76,6 @@ impl ReviewState {
         open_gaps(&review_rows(files), &self.opened)
     }
 
-    /// The first line a comment may land on, for the cursor a window keeps.
-    pub fn first_stop(&self, files: &[FileChanges]) -> isize {
-        first_stop(&self.rows(files))
-    }
-
     /// Whether one thread's line has changed since it was pinned (no current edit carries its text).
     pub fn stale(&self, files: &[FileChanges], thread: &ReviewThread) -> bool {
         let placed = self.placed(files);
@@ -101,12 +94,6 @@ impl ReviewState {
         pin_moves(files, &self.threads)
     }
 
-    /// The batch prompt wording over these threads; resolved ones are counted, not included.
-    pub fn batch_words(&self, stale: &[String]) -> String {
-        let stale: std::collections::BTreeSet<String> = stale.iter().cloned().collect();
-        batch_prompt(&self.threads, Some(&stale))
-    }
-
     /// Replace the threads from a read. No optimistic row ever sits beside these.
     pub fn replace(&mut self, threads: Vec<ReviewThread>) {
         self.threads = threads;
@@ -117,14 +104,6 @@ impl ReviewState {
     /// Returns true when something visible changed.
     pub fn apply(&mut self, reply: ReviewReply) -> bool {
         match reply {
-            ReviewReply::Threads(result) => {
-                self.busy = None;
-                match result {
-                    Ok(threads) => self.replace(threads),
-                    Err(error) => self.error = Some(error),
-                }
-                true
-            }
             ReviewReply::Saved(result) => {
                 self.busy = None;
                 match result {
@@ -281,22 +260,6 @@ pub fn attribution(client: &Client,chat_id: &str,files: &[FileChanges]) -> Resul
     Ok(awui_view::review::group_marks(files,&origins))
 }
 
-/// Open the pane's first read, the way the window's open does.
-pub fn refresh_threads(s: &mut State) {
-    if s.review_ui.busy.is_some() { return; }
-    let Some((client, chat_id)) = review_call_client(s) else {
-        s.review_ui.error = Some("Open a chat first: review comments are this chat's server-owned pins.".into());
-        return;
-    };
-    s.review_ui.busy = Some("read");
-    s.review_ui.error = None;
-    let (tx, rx) = std::sync::mpsc::channel();
-    s.review_rx = Some(rx);
-    std::thread::spawn(move || {
-        let _ = tx.send(ReviewReply::Threads(fetch(&client, &chat_id)));
-    });
-}
-
 /// Save the composed draft: create at the line or reply into the thread.
 pub fn save_draft(s: &mut State, files: &[FileChanges], key: &str) {
     if s.review_ui.busy.is_some() { return; }
@@ -381,24 +344,6 @@ fn review_call_client(s: &State) -> Option<(Client, String)> {
     Some((session.action_client().0, session.chat_id.clone()))
 }
 
-/// Drain one parked worker reply; the window's `poll` calls this each frame it holds a receiver.
-pub fn receive(s: &mut State) -> bool {
-    let Some(rx) = &s.review_rx else { return false };
-    match rx.try_recv() {
-        Ok(reply) => {
-            let changed = s.review_ui.apply(reply);
-            s.review_rx = None;
-            changed
-        }
-        Err(std::sync::mpsc::TryRecvError::Empty) => false,
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            s.review_rx = None;
-            s.review_ui.busy = None;
-            true
-        }
-    }
-}
-
 // ---- the view ----
 
 /// The path and diff line a comment key names, from the pane's rows.
@@ -452,10 +397,6 @@ pub enum PaneAction {
     Refresh,
     OpenDraft { key: String },
     Save { key: String },
-    CancelDraft,
-    ThreadStatus { id: String },
-    Delete { id: String },
-    Send,
     ToggleResolved,
 }
 
@@ -468,10 +409,6 @@ impl PaneAction {
             },
             PaneAction::OpenDraft { key } => open_draft(s, files, &key),
             PaneAction::Save { key } => save_draft(s, files, &key),
-            PaneAction::CancelDraft => s.review_ui.draft = None,
-            PaneAction::ThreadStatus { id } => flip_status(s, &id),
-            PaneAction::Delete { id } => delete_thread(s, &id),
-            PaneAction::Send => send_batch(s, files),
             PaneAction::ToggleResolved => s.review_ui.show_resolved = !s.review_ui.show_resolved,
         }
     }
@@ -872,7 +809,7 @@ pub fn send_card(s: &State, files: &[FileChanges]) -> El {
     } else {
         format!("Send {open} open comment{}{}", if open == 1 { "" } else { "s" }, if stale.is_empty() { String::new() } else { format!(" ({} line{} changed since)", stale.len(), if stale.len() == 1 { "" } else { "s" }) })
     };
-    let mut card = github_ui::card(t, "review-send", vec![
+    let card = github_ui::card(t, "review-send", vec![
         row().key("review-send-head").w_full().h(34.0).px(14.0).gap(8.0).center_y()
             .child(text("Review comments").font(theme::heading()).color(t.text))
             .child(el().grow(1.0))
@@ -895,9 +832,6 @@ pub fn send_card(s: &State, files: &[FileChanges]) -> El {
     body = body.child(row().w_full().child(el().grow(1.0)).child(crate::ripple::on(b, "review-send-button", 8.0, t.inverse_fg, 0.20)));
     card.child(body)
 }
-
-#[allow(dead_code)]
-fn _unused(_: TextStyle) {}
 
 #[cfg(test)]
 mod tests {
@@ -1021,24 +955,10 @@ mod tests {
         assert_eq!(state.last_batch, Some((2, "chat".into())));
     }
 
-    #[test]
-    fn the_batch_prompt_words_open_threads_and_excludes_resolved_ones() {
-        let state = ReviewState { threads: vec![
-            thread("th9", "src/a.rs", "add", 1, "first", HASH, Some(ReviewThreadStatus::Open)),
-            thread("th10", "src/b.rs", "add", 2, "second", HASH, Some(ReviewThreadStatus::Resolved)),
-        ], ..Default::default() };
-        let words = state.batch_words(&["th9".into()]);
-        assert!(words.contains("Review comments on your changes"), "{words}");
-        assert!(words.contains("src/a.rs"), "{words}");
-        assert!(words.contains("1 open thread sent"), "{words}");
-        assert!(words.contains("1 resolved thread not included"), "{words}");
-    }
-
     // The one real roundtrip: a scripted HTTP server speaking the routes' recorded shapes, the
     // shared client on top, one create → reply → resolve → send → delete sequence.
     #[test]
     fn the_create_reply_resolve_send_sequence_roundtrips_over_real_http() {
-        use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {

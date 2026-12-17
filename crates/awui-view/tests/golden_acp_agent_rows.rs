@@ -2,7 +2,7 @@
 mod common;
 use awui_view::acp_agent_rows::{self, AcpAgentRow};
 use common::{arg, check};
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[test]
 fn acp_agent_rows_answer_as_the_web_does() {

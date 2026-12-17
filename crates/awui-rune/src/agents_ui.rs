@@ -301,7 +301,6 @@ fn check_minutes_row(s: &State, editable: bool) -> El {
                 .child(text("Check every").font(theme::small()).color(t.muted)).child(input)
                 .child(text("minutes in the background (0 is never; a page still asks when it loads)").font(TextStyle::new(12.5,400.0).lh(17.0)).color(t.muted).wrap().grow(1.0).min_w(0.0))
         };
-    let hint = "Every so many minutes in the background. 0 is never: a page still asks when it loads.";
     let line = row().w_full().min_h(36.0).center_y().child(control);
     el().key("agent-check-every").w_full().child(line)
 }

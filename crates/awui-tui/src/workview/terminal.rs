@@ -592,7 +592,10 @@ mod tests {
         // A program's explicit SGR is a different claim: the literal values must reach the backend.
         let disabled = crossterm::style::Colored::ansi_color_disabled_memoized();
         crossterm::style::Colored::set_ansi_color_disabled(false);
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(sink.clone())).expect("backend");
+        // A fixed desktop viewport avoids Crossterm probing the test's controlling PTY for geometry.
+        // The captured bytes still go through the real Ratatui→Crossterm encoding path.
+        let backend = ratatui::backend::CrosstermBackend::new(sink.clone());
+        let mut terminal = ratatui::Terminal::with_options(backend, ratatui::TerminalOptions { viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)) }).expect("backend");
         terminal.draw(|frame| crate::view::draw(frame, &mut app)).expect("draw");
         crossterm::style::Colored::set_ansi_color_disabled(disabled);
         let output = String::from_utf8_lossy(&sink.0.lock().expect("capture")).to_string();

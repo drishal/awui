@@ -37,7 +37,7 @@ impl Handovers {
 
     pub fn open(state_dir: &std::path::Path) -> Self {
         let file = state_dir.join("handovers.json");
-        let mut store = Self { file: Some(file.clone()), by_session: Mutex::new(HashMap::new()) };
+        let store = Self { file: Some(file.clone()), by_session: Mutex::new(HashMap::new()) };
         if let Ok(text) = std::fs::read_to_string(&file)
             && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
             && let Some(object) = value.as_object()

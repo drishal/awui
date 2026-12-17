@@ -460,12 +460,6 @@ impl SessionFold {
         format!("h{}", self.next)
     }
 
-    fn line(&mut self, line: &str) {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else { return };
-        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { return; }
-        self.entry(&entry);
-    }
-
     fn entry(&mut self, entry: &Value) {
         let at = entry.get("timestamp").and_then(timestamp).unwrap_or(0);
         if let Some(prompt) = queued_prompt(entry) {

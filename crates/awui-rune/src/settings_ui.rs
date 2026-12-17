@@ -11,12 +11,12 @@
 
 use awui_view::settings::{SettingsDraft, SettingsView};
 use awui_client::{ApiError, HarnessStatus, ServerSettings};
-use rune::{Color, El, GrowthSpec, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, TextArea, TextInput};
+use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune_kit::{TextArea, TextInput};
 
 use crate::icons::Glyph;
 use crate::theme::{self, Theme};
-use crate::ui::{hairline, icon, icon_button, icons};
+use crate::ui::{icon, icon_button, icons};
 use crate::State;
 
 const RAIL_W: f32 = 240.0;
@@ -563,12 +563,6 @@ pub(crate) fn segmented_fit(t: &Theme, key: &str, options: &[&str], chosen: usiz
 pub(crate) fn segmented_fit_enabled(t: &Theme, key: &str, options: &[&str], chosen: usize, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     let width = phone_rows().then(narrow_control_width);
     segmented_enabled_width(t, key, options, chosen, width, enabled, on_pick)
-}
-
-/// A segmented choice that can be read-only (a server setting the environment or a limited session owns):
-/// it keeps its selected pill and dims, and takes no press or focus, as the web's disabled control does.
-pub(crate) fn segmented_enabled(t: &Theme, key: &str, options: &[&str], chosen: usize, enabled: bool, on_pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    segmented_enabled_width(t, key, options, chosen, None, enabled, on_pick)
 }
 
 /// A label's advance width at 13 px Inter, from glyph weights calibrated against the measured controls
@@ -1337,7 +1331,7 @@ fn save_bar(s: &State, compact: bool) -> El {
         save = save.aria_disabled(true);
     }
     let save = if save_clickable { crate::ripple::on(save, "save-button", 8.0, t.bg, 0.20) } else { save };
-    let mut bar = row()
+    let bar = row()
         .key("settings-save")
         .w_full()
         .h(SAVE_H)
@@ -1373,6 +1367,7 @@ fn dialog_geometry(window: (f32, f32)) -> (f32, f32, bool) {
 /// The room's own chrome as the web's grid rows measure it: the title block (16 px over the head,
 /// an 8 px gap under it) and the Save bar (1 px rule, 10 + 28 + 14). The close button is 34 px on a
 /// wide window and 38 under the web's ≤819 px rules, which is what changes the head's height.
+#[cfg(test)]
 fn head_height(narrow: bool) -> f32 {
     16.0 + if narrow { 38.0 } else { 34.0 } + 8.0
 }
@@ -1430,7 +1425,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     if !phone || s.settings.detail {
         body = body.child(pane);
     }
-    let mut room = col()
+    let room = col()
         .key("settings-room")
         .w(w)
         .h(h)

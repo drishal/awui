@@ -1,6 +1,6 @@
 //! Restore receipt banner: the original modal may close without losing the single inverse operation.
 //! Only exactly returned file names and that receipt's undo tree remain offered.
-use rune::{el, row, text, El, Transition};
+use rune::{el, row, El, Transition};
 use crate::{State, theme, ui::{icon_button, icons}};
 
 pub fn notice(s: &State, window: (f32, f32)) -> Option<El> {

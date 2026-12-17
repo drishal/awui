@@ -6,10 +6,9 @@ use awui_core::workspaces::{WorkspaceInfo, Workspaces};
 use awui_harness::chats::{Chat, Status};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -30,23 +29,8 @@ pub struct InvocationContext {
 }
 
 #[derive(Default)]
-pub struct Sessions {
-    rooms: Mutex<HashMap<String, SessionRef>>,
-}
-impl std::fmt::Debug for Sessions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BoardSessions")
-            .field(
-                "rooms",
-                &self.rooms.lock().map(|rooms| rooms.len()).unwrap_or(0),
-            )
-            .finish()
-    }
-}
-#[derive(Clone)]
-struct SessionRef {
-    chat: Arc<Chat>,
-}
+#[derive(Debug)]
+pub struct Sessions;
 
 fn invalid(code: &'static str, message: impl Into<String>) -> BoardError {
     BoardError {
@@ -90,6 +74,7 @@ pub fn project_item(item: &Value, invocation: &str) -> Value {
     projected
 }
 
+#[cfg(test)]
 pub fn bound_items(items: &[Value], invocation: &str) -> Vec<Value> {
     bounded_items_for_record(
         &items
@@ -113,6 +98,7 @@ fn bounded_items_for_record(items: &[Value], invocation: &str) -> Vec<Value> {
     bounded
 }
 
+#[cfg(test)]
 pub fn final_text(items: &[Value]) -> String {
     items
         .iter()
@@ -207,7 +193,7 @@ fn newer_usage(after: Option<Value>, before: Option<Value>) -> Option<Value> {
     }
     let before = before.unwrap_or_else(|| json!({}));
     let delta = |key: &str| {
-        ((usage[key].as_f64().unwrap_or(0.0) - before[key].as_f64().unwrap_or(0.0)).max(0.0) as i64)
+        (usage[key].as_f64().unwrap_or(0.0) - before[key].as_f64().unwrap_or(0.0)).max(0.0) as i64
     };
     let cost = match (usage["cost"].as_f64(), before["cost"].as_f64()) {
         (Some(after), Some(before)) => json!((after - before).max(0.0)),
@@ -223,9 +209,7 @@ fn event_kind(frame: &Value) -> &str {
 }
 
 impl Sessions {
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub fn new() -> Self { Self::default() }
 
     /// One invocation, with its own bounded projection. `stop` aborts only chats owned by this room.
     pub async fn invoke(
@@ -307,13 +291,6 @@ impl Sessions {
         state
             .boards()
             .set_active_chat(&context.room.id, Some(chat.clone()));
-        self.rooms
-            .lock()
-            .map_err(|_| invalid("internal", "The Board session map is unavailable"))?
-            .insert(
-                context.invocation_id.clone(),
-                SessionRef { chat: chat.clone() },
-            );
         let initial = chat.snapshot();
         let mut events = chat.subscribe(initial["lastEventId"].as_u64()).1;
         let started = std::time::Instant::now();
@@ -483,31 +460,9 @@ impl Sessions {
         drop(events);
         drop(chat);
         state.boards().forget_invocation(&context.invocation_id);
-        self.rooms
-            .lock()
-            .map_err(|_| invalid("internal", "The Board session map is unavailable"))?
-            .remove(&context.invocation_id);
         Ok(record)
     }
 
-    pub async fn dispose_room(&self, room_id: &str) {
-        let chats = self
-            .rooms
-            .lock()
-            .map(|mut rooms| rooms.drain().map(|(_, entry)| entry).collect::<Vec<_>>())
-            .unwrap_or_default();
-        for entry in chats {
-            entry.chat.dispose("The room was closed");
-        }
-    }
-
-    pub fn active_chat(&self, invocation: &str) -> Option<Arc<Chat>> {
-        self.rooms
-            .lock()
-            .ok()?
-            .get(invocation)
-            .map(|entry| entry.chat.clone())
-    }
 }
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -547,6 +502,7 @@ pub async fn resolve_workspace(
     Ok(workspace)
 }
 
+#[cfg(test)]
 pub fn owned_native_ids(rooms: &[RoomRecord]) -> std::collections::BTreeSet<String> {
     rooms
         .iter()

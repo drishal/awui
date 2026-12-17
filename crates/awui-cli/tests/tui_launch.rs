@@ -48,7 +48,7 @@ fn env(dir: &Path) -> Env {
 #[test]
 fn awui_tui_spawns_the_mock_native_sidecar_with_its_exact_arguments() {
     let dir = temporary("spawn");
-    let sidecar = mock_tui(&dir.join("bin"), 7);
+    let _sidecar = mock_tui(&dir.join("bin"), 7);
     let env = env(&dir);
     let options = CliOptions::default();
     let mut out = Vec::new();

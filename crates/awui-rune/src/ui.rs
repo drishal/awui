@@ -13,11 +13,10 @@ use rune::{Align, Color, Drag, El, GrowthSpec, LineCap, Path, Phase, ScrollSpec,
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown};
 
 use crate::effort;
-use crate::model::RunState;
 use crate::feed::{self, Block, DiffKind, DiffLine, Message, Part, RowState};
 use crate::theme::{self, Theme};
 use crate::appearance_ui;
-use crate::{Approval, EFFORT_LABELS, SCROLL_AT_MS, State, millis_now, pulse};
+use crate::{Approval, EFFORT_LABELS, SCROLL_AT_MS, State, millis_now};
 
 /// The sidebar's own width (`--sidebar-w`), the chat column's (`--chat-col`), the chat header's
 /// (`--header-h`) and the tab strip's (`--tab-h`).
@@ -549,12 +548,6 @@ pub fn icon(key: impl rune::IntoMemoKey, glyph: Glyph, size: f32, color: Color) 
     el().key(key).size(size, size).child(el().size(size, size).shape(glyph_shape_at(glyph, color, size)))
 }
 
-/// The icon as a shape on the 16 px grid: its strokes at 1.5 with round caps, and any part the web fills
-/// (the dots of "more", the stop square) filled with the same colour.
-pub fn glyph_shape(glyph: Glyph, color: Color) -> Shape {
-    glyph_shape_at(glyph, color, 16.0)
-}
-
 /// The same shape stretched to a `size` px element: the view box is the 16 px grid and the stroke scales with it,
 /// as an SVG's does in the web UI.
 pub fn glyph_shape_at(glyph: Glyph, color: Color, size: f32) -> Shape {
@@ -574,7 +567,6 @@ pub fn hairline(t: &Theme) -> El {
 
 /// awui's 28px icon button: muted, an 8px radius, a hover wash, a 16px stroked mark centred in it.
 pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme) -> El {
-    use rune::IntoMemoKey as _;
     let key: String = key.memo_key_str().to_string();
     let control = el()
         .key(key.clone())
@@ -593,7 +585,6 @@ pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color:
 }
 
 pub fn icon_button_sized(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme, size: f32, glyph_size: f32) -> El {
-    use rune::IntoMemoKey as _;
     let key: String = key.memo_key_str().to_string();
     let control = el()
         .key(key.clone())
@@ -838,7 +829,7 @@ fn expand_button(s: &State, t: &Theme) -> Option<El> {
 }
 
 /// A phone's drawer opener (`App.tsx`: `.drawer-open`, under 820 px only).
-fn drawer_button(s: &State, t: &Theme) -> Option<El> {
+fn drawer_button(_s: &State, t: &Theme) -> Option<El> {
     crate::ui::narrow().then(|| icon_button("drawer-open", icons::MENU, "Open menu", t.muted, t).size(32.0, 32.0).on_press(|s: &mut State| s.drawer_open = true))
 }
 
@@ -1075,7 +1066,7 @@ fn start_screen(s: &State) -> El {
     } else {
         format!("What should {name} work on?")
     };
-    let mut col = col()
+    let col = col()
         .key("start-screen")
         .w_full()
         .max_w(chat_col(s))
@@ -1311,7 +1302,6 @@ pub fn markdown_part(s: &State, i: usize, j: usize, src: &str, streaming: bool, 
 /// [`markdown_part`] under a caller's own style (a thought's quieter size and ink, `.thought-body`):
 /// the blocks, pacing and find marks are the same, only the dress differs.
 pub fn markdown_part_styled(s: &State, i: usize, j: usize, src: &str, streaming: bool, marks: Option<crate::find_ui::Marks<'_>>, style: &rune_kit::MarkdownStyle, tail_font: rune::TextStyle, tail_color: rune::Color) -> El {
-    let t = &s.theme;
     let (blocks, tail) = feed::blocks(src, streaming);
     let last_block = blocks.len().saturating_sub(1);
     let mut body = col().w_full().gap(10.0);

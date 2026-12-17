@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -380,7 +380,7 @@ mod tests {
             }
         }
         assert!(tokio::time::timeout(std::time::Duration::from_secs(3), client.call("never/answer",serde_json::json!({}))).await.unwrap().is_err());
-        tokio::time::timeout(Duration::from_secs(3), async { std::thread::spawn(move||received.recv()).join().unwrap() }).await.expect("the close is reported");
+        tokio::time::timeout(Duration::from_secs(3), async { std::thread::spawn(move||received.recv()).join().unwrap() }).await.expect("the close is reported").expect("the closure waiter joined");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

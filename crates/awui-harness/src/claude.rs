@@ -105,32 +105,6 @@ pub fn permission_args(extra: &[String], read_only: bool) -> Vec<String> {
     args
 }
 
-/// The agent tools as their MCP names: awui publishes a page, and the orchestration catalogue is
-/// served from awui itself. Kept in the catalogue's order so an allow list cannot drift.
-const ORCH_TOOL_NAMES: [&str; 21] = [
-    "delegate_task",
-    "resident_agent",
-    "task_review",
-    "task_status",
-    "plan_workers",
-    "task_cancel",
-    "thread_send",
-    "thread_read",
-    "thread_wait",
-    "set_status",
-    "request_decision",
-    "list_profiles",
-    "pr_read",
-    "ci_logs",
-    "pr_watch",
-    "pr_unwatch",
-    "pr_create",
-    "ci_rerun",
-    "schedule_heartbeat",
-    "memory_propose",
-    "routine_propose",
-];
-
 /// The `--mcp-config`/`--allowedTools` pair for a chat with tool credentials, or nothing.
 ///
 /// render_html is a stdio child directory of this install; the orchestration tools come over HTTP
@@ -1207,7 +1181,7 @@ impl Adapter for ClaudeAdapter {
                 }));
             }
         }
-        let chat = ClaudeChat { native_id: Arc::new(Mutex::new(session.clone())), rpc: Arc::clone(&rpc), fold: Arc::clone(&fold), events: events.clone(), cwd: cwd.to_path_buf(), env: self.env.clone(), cache_file: Mutex::new(None) };
+        let chat = ClaudeChat { native_id: Arc::new(Mutex::new(session.clone())), rpc: Arc::clone(&rpc), fold: Arc::clone(&fold), cwd: cwd.to_path_buf(), env: self.env.clone(), cache_file: Mutex::new(None) };
         // A resumed session's own file: its title, usage so far, its cache and its last todos.
         let resumed = resume.and_then(|id| self.resumed_state(cwd, id));
         if let Err(error) = start(&chat, rpc.as_ref(), fold.as_ref(), resumed, &session) {
@@ -1703,7 +1677,6 @@ pub struct ClaudeChat {
     native_id: Arc<Mutex<String>>,
     rpc: Arc<Rpc>,
     fold: Arc<Fold>,
-    events: tokio::sync::mpsc::UnboundedSender<HarnessEvent>,
     cwd: PathBuf,
     env: awui_core::user_config::EnvMap,
     cache_file: Mutex<Option<PathBuf>>,
@@ -1720,7 +1693,7 @@ impl ClaudeChat {
             exit_message: Mutex::new(None),
         });
         let fold = Arc::new(Fold { state: Mutex::new(State { session: session.clone(), permission_mode: "default".to_string(), ..State::default() }), events: events.clone(), compact: Mutex::new(None) });
-        ClaudeChat { native_id: Arc::new(Mutex::new(session)), rpc, fold, events, cwd: PathBuf::new(), env: Default::default(), cache_file: Mutex::new(None) }
+        ClaudeChat { native_id: Arc::new(Mutex::new(session)), rpc, fold, cwd: PathBuf::new(), env: Default::default(), cache_file: Mutex::new(None) }
     }
 
     fn session(&self) -> String {
@@ -2156,7 +2129,6 @@ fn read_settings(rpc: &Rpc, fold: &Fold) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::chats::{Chat, Chats, Status};
-    use crate::types::Adapter as _;
 
     struct Fixture {
         scratch: crate::testing::Scratch,
@@ -2734,7 +2706,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         until(|| chat.status() == Status::Idle && answered(&chat, "claude says first prompt")).await;
         chat.send("second tool prompt");
         until(|| chat.status() == Status::Idle && answered(&chat, "claude says second tool prompt")).await;
-        assert!({ chat.rename("Named session"); true });
+        chat.rename("Named session").expect("the native session accepts its title");
         let native = native_of(&chat);
         let rows: Vec<(String, String, u32)> = adapter
             .recent_sessions(&[fixture.project()], 10)

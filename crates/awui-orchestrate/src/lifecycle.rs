@@ -395,10 +395,6 @@ impl<H: ChatHost, S: crate::store::TaskStore> Orchestrator<H, S> {
     }
     /// Persist one caller-visible lifecycle mutation. The pure store remains the single writer.
     pub async fn save(&mut self) -> Result<(), OrchestrationError> { self.persist().await }
-    async fn launch_for_computer(&mut self, _caller: &CallContext, launch: &mut ChildLaunch, request: &DelegateRequest) -> Result<(), OrchestrationError> {
-        launch.computer=request.computer.clone();
-        Ok(())
-    }
     async fn persist(&mut self) -> Result<(), OrchestrationError> {
         self.store_snapshot().await.map_err(OrchestrationError::from)
     }
@@ -551,7 +547,6 @@ pub trait ChatHost: Send + Sync + 'static {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildSettled { Done, Failed, Closed }
-fn remote_spawn(host:&std::sync::Arc<dyn RemoteHost>,launch:ChildLaunch)->HostFuture<'static,ChildHandle>{Box::pin({let host=host.clone();async move {host.spawn(launch).await}})}
 fn remote_send(host:&std::sync::Arc<dyn RemoteHost>,child:&ChatId,prompt:&str)->HostFuture<'static,()> {
     Box::pin({let host=host.clone();let child=child.clone();let prompt=prompt.to_string();async move {host.send(&child,&prompt).await}})
 }
@@ -593,11 +588,14 @@ impl<L: Clone> HostRouter<L> {
     fn host_for(&self,child:&ChatId)->Option<std::sync::Arc<dyn RemoteHost>> {self.remotes.read().ok().and_then(|remotes|remotes.values().find(|host|host.owns(child)).cloned())}
 }
 impl<L: Clone + ChatHost> ChatHost for HostRouter<L> {
-    fn supports_read_only_open(&self, harness_id:&HarnessId)->bool { false }
+    fn supports_read_only_open(&self, harness_id:&HarnessId)->bool { self.local.supports_read_only_open(harness_id) }
     fn spawn(&self, mut launch:ChildLaunch)->HostFuture<'_,ChildHandle> {
         let computer=launch.computer.take();
         Box::pin(async move {
-            if let Some(computer)=computer { self.select_computer(&computer)?.spawn(launch).await } else { self.local.spawn(launch).await }
+            if let Some(computer)=computer {
+                let host=self.select_computer(&computer)?;
+                host.spawn(launch).await
+            } else { self.local.spawn(launch).await }
         })
     }
     fn send(&self,child:&ChatId,prompt:&str)->HostFuture<'_,()> {

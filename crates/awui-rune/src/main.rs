@@ -83,9 +83,12 @@ mod chat_request_tests;
 mod chat_notice_tests;
 #[cfg(test)]
 mod chat_process_tests;
+#[cfg(test)]
 mod settings_rest_tests;
+#[cfg(test)]
 mod appearance_tests;
 mod appearance_scene;
+#[cfg(test)]
 #[path = "unified_sidebar_tests.rs"]
 mod unified_sidebar_tests;
 mod context_details;
@@ -131,7 +134,9 @@ mod stream_fade_tests;
 mod tool_body_tests;
 #[cfg(test)]
 mod diff_tests;
+#[cfg(test)]
 mod script_tests;
+#[cfg(test)]
 mod skin_tests;
 #[cfg(test)]
 mod todo_plan_tests;
@@ -208,6 +213,7 @@ mod review_threads_ui;
 mod render_ui;
 mod pinned_page_ui;
 mod image_store;
+#[cfg(test)]
 mod image_tests;
 mod terminal_ui;
 mod sidebar_ui;
@@ -470,11 +476,7 @@ struct State {
     /// Pure row bookkeeping for the virtual transcript: per-turn start indices and content
     /// revisions (`scroll_memory::TurnLedger`), never a second transcript.
     ledger: scroll_memory::TurnLedger,
-    /// Per-chat virtual-transcript scroll intent, so a previous chat's jump target never
-    /// fights the next one's streaming (`scroll_memory::ScrollMemory`).
-    scroll: scroll_memory::ScrollMemory,
     /// Bumped when a non-server fixture is replaced, so even same-turn ids are separate scopes.
-    fixture_serial: u64,
     /// The answer row the pointer holds, for its quiet turn-time label.
     answer_hover: Option<String>,
     /// The same record grouped by the web's turn rules (`fold::Folded::source`), for the ported readers: find in chat and
@@ -684,10 +686,11 @@ struct State {
     pending_copy: Option<String>,
     /// What the pending copy reports when it lands ("Copied chat link" vs the resume command's).
     copy_label: Option<String>,
+    /// Distinguishes one fixture from the next when row ids repeat during a scene replace.
+    fixture_serial: u64,
     /// Per-native-session scroll restoration applies once after the new layout mounts.
     pending_scroll: Option<(String, f64)>,
     memento_session: Option<String>,
-    draft_tab_key: Option<String>,
     /// The Settings dialog: whether it is up, the section shown, and the switches it keeps for this window.
     settings: settings_ui::SettingsState,
     /// Settings → Computers: the linked computers, their editors and the pairing sheet (`computers_ui`, `pairing_ui`).
@@ -938,8 +941,6 @@ impl State {
             turns: Vec::new(),
             turns_drawn: Vec::new(),
             ledger: scroll_memory::TurnLedger::default(),
-            scroll: scroll_memory::ScrollMemory::default(),
-            fixture_serial: 0,
             answer_hover: None,
             source: Vec::new(),
             jobs: None,
@@ -973,6 +974,7 @@ impl State {
             composer: Default::default(),
             recall: None,
             fixture_steer: false,
+            fixture_serial: 0,
             scene_scroll: None,
             scene_into: None,
             mention: Default::default(),
@@ -1013,7 +1015,6 @@ impl State {
             scrolled_up: false,
             pending_scroll: None,
             memento_session: None,
-            draft_tab_key: None,
             rename: rename_ui::RenameState::default(),
             rename_rx: None,
             compare: compare_ui::CompareState::default(),
@@ -1887,14 +1888,6 @@ impl State {
         });
     }
 
-    fn toggle_file(&mut self) {
-        if self.file_open.is_some() {
-            self.close_file();
-        } else {
-            self.open_file_list();
-        }
-    }
-
     /// Open the document reader beside the chat (`document-bus.ts`): a picker, or the named document.
     fn open_document(&mut self, path: Option<&str>) {
         self.ctx_open = false;
@@ -2024,6 +2017,14 @@ impl State {
     }
 
     /// Preserve the outgoing tab's stream before changing the foreground view.
+    /// The live chat id, or the active fixture's own replacement scope.
+    fn transcript_scope(&self) -> String {
+        match self.session.as_ref().map(|session| session.chat_id.clone()) {
+            Some(chat) => format!("chat:{chat}"),
+            None => format!("fixture:{}:{}", self.fixture_serial, self.tabs.first().map(String::as_str).unwrap_or("")),
+        }
+    }
+
     fn capture_tab_session(&mut self) {
         if self.session.is_none() && self.tab_lifecycle.tab_is_draft(self.active_tab) {
             if let Some(tab) = self.tab_lifecycle.state.tabs.get(self.active_tab).cloned() {
@@ -2120,16 +2121,8 @@ impl State {
     }
 
     /// What the header says: a waiting request first, then a run that is going, else idle.
-    fn run_state(&self) -> model::RunState {
-        if !self.requests.is_empty() {
-            model::RunState::Asking
-        } else if self.working || self.turns.iter().any(|t| t.running) {
-            model::RunState::Working
-        } else {
-            model::RunState::Idle
-        }
-    }
     /// The web's full snapshot status, then any pending request, then a dropped connection.
+    #[cfg(test)]
     fn snapshot_status(&self) -> &'static str {
         let raw = self.session.as_ref().and_then(|session| session.value.get("status")).and_then(serde_json::Value::as_str).unwrap_or("idle");
         match raw { "starting" => "Starting", "running" => "Working", "stopping" => "Stopping", "compacting" => "Compacting", "error" => "Error", "disposed" => "Closed", _ => "Idle" }
@@ -2184,28 +2177,6 @@ impl State {
             || self.nav.unified_options
             || self.nav.row_menu.is_some()
             || self.tab_controls.action.is_some() || self.tab_controls.overflow
-    }
-
-    /// The open transcript's scope: the live chat's id, or a fixture's own serial. A replaced
-    /// fixture is a distinct scope each time, so even same-turn ids never share a jump target.
-    fn transcript_scope(&self) -> String {
-        match self.session.as_ref().map(|session| session.chat_id.clone()) {
-            Some(chat) => format!("chat:{chat}"),
-            None => format!("fixture:{}:{}", self.fixture_serial, self.tabs.first().map(String::as_str).unwrap_or("")),
-        }
-    }
-
-    /// Select the transcript's scope before the rows or their memory are read. Fixture loads
-    /// bump the serial themselves, so each load is its own scope.
-    fn sync_transcript_scope(&mut self) {
-        self.scroll.select(&self.transcript_scope());
-    }
-
-    /// Take a navigation intent Rune has not yet been sent: the target row key, then forget it,
-    /// so streaming never re-sends a stale jump.
-    fn take_jump(&mut self) -> Option<(String, f32)> {
-        self.sync_transcript_scope();
-        self.scroll.current_mut().take_jump().map(|key| (key, 0.0))
     }
 
     /// Whether the fold with this key is open.
@@ -2778,7 +2749,6 @@ impl State {
         let ledger = &mut self.ledger;
         let turns_drawn = &mut self.turns_drawn;
         ledger.merge(turns_drawn, &folded.turns);
-        self.scroll.forget_others();
         self.turns = folded.turns;
         self.source = folded.source;
         self.jobs = awui_view::job_progress::job_progress(&folded.items, folded.working);
@@ -2895,7 +2865,6 @@ impl State {
         let listed = inbox::inbox(&shown, wall_ms());
         let rows = listed.rows.clone();
         let open_chat = self.session.as_ref().map(|s| s.chat_id.clone());
-        let open_id = self.open_row.and_then(|i| self.rows.get(i)).map(|r| r.id.clone());
         if DESKTOP.load(Ordering::Relaxed) && !self.window_focused {
             let (notify_on, chime_on) = self.notify_decisions();
             let alerts = desktop::alerts(&self.rows, &rows);
@@ -3121,7 +3090,6 @@ impl State {
     /// Seed the chat from a named fixture (`--fixture showcase`).
     fn load_fixture(&mut self, name: &str) -> bool {
         self.fixture_serial = self.fixture_serial.wrapping_add(1);
-        self.sync_transcript_scope();
         self.remote = crate::remote_ui::RemoteLink::default();
         match fixture::named(name) {
             Some((turns, requests)) => {
@@ -3138,7 +3106,6 @@ impl State {
     /// path a live chat takes. Stills use this to check the fold against the web's own screen of the same chat.
     fn load_record(&mut self, json: &str) {
         self.fixture_serial = self.fixture_serial.wrapping_add(1);
-        self.sync_transcript_scope();
         self.remote = crate::remote_ui::RemoteLink::default();
         let folded = fold::fold(&serde_json::from_str(json).expect("a recorded chat is JSON"));
         self.ledger.merge(&mut self.turns_drawn, &folded.turns);
@@ -3623,7 +3590,6 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.tab_lifecycle.drain(s.session.as_ref().map(|session| tab_state::canonical(session)).as_deref());
-    let mut streaming = false;
     if let Some(session) = &mut s.session {
         if session.drain() {
             changed = true;
@@ -3631,7 +3597,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.sync_tab_projection();
         }
     }
-    streaming = s.session.as_ref().is_some_and(|session| session.busy());
+    let streaming = s.session.as_ref().is_some_and(|session| session.busy());
     if remote_ui::receive(s).is_some() {
         s.remote.loading = false;
         changed = true;
@@ -6078,7 +6044,7 @@ fn main() {
                 s.guest_share.open = true;
                 s.guest_share.created_url = Some("http://127.0.0.1:4783/guest/tok.en-1_x".into());
                 s.guest_share.links = Some(vec![
-                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into(), at: crate::wall_ms() }] },
+                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into() }] },
                     crate::guest_ui::GuestLink { id: "g2".into(), expires_at: crate::wall_ms() + 43_200_000.0, claimed: false, pending: vec![] },
                 ]);
             }),
@@ -6087,7 +6053,7 @@ fn main() {
                 s.guest_share.open = true;
                 s.guest_share.created_url = Some("http://127.0.0.1:4783/guest/tok.en-1_x".into());
                 s.guest_share.links = Some(vec![
-                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into(), at: crate::wall_ms() }] },
+                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into() }] },
                 ]);
                 s.set_scheme(true);
             }),
@@ -6095,7 +6061,7 @@ fn main() {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 s.guest_share.open = true;
                 s.guest_share.links = Some(vec![
-                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into(), at: crate::wall_ms() }] },
+                    crate::guest_ui::GuestLink { id: "g1".into(), expires_at: crate::wall_ms() + 82_800_000.0, claimed: true, pending: vec![crate::guest_ui::GuestMessage { id: "m1".into(), text: "Could you check whether the queue drains after a restart, and say what you find?".into() }] },
                 ]);
                 base16_ocean(s);
             }),

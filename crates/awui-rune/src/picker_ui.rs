@@ -13,10 +13,11 @@ use awui_view::model_capabilities::capability_lines;
 use awui_view::model_label::{level_title, ChipInput, ChipWords};
 use awui_view::model_prefs::{self, CustomModel, ModelPrefs};
 use awui_view::model_search::{compare_models, group_models};
-use rune::{Align, Color, El, Side, TextEdit, Transition, col, el, row, text};
+use rune::{Align, Color, El, Side, TextEdit, col, el, row, text};
 use rune_kit::TextInput;
 
 use crate::icons::Glyph;
+
 use crate::State;
 use crate::theme::{self, Theme};
 use crate::ui::{icon, icon_button, icons};

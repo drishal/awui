@@ -96,7 +96,7 @@ fn session_result(s: &State, index: usize) -> El {
     let harness = s.harnesses.iter().find(|harness| harness.id == session.harness_id).map(|harness| harness.display_name.as_str()).unwrap_or_else(|| crate::inbox::harness_name(&session.harness_id));
     let state = awui_view::session_state::row_state(session, &Default::default());
     let word = state.word.map(|word| (word.text, word.tone));
-    let age = session.updated_at.as_deref().map(|at| awui_view::words::ago(awui_view::session_groups::recency(session), crate::wall_ms())).unwrap_or_default();
+    let age = session.updated_at.as_deref().map(|_| awui_view::words::ago(awui_view::session_groups::recency(session), crate::wall_ms())).unwrap_or_default();
     let mut body = col().grow(1.0).min_w(0.0).gap(3.0)
         .child(row().gap(8.0).center_y()
             .child(text(session.title.clone()).font(theme::row_title()).color(t.text).truncate().grow(1.0))
@@ -131,10 +131,10 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         ("status", "Any state".into(), [(String::new(), String::from("Any state")), ("needs".to_string(), "Needs you".to_string()), ("working".to_string(), "Working".to_string()), ("settled".to_string(), "Settled".to_string()), ("snoozed".to_string(), "Snoozed".to_string()), ("archived".to_string(), "Archived".to_string())].into_iter().collect()),
         ("age", "Any time".into(), [(String::new(), String::from("Any time")), ("today".to_string(), "Today".into()), ("week".to_string(), "Past 7 days".into()), ("month".to_string(), "Past 30 days".to_string()), ("older".to_string(), "Before today".to_string())].into_iter().map(|(id, name)| (id.into(), name.into())).collect()),
     ];
-    let mut controls = row().flex_wrap().gap(6.0).child(chip("browse-titles".into(), "Titles".into(), s.nav.mode == session_nav::SearchMode::Titles, t, |s| { s.nav.mode = session_nav::SearchMode::Titles; s.nav.text.focused = true; session_nav::edit(s); }))
+    let controls = row().flex_wrap().gap(6.0).child(chip("browse-titles".into(), "Titles".into(), s.nav.mode == session_nav::SearchMode::Titles, t, |s| { s.nav.mode = session_nav::SearchMode::Titles; s.nav.text.focused = true; session_nav::edit(s); }))
         .child(chip("browse-messages".into(), "Messages".into(), s.nav.mode == session_nav::SearchMode::Messages, t, |s| { s.nav.mode = session_nav::SearchMode::Messages; s.nav.text.focused = true; session_nav::edit(s); }));
     let control_span = controls;
-    let mut controls = col().gap(6.0).child(control_span);
+    let controls = col().gap(6.0).child(control_span);
     let mut filter_controls = row().flex_wrap().gap(6.0);
     for (kind, label, values) in options {
         let (current, key) = match kind {

@@ -1,8 +1,12 @@
 //! A turn's edits as the desktop's compact changed-files card. Counts come from
 //! the fold; only already-open calls reveal their bounded word-level diffs here.
 use std::collections::HashSet;
-use awui_view::model::{FileChange, Step, Turn};
-use crate::text::{Cell, bold, span, width as cell_width};
+use awui_view::model::{Step, Turn};
+use crate::text::{Cell, bold, span};
+#[cfg(test)]
+use crate::text::width as cell_width;
+#[cfg(test)]
+use awui_view::model::FileChange;
 use crate::theme::Role;
 use crate::turn_cards::{card_row, fit, size};
 

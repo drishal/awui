@@ -117,7 +117,7 @@ pub fn handoff_dialog(s: &State, window: (f32, f32)) -> Option<El> {
 }
 
 pub fn handover_dialog(s: &State, window: (f32, f32)) -> Option<El> {
-    let pick = s.handover.pick.as_ref()?;
+    s.handover.pick.as_ref()?;
     let t = &s.theme;
     let description = "To continue in a terminal, run its exact resume line. Close this live chat first: only one process may write the session.";
     let mut form = col().w_full().px(20.0).py(16.0).gap(14.0)
