@@ -406,6 +406,7 @@ pub fn cells_for_rect(width: f32, height: f32) -> (u16, u16) {
     (cols as u16, rows as u16)
 }
 /// A key as the shell wants it, or `None` for a key the pane leaves to the window. Text and unmapped keys keep their legacy mapping.
+#[cfg(test)]
 pub fn bytes_for(key: &KeyEvent) -> Option<Vec<u8>> {
     bytes_with_screen(key, None)
 }

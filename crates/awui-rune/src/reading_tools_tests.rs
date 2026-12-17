@@ -3,7 +3,6 @@
 //! real Rune `Runtime`, scrolls it, and reads what the person would see (element fills, widths) rather than a helper's
 //! opinion. The pure selectors themselves are tested where they live (`awui_view::find`, `sticky_prompt`, `turn_spy`).
 
-use std::sync::atomic::Ordering;
 
 use rune::{Runtime, TextEdit};
 use serde_json::json;

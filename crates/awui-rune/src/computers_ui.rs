@@ -815,7 +815,6 @@ fn computer_card(s: &State, c: &Computer, now: f64) -> El {
     let changed = words::identity_changed(c);
     let busy = running(c) > 0 && !changed;
     let menu = s.computers.menu.as_ref().filter(|(m, _)| *m == id).map(|(_, k)| *k);
-    let tid = id.clone();
     let chevron = icon(format!("computer-{id}-chevron"), if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 14.0, t.muted).motion(theme::SPRING);
     let mark_el = mark(s, &format!("computer-{id}-mark"), Some(words::dot_tone(c)), busy);
     let narrow = crate::ui::narrow();

@@ -47,7 +47,6 @@ enum Command {
 /// The terminal's public control and event channels. `close` owns the terminal lifecycle: it sends
 /// DELETE, stops the read and does not reconnect. Dropping the handle performs the same cleanup.
 pub struct TermHandle {
-    id: String,
     commands: SyncSender<Command>,
     events: Receiver<TermEvent>,
     pending: Arc<AtomicUsize>,
@@ -99,11 +98,8 @@ impl TermHandle {
                 run(client, workspace, id, stream, command_rx, events, pending, detached, closed);
             }).map_err(|error| error.to_string())?
         };
-        Ok(Self { id: created.id, commands, events: event_rx, pending, detached, closed, stop: Some(stop), worker: Some(worker) })
+        Ok(Self { commands, events: event_rx, pending, detached, closed, stop: Some(stop), worker: Some(worker) })
     }
-
-    /// The server's opaque id, useful for diagnostics. No path or credential is exposed.
-    pub fn id(&self) -> &str { &self.id }
 
     /// Queue UTF-8 user input in call order. Invalid bytes are rejected because the server's JSON
     /// protocol is text, not an arbitrary-byte WebSocket; legacy mouse encodings must use SGR text.
@@ -141,6 +137,7 @@ impl TermHandle {
 
     /// Blocking alternative for a headless consumer. A bounded timeout is not needed: channel EOF
     /// follows worker exit, and `close` interrupts its socket instead of joining a stalled read.
+    #[cfg(test)]
     pub fn recv(&self) -> Option<TermEvent> {
         let event = self.events.recv().ok()?;
         self.pending.fetch_sub(event.output_len(), Ordering::AcqRel);
@@ -158,6 +155,7 @@ impl TermHandle {
 
     /// Explicit close terminates this PTY and joins a reader that has been interrupted. The server
     /// owns its process-tree cleanup; no client-side shell, command or process signal is involved.
+    #[cfg(test)]
     pub fn close(mut self) {
         self.shutdown();
         if let Some(worker) = self.worker.take() { let _ = worker.join(); }
@@ -170,7 +168,11 @@ impl TermHandle {
 }
 
 impl Drop for TermHandle {
-    fn drop(&mut self) { self.shutdown(); }
+    fn drop(&mut self) {
+        self.shutdown();
+        // The handle owns the reader's lifetime: an explicit close takes it away before Drop.
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
 }
 
 /// A dedicated buffer per pending event makes the byte limit inexpensive and preserves frame boundaries.

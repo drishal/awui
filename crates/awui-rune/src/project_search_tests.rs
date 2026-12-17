@@ -152,7 +152,7 @@ fn results_group_by_file_in_an_80_row_window_with_a_show_more_button() {
     let more = by_key(&elements, "project-search-more");
     assert_eq!(more.label.as_deref(), Some("Show 13 more"));
     // The button (scrolled into view, below the fold at rest) draws what remains.
-    rt.update(|s, tx| tx.scroll_into_view_in("project-search-scroll", "project-search-more".to_string()));
+    rt.update(|_s, tx| tx.scroll_into_view_in("project-search-scroll", "project-search-more".to_string()));
     rt.frame(0.0);
     rt.click("project-search-more");
     rt.frame(0.0);

@@ -27,7 +27,6 @@ pub struct PageVersion {
     pub title: String,
     pub height: f64,
     pub heights: Option<Vec<[f64; 2]>>,
-    pub at: f64,
     pub source: String,
 }
 
@@ -96,7 +95,6 @@ fn parse_version(value: &Value) -> Option<PageVersion> {
         title: value.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
         height: value.get("height").and_then(Value::as_f64).unwrap_or(0.0),
         heights,
-        at: value.get("at").and_then(Value::as_f64).unwrap_or(0.0),
         source: value.get("source").and_then(Value::as_str).unwrap_or_default().to_string(),
     })
 }

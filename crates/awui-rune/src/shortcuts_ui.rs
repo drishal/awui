@@ -4,7 +4,7 @@
 //! row here is never a hand-kept copy that can drift from the keys the clients share.
 //! Opened by `?` outside a text box, Ctrl+/ anywhere, or the palette's Shortcuts row; Escape or the scrim closes it.
 
-use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::TextInput;
 
 use crate::palette_ui::keycap;

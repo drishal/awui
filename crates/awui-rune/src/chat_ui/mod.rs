@@ -10,12 +10,12 @@
 //! round its edge.
 
 use crate::icons::Glyph;
-use rune::{Color, El, Transition, col, el, text};
+use rune::{Color, El, col, el, text};
 
-use crate::appearance_ui;
 use crate::model::{Kind, Turn};
 use crate::theme::{self, Theme};
-use crate::ui::{chat_col, icons};
+use crate::ui::icons;
+
 use crate::State;
 use crate::transcript_rows;
 
@@ -35,7 +35,9 @@ use prompt::prompt;
 
 #[allow(unused_imports)] // kept at its old `crate::chat_ui::*` path for callers
 pub(crate) use prompt::{copy_icon, copy_icon_h, prompt_bubble_corners};
-pub(crate) use tool::{copy_text_button, diff, fail_ink, output_actions, output_block, output_block_styled, output_block_with_action, output_wrap, term_cursor, test_meter_at};
+pub(crate) use tool::{copy_text_button, diff, output_actions, output_block, output_block_styled, output_block_with_action, output_wrap, term_cursor, test_meter_at};
+#[cfg(test)]
+pub(crate) use tool::fail_ink;
 #[allow(unused_imports)] // `button_tx` is kept at its old `crate::chat_ui::*` path for callers
 pub use buttons::{Size, Tone, button, button_sized, button_tx, sized_button_tx};
 pub use request::request_card;
@@ -65,21 +67,6 @@ fn looks_only(kind: Kind) -> bool {
     matches!(kind, Kind::Read | Kind::Search | Kind::Web)
 }
 
-fn arrive() -> Transition {
-    Transition::offset(0.0, 6.0).combined(Transition::opacity())
-}
-
-/// All the turns, one column, each arriving on its own. The live chat's list takes
-/// [`transcript_rows::element`] instead (Rune's index-built lazy rows); this eager column
-/// remains the demo transcript's own (`ui.rs::transcript`), whose turns have no record.
-pub fn turns(s: &State) -> El {
-    let mut col_ = col().key("turns").w_full().max_w(chat_col(s)).gap(appearance_ui::turn_gap(s)).growth(crate::fold_give::growth(s));
-    for turn_ in &s.turns {
-        col_ = col_.child(crate::fold_give::riding(s, turn(s, turn_)));
-    }
-    col_.child(el().key("transcript-tail").w_full().h(8.0))
-}
-
 /// One whole part of a turn, drawn exactly as the eager column draws it. The virtual row's
 /// builder calls this; the cards are never summarised by an approximate height.
 pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
@@ -98,47 +85,6 @@ pub(crate) fn part(s: &State, t: &Turn, which: transcript_rows::Part) -> El {
     // Find in chat paints this row's own words, inside the memo that builds them: `highlight_texts` never reaches a
     // cached subtree from outside, so the mark has to be part of the row the builder hands back.
     crate::find_ui::mark(s, row, &key)
-}
-
-fn turn(s: &State, t: &Turn) -> El {
-    let mut body = col()
-        .key(format!("turn-{}", t.id))
-        .w_full()
-        .gap(appearance_ui::process_gap(s))
-        .growth(crate::fold_give::growth(s))
-        .child(crate::fold_give::riding(s, prompt(s, t)));
-    // Each part rides a driven fold's edge (`fold_give::riding`): a fold inside one moves every part under it in step.
-    let ride = |part: El| crate::fold_give::riding(s, part);
-    if let Some(p) = &t.process {
-        body = body.child(ride(process_card(s, t, p)));
-    }
-    if let Some(plan) = &t.plan {
-        body = body.child(ride(plan_card(s, t, plan)));
-    }
-    if !t.answer.is_empty() {
-        body = body.child(ride(answer(s, t)));
-    }
-    if let Some(p) = &t.work_after {
-        body = body.child(ride(process_card(s, t, p)));
-    }
-    if !t.errors.is_empty() {
-        body = body.child(ride(notice::error_rows(s, t)));
-    }
-    if !t.files.is_empty() && !t.running {
-        body = body.child(ride(edit_summary(s, t)));
-    }
-    if !t.after.is_empty() {
-        body = body.child(ride(notice::after_rows(s, t)));
-    }
-    // Find in chat: the turn that holds a match is ringed a little outside its box, the current one brightly and the others faintly.
-    body = match crate::find_ui::wash(s, &t.id) {
-        2 => body.radius(12.0).outline(2.0, 8.0, s.theme.accent),
-        1 => body.radius(12.0).outline(1.0, 8.0, s.theme.accent.alpha(0.35)),
-        _ => body,
-    };
-    // The demo column builds one tree per turn, so one mark over it paints every part's words at once.
-    let key = format!("turn-{}", t.id);
-    crate::find_ui::mark(s, body, &key).transition(arrive()).transition_motion(theme::ENTER, theme::LEAVE)
 }
 
 /// One folded turn inside a delegated run's transcript sheet (`TranscriptPanel`): the prompt as

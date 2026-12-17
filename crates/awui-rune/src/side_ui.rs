@@ -292,7 +292,7 @@ fn tool_row(s: &State, call: &awui_view::model::ToolCall, i: usize) -> El {
     let header = row().w_full().gap(7.0).center_y().hover(t.hover()).role("button").label(call.target.clone()).expanded(open).focusable(true)
         .on_press(move |s: &mut State| { if !s.side.tool_open.remove(&key) { s.side.tool_open.insert(key.clone()); } })
         .child(chevron).child(label).child(target).child(fact);
-    let mut card = col().key(format!("side-tool-{i}")).w_full().px(10.0).py(7.0).radius(8.0).clip_rounded(8.0).fill(t.surface).border(1.0, t.hairline()).growth(GrowthSpec::default()).child(header);
+    let card = col().key(format!("side-tool-{i}")).w_full().px(10.0).py(7.0).radius(8.0).clip_rounded(8.0).fill(t.surface).border(1.0, t.hairline()).growth(GrowthSpec::default()).child(header);
     // The details wrapper stays mounted while shut at zero height (chat_ui's
     // `fold_body`): opening grows it on the spring, closing glides back down on the
     // shut curve with the contents retained and clipped, instead of snapping shut.

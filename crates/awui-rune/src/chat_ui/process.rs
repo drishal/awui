@@ -652,12 +652,12 @@ pub(crate) fn spinner(s: &State, key: &str, size: f32, color: rune::Color) -> El
     if s.reduced { mark } else { mark.looping(LoopSpec::rotation(0.8)) }
 }
 
-fn step_row(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
+fn step_row(s: &State, t: &Turn, p: &Process, _i: usize, step: &Step) -> El {
     // A row the run brought while the chat is on screen slides in (`arrivals`).
-    crate::arrivals::arrive(s, crate::arrivals::step_id(step), step_body(s, t, p, i, step))
+    crate::arrivals::arrive(s, crate::arrivals::step_id(step), step_body(s, t, p, step))
 }
 
-fn step_body(s: &State, t: &Turn, p: &Process, i: usize, step: &Step) -> El {
+fn step_body(s: &State, t: &Turn, p: &Process, step: &Step) -> El {
     match step {
         Step::Tool(call) => tool_row(s, t, p, call),
         Step::Thought { id, text: body, took, streaming } => thought_row(s, id, body, took.as_deref(), *streaming),

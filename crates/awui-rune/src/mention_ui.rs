@@ -29,7 +29,6 @@ pub enum MenuKind {
 /// arrow keys never refetch, and Escape stays a one-shot dismissal.
 #[derive(Debug, Default)]
 pub struct MentionState {
-    pub kind: Option<MenuKind>,
     pub index: usize,
     /// Escape's one-shot disable; reset when the query changes.
     pub dismissed: bool,

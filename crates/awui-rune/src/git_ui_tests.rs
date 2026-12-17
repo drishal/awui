@@ -7,10 +7,6 @@ use rune::Runtime;
 use crate::State;
 use crate::git_panel_ui::{GitReply, Reading, poll, sample_reading};
 
-fn by_key<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
-    elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"))
-}
-
 fn any_key(elements: &[rune::ElementInfo], key: &str) -> bool {
     elements.iter().any(|e| e.key.as_deref() == Some(key))
 }
@@ -69,7 +65,8 @@ fn the_git_lane_opens_the_panel_with_facts_groups_and_file_rows() {
     let mut rt = Runtime::new(state("http://127.0.0.1:4783/"), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
-    let hits: Vec<_> = rt.elements().iter().filter(|e| e.key.as_deref() == Some("git-row")).map(|e| (e.rect, e.role.clone(), e.label.clone())).collect();
+    let elements = rt.elements();
+    let hits: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("git-row")).map(|e| (e.rect, e.role, e.label.as_deref())).collect();
     rt.click("git-row");
     assert!(rt.state.git_ui.open, "the lane press opens the panel state; hits={hits:?}");
     rt.frame(1.0 / 60.0);
