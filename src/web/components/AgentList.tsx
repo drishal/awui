@@ -1,10 +1,10 @@
 // Settings → Agents' list of harnesses: each row its mark, name, and state, a switch that turns it on or off, and a
 // grip that drags it into a new place (the header's icon row's drag, turned on its side: a few px before it lifts,
-// the rows it passes step aside on the spring, Escape lets go). The grip's ↑/↓ moves a row by one. The first row
-// that is on and available is where a new page starts, and says so. Whatever changes the order, each row glides
-// from where it was drawn (FLIP), so nothing jumps. The order and the switches are part of the dialog's draft and
-// saved with the rest of the form; the server applies them without a restart. Each row's Check again asks that
-// harness at once (its version, whether it can start) and is not part of the draft: it saves nothing. A built-in
+// the rows it passes step aside on the spring, Escape lets go). The grip's ↑/↓ moves a row by one. A pointer
+// drop glides each surviving row for 180 ms (FLIP); keyboard and assistive reorders are immediate. The first row
+// that is on and available is where a new page starts, and says so. The order and the switches are part of the
+// dialog's draft and saved with the rest of the form; the server applies them without a restart. Each row's Check
+// again asks that
 // harness's row also opens its launch (command, arguments, environment) under it, on the unfurl spring; those are
 // part of the draft, and take effect after a restart.
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
@@ -81,31 +81,37 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck
   // screen: the render that brings a new order is the last moment the old boxes exist.
   const lastKey = useRef(key);
   const before = useRef<Map<string, number> | null>(null);
+  /** Only pointer-driven reorders glide. Keyboard and assistive input changes the order in place. */
+  const glideOrder = useRef(true);
   if (lastKey.current !== key) {
     before.current = new Map(rowsOf().map((row) => [row.dataset.harness ?? "", row.getBoundingClientRect().top]));
     lastKey.current = key;
   }
   const refocus = useRef<string | null>(null);
+
   useLayoutEffect(() => {
     const was = before.current;
     before.current = null;
     const focus = refocus.current;
     refocus.current = null;
     if (focus) list.current?.querySelector<HTMLElement>(`.agent-row[data-harness="${focus}"] .agent-grip`)?.focus();
-    if (!was || motionOff()) return;
+    if (!was || motionOff() || !glideOrder.current) return;
+    const lead = getComputedStyle(list.current ?? document.documentElement).getPropertyValue("--dur-lead").trim() || "180ms";
+    const duration = Number.parseFloat(lead) * (lead.endsWith("ms") ? 1 : 1000);
     for (const row of rowsOf()) {
       const from = was.get(row.dataset.harness ?? "");
       if (from === undefined) continue;
       const dy = Math.round(from - row.getBoundingClientRect().top);
       if (dy === 0) continue;
       const easing = getComputedStyle(row).getPropertyValue("--spring").trim() || "ease-out";
-      row.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 380, easing, id: "agent-row-glide" });
+      row.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration, easing, id: "agent-row-glide" });
     }
   }, [key]);
 
   // The drag's geometry is the header row's, with each row's top and height standing in for left and width.
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>, from: number) => {
     if (disabled || e.button !== 0) return;
+    glideOrder.current = true;
     const rects = rowsOf().map((row) => {
       const r = row.getBoundingClientRect();
       return { left: r.top, width: r.height };
@@ -127,6 +133,7 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
     press.current = null;
+    glideOrder.current = p.started;
     if (!p.started) return;
     const to = drag?.to ?? p.from;
     setDrag(null);
@@ -134,6 +141,7 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck
   };
   const cancel = () => {
     press.current = null;
+    glideOrder.current = false;
     setDrag(null);
   };
   const onGripKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
@@ -144,6 +152,7 @@ export function AgentList({ harnesses, off, disabled, onOrder, onToggle, onCheck
       return;
     }
     const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : e.key === "Home" ? -i : e.key === "End" ? ids.length - 1 - i : 0;
+    glideOrder.current = false;
     if (step === 0 || disabled) return;
     e.preventDefault();
     const next = moveId(ids, i, i + step);

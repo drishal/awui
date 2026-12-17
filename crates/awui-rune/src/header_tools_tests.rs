@@ -81,7 +81,10 @@ fn a_drag_commits_the_new_order_saves_it_per_device_and_keeps_hidden_slots() {
     let drop_term = centre(presented(&rt, "head-tool-terminal")).0;
     let drop_doc = centre(presented(&rt, "head-tool-document")).0;
     rt.pointer_up(x - 44.0, y);
-    rt.frame(1.0 / 60.0);
+    // The runtime stamps input on the frame clock, so the release itself is visible after one short hold.
+    for _ in 0..2 {
+        rt.frame(1.0 / 60.0);
+    }
     assert!((centre(presented(&rt, "head-tool-terminal")).0 - drop_term).abs() < 1.5, "the lifted icon does not jump on release");
     assert!((centre(presented(&rt, "head-tool-document")).0 - drop_doc).abs() < 1.5, "the stepped-aside icon does not jump on release");
     settle(&mut rt, 24);
@@ -103,7 +106,9 @@ fn a_drag_commits_the_new_order_saves_it_per_device_and_keeps_hidden_slots() {
     let mut rt = rebuilt;
     rt.focus_by_role("button", "Terminal");
     rt.key(KeyEvent { key: Key::Right, mods: Mods { alt: true, shift: true, ..Default::default() } });
-    settle(&mut rt, 36);
+    rt.frame(1.0 / 60.0);
+    let keyed_layout = rect(&rt, "head-tool-document");
+    assert!((presented(&rt, "head-tool-document")[0] - keyed_layout[0]).abs() < 0.01, "a keyboard reorder is already at its new slot");
     assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::Value::Null, "returning to the default clears the stored order");
     let after_doc = rect(&rt, "head-tool-document");
     let after_term = rect(&rt, "head-tool-terminal");
