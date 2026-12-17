@@ -591,6 +591,25 @@ pub fn icon_button(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color:
     crate::ripple::on(control, &key, 8.0, t.text, 0.14)
 }
 
+pub fn icon_button_sized(key: impl rune::IntoMemoKey, path: Glyph, label: &str, color: Color, t: &Theme, size: f32, glyph_size: f32) -> El {
+    use rune::IntoMemoKey as _;
+    let key: String = key.memo_key_str().to_string();
+    let control = el()
+        .key(key.clone())
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(size, size)
+        .radius(8.0)
+        .hover(t.hover())
+        // `.icon-btn:active`: it gives to `--pill-press` on `--spring-press` and comes back on `--spring`.
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+        .center()
+        .child(icon("glyph", path, glyph_size, color));
+    crate::ripple::on(control, &key, 8.0, t.text, 0.14)
+}
+
 /// The web's glass rim (`--glass-rim`): a 1 px inset specular along the top and leading edge, sharing the
 /// surface radius so the step reads as glass rather than a flat card.
 pub(crate) fn glass_rim(mut e: El, t: &Theme) -> El {
