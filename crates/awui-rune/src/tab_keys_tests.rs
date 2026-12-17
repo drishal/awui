@@ -100,10 +100,14 @@ fn alt_shift_arrows_reorder_and_keep_focus_and_the_shown_tab() {
     rt.focus_by_role("tab", "fake:a");
     settle(&mut rt, 3);
     chord(&mut rt, Key::Right, Mods { alt: true, shift: true, ..Default::default() });
+    rt.frame(1.0 / 60.0);
     assert_eq!(order(&rt), ["fake:b", "fake:a", "fake:c"], "a moved right inside its group");
     assert_eq!(shown(&rt), "fake:a", "the shown tab stays shown (it is a, now second)");
     assert_eq!(rt.state.active_tab, 1);
     assert_eq!(focused_key(&rt).as_deref(), Some("tab-1"), "focus stays on the moved tab");
+    let presented = rt.presented("tab-1").expect("the moved tab is painted").0;
+    let final_rect = rt.elements().iter().find(|e| e.key.as_deref() == Some("tab-1")).expect("moved tab layout").rect;
+    assert!((presented[0] - final_rect[0]).abs() < 0.01, "a keyboard reorder is already at its new slot: {presented:?} vs {final_rect:?}");
     let saved: Vec<String> = rt.state.prefs.value("tabs")["tabs"].as_array().unwrap().iter().map(|t| t["sessionId"].as_str().unwrap_or_default().to_string()).collect();
     assert_eq!(saved, ["fake:b", "fake:a", "fake:c"], "the keyboard move saves per device");
     chord(&mut rt, Key::Left, Mods { alt: true, shift: true, ..Default::default() });

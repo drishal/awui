@@ -1,8 +1,8 @@
 // The chat header's icon row, in the person's order (header-order.ts). An icon drags sideways to a new place, as a
 // tab does in the strip: a few px of movement before it lifts, so a click is still a click; the lifted icon follows
 // the pointer and the ones it passes step aside on the spring; Escape lets go without moving it. Alt+Shift+←/→ moves
-// the focused icon by one. Whatever changes the order (a drop, a key, the palette's reset), each icon glides from
-// where it was drawn to its new place (FLIP on the Web Animations API), so nothing jumps.
+// the focused icon by one. A pointer drop glides each surviving icon from where it was drawn to its new place
+// for 180 ms (FLIP); keyboard and assistive reorders are immediate, as are reduced-motion drops.
 // Each icon sits in a `.head-tool` slot that carries the drag's transform; the button inside keeps its own press
 // scale. An icon the stylesheet hides (a narrow window folds the project tools into the chat menu) has no box, so it
 // takes no part in a drag and keeps its place in the stored order.
@@ -50,6 +50,8 @@ export function HeaderTools({ order, items, onMove }: Props) {
   // icons glides; an icon appearing or leaving (the chat beside opening) is not a move.
   const lastKey = useRef(key);
   const before = useRef<Map<string, number> | null>(null);
+  /** Only pointer-driven reorders glide. Keyboard and assistive input changes the order in place. */
+  const glideOrder = useRef(true);
   if (lastKey.current !== key) {
     const was = new Set(lastKey.current.split(" "));
     const sameSet = was.size === shownIds.length && shownIds.every((id) => was.has(id));
@@ -65,19 +67,22 @@ export function HeaderTools({ order, items, onMove }: Props) {
     const focus = refocus.current;
     refocus.current = null;
     if (focus) row.current?.querySelector<HTMLElement>(`.head-tool[data-tool="${focus}"] button`)?.focus();
-    if (!was || motionOff()) return;
+    if (!was || motionOff() || !glideOrder.current) return;
+    const lead = getComputedStyle(row.current ?? document.documentElement).getPropertyValue("--dur-lead").trim() || "180ms";
+    const duration = Number.parseFloat(lead) * (lead.endsWith("ms") ? 1 : 1000);
     for (const slot of slotsOf(row.current)) {
       const from = was.get(slot.dataset.tool ?? "");
       if (from === undefined) continue;
       const dx = Math.round(from - slot.getBoundingClientRect().left);
       if (dx === 0) continue;
       const easing = getComputedStyle(slot).getPropertyValue("--spring").trim() || "ease-out";
-      slot.animate([{ transform: `translateX(${dx}px)` }, { transform: "none" }], { duration: 380, easing, id: "header-tool-glide" });
+      slot.animate([{ transform: `translateX(${dx}px)` }, { transform: "none" }], { duration, easing, id: "header-tool-glide" });
     }
   }, [key]);
 
   const cancel = () => {
     press.current = null;
+    glideOrder.current = false;
     setDrag(null);
   };
 
@@ -137,6 +142,7 @@ export function HeaderTools({ order, items, onMove }: Props) {
     e.preventDefault();
     e.stopPropagation();
     const shown = slots.map((s) => s.dataset.tool as HeaderTool);
+    glideOrder.current = false;
     const to = from + (e.key === "ArrowRight" ? 1 : -1);
     if (to < 0 || to >= shown.length) return;
     refocus.current = shown[from] ?? null;
