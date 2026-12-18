@@ -146,7 +146,11 @@ fn searching_picks_a_document_and_the_reader_renders_it_with_its_outline() {
     wait(&mut rt, "the guide read", |s| doc_view(s) && doc_path(s).as_deref() == Some("docs/guide.md"));
     rt.frame(0.0);
     let elements = rt.elements();
-    assert_eq!(by_key(&elements, "document-title").text.as_deref(), Some("docs/guide.md"));
+    assert_eq!(by_key(&elements,"document-title").text.as_deref(), Some("docs/guide.md"));
+    let copy = by_key(&elements, "text-document-copy-path");
+    let mention = by_key(&elements, "document-mention");
+    assert_eq!((copy.radius, mention.radius), (8.0, 8.0), "web text actions are not round pills");
+    assert_eq!(by_key(&elements, "document-toggle-icon").key.as_deref(), Some("document-toggle-icon"), "the file icon belongs beside Preview/Source");
     assert!(by_key(&elements, "document-meta-kind").text.as_deref().is_some_and(|t| t.starts_with("Markdown ")), "the meta kind: {:?}", by_key(&elements, "document-meta-kind").text);
     for (i, heading) in ["Viewing guide", "Install", "Usage", "Keyboard"].iter().enumerate() {
         assert_eq!(by_key(&elements, &format!("document-outline-{i}")).label.as_deref(), Some(*heading));
