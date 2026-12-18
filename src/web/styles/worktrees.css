@@ -25,9 +25,10 @@
 .race-mode { display: flex; flex-wrap: wrap; gap: 6px 16px; border: 0; margin: 0 0 12px; padding: 0; }
 .race-mode legend { width: 100%; margin-bottom: 6px; color: var(--text-2); font-size: 13px; }
 .race-members { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
-.race-member { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--hairline); border-radius: 10px; }
+.race-member { display: grid; gap: 6px; min-width: 0; padding: 10px; border: 1px solid var(--hairline); border-radius: 10px; }
 .race-member.is-winner { border-color: var(--accent); }
-.race-member-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.race-member-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.race-member-head > .muted.race-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .race-status, .race-counts { color: var(--text-2); font-size: 12px; }
 .race-breakdown { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; cursor: help; }
 .race-winner { color: var(--accent); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; }

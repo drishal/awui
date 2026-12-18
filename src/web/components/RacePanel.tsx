@@ -139,7 +139,7 @@ export function RacePanel({
               <li className={`race-member${member.winner ? " is-winner" : ""}`} key={member.chatId}>
                 <div className="race-member-head">
                   <strong>{nameOf(member.harnessId)}</strong>
-                  {member.model ? <span className="muted">{member.model}</span> : null}
+                  {member.model ? <span className="muted race-model">{member.model}</span> : null}
                   <span className="race-status">{STATUS_WORD[member.status]}</span>
                   {member.winner ? <span className="race-winner">Winner</span> : null}
                   <span className="race-counts" title="Lines added and removed against the fork point">

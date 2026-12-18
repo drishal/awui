@@ -69,7 +69,7 @@ export async function startFixture(port: number): Promise<() => Promise<void>> {
       // Never pick up the developer's own config.yml (host, login, theme).
       AWUI_CONFIG_DIR: "",
       PORT: String(port),
-      AWUI_HARNESSES: "fake,fake-b,opencode",
+      AWUI_HARNESSES: process.env.AWUI_OVERFLOW_FIXTURE === "1" ? "fake-overflow,fake-overflow-b,opencode" : "fake,fake-b,opencode",
       AWUI_FAKE_DELAY_MS: "30",
       OPENCODE_BIN: path.join(import.meta.dirname, "..", "fixtures", "fake-opencode.mjs"),
       FAKE_OPENCODE_STATE: process.env.AWUI_OPENCODE_STATE ?? path.join(base, "opencode-state.json"),

@@ -134,8 +134,13 @@
 }
 
 .model-current strong {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
   color: var(--text-2);
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .model-list-action {
@@ -173,6 +178,7 @@
   z-index: 1;
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   padding: 9px 8px 4px;
   background: var(--card);
   font-size: var(--label-size);
@@ -180,6 +186,17 @@
   letter-spacing: var(--label-tracking);
   text-transform: uppercase;
   color: var(--muted-text);
+}
+
+.model-group-head > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-group-head > span:last-child {
+  flex: none;
 }
 
 .model-option {
@@ -244,6 +261,7 @@
 /* The model's reasoning ceiling ("up to high"): quiet grey text, not a pill in the effort hue. In the
    thinking colour it read as the level in force, which is the composer's own "· Low" beside it. */
 .model-tag {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -550,6 +568,7 @@
 }
 .model-empty {
   padding: 18px 10px;
+  overflow-wrap: anywhere;
   text-align: center;
   color: var(--muted-text);
   font-size: 13px;
