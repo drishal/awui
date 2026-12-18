@@ -4496,15 +4496,19 @@ fn scene_evidence_context(s: &mut State) {
         // The Git row comes from the evidence fixture's actual server read, not from a
         // second fake GitHub panel fixture or a suppressed recorded-chat poll.
         s.git_ui.reading = Some(crate::git_panel_ui::recorded_reading(&serde_json::from_str(&record).expect("the saved git response")));
+        s.git_ui.chat_id = s.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
     }
     s.ctx_open = true;
     s.ctx_pinned = false;
     if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some() { s.status_place = if std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() { awui_api::StatusPlace::Composer } else { awui_api::StatusPlace::Panel }; }
-    if std::env::var_os("AWUI_EVIDENCE_BASE16").is_some() {
-        let raw = std::fs::read_to_string(dir.join("base16-theme.json")).expect("the server's actual Base16 theme tokens");
+    if std::env::args().any(|a| a == "--base16") {
+        let raw = std::fs::read_to_string(dir.join("base16-theme.json")).expect("the server's actual Base16 tokens");
         let scheme: awui_client::ServerTheme = serde_json::from_str(&raw).expect("the shared computed theme payload");
+        // A Base16 stack may also specify a light polarity; do not overwrite that with --light.
+        if scheme.polarity.as_deref() != Some("light") { s.appearance.theme = Some(awui_client::ThemeChoice::Base16); }
         s.theme = s.theme.clone().with_server(&scheme);
         s.appearance.server_theme = scheme;
+        s.settings.light = false;
     }
     if std::env::args().any(|a| a == "--light") { s.set_scheme(true); }
     s.kit = kit_for(&s.theme);
