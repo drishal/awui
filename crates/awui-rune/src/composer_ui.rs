@@ -312,7 +312,19 @@ pub fn status_in_panel(s: &State) -> bool {
 
 /// What the stack counts while it sits in the panel, so the panel's button can show it (nothing hides a waiting queue).
 pub fn panel_status_count(s: &State) -> usize {
-    if status_in_panel(s) { status_count(s).unwrap_or(0) } else { 0 }
+    if status_in_panel(s) { status_news(s) } else { 0 }
+}
+
+/// The count while the panel does not draw the stack (`ContextButton.tsx`):
+/// `StatusStack.news`, which leaves out the work recap, and no badge while its slot is showing.
+pub fn hidden_status_news(s: &State) -> usize {
+    if !status_in_panel(s) || s.ctx_open { return 0; }
+    status_news(s)
+}
+
+/// `StatusStack.tsx`'s `news`: everything but the newest turn's recap, which is evidence rather than news.
+fn status_news(s: &State) -> usize {
+    status_count(s).unwrap_or(0) - usize::from(s.recap().is_some())
 }
 
 /// The stack as the context panel's slot draws it (the same cards, so the queue's edits and the recap's fold still work).
@@ -320,9 +332,10 @@ pub fn panel_stack(s: &State) -> Option<El> {
     if status_in_panel(s) { status_stack(s) } else { None }
 }
 
-/// How many things the stack holds (queued prompts, todos, the recap), or `None` when it has nothing to show or hide.
+/// How many things the stack holds (`StatusStack.tsx`'s count): queued prompts, one group per
+/// backgrounded/running job or notice, todos, chain steps and delegated work, then the work recap.
 fn status_count(s: &State) -> Option<usize> {
-    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!shown_background(s).is_empty()) + usize::from(crate::git_panel_ui::harness_notice(s).is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + usize::from(!crate::chain_ui::steps(s).is_empty());
+    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!shown_background(s).is_empty()) + usize::from(crate::git_panel_ui::harness_notice(s).is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + crate::chain_ui::steps(s).len() + usize::from(s.work.section("tasks").is_some());
     (n > 0).then_some(n)
 }
 
