@@ -60,7 +60,7 @@ import { effectiveFollowupMode } from "../../shared/followup-mode.js";
 import { Dot, dotted } from "./Dot.js";
 
 /** What glides when the phone's card folds or opens: the box, the + and the right-hand buttons. */
-const MORPH_PARTS = [".composer-input", ".composer-attach", ".composer-actions"] as const;
+const MORPH_PARTS = [".composer-input", ".composer-images", ".composer-attach", ".composer-actions"] as const;
 
 /** The prompt box's drag limits: a line, or most of a screen. */
 const MIN_PROMPT_H = 26;
@@ -1142,50 +1142,6 @@ export function Composer({
               ))}
             </ul>
           ) : null}
-          {images.length > 0 ? (
-            <ul className="composer-images" aria-label="Attached images">
-              {images.map((image, i) => {
-                const size = imageSize(image);
-                return (
-                  <li key={image.id} className="composer-image">
-                    <button
-                      type="button"
-                      className="composer-image-open"
-                      aria-label={`View image #${i + 1}`}
-                      title={`Image #${i + 1}${size ? ` · ${size}` : ""}`}
-                      ref={(el) => {
-                        if (el) thumbs.current.set(i, el);
-                        else thumbs.current.delete(i);
-                      }}
-                      onClick={() => setViewing(i)}
-                    >
-                      <img src={dataUrl(image)} alt={`Attached image #${i + 1}`} />
-                    </button>
-                    <span className="image-label" aria-hidden="true">
-                      <strong>#{i + 1}</strong>
-                      {size ? <span>{size}</span> : null}
-                    </span>
-                    <button
-                      type="button"
-                      className="composer-image-remove"
-                      aria-label={`Remove image #${i + 1}`}
-                      onClick={() => {
-                        const ref = imageRefs.find(r => r.id === image.id);
-                        if (ref) {
-                          const updated = removeImageRefAt(text, imageRefs, ref.start);
-                          setText(updated.text);
-                          setImageRefs(updated.refs);
-                        } else setImageRefs(current => current.filter(r => r.id !== image.id));
-                        setImages((current) => current.filter((x) => x.id !== image.id));
-                      }}
-                    >
-                      <IconX size={11} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
           {imageError || blind ? (
             <p className="composer-note" role="status">
               {imageError ?? `${model?.name ?? "This model"} does not take image input; switch to a vision model before sending.`}
@@ -1344,6 +1300,50 @@ export function Composer({
             aria-activedescendant={menuOpen && menuItems.length > 0 ? `${menuId}-${menuIndex}` : undefined}
             enterKeyHint={coarsePointer() ? "enter" : "send"}
           />
+          {images.length > 0 ? (
+            <ul className="composer-images" aria-label="Attached images">
+              {images.map((image, i) => {
+                const size = imageSize(image);
+                return (
+                  <li key={image.id} className="composer-image">
+                    <button
+                      type="button"
+                      className="composer-image-open"
+                      aria-label={`View image #${i + 1}`}
+                      title={`Image #${i + 1}${size ? ` · ${size}` : ""}`}
+                      ref={(el) => {
+                        if (el) thumbs.current.set(i, el);
+                        else thumbs.current.delete(i);
+                      }}
+                      onClick={() => setViewing(i)}
+                    >
+                      <img src={dataUrl(image)} alt={`Attached image #${i + 1}`} />
+                    </button>
+                    <span className="image-label" aria-hidden="true">
+                      <strong>#{i + 1}</strong>
+                      {size ? <span>{size}</span> : null}
+                    </span>
+                    <button
+                      type="button"
+                      className="composer-image-remove"
+                      aria-label={`Remove image #${i + 1}`}
+                      onClick={() => {
+                        const ref = imageRefs.find(r => r.id === image.id);
+                        if (ref) {
+                          const updated = removeImageRefAt(text, imageRefs, ref.start);
+                          setText(updated.text);
+                          setImageRefs(updated.refs);
+                        } else setImageRefs(current => current.filter(r => r.id !== image.id));
+                        setImages((current) => current.filter((x) => x.id !== image.id));
+                      }}
+                    >
+                      <IconX size={11} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
           <div className="composer-bar">
             <button
               type="button"
