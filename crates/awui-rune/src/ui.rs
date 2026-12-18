@@ -49,6 +49,10 @@ pub(crate) fn narrow() -> bool {
     NARROW.with(std::cell::Cell::get)
 }
 
+pub(crate) fn context_sheet_visible(s: &State) -> bool {
+    narrow() && s.ctx_open && !s.side.open && s.file_open.is_none()
+}
+
 pub(crate) fn set_narrow(value: bool) {
     NARROW.with(|flag| flag.set(value));
 }
@@ -305,7 +309,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     }
     if narrow {
         frame = frame.child(sidebar_sheet(s, shown, window_w));
-        if s.ctx_open && !s.side.open && s.file_open.is_none() {
+        if context_sheet_visible(s) {
             frame = frame.child(crate::context_ui::sheet(s, window_w));
         }
     }

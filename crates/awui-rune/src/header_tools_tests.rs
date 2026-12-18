@@ -453,3 +453,22 @@ fn showing_a_suspended_pin_floats_over_the_existing_terminal() {
     assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("context-float-panel")));
     assert_eq!(rt.find_all_by_role("button", "Close terminal").len(), 1);
 }
+
+#[test]
+fn phone_status_badge_returns_when_work_hides_an_unpinned_sheet() {
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "badge", serde_json::from_str(include_str!("../tests/fixtures/status-queue.json")).unwrap()));
+    s.apply_session();
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.ctx_open = true;
+    s.ctx_pinned = false;
+    let mut rt = runtime(s, 390.0, 844.0);
+    assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 0);
+    rt.update(|s, _| s.side.open = true);
+    assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 2);
+    rt.update(|s, _| {
+        s.side.open = false;
+        s.file_open = Some(FileOpen::File(code_ui::FilePane::pending("Open a file")));
+    });
+    assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 2);
+}

@@ -318,9 +318,9 @@ pub fn panel_status_count(s: &State) -> usize {
 /// The count while the panel does not draw the stack (`ContextButton.tsx`):
 /// `StatusStack.news`, which leaves out the work recap, and no badge while its slot is showing.
 pub fn hidden_status_news(s: &State) -> usize {
-    let narrow = crate::ui::narrow();
-    if !status_in_panel(s) || s.ctx_open && !(s.ctx_pinned && !s.ctx_peek && (s.file_open.is_some() || s.side.open))
-        || narrow && s.ctx_open && !(s.room_ui.members_open || s.side.open || s.file_open.is_some()) { return 0; }
+    if !status_in_panel(s) || crate::header_tools::context_active(s) || crate::ui::context_sheet_visible(s) {
+        return 0;
+    }
     status_news(s)
 }
 

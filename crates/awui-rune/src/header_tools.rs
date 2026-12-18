@@ -127,7 +127,7 @@ pub(crate) fn context_suspended(s: &State) -> bool {
 }
 
 /// Desktop-only `is-on`: on a phone the button keeps `wide=false`, even with its sheet open.
-fn context_active(s: &State) -> bool {
+pub(crate) fn context_active(s: &State) -> bool {
     !crate::ui::narrow() && s.ctx_open && !context_suspended(s)
 }
 
