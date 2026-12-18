@@ -1199,8 +1199,15 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     if let Some(note) = crate::stash_ui::note_line(s) {
         card = card.child(note);
     }
-    card = card.on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| s.composer_focus = within);
-    crate::ui::composer_surface(crate::ui::glass_rim(card, t), t, focused)
+    // The focus pulse (composer_pulse.rs): focus entering the card from outside arms the ring's
+    // expand-and-settle at the State clock (the poll hook has already advanced it this frame); focus
+    // returning from a menu the composer opened stays inside the card, so the callback fires with
+    // `within == true` only on a real outside gain and a real outside leave.
+    card = card.on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| {
+        s.composer_focus = within;
+        if within { crate::composer_pulse::arm(crate::composer_pulse::COMPOSER, s.now); }
+    });
+    crate::ui::composer_surface(crate::ui::glass_rim(card, t), t, focused, crate::composer_pulse::COMPOSER)
 }
 
 /// How much of the composer's bar fits at a chat-column width, from the measured sizes of its parts (the chip group is about
