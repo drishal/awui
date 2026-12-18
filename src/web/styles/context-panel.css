@@ -277,7 +277,7 @@
   min-height: calc(32px - 2px);
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
+  padding: 4px 8px;
   border: 0;
   /* One pixel inside the card's own --r-lg, so the global focus ring (2px outside the button) follows the
      card's curve instead of being tighter than it at the corners. */
@@ -292,6 +292,8 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
   color: inherit;
   /* A group's name is a sentence, not a stencil: 13px 600, sentence case, no tracking — the strip header's
      recipe, which the panel's own name above the cards now shares. Three groups of broadcast capitals above
@@ -299,7 +301,7 @@
   font-size: 13px;
   font-weight: 600;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 /* An open header is the top of its card: it takes the card's top corners only (the body's hairline is its own
    bottom edge), one pixel inside the radius so the focus ring follows the card instead of crossing its edge. */
@@ -356,7 +358,15 @@
 /* The status is shorter than the button beside it: nudge it down to share the first text line. */
 .context-row-aside .context-status { margin-top: 4px; }
 .context-row-aside :is(.context-row-button, .confirm-button) { flex-shrink: 0; }
-.context-row-meta { overflow: hidden; color: var(--muted-text); font-size: 11.5px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.context-row-meta {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  color: var(--muted-text);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
 .context-row-note { color: var(--muted-text); font-size: 11px; line-height: 1.35; }
 .context-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted-text); font-size: 11px; white-space: nowrap; }
 .context-status-dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
