@@ -323,3 +323,68 @@ fn document_terminal_context_and_split_all_take_the_active_box() {
         assert_eq!(boxed, expected, "the work pane and any Context/split panes are the only active tools");
     }
 }
+
+#[test]
+fn context_badge_counts_hidden_status_news_and_matches_the_web_badge() {
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "badge", serde_json::from_str(include_str!("../tests/fixtures/status-queue.json")).expect("the recorded two-message queue")));
+    s.apply_session();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
+    let rt = runtime(s, 1280.0, 900.0);
+    let elements = rt.elements();
+    let button = elements.iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("the context button");
+    assert_eq!(button.label.as_deref(), Some("Active work, 2 in status"), "the web adds the hidden status count to its accessible name");
+    let badge = elements.iter().find(|el| el.key.as_deref() == Some("head-badge")).expect("two queued prompts count, not just an accent glyph");
+    assert_eq!(badge.fill, rt.state.theme.accent);
+    assert_eq!(badge.radius, 7.0);
+    assert_eq!(badge.rect, [button.rect[0] + 17.0, button.rect[1] + 2.0, 14.0, 14.0], "the one-digit badge's web bounds: right 1, top 2");
+    assert!(badge.inert, "the web badge has pointer-events: none");
+    let text = elements.iter().find(|el| el.parent.is_some_and(|index| elements[index].key.as_deref() == Some("head-badge")) && el.text.as_deref() == Some("2")).expect("the badge's actual count");
+    assert_eq!(text.text_color, Some(rt.state.theme.accent_fg));
+    let style = text.text_style.as_ref().expect("badge font measurements");
+    assert_eq!((style.size, style.weight, style.line_height), (9.5, 600.0, 14.0));
+    assert!(runtime(chat_state(prefs::Prefs::memory(), true), 1280.0, 900.0).elements().iter().all(|el| el.key.as_deref() != Some("head-badge")), "no news means no badge");
+}
+
+#[test]
+fn badge_caps_at_nine_plus_and_disappears_when_the_stack_is_visible() {
+    let mut record = serde_json::json!({
+        "chatId": "badge-cap", "harnessId": "fake", "status": "running", "title": "Badge cap", "items": [], "pending": [], "capabilities": {},
+        "workspace": {"id": "ws", "name": "Demo", "path": "/ws"},
+        "queue": {"steering": [], "followUp": (0..10).map(|i| format!("later {i}")).collect::<Vec<_>>()},
+    });
+    record["todos"] = serde_json::json!([]);
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "badge-cap", record));
+    s.apply_session();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/plain.json")));
+    s.queued = queue_ui::rows(&s.queue);
+    s.status_place = awui_api::StatusPlace::Panel;
+    let rt = runtime(s, 1280.0, 900.0);
+    let elements = rt.elements();
+    let badge = elements.iter().find(|el| el.key.as_deref() == Some("head-badge")).expect("capped count badge");
+    let button = rect(&rt, "head-tool-context");
+    let word = elements.iter().find(|el| el.parent.is_some_and(|index| elements[index].key.as_deref() == Some("head-badge"))).expect("the capped text");
+    assert_eq!(word.text.as_deref(), Some("9+"), "counts past nine use the web's cap");
+    assert_eq!(badge.rect[2] - word.rect[2], 6.0, "the measured text has 3px of padding on each side");
+    assert_eq!(badge.rect, [button[0] + 32.0 - 1.0 - badge.rect[2], button[1] + 2.0, badge.rect[2], 14.0], "the cap keeps its 1px right inset");
+}
+
+#[test]
+fn badge_disappears_when_the_stack_is_visible_and_excludes_the_recap() {
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.load_record(include_str!("../tests/fixtures/status-queue.json"));
+    assert!(s.recap().is_some(), "the recorded chat has a Work recap");
+    assert_eq!(crate::composer_ui::hidden_status_news(&s), 0, "the recorded work recap alone is not news");
+    let mut rt = runtime(s, 1280.0, 900.0);
+    assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("head-badge")), "only a recap gives no badge");
+    rt.frame(0.0);
+    rt.update(|s, _| s.ctx_open = true);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("head-badge")), "an open context slot clears the badge");
+    rt.update(|s, _| { s.ctx_open = false; s.status_place = awui_api::StatusPlace::Composer; });
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("head-badge")), "a stack above the composer needs no duplicate badge");
+}

@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use awui_view::header_order::{self, HeaderTool, ToolRect};
-use rune::{Anim, Color, Drag, El, KeyEvent, Phase, row};
+use rune::{Anim, Color, Drag, El, KeyEvent, Phase, TextStyle, row, text};
 
 use crate::{State, icons, theme, ui};
 
@@ -152,12 +152,13 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
     };
     let (label, glyph, ink) = look(s, tool);
     let on = is_on(s, tool);
+    let count = if matches!(tool, HeaderTool::Context) { crate::composer_ui::hidden_status_news(s) } else { 0 };
     let press = action(tool);
     let id = format!("head-tool-{}", name(tool));
     let mut slot = row()
         .key(id.clone())
         .role("button")
-        .label(label)
+        .label(if count > 0 { format!("{label}, {count} in status") } else { label.to_string() })
         .focusable(true)
         .size(TOOL_SIZE, TOOL_SIZE)
         .radius(8.0)
@@ -178,6 +179,24 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
         slot = slot.scale(1.06).shadow(6.0, 16.0, t.bg.alpha(0.55)).paint_order(2);
     }
     slot = slot.child(ui::icon("glyph", glyph, 16.0, ink));
+    if count > 0 {
+        // The web's `.head-badge`: accent on the top-right, outside the hit target (its span has
+        // `pointer-events: none`). `pin(right: 1)` preserves that right edge for the `9+` cap.
+        let word = if count > 9 { "9+".to_string() } else { count.to_string() };
+        slot = slot.child(
+            row()
+                .key("head-badge")
+                .pin(None, Some(2.0), Some(1.0), None)
+                .min_w(14.0)
+                .h(14.0)
+                .px(3.0)
+                .radius(7.0)
+                .fill(t.accent)
+                .center()
+                .inert()
+                .child(text(word).font(TextStyle::new(9.5, 600.0).lh(14.0)).color(t.accent_fg).font_features([(*b"tnum", 1)])),
+        );
+    }
     if shown.len() > 1 {
         let items: Arc<[HeaderTool]> = Arc::from(shown.to_vec());
         let start_rects = rects.clone();
