@@ -1002,6 +1002,9 @@ pub(crate) fn panel(s: &State, layer: &mut Vec<El>) -> El {
         Some(crate::FileOpen::Document(_)) => crate::document_ui::panel(s, width),
         _ => file_panel(s, width, layer),
     }
+    .offset(0.0, crate::ui::HEADER_H)
+    // The shared header-height is the work slot's occupied top: reserve no second available-height calculation.
+    .h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H)
 }
 
 fn head(t: &Theme, title: &str, file: bool) -> El {

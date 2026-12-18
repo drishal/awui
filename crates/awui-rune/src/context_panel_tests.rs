@@ -43,6 +43,7 @@ fn panel(mut s: State) -> Runtime<State> {
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
+    rt.frame(0.0);
     rt
 }
 
@@ -65,19 +66,33 @@ fn sync(rt: &mut Runtime<State>) {
 
 #[test]
 fn phone_context_is_a_bottom_sheet_and_pinned_context_keeps_the_full_frame() {
-    let mut s = state_with(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")));
+    let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json"));
+    let mut s = state_with(record);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "float", serde_json::from_str(record).unwrap()));
+    s.ctx_open = true;
     s.ctx_pinned = true;
     let mut rt = panel(s);
     let floating_elements = rt.elements();
-    let dock = by_key(&floating_elements, "context-dock");
-    assert_eq!(dock.rect[1], crate::ui::HEADER_H + crate::ui::TAB_H + 12.0);
-    assert_eq!(dock.rect[3], 1000.0 - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0, "a dock stays full height below chat tabs");
+    assert!(rt.state.ctx_open, "the requested floating Context owns its overlay");
+    let dock = by_key(&floating_elements, if rt.state.ctx_pinned { "context-dock" } else { "context-float-panel" });
+    assert_eq!(dock.rect[1], crate::ui::HEADER_H + 12.0, "the header ends before the dock's 12px inset");
+    assert_eq!(dock.rect[3], 1000.0 - (crate::ui::HEADER_H + crate::ui::TAB_H) - 24.0, "a real tab reserves its 37px before the dock's measured work area");
+    let head_box = by_key(&floating_elements, "context-head");
+    assert_eq!(head_box.rect[3], 44.0, "the web's 44px border-box panel header");
+    let active = floating_elements.iter().find(|e| e.text.as_deref() == Some("Active work")).expect("one-line panel title");
+    let style = active.text_style.as_ref().expect("panel font");
+    assert_eq!((style.size, style.weight, style.line_height), (13.0, 600.0, 19.5), "the measured web panel-heading type");
+    assert_eq!(active.rect[0], head_box.rect[0] + 12.0, "the web frame's outer border centres the header's own 12px inset");
     let head = by_key(&floating_elements, "ctx-questions-head");
     assert_eq!(head.rect[3], 30.0, "web has one 13px heading line with 6px padding and a 1px rule: {:?}", head.rect);
-    let title = floating_elements.iter().find(|e| e.text.as_deref() == Some("Questions and permissions")).expect("the section title");
+    let title = floating_elements.iter().find(|e| e.text.as_deref() == Some("Questions and permissions")).unwrap_or_else(|| panic!("missing Questions heading: {:?}", rt.state.ctx_open));
     assert!(title.rect[2] > 164.0, "no fixed title width cap forces a second line: {:?}", title.rect);
-    assert!((title.rect[3] - 19.0).abs() < 0.01, "one Rune line matches web's 19.5px title box to baseline: {:?}", title.rect);
+    assert!((title.rect[3] - 19.5).abs() < 0.01, "one Rune title uses web's measured line box: {:?}", title.rect);
     assert!(title.rect[0] >= head.rect[0] + 8.0, "the heading keeps the card inset");
+    let inner = by_key(&floating_elements, "context-scroller");
+    assert_eq!(inner.rect[1], dock.rect[1] + 44.0, "the scroller starts below the 44px header");
+    let cards = by_key(&floating_elements, "ctx-questions");
+    assert_eq!(cards.rect[0], dock.rect[0] + 12.0, "scroller carries its 12px card inset from the web border-box");
     rt.set_viewport((390.0, 844.0), 1.0);
     rt.frame(0.0);
     rt.frame(0.0);

@@ -4479,6 +4479,7 @@ fn scene_evidence_context(s: &mut State) {
     } else { None };
     let record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
     let value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
+    // A recorded peek keeps the web's global status placement on ordinary scenes.
     let workspace_id = value["workspace"]["id"].as_str().unwrap_or("alpha").to_string();
     s.tabs = vec![value["title"].as_str().unwrap_or_default().to_owned()];
     s.active_tab = 0;
@@ -4486,6 +4487,13 @@ fn scene_evidence_context(s: &mut State) {
     // Poll skips a recorded fixture's inert SSE source, so web's saved connected state stays.
     if let Some(session) = s.session.as_mut() { session.live = true; }
     s.apply_session();
+    // Web opened the rail before reloading this fixture. Capture then restore the same live memento.
+    s.capture_tab_session();
+    if std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() { s.status_place = awui_api::StatusPlace::Composer; }
+    if let Some(native) = s.session.as_ref().map(tab_state::canonical) {
+        if status_mode && s.prefs.tab_scroll(&native).is_none() { s.prefs.set_tab_scroll(&native, Some(240.0)); }
+        s.restore_tab_mementos(&native);
+    }
     if let Ok(record) = std::fs::read_to_string(dir.join("git-fixture.json")) {
         // The Git row comes from the evidence fixture's actual server read, not from a
         // second fake GitHub panel fixture or a suppressed recorded-chat poll.
@@ -4531,7 +4539,10 @@ fn scene_evidence_context(s: &mut State) {
     } else {
         s.file_open = None;
     }
-    s.ctx_open = !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() && phase != "github";
+    // A transient peek hides the web's rail contents without removing its 40px allocation.
+    // Do not suppress it for proof: doing so falsely widens the composer against the reference.
+    if std::env::var_os("AWUI_EVIDENCE_FLOAT_HOST").is_some() { s.ctx_open = false; }
+    s.ctx_open = s.ctx_open && phase != "github" && !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some();
     s.ctx_peek = true;
     if phase == "pinned" {
         s.file_open = None;

@@ -391,10 +391,16 @@ fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
 }
 
 /// How many cells fit the pane: its inner width less the padding, and the window's height less the head.
+/// How many cells fit the work slot: its outer width, and the window's height minus the occupied header.
 pub fn cells_for(pane_width: f32, window_height: f32) -> (u16, u16) {
+    cells_for_slot(pane_width, window_height - crate::ui::HEADER_H)
+}
+
+/// The same fitter against an explicitly measured work slot, without a window-relative guess.
+fn cells_for_slot(pane_width: f32, slot_height: f32) -> (u16, u16) {
     let frame = if crate::ui::narrow() { 0.0 } else { 24.0 };
     let cols = ((pane_width - frame - 2.0 * PAD) / CELL_W).floor().max(10.0);
-    let rows = ((window_height - frame - HEAD_H - 2.0 * PAD) / CELL_H).floor().max(4.0);
+    let rows = ((slot_height - frame - HEAD_H - 2.0 * PAD) / CELL_H).floor().max(4.0);
     (cols.min(400.0) as u16, rows.min(120.0) as u16)
 }
 

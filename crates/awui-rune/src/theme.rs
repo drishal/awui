@@ -429,7 +429,8 @@ pub fn title() -> TextStyle {
     TextStyle::new(14.0, 600.0).lh(20.0)
 }
 pub fn heading() -> TextStyle {
-    TextStyle::new(13.0, 600.0).lh(19.0)
+    // Web context headings settle on a 19.5px line box.
+    TextStyle::new(13.0, 600.0).lh(19.5)
 }
 /// The Settings section's web `h3`: the 17 / 24 paper heading, below the dialog's own title.
 pub fn section_heading() -> TextStyle {
