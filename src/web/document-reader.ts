@@ -5,6 +5,17 @@ export type DocumentFormat = "markdown" | "text" | "json" | "table";
 export interface DocumentKind { supported: boolean; format: DocumentFormat; kind: string; }
 export interface DocumentHeading { level: number; text: string; line: number; }
 
+/** The heading leading the reader's top: last rendered heading already at or above the scroll mark.
+ *  Positions are the rendered block's own start offsets, never a guessed proportion of the source lines. */
+export function activeHeading(headings: readonly DocumentHeading[], positions: readonly number[], scrollMark: number): number {
+  let active = 0;
+  for (let index = 1; index < positions.length; index++) {
+    if ((positions[index] ?? Number.POSITIVE_INFINITY) > scrollMark) break;
+    active = index;
+  }
+  return Math.min(active, Math.max(0, headings.length - 1));
+}
+
 const FORMATS: Record<string, Omit<DocumentKind, "supported">> = {
   md: { format: "markdown", kind: "Markdown" }, markdown: { format: "markdown", kind: "Markdown" },
   txt: { format: "text", kind: "Plain text" }, text: { format: "text", kind: "Plain text" },

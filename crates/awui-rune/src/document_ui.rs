@@ -11,6 +11,16 @@ use crate::theme;
 use crate::ui::{icon, icon_button, icons};
 use crate::{FileOpen, State};
 
+
+/// Choose an outline from the measured heading nearest above the reader's start, not a click history.
+fn active_heading(doc: &DocumentState) -> Option<usize> {
+    let count = doc.headings().len();
+    if count == 0 { return None; }
+    let reader = rune::memo::window_layout("document-content-scroll").unwrap_or([0.0; 4]);
+    let segments = (0..count).map(|segment| rune::memo::window_layout_in("document-content-scroll", &format!("document-seg-{segment}")).map_or(f32::MAX, |rect| rect[1]));
+    Some(awui_view::document_reader::active_heading(count, segments, reader[1] + 4.0))
+}
+
 pub struct DocumentState {
     pub query: TextEdit,
     pub matches: Vec<String>,
@@ -23,7 +33,7 @@ pub struct DocumentState {
     /// An outline press's pending scroll, taken by the next poll (event-handler `Tx` scrolls do
     /// not land; the poll's do, as `scene_scroll` proves).
     pending_jump: Option<String>,
-    /// The outline heading last pressed, lit in the outline.
+    /// The heading leading the current reading position.
     pub outline_chosen: Option<usize>,
     /// The workspace the reader opened in; a chat from another project closes it (the web's key).
     pub workspace: String,
@@ -499,7 +509,7 @@ pub fn panel(s: &State, width: f32) -> El {
             for (i, heading) in headings.iter().enumerate() {
                 let indent = 7.0 + (heading.level.saturating_sub(1) as f32) * 8.0;
                 outline = outline.child(row().key(format!("document-outline-{i}")).w_full().min_h(30.0).pl(indent).pr(7.0).py(5.0).radius(8.0).center_y()
-                    .fill(if doc.outline_chosen == Some(i) { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
+                    .fill(if active_heading(doc) == Some(i) { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
                     .role("button").label(heading.text.clone()).focusable(true).hover(t.hover())
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| jump(s, i, tx))
                     .child(text(heading.text.clone()).font(theme::label()).color(t.muted).truncate()));

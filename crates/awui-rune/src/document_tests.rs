@@ -171,6 +171,12 @@ fn searching_picks_a_document_and_the_reader_renders_it_with_its_outline() {
     let seg = by_key(&elements, "document-seg-3").rect;
     assert_eq!(by_key(&elements, "document-outline-3").fill, rt.state.theme.accent.alpha(0.14), "the outline press landed");
     assert!(seg[1] < before - 20.0, "the Keyboard segment scrolled up: before {before} seg {seg:?} content {content:?}");
+    assert_eq!(by_key(&elements, "document-outline-0").fill, rune::Color::TRANSPARENT, "scrubbing down clears the old row");
+    rt.update(|_, tx| tx.scroll_to_y("document-content-scroll", 0.0));
+    rt.frame(100.0);
+    for step in 101..=116 { rt.frame(step as f64 / 20.0); }
+    assert_eq!(by_key(&rt.elements(), "document-outline-0").fill, rt.state.theme.accent.alpha(0.14), "scrolling back to the top lights the first heading");
+    assert_eq!(by_key(&rt.elements(), "document-outline-3").fill, rune::Color::TRANSPARENT, "only the reading position stays lit");
 
     // Source fallback shows the exact source and drops the outline; Preview returns.
     rt.click("document-source-toggle");

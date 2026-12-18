@@ -29,6 +29,16 @@ test("a project Markdown document opens beside chat with a real outline and sour
     await expect(outline).not.toContainText("A copied heading");
     await outline.getByRole("button", { name: "Question 20", exact: true }).click();
     await expect(reader.locator(".document-content h2", { hasText: "Question 20" })).toBeInViewport({ ratio: 0.9 });
+    await reader.locator(".document-content").evaluate(el => { el.scrollTop = 0; });
+    const initial = outline.getByRole("button", { name: "Reading guide", exact: true });
+    await expect(initial).toHaveCSS("border-top-left-radius", "8px");
+    await expect(initial).toHaveClass("is-active");
+    await outline.getByRole("button", { name: "Question 20", exact: true }).click();
+    await expect.poll(() => reader.locator(".document-content h2", { hasText: "Question 20" }).evaluate(el => Math.abs(el.getBoundingClientRect().top - (document.querySelector(".document-content") as HTMLElement).getBoundingClientRect().top))).toBeLessThan(8);
+    await page.mouse.move(20, 140);
+    await expect(outline.getByRole("button", { name: "Question 20", exact: true })).toHaveClass("is-active");
+    await expect(initial).not.toHaveClass("is-active");
+    await expect(outline.getByRole("button", { name: "Question 20", exact: true })).toHaveCSS("border-top-left-radius", "8px");
     await reader.getByRole("button", { name: "Source", exact: true }).click();
     await expect(reader.locator(".document-source")).toContainText("# Reading guide");
     await expect(reader.locator(".document-source")).toContainText("## Question 20");

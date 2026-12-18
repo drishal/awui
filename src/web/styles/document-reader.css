@@ -150,6 +150,9 @@
   white-space: nowrap;
 }
 .document-outline button:hover { background: var(--hover); color: var(--text-2); }
+/* Same 14% accent wash as the search result above; the active section belongs to the reading position. */
+.document-outline button.is-active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); }
+.document-outline button.is-active:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .document-content {
   flex: 1;
   min-width: 0;
