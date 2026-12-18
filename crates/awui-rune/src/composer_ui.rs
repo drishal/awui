@@ -449,24 +449,12 @@ fn status_stack(s: &State) -> Option<El> {
         stack = stack.child(notice_card(s, notice));
     }
     if !s.queued.is_empty() {
-        let mut card = stack_card(s, t, "queue-card");
-        let hint = if s.queue.steering.is_empty() { "Sent after the current run" } else { "Waiting for the agent" };
-        card = card.child(
-            row()
-                .w_full()
-                .h(34.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .child(text("Queued").font(theme::heading()).color(t.text))
-                .child(text(format!("{}", s.queued.len())).font(theme::label()).color(t.muted))
-                // The hint gives way first: in the context panel's narrower column it ends in an ellipsis, never past the card.
-                .child(el().grow(1.0))
-                .child(text(hint).font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink()),
-        );
+        let mut card = stack_card(s, t, "queue-card").py(6.0);
+        // Web StatusStack's stack-queue: one genuine row per prompt, not an invented summary
+        // header. The prompt keeps its text; actions stay subordinate at its row end.
         for (i, q) in s.queued.iter().enumerate() {
             let body = if s.queue_edit.is_some() && matches!(&s.queue_edit,Some(edit) if edit.steering==q.steering && s.index_for_edit(edit)==Some(i)) { crate::queue_ui::editor(s) } else { queue_row(s, q, i) };
-            card = card.child(ui::hairline(t)).child(body);
+            card = card.child(body);
         }
         stack = stack.child(card);
     }
@@ -599,7 +587,7 @@ fn recap_card(s: &State, recap: &awui_view::work_recap::ComposeRecap) -> El {
                     .px(8.0)
                     .py(4.0)
                     .gap(8.0)
-                    .center_y()
+                    .items_start()
                     .radius(8.0)
                     .role("button")
                     .label(format!("{kind_word}: {}{}", e.label, counts.clone().unwrap_or_default()))
@@ -878,23 +866,25 @@ pub fn scene_todos(s: &mut State, working: bool) {
     }
 }
 
-/// One queued prompt: a clock mark, the text, and (on hover) send-now and remove. The matched key is the
-/// one its bubble takes in the transcript, so the prompt that starts flies out of this row.
+/// One queued prompt: the web's queue glyph, text, and explicit edit/remove actions. The
+/// matched key is the one its bubble takes in the transcript, so the prompt that starts flies out of this row.
 fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let t = &s.theme;
     let kind = if q.steering { "steering" } else { "follow-up" };
     let steering = q.steering;
     let edit_text = q.text.clone();
-    let body = text(q.text.clone()).font(theme::small()).color(t.text).truncate().grow(1.0);
-    let label = format!("Edit the queued {kind}");
+    let body = text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text).wrap().min_w(0.0).shrink();
     let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
         && !(steering && session.capability("readOnlySteering")));
-    let body = if editable {
-        body.role("button").label(label).focusable(true).on_press(move |s: &mut State| s.edit_queued(&edit_text, steering))
-    } else {
-        body
-    };
+    let actions = editable && (crate::ui::narrow() || s.queue_hover == Some(index) || s.queue_focus == Some(index));
     row()
+        .focusable(editable)
+        .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+            if inside || s.queue_hover == Some(index) { s.queue_hover = inside.then_some(index); }
+        })
+        .on_focus_within_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+            if inside || s.queue_focus == Some(index) { s.queue_focus = inside.then_some(index); }
+        })
         .key(format!("queued-{}-{index}",q.id))
         .matched(crate::queue_ui::motion_key(&s.queued, index))
         .matched_motion(theme::SPRING_ANIM)
@@ -905,15 +895,16 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .w_full()
         .min_h(36.0)
         .px(12.0)
+        .py(5.0)
         .gap(10.0)
-        .center_y()
+        .items_start()
         .hover(t.hover())
-        .child(icon("lead", icons::CLOCK, 14.0, t.muted))
-        .child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()))
-        .child(body)
-        .child(if editable { small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)) } else { el() })
-        .child(if editable { small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)) } else { el() })
-        .child(if s.queue_busy { icon("queue-pending", icons::CLOCK, 12.0, t.muted) } else { el() })
+        .child(col().grow(1.0).w_full().min_w(0.0).items_start()
+            .child(row().w_full().gap(10.0).center_y().child(el().w(14.0).h(18.0).center().child(icon("lead", icons::QUEUE, 14.0, t.muted))).child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
+            .child(body))
+        .children(actions.then(|| small_icon(format!("edit-{}",q.id), icons::EDIT, &format!("Edit the queued {kind}"), t, move |s: &mut State| s.edit_queued(&edit_text, steering))))
+        .children(actions.then(|| small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index))))
+        .children(s.queue_busy.then(|| icon("queue-pending", icons::CLOCK, 12.0, t.muted)))
 }
 
 /// The chain's card (`.stack-chain`): a paused chain says why it waits and offers Resume and
@@ -1139,6 +1130,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         }
     }
     let bar_top = if crate::ui::window_width() <= 600.0 { 2.0 } else { 6.0 };
+    if let Some(chips) = crate::composer_images::composer_chips(s) {
+        card = card.child(chips);
+    }
     card = card
         .child(controls.mt(bar_top))
         .child(menu_anchor)
@@ -1146,9 +1140,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .matched_motion(theme::SPRING_ANIM)
         // Its resize runs on the dock's clock (`useMorph`'s `--spring`), so its bottom edge holds while its top rises.
         .frame_motion(theme::SPRING_ANIM);
-    if let Some(chips) = crate::composer_images::composer_chips(s) {
-        card = card.child(chips);
-    }
     if let Some(menu) = crate::mention_ui::mention_menu(s, layer) {
         card = card.child(menu);
     }
@@ -1578,6 +1569,26 @@ mod tests {
             let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is missing"));
             assert!(e.opacity > 0.0 && !e.inert && !e.exiting, "{key} is not visible: opacity {}, inert {}, exiting {}", e.opacity, e.inert, e.exiting);
         }
+    }
+
+    #[test]
+    fn attachments_sit_below_the_prompt_and_above_the_controls() {
+        let mut s = crate::State::new();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "images", serde_json::json!({
+            "chatId":"images", "harnessId":"fake", "status":"idle", "title":"images",
+            "items":[], "pending":[], "capabilities":{}, "config":{},
+            "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.0,844.0), rune::Env::new(true,1.0));
+        rt.frame(0.0);
+        rt.update(|s,_| crate::composer_images::add_image_from_bytes(s,"image/png",b"png",Some(1920.0),Some(1080.0)));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let rect = |key:&str| rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).map(|e|e.rect).unwrap_or_else(||panic!("{key} has no layout"));
+        let (input,chips,bar) = (rect("composer-input"),rect("composer-chips"),rect("composer-bar"));
+        assert!(chips[1]>=input[1]+input[3] && chips[1]+chips[3]<=bar[1],"attachments sit between the prompt {:?} and controls {:?}: {:?}",input,bar,chips);
     }
 
     /// The quit path: the draft is saved as it changes, with no tab-switch capture, so a

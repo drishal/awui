@@ -513,6 +513,12 @@ function CallBody({ item, workspace }: { item: ToolItem; workspace: string }) {
     );
   }
 
+  // A skill call's name and a linked file already occupy the sentence. Its body is the instructions
+  // and declared resources returned by the tool, not a second JSON form of the load arguments.
+  if (item.name === "skill" || item.name === "load_skill") {
+    return card(<CardHead icon={<IconFile size={13} />} repeats="all">{args && typeof args.name === "string" ? args.name : item.summary}</CardHead>, <Output item={item} label="Skill content" />, true);
+  }
+
   // omp's ask tool hands over a whole HTML form; the request card drew it, and
   // its raw markup is not a reading of the call. The result is the answer.
   if (item.name === "ask" && item.category === "other") {

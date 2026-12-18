@@ -360,6 +360,7 @@ class CodexLiveChat implements LiveChat {
   private outputs = new Map<string, string>();
   /** Requests the app-server withdrew (its own answer, or a cancelled turn). */
   private withdrawn = new Set<string>();
+  private configNotices = new Set<string>();
   private compactWaiter: (() => void) | null = null;
   private usage = { turns: 0, steps: 0, input: 0, cachedInput: 0, cacheWrite: 0, output: 0 };
   private context: { tokens: number; window: number } | null = null;
@@ -579,9 +580,20 @@ class CodexLiveChat implements LiveChat {
         this.emit({ type: "notice", level: params.willRetry === true ? "warning" : "error", text });
         return;
       }
-      case "configWarning": {
-        const text = str(params.summary);
-        if (text) this.emit({ type: "notice", level: "warning", text });
+      case "configWarning":
+      case "deprecationNotice":
+      case "warning": {
+        const text = str(method === "warning" ? params.message : params.summary);
+        if (!text) return;
+        // Codex 0.174 sends this both as a config warning and as a thread warning.
+        const deprecated = method === "deprecationNotice" || text.startsWith("`[features].multi_agent` is deprecated.");
+        if (deprecated) {
+          if (this.configNotices.has(text)) return;
+          this.configNotices.add(text);
+          this.emit({ type: "notice", level: "info", text, ambient: true });
+        } else if (method === "configWarning") {
+          this.emit({ type: "notice", level: "warning", text });
+        }
         return;
       }
       case "serverRequest/resolved": {
@@ -1327,7 +1339,19 @@ export class CodexAdapter implements HarnessAdapter {
       if (major < MIN_VERSION[0] || (major === MIN_VERSION[0] && minor < MIN_VERSION[1])) {
         return { available: false, ...label, reason: `Codex ${MIN_VERSION[0]}.${MIN_VERSION[1]} or newer is needed (its app-server mode); run \`codex update\``, warnings: [], overrides };
       }
-      return { available: true, ...label, warnings: [], overrides };
+      const warnings: string[] = [];
+      if (major > 0 || minor >= 174) {
+        const result = await this.probe<Obj>("config/read", { includeLayers: true }).catch(() => null);
+        if (Array.isArray(result?.layers) && result.layers.filter(isObj).some((layer) => {
+          const source = isObj(layer.name) && layer.name.type;
+          const features = isObj(layer.config) && layer.config.features;
+          return (source === "user" || source === "project") && !layer.disabledReason
+            && isObj(features) && typeof features.multi_agent === "boolean";
+        })) {
+          warnings.push("Codex config uses deprecated [features].multi_agent. Remove the key to use Codex defaults, or replace it with [features].multi_agent_v2 = true to explicitly enable the V2 runtime.");
+        }
+      }
+      return { available: true, ...label, warnings, overrides };
     } catch {
       return { available: false, reason: "The codex CLI is not installed. Install Codex, run `codex login`, and try again.", warnings: [], overrides };
     }

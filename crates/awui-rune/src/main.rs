@@ -518,6 +518,8 @@ struct State {
     queue: awui_api::QueueState,
     /// The one queue edit being made; all other queued controls stay read-only until the server confirms it.
     queue_busy: bool,
+    queue_hover: Option<usize>,
+    queue_focus: Option<usize>,
     /// The single queue request in flight; another press never races its whole-list replace.
     queue_rx: Option<std::sync::mpsc::Receiver<(u64, Result<awui_api::QueueState, String>)>>,
     queue_serial: u64,
@@ -585,8 +587,18 @@ struct State {
     tool_open: bool,
     /// The spike panel on the right (F9): every spike-only demo lives there, closed by default.
     spike_open: bool,
-    /// The Active work panel on the right (`context_ui`), opened by the header's button.
+    /// The Active work card, opened only explicitly (`context_ui`).
     ctx_open: bool,
+    /// An opt-in full-height dock. Work keeps its live frame and suspends this pin while it is open.
+    ctx_pinned: bool,
+    /// A transient peek explicitly opened over work, distinct from a pin merely suspended there.
+    ctx_peek: bool,
+    /// The actual stack height measured in the current floating card, including its 12px scroller insets.
+    ctx_content_h: f32,
+    /// The inner work-row width at the last window layout, used to demote a pin once per narrowing.
+    ctx_pane_width: f32,
+    /// The 1180px docking media query's last answer, not the 820px phone-sheet answer.
+    ctx_dock_wide: bool,
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
     shortcuts_open: bool,
@@ -966,6 +978,8 @@ impl State {
             queue_arrivals: Default::default(),
             queue: Default::default(),
             queue_busy: false,
+            queue_hover: None,
+            queue_focus: None,
             queue_rx: None,
             queue_serial: 0,
             queue_edit: None,
@@ -991,6 +1005,11 @@ impl State {
             tool_open: false,
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
             ctx_open: false,
+            ctx_pinned: false,
+            ctx_peek: false,
+            ctx_content_h: 320.0,
+            ctx_pane_width: 0.0,
+            ctx_dock_wide: true,
             palette_open: false,
             shortcuts_open: false,
             shortcuts_query: TextEdit::new(""),
@@ -1175,7 +1194,6 @@ impl State {
         code_ui::reset_for_file(self);
         self.file_open = Some(FileOpen::File(code_ui::FilePane::new(path, source)));
         code_ui::apply_wrap_pref(self);
-        self.ctx_open = false;
         self.file_truncated = false;
     }
 
@@ -1187,7 +1205,6 @@ impl State {
         self.file_open = Some(FileOpen::Review);
         self.file_rx = None;
         self.file_request_chat = None;
-        self.ctx_open = false;
     }
 
     fn set_review_mode(&mut self, mode: &str) {
@@ -1217,7 +1234,6 @@ impl State {
         self.project_files = None;
         self.files_rx = None;
         self.file_truncated = false;
-        self.ctx_open = false;
         code_ui::reset_for_file(self);
         let path_owned = path.to_owned();
         self.file_open = Some(FileOpen::File(code_ui::FilePane::pending(&path_owned)));
@@ -1257,7 +1273,6 @@ impl State {
 
     /// Open the GitHub pane in the work slot and read the project's status; a window with no server draws the sample.
     fn open_github(&mut self) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.file_open = Some(FileOpen::Github);
         self.github_refresh();
@@ -1312,7 +1327,6 @@ impl State {
     /// Open a shell in the work slot. The PTY is created on a worker (a blocking POST), and handed back through `term_rx`.
     /// The tab strip starts with this machine's terminal; the computers a linked terminal may open on are read beside it.
     fn open_terminal(&mut self) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.term.reset();
         self.file_open = Some(FileOpen::Terminal);
@@ -1864,13 +1878,17 @@ impl State {
 
     fn open_context(&mut self) {
         self.ctx_open = !self.ctx_open;
+        self.ctx_peek = false;
         if self.ctx_open {
-            self.close_file();
+            // Opening work never gets closed by a peek. A newly requested peek above suspended
+            // work is transient; otherwise the person's pin choice persists across ordinary chats.
+            if self.file_open.is_some() || self.side.open { self.ctx_pinned = false; }
+        } else {
+            self.ctx_pinned = false;
         }
     }
 
     fn open_file_list(&mut self) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.file_request_chat = None;
         self.file_request = self.file_request.wrapping_add(1);
@@ -1898,7 +1916,6 @@ impl State {
 
     /// Open the document reader beside the chat (`document-bus.ts`): a picker, or the named document.
     fn open_document(&mut self, path: Option<&str>) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.file_request_chat = None;
         code_ui::reset_for_file(self);
@@ -1937,10 +1954,9 @@ impl State {
     }
 
     /// The server owns the queue. A refusal preserves both the old rows and the edit's draft for a retry.
-    fn change_queue(&mut self, next: awui_api::QueueState, action: queue_ui::QueueAction) {
+    fn change_queue(&mut self, next: awui_api::QueueState) {
         if self.queue_busy { return; }
         let Some(session) = &self.session else {
-            if matches!(action, queue_ui::QueueAction::Promote(_)) { self.promote_demo_queue(&next); }
             self.queue = next;
             self.queued = queue_ui::rows(&self.queue);
             self.queue_edit.take();
@@ -1958,15 +1974,7 @@ impl State {
         self.queue_busy = true;
         std::thread::spawn(move || {
 
-            let result = client.replace_queue(&chat, &next).and_then(|()| {
-                match action {
-                    queue_ui::QueueAction::Replace => Ok(next),
-                    queue_ui::QueueAction::Promote(text) => {
-                        client.send_message_mode(&chat, &text, "stopAndSend")?;
-                        Ok(next)
-                    }
-                }
-            });
+            let result = client.replace_queue(&chat, &next).map(|()| next).map_err(|error| error.to_string());
             let _ = tx.send((serial, result.map_err(|error| error.to_string())));
         });
     }
@@ -2016,12 +2024,6 @@ impl State {
         let draft = format!("{}{join}{}", self.draft.text.trim_end(), edit.draft.text.trim());
         self.draft = rune::TextEdit::new(&draft);
         self.toasts.push("queue-ran", "That message ran before the edit was saved; the edit is in the composer.", toasts::Kind::Warn, self.now);
-    }
-
-    /// A demo alone uses the old local animation; no server transcript is fabricated in a live chat.
-    fn promote_demo_queue(&mut self, next: &awui_api::QueueState) {
-        let Some(removed) = self.queued.iter().find(|q| !next.steering.contains(&q.text) && !next.follow_up.contains(&q.text)).cloned() else { return };
-        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, work_after: None, model_switch: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new() });
     }
 
     /// Preserve the outgoing tab's stream before changing the foreground view.
@@ -3365,7 +3367,6 @@ fn open_beside(s: &mut State) {
     s.side.open = opened;
     s.ops.bump(crate::r2::Destination::Side);
     s.close_file();
-    s.ctx_open = false;
     if !opened { s.side.session = None; s.side.turns.clear(); }
 }
 
@@ -3774,7 +3775,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 match result {
                     Ok(read) => {
                         s.github.status = Some(read.status);
-                        s.github.view = Some(read.view);
+                        s.github.set_view(read.view);
                         s.github.watch = read.watch;
                         s.github.stack = read.stack;
                         s.github.error = read.note;
@@ -4449,6 +4450,103 @@ fn scene_toast_undo(s: &mut State) {
     }
     s.toasts.push_with_action("undo", "Pinned “Fix the queue”", "Undo", 0.0, |_s| {});
     s.toasts.set_pinned(true, 0.0);
+}
+
+/// The one browser-and-native evidence scene. The snapshot is what the fake harness actually
+/// returned to the web page; its replay comes from the PTY attached below the floating card.
+/// No alternate token counts or second synthetic agent list stand in for the real fake response.
+fn scene_evidence_context(s: &mut State) {
+    s.settings_kicked = true;
+    let Some(dir) = std::env::var_os("AWUI_EVIDENCE_DIR").map(std::path::PathBuf::from) else {
+        // Generic scene enumeration and the alignment checker do not provide evidence files.
+        // Show the already-recorded ordinary float instead of refusing a proof run.
+        scene_context_panel(s, false);
+        s.ctx_pinned = false;
+        s.open_terminal();
+        s.ctx_open = true;
+        return;
+    };
+    const STATUS: &str = "status-fixture.json";
+    let status_mode = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some();
+    let mut github = if let Ok(source) = std::fs::read_to_string(dir.join("github-fixture.json")) {
+        let data: serde_json::Value = serde_json::from_str(&source).expect("the fake gh fixture");
+        let status: awui_api::GithubStatus = serde_json::from_value(serde_json::json!({"available":true,"branch":"main","upstream":null,"remoteUrl":"https://github.com/awui/parity-fixture"})).expect("the workspace's real branch facts");
+        let mut pr: awui_api::PullRequestRef = serde_json::from_value(data["current"].clone()).expect("the fake current PR");
+        pr.number = Some(42);
+        let checks: Vec<awui_api::GithubCheck> = serde_json::from_value(data["checks"].clone()).expect("the recorded PR checks");
+        let view = awui_view::github::GithubView::from_responses(&status, Some(&pr), &checks, true);
+        Some((status, view))
+    } else { None };
+    let record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
+    let value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
+    let workspace_id = value["workspace"]["id"].as_str().unwrap_or("alpha").to_string();
+    s.tabs = vec![value["title"].as_str().unwrap_or_default().to_owned()];
+    s.active_tab = 0;
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "parity", value));
+    // Poll skips a recorded fixture's inert SSE source, so web's saved connected state stays.
+    if let Some(session) = s.session.as_mut() { session.live = true; }
+    s.apply_session();
+    if let Ok(record) = std::fs::read_to_string(dir.join("git-fixture.json")) {
+        // The Git row comes from the evidence fixture's actual server read, not from a
+        // second fake GitHub panel fixture or a suppressed recorded-chat poll.
+        s.git_ui.reading = Some(crate::git_panel_ui::recorded_reading(&serde_json::from_str(&record).expect("the saved git response")));
+        s.git_ui.chat_id = s.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
+    }
+    s.ctx_open = true;
+    s.ctx_pinned = false;
+    if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some() { s.status_place = if std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() { awui_api::StatusPlace::Composer } else { awui_api::StatusPlace::Panel }; }
+    if std::env::args().any(|a| a == "--base16") {
+        let raw = std::fs::read_to_string(dir.join("base16-theme.json")).expect("the server's actual Base16 tokens");
+        let scheme: awui_client::ServerTheme = serde_json::from_str(&raw).expect("the shared computed theme payload");
+        // A Base16 stack may also specify a light polarity; do not overwrite that with --light.
+        if scheme.polarity.as_deref() != Some("light") { s.appearance.theme = Some(awui_client::ThemeChoice::Base16); }
+        s.theme = s.theme.clone().with_server(&scheme);
+        s.appearance.server_theme = scheme;
+        s.settings.light = false;
+    }
+    if std::env::args().any(|a| a == "--light") { s.set_scheme(true); }
+    if !std::env::args().any(|a| a == "--light" || a == "--base16") { s.set_scheme(false); }
+    s.kit = kit_for(&s.theme);
+    s.prefs.set_value("context.folds", serde_json::json!({"agents": false}));
+    // This is an explicitly recorded PTY replay: the ordinary offline screen path paints the
+    // captured bytes, without a fabricated live socket or its error banner.
+    s.term.tabs = vec![terminal_ui::TermTab::local("alpha")];
+    if let Ok(input) = std::fs::read_to_string(dir.join("terminal-input.txt")) {
+        let mut screen = crate::term::screen::Screen::new(57, 45).expect("the captured terminal grid");
+        screen.feed_replay(&input);
+        s.term.grid = Some(screen.snapshot());
+        s.term.screen = Some(screen);
+    }
+    s.term.error = None;
+    s.term.opening = false;
+    let phase = std::env::var_os("AWUI_EVIDENCE_PHASE").map_or_else(String::new, |phase| phase.to_string_lossy().into_owned());
+    if phase == "github" {
+        let (status, view) = github.take().expect("the recorded fake-gh view");
+        s.github.status = Some(status);
+        s.github.set_view(view);
+        s.file_open = Some(FileOpen::Github);
+        s.ctx_open = false;
+    } else if phase == "terminal" {
+        s.file_open = Some(FileOpen::Terminal);
+    } else {
+        s.file_open = None;
+    }
+    s.ctx_open = !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() && phase != "github";
+    s.ctx_peek = true;
+    if phase == "pinned" {
+        s.file_open = None;
+        s.ctx_pinned = true;
+        s.ctx_peek = false;
+    }
+    // The phone is a dedicated native sheet proof; work stays a different mode, not underneath.
+    if phase == "phone" { s.file_open = None; }
+    if phase == "document" {
+        let text = std::fs::read_to_string(dir.join("document.md")).expect("the record's real Markdown document");
+        let mut doc = document_ui::DocumentState::new(Some("README.md".into()), workspace_id);
+        doc.view = Some(awui_api::FileView { path: "README.md".into(), size: text.len() as u64, lines: text.lines().count() as u64, text: Some(text), binary: false, truncated: false });
+        s.file_open = Some(FileOpen::Document(doc));
+        s.ctx_open = false;
+    }
 }
 
 fn scene_context_panel(s: &mut State, light: bool) {
@@ -6537,9 +6635,14 @@ fn main() {
                 s.ctx_open = true;
             }),
             // The panel with something to say: agents, a request, and enough prompts for the chapters card.
+            ("floating-evidence", |s| scene_evidence_context(s)),
             ("context-panel", |s| scene_context_panel(s, false)),
             ("context-panel-light", |s| scene_context_panel(s, true)),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
+            ("context-float-work", |s| { scene_context_panel(s, false); s.open_terminal(); s.ctx_open = true; }),
+            ("context-pinned", |s| { scene_context_panel(s, false); s.ctx_open = true; s.ctx_pinned = true; }),
+            ("context-float-base16", |s| { scene_context_panel(s, false); s.ctx_open = true; base16_ocean(s); }),
+            ("context-float-base16-light", |s| { scene_context_panel(s, false); s.ctx_open = true; base16_ocean(s); s.theme = theme::Theme::light(); }),
             ("context-pi-codemode", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi-native-codemode.json")));
                 s.ctx_open = true;

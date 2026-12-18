@@ -119,7 +119,7 @@ export function SidePane({
   onOpenChat: (chatId: string) => void;
   onClose: () => void;
   onSignedOut: () => void;
-  /** The pane's arrival or exit class (App's usePane): it springs in when opened and slides out when closed. */
+  /** The outer slot's usePane classes; the face inside never scales its text. */
   motion?: string;
   /** The handle on the pane's inner edge (App's PaneResizer). */
   resizer?: React.ReactNode;
@@ -189,7 +189,8 @@ export function SidePane({
   };
 
   return (
-    <section className={`side-pane${motion}`} data-pane="side" aria-label="Chat beside">
+    <div className={`side-pane-slot${motion}`}>
+    <section className="side-pane" data-pane="side" aria-label="Chat beside">
       {resizer}
       <header className="side-head">
         {chat ? (
@@ -313,5 +314,6 @@ export function SidePane({
         )}
       </div>
     </section>
+    </div>
   );
 }

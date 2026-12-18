@@ -1,10 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
 import { parse as parseYaml } from "yaml";
-import { openSettings, showSidebar } from "./helpers.js";
+import { openSettings, sendAndWait, showSidebar } from "./helpers.js";
 
 // A localhost server with its own settings folder, so the shared look
 // (theme, text size) can be saved to config.yml without signing in.
@@ -428,9 +428,10 @@ test.describe("shared look in config.yml", () => {
     const workspaceId = ((await opened.json()) as { id: string }).id;
     const created = await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } });
     const chatId = (JSON.parse(await created.text()) as { chatId: string }).chatId;
-    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "showcase", mode: "normal" } });
-
     await page.goto(`${base}/#chat=${chatId}`);
+    // Message acceptance is not completion: wait for the answer and the harness's settled status, as the other
+    // showcase specs do, so this reads the finished fold rather than whichever calls have arrived so far.
+    await sendAndWait(page, "showcase");
     const toggle = page.getByTestId("process-toggle").last();
     // Cards are the default: an icon stack and "Used N tools".
     await expect(toggle).toContainText("Used 8 tools");
@@ -478,6 +479,9 @@ test.describe("shared look in config.yml", () => {
     await expect(fold.locator(".process-time")).toHaveCount(0);
     if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
+    const openedBody = page.locator(`#${await fold.getAttribute("aria-controls")}`);
+    // aria-expanded changes before the 380ms open spring finishes. Measure the landed rows, not a turning chevron.
+    await expect(openedBody.locator("../..")).toHaveClass(/is-settled/);
     const thought = page.getByTestId("thought-row").last();
     const call = page.locator('[data-tool="bash"]').last();
     await expect(thought).toContainText("Thought");
@@ -601,7 +605,7 @@ test.describe("shared look in config.yml", () => {
     await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "make a todo list", mode: "normal" } });
     await page.goto(`${base}/#chat=${chatId}`);
     const composer = page.locator(".composer");
-    const panel = page.getByRole("complementary", { name: "Chat context" });
+    let panel = page.locator(".context-panel.is-expanded");
     // Automatic on a desk: the todos sit above the composer, as they always have.
     await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
 
@@ -616,7 +620,8 @@ test.describe("shared look in config.yml", () => {
     expect(readFileSync(configFile, "utf8")).toContain("status_place: panel");
     await settings.getByRole("button", { name: "Close" }).click();
 
-    // At once: the panel opens for them and they lead its cards; the composer has no stack and no chip left.
+    // At once: the badges stay visible when shut. Ask explicitly for Content; the composer has no duplicate status stack.
+    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
     await expect(composer.locator(".status-stack")).toHaveCount(0);
     // Hiding the panel sends the count to its button, and showing it brings the cards back.
@@ -625,6 +630,8 @@ test.describe("shared look in config.yml", () => {
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
     // And on the next page load.
     await page.reload();
+    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+    panel = page.locator(".context-panel.is-expanded");
     await expect(panel.getByRole("button", { name: /^Todos/ })).toBeVisible();
 
     // Back to automatic leaves no setting behind, and the todos return above the composer.
@@ -635,8 +642,36 @@ test.describe("shared look in config.yml", () => {
     await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
     expect(readFileSync(configFile, "utf8")).not.toContain("status_place");
     await settings.getByRole("button", { name: "Close" }).click();
+    if (await page.getByRole("button", { name: "Show chat context", exact: true }).count()) {
+      await page.getByRole("button", { name: "Show chat context", exact: true }).click();
+      await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
+    }
+    await page.getByRole("button", { name: "Hide chat context", exact: true }).click();
     await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
     await expect(panel.getByRole("button", { name: /^Todos/ })).toHaveCount(0);
+  });
+
+  test("queued prompts wrap beneath the type in a narrow Context panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    writeFileSync(configFile, "status_place: panel\n");
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const opened = await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } });
+    const workspaceId = ((await opened.json()) as { id: string }).id;
+    const created = await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } });
+    const chatId = (await created.json() as { chatId: string }).chatId;
+    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "stopstuck", mode: "normal" } });
+    const text = "Reconnect the session, preserve the draft and then run the focused checks";
+    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text, mode: "followUp" } });
+    await page.goto(`${base}/#chat=${chatId}`);
+    await expect(page.getByTestId("chat-status")).toBeVisible();
+    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+    const row = page.locator(".context-panel.is-expanded .stack-queue .stack-text", { hasText: text });
+    await expect(row).toBeVisible();
+    const prompt = await row.boundingBox();
+    const label = await row.locator("..").locator(".stack-kind").boundingBox();
+    expect(prompt?.y ?? 0).toBeGreaterThan((label?.y ?? 0) + (label?.height ?? 0));
+    expect(prompt?.height ?? 0).toBeGreaterThan(24);
   });
 
   test("the normalizer backend uses the styled picker and cancels its keyboard selection", async ({ page }) => {

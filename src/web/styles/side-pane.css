@@ -17,34 +17,88 @@
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  /* PaneResizer leaves the chat MAIN_MIN (360px); a window too narrow for that still never pushes it to nothing. */
+  /* paneBounds takes MAIN_MIN (360px) plus the gap; the slot itself contains the chat only, no work frame. */
   min-width: min(360px, 34%);
   min-height: 0;
+  /* The chat keeps its transcript's measure. Its only insets are this row's shared boundary gaps. */
+  margin: 0;
+  /* Only the outer chat slot owns this context, so a float above it never moves reading or draft state. */
 }
 
 .chat-split > .work-panel-slot,
-.chat-split > .document-reader,
-.chat-split > .side-pane {
+.chat-split > .document-pane-slot,
+.chat-split > .side-pane-slot {
   position: relative;
   min-height: 0;
+  /* Only the outer slot is transformed by usePane. The resizer and its focus ring stay outside the face's clip. */
+  background: var(--bg);
+  /* The saved width is the whole sized face. The outer slot contributes only its margin: no duplicate padding. */
+  margin: 12px;
+  padding: 0;
 }
+/* The chat and first dock each contribute a single gutter to their boundary. The last slot's margin reaches the window. */
+:where(.chat-split > :is(.work-panel-slot, .document-pane-slot):last-of-type) { margin-right: 12px; }
+.chat-split > .side-slot-presence:last-child { margin-right: 12px; }
+.chat-split > .side-slot-presence { margin: 0; }
+.chat-split > .side-slot-presence > .side-pane-slot { margin: 12px; height: calc(100% - 24px); }
 
-.chat-split > .work-panel-slot.is-terminal { flex: 0 1 var(--pane-terminal, 42%); min-width: 320px; }
-.chat-split > .work-panel-slot.is-github { flex: 0 1 var(--pane-github, clamp(380px, 32%, 520px)); min-width: 340px; }
-.chat-split > .document-reader { flex: 0 1 var(--pane-document, 42%); min-width: 300px; }
-.chat-split > .side-pane { flex: 0 1 var(--pane-side, 50%); min-width: 320px; }
+.chat-split > .work-panel-slot.is-terminal { flex: 0 0 var(--pane-terminal, 42%); min-width: 320px; }
+.chat-split > .work-panel-slot.is-github { flex: 0 0 var(--pane-github, clamp(380px, 32%, 520px)); min-width: 340px; }
+.chat-split > .document-pane-slot { flex: 0 0 var(--pane-document, 42%); min-width: 300px; }
+.chat-split > .side-pane-slot { flex: 0 0 var(--pane-side, 50%); min-width: 320px; }
 
-.work-panel-slot {
+.work-panel-slot,
+.document-pane-slot,
+.side-pane-slot {
   display: flex;
-  border-left: 1px solid var(--hairline);
+  min-width: 0;
 }
 
-.work-panel-slot > .terminal-window {
+.work-pane-face,
+.document-pane-slot > .document-reader,
+.side-pane-slot > .side-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-soft);
+  overflow: clip;
+  padding: 12px;
+  background: var(--surface);
+}
+
+.work-pane-face { display: flex; }
+.work-pane-face > .terminal-window,
+.work-pane-face > .github-pane {
   flex: 1;
   width: auto;
   min-width: 0;
-  border-left: 0;
+  border: 0;
 }
+
+.work-pane-face > .github-pane { gap: 0; }
+
+/* One measured single-line work header: 32px pill controls plus 6px at each end, then a hairline. */
+:is(.work-pane-face, .document-pane-slot, .side-pane-slot) :is(.terminal-head, .document-head, .side-head):not(:has(.chat-sub)) {
+  min-height: 44px;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  gap: 6px;
+}
+:is(.work-pane-face, .document-pane-slot, .side-pane-slot) :is(.terminal-tools, .git-head-actions) > .icon-btn,
+:is(.document-head, .side-head) > .icon-btn {
+  width: var(--pill-h);
+  height: var(--pill-h);
+  border-radius: var(--r-control);
+}
+/* GitHub with a remote is the documented two-line 57px exception; bodies alone scroll beyond it. */
+:is(.work-pane-face, .document-pane-slot, .side-pane-slot) :is(.document-head, .side-head):has(.chat-sub) { min-height: 57px; padding: 6px 12px; }
+
+.work-pane-face :is(.terminal-tools, .git-head-actions) { flex: none; display: inline-flex; align-items: center; }
+
+.side-pane-slot > .side-pane { background: var(--bg); }
 
 /* ---- a pane's handle: the sidebar's resizer, on the pane's inner edge ---------------------- */
 .pane-resizer {
@@ -79,6 +133,23 @@
   outline: none;
 }
 
+/* Recency, not DOM position, picks the one drawing when all requested minima exceed the real free row.
+   Others stay mounted with their live PTY / chat sessions but become invisible and leave keyboard navigation. */
+@media (min-width: 820px) {
+  /* Main and the newest requested pane stay. Other mounted sessions become inert from their slot attributes. */
+  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence) { visibility: hidden; }
+  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence):not([inert]) { visibility: visible; }
+  .chat-split[data-work-overflow="true"] > .side-slot-presence:not([inert]) > .side-pane-slot { display: flex; height: 100%; }
+  /* An app-owned inert main aside returns once a workable split exists; don't hide it with these same rules. */
+  .chat-split[data-overflow-main="hidden"] > .chat-body { display: none; }
+  .chat-split[data-work-overflow="true"] > :is(.work-panel-slot, .document-pane-slot, .side-slot-presence):not([inert]) {
+    min-width: 0;
+    border-radius: var(--r-panel);
+  }
+}
+/* At 1180+ a side chat remains eligible. Its slot lives beside the work row as before. */
+.side-slot-presence { display: contents; }
+
 @media (pointer: coarse) {
   .pane-resizer { width: 14px; }
 }
@@ -94,8 +165,29 @@ body.is-resizing iframe {
 @media (max-width: 819px) {
   .pane-resizer { display: none; }
   .chat-split.is-github > .chat-body,
-  .chat-split.is-github > .side-pane { display: none; }
-  .chat-split > .work-panel-slot.is-github { flex: 1 1 auto; min-width: 0; border-left: 0; }
+  .chat-split.is-github > .side-slot-presence,
+  .chat-split.has-document-panel > .chat-body,
+  .chat-split.is-github > .work-panel-slot.is-github[inert] { display: none; }
+  .chat-split > .work-panel-slot.is-github,
+  .chat-split > .document-pane-slot,
+  .chat-split > .side-pane-slot {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+  }
+  .chat-split > .work-panel-slot.is-terminal { flex-basis: 0; padding: 0; border: 0; box-shadow: none; }
+  .chat-split > :is(.work-panel-slot.is-github, .document-pane-slot, .side-slot-presence) { flex-basis: 100%; }
+  .work-pane-face,
+  .document-pane-slot > .document-reader,
+  .side-pane-slot > .side-pane { border: 0; border-radius: 0; box-shadow: none; }
+  .work-pane-face, .document-pane-slot > .document-reader, .side-pane-slot > .side-pane { padding: 0; }
+
+  .chat-split > .document-pane-slot > .document-reader { min-width: 0; }
+  .chat-split > :is(.work-panel-slot, .document-pane-slot, .side-pane-slot, .side-slot-presence),
+  .chat-split > :is(.work-panel-slot, .document-pane-slot):last-of-type { margin: 0; }
+  .chat-split > .side-slot-presence > .side-pane-slot { height: auto; }
 }
 
 .split-toggle.is-on {
@@ -110,7 +202,6 @@ body.is-resizing iframe {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-left: 1px solid var(--hairline-strong);
   background: var(--bg);
 }
 

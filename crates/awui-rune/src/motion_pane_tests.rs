@@ -118,13 +118,13 @@ fn assert_slide_out(rt: &mut Runtime<State>, key: &str, settled: f32, what: &str
 fn the_context_pane_slides_in_from_its_edge_and_out_again() {
     let mut rt = runtime(false, 1280.0, 800.0);
     rt.click("expand-context");
-    let opened = sample(&mut rt, "context-panel", 34);
+    let opened = sample(&mut rt, "context-float-panel", 34);
     settle(&mut rt, 10);
     assert!(rt.state.ctx_open, "the rail button opened the context panel");
-    let settled = settled_x(&rt, "context-panel");
+    let settled = settled_x(&rt, "context-float-panel");
     assert_slide_in(&opened, settled, "context open");
     rt.click("collapse-context");
-    assert_slide_out(&mut rt, "context-panel", settled, "context close");
+    assert_slide_out(&mut rt, "context-float-panel", settled, "context close");
     assert!(!rt.state.ctx_open, "the collapse button shut the context panel");
 }
 
@@ -146,9 +146,9 @@ fn the_work_slot_pane_slides_in_from_its_edge_and_out_again() {
 fn reduced_motion_lands_the_panes_at_once() {
     let mut rt = runtime(true, 1280.0, 800.0);
     rt.click("expand-context");
-    let opened = sample(&mut rt, "context-panel", 6);
+    let opened = sample(&mut rt, "context-float-panel", 6);
     settle(&mut rt, 10);
-    let settled = settled_x(&rt, "context-panel");
+    let settled = settled_x(&rt, "context-float-panel");
     assert!(opened.iter().all(|s| s.is_some_and(|s| (s.x - settled).abs() < 1.0)), "no travelling frame under reduced motion (context in): {opened:?}");
     rt.click("head-tool-terminal");
     let term = sample(&mut rt, "file-slot-terminal", 6);

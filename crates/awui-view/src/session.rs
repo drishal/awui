@@ -85,6 +85,9 @@ impl Session {
 
     /// Apply what arrived since the last frame; true when the record changed.
     pub fn drain(&mut self) -> bool {
+        // A recorded fixture's synthetic stream is not a live chat's connection. Its source is
+        // inert by contract; draining its endpoint error would manufacture an Offline transcript.
+        if self.recorded { return false; }
         let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -319,6 +322,15 @@ fn link_lost(value: &mut Value, event: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorded_session_does_not_drain_its_inert_fixture_stream() {
+        let mut session = Session::recorded("http://127.0.0.1:1", "chat", serde_json::json!({"items":[]}));
+        session.live = true;
+        assert!(!session.drain(), "the fixture stream emits no live connection changes");
+        assert!(session.live);
+        assert!(session.note.is_empty());
+    }
 
     #[test]
     fn a_snapshot_replaces_saved_history_and_restores_the_remote_link() {

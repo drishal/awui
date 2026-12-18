@@ -316,10 +316,37 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--text-2);
 }
+/* A queued prompt is readable, not a teaser. Other ordinary status lines keep their single-line cap. */
+.stack-queue .stack-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.stack-queue > .stack-row {
+  min-height: 36px;
+  height: auto;
+  align-items: flex-start;
+  padding-block: 5px;
+}
+.stack-queue > .stack-row :is(.stack-icon, .stack-kind, .stack-actions) { margin-top: 2px; }
+/* Narrow Context panels put the prompt below its action type, instead of clipping it beside
+   the label and actions. Composer rows keep today's one-line measure. */
+.status-stack.is-in-panel .stack-queue > .stack-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+}
+.status-stack.is-in-panel .stack-queue .stack-text {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-block-start: 2px;
+}
+.status-stack.is-in-panel .stack-queue .stack-row.is-editing {
+  grid-template-columns: 1fr;
+}
+.status-stack.is-in-panel .stack-queue .stack-row.is-editing > :not(.stack-icon, .stack-kind, .stack-text) { grid-column: 1 / -1; }
 
 .stack-notice .stack-text {
   white-space: normal;
