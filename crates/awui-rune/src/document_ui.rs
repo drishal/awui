@@ -443,22 +443,24 @@ pub fn panel(s: &State, width: f32) -> El {
                     .child(seg_button(t, "document-preview-toggle", "Preview", !showing_source, false))
                     .child(seg_button(t, "document-source-toggle", "Source", showing_source, true)));
             }
-            // Copy path and Mention at the toggle's own 28px height, hugging their words so the
-            // row (kind, toggle, copy, mention) fits the pane on one line at desktop width.
+            // Web keeps its two document actions in a separate row below Preview/Source.
+            // Share that structure instead of forcing all controls onto one intrinsic line.
+            body = body.child(meta);
+            let mut actions = row().key("document-actions").w_full().px(14.0).pb(10.0).gap(5.0).center_y();
             let copy_shown = s.copy_button_label("document-copy-path", "Copy path", "Copied");
             let copy_path = p.clone();
-            meta = meta.child(row().key("text-document-copy-path").role("button").label(copy_shown.clone()).focusable(true).h(28.0).px(8.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
+            actions = actions.child(row().key("text-document-copy-path").role("button").label(copy_shown.clone()).focusable(true).h(28.0).px(8.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
                 .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
                     let content = copy_path.clone();
                     tx.copy_then(content, move |s: &mut State, result, _tx| s.copy_feedback("document-copy-path".into(), result.is_ok()));
                 })
                 .child(text(copy_shown).font(theme::small()).color(t.muted)));
             let mention_path = p.clone();
-            meta = meta.child(row().key("document-mention").role("button").label("Mention").focusable(true).h(28.0).px(8.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
+            actions = actions.child(row().key("document-mention").role("button").label("Mention").focusable(true).h(28.0).px(8.0).radius(14.0).center_y().fill(t.hover()).hover(t.active()).motion(theme::SPRING)
                 .help("Add this document to your message")
                 .on_press(move |s: &mut State| s.add_to_draft(&format!("@{mention_path}")))
                 .child(text("Mention").font(theme::small()).color(t.text_2)));
-            body = body.child(meta).child(el().key("document-meta-rule").w_full().h(1.0).fill(t.hairline()));
+            body = body.child(actions).child(el().key("document-meta-rule").w_full().h(1.0).fill(t.hairline()));
         }
     }
 

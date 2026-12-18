@@ -80,7 +80,11 @@ fn panel_status_recap_and_queue_keep_their_genuine_wrapped_text() {
     let mut rt = chat_runtime(s);
     for _ in 0..4 { rt.frame(0.0); }
     assert!(rt.find_by_role("button", "Work recap").is_ok(), "a phone sheet keeps the genuine pending Work recap AND the current Controls");
-    assert!(el(&rt, "queued-later-0").rect[3] > 36.0, "the queued row grows for its wrapping text");
+    let queue_row = el(&rt, "queued-later-0");
+    assert!(queue_row.rect[3] > 36.0, "the queued row grows for its wrapping text: {:?}", queue_row.rect);
+    let prompt = el(&rt, "queued-later-0__prompt");
+    assert_eq!(prompt.text.as_deref(), Some("Reconnect the session, preserve the draft and run all of the focused checks"));
+    assert!(prompt.rect[1] + prompt.rect[3] <= queue_row.rect[1] + queue_row.rect[3], "the whole prompt stays within its row");
     let label = el(&rt, "ctx-questions-head").label.expect("the full permissions heading");
     assert!(label.starts_with("Questions and permissions"));
 }

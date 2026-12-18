@@ -64,6 +64,27 @@ fn sync(rt: &mut Runtime<State>) {
 }
 
 #[test]
+fn phone_context_is_a_bottom_sheet_and_pinned_context_keeps_the_full_frame() {
+    let mut s = state_with(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")));
+    s.ctx_pinned = true;
+    let mut rt = panel(s);
+    let floating_elements = rt.elements();
+    let dock = by_key(&floating_elements, "context-dock");
+    assert_eq!(dock.rect[1], crate::ui::HEADER_H + crate::ui::TAB_H + 12.0);
+    assert_eq!(dock.rect[3], 1000.0 - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0, "a dock stays full height below chat tabs");
+    let head = by_key(&floating_elements, "ctx-questions-head");
+    assert!(head.rect[3] >= 44.0, "the permissions title may occupy two actual lines: {:?}", head.rect);
+    rt.set_viewport((390.0, 844.0), 1.0);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let phone_layout_elements = rt.elements();
+    let sheet = by_key(&phone_layout_elements, "context-sheet-panel");
+    let bottom = sheet.rect[1] + sheet.rect[3];
+    assert_eq!(bottom, 844.0, "phone keeps the web's bottom-anchored sheet rather than a full-height cover: {:?}", sheet.rect);
+    assert!(sheet.rect[3] < 844.0 * 0.92, "its own content determines height within the 92dvh cap");
+}
+
+#[test]
 fn agents_start_folded_and_a_saved_fold_opens_them() {
     let rt = panel(state_with(&agent_record("done")));
     assert!(drawn(&rt.elements(), "ctx-agents-head"), "the agents card stands");
