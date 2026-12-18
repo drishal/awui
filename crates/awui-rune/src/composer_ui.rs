@@ -449,7 +449,7 @@ fn status_stack(s: &State) -> Option<El> {
         stack = stack.child(notice_card(s, notice));
     }
     if !s.queued.is_empty() {
-        let mut card = stack_card(s, t, "queue-card");
+        let mut card = stack_card(s, t, "queue-card").py(6.0);
         // Web StatusStack's stack-queue: one genuine row per prompt, not an invented summary
         // header. The prompt keeps its text; actions stay subordinate at its row end.
         for (i, q) in s.queued.iter().enumerate() {
