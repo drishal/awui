@@ -912,20 +912,7 @@ pub fn rail(s: &State) -> El {
             // As the web's: with no race in this project, the Races room's list; otherwise the panel on its unfolded races card.
             if s.work.section("races").is_some() { unfold_context_card(s, "races"); s.open_context() } else { s.open_race(None) }
         }));
-    // The rail foot: the context pie in a button, as the web's, when the harness reports a window.
-    let foot = crate::context_details::for_current(s).map(|data| {
-        el()
-            .key("rail-usage")
-            .role("button")
-            .label(data.label())
-            .focusable(true)
-            .size(36.0, 36.0)
-            .radius(8.0)
-            .hover(t.hover())
-            .center()
-            .on_press(|s: &mut State| s.context_details_open = true)
-            .child(crate::context_details::pie(&data, t, 28.0))
-    });
+    // Work panes replace this rail, so its composer is always visible and owns the usage ring.
     row()
         .key("context-rail")
         .w(40.0)
@@ -940,9 +927,7 @@ pub fn rail(s: &State) -> El {
                 .pt(10.0)
                 .gap(6.0)
                 .child(icon_button("expand-context", toggle_glyph(), "Expand context panel", t.muted, t).size(34.0, 34.0).on_press(|s: &mut State| s.open_context()))
-                .child(buttons)
-                .child(el().grow(1.0))
-                .child(foot.unwrap_or_else(|| el().size(0.0, 0.0))),
+                .child(buttons),
         )
 }
 

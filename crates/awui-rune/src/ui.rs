@@ -261,7 +261,8 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     } else if narrow {
         el()
     } else {
-        crate::context_ui::rail(s)
+        let tabs = if s.tab_lifecycle.state.tabs.is_empty() { 0.0 } else { TAB_H };
+        col().h_full().pt(HEADER_H + tabs).child(crate::context_ui::rail(s))
     });
     if s.spike_open {
         body = body.child(spike_panel(s));

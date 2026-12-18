@@ -220,7 +220,7 @@ fn context_state() -> State {
 }
 
 #[test]
-fn the_usage_card_carries_the_delegated_tokens_and_the_rail_foot_pie() {
+fn the_usage_card_carries_delegated_tokens_without_a_duplicate_rail_pie() {
     let mut rt = panel(context_state());
     let elements = rt.elements();
     assert!(drawn(&elements, "ctx-usage-body"), "usage starts open (web DEFAULT_OPEN memory)");
@@ -243,24 +243,16 @@ fn the_usage_card_carries_the_delegated_tokens_and_the_rail_foot_pie() {
     rt.click("delegated-tokens");
     rt.frame(0.0);
 
-    // Folded rail: the foot pie opens the context dialog; the races button unfolds its card.
+    // The folded rail leaves usage to the composer and keeps the races shortcut.
     let mut s = context_state();
     s.work = crate::context_ui::sample_work();
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.0);
-    let rail_elements = rt.elements();
-    let foot = by_key(&rail_elements, "rail-usage");
-    assert!(foot.label.as_deref().unwrap_or("").starts_with("Context used: 50%"), "the foot pie names the share: {:?}", foot.label);
-    rt.click("rail-usage");
-    rt.frame(0.0);
-    assert!(rt.state.context_details_open, "the foot pie opens the context dialog");
-
-    let mut s = context_state();
-    s.work = crate::context_ui::sample_work();
-    let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
-    rt.frame(0.0);
-    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("rail-usage")));
+    let header = by_key(&elements, "chat-header").rect;
+    assert_eq!(by_key(&elements, "context-rail").rect[1], header[1] + header[3]);
     rt.click("rail-races");
     rt.frame(0.0);
     rt.frame(0.0);
