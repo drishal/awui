@@ -226,7 +226,7 @@ pub fn strip(s: &State) -> El {
                     s.tab_controls.action = None;
                 })
         } else { el().key("tabs-fitting") })
-        .child(row().key("tab-new").h(ui::TAB_H).px(6.0).center_y().child(
+        .child(row().key("tab-new").h(ui::TAB_H - 1.0).px(6.0).center_y().child(
             crate::ui::icon_button_sized("tab-new-button", icons::PLUS, "New chat in a new tab", t.muted, t, 32.0, 14.0)
                 .on_press(|s: &mut State| s.show_start()),
         ))

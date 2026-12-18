@@ -27,6 +27,33 @@ fn texts(elements: &[rune::ElementInfo]) -> Vec<String> {
 }
 
 #[test]
+fn a_two_prompt_composer_queue_uses_the_webs_inline_rows_and_card() {
+    let mut s = state(false);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "queue", serde_json::from_str(include_str!("../tests/fixtures/status-queue.json")).expect("the recorded queue")));
+    s.apply_session();
+    s.status_place = awui_api::StatusPlace::Composer;
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let first = by_key(&elements, "queued-follow-up-0-0");
+    let second = by_key(&elements, "queued-follow-up-1-1");
+    for row in [first, second] {
+        assert_eq!(row.rect[3], 36.0, "the web's one-line queued prompt height: {:?}", row.rect);
+        assert!(row.rect[2] > 800.0, "row layers keep the card width: {:?}", row.rect);
+    }
+    assert!((second.rect[1] - first.rect[1] - 36.0).abs() < 0.01, "one inline row per prompt: first {first:?}, second {second:?}");
+    let card = by_key(&elements, "queue-card");
+    assert!(first.rect[0] >= card.rect[0] + 1.0, "the text's own painted row begins inside the bordered card: {:?}", first.rect);
+    let prompt = by_key(&elements, "queued-follow-up-0-0__prompt");
+    assert!(prompt.rect[0] < first.rect[0] + 150.0, "the prompt stays inline, not on its own next line: {:?}", prompt.rect);
+    let card = by_key(&elements, "queue-card");
+    assert_eq!(card.rect[3], 74.0, "the measured web two-row queue card: {:?}", card.rect);
+    let chip = by_key(&elements, "status-chip");
+    assert_eq!(chip.opacity, 0.0, "the web's open status control fades while the pointer is away");
+}
+
+#[test]
 fn while_working_the_stack_opens_background_full_and_the_todo_phases() {
     let mut rt = Runtime::new(state(true), crate::view, (1280.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);

@@ -228,9 +228,9 @@ fn context_floats_over_work_then_pins_yields_and_demotes() {
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
     let dock = by_key(&rt.elements(), "context-dock").rect;
     assert_eq!(dock[0] + dock[2], 1268.0, "the returned pin follows the inset row; outer={:?} inner={:?} width={:?}", by_key(&rt.elements(), "context-dock-slot").rect, dock, crate::code_ui::pane_width_kind("context"));
-    assert_eq!(dock[1], crate::ui::HEADER_H + crate::ui::TAB_H + 12.0, "the pinned face sits below the chat header with the work frame's inset");
+    assert_eq!(dock[1], crate::ui::HEADER_H + 12.0, "the pinned face sits below the header with the web's 12px inset");
     assert_eq!(dock[2], 256.0, "the dock uses the same default 20vw face width as the web");
-    assert_eq!(dock[3], 900.0 - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0, "the inset card reaches the work-area bottom");
+    assert_eq!(dock[3], 900.0 - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0, "the inset card starts under the 37px row and ends before the work-area floor");
     assert!(rt.find_by_role("button", "Open contextual work details").is_err(), "pinning replaces rather than adds a 40px rail");
     rt.set_viewport((1080.0, 1920.0), 1.0);
     for _ in 0..40 { rt.frame(1.0 / 60.0); }

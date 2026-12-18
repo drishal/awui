@@ -449,7 +449,9 @@ fn status_stack(s: &State) -> Option<El> {
         stack = stack.child(notice_card(s, notice));
     }
     if !s.queued.is_empty() {
-        let mut card = stack_card(s, t, "queue-card").py(6.0);
+        // One 36px row per prompt, within the card's border. The panel changes it to a grid instead.
+        let flat = s.queued.len() > 1 && !status_in_panel(s);
+        let mut card = stack_card(s, t, "queue-card").py(if flat { 1.0 } else { 0.0 });
         // Web StatusStack's stack-queue: one genuine row per prompt, not an invented summary
         // header. The prompt keeps its text; actions stay subordinate at its row end.
         for (i, q) in s.queued.iter().enumerate() {
@@ -873,10 +875,13 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let kind = if q.steering { "steering" } else { "follow-up" };
     let steering = q.steering;
     let edit_text = q.text.clone();
-    let body = text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text).wrap().min_w(0.0).shrink();
+    let body = col().key("queue-prompt-inset")
+        .child(text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text_2).wrap().min_w(0.0).shrink());
     let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
         && !(steering && session.capability("readOnlySteering")));
     let actions = editable && (crate::ui::narrow() || s.queue_hover == Some(index) || s.queue_focus == Some(index));
+    // Web's composer keeps kind, glyphs and text on one row. Only `status_place: panel` stacks them.
+    let inline = !status_in_panel(s) && s.queue_edit.is_none();
     row()
         .focusable(editable)
         .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
@@ -894,14 +899,23 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .transition_opacity_motion(theme::ENTER, rune::Anim::INSTANT)
         .w_full()
         .min_h(36.0)
-        .px(12.0)
-        .py(5.0)
-        .gap(10.0)
+        .px(if inline { 8.0 } else { 12.0 })
+        .py(7.0)
+        .gap(if inline { 8.0 } else { 10.0 })
+        .radius(if inline { 8.0 } else { 0.0 })
         .items_start()
+        .offset(if !status_in_panel(s) { 1.0 } else { 0.0 }, 0.0)
         .hover(t.hover())
-        .child(col().grow(1.0).w_full().min_w(0.0).items_start()
-            .child(row().w_full().gap(10.0).center_y().child(el().w(14.0).h(18.0).center().child(icon("lead", icons::QUEUE, 14.0, t.muted))).child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
-            .child(body))
+        .child(if inline {
+            let kind = row().key("queue-inline-kind").gap(8.0).center_y().mt(2.0)
+                .child(el().w(14.0).h(18.0).center().child(icon("lead", if q.steering { icons::ARROW_UP } else { icons::QUEUE }, 13.0, t.muted)))
+                .child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted).max_lines(2));
+            row().grow(1.0).w_full().min_w(0.0).gap(8.0).flex_wrap().child(kind).child(body)
+        } else {
+            col().grow(1.0).w_full().min_w(0.0).items_start()
+                .child(row().w_full().gap(10.0).center_y().child(el().w(14.0).h(18.0).center().child(icon("lead", icons::QUEUE, 14.0, t.muted))).child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
+                .child(body)
+        })
         .children(actions.then(|| small_icon(format!("edit-{}",q.id), icons::EDIT, &format!("Edit the queued {kind}"), t, move |s: &mut State| s.edit_queued(&edit_text, steering))))
         .children(actions.then(|| small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index))))
         .children(s.queue_busy.then(|| icon("queue-pending", icons::CLOCK, 12.0, t.muted)))

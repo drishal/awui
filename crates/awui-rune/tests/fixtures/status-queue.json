@@ -1,0 +1,274 @@
+{
+  "chatId": "5596ad24-1646-4caf-8622-ec7ebfeb4d31",
+  "harnessId": "fake",
+  "sessionId": "fake:4c1b3017-1df8-4238-a54d-d0b78d565f74",
+  "workspace": {
+    "id": "u9fHusQSguOxlivBtI7d2Y",
+    "path": "/home/drishal/.cache/awui-floating-tmp/awui-pair-IfxPbq/workspaces/alpha",
+    "name": "alpha"
+  },
+  "title": "subagents",
+  "status": "running",
+  "runStartedAt": 1797592022521,
+  "items": [
+    {
+      "kind": "user",
+      "id": "u1",
+      "text": "subagents",
+      "at": 1797592021175
+    },
+    {
+      "kind": "tool",
+      "id": "t:78f4282c-8934-4346-9cef-eed547bc27b9",
+      "name": "subagent",
+      "args": "{\n  \"tasks\": [\n    {\n      \"agent\": \"scout\",\n      \"task\": \"Find where the server starts listening.\\n\\nReport the file and line.\"\n    },\n    {\n      \"agent\": \"worker\",\n      \"task\": \"Summarize the startup path in two sentences.\"\n    }\n  ]\n}",
+      "status": "done",
+      "output": "`src/server.ts:13` calls `listen(port, host)`.\n\nThe server reads its config, then listens on the configured host and port.",
+      "truncated": false,
+      "category": "agent",
+      "summary": "tasks: [{\"agent\":\"scout\",\"task\":\"Find where the server starts listening.\\n\\nReport the file and line.\"}, {\"agent\":\"worker\",\"task\":\"Summarize the startup path in",
+      "paths": [],
+      "subagents": {
+        "mode": "parallel",
+        "runs": [
+          {
+            "id": "0",
+            "agent": "scout",
+            "task": "Find where the server starts listening.\n\nReport the file and line.",
+            "status": "done",
+            "model": "fake/echo",
+            "toolCount": 1,
+            "tokens": 2340,
+            "cost": 0.0012,
+            "durationMs": 1200,
+            "output": "`src/server.ts:13` calls `listen(port, host)`.",
+            "transcript": true
+          },
+          {
+            "id": "1",
+            "agent": "worker",
+            "task": "Summarize the startup path in two sentences.",
+            "status": "done",
+            "model": "fake/echo",
+            "toolCount": 1,
+            "tokens": 2340,
+            "cost": 0.0012,
+            "durationMs": 0,
+            "output": "The server reads its config, then listens on the configured host and port.",
+            "transcript": true
+          }
+        ]
+      },
+      "at": 1797592021178,
+      "toolKind": "agent",
+      "endedAt": 1797592021963
+    },
+    {
+      "kind": "assistant",
+      "id": "a2",
+      "text": "Echo: subagents\n\n- line 1 with **markdown**",
+      "thinking": "Considering: Echo: subagents",
+      "streaming": false,
+      "at": 1797592021995,
+      "model": "fake/echo",
+      "endedAt": 1797592022512
+    },
+    {
+      "kind": "user",
+      "id": "u3",
+      "text": "ask",
+      "at": 1797592022532
+    },
+    {
+      "kind": "request",
+      "id": "r:3b9bd7cc-4bcf-4527-bf06-da979e6ce61d",
+      "request": {
+        "id": "3b9bd7cc-4bcf-4527-bf06-da979e6ce61d",
+        "kind": "confirm",
+        "title": "Allow tool: read",
+        "message": "The fake agent wants to read README.md",
+        "createdAt": 1797592022532
+      }
+    }
+  ],
+  "queue": {
+    "steering": [],
+    "followUp": [
+      "Repeat the current question",
+      "Reconnect the session, preserve the draft and run the focused checks"
+    ]
+  },
+  "pending": [
+    {
+      "id": "3b9bd7cc-4bcf-4527-bf06-da979e6ce61d",
+      "kind": "confirm",
+      "title": "Allow tool: read",
+      "message": "The fake agent wants to read README.md",
+      "createdAt": 1797592022532
+    }
+  ],
+  "config": {
+    "model": "fake/echo",
+    "thinkingLevel": "low",
+    "models": [
+      {
+        "key": "fake/echo",
+        "provider": "fake",
+        "id": "echo",
+        "name": "Fake Echo",
+        "reasoning": true,
+        "vision": true,
+        "levels": [
+          "low",
+          "high"
+        ]
+      },
+      {
+        "key": "fake/slow",
+        "provider": "fake",
+        "id": "slow",
+        "name": "Fake Slow",
+        "reasoning": false
+      },
+      {
+        "key": "acme/gpt-5.5",
+        "provider": "acme",
+        "id": "gpt-5.5",
+        "name": "GPT-5.5",
+        "reasoning": true,
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      {
+        "key": "acme/gpt-5.5-mini",
+        "provider": "acme",
+        "id": "gpt-5.5-mini",
+        "name": "GPT-5.5 Mini"
+      },
+      {
+        "key": "zeta/glm-5.3-flash",
+        "provider": "zeta",
+        "id": "glm-5.3-flash",
+        "name": "GLM-5.3-Flash",
+        "reasoning": true,
+        "vision": false,
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      }
+    ],
+    "thinkingLevels": [
+      "off",
+      "low",
+      "high"
+    ],
+    "permissionMode": "default",
+    "permissionModes": [
+      {
+        "id": "default",
+        "label": "Ask first",
+        "description": "Asks before edits and commands",
+        "isDefault": true
+      },
+      {
+        "id": "acceptEdits",
+        "label": "Accept edits",
+        "description": "Edits files without asking; asks before commands"
+      },
+      {
+        "id": "bypass",
+        "label": "Bypass",
+        "description": "Runs everything without asking",
+        "caution": true
+      }
+    ]
+  },
+  "capabilities": {
+    "supportsSteer": true,
+    "supportsFollowUp": true,
+    "supportsThinkingLevel": true,
+    "supportsCompact": true,
+    "supportsExtensions": true,
+    "supportsInteractiveRequests": true,
+    "supportsRename": true,
+    "supportsModelSelection": true,
+    "supportsFork": true,
+    "supportsBranches": true,
+    "supportsHandoff": true,
+    "supportsRewind": true,
+    "supportsHtmlRender": true,
+    "supportsQueueEdit": true,
+    "supportsPermissionMode": true,
+    "supportsReadOnlyOpen": true,
+    "supportsResumeCommand": true,
+    "readOnlyHarness": false,
+    "supportsAccountSelection": false,
+    "jobsSurviveRestart": false,
+    "supportsProjectFolders": true,
+    "webOnly": false
+  },
+  "extensionStatus": {},
+  "context": {
+    "tokens": 10100,
+    "window": 100000,
+    "percent": 10.100000000000001,
+    "categories": [
+      {
+        "id": "system",
+        "label": "System prompt",
+        "tokens": 1500
+      },
+      {
+        "id": "tools",
+        "label": "Tool definitions",
+        "tokens": 5200
+      },
+      {
+        "id": "messages",
+        "label": "Messages",
+        "tokens": 3400
+      }
+    ]
+  },
+  "usage": {
+    "turns": 1,
+    "steps": 2,
+    "input": 2400,
+    "cachedInput": 900,
+    "cacheWrite": 0,
+    "output": 80,
+    "cost": null,
+    "llmMs": 554,
+    "ttftMs": 33,
+    "tokensPerSecond": 21
+  },
+  "todos": [],
+  "checkpoints": [
+    1,
+    2
+  ],
+  "chain": [],
+  "chainPaused": null,
+  "continueAt": null,
+  "viewers": 1,
+  "contextHistory": [
+    {
+      "percent": 6.7,
+      "tokens": 6700
+    },
+    {
+      "percent": 10.100000000000001,
+      "tokens": 10100
+    }
+  ],
+  "generation": 1,
+  "lastEventId": 45,
+  "limitedAccounts": []
+}

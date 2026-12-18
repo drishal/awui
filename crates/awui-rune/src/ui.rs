@@ -23,7 +23,8 @@ use crate::{Approval, EFFORT_LABELS, SCROLL_AT_MS, State, millis_now};
 pub(crate) const SIDEBAR_W: f32 = 292.0;
 pub(crate) const CHAT_COL: f32 = 960.0;
 pub(crate) const HEADER_H: f32 = 44.0;
-pub(crate) const TAB_H: f32 = 36.0;
+// The web's 36px row plus its one-pixel strip divider.
+pub(crate) const TAB_H: f32 = 37.0;
 /// The spike panel holds the cards from the demo spec; it is a scratch column, not an awui surface.
 const SPIKE_W: f32 = 300.0;
 
@@ -249,9 +250,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::code_ui::panel(s, &mut layer)
     } else if s.ctx_open && s.ctx_pinned {
         // A pin yields its row to work but stays suspended, rather than replacing its live PTY or diff.
-        // A pin is below the chat header, beside the same work measure as the float. Its card
-        // replaces the 40px rail; it never climbs to the window's unrelated top edge.
-        crate::context_ui::dock(s, window_w).offset(0.0, HEADER_H + TAB_H)
+        // Work and the dock begin below the header. Rune already reserves its desktop tab slot
+        // inside the chat header's measured row; there is no second TAB_H to pay on the right.
+        crate::context_ui::dock(s, window_w).offset(0.0, HEADER_H)
     } else if s.ctx_open {
         // An unpinned Context is drawn only in the overlay below. This centre placeholder owns no content.
         el()
@@ -274,6 +275,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             s.ctx_dock_wide = dock_wide;
         });
     if s.ctx_open && !narrow && (!s.ctx_pinned || s.ctx_peek) {
+        // Web puts Context 12px below the header, not below a phantom tab strip.
+        // Rune reserves the strip in this row even when there are no tabs to draw.
+        let context_top = if s.tab_lifecycle.state.tabs.is_empty() { HEADER_H + 12.0 } else { HEADER_H + TAB_H + 12.0 };
         // Observe the actual point without stealing the other control's activation, as the
         // browser's outside-pointer rule does. A full-window dismiss layer would swallow the click.
         frame = frame.on_any_press(|s: &mut State, button, point, tx| {
@@ -287,9 +291,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         frame = frame.child(
             el()
                 .key("context-float-host")
-                .absolute((window_w - 320.0 - 12.0).max(12.0), HEADER_H + TAB_H + 12.0)
+                .absolute((window_w - 320.0 - 12.0).max(12.0), context_top)
                 .w(320.0_f32.min(window_w - 24.0))
-                .h_fit()
+                .h(rune::memo::layout_with("context-float-panel", |r| r[3]).unwrap_or(s.ctx_content_h + 44.0 + 2.0))
                 // The wrapper owns travel: a child measured by h_fit can unwind its own height
                 // before the leave is visible. Quick, non-sprung exit matches the web's pane-out.
                 .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))

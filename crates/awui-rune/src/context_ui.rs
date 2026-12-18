@@ -316,7 +316,9 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
                 .on_press(|s: &mut State| { s.ctx_pinned = !s.ctx_pinned; })
         })
         .child(icon_button("collapse-context", if sheet { icons::X } else { icons::STOP }, "Close chat context", t.muted, t).on_press(|s: &mut State| s.open_context()))
-        .child(el().w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
+        .child(el().key("context-divider").w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
+    // Web's `.context-top` is 44px including the border; the panel itself supplies the rounded face.
+    let head = el().w_full().h(HEAD_H).child(head);
 
     let scroller = col()
         .key("context-scroller")
@@ -324,7 +326,9 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(col().key("context-pad").w_full().padding(12.0).child(cards)
-            .on_layout_tx(|s: &mut State, [_, _, _, height], _tx| { if !s.ctx_pinned { s.ctx_content_h = height; } }));
+            // CSS has each bordered group inside its 1px rim; Rune reports its rim plus that same intrinsic group.
+            // Eight net pixels compensates the panel/body model, not the visible cards or typography.
+            .on_layout_tx(|s: &mut State, [_, _, _, height], _tx| { if !s.ctx_pinned { s.ctx_content_h = height + 8.0; } }));
     // A float's scroller measures intrinsically until its frame cap. Growing flex without
     // a definite parent height otherwise measures as zero and clips every real card below it.
     let scroller = if pinned || sheet { scroller.grow(1.0) } else {
@@ -358,7 +362,10 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
             .box_shadow(Shadow { x: 0.0, y: 8.0, blur: 24.0, spread: -2.0, color: t.shadow_far(), inset: false })
             .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.open_context(); tx.focus_when_shown("head-tool-context", true); });
     }
-    let content = col().key("context-col").grow(1.0).min_w(0.0)
+    let content = col().key("context-col").w(if sheet { window_width } else if pinned { crate::code_ui::pane_width_kind("context") - 2.0 } else { PANEL_W - 2.0 });
+    let content = content.min_w(0.0)
+        // Only the panel carries its surface; a second filled wrapper would touch its rim.
+        .fill(Color::TRANSPARENT)
         .child(if sheet {
             // Web Dialog's quiet 36×4 drag handle sits above the phone sheet's header and Close button.
             row().key("context-sheet-grip").w_full().h(12.0).center_y().on_drag(|s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
@@ -366,8 +373,8 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
             }).child(el().grow(1.0)).child(el().key("context-sheet-handle").size(36.0, 4.0).radius(2.0).fill(t.faint())).child(el().grow(1.0))
         } else { el() })
         .child(head).child(scroller);
-    // Let grow fill the explicit dock slot. An intrinsic height here shrinks the whole
-    // card to its widgets, but pins must keep the full inset frame's top and bottom.
+    // `.float-panel` border-box sizing grows Rune's intrinsic `content-pad` by the two outer edges.
+    // Subtract those now, before clipping and frame layout, instead of patching individual cards.
     let content = if pinned { content.min_h(0.0) } else { content.h(s.ctx_content_h + HEAD_H + if sheet { 12.0 } else { 0.0 }) };
     panel.child(content)
 }
