@@ -876,7 +876,15 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let body = text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text).wrap().min_w(0.0).shrink();
     let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
         && !(steering && session.capability("readOnlySteering")));
+    let actions = editable && (crate::ui::narrow() || s.queue_hover == Some(index) || s.queue_focus == Some(index));
     row()
+        .focusable(editable)
+        .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+            if inside || s.queue_hover == Some(index) { s.queue_hover = inside.then_some(index); }
+        })
+        .on_focus_within_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
+            if inside || s.queue_focus == Some(index) { s.queue_focus = inside.then_some(index); }
+        })
         .key(format!("queued-{}-{index}",q.id))
         .matched(crate::queue_ui::motion_key(&s.queued, index))
         .matched_motion(theme::SPRING_ANIM)
@@ -894,9 +902,9 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .child(col().grow(1.0).w_full().min_w(0.0).items_start()
             .child(row().w_full().gap(10.0).center_y().child(el().w(14.0).h(18.0).center().child(icon("lead", icons::QUEUE, 14.0, t.muted))).child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
             .child(body))
-        .child(if editable { small_icon(format!("edit-{}",q.id), icons::EDIT, &format!("Edit the queued {kind}"), t, move |s: &mut State| s.edit_queued(&edit_text, steering)) } else { el() })
-        .child(if editable { small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)) } else { el() })
-        .child(if s.queue_busy { icon("queue-pending", icons::CLOCK, 12.0, t.muted) } else { el() })
+        .children(actions.then(|| small_icon(format!("edit-{}",q.id), icons::EDIT, &format!("Edit the queued {kind}"), t, move |s: &mut State| s.edit_queued(&edit_text, steering))))
+        .children(actions.then(|| small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index))))
+        .children(s.queue_busy.then(|| icon("queue-pending", icons::CLOCK, 12.0, t.muted)))
 }
 
 /// The chain's card (`.stack-chain`): a paused chain says why it waits and offers Resume and
