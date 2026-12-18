@@ -1828,7 +1828,7 @@ impl Chat {
                     "kind": "tool",
                     "id": tool_call_id,
                     "name": name,
-                    "args": stringify_args(&args),
+                    "args": args.get("code").and_then(Value::as_str).filter(|_|matches!(name.as_str(),"codemode"|"eval")).map_or_else(||stringify_args(&args),|code| bound_text(code,4000).0),
                     "status": "running",
                     "output": "",
                     "truncated": false,
@@ -1986,7 +1986,7 @@ impl Chat {
                         item["output"] = json!(parsed.output);
                         item["status"] = json!(if is_error || parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { "done" });
                         if let Some(code) = parsed.exit_code { item["exitCode"] = json!(code); }
-                        } else if name.eq_ignore_ascii_case("codemode") {
+                        } else if matches!(name.as_str(),"codemode"|"eval") {
                         // Pi's report header ("Script completed", a wall time, "Output:") is the
                         // server's to take off: what is left is the log, a failure, and the values.
                         if let Some(text) = item.get("output").and_then(Value::as_str)
@@ -2129,13 +2129,19 @@ impl Chat {
                 }
                 self.publish(json!({"type":"snapshot","snapshot":self.snapshot()}));
             }
-            HarnessEvent::Notice { level, text } => {
+            event @ (HarnessEvent::Notice { .. } | HarnessEvent::AmbientNotice { .. }) => {
+                let (level, text, ambient) = match event {
+                    HarnessEvent::Notice { level, text } => (level, text, false),
+                    HarnessEvent::AmbientNotice { level, text } => (level, text, true),
+                    _ => unreachable!(),
+                };
                 let id = {
                     let Ok(mut state) = self.state.lock() else {
                         return;
                     };
                     // The error notice that follows a rejection rewords the row the rejection wrote.
-                    if let Some((row_id, message)) = state.rejection_notice.take()
+                    if !ambient
+                        && let Some((row_id, message)) = state.rejection_notice.take()
                         && level == NoticeLevel::Error
                         && text.contains(message.as_str())
                         && let Some(row) = state.items.iter_mut().rev().find(|item| item.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
@@ -2149,7 +2155,8 @@ impl Chat {
                     state.next_item += 1;
                     item_id(&chat_id, state.next_item)
                 };
-                let item = json!({ "kind": "notice", "id": id, "level": level.as_str(), "text": text, "at": now_ms() });
+                let mut item = json!({ "kind": "notice", "id": id, "level": level.as_str(), "text": text, "at": now_ms() });
+                if ambient { item["ambient"] = json!(true); }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
@@ -2259,7 +2266,7 @@ impl Chat {
     /// script record. Normalize all shapes through the one pure codemode merger.
     fn fold_script(item: &mut Value, details: Option<&Value>, settle: bool) {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-        if name.eq_ignore_ascii_case("codemode") || name == "exec" {
+        if matches!(name.to_ascii_lowercase().as_str(),"codemode"|"eval") || name == "exec" {
             let previous = item.get("script").cloned().unwrap_or_else(||json!({"calls":[]}));
             item["script"] = crate::codemode::merge(&previous,details);
             if settle && let Some(script) = item.get_mut("script") { crate::codemode::settle(script); }
@@ -4202,6 +4209,101 @@ mod tests {
         assert_eq!(chat.items()[0]["script"]["calls"][1]["paths"][0],"b.ts");
         assert_eq!(chat.items()[0]["script"]["calls"][1]["output"],"file B");
         assert_eq!(chat.items()[0]["output"],"outer log");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_pi_recording_keeps_one_script_row_with_its_own_args_and_output() {
+        let chats = Chats::new();
+        let mut fold = crate::pi_events::PiFold::default();
+        let mut code = String::new();
+        let mut started = Vec::new();
+        for line in include_str!("../../../tests/fixtures/pi-1.10/live-events.jsonl").lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            for event in fold.record(&event,false) {
+                if let HarnessEvent::ToolStart { tool_call_id, name, args } = &event {
+                    code = args.get("code").and_then(Value::as_str).unwrap().to_string();
+                    started.push(format!("{tool_call_id}:{name}"));
+                }
+            }
+        }
+        // A settled call's header is stripped on every path, including a result without `details`.
+        struct RawLive { inner: Box<dyn crate::types::LiveChat> }
+        impl crate::types::LiveChat for RawLive {
+            fn native_id(&self) -> String { self.inner.native_id() }
+            fn prompt(&self,text:String,source:Option<&'static str>) { self.inner.prompt(text,source) }
+            fn stop(&self) { self.inner.stop() }
+            fn raw_tool_names(&self) -> bool { true }
+        }
+        struct RawChat { inner: FakeAdapter }
+        impl crate::types::Adapter for RawChat {
+            fn id(&self) -> &str { "pi" }
+            fn display_name(&self) -> &str { "Pi" }
+            fn capabilities(&self) -> crate::types::Capabilities { crate::types::Capabilities::default() }
+            fn open(&self,native:Option<&str>,cwd:&std::path::Path,options:crate::types::OpenChat)->(Box<dyn crate::types::LiveChat>,tokio::sync::mpsc::UnboundedReceiver<crate::types::HarnessEvent>) {
+                let (chat,rx) = crate::types::Adapter::open(&self.inner,native,cwd,options);
+                (Box::new(RawLive { inner:chat }),rx)
+            }
+        }
+        let direct = chats.create(&RawChat { inner:FakeAdapter::default() },workspace());
+        direct.seed(Vec::new());
+        for line in include_str!("../../../tests/fixtures/pi-1.10/live-events.jsonl").lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            for event in fold.record(&event,false) { direct.apply(event); }
+        }
+        let history = direct.items();
+        assert_eq!(started, ["chatcmpl-tool-954a2c5d894ee470:codemode"], "the inner call never starts its own row");
+        assert!(!code.is_empty());
+        assert_eq!(history.len(),1);
+        assert_eq!(history[0]["args"],code);
+        assert_eq!(history[0]["output"],"{\"lines\":302}");
+        assert_eq!(history[0]["script"]["calls"][0]["summary"],"flake.nix");
+        assert_eq!(history[0]["script"]["calls"].as_array().unwrap().len(),1);
+        let item: awui_view::turns::ToolItem = serde_json::from_value(history[0].clone()).unwrap();
+        assert_eq!(awui_view::tool_row::tool_sentence(&item,"/tmp/proj").text,"Read flake.nix");
+
+        let session = crate::history::pi_items(include_str!("../../../tests/fixtures/pi-1.10/session.jsonl"));
+        let tools: Vec<_> = session.iter().filter(|item| item["kind"]=="tool").collect();
+        assert_eq!(tools.len(),8);
+        for item in &tools {
+            assert!(item["args"].as_str().unwrap().contains("tools."));
+            assert!(!item["args"].as_str().unwrap().starts_with('{'));
+            assert!(!item["output"].as_str().unwrap().starts_with("Script completed\n") && !item["output"].as_str().unwrap().starts_with("Script failed\n"));
+            assert!(item["script"]["calls"].as_array().unwrap().iter().all(|call| call["args"].as_str().unwrap().starts_with('{')));
+        }
+        assert!(tools[1]["output"].as_str().unwrap().starts_with("15: inputs"));
+        assert!(tools[2]["output"].as_str().unwrap().starts_with("Script error:"));
+        assert!(tools[5]["script"]["calls"][0]["error"].as_str().unwrap().contains("ENOENT"));
+        let multi: awui_view::turns::ToolItem = serde_json::from_value(tools[5].clone()).unwrap();
+        assert_eq!(awui_view::tool_row::tool_sentence(&multi,"/tmp/proj").text,"Read 2 files: mult-inputs-debug, flake.nix");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_omp_eval_recording_keeps_its_inner_tool_invocations() {
+        let recorded = include_str!("../../../tests/fixtures/omp-eval-call-result.jsonl").lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+        let call = recorded.iter().find(|row|row["message"]["role"]=="assistant").unwrap();
+        let result = recorded.iter().find(|row|row["message"]["role"]=="toolResult" && row["message"]["toolName"]=="eval").unwrap();
+        let args = &call["message"]["content"][0]
+            ["arguments"];
+        let mut fold = crate::pi_events::PiFold::default();
+        let chats = Chats::new();
+        let live = chats.create(&FakeAdapter::default(),workspace());
+        live.seed(Vec::new());
+        for event in fold.record(&json!({"type":"tool_execution_start","toolCallId":result["message"]["toolCallId"],"toolName":"eval","args":args}),true) { live.apply(event); }
+        for event in fold.record(&json!({"type":"tool_execution_end","toolCallId":result["message"]["toolCallId"],"toolName":"eval","result":{"content":result["message"]["content"],"details":result["message"]["details"]},"isError":false}),true) { live.apply(event); }
+        let stored = crate::history::pi_items(include_str!("../../../tests/fixtures/omp-eval-call-result.jsonl"));
+        let current = live.items();
+        let live_item = current.iter().find(|item| item["kind"] == "tool").unwrap();
+        let stored_item = stored.iter().find(|item| item["kind"] == "tool" && item["name"] == "eval").unwrap();
+        assert_eq!(stored_item["script"]["calls"].as_array().unwrap().len(),29);
+        assert_eq!(stored_item["script"]["calls"][0]["category"],"write");
+        assert_eq!(stored_item["script"]["calls"][0]["summary"],"/home/drishal/awui/vendor/tern/src/atui/assist.ts");
+        for item in [live_item,stored_item] {
+            assert_eq!(item["script"]["calls"].as_array().unwrap().len(),29);
+            assert!(item["args"].as_str().unwrap().contains("Recompute full closure"));
+            let viewed: awui_view::turns::ToolItem = serde_json::from_value(item.clone()).unwrap();
+            let text = awui_view::tool_row::tool_sentence(&viewed,"/home/drishal/awui").text;
+            assert!(text.starts_with("Wrote 29 files: assist.ts"),"{text}");
+        }
     }
 
     #[tokio::test]

@@ -118,6 +118,7 @@ function hostAndPath(url: string): string {
 
 const VERBS: Record<string, Record<Tense, string>> = {
   read: { running: "Reading", done: "Read", error: "Couldn't read" },
+  cwd: { running: "Checking", done: "Checked", error: "Couldn't check" },
   search: { running: "Searching for", done: "Searched for", error: "Couldn't search for" },
   edit: { running: "Editing", done: "Edited", error: "Couldn't edit" },
   write: { running: "Writing", done: "Wrote", error: "Couldn't write" },
@@ -127,6 +128,7 @@ const VERBS: Record<string, Record<Tense, string>> = {
   mcp: { running: "Asking", done: "Asked", error: "Couldn't ask" },
   // omp's ask tool: one HTML form for the person, not a tool named "ask".
   ask: { running: "Asking", done: "Asked", error: "Couldn't ask" },
+  skill: { running: "Loading skill", done: "Loaded skill", error: "Couldn't load skill" },
   agents: { running: "Running", done: "Ran", error: "Couldn't run" },
   // Background jobs: a wait on them, a look at their list, one stopped.
   jobwait: { running: "Waiting on", done: "Waited on", error: "Couldn't wait on" },
@@ -501,11 +503,20 @@ function sentenceOf(item: ToolItem, workspace: string, script = true): ToolSente
   }
 
 
-  if (item.toolKind !== undefined ? item.toolKind === "ask" : item.name === "ask" && item.category === "other") return make("ask", "a question", false, undefined, []);
+  if (item.toolKind !== undefined ? item.toolKind === "ask" : (item.name === "ask" || item.name === "clarify") && item.category === "other") return make("ask", "a question", false, undefined, []);
+  if (item.toolKind === "cwd") return make("cwd", "the working directory", false, undefined, []);
 
   switch (item.category) {
-    case "read":
+    case "read": {
+      // A skill's own name is what it loaded. Only its result is text content, not a file's numbered lines.
+      const skill = item.name === "skill" || item.name === "load_skill" || item.name === "skill_view";
+      if (skill) {
+        const skillArgs = str(args.name) ?? item.summary;
+        const rest = path ? `(${rel(path)})` : undefined;
+        return make(item.name === "skill_view" ? "read" : "skill", skillArgs, false, rest, []);
+      }
       return make("read", path ? rel(path) : item.summary, true, undefined, settled ? readFacts(item) : []);
+    }
     case "edit":
     case "write": {
       const stat = item.diffStat ?? item.diff;
