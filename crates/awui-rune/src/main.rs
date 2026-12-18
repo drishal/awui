@@ -270,6 +270,8 @@ mod small_action_tests;
 #[cfg(test)]
 mod composer_parity_tests;
 #[cfg(test)]
+mod composer_orbit_tests;
+#[cfg(test)]
 mod composer_pulse_tests;
 mod code_ui_actions;
 mod markdown_ui;
@@ -2586,14 +2588,20 @@ impl State {
 
     /// Stop the run: the server settles it, and the status event turns the button back into Send.
     fn stop_run(&mut self) {
-        match &self.session {
-            Some(session) => {
-                if let Err(error) = session.stop() {
-                    let now = self.now;
-                    self.toasts.push("stop-failed", &format!("Could not stop: {error}"), toasts::Kind::Danger, now);
+        let stopped = match &self.session {
+            Some(session) => match session.stop() {
+                Ok(()) => true,
+                Err(error) => {
+                    self.toasts.push("stop-failed", &format!("Could not stop: {error}"), toasts::Kind::Danger, self.now);
+                    false
                 }
-            }
-            None => self.working = false,
+            },
+            None => false,
+        };
+        if stopped || self.session.is_none() {
+            // End the persistent orbit now; the next snapshot supplies the settled record.
+            self.working = false;
+            if let Some(session) = &mut self.session { session.value["status"] = serde_json::json!("stopping"); }
         }
     }
 
@@ -6565,6 +6573,21 @@ fn main() {
             }),
             ("running", |s| {
                 s.load_fixture("running");
+            }),
+            // A frozen live run for the Stop button's ring (polish item 1). Its arc samples come from
+            // the real frame clock, not a second server or a different composer fixture.
+            ("stop-orbit", |s| {
+                s.load_fixture("running");
+                s.working = true;
+                s.player.no_stream = true;
+                s.draft.focused = false;
+            }),
+            ("stop-orbit-simple", |s| {
+                s.load_fixture("running");
+                s.working = true;
+                s.player.no_stream = true;
+                s.draft.focused = false;
+                s.prefs.set_flag("liquidEffects", false);
             }),
             ("failed", |s| {
                 s.load_fixture("failed");

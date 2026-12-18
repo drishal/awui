@@ -11,7 +11,7 @@
 //! the transcript (matched geometry), so the person sees which prompt was taken.
 
 use crate::icons::Glyph;
-use rune::{Color, El, GrowthSpec, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, GrowthSpec, LineCap, Path, Shape, TextStyle, Transition, col, el, row, text};
 
 use crate::theme::{self, Theme};
 use crate::ui::{self, icon, icons};
@@ -1547,6 +1547,7 @@ fn send_button(s: &State) -> El {
             .hover(t.danger.alpha(0.40))
             .border(1.0, t.danger.alpha(0.55))
             .on_press(|st: &mut State| st.stop_run())
+            .child(stop_orbit(s))
             .child(icon("stop", icons::STOP, 14.0, t.danger));
         crate::ripple::on(b, "composer-send", 20.0, t.danger, 0.30)
     } else {
@@ -1577,6 +1578,22 @@ fn send_button(s: &State) -> El {
             .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
         crate::ripple::on(b, "composer-send", 20.0, t.accent_fg, 0.30)
     }
+}
+
+/// A 22-degree bright arc on the existing button's rim. It rotates, not the glyph or the button:
+/// the clip keeps its 1-point stroke within the same circle at every angle.
+fn stop_orbit(s: &State) -> El {
+    let ink = if s.requests.is_empty() { s.theme.accent } else { s.theme.warn };
+    let arc = Path::arc([20.0, 20.0], 19.0, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + 22.0 * std::f32::consts::TAU / 360.0);
+    let ring = el()
+        .key("stop-orbit")
+        .absolute(0.0, 0.0)
+        .size(40.0, 40.0)
+        .clip_rounded(20.0)
+        .shape(Shape::new().stroke_path(&arc, 1.0, LineCap::Round, ink))
+        .transition(Transition::none())
+        .transition_opacity_motion(theme::LEAVE, theme::LEAVE);
+    if s.reduced || !appearance_ui::liquid(s) { ring } else { crate::indicator::indicator(ring, rune::LoopSpec::rotation(theme::ORBIT_PERIOD)) }
 }
 
 #[cfg(test)]
