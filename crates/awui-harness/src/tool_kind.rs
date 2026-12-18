@@ -352,6 +352,9 @@ pub fn tool_kind_of(item: &serde_json::Value, parsed_kind: Option<&str>) -> Stri
     if (name == "ask" || name == "clarify") && category == ToolCategory::Other {
         return "ask".to_string();
     }
+    if name == "working_directory" && category == ToolCategory::Other {
+        return "cwd".to_string();
+    }
     let has_jobs = item
         .get("jobs")
         .and_then(|v| v.as_array())

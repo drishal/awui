@@ -230,7 +230,7 @@ fn call_item(call: &Value) -> ToolItem {
 
 fn verb(kind: &str, tense: &str) -> &'static str {
     let words = match kind {
-        "read" => ["Reading", "Read", "Couldn't read"], "search" => ["Searching for", "Searched for", "Couldn't search for"],
+        "read" => ["Reading", "Read", "Couldn't read"], "cwd" => ["Checking", "Checked", "Couldn't check"], "search" => ["Searching for", "Searched for", "Couldn't search for"],
         "edit" => ["Editing", "Edited", "Couldn't edit"], "write" => ["Writing", "Wrote", "Couldn't write"],
         "command" => ["Running", "Ran", "Couldn't run"], "fetch" => ["Fetching", "Fetched", "Couldn't fetch"],
         "websearch" => ["Searching the web for", "Searched the web for", "Couldn't search the web for"],
@@ -445,6 +445,7 @@ fn sentence_of(item: &ToolItem, workspace: &str, script: bool) -> ToolSentence {
         return make("plan", "the plan", false, todos.map(|(_, total)| format!("({})", plural(total as f64, "step"))), todos.filter(|(_, total)| *total > 0).map_or_else(Vec::new, |(done, total)| vec![format!("{done} of {total} done")]), item, &parsed);
     }
     if tool_kind.map_or_else(|| (named == "ask" || named == "clarify") && item.category == "other", |kind| kind == "ask") { return make("ask", "a question", false, None, Vec::new(), item, &parsed); }
+    if tool_kind == Some("cwd") { return make("cwd", "the working directory", false, None, Vec::new(), item, &parsed); }
     match item.category.as_str() {
         "read" => {
             // A named module is not a file read: its instructions are its body.
@@ -541,6 +542,12 @@ mod tests {
         assert_eq!(tool_sentence(&read, WS).text, "Couldn't read src/app.ts");
         assert_eq!(tool_sentence(&read, WS).error.as_deref(), Some("ENOENT: no such file"));
         assert_eq!(tool_sentence(&read, WS).facts, Vec::<String>::new());
+    }
+    #[test]
+    fn words_the_working_directory_query() {
+        let mut cwd = tool("working_directory", "other");
+        cwd.extra.insert("toolKind".into(), "cwd".into());
+        assert_eq!(tool_sentence(&cwd, WS).text, "Checked the working directory");
     }
     #[test]
     fn edits_commands_and_test_output() {

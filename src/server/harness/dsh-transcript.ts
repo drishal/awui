@@ -412,6 +412,7 @@ function makeTool(id: string, name: string, rawArgs: unknown, at: number | undef
     output: "",
     truncated: false,
     category,
+    ...(name === "working_directory" ? { toolKind: "cwd" } : {}),
     summary: toolSummary(args, name),
     paths: toolPaths(args),
     ...(edits ? editShape(null, null) : {}),
