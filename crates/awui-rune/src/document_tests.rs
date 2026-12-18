@@ -149,6 +149,7 @@ fn searching_picks_a_document_and_the_reader_renders_it_with_its_outline() {
     assert_eq!(by_key(&elements,"document-title").text.as_deref(), Some("docs/guide.md"));
     let copy = by_key(&elements, "text-document-copy-path");
     let mention = by_key(&elements, "document-mention");
+    assert!(copy.rect[1] < mention.rect[1], "Copy path stays with the metadata");
     assert_eq!((copy.radius, mention.radius), (8.0, 8.0), "web text actions are not round pills");
     assert_eq!(by_key(&elements, "document-toggle-icon").key.as_deref(), Some("document-toggle-icon"), "the file icon belongs beside Preview/Source");
     assert!(by_key(&elements, "document-meta-kind").text.as_deref().is_some_and(|t| t.starts_with("Markdown ")), "the meta kind: {:?}", by_key(&elements, "document-meta-kind").text);
