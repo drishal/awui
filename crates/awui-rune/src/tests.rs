@@ -768,6 +768,54 @@ fn lost_edit_preserves_the_changed_draft_and_never_writes_another_row() {
     assert!(s.queue_edit.is_none());
     assert!(s.working, "the unchanged harness status remains running until its status event");
     assert!(s.turns.is_empty(), "an editor loss never fabricates a transcript turn");
+    assert!(s.lost_queue_notice, "the lost edit remains in state until dismissed, not just a toast");
+}
+
+#[test]
+fn a_lost_queue_edit_counts_until_its_status_notice_is_dismissed() {
+    let mut s = fixture("chat",awui_api::QueueState { steering: vec![], follow_up: vec!["first".into(),"second".into()] });
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.queue_edit = queue_ui::edit(0,&s.queue);
+    s.queue_edit.as_mut().unwrap().draft.text = "edited elsewhere".into();
+    s.session.as_mut().unwrap().value["queue"]["followUp"][0] = serde_json::json!("second");
+    s.session.as_mut().unwrap().value["items"] = serde_json::json!([]);
+    s.session.as_mut().unwrap().value["todos"] = serde_json::json!([]);
+    s.session.as_mut().unwrap().value["chain"] = serde_json::json!([]);
+    s.session.as_mut().unwrap().value["workspace"] = serde_json::json!({"id":"ws","path":"/workspace/demo","name":"demo"});
+    s.queue.follow_up.remove(0);
+    s.apply_session();
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..4 { rt.frame(0.0); }
+    assert!(rt.state.lost_queue_notice);
+    assert_eq!(rt.state.queue.follow_up, ["second", "second"], "the original was replaced in the refreshed queue; the local draft is preserved");
+    assert_eq!(rt.state.draft.text, "edited elsewhere", "the edit is recoverable in the composer");
+    assert_eq!(rt.elements().iter().find(|el| el.key.as_deref() == Some("head-tool-context")).and_then(|el| el.label.clone()), Some("Show chat context, 3 in status".into()));
+    assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 3, "two queued prompts plus the recoverable lost edit");
+    let badge = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("head-badge")).expect("the recoverable edit is counted");
+    assert!(badge.label.is_none(), "the inert badge has no independent accessible name; its Context button carries it");
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("3")));
+    rt.click_by_role("button", "Show chat context, 3 in status");
+    for _ in 0..4 { rt.frame(0.0); }
+    assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("queue-lost-notice")), "the lost edit has a genuine stack row, not only a toast");
+    assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("That message ran before the edit was saved; the edit is in the composer.")));
+    rt.click_by_role("button", "Dismiss");
+    for _ in 0..28 { rt.frame(1.0 / 60.0); }
+    assert!(!rt.state.lost_queue_notice, "dismissal clears the notice");
+    assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 0, "the visible stack has no duplicate header badge");
+    assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("queue-lost-notice")), "the notice is removed from the stack");
+    assert_eq!(rt.state.draft.text, "edited elsewhere", "dismissal never discards the recovered draft");
+    assert_eq!(rt.find_all_by_role("button", "Dismiss").len(), 0, "a dismissed lost-queue notice cannot be dismissed twice");
+    rt.click_by_role("button", "Hide chat context");
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 2, "two genuine queued prompts remain counted, without the dismissed edit");
+    rt.update(|s, _| {
+        s.lost_queue_notice = true;
+        let opened = s.session.take().unwrap();
+        s.session = Some(session::Session::recorded(&opened.base, "next-chat", opened.value));
+        s.apply_session();
+    });
+    for _ in 0..2 { rt.frame(0.0); }
+    assert!(!rt.state.lost_queue_notice, "a different chat remounts StatusStack, so no old notice crosses mounts");
 }
 
 #[test]
