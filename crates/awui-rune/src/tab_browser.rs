@@ -15,7 +15,7 @@ use crate::ui::{icon, icons};
 
 #[derive(Default)]
 pub(crate) struct Controls {
-    keyboard_jump: bool,
+    keyboard_jump: std::cell::Cell<bool>,
     pub action: Option<String>,
     pub overflow: bool,
     /// A pointer drag in progress on the tab at `drag.from` (shared `TabDrag` geometry), and the tab
@@ -79,12 +79,12 @@ impl State {
     fn activate_tab_from_key(&mut self, index: usize) {
         let jump = self.active_tab.abs_diff(index) > 1;
         self.activate_tab(index);
-        self.tab_controls.keyboard_jump = jump;
+        self.tab_controls.keyboard_jump.set(jump);
     }
 
     pub(crate) fn activate_tab(&mut self, index: usize) {
         if index >= self.tab_lifecycle.state.tabs.len() { return; }
-        self.tab_controls.keyboard_jump = false;
+        self.tab_controls.keyboard_jump.set(false);
         SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(Some(index)));
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
@@ -387,11 +387,15 @@ fn harness_ink(s: &State, harness_id: &str) -> Color {
 }
 
 /// Use the same widths and dividers as the row, even before its first layout.
-fn active_line(s: &State, index: usize, drag: Option<&TabDrag>, widths: &[f32]) -> El {
+fn line_geometry(s: &State, index: usize, drag: Option<&TabDrag>, widths: &[f32]) -> (f32, f32, f32) {
     let offset = drag.map_or(0.0, |drag| drag.shift(index) as f32);
     let left = widths.iter().take(index).sum::<f32>() + index as f32 + offset;
-    let (x, width, arrival) = crate::sliding_indicator::place("tab-active-line", left.max(0.0),
-        widths.get(index).copied().unwrap_or_default(), s.tab_controls.keyboard_jump, drag.is_some());
+    crate::sliding_indicator::place("tab-active-line", left.max(0.0),
+        widths.get(index).copied().unwrap_or_default(), s.tab_controls.keyboard_jump.take(), drag.is_some())
+}
+
+fn active_line(s: &State, index: usize, drag: Option<&TabDrag>, widths: &[f32]) -> El {
+    let (x, width, arrival) = line_geometry(s, index, drag, widths);
     el()
         .key("tab-active-line")
         .frame_motion(Anim::INSTANT)
@@ -647,6 +651,23 @@ mod native_interaction_tests {
             "chatId": native, "sessionId": native,             "harnessId": "fake", "title":native, "status":"running",
             "workspace": {"id":"ws", "name":"local", "path":"/tmp/demo"}, "config":{}, "capabilities":{}, "items":[], "pending":[]
         }))
+    }
+
+    #[test]
+    fn resizing_after_a_keyboard_jump_does_not_replay_arrival() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        for native in ["fake:a", "fake:b", "fake:c"] { s.adopt_native_session(fixture(native)); }
+        s.activate_tab(0);
+        crate::sliding_indicator::begin_frame(0.0, false);
+        line_geometry(&s, s.active_tab, None, &[160.0; 3]);
+        s.activate_tab_from_key(2);
+        crate::sliding_indicator::begin_frame(1.0, false);
+        assert_eq!(line_geometry(&s, s.active_tab, None, &[160.0; 3]).2, 0.0);
+        crate::sliding_indicator::begin_frame(2.0, false);
+        assert_eq!(line_geometry(&s, s.active_tab, None, &[160.0; 3]).2, 1.0);
+        crate::sliding_indicator::begin_frame(3.0, false);
+        assert_eq!(line_geometry(&s, s.active_tab, None, &[130.0; 3]).2, 1.0);
     }
 
     #[test]
