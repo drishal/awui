@@ -430,6 +430,66 @@ test("a running call reads in the present tense with a spinner, then settles wit
   await expect(row.locator(".tool-status svg")).toHaveCount(0);
 });
 
+test("a successful call's lead glyph responds once when it settles, without opening the large result", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const row = document.querySelector<HTMLElement>('[data-tool="bash"]');
+      const glyph = row?.querySelector<HTMLElement>(":scope > .tool-line .tool-head > .kind-chip");
+      if (!glyph || row?.dataset.status === "running") return;
+      const animations = glyph.getAnimations().filter((animation) => animation instanceof CSSAnimation && animation.animationName === "icon-in");
+      if (animations.length !== 1) return;
+      const animation = animations[0] as CSSAnimation;
+      animation.pause();
+      animation.currentTime = 40;
+      const first = getComputedStyle(glyph);
+      const samples = [{ t: 40, transform: first.transform, opacity: Number(first.opacity), duration: animation.effect?.getTiming().duration, iterations: animation.effect?.getTiming().iterations }];
+      animation.currentTime = 160;
+      const middle = getComputedStyle(glyph);
+      samples.push({ t: 160, transform: middle.transform, opacity: Number(middle.opacity), duration: animation.effect?.getTiming().duration, iterations: animation.effect?.getTiming().iterations });
+      animation.currentTime = 320;
+      const last = getComputedStyle(glyph);
+      const settled = { transform: last.transform, opacity: Number(last.opacity) };
+      document.documentElement.dataset.motion6Samples = JSON.stringify({ samples, settled });
+      animation.play();
+      observer.disconnect();
+    });
+    observer.observe(document.body, { attributeFilter: ["data-status"], attributes: true, childList: true, subtree: true });
+  });
+  await send(page, "ticking");
+  const row = page.locator('[data-tool="bash"]');
+  await expect(row).toHaveAttribute("data-status", "running");
+  await expect(row.locator(".tool-head")).toHaveAttribute("aria-expanded", "false");
+  // The kind glyph is the thing the running state gives back. Measure its paint, not its 20px layout slot.
+  const glyph = row.locator(".kind-chip");
+  await expect.poll(async () => glyph.evaluate((el) => getComputedStyle(el).animationName), { timeout: 20_000 }).toBe("icon-in");
+  const samples = await page.evaluate(() => JSON.parse(document.documentElement.dataset.motion6Samples ?? "null"));
+  expect(samples).not.toBeNull();
+  for (const sample of samples.samples) {
+    expect(sample.transform).toContain("matrix(");
+    expect(sample.transform).not.toBe("none");
+    expect(sample.opacity).toBeGreaterThan(0);
+    expect(sample.opacity).toBeLessThanOrEqual(1);
+    if (sample.t === 40) expect(sample.opacity).toBeLessThan(1);
+    expect(sample.duration).toBe(320);
+    expect(sample.iterations).toBe(1);
+  }
+  expect(samples.settled).toEqual({ transform: "none", opacity: 1 });
+  await expect(glyph).toHaveCSS("opacity", "1");
+  await expect.poll(async () => glyph.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await expect(row.locator(".tool-head")).toHaveAttribute("aria-expanded", "false");
+  await expect(row.locator(".tool-body")).toBeHidden();
+  // The large raw result remains the reader's explicit choice. Open it once and prove its measured unfurl is unchanged.
+  const head = row.locator(".tool-head");
+  await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+  await expect(row.locator(".tool-body")).toBeVisible();
+  await expect(row.locator(".tool-body")).toContainText("Tests  6 passed (6)");
+  await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+});
+
 test("a failed call in an earlier turn neither offers a control nor holds the fold open", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

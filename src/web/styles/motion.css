@@ -636,8 +636,10 @@
   animation-play-state: paused;
 }
 
-/* A call seen running: its icon pops when the spinner gives way. */
-.tool-row.is-live:not([data-status="running"]) .drow-icon > svg {
+/* A call seen running: its category glyph pops once when the status spinner gives way. The card's
+   glyph lives in .kind-chip; a thought's disclosure glyph is not a tool settlement. */
+.tool-row.is-live:not([data-status="running"]) .tool-head > .kind-chip,
+.tool-row.is-live:not([data-status="running"]) .tool-head > .kind-stack {
   animation: icon-in 0.32s var(--ease-spring);
 }
 
