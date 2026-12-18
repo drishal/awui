@@ -4467,7 +4467,15 @@ fn scene_toast_undo(s: &mut State) {
 /// No alternate token counts or second synthetic agent list stand in for the real fake response.
 fn scene_evidence_context(s: &mut State) {
     s.settings_kicked = true;
-    let dir = std::env::var_os("AWUI_EVIDENCE_DIR").map(std::path::PathBuf::from).expect("AWUI_EVIDENCE_DIR for a parity evidence scene");
+    let Some(dir) = std::env::var_os("AWUI_EVIDENCE_DIR").map(std::path::PathBuf::from) else {
+        // Generic scene enumeration and the alignment checker do not provide evidence files.
+        // Show the already-recorded ordinary float instead of refusing a proof run.
+        scene_context_panel(s, false);
+        s.ctx_pinned = false;
+        s.open_terminal();
+        s.ctx_open = true;
+        return;
+    };
     const STATUS: &str = "status-fixture.json";
     let status_mode = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some();
     let mut github = if let Ok(source) = std::fs::read_to_string(dir.join("github-fixture.json")) {
@@ -4488,7 +4496,7 @@ fn scene_evidence_context(s: &mut State) {
     s.ctx_pinned = false;
     if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some() { s.status_place = if std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() { awui_api::StatusPlace::Composer } else { awui_api::StatusPlace::Panel }; }
     if std::env::var_os("AWUI_EVIDENCE_BASE16").is_some() { base16_ocean(s); }
-    if std::env::args().any(|a| a == "--light") { s.theme = theme::Theme::light(); }
+    if std::env::args().any(|a| a == "--light") { s.set_scheme(true); }
     s.kit = kit_for(&s.theme);
     s.prefs.set_value("context.folds", serde_json::json!({"agents": false}));
     if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some_and(|v| v == "queued") {
