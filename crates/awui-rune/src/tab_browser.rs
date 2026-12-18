@@ -503,7 +503,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         // The lifted face (`.session-tab.is-lifted`): card, floating shadow, 1.02x, above its neighbours.
         body = body.scale(1.02).shadow(6.0, 16.0, t.bg.alpha(0.55)).paint_order(2);
     }
-    let mut surface = row().key(format!("tab-drag-{index}")).grow(1.0).min_w(0.0).gap(7.0).center_y();
+    let mut surface = row().key(format!("tab-drag-{index}")).min_w(0.0).gap(7.0).center_y();
     // One fixed slot for the leading mark, whatever state it shows: the title never moves when a run
     // starts, stops, or asks (the web's `.session-tab-mark`).
     let ink = harness_ink(s, &tab.harness_id);
@@ -521,7 +521,20 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         }
     };
     surface = surface.child(el().key(format!("tab-mark-slot-{index}")).size(13.0, 13.0).center().child(mark_el));
-    surface = surface.child(text(shown_title).font(theme::body_medium_13()).color(if active || lifted { t.text } else { t.muted }).truncate()).child(el().grow(1.0));
+    // The text belongs to its measured tab's inner row. Use the tab's insets and tag-gap
+    // (the web's calc(13px + var(--tab-close-slot)), exactly one gap), not its intrinsic
+    // string length or an unconstrained flex-grow child. `grow` inside the strict-width row
+    // lets intrinsic content win instead of allocating the actual remaining space.
+    let title_width = (width - 12.0 - if pinned { 10.0 } else { 33.0 } - 13.0 - 7.0).max(0.0);
+    surface = surface.child(
+        text(shown_title)
+            .key(format!("tab-title-{index}"))
+            .font(theme::body_medium_13())
+            .color(if active || lifted { t.text } else { t.muted })
+            .w(title_width)
+            .min_w(0.0)
+            .truncate(),
+    );
     // The drag rides on the tab body itself: a press that lifts is the drag's, a press that does
     // not is the tab's click, activated by the drag's own release below. Activating there, not in a
     // press handler, is what keeps a drag's release from activating the tab that lands under the
@@ -686,6 +699,26 @@ mod native_interaction_tests {
         rt.click_by_role("button", "New chat in a new tab");
         assert_eq!(rt.state.tab_lifecycle.state.tabs.len(), before + 1);
         assert!(rt.state.is_draft_tab(rt.state.active_tab));
+    }
+
+    #[test]
+    fn long_tab_labels_fill_their_measured_inner_width_with_one_ellipsis() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        crate::scene_tabs_overflow_many(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        for _ in 0..4 { rt.frame(0.0); }
+        assert_eq!(rt.elements().iter().filter(|element| element.role == "tab").count(), 12, "the scene contains twelve tabs");
+        for index in 0..12 {
+            let elements = rt.elements();
+            let tab = elements.iter().find(|element| element.key.as_deref().is_some_and(|key| key == format!("tab-{index}"))).expect("tab box");
+            let title = elements.iter().find(|element| element.key.as_deref().is_some_and(|key| key == format!("tab-title-{index}"))).expect("tab's label");
+            let expected = tab.rect[2] - 12.0 - 33.0 - 13.0 - 7.0;
+            assert!((title.rect[2] - expected).abs() < 0.5,
+                "tab-{index}'s text should use its inner width, not an intrinsic letter budget: tab {:?}, title {:?}", tab.rect, title.rect);
+            assert!(title.rect[2] > 40.0, "tab-{index} labels more than one glyph: {:?}", title);
+            assert!(title.text_cut, "tab-{index}'s long title ends in Rune's single ellipsis");
+        }
     }
 
     #[test]
