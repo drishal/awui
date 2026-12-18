@@ -563,10 +563,9 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     } else {
         row().w_full().min_h(40.0).mt(6.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)
     };
-    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(0.0).pl(pad_l).pr(pad_r).pt(pad_t).pb(pad_b).radius(20.0).fill(t.dock()).border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() }).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside).child(input).child(bar).child(menus(s, layer));
-    if let Some(chips) = crate::composer_images::composer_chips(s) {
-        card = card.child(chips);
-    }
+    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(0.0).pl(pad_l).pr(pad_r).pt(pad_t).pb(pad_b).radius(20.0).fill(t.dock()).border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() }).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside).child(input);
+    if let Some(chips) = crate::composer_images::composer_chips(s) { card = card.child(chips); }
+    let mut card = card.child(bar).child(menus(s, layer));
     if let Some(error) = &s.start.error { card = card.child(text(error.clone()).font(theme::label()).color(t.danger).wrap()); }
     if let Some(error) = crate::composer_images::error_line(s) { card = card.child(error); }
     // The web's drop target covers the card in the accent's words while files are over it.
@@ -1263,6 +1262,11 @@ mod tests {
 
         rt.update(|s, _| crate::composer_images::add_image_from_bytes(s, "image/png", b"png-bytes", Some(4.0), Some(2.0)));
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let read = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("{key} has no layout"));
+        let (input, chips, bar) = (read("composer-input"), read("composer-chips"), read("start-controls"));
+        assert!(chips[1] >= input[1] + input[3] && chips[1] + chips[3] <= bar[1], "the prompt {:?}, its attachments {:?}, then the controls {:?}", input, chips, bar);
         assert_eq!(start_send_blocked(&setup(&rt.state)), None, "an image alone sends, as the web's start screen allows ({} staged, draft {:?})", rt.state.composer.images.len(), rt.state.draft.text);
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("image-chip-1")), "the chip sits above the bar");
 

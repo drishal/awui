@@ -227,6 +227,7 @@ version = "0.1.0"
 dependencies = [
  "awui-core",
  "awui-orchestrate",
+ "awui-view",
  "base64 0.22.1",
  "bytes",
  "futures-util",
