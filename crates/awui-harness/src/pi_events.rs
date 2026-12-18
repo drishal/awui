@@ -1,6 +1,8 @@
 //! Pi-family stream normalization. `pi.ts` and `omp.ts` share the same frames except for
 //! the settled name and protocol metadata; this module keeps those differences in adapter-owned
-//! state rather than leaking raw wire records into the chat reducer.
+//! state rather than leaking raw wire records into the chat reducer. `eval` (omp) maps its
+//! recorded tool invocations into the same ScriptInfo that Pi's codemode records arrive in,
+//! while each call keeps its own code and own reported result instead of a JSON summary.
 use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 use crate::types::{DeltaField, HarnessEvent, InlineImage, InteractionRequest, NoticeLevel, StepUsage};
@@ -169,7 +171,7 @@ impl PiFold {
                     nested["nestedCalls"] = json!({"calls":[{"id":id,"name":event.get("toolName").and_then(Value::as_str).unwrap_or("tool"),"arguments":event.get("args").cloned().unwrap_or(json!({})),"status":"running","output":output}]});
                     return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(nested) }];
                 }
-                if event.get("toolName").and_then(Value::as_str) == Some("codemode") { output = script_output(output); }
+                if matches!(event.get("toolName").and_then(Value::as_str),Some("codemode"|"eval")) { output = script_output(output); }
                 vec![HarnessEvent::ToolUpdate { tool_call_id: id.to_string(), output, details }]
             }
             "tool_execution_end" => {
@@ -177,9 +179,13 @@ impl PiFold {
                 let result = event.get("result").cloned().unwrap_or(Value::Null);
                 let name = event.get("toolName").and_then(Value::as_str).unwrap_or("tool");
                 let mut output = result_text(&result);
-                if name == "codemode" { output = script_output(output); }
+                if name == "codemode" || name == "eval" { output = script_output(output); }
                 let is_error = event.get("isError").and_then(Value::as_bool) == Some(true);
                 let mut details = result.get("details").cloned();
+                if name == "eval" {
+                    let record = crate::codemode::omp_changes(details.as_ref());
+                    if record["calls"].as_array().is_some_and(|calls| !calls.is_empty()) { details = Some(crate::codemode::merge(&Value::Null,Some(&record))); }
+                }
                 if let Some(parent) = nested_parent(event) {
                     let args = self.nested_starts.remove(&id).filter(|(started,_)| *started == name).map(|(_,args)| args).or_else(|| event.get("args").cloned()).unwrap_or(json!({}));
                     let mut row = json!({"name":name,"arguments":args,"id":id,"status":if is_error { "error" } else { "done" },"output":output});
@@ -194,7 +200,7 @@ impl PiFold {
                 }
                 // Native Pi persists nested calls beside the result rather than under details.
                 // Present both records to the same reducer without duplicating a partial table.
-                if name == "codemode" && result.get("nestedCalls").is_some() {
+                if (name == "codemode" || name == "eval") && result.get("nestedCalls").is_some() {
                     let mut facts = details.unwrap_or_else(|| json!({}));
                     facts["nestedCalls"] = result.get("nestedCalls").cloned().unwrap_or(Value::Null);
                     details = Some(facts);

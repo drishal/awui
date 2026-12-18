@@ -13,7 +13,9 @@ import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, 
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
 import { planFromArgs } from "./plans.js";
 import { applyJobReports, backgroundTasksFromState, jobReports, jobsFromCall } from "./jobs.js";
-import { mergeScript, scriptCallFromEvent, scriptInfo, scriptOutput, settleScript, type DescribeCall } from "./codemode.js";
+// omp eval has source code of its own; its `details.changes` say which inner tools
+// it called. They become ScriptCalls, alongside Pi codemode's nested records.
+import { mergeScript, ompChanges, scriptCallFromEvent, scriptInfo, scriptOutput, settleScript, type DescribeCall } from "./codemode.js";
 import { activeBranch, chainTo } from "./session-branches.js";
 import { branchMessagesOfEntries } from "./session-files.js";
 import type { HarnessEvent, StepUsage, UsageEntry } from "./types.js";
@@ -258,8 +260,8 @@ export function jobSurfaceOf(name: string, args?: unknown): JobSurface | null {
  */
 export function piToolKind(name: string, args: unknown): ToolKind | undefined {
   if (isHtmlRenderCall(name, args)) return "render";
-  // Pi's codemode: one JavaScript body that calls other tools from inside (codemode.ts).
-  if (name === "codemode") return "script";
+  // Pi's codemode, and omp's eval: one code cell that calls other tools from inside.
+  if (name === "codemode" || name === "eval") return "script";
   if (name === "ask") return "ask";
   if (/^todo$/i.test(name)) return "todo";
   if (jobSurfaceOf(name, args) !== null) return "job";
@@ -678,7 +680,7 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
       const output = toolResultText(event.partialResult);
       const details = isObj(event.partialResult) ? event.partialResult.details : undefined;
       // A script's update is its record of calls so far, with no output yet: the output it has stays.
-      const script = event.toolName === "codemode" ? scriptInfo(details, undefined, describeCall) : null;
+      const script = event.toolName === "codemode" ? scriptInfo(details, undefined, describeCall) : event.toolName === "eval" ? scriptInfo({ calls: ompChanges(details, describeCall) }, undefined, describeCall) : null;
       return [
         {
           type: "tool_update",
@@ -708,7 +710,7 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
       if (changedPaths.length > 0) facts.paths = changedPaths;
       const todos = todoItemsFromDetails(details);
       if (todos.length > 0) facts.todos = todos;
-      const script = name === "codemode" ? scriptInfo(details, isObj(event.result) ? event.result.nestedCalls : undefined, describeCall) : null;
+      const script = name === "codemode" ? scriptInfo(details, isObj(event.result) ? event.result.nestedCalls : undefined, describeCall) : name === "eval" ? scriptInfo({ calls: ompChanges(details, describeCall) }, undefined, describeCall) : null;
       if (script) facts.script = settleScript(script);
       const jobs = jobsFromCall(name, event.args, details, output);
       if (jobs) facts.jobs = jobs;
@@ -906,7 +908,7 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
             kind: "tool",
             id: `t:${id}`,
             name,
-            args: stringifyArgs(block.arguments, category === "edit" ? true : name === "codemode" ? "code" : false),
+            args: stringifyArgs(block.arguments, category === "edit" ? true : name === "codemode" || name === "eval" ? "code" : false),
             status: "running",
             output: "",
             truncated: false,
@@ -933,11 +935,11 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
         // A harness that keeps only a tool result's text (omp's `write xd://render_html`
         // device) carries the page's reference on the last line; the card shows the rest.
         const marked = renderCall ? splitRenderMarker(toolResultText(raw)) : null;
-        const script = tool?.name === "codemode";
+        const script = tool?.name === "codemode" || tool?.name === "eval";
         const bounded = boundText(marked?.details ? marked.text : script ? scriptOutput(toolResultText(raw)) : toolResultText(raw));
         if (tool) {
           // A script's calls, from the record Pi keeps on its result (whole arguments in `nestedCalls`).
-          const calls = script ? scriptInfo(raw.details, raw.nestedCalls, describeCall) : null;
+          const calls = tool?.name === "codemode" ? scriptInfo(raw.details, raw.nestedCalls, describeCall) : tool?.name === "eval" ? scriptInfo({ calls: ompChanges(raw.details, describeCall) }, undefined, describeCall) : null;
           if (calls) tool.script = settleScript(mergeScript(tool.script, calls));
           if (script) {
             // Persisted extension state is the job's source when the script's own result carries no inner output.

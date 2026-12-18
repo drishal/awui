@@ -60,11 +60,11 @@ impl Tool {
         let paths = crate::chats::tool_paths(&raw_args);
         let diff = if edit && !paths.is_empty() { crate::tool_diff::args_diff(&raw_args) } else { None };
         Self {
-            id, name: name.clone(), args: stringify_args(&raw_args, edit, name == "codemode"), summary, paths,
+            id, name: name.clone(), args: stringify_args(&raw_args, edit, matches!(name.as_str(),"codemode"|"eval")), summary, paths,
             subagents: (category == "agent").then(|| crate::subagents::runs_from_args(&raw_args)).flatten(),
             plan: crate::tool_kind::plan_from_args(&name, Some(&raw_args)), raw_args, status: "running", output: String::new(), truncated: false,
             category, at, ended_at: None, diff, diff_stat: None, jobs: Vec::new(), images: Vec::new(), render: None,
-            script: (name == "codemode").then(|| json!({"calls":[]})), exit_code: None,
+            script: matches!(name.as_str(),"codemode"|"eval").then(|| json!({"calls":[]})), exit_code: None,
         }
     }
 
@@ -208,7 +208,7 @@ impl History {
         let Some(index) = self.tools.get(&result.call_id).copied() else { return };
         let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
         let (output, truncated) = bound_text(result.output, MAX_TOOL_OUTPUT_CHARS);
-        tool.output = if tool.name == "codemode" { bound_text(script_output(&output), MAX_TOOL_OUTPUT_CHARS).0 } else { output };
+        tool.output = if matches!(tool.name.as_str(),"codemode"|"eval") { bound_text(script_output(&output), MAX_TOOL_OUTPUT_CHARS).0 } else { output };
         tool.truncated = truncated;
         tool.status = if result.is_error { "error" } else { "done" };
         tool.ended_at = result.at;
@@ -242,8 +242,9 @@ impl History {
             self.report_jobs(&reports);
         }
         let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
-        if tool.name == "codemode" {
+        if matches!(tool.name.as_str(),"codemode"|"eval") {
             let mut record = details.clone();
+            if tool.name == "eval" { record["calls"] = crate::codemode::omp_changes(Some(&record))["calls"].clone(); }
             if let Some(nested) = result.nested { record["nestedCalls"] = nested; }
             let previous = tool.script.clone().unwrap_or_else(||json!({"calls":[]}));
             tool.script = Some(crate::codemode::merge(&previous,Some(&record)));

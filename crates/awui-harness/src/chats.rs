@@ -1828,7 +1828,7 @@ impl Chat {
                     "kind": "tool",
                     "id": tool_call_id,
                     "name": name,
-                    "args": stringify_args(&args),
+                    "args": args.get("code").and_then(Value::as_str).filter(|_|matches!(name.as_str(),"codemode"|"eval")).map_or_else(||stringify_args(&args),|code| bound_text(code,4000).0),
                     "status": "running",
                     "output": "",
                     "truncated": false,
@@ -1986,7 +1986,7 @@ impl Chat {
                         item["output"] = json!(parsed.output);
                         item["status"] = json!(if is_error || parsed.exit_code.is_some_and(|code| code != 0) { "error" } else { "done" });
                         if let Some(code) = parsed.exit_code { item["exitCode"] = json!(code); }
-                        } else if name.eq_ignore_ascii_case("codemode") {
+                        } else if matches!(name.as_str(),"codemode"|"eval") {
                         // Pi's report header ("Script completed", a wall time, "Output:") is the
                         // server's to take off: what is left is the log, a failure, and the values.
                         if let Some(text) = item.get("output").and_then(Value::as_str)
@@ -2259,7 +2259,7 @@ impl Chat {
     /// script record. Normalize all shapes through the one pure codemode merger.
     fn fold_script(item: &mut Value, details: Option<&Value>, settle: bool) {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-        if name.eq_ignore_ascii_case("codemode") || name == "exec" {
+        if matches!(name.to_ascii_lowercase().as_str(),"codemode"|"eval") || name == "exec" {
             let previous = item.get("script").cloned().unwrap_or_else(||json!({"calls":[]}));
             item["script"] = crate::codemode::merge(&previous,details);
             if settle && let Some(script) = item.get_mut("script") { crate::codemode::settle(script); }
@@ -4268,6 +4268,35 @@ mod tests {
         assert!(tools[5]["script"]["calls"][0]["error"].as_str().unwrap().contains("ENOENT"));
         let multi: awui_view::turns::ToolItem = serde_json::from_value(tools[5].clone()).unwrap();
         assert_eq!(awui_view::tool_row::tool_sentence(&multi,"/tmp/proj").text,"Read 2 files: mult-inputs-debug, flake.nix");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_omp_eval_recording_keeps_its_inner_tool_invocations() {
+        let recorded = include_str!("../../../tests/fixtures/omp-eval-call-result.jsonl").lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+        let call = recorded.iter().find(|row|row["message"]["role"]=="assistant").unwrap();
+        let result = recorded.iter().find(|row|row["message"]["role"]=="toolResult" && row["message"]["toolName"]=="eval").unwrap();
+        let args = &call["message"]["content"][0]
+            ["arguments"];
+        let mut fold = crate::pi_events::PiFold::default();
+        let chats = Chats::new();
+        let live = chats.create(&FakeAdapter::default(),workspace());
+        live.seed(Vec::new());
+        for event in fold.record(&json!({"type":"tool_execution_start","toolCallId":result["message"]["toolCallId"],"toolName":"eval","args":args}),true) { live.apply(event); }
+        for event in fold.record(&json!({"type":"tool_execution_end","toolCallId":result["message"]["toolCallId"],"toolName":"eval","result":{"content":result["message"]["content"],"details":result["message"]["details"]},"isError":false}),true) { live.apply(event); }
+        let stored = crate::history::pi_items(include_str!("../../../tests/fixtures/omp-eval-call-result.jsonl"));
+        let current = live.items();
+        let live_item = current.iter().find(|item| item["kind"] == "tool").unwrap();
+        let stored_item = stored.iter().find(|item| item["kind"] == "tool" && item["name"] == "eval").unwrap();
+        assert_eq!(stored_item["script"]["calls"].as_array().unwrap().len(),29);
+        assert_eq!(stored_item["script"]["calls"][0]["category"],"write");
+        assert_eq!(stored_item["script"]["calls"][0]["summary"],"/home/drishal/awui/vendor/tern/src/atui/assist.ts");
+        for item in [live_item,stored_item] {
+            assert_eq!(item["script"]["calls"].as_array().unwrap().len(),29);
+            assert!(item["args"].as_str().unwrap().contains("Recompute full closure"));
+            let viewed: awui_view::turns::ToolItem = serde_json::from_value(item.clone()).unwrap();
+            let text = awui_view::tool_row::tool_sentence(&viewed,"/home/drishal/awui").text;
+            assert!(text.starts_with("Wrote 29 files: assist.ts"),"{text}");
+        }
     }
 
     #[tokio::test]

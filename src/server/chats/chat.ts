@@ -518,7 +518,7 @@ class EventReducer {
           kind: "tool",
           id: `t:${event.toolCallId}`,
           name: event.name,
-          args: event.toolKind === "script" && isObj(event.args) && typeof event.args.input === "string" ? boundText(event.args.input, MAX_TOOL_ARGS_CHARS).text : stringifyArgs(event.args, category === "edit" ? true : event.name === "codemode" ? "code" : false),
+          args: event.toolKind === "script" && isObj(event.args) && typeof event.args.input === "string" ? boundText(event.args.input, MAX_TOOL_ARGS_CHARS).text : stringifyArgs(event.args, category === "edit" ? true : event.name === "codemode" || event.name === "eval" ? "code" : false),
           status: "running",
           output: "",
           truncated: false,

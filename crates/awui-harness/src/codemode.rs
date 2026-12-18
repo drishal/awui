@@ -6,6 +6,20 @@ use crate::types::TodoItem;
 
 const MAX_CALLS: usize = 64;
 
+/// omp's `eval` uses a cell's recorded invocations in `changes`. Every entry names a tool
+/// and its own args; it is not a file-diff record, even though the field name says "changes".
+pub fn omp_changes(details: Option<&Value>) -> Value {
+    let calls = details.and_then(|details| details.get("changes")).and_then(Value::as_array).into_iter().flatten().enumerate().flat_map(|(at, raw)| {
+        let name = raw.get("tool")?.as_str()?;
+        let arguments = raw.get("args")?.clone();
+        let status = match raw.get("exitCode").and_then(Value::as_i64) { Some(0) => "ok", Some(_) => "error", None => "done" };
+        let mut row = json!({"id":format!("change-{at}"),"name":name,"arguments":arguments,"status":status});
+        if let Some(error) = raw.get("inner").and_then(|inner| inner.get("error")).and_then(Value::as_str) { row["error"] = json!(error); }
+        Some(row)
+    }).collect::<Vec<_>>();
+    json!({"calls":calls})
+}
+
 /// One bounded normalized native inner row. The result paths are shared with direct
 /// codemode's recorded call rows and Pi's nested `parentToolCallId` updates.
 pub fn call(row: &Value) -> Option<Value> {
