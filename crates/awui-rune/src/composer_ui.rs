@@ -11,7 +11,7 @@
 //! the transcript (matched geometry), so the person sees which prompt was taken.
 
 use crate::icons::Glyph;
-use rune::{Color, El, GrowthSpec, LineCap, Path, Shape, TextStyle, Transition, col, el, row, text};
+use rune::{Color, El, GrowthSpec, TextStyle, Transition, col, el, row, text};
 
 use crate::theme::{self, Theme};
 use crate::ui::{self, icon, icons};
@@ -1520,7 +1520,7 @@ fn context_figure(s: &State) -> Option<El> {
 
 /// Send, or Stop while a run is going: a 40 px round button, the accent with an up arrow, the
 /// danger wash with a square, or the disabled quiet face (muted glyph on the hover surface).
-fn send_button(s: &State) -> El {
+pub(super) fn send_button(s: &State) -> El {
     let t = &s.theme;
     if s.working {
         let status = s.session.as_ref().and_then(|sess| sess.value.get("status")).and_then(|v| v.as_str());
@@ -1535,7 +1535,8 @@ fn send_button(s: &State) -> El {
             .radius(20.0)
             .motion(theme::PRESS)
             .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
-            .center();
+            .center()
+            .child(stop_orbit(s));
         if stopping {
             return btn
                 .fill(t.hover())
@@ -1547,7 +1548,6 @@ fn send_button(s: &State) -> El {
             .hover(t.danger.alpha(0.40))
             .border(1.0, t.danger.alpha(0.55))
             .on_press(|st: &mut State| st.stop_run())
-            .child(stop_orbit(s))
             .child(icon("stop", icons::STOP, 14.0, t.danger));
         crate::ripple::on(b, "composer-send", 20.0, t.danger, 0.30)
     } else {
@@ -1564,7 +1564,8 @@ fn send_button(s: &State) -> El {
             .radius(20.0)
             .motion(theme::PRESS)
             .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
-            .center();
+            .center()
+            .child(stop_orbit(s));
         if disabled {
             return btn
                 .fill(t.hover())
@@ -1581,19 +1582,34 @@ fn send_button(s: &State) -> El {
 }
 
 /// A 22-degree bright arc on the existing button's rim. It rotates, not the glyph or the button:
-/// the clip keeps its 1-point stroke within the same circle at every angle.
+/// the inset keeps its 1-point stroke within the same circle at every angle.
 fn stop_orbit(s: &State) -> El {
-    let ink = if s.requests.is_empty() { s.theme.accent } else { s.theme.warn };
-    let arc = Path::arc([20.0, 20.0], 19.0, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + 22.0 * std::f32::consts::TAU / 360.0);
-    let ring = el()
+    // LoopSpec::rotation turns Rune icon ink. A Shape on the same node samples the
+    // clock but paints at its original angle. Radius 17.5, from twelve o'clock to 22°.
+    static ARC: rune::Icon = rune::Icon {
+        name: "stop-orbit",
+        view: 40.0,
+        body: r#"<path d="M20 2.5 A17.5 17.5 0 0 1 26.556 3.774" stroke="currentColor" stroke-width="1" fill="none"/>"#,
+    };
+    // Freeze only the ink. Its parent fades on the normal clock while Send takes
+    // over, so the last angle survives the entire exit without a loop wake.
+    let ink = rune::icon(&ARC, 40.0)
         .key("stop-orbit")
+        .color(s.theme.accent.alpha(0.95))
+        .transition(Transition::none());
+    let ink = if s.reduced_motion() || !appearance_ui::liquid(s) {
+        ink
+    } else {
+        crate::indicator::indicator(ink, rune::LoopSpec::rotation(theme::ORBIT_PERIOD))
+            .time_scale(if s.working && s.window_focused { 1.0 } else { 0.0 })
+    };
+    el().key("stop-orbit-fade")
         .absolute(0.0, 0.0)
         .size(40.0, 40.0)
-        .clip_rounded(20.0)
-        .shape(Shape::new().stroke_path(&arc, 1.0, LineCap::Round, ink))
         .transition(Transition::none())
-        .transition_opacity_motion(theme::LEAVE, theme::LEAVE);
-    if s.reduced || !appearance_ui::liquid(s) { ring } else { crate::indicator::indicator(ring, rune::LoopSpec::rotation(theme::ORBIT_PERIOD)) }
+        .opacity(if s.working { 1.0 } else { 0.0 })
+        .opacity_motion(if s.working { rune::Anim::INSTANT } else { theme::LEAVE.into() })
+        .child(ink)
 }
 
 #[cfg(test)]
