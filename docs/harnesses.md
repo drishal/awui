@@ -272,6 +272,13 @@ which the `-e` extension reads. That mapping is not cosmetic: Claude Code 2.1.32
 0.167.0 validate the result against the protocol and drop a tool that lacks `inputSchema`, so it
 happens at the boundary in `orchestration/mcp.ts` and in `extensions/orchestrate-mcp.mjs`.
 
+Codex 0.174 deprecates `[features].multi_agent`, which still controls its V1
+subagent fallback. awui shows the deprecation once in a chat and reports the
+deprecated key in `awui doctor` when Codex exposes it in an active config layer.
+Remove the key to use Codex defaults, or replace it with
+`[features].multi_agent_v2 = true` to explicitly enable the V2 runtime. awui's
+delegation tools use the per-chat MCP server independently of Codex subagents.
+
 ## 3. Capabilities: declare only what works
 
 Each flag hides or shows something; declaring one the agent cannot honour
