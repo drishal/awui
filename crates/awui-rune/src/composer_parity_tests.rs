@@ -85,6 +85,10 @@ fn panel_status_recap_and_queue_keep_their_genuine_wrapped_text() {
     let prompt = el(&rt, "queued-later-0__prompt");
     assert_eq!(prompt.text.as_deref(), Some("Reconnect the session, preserve the draft and run all of the focused checks"));
     assert!(prompt.rect[1] + prompt.rect[3] <= queue_row.rect[1] + queue_row.rect[3], "the whole prompt stays within its row");
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("edit-later")));
+    rt.update(|s, _| s.queue_hover = Some(0));
+    rt.frame(0.0);
+    let prompt = el(&rt, "queued-later-0__prompt");
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("edit-later")), "the queue controls: {:?}", rt.elements().iter().filter(|e| e.role == "button").filter_map(|e| e.label.clone()).collect::<Vec<_>>());
     let edit = el(&rt, "edit-later");
     assert_eq!(edit.label.as_deref(), Some("Edit the queued follow-up"));

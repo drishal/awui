@@ -517,6 +517,8 @@ struct State {
     queue: awui_api::QueueState,
     /// The one queue edit being made; all other queued controls stay read-only until the server confirms it.
     queue_busy: bool,
+    queue_hover: Option<usize>,
+    queue_focus: Option<usize>,
     /// The single queue request in flight; another press never races its whole-list replace.
     queue_rx: Option<std::sync::mpsc::Receiver<(u64, Result<awui_api::QueueState, String>)>>,
     queue_serial: u64,
@@ -975,6 +977,8 @@ impl State {
             queue_arrivals: Default::default(),
             queue: Default::default(),
             queue_busy: false,
+            queue_hover: None,
+            queue_focus: None,
             queue_rx: None,
             queue_serial: 0,
             queue_edit: None,
