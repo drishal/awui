@@ -4462,6 +4462,63 @@ fn scene_toast_undo(s: &mut State) {
     s.toasts.set_pinned(true, 0.0);
 }
 
+/// The one browser-and-native evidence scene. The snapshot is what the fake harness actually
+/// returned to the web page; its replay comes from the PTY attached below the floating card.
+/// No alternate token counts or second synthetic agent list stand in for the real fake response.
+fn scene_evidence_context(s: &mut State) {
+    s.settings_kicked = true;
+    let dir = std::env::var_os("AWUI_EVIDENCE_DIR").map(std::path::PathBuf::from).expect("AWUI_EVIDENCE_DIR for a parity evidence scene");
+    const STATUS: &str = "status-fixture.json";
+    let status_mode = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some();
+    let record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
+    let value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "parity", value));
+    s.apply_session();
+    s.ctx_open = true;
+    s.ctx_pinned = false;
+    if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some() { s.status_place = if std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() { awui_api::StatusPlace::Composer } else { awui_api::StatusPlace::Panel }; }
+    if std::env::var_os("AWUI_EVIDENCE_BASE16").is_some() { base16_ocean(s); }
+    if std::env::args().any(|a| a == "--light") { s.theme = theme::Theme::light(); }
+    s.kit = kit_for(&s.theme);
+    s.prefs.set_value("context.folds", serde_json::json!({"agents": false}));
+    if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some_and(|v| v == "queued") {
+        let record = std::fs::read_to_string(dir.join("status-fixture.json")).expect("the browser's real status chat");
+        let source: serde_json::Value = serde_json::from_str(&record).expect("the real queued chat record");
+        s.queue = serde_json::from_value(source["queue"].clone()).expect("the browser's actual queued prompt");
+        s.queued = queue_ui::rows(&s.queue);
+    }
+    // This is an explicitly recorded PTY replay: the ordinary offline screen path paints the
+    // captured bytes, without a fabricated live socket or its error banner.
+    s.term.tabs = vec![terminal_ui::TermTab::local("alpha")];
+    if let Ok(input) = std::fs::read_to_string(dir.join("terminal-input.txt")) {
+        let mut screen = crate::term::screen::Screen::new(57, 45).expect("the captured terminal grid");
+        screen.feed_replay(&input);
+        s.term.grid = Some(screen.snapshot());
+        s.term.screen = Some(screen);
+    }
+    s.term.error = None;
+    s.term.opening = false;
+    let phase = std::env::var_os("AWUI_EVIDENCE_PHASE").map_or_else(String::new, |phase| phase.to_string_lossy().into_owned());
+    if phase == "github" {
+        let (status, view) = crate::github_ui::sample();
+        s.github.status = Some(status);
+        s.github.view = Some(view);
+        s.file_open = Some(FileOpen::Github);
+        s.ctx_open = false;
+    } else if phase != "plain" {
+        s.file_open = Some(FileOpen::Terminal);
+    }
+    s.ctx_open = !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some();
+    s.ctx_peek = true;
+    if phase == "pinned" {
+        s.file_open = None;
+        s.ctx_pinned = true;
+        s.ctx_peek = false;
+    }
+    // The phone is a dedicated native sheet proof; work stays a different mode, not underneath.
+    if phase == "phone" { s.file_open = None; }
+}
+
 fn scene_context_panel(s: &mut State, light: bool) {
     let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json"));
     // One enriched record carries everything the panel derives (poll re-folds the session value):
@@ -6528,6 +6585,7 @@ fn main() {
                 s.ctx_open = true;
             }),
             // The panel with something to say: agents, a request, and enough prompts for the chapters card.
+            ("floating-evidence", |s| scene_evidence_context(s)),
             ("context-panel", |s| scene_context_panel(s, false)),
             ("context-panel-light", |s| scene_context_panel(s, true)),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),

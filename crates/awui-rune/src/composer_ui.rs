@@ -885,7 +885,7 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let kind = if q.steering { "steering" } else { "follow-up" };
     let steering = q.steering;
     let edit_text = q.text.clone();
-    let body = text(q.text.clone()).font(theme::small()).color(t.text).max_lines(2).grow(1.0);
+    let body = text(q.text.clone()).font(theme::small()).color(t.text).max_lines(2).w_full();
     let label = format!("Edit the queued {kind}");
     let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
         && !(steering && session.capability("readOnlySteering")));
@@ -909,9 +909,11 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .gap(10.0)
         .items_start()
         .hover(t.hover())
-        .child(el().w(14.0).h(18.0).center().child(icon("lead", icons::CLOCK, 14.0, t.muted)))
-        .child(col().min_w(0.0).shrink().items_start().child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2)))
-        .child(body)
+        .child(col().grow(1.0).w_full().min_w(0.0).items_start().gap(4.0)
+            .child(row().gap(10.0).items_start()
+                .child(el().w(14.0).h(18.0).center().child(icon("lead", icons::CLOCK, 14.0, t.muted)))
+                .child(col().min_w(0.0).shrink().child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2))))
+            .child(body))
         .child(if editable { small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)) } else { el() })
         .child(if editable { small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)) } else { el() })
         .child(if s.queue_busy { icon("queue-pending", icons::CLOCK, 12.0, t.muted) } else { el() })
