@@ -2762,8 +2762,6 @@ impl State {
 
     /// Draw the open chat from its record: the turns, what waits on the person, the checklist, whether it runs.
     fn apply_session(&mut self) {
-        if self.context_data.as_ref().is_some_and(|_| self.context_data.is_none()) { self.queue_serial = self.queue_serial.checked_add(1).unwrap_or(1); }
-        if self.queue_edit.as_ref().is_some_and(|edit| !self.message_waits_for_edit(edit)) { self.move_lost_queue_draft_to_composer(); }
         let Some(session) = &self.session else { return };
         // Another chat remounts `StatusStack`, so its recoverable lost notice stays behind (web `key={chatId}`).
         if Some(session.chat_id.clone()) != self.lost_queue_chat {
@@ -2773,6 +2771,10 @@ impl State {
         // Another chat's pictures are a new mount: the store forgets them, and the viewer closes.
         let same_chat = self.images_chat.as_deref() == Some(session.chat_id.as_str());
         if !same_chat {
+            // Drop the outgoing editor and any pending queue reply with its chat.
+            self.queue_edit = None;
+            self.queue_rx = None;
+            self.queue_busy = false;
             self.images.clear();
             self.image_viewer = None;
             self.images_chat = Some(session.chat_id.clone());
@@ -2808,6 +2810,9 @@ impl State {
         self.queued = queued;
         // A chat switch is a new composer mount: its own share lands, the prior chat never sweeps into it.
         context_sweep::reset(self, Some(context_details::ContextData::from_value(&session.value, &self.draft.text, self.wall_now())));
+        if self.queue_edit.as_ref().is_some_and(|edit| !self.message_waits_for_edit(edit)) {
+            self.move_lost_queue_draft_to_composer();
+        }
         self.clear_turn_retry_if_settled();
         self.load_opinions_if_new_chat();
         self.read_config();

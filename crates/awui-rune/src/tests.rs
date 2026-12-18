@@ -762,13 +762,27 @@ fn lost_edit_preserves_the_changed_draft_and_never_writes_another_row() {
     s.queue_edit = queue_ui::edit(0,&s.queue);
     s.queue_edit.as_mut().unwrap().draft.text = "edited elsewhere".into();
     s.session.as_mut().unwrap().value["queue"]["followUp"][0] = serde_json::json!("second");
-    s.queue.follow_up.remove(0);
     s.apply_session();
     assert_eq!(&s.draft.text,"edited elsewhere");
     assert!(s.queue_edit.is_none());
     assert!(s.working, "the unchanged harness status remains running until its status event");
     assert!(s.turns.is_empty(), "an editor loss never fabricates a transcript turn");
     assert!(s.lost_queue_notice, "the lost edit remains in state until dismissed, not just a toast");
+}
+
+#[test]
+fn switching_chats_drops_the_outgoing_queue_editor_and_pending_reply() {
+    let mut s = fixture("chat", awui_api::QueueState { steering: vec![], follow_up: vec!["first".into()] });
+    s.queue_edit = queue_ui::edit(0, &s.queue);
+    s.queue_edit.as_mut().unwrap().draft.text = "outgoing edit".into();
+    s.queue_busy = true;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.queue_rx = Some(rx);
+    s.session = fixture("next", awui_api::QueueState::default()).session;
+    s.apply_session();
+    assert!(s.queue_edit.is_none() && !s.queue_busy);
+    assert!(tx.send((s.queue_serial, Ok(s.queue.clone()))).is_err());
+    assert!(!s.lost_queue_notice && s.draft.text.is_empty());
 }
 
 #[test]
@@ -782,7 +796,6 @@ fn a_lost_queue_edit_counts_until_its_status_notice_is_dismissed() {
     s.session.as_mut().unwrap().value["todos"] = serde_json::json!([]);
     s.session.as_mut().unwrap().value["chain"] = serde_json::json!([]);
     s.session.as_mut().unwrap().value["workspace"] = serde_json::json!({"id":"ws","path":"/workspace/demo","name":"demo"});
-    s.queue.follow_up.remove(0);
     s.apply_session();
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
     for _ in 0..4 { rt.frame(0.0); }
