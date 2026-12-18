@@ -129,7 +129,7 @@ pub fn usage_from_events(events:&[Value])->DshUsage{
 fn args(raw:Option<&Value>)->Value{raw.and_then(Value::as_str).map(|text|serde_json::from_str(text).unwrap_or(Value::String(text.into()))).unwrap_or_else(||raw.cloned().unwrap_or_else(||json!({})))}
 fn make_tool(id:&str,name:&str,args:&Value,at:Option<i64>)->Value{
     let category=crate::tool_kind::tool_category(name).as_str();
-    let mut row=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::chats::tool_summary(args),"paths":crate::chats::tool_paths(args)});
+    let mut row=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::history::tool_summary(args, name),"paths":crate::chats::tool_paths(args)});
     if let Some(at)=at{row["at"]=json!(at)}row
 }
 fn result_details(item:&mut Value,event:&Value){
@@ -152,48 +152,120 @@ fn result_details(item:&mut Value,event:&Value){
 }
 
 /// Fold DSH's durable session events into the same items the live chat derives from ACP.
-pub fn items_from_events(events:&[Value])->Vec<Value>{
-    let mut items=Vec::<Value>::new();let mut open=HashMap::new();let mut calls=HashMap::new();let mut n=0usize;
+/// One row per invocation, matched even when the log repeats a settled provider snapshot
+/// or a bounded read has its result before its manifest.
+/// A still-open invocation is artefact-proof: it is failed only at the whole-file close.
+pub fn items_from_events(events: &[Value]) -> Vec<Value> {
+    let mut items = Vec::<Value>::new();
+    let mut open = HashMap::<String, usize>::new();
+    let mut rows = HashMap::<String, usize>::new();
+    let mut calls = HashMap::<String, (String, Value, Option<i64>)>::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut n = 0usize;
     for event in events {
-        if event["type"]=="user/message" {let text=block_text(event["data"].get("content"));let count=image_count(event["data"].get("content"));if text.is_empty()&&count==0{continue}n+=1;let mut item=json!({"kind":"user","id":format!("u{n}"),"text":text});if count>0{item["imageCount"]=json!(count)}if let Some(at)=time(event){item["at"]=json!(at)}items.push(item);continue}
-        if event["type"]=="tool/call" {
-            let data=event.get("data").unwrap_or(&Value::Null);let Some(id)=data.get("callId").and_then(Value::as_str)else{continue};
-            let id=id.to_string();let name=data.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();let arguments=args(data.get("arguments"));let at=time(event);
-            // Wait for the ordinary assistant cell. If it was cut from the read, the first result below
-            // constructs exactly one row from this recorded call, including its original arguments.
-            calls.insert(id.clone(),(name.clone(),arguments.clone(),at));continue
+        if event["type"] == "user/message" {
+            let text = block_text(event["data"].get("content"));
+            let count = image_count(event["data"].get("content"));
+            if text.is_empty() && count == 0 { continue } n += 1;
+            let mut item = json!({"kind":"user","id":format!("u{n}"),"text":text});
+            if count > 0 { item["imageCount"] = json!(count) }
+            if let Some(at) = time(event) { item["at"] = json!(at) }
+            items.push(item);
+            continue
         }
-        if event["type"]=="assistant/message" {
-            let message=event["data"].get("message").unwrap_or(&Value::Null);
-            let blocks=message.get("content").and_then(Value::as_array).into_iter().flatten();
-            let thinking=message.get("content").and_then(Value::as_array).into_iter().flatten().filter(|block|block["type"]=="reasoning").filter_map(|block|block.get("text")).filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
-            let text=message.get("content").and_then(Value::as_array).into_iter().flatten().filter(|block|block["type"]=="text").filter_map(|block|block.get("text")).filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
-            if !thinking.is_empty()||!text.is_empty(){n+=1;let mut item=json!({"kind":"assistant","id":format!("a{n}"),"text":text,"thinking":thinking,"streaming":false});if let Some(at)=time(event){item["at"]=json!(at)}if let Some(model)=message.get("source").and_then(|source|source.get("model")).and_then(Value::as_str){item["model"]=json!(model)}items.push(item)}
+        if event["type"] == "tool/call" {
+            let Some(id) = event["data"].get("callId").and_then(Value::as_str).map(str::to_string) else { continue };
+            let name = event["data"].get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
+            let arguments = args(event["data"].get("arguments"));
+            let at = time(event);
+            calls.insert(id.clone(),(name.clone(),arguments.clone(),at));
+            if rows.contains_key(&id) {
+                // A later result either has the manifest or settles an assistant's open row.
+                // There is no second invocation, and no stale pending row after that result.
+                continue
+            }
+            rows.insert(id.clone(),items.len());
+            open.insert(id.clone(),items.len());
+            items.push(make_tool(&id,&name,&arguments,at));
+            continue
+        }
+        if event["type"] == "assistant/message" {
+            let message = event["data"].get("message").unwrap_or(&Value::Null);
+            let message_id = message.get("id").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{}:{}",event["data"].get("turn").and_then(Value::as_f64).unwrap_or_default(),event["data"].get("step").and_then(Value::as_f64).unwrap_or_default()));
+            if !seen.insert(message_id) { continue }
+            let blocks = message.get("content").and_then(Value::as_array).into_iter().flatten();
+            let thinking = message.get("content").and_then(Value::as_array).into_iter().flatten().filter(|block|block["type"]=="reasoning").filter_map(|block|block.get("text")).filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+            let text = message.get("content").and_then(Value::as_array).into_iter().flatten().filter(|block|block["type"]=="text").filter_map(|block|block.get("text")).filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+            if !thinking.is_empty() || !text.is_empty() {
+                n+=1;
+                let mut item=json!({"kind":"assistant","id":format!("a{n}"),"text":text,"thinking":thinking,"streaming":false});
+                if let Some(at)=time(event){item["at"]=json!(at)}
+                if let Some(model)=message.get("source").and_then(|source|source.get("model")).and_then(Value::as_str){item["model"]=json!(model)}
+                items.push(item)
+            }
             for block in blocks {
-                if block["type"]!="tool-call"{continue}let id=block.get("id").and_then(Value::as_str).map(str::to_string).unwrap_or_else(||{n+=1;format!("call-{n}")});let name=block.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();let args=args(block.get("arguments"));
-                calls.insert(id.clone(),(name.clone(),args.clone(),time(event)));
-                match open.get(&id).copied() {
-                    Some(_)=>{}
-                    None=>{open.insert(id.clone(),items.len());items.push(make_tool(&id,&name,&args,time(event)));}
+                if block["type"]!="tool-call" {continue}
+                let id=block.get("id").and_then(Value::as_str).map(str::to_string).unwrap_or_else(||{n+=1;format!("call-{n}")});
+                let name=block.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
+                let arguments=args(block.get("arguments"));
+                calls.insert(id.clone(),(name.clone(),arguments.clone(),time(event)));
+                if let Some(index)=rows.get(&id).copied() {
+                    let mut replacement=make_tool(&id,&name,&arguments,time(event));
+                    if items[index]["status"]!="running" {
+                        for key in ["status","output","truncated","endedAt","diff","diffStat","htmlRender"] {replacement[key]=items[index][key].clone()}
+                    } else {open.insert(id.clone(),index);}
+                    items[index]=replacement;
+                    continue
                 }
+                rows.insert(id.clone(),items.len());
+                open.insert(id.clone(),items.len());
+                items.push(make_tool(&id,&name,&arguments,time(event)))
             }
             continue
         }
-        if event["type"]=="tool/result" {
-            let data=event.get("data").unwrap_or(&Value::Null);let id=data.get("message").and_then(|m|m.get("toolCallId")).or_else(||data.get("toolCallId")).and_then(Value::as_str).unwrap_or("");
-            if id.is_empty(){continue}
-            let index=open.get(id).copied().unwrap_or_else(||{let(name,args,at)=calls.get(id).cloned().unwrap_or_else(||("tool".into(),json!({}),time(event)));items.push(make_tool(id,&name,&args,at));items.len()-1});
-            if let Some(item)=items.get_mut(index){result_details(item,event);}open.remove(id);
+        if event["type"]!="tool/result" {continue}
+        let data=event["data"].clone();
+        let id=data.get("message").and_then(|m|m.get("toolCallId")).or_else(||data.get("toolCallId")).and_then(Value::as_str).unwrap_or("");
+        if id.is_empty(){continue}
+        let index=rows.get(id).copied();
+        let completed=index.is_some_and(|index| items[index]["kind"]=="tool" && items[index]["status"]!="running");
+        if completed {continue}
+        if let Some(index)=index {
+            if items[index]["kind"]=="tool" {
+                result_details(&mut items[index],event);
+                open.remove(id);
+                continue
+            }
+        }
+        let content=block_text(data.get("message").and_then(|m|m.get("content")));
+        let manifest=calls.get(id).cloned();
+        let mut item=match manifest {
+            Some((name,arguments,manifest_at))=>make_tool(id,&name,&arguments,manifest_at.or_else(||time(event))),
+            None=>{
+                // Unknown invocation: retain result text. A `<path>` is no tool kind.
+                n+=1;
+                let mut fence_len=3;
+                let mut run=0;
+                for ch in content.chars() {if ch=='`'{run+=1;fence_len=fence_len.max(run+1)}else{run=0}}
+                let fence="`".repeat(fence_len);
+                let mut item=json!({"kind":"assistant","id":format!("a{n}"),"text":format!("{}text\n{}\n{}",fence,content,fence),"thinking":"","streaming":false});
+                if let Some(at)=time(event){item["at"]=json!(at)}
+                item
+            }
+        };
+        if item["kind"]=="tool" {result_details(&mut item,event)}
+        items.push(item);
+        rows.insert(id.to_string(),items.len()-1);
+        open.remove(id);
+    }
+    for index in open.into_values() {
+        if let Some(item)=items.get_mut(index) {
+            if item["status"]=="running" {
+                item["status"]=json!("error");
+                if let Some(at)=item.get("at").cloned(){item["endedAt"]=at}
+            }
         }
     }
-    for (id,(name,args,at)) in calls {
-        if !items.iter().any(|item|item["id"]==format!("t:{id}")) {
-            let mut item=make_tool(&id,&name,&args,at);item["status"]=json!("error");if let Some(at)=item.get("at").cloned(){item["endedAt"]=at;}items.push(item);
-        }
-    }
-    for index in open.into_values(){if let Some(item)=items.get_mut(index){if item["status"]=="running"{item["status"]=json!("error");if let Some(at)=item.get("at").cloned(){item["endedAt"]=at}}}}
-    // The same call appears in both its assistant message and `tool/call`; preserve the first row,
-    // irrespective of whether a bounded log supplied them in one order or the other.
     items
 }
 
@@ -235,6 +307,31 @@ mod tests {
         let events=vec![json!({"type":"user/message","time":10,"data":{"content":[{"type":"text","text":"fix it"}]}}),json!({"type":"assistant/message","time":20,"data":{"message":{"role":"assistant","content":[{"type":"reasoning","text":"thinking"},{"type":"text","text":"on it"},{"type":"tool-call","id":"call-1","name":"edit","arguments":"{\"file_path\":\"file.txt\"}"}]}}}),json!({"type":"tool/call","time":21,"data":{"callId":"call-1","name":"edit","arguments":"{\"file_path\":\"file.txt\"}"}}),json!({"type":"tool/result","time":22,"data":{"message":{"toolCallId":"call-1","content":[{"type":"text","text":"The file file.txt has been updated successfully."}],"isError":false},"meta":{"path":"file.txt","diffs":[{"path":"file.txt","oldText":"a\n","newText":"b\n"}]}}}),json!({"type":"tool/call","time":30,"data":{"callId":"call-2","name":"mcp__awui__render_html","arguments":"{\"title\":\"Page\"}"}}),json!({"type":"tool/result","time":31,"data":{"message":{"toolCallId":"call-2","content":[{"type":"text","text":"Published.\nawui-html-render:{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"title\":\"Page\",\"height\":300}"}],"isError":false}}}),json!({"type":"tool/call","time":40,"data":{"callId":"call-3","name":"read","arguments":"{\"file_path\":\"README.md\"}"}})];
         let items=items_from_events(&events);assert_eq!(items.iter().map(|item|item["kind"].as_str().unwrap()).collect::<Vec<_>>(),["user","assistant","tool","tool","tool"]);assert_eq!(items[1]["thinking"],"thinking");assert_eq!(items[2]["diffStat"]["added"],1);assert_eq!(items[2]["diff"]["lines"][0]["text"],"a");assert_eq!(items[3]["htmlRender"]["height"],300);assert_eq!(items[4]["status"],"error");
         let one=items_from_events(&[json!({"type":"tool/call","time":10,"data":{"callId":"c1","name":"bash","arguments":"{\"command\":\"ls\"}"}}),json!({"type":"tool/result","time":11,"data":{"message":{"toolCallId":"c1","content":[{"type":"text","text":"a\nb"}],"isError":true}}})]);assert_eq!(one.len(),1);assert_eq!(one[0]["summary"],"ls");assert_eq!(one[0]["status"],"error");
+    }
+    #[test]
+    fn a_repeated_invocation_reuses_its_answered_row() {
+        let call=json!({"type":"tool/call","time":11,"data":{"callId":"skill-1","name":"skill","arguments":{"name":"dsh-doc"}}});
+        let result=json!({"type":"tool/result","time":12,"data":{"message":{"toolCallId":"skill-1","content":"<skill_content name=\"dsh-doc\">\nInstructions\n</skill_content>","isError":false}}});
+        let invocation=json!({"type":"assistant/message","time":13,"data":{"turn":1,"step":1,"message":{"id":"message-1","content":[{"type":"tool-call","id":"skill-1","name":"skill","arguments":{"name":"dsh-doc"}}]}}});
+        for events in [vec![call.clone(),result.clone(),invocation.clone(),result.clone()],vec![call.clone(),invocation.clone(),result.clone(),invocation.clone()],vec![call.clone(),result.clone(),result.clone(),invocation.clone()]] {
+            let items=items_from_events(&events);
+            assert_eq!(items.len(),1);
+            assert_eq!(items[0]["name"],"skill");
+            assert_eq!(items[0]["status"],"done");
+            assert_eq!(items[0]["category"],"read");
+            assert_eq!(items[0]["summary"],"dsh-doc");
+        }
+        let result_only=items_from_events(&[result.clone()]);
+        assert_eq!(result_only.len(),1);
+        assert_eq!(result_only[0]["kind"],"assistant");
+        let recovered=items_from_events(&[call,result]);
+        assert_eq!(recovered.len(),1);
+        assert_eq!(recovered[0]["name"],"skill");
+        assert_eq!(recovered[0]["status"],"done");
+        let document=items_from_events(&[json!({"type":"tool/result","time":12,"data":{"message":{"toolCallId":"cut-1","content":[{"type":"text","text":"<path>src/example.ts</path>\n```readme\nInstructions\n```"}],"isError":false}}})]);
+        assert_eq!(document.len(),1);
+        assert_eq!(document[0]["kind"],"assistant");
+        assert_eq!(document[0]["text"],"````text\n<path>src/example.ts</path>\n```readme\nInstructions\n```\n````");
     }
     #[test]fn the_frame_scan_decodes_every_append_and_tolerates_a_torn_tail(){
         let frame=|text:&str|zstd::stream::encode_all(text.as_bytes(),1).unwrap();

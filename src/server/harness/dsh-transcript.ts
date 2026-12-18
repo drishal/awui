@@ -5,7 +5,7 @@
 // here spawns a process or touches credentials.
 import { zstdDecompressSync } from "node:zlib";
 import type { ChatItem, ToolItem, ToolDiff } from "../../shared/protocol.js";
-import { boundText, editShape, isObj, stringifyArgs, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
+import { boundText, commandOutputEvents, editShape, isObj, stringifyArgs, toolCategory, toolPaths, toolSummary, type Obj } from "./agent-events.js";
 import { htmlRenderRef, splitRenderMarker } from "./render-token.js";
 import { lineDiff } from "./tool-diff.js";
 import { parseUnified } from "../../shared/unified-diff.js";
@@ -446,7 +446,11 @@ function applyResult(item: ToolItem, event: DshEvent): void {
 export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
   const items: ChatItem[] = [];
   const open = new Map<string, number>();
+  // A row survives a result: the same invocation can be replayed later in the log.
+  // Its real result can precede an invocation, or its invocation can follow one.
+  const rows = new Map<string, number>();
   const calls = new Map<string, { name: string; args: unknown; at: number | undefined }>();
+  const seen = new Set<string>();
   let n = 0;
   for (const event of events) {
     if (event.type === "user/message") {
@@ -460,14 +464,28 @@ export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
     }
     if (event.type === "tool/call") {
       if (!isObj(event.data)) continue;
-      const callId = typeof event.data.callId === "string" ? event.data.callId : "";
-      if (!callId) continue;
-      calls.set(callId, { name: typeof event.data.name === "string" ? event.data.name : "tool", args: argsOf(event.data.arguments), at: timeOf(event) });
+      const id = typeof event.data.callId === "string" ? event.data.callId : "";
+      if (!id) continue;
+      calls.set(id, { name: typeof event.data.name === "string" ? event.data.name : "tool", args: argsOf(event.data.arguments), at: timeOf(event) });
+      const index = rows.get(id);
+      if (index !== undefined && items[index]?.kind === "tool" && items[index].status !== "running") continue;
+      if (index === undefined) {
+        // A retained split can hold the manifest with no assistant cell: the call never
+        // answered anywhere in this read, so it closes as unfinished at the end.
+        rows.set(id, items.length);
+        open.set(id, items.length);
+        items.push(makeTool(id, typeof event.data.name === "string" ? event.data.name : "tool", argsOf(event.data.arguments), timeOf(event)));
+      }
       continue;
     }
     if (event.type === "assistant/message") {
       if (!isObj(event.data)) continue;
       const message = isObj(event.data.message) ? event.data.message : {};
+      // A session append can repeat the same committed provider snapshot. Its message
+      // id is durable; replaying it must not duplicate prose or reset a result already seen.
+      const messageId = typeof message.id === "string" ? message.id : `${typeof event.data.turn === "number" ? event.data.turn : ""}:${typeof event.data.step === "number" ? event.data.step : ""}`;
+      if (messageId !== "::" && seen.has(messageId)) continue;
+      if (messageId !== "::") seen.add(messageId);
       const blocks = Array.isArray(message.content) ? message.content : [];
       const thinking: string[] = [];
       const text: string[] = [];
@@ -495,7 +513,24 @@ export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
         const name = typeof block.name === "string" && block.name ? block.name : "tool";
         const rawArgs = argsOf(block.arguments);
         calls.set(callId, { name, args: rawArgs, at });
+        const existing = rows.get(callId);
+        if (existing !== undefined) {
+          const prior = items[existing];
+          if (prior?.kind === "tool") {
+            const identity = makeTool(callId, name, rawArgs, at);
+            if (prior.status !== "running") {
+              identity.status = prior.status;
+              identity.output = prior.output;
+              identity.truncated = prior.truncated;
+              if (prior.endedAt !== undefined) identity.endedAt = prior.endedAt;
+            }
+            items[existing] = identity;
+            if (prior.status === "running") open.set(callId, existing);
+          }
+          continue;
+        }
         open.set(callId, items.length);
+        rows.set(callId, items.length);
         items.push(makeTool(callId, name, rawArgs, at));
       }
       continue;
@@ -505,17 +540,28 @@ export function itemsFromEvents(events: DshEvent[]): ChatItem[] {
       const message = isObj(event.data.message) ? event.data.message : {};
       const callId = typeof message.toolCallId === "string" ? message.toolCallId : typeof event.data.toolCallId === "string" ? event.data.toolCallId : "";
       if (!callId) continue;
-      let index = open.get(callId);
-      let item = index !== undefined ? items[index] : undefined;
-      if (!item || item.kind !== "tool") {
-        const known = calls.get(callId);
-        const tool = makeTool(callId, known?.name ?? "tool", known?.args ?? {}, known?.at ?? timeOf(event));
-        index = items.length;
-        item = tool;
-        items.push(tool);
-        open.set(callId, index);
+      const index = rows.get(callId);
+      const item = index !== undefined ? items[index] : undefined;
+      if (item?.kind === "tool" && item.status !== "running") continue;
+      const manifest = calls.get(callId);
+      if (item?.kind === "tool") {
+        applyResult(item, event);
+        open.delete(callId);
+        continue;
       }
-      applyResult(item, event);
+      if (manifest === undefined) {
+        // A result with no invocation in this read has no honest tool identity.
+        // It is text, not a fabricated skill or read call.<path> may be present.
+        const bounded = boundText(textOfContent(message.content));
+        const answer = commandOutputEvents("", bounded.text).find((frame) => frame.type === "assistant_end");
+        if (answer?.type === "assistant_end") items.push({ kind: "assistant", id: `a${++n}`, text: answer.text, thinking: "", streaming: false, ...(timeOf(event) !== undefined ? { at: timeOf(event) } : {}) });
+        rows.set(callId, items.length);
+        continue;
+      }
+      const tool = makeTool(callId, manifest.name, manifest.args, timeOf(event));
+      applyResult(tool, event);
+      rows.set(callId, items.length);
+      items.push(tool);
       open.delete(callId);
     }
   }
