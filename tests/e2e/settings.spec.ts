@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
@@ -645,6 +645,29 @@ test.describe("shared look in config.yml", () => {
     await page.getByRole("button", { name: "Hide chat context", exact: true }).click();
     await expect(composer.getByRole("button", { name: /^Todos/ })).toBeVisible();
     await expect(panel.getByRole("button", { name: /^Todos/ })).toHaveCount(0);
+  });
+
+  test("queued prompts wrap beneath the type in a narrow Context panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const { base, configFile } = ctx as NonNullable<typeof ctx>;
+    writeFileSync(configFile, "status_place: panel\n");
+    const project = path.join(path.dirname(path.dirname(configFile)), "workspaces", "proj");
+    const opened = await page.request.post(`${base}/api/workspaces/open`, { data: { path: project } });
+    const workspaceId = ((await opened.json()) as { id: string }).id;
+    const created = await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } });
+    const chatId = (await created.json() as { chatId: string }).chatId;
+    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "stopstuck", mode: "normal" } });
+    const text = "Reconnect the session, preserve the draft and then run the focused checks";
+    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text, mode: "followUp" } });
+    await page.goto(`${base}/#chat=${chatId}`);
+    await expect(page.getByTestId("chat-status")).toBeVisible();
+    await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+    const row = page.locator(".context-panel.is-expanded .stack-queue .stack-text", { hasText: text });
+    await expect(row).toBeVisible();
+    const prompt = await row.boundingBox();
+    const label = await row.locator("..").locator(".stack-kind").boundingBox();
+    expect(prompt?.y ?? 0).toBeGreaterThan((label?.y ?? 0) + (label?.height ?? 0));
+    expect(prompt?.height ?? 0).toBeGreaterThan(24);
   });
 
   test("the normalizer backend uses the styled picker and cancels its keyboard selection", async ({ page }) => {
