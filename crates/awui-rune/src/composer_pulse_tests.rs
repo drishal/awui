@@ -146,3 +146,21 @@ fn an_outside_blur_clears_the_pulse_and_a_quick_refocus_starts_a_second() {
     let rest = cleared.map_or(2.0, |s| s);
     assert!(peak > rest + crate::theme::FOCUS_PULSE_GROW * 0.5, "the quick refocus pulses again: peak {peak} rest {rest}");
 }
+
+#[test]
+fn only_entering_the_card_through_the_editor_pulses() {
+    let mut rt = start_runtime(State::new());
+    blurred(&mut rt);
+    rt.update(|_, tx| tx.focus("start-agent", true));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.composer_focus && !rt.state.draft.focused);
+    assert!(!crate::composer_pulse::active());
+    rt.click("composer-input");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.draft.focused);
+    assert!(!crate::composer_pulse::active());
+    blurred(&mut rt);
+    rt.click("composer-input");
+    rt.frame(1.0 / 60.0);
+    assert!(crate::composer_pulse::active());
+}
