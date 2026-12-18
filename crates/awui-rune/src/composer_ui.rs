@@ -866,22 +866,16 @@ pub fn scene_todos(s: &mut State, working: bool) {
     }
 }
 
-/// One queued prompt: a clock mark, the text, and (on hover) send-now and remove. The matched key is the
-/// one its bubble takes in the transcript, so the prompt that starts flies out of this row.
+/// One queued prompt: the web's queue glyph, text, and explicit edit/remove actions. The
+/// matched key is the one its bubble takes in the transcript, so the prompt that starts flies out of this row.
 fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let t = &s.theme;
     let kind = if q.steering { "steering" } else { "follow-up" };
     let steering = q.steering;
     let edit_text = q.text.clone();
-    let body = text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text).wrap().w_full();
-    let label = format!("Edit the queued {kind}");
+    let body = text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text).wrap().min_w(0.0).shrink();
     let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
         && !(steering && session.capability("readOnlySteering")));
-    let body = if editable {
-        body.role("button").label(label).focusable(true).on_press(move |s: &mut State| s.edit_queued(&edit_text, steering))
-    } else {
-        body
-    };
     row()
         .key(format!("queued-{}-{index}",q.id))
         .matched(crate::queue_ui::motion_key(&s.queued, index))
@@ -897,10 +891,10 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .gap(10.0)
         .items_start()
         .hover(t.hover())
-        .child(col().grow(1.0).w_full().min_w(0.0).items_start().pt(4.0)
-            .child(row().w_full().gap(10.0).center_y().child(el().w(14.0).h(18.0).center().child(icon("lead", icons::CLOCK, 14.0, t.muted))).child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
+        .child(col().grow(1.0).w_full().min_w(0.0).items_start()
+            .child(row().w_full().gap(10.0).center_y().child(el().w(14.0).h(18.0).center().child(icon("lead", icons::QUEUE, 14.0, t.muted))).child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
             .child(body))
-        .child(if editable { small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)) } else { el() })
+        .child(if editable { small_icon(format!("edit-{}",q.id), icons::EDIT, &format!("Edit the queued {kind}"), t, move |s: &mut State| s.edit_queued(&edit_text, steering)) } else { el() })
         .child(if editable { small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)) } else { el() })
         .child(if s.queue_busy { icon("queue-pending", icons::CLOCK, 12.0, t.muted) } else { el() })
 }
