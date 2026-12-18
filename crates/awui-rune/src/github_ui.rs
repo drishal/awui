@@ -189,12 +189,29 @@ fn group_head(t: &Theme, name: &str, count: Option<usize>) -> El {
 }
 
 /// One fact: its name in a 92 px column, then the value and whatever acts on it.
-fn fact(t: &Theme, key: &str, name: &str, value: El, last: bool) -> El {
-    let mut r = row().key(key.to_string()).w_full().min_h(44.0).px(14.0).py(6.0).gap(10.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.muted).w(92.0)).child(value);
-    if !last {
-        r = r.child(el().w_full().absolute(0.0, 43.0).h(1.0).fill(t.hairline()));
+/// Every child stays inside its own row. The divider belongs to the sibling facts column,
+/// never to a shorter row's absolute bottom edge.
+fn fact(t: &Theme, key: &str, name: &str, value: El, _last: bool) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .min_h(44.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .child(row().key(format!("{key}-label")).w(92.0).h(28.0).center_y().child(text(name.to_string()).font(TextStyle::new(12.0, 400.0).lh(28.0)).color(t.muted).grow(1.0)))
+        .child(row().key(format!("{key}-value")).grow(1.0).min_w(0.0).min_h(28.0).center_y().child(value))
+}
+
+fn facts_card(t: &Theme, facts: Vec<El>) -> El {
+    let count = facts.len();
+    let mut rows = Vec::new();
+    for (index, fact) in facts.into_iter().enumerate() {
+        rows.push(fact);
+        if index + 1 < count { rows.push(hairline(t).key(format!("github-fact-divider-{index}"))); }
     }
-    r
+    card(t, "github-facts", rows)
 }
 
 fn mono(t: &Theme, v: &str) -> El {
@@ -206,7 +223,8 @@ pub(crate) fn chip(_t: &Theme, word: &str, ink: Color) -> El {
 }
 
 pub(crate) fn button(s: &State, key: &str, label: &str, variant: ButtonVariant, on: impl Fn(&mut State) + 'static) -> El {
-    let b = Button::new(label.to_string()).variant(variant).control_size(ControlSize::Small).on_press(on).build(&s.kit).key(key.to_string());
+    // The kit's Small is a 20px compact control. Web's `.btn-small` is 28px here.
+    let b = Button::new(label.to_string()).variant(variant).control_size(ControlSize::Small).on_press(on).build(&s.kit).key(key.to_string()).h(28.0);
     crate::ripple::on(b, key, 8.0, s.theme.text, 0.12)
 }
 
@@ -267,23 +285,23 @@ fn body(s: &State) -> El {
         None => row().grow(1.0).min_w(0.0).pr(10.0).child(text("not pushed yet").font(theme::small()).color(t.muted).wrap().min_w(0.0).shrink()),
     };
     let push_label = if g.busy == Some("push") { "Pushing…" } else if status.upstream.is_some() { "Push" } else { "Push and track" };
-    // Web's github-upstream wraps its narrow middle before touching the action. A column grows
-    // the existing fact instead of letting an intrinsic text width cover this button.
-    // Metadata may wrap inside its flexible middle; the actually sized action remains next to it.
-    let upstream = col().key("upstream-facts").w_full().gap(6.0)
+    // Web's github-upstream wraps its narrow middle before touching the action on the same row.
+    // The existing fact's fixed label plus its flexible value must add up to the row's content width.
+    let upstream = row().key("upstream-facts").grow(1.0).min_w(0.0).gap(10.0).center_y()
         .child(upstream)
-        .child(row().center_y().child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push())));
+        .child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push()));
     let mut facts = vec![
         fact(t, "fact-branch", "Branch", mono(t, view.branch.as_deref().unwrap_or("detached HEAD")), false),
         fact(t, "fact-upstream", "Upstream", upstream, view.pr.is_none() && view.checks.is_empty()),
     ];
     if let Some(pr) = &view.pr {
         let ink = if pr.draft { t.muted } else if pr.state.eq_ignore_ascii_case("merged") { t.thinking } else if pr.state.eq_ignore_ascii_case("closed") { t.danger } else { t.ok };
-        let mut value = col().key("pr-facts").w_full().gap(6.0).child(row().gap(8.0).center_y()
-            .child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent))
-            .child(chip(t, &pr.state.to_lowercase(), ink)));
+        let mut value = row().key("pr-facts").grow(1.0).min_w(0.0).gap(8.0).center_y().flex_wrap()
+            .child(row().key("pr-number").h(28.0).center_y().child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent)))
+            .child(chip(t, &pr.state.to_lowercase(), ink))
+            .child(el().key("pr-gap").grow(1.0));
         match pr.number.and_then(|n| u32::try_from(n).ok()) {
-            Some(n) if g.tour.is_none() => { value = value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false)).min_w(108.0).h(32.0)); },
+            Some(n) if g.tour.is_none() => { value = value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false))); },
             _ => {},
         };
         facts.push(fact(t, "fact-pr", "Pull request", value, view.checks.is_empty()));
@@ -295,7 +313,7 @@ fn body(s: &State) -> El {
     } else if status.available {
         facts.push(fact(t, "fact-pr", "Pull request", text("none for this branch").font(theme::small()).color(t.muted), true));
     }
-    column = column.child(card(t, "github-facts", facts));
+    column = column.child(facts_card(t, facts));
     if let Some(error) = &g.error {
         column = column.child(text(error.clone()).key("github-error").font(theme::small()).color(t.danger).wrap());
     }

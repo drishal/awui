@@ -239,6 +239,40 @@ fn context_floats_over_work_then_pins_yields_and_demotes() {
 }
 
 #[test]
+fn github_fact_rows_keep_actions_between_dividers_and_level_with_labels() {
+    let mut s = State::new();
+    s.settings_kicked = true;
+    let (status, view) = crate::github_ui::sample();
+    s.github.status = Some(awui_api::GithubStatus { branch: Some("main".into()), upstream: None, ..status });
+    s.github.view = Some(view);
+    s.open_github();
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let elements = rt.elements();
+    for name in ["branch", "upstream", "pr", "checks"] {
+        let label = by_key(&elements, &format!("fact-{name}-label"));
+        let value = by_key(&elements, &format!("fact-{name}-value"));
+        assert!((label.rect[1] - value.rect[1]).abs() < 0.1 || name == "upstream", "{name}'s label and value share a line: {label:?}, {value:?}");
+    }
+    let push = by_key(&elements, "github-push");
+    let tour = by_key(&elements, "github-tour");
+    for (button, name) in [(push, "upstream"), (tour, "pr")] {
+        let label = by_key(&elements, &format!("fact-{name}-label"));
+        let row = by_key(&elements, &format!("fact-{name}"));
+        assert_eq!(button.rect[3], 28.0, "the action is the web's small button");
+        assert_eq!(button.rect[1], label.rect[1], "the action aligns with its {name} label");
+        assert!(button.rect[1] >= row.rect[1] && button.rect[1] + button.rect[3] <= row.rect[1] + row.rect[3], "the {name} action stays within its own row");
+    }
+    for (index, (above, below)) in [("branch", "upstream"), ("upstream", "pr"), ("pr", "checks")].into_iter().enumerate() {
+        let divider = by_key(&elements, &format!("github-fact-divider-{index}")).rect;
+        let above = by_key(&elements, &format!("fact-{above}")).rect;
+        let below = by_key(&elements, &format!("fact-{below}")).rect;
+        assert!(above[1] + above[3] <= divider[1], "row content stays above its divider");
+        assert!(below[1] >= divider[1] + divider[3], "next row starts below its divider");
+    }
+}
+
+#[test]
 fn the_tab_strip_switches_terminals_retries_and_reuses_a_linked_open() {
     let mut s = State::new();
     s.prefs = crate::prefs::Prefs::memory();
