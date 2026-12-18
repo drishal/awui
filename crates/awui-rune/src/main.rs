@@ -5522,6 +5522,26 @@ fn scene_tabs_live(s: &mut State) {
     s.player.no_stream = true;
 }
 
+fn scene_tabs_overflow_many(s: &mut State) {
+    for index in 0..12 {
+        let native = format!("fake:tab-{index}");
+        let title = [
+            "Restore native tabs", "Keep the draft local", "Close just one viewer", "Compare the surfaces",
+            "Verify both themes", "Inspect overflow", "A very long session title that must ellipsise inside the tab",
+            "Review another native session", "Scroll the active tab into view", "Keep long labels readable",
+            "Preserve all twelve tabs", "Select the selected row again",
+        ][index];
+        s.adopt_native_session(session::Session::recorded("http://127.0.0.1:9", &format!("many-tab-{index}"), serde_json::json!({
+            "chatId": format!("many-tab-{index}"), "sessionId": native, "harnessId": "fake", "title": title,
+            "status": "idle", "workspace": {"id": "ws", "name": "awui", "path": "/home/drishal/awui"},
+            "config": {}, "capabilities": {}, "items": [], "pending": []
+        })));
+    }
+    s.tab_lifecycle.select_index(0);
+    s.active_tab = 0;
+    s.player.no_stream = true;
+}
+
 /// The strip mid-drag (CHAT-10b): the second tab lifted 250 px toward the third, which steps aside.
 fn scene_tabs_drag(s: &mut State) {
     scene_tabs(s, false);
@@ -5783,6 +5803,7 @@ fn main() {
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("tabs", |st| scene_tabs(st, false)),
+            ("tabs-many", |st| scene_tabs_overflow_many(st)),
             ("tabs-overflow", |st| scene_tabs(st, true)),
             ("tabs-live", scene_tabs_live),
             ("tabs-first", |s| {
