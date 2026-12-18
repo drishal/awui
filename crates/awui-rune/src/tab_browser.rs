@@ -15,6 +15,7 @@ use crate::ui::{icon, icons};
 
 #[derive(Default)]
 pub(crate) struct Controls {
+    keyboard_jump: bool,
     pub action: Option<String>,
     pub overflow: bool,
     /// A pointer drag in progress on the tab at `drag.from` (shared `TabDrag` geometry), and the tab
@@ -75,8 +76,15 @@ impl State {
         }
     }
 
+    fn activate_tab_from_key(&mut self, index: usize) {
+        let jump = self.active_tab.abs_diff(index) > 1;
+        self.activate_tab(index);
+        self.tab_controls.keyboard_jump = jump;
+    }
+
     pub(crate) fn activate_tab(&mut self, index: usize) {
         if index >= self.tab_lifecycle.state.tabs.len() { return; }
+        self.tab_controls.keyboard_jump = false;
         SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(Some(index)));
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
@@ -211,9 +219,8 @@ pub fn strip(s: &State) -> El {
     }
     let list = row().key("tab-list").h(ui::TAB_H).fill(t.surface)
         // SlidingIndicator on web: one box under the active tab, never a fresh line under each.
-        // The identity is shared, so width and x glide between settled tab boxes on the spring.
         .children(widgets)
-        .child(active_line(s, drag.map_or(s.active_tab, |drag| drag.from), drag));
+        .child(active_line(s, drag.map_or(s.active_tab, |drag| drag.from), drag, &widths));
     let strip = row().key("tabs").h(ui::TAB_H).w_full()
         // Web `.tab-list { flex: 0 1 auto }`: the scroller hugs its tabs, so New tab follows the last one.
         .child(el().key("tabs-scroll").shrink().min_w(0.0).h(ui::TAB_H).scroll_x().child(list))
@@ -379,21 +386,21 @@ fn harness_ink(s: &State, harness_id: &str) -> Color {
     s.harnesses.iter().find(|h| h.id == harness_id).map_or(s.theme.muted, |h| crate::harness_mark::accent(&s.theme, &h.accent))
 }
 
-/// One underline that follows the active tab. Its measured box does not recreate per active
-/// tab, so activating or lifting a tab slides from the previous box on the web's spring.
-fn active_line(s: &State, index: usize, drag: Option<&TabDrag>) -> El {
-    let box_of_tab = |key: &str| rune::memo::layout_with(key, |rect| rect).unwrap_or([0.0, 0.0, 0.0, ui::TAB_H]);
-    let list_left = box_of_tab("tab-list")[0];
-    let selected = box_of_tab(&format!("tab-{index}"));
+/// Use the same widths and dividers as the row, even before its first layout.
+fn active_line(s: &State, index: usize, drag: Option<&TabDrag>, widths: &[f32]) -> El {
     let offset = drag.map_or(0.0, |drag| drag.shift(index) as f32);
+    let left = widths.iter().take(index).sum::<f32>() + index as f32 + offset;
+    let (x, width, arrival) = crate::sliding_indicator::place("tab-active-line", left.max(0.0),
+        widths.get(index).copied().unwrap_or_default(), s.tab_controls.keyboard_jump, drag.is_some());
     el()
         .key("tab-active-line")
-        .matched("tab-active-line")
-        .matched_in_place()
-        .matched_motion(theme::SPRING_CURVE)
-        .frame_motion(theme::SPRING_CURVE)
-        .absolute((selected[0] - list_left + offset).max(0.0), ui::TAB_H - 2.0)
-        .w(selected[2])
+        .frame_motion(Anim::INSTANT)
+        .offset_motion(Anim::INSTANT)
+        .opacity_motion(Anim::INSTANT)
+        .absolute(x, ui::TAB_H - 2.0)
+        .offset(0.0, 4.0 * (1.0 - arrival))
+        .opacity(0.35 + 0.65 * arrival)
+        .w(width)
         .h(2.0)
         .paint_order(3)
         .fill(s.theme.accent)
@@ -487,8 +494,8 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
                 rune::Key::Left => { tx.scroll_into_view(format!("tab-{}", if index == 0 { last } else { index - 1 })); tx.focus(format!("tab-{}", if index == 0 { last } else { index - 1 }), true); true }
                 rune::Key::Home => { tx.scroll_into_view("tab-0"); tx.focus("tab-0", true); true }
                 rune::Key::End => { tx.scroll_into_view(format!("tab-{last}")); tx.focus(format!("tab-{last}"), true); true }
-                rune::Key::Enter => { s.activate_tab(index); true }
-                rune::Key::Text(ref t) if t.as_str() == " " => { s.activate_tab(index); true }
+                rune::Key::Enter => { s.activate_tab_from_key(index); true }
+                rune::Key::Text(ref t) if t.as_str() == " " => { s.activate_tab_from_key(index); true }
                 rune::Key::Delete | rune::Key::Backspace => {
                     if s.tab_lifecycle.state.tabs[index].pinned == Some(true) { return true; }
                     s.close_tab(index);

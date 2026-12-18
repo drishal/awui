@@ -14,6 +14,7 @@ mod composer_keys;
 mod composer_send;
 mod running_send_menu;
 mod composer_pulse;
+mod sliding_indicator;
 mod composer_ui;
 mod picker_ui;
 mod start_extras_ui;
@@ -4305,6 +4306,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The focus pulse's bounded clock (composer_pulse.rs): the ring settles, then no frame is asked for.
     composer_pulse::tick(t, tx);
     changed |= composer_pulse::active();
+    changed |= sliding_indicator::tick(tx);
     // The composer's context ring sweeps to the figure this frame brought.
     changed |= context_sweep::tick(s, t, tx);
     changed

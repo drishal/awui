@@ -663,6 +663,8 @@ intentional, and this is where they are recorded:
 
 ## 3b. Rune's motion against the web's
 
+Web `SlidingIndicator` and Rune `sliding_indicator.rs` share the horizontal face for tabs and segmented controls. The leading edge eases out over 160 ms. The tail starts 80 ms later on the 380 ms spring and stops at its first crossing of the target. Both edges restart from their drawn positions. Distant keyboard selections arrive in place over 200 ms. Simple bars and reduced motion land immediately.
+
 Every Rune motion below is sampled at 120 Hz through real input on the headless runtime and compared with the web's
 keyframes and transitions at the same timestamps (`crates/awui-rune/src/motion_presence_tests.rs`, `motion_fold_tests.rs`,
 `job_ui.rs`, `context_sweep.rs`, `tests.rs`); each matches within 0.01 px and 0.001 opacity unless listed here. The
@@ -672,7 +674,6 @@ remaining differences, all known:
   shows from the first frame; Rune's clip stops at the box's own edge.
 - **Sibling menu glide.** The web glides a menu across to a sibling trigger over 260 ms; Rune closes one and opens the other.
 - **Group arrival.** `:--batch-delay` is the user-initiated Group by project entrance's optional paint delay: 20 ms per revealed entry, limited to four, with no waiting mount or focus. Existing `settle-in`’s timing covers the initial 60 ms as well. Reduced motion drops the arrival entirely in both surfaces.
-- **Tab underline.** The web's sliding indicator leads and lags across tabs; Rune's underline moves at once.
 - **Presence phase.** A Rune transition's clock starts at the commit that handled the input, one frame before the
   browser's first animation frame (the tables compare at `(i + 1)` frames for that reason).
 - **Approval fold.** The web's folded answer (`approval-fold`) also unblurs from 5 px and its height collapses as it
