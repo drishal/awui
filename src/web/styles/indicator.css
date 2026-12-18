@@ -9,7 +9,7 @@
    node still lands on its measured box with no glide. */
 .sliding-indicator {
   transition:
-    left var(--dur-lag) var(--spring-indicator),
+    left var(--dur-lag) var(--spring-indicator) calc(var(--dur-lead) / 2),
     right var(--dur-lead) var(--ease-out),
     transform var(--dur-press) var(--spring-press);
 }
@@ -19,8 +19,14 @@
 .sliding-indicator[style*="--lead: left"] {
   transition:
     left var(--dur-lead) var(--ease-out),
-    right var(--dur-lag) var(--spring-indicator),
+    right var(--dur-lag) var(--spring-indicator) calc(var(--dur-lead) / 2),
     transform var(--dur-press) var(--spring-press);
+}
+
+/* Horizontal faces wait half a lead beat before following. Bound --spring at its first
+   crossing of 1 (between 30.8% and 34%): even a long trip cannot pull the tail past the tab. */
+.sliding-indicator:not(.is-vertical) {
+  --spring-indicator: linear(0, 0.261 5.2%, 0.424 8.8%, 0.569 12.2%, 0.693 15.8%, 0.796 19.2%, 0.882 23%, 0.948 26.8%, 0.996 30.8%, 1 31.274%, 1);
 }
 
 /* The same two tempos down a strip: moving down, the bottom edge leads; moving up, the top one does. */

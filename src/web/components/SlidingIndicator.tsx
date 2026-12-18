@@ -7,8 +7,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { edgeInsets, indicatorRect, leadingEdge, type IndicatorBox } from "../indicator.js";
 import { boxOf } from "../measure.js";
-import { glide, motionOff, tokenMs } from "../morph.js";
-import { fluidEffectsOn } from "../capillary.js";
+import { glide, motionOff } from "../morph.js";
+
+const simpleBars = () => !document.documentElement.hasAttribute("data-fluid-effects");
 
 const sameBox = (a: IndicatorBox | null, b: IndicatorBox): boolean => a !== null && Math.abs(a.offset - b.offset) < 0.01 && Math.abs(a.size - b.size) < 0.01;
 
@@ -53,13 +54,9 @@ export function SlidingIndicator<T extends Element = Element>({
     const el = bar.current;
     if (!el) return;
     el.classList.add("is-placing");
-    // One style read while the class is on: a requestAnimationFrame callback runs before that frame's own style
-    // pass, so a class added and removed across one frame would never be seen and the transition would still
-    // play. The read commits the flush, so the placement below lands with no glide.
+    // Commit the insets synchronously so even a second selection this frame can glide.
     void el.offsetWidth;
-    requestAnimationFrame(() => {
-      if (fluidEffectsOn() && !motionOff()) el.classList.remove("is-placing");
-    });
+    el.classList.remove("is-placing");
   };
   /** Put the face over the active child; false when there is nothing to measure (the caller hides it). */
   const place = (forceSnap = false): boolean => {
@@ -83,9 +80,24 @@ export function SlidingIndicator<T extends Element = Element>({
     const rect = indicatorRect(boxes, active, origin);
     if (!rect) return false;
     const moved = !sameBox(prev.current, rect);
-    const jumping = !vertical && moved && arrival !== arrived.current && Math.abs(active - oldActive.current) > 1;
+    const jumping = !vertical && moved && arrival > 0 && arrival !== arrived.current && Math.abs(active - oldActive.current) > 1;
     oldActive.current = active;
-    const lead = leadingEdge(prev.current, rect);
+    const immediate = forceSnap || jumping || placedAlong.current !== along || simpleBars() || motionOff();
+    let from = prev.current;
+    if (!vertical && moved && !immediate && el.getAnimations().length) {
+      // Native transition reversal shortens each edge independently. Freeze both presentation
+      // insets in one style pass so the return trip starts together, with the full two tempos.
+      const css = getComputedStyle(el);
+      const left = parseFloat(css.left);
+      const right = parseFloat(css.right);
+      if (Number.isFinite(left) && Number.isFinite(right)) {
+        from = { offset: left, size: along - left - right };
+        el.style.left = `${left}px`;
+        el.style.right = `${right}px`;
+        snap();
+      }
+    }
+    const lead = leadingEdge(from, rect);
     // The near edge leads a move back, the far one a move on (indicator.css reads `--lead` for both axes).
     const near = vertical ? "top" : "left";
     const far = vertical ? "bottom" : "right";
@@ -98,17 +110,16 @@ export function SlidingIndicator<T extends Element = Element>({
     // The trailing edge is pinned to the strip's own end, so a strip that is still being laid out (a dialog
     // opening, a font arriving) drags it along. That is layout, not a move the eye should follow, and it is
     // written after the insets so the flush in `snap` sees them.
-    if (placedAlong.current !== along || forceSnap) {
+    if (immediate) {
       placedAlong.current = along;
       snap();
     }
-    if (jumping) {
-      arrived.current = arrival;
-      el.classList.add("is-placing");
+    if (moved || !arrival) arrived.current = arrival;
+    if (jumping && !simpleBars() && !motionOff()) {
       for (const running of el.getAnimations()) running.cancel();
       void el.offsetWidth;
       const to = boxOf(el);
-      glide({ left: to.left, top: to.top + 4, width: to.width, height: to.height }, el, { id: `indicator:${className ?? "tab"}`, duration: tokenMs(el, "--dur-enter", 200), from: { opacity: 0.35 } });
+      glide({ left: to.left, top: to.top + 4, width: to.width, height: to.height }, el, { id: `indicator:${className ?? "tab"}`, duration: 200, from: { opacity: 0.35 } });
     }
     prev.current = rect;
     return true;
@@ -163,7 +174,7 @@ export function SlidingIndicator<T extends Element = Element>({
   pending.current = () => place(true);
   useEffect(() => {
     const settle = () => {
-      if (!motionOff() && fluidEffectsOn()) return;
+      if (!motionOff() && !simpleBars()) return;
       for (const running of current.current?.getAnimations() ?? []) running.cancel();
       pending.current();
     };

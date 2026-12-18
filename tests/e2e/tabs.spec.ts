@@ -931,3 +931,56 @@ test("a strip too narrow for every tab lists them all by full title", async ({ p
   await expect(menu).toHaveCount(0);
   await expect(openAll).toBeFocused();
 });
+test("pointer edges lead and lag and reversal keeps the drawn face inside its tabs", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "motion one");
+  await newTab(page);
+  await sendAndWait(page, "motion two");
+  await newTab(page);
+  await sendAndWait(page, "motion three");
+  await rest(page);
+  const first = await boxOfTab(tab(page, "motion one"));
+  const last = await boxOfTab(tab(page, "motion three"));
+  const line = page.locator(".tab-active-line");
+  await expect.poll(async () => (await line.boundingBox())!.x).toBeCloseTo(last.x, 0);
+  const { frames, turn } = await tabs(page).evaluateAll(async (nodes) => {
+    const face = document.querySelector(".tab-active-line")!;
+    const frames: { left: number; right: number }[] = [];
+    const tick = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+    // Step the browser's real inset transitions at 60 Hz. Start each clock when React
+    // commits the selection, so a busy test host cannot spend the flight waiting for a click.
+    const sample = async (index: number, count: number) => {
+      const tab = nodes[index] as HTMLElement;
+      tab.click();
+      while (tab.getAttribute("aria-selected") !== "true") await tick();
+      const edges = face.getAnimations().filter((a) => a instanceof CSSTransition);
+      for (const edge of edges) edge.pause();
+      for (let i = 0; i <= count; i++) {
+        await tick();
+        for (const edge of edges) edge.currentTime = i * 1000 / 60;
+        const { left, right } = face.getBoundingClientRect();
+        frames.push({ left, right });
+      }
+    };
+    await sample(0, 9);
+    const turn = frames.length - 1;
+    await sample(2, 30);
+    return { frames, turn };
+  });
+  const end = last.x + last.width;
+  const mid = frames[turn]!;
+  expect(mid.left).toBeLessThan(first.x + 0.1 * (last.x - first.x));
+  expect(mid.right).toBeGreaterThan(first.x + first.width + 0.05 * (last.x - first.x));
+  expect(frames[turn + 1]!.left).toBeCloseTo(mid.left, 0);
+  expect(frames[turn + 1]!.right).toBeCloseTo(mid.right, 0);
+  for (const { left, right } of frames) {
+    expect(left).toBeGreaterThanOrEqual(first.x - 1);
+    expect(left).toBeLessThanOrEqual(last.x + 1);
+    expect(right).toBeGreaterThanOrEqual(first.x + first.width - 1);
+    expect(right).toBeLessThanOrEqual(end + 1);
+    expect(right - left).toBeGreaterThanOrEqual(Math.min(first.width, last.width) - 1);
+  }
+  expect(frames.at(-1)!.left).toBeCloseTo(last.x, 0);
+  expect(frames.at(-1)!.right).toBeCloseTo(end, 0);
+});
