@@ -289,6 +289,11 @@ pub enum HarnessEvent {
         level: NoticeLevel,
         text: String,
     },
+    /// A notice displayed outside the current turn's work, even while it is running.
+    AmbientNotice {
+        level: NoticeLevel,
+        text: String,
+    },
     /// Subscription windows the harness just reported. It is replaced, never inferred from tokens.
     Limits(serde_json::Value),
     /// What an extension injected as a displayed message (pi-book's recall): a labelled row whose

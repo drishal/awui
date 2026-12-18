@@ -113,7 +113,7 @@ fn mode_of(_approval: &Value, sandbox: &Value) -> String {
 }
 
 #[derive(Debug, Clone)]
-struct Catalog { models: Vec<Value>, configured: String, default_model: String, default_effort: Option<String>, at: i64 }
+struct Catalog { models: Vec<Value>, configured: String, default_model: String, default_effort: Option<String>, deprecated_multi_agent: bool, at: i64 }
 fn model_info(value: &Value) -> Option<Value> {
     let id = value.get("model").and_then(Value::as_str).filter(|id| !id.is_empty()).or_else(|| value.get("id").and_then(Value::as_str))?;
     let levels = value.get("supportedReasoningEfforts").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("reasoningEffort").and_then(Value::as_str)).filter(|level| !level.is_empty()).collect::<Vec<_>>();
@@ -135,6 +135,7 @@ struct State {
     running: bool,
     /// Native ids already settled; interruption and late ordinary completion may both arrive.
     settled_turns: std::collections::BTreeSet<String>,
+    config_notices: std::collections::BTreeSet<String>,
     compact_done: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
     queue: Vec<String>,
     steering: Vec<PendingSteer>,
@@ -683,7 +684,20 @@ fn fold_notification(method: &str, params: &Value, state: &Arc<Mutex<State>>, ev
             }
             "thread/name/updated" => { let title = string_field(params.get("threadName")); if !title.is_empty() { state.title = Some(title.clone()); folded.push(HarnessEvent::Title { title }); } }
             "error" => folded.push(HarnessEvent::Notice { level: if params.get("willRetry").and_then(Value::as_bool) == Some(true) { NoticeLevel::Warning } else { NoticeLevel::Error }, text: { let message = string_field(params.get("error").and_then(|error| error.get("message"))); if message.is_empty() { "Codex reported an error".to_string() } else { message } } }),
-            "configWarning" => { let text = string_field(params.get("summary")); if !text.is_empty() { folded.push(HarnessEvent::Notice { level: NoticeLevel::Warning, text }); } }
+            "configWarning" | "deprecationNotice" | "warning" => {
+                let text = string_field(params.get(if method == "warning" { "message" } else { "summary" }));
+                // Codex 0.174 sends this both as a config warning and as a thread warning.
+                let deprecated = method == "deprecationNotice" || text.starts_with("`[features].multi_agent` is deprecated.");
+                if !text.is_empty() {
+                    if deprecated {
+                        if state.config_notices.insert(text.clone()) {
+                            folded.push(HarnessEvent::AmbientNotice { level: NoticeLevel::Info, text });
+                        }
+                    } else if method == "configWarning" {
+                        folded.push(HarnessEvent::Notice { level: NoticeLevel::Warning, text });
+                    }
+                }
+            }
             "serverRequest/resolved" => folded.push(HarnessEvent::RequestCancelled { request_id: params.get("requestId").map(|id| if id.is_string() { string_field(Some(id)) } else { id.to_string() }).unwrap_or_default() }),
             _ => {}
         }
@@ -872,12 +886,18 @@ impl CodexAdapter {
             Err(_) => { if let Ok(mut held) = self.catalog_miss.lock() { *held = Some(now_ms()); } return None; }
         };
         let models = raw.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(model_info).collect::<Vec<_>>();
-        let config = self.probe_call("config/read", json!({})).ok();
+        let config = self.probe_call("config/read", json!({ "includeLayers": true })).ok();
         let effective = config.as_ref().and_then(|config| config.get("config")).unwrap_or(&Value::Null);
+        let deprecated_multi_agent = config.as_ref().and_then(|config| config["layers"].as_array())
+            .is_some_and(|layers| layers.iter().any(|layer| {
+                matches!(layer["name"]["type"].as_str(), Some("user" | "project"))
+                    && layer["disabledReason"].is_null()
+                    && layer["config"]["features"]["multi_agent"].is_boolean()
+            }));
         let configured = string_field(effective.get("model"));
         let default_model = raw.get("data").and_then(Value::as_array).into_iter().flatten().find(|model| model.get("isDefault").and_then(Value::as_bool) == Some(true)).and_then(|model| model.get("model").or_else(|| model.get("id")).and_then(Value::as_str)).map(str::to_string).or_else(|| models.first().and_then(|model| model.get("key").and_then(Value::as_str).map(str::to_string))).unwrap_or_default();
         let chosen = if !configured.is_empty() && models.iter().any(|model| model.get("key").and_then(Value::as_str) == Some(&configured)) { configured.clone() } else { default_model };
-        let catalog = Catalog { models, configured, default_model: chosen, default_effort: effective.get("model_reasoning_effort").and_then(Value::as_str).map(str::to_string), at: now_ms() };
+        let catalog = Catalog { models, configured, default_model: chosen, default_effort: effective.get("model_reasoning_effort").and_then(Value::as_str).map(str::to_string), deprecated_multi_agent, at: now_ms() };
         if let Ok(mut held) = self.catalog.lock() { *held = Some(catalog.clone()); }
         if let Ok(mut miss) = self.catalog_miss.lock() { *miss = None; }
         Some(catalog)
@@ -1118,6 +1138,9 @@ impl Adapter for CodexAdapter {
         if tokio::runtime::Handle::try_current().is_ok() {
             if let Some(catalog) = self.catalog() {
                 if catalog.models.is_empty() { status.warnings.push("Codex listed no models; reopen the chat to read its catalog again".to_string()); }
+                if (major > 0 || minor >= 174) && catalog.deprecated_multi_agent {
+                    status.warnings.push("Codex config uses deprecated [features].multi_agent. Remove the key to use Codex defaults, or replace it with [features].multi_agent_v2 = true to explicitly enable the V2 runtime.".to_string());
+                }
             } else {
                 status.warnings.push("The model catalog is unavailable right now; the chat's models load when it answers".to_string());
             }
@@ -1591,6 +1614,45 @@ mod tests {
         assert_eq!(account["windows"][0]["used"].as_f64(),Some(0.12));
         assert!(account["windows"][0]["resetsAt"].as_i64().unwrap() > now_ms());
         assert_eq!(codex_window_label(10_080), "7 days");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn codex_config_deprecation_is_ambient_once_on_open_and_resume() {
+        let fixture = Fixture::new();
+        let mut adapter = fixture.adapter();
+        adapter.program = adapter.args.remove(0);
+        adapter.env.0.push(("FAKE_CODEX_MULTI_AGENT_WARNING".into(), "startup".into()));
+        let status = adapter.status();
+        assert_eq!(status.version.as_deref(), Some("0.174.0"));
+        assert!(status.warnings.iter().any(|warning| warning.contains("[features].multi_agent_v2 = true")));
+
+        let mut native = None;
+        for prompt in ["hello there", "hello again"] {
+            let (chat, mut events) = adapter.open(native.as_deref(), &fixture.project(), OpenChat::default());
+            fixture.ready(&chat).await;
+            chat.prompt(prompt.into(), None);
+            let notices = tokio::time::timeout(Duration::from_secs(12), async {
+                let mut notices = Vec::new();
+                while let Some(event) = events.recv().await {
+                    match event {
+                        HarnessEvent::AmbientNotice { level, ref text } | HarnessEvent::Notice { level, ref text }
+                            if text.contains("multi_agent` is deprecated") => {
+                                assert_eq!(level, NoticeLevel::Info);
+                                assert!(matches!(event, HarnessEvent::AmbientNotice { .. }));
+                                notices.push(text.clone());
+                            }
+                        HarnessEvent::Settled => return notices,
+                        _ => {}
+                    }
+                }
+                panic!("Codex disconnected before settling");
+            }).await.expect("Codex settled");
+            assert_eq!(notices.len(), 1);
+            let native_id = chat.native_id();
+            chat.dispose();
+            fixture.until(|| !adapter.held_elsewhere(&native_id).unwrap()).await;
+            native = Some(native_id);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

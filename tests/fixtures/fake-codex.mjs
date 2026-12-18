@@ -20,9 +20,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
+const multiAgentWarningMode = process.env.FAKE_CODEX_MULTI_AGENT_WARNING;
+const fixtureVersion = multiAgentWarningMode ? "0.174.0" : "0.167.0";
+// rust-v0.174.0: config/src/loader/mod.rs:538–551 and app-server/src/lib.rs:708–715.
+const multiAgentWarning = "`[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.";
 // As the CLI answers it, so discovery finds a version.
 if (argv.includes("--version")) {
-  console.log("codex-cli 0.167.0");
+  console.log(`codex-cli ${fixtureVersion}`);
   process.exit(0);
 }
 if (argv[0] !== "app-server") {
@@ -423,6 +427,11 @@ async function runTurn(thread, input, { queued = false, turn: started = null } =
   state.cancelled = false;
   if (!started) emit({ method: "turn/started", params: { threadId: thread.id, turn: { ...turn, itemsView: "notLoaded" } } });
   notify("thread/status/changed", { threadId: thread.id, status: { type: "active", activeFlags: [] } });
+  if (multiAgentWarningMode) {
+    // rust-v0.174.0: app-server/src/bespoke_event_handling.rs:290–297.
+    notify("warning", { threadId: thread.id, message: multiAgentWarning });
+    notify("warning", { threadId: thread.id, message: multiAgentWarning });
+  }
   writeRollout(thread, [
     { timestamp: new Date().toISOString(), type: "turn_context", payload: { turn_id: turn.id, cwd: thread.cwd, model: thread.model } },
     { timestamp: new Date().toISOString(), type: "event_msg", payload: { type: "task_started", turn_id: turn.id } },
@@ -478,9 +487,15 @@ async function runTurn(thread, input, { queued = false, turn: started = null } =
 // ---- the protocol -------------------------------------------------------------
 
 const HANDLERS = {
-  initialize: (_params) => ({ userAgent: `fake-codex/0.167.0 (test) unknown (awui; 0.0.0)`, codexHome: home, platformFamily: "unix", platformOs: "linux" }),
+  initialize: (_params) => ({ userAgent: `fake-codex/${fixtureVersion} (test) unknown (awui; 0.0.0)`, codexHome: home, platformFamily: "unix", platformOs: "linux" }),
   "model/list": () => ({ data: MODELS, nextCursor: null }),
-  "config/read": () => ({ config: { model: process.env.FAKE_CODEX_CONFIG_MODEL || MODEL, model_reasoning_effort: "medium", model_provider: "openai", approval_policy: "on-request", sandbox_mode: "workspace-write" }, origins: {}, layers: [] }),
+  "config/read": (params) => ({
+    config: { model: process.env.FAKE_CODEX_CONFIG_MODEL || MODEL, model_reasoning_effort: "medium", model_provider: "openai", approval_policy: "on-request", sandbox_mode: "workspace-write" },
+    origins: {},
+    layers: params.includeLayers && multiAgentWarningMode === "startup"
+      ? [{ name: { type: "user", file: path.join(home, "config.toml"), profile: null }, version: "fixture", config: { features: { multi_agent: true } } }]
+      : [],
+  }),
   "account/read": () => ({ account: { type: "chatgpt", email: "fake@example.com", planType: "plus", workspaceName: null }, requiresOpenaiAuth: true }),
   "account/rateLimits/read": () => ({
     ordinaryUsageAllowed: true,
@@ -708,6 +723,9 @@ rl.on("line", (line) => {
   }
   try {
     respond(id, handler(params));
+    if (method === "initialize" && multiAgentWarningMode === "startup") {
+      notify("configWarning", { summary: multiAgentWarning, details: null });
+    }
   } catch (error) {
     fail(id, error?.code ?? -32603, error?.message ?? "fake codex failed");
   }
