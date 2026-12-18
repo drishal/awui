@@ -475,7 +475,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         .focusable(true)
         .hover(t.hover())
         .on_press(move |s: &mut State| toggle_context_card(s, &key))
-        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).max_lines(2).max_w(164.0).grow(1.0).min_w(0.0));
+        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).max_lines(if label.len() > 24 { 2 } else { 1 }).max_w(164.0).grow(1.0).min_w(0.0));
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
         head = head.child(el().key("attention").size(6.0, 6.0).radius(3.0).fill(ink).border(2.0, ink.alpha(0.2)));
