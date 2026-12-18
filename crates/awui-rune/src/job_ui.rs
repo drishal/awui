@@ -104,9 +104,9 @@ fn draw_block(s: &State, i: usize, block: &JobBlock, failed: f32, counted: bool)
             for (j, item) in items.iter().enumerate() {
                 let ink = tone_ink(t, item.tone);
                 pills = pills.child(
-                    row().key(format!("job-stat-{j}")).gap(4.0).center_y().px(9.0).py(2.0).radius(999.0).fill(ink.alpha(0.10))
-                        .child(text(item.text.clone()).key("job-stat-text").font(theme::label()).color(ink))
-                        .child(text(item.label.clone()).key("job-stat-label").font(theme::label()).color(t.muted)),
+                    row().key(format!("job-stat-{j}")).gap(4.0).center_y().px(9.0).py(2.0).radius(999.0).fill(ink.alpha(0.10)).min_w(0.0).shrink()
+                        .child(text(item.text.clone()).key("job-stat-text").font(theme::label()).color(ink).truncate().shrink())
+                        .child(text(item.label.clone()).key("job-stat-label").font(theme::label()).color(t.muted).truncate().shrink()),
                 );
             }
             pills
@@ -150,14 +150,14 @@ fn draw_block(s: &State, i: usize, block: &JobBlock, failed: f32, counted: bool)
                         .fill(if last_cell { t.accent } else { t.accent.alpha(0.55) }),
                 );
             }
-            let mut side = col().key("job-spark-side").gap(1.0).items_end();
+            let mut side = col().key("job-spark-side").gap(1.0).items_end().min_w(0.0).shrink();
             if let Some(last) = last {
-                side = side.child(text(last.clone()).key("job-spark-last").font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text));
+                side = side.child(text(last.clone()).key("job-spark-last").font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(t.text).truncate().max_w(112.0));
             }
             if let Some(label) = label {
-                side = side.child(text(label.clone()).key("job-spark-label").font(theme::label()).color(t.muted));
+                side = side.child(text(label.clone()).key("job-spark-label").font(theme::label()).color(t.muted).truncate().max_w(240.0));
             }
-            row().key(key).w_full().gap(12.0).items_end().child(bars).child(side)
+            row().key(key).w_full().gap(12.0).items_end().child(bars).child(side.w_full().min_w(0.0))
         }
         JobBlock::Grid { label, items } => {
             // Past twenty a square a test stops being a shape and becomes a texture.
@@ -229,10 +229,10 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
             head = head.child(tally);
         }
     } else if let Some((words, label)) = widget.as_ref().and_then(|widget| widget.headline.as_ref()) {
-        let mut headline = row().key("job-headline").gap(4.0).center_y()
-            .child(text(words.clone()).key("job-headline-text").font(rune::TextStyle::new(15.0, 650.0).lh(20.0)).color(t.text));
+        let mut headline = row().key("job-headline").gap(4.0).center_y().w_full().min_w(0.0).shrink()
+            .child(text(words.clone()).key("job-headline-text").font(rune::TextStyle::new(15.0, 650.0).lh(20.0)).color(t.text).truncate().shrink());
         if let Some(label) = label {
-            headline = headline.child(text(label.clone()).key("job-headline-label").font(theme::label()).color(t.muted));
+            headline = headline.child(text(label.clone()).key("job-headline-label").font(theme::label()).color(t.muted).truncate().shrink());
         }
         head = head.child(headline);
     }
@@ -241,8 +241,8 @@ fn job_card_titled(s: &State, job: &JobView, variant: Variant, titled: bool) -> 
     }
     if !flat {
         head = head.child(
-            el().key("job-id").px(7.0).py(1.0).radius(999.0).fill(t.text.alpha(0.08)).center()
-                .child(text(job.id.clone()).font(theme::mono_small()).color(t.text_2)),
+            el().key("job-id").px(7.0).py(1.0).radius(999.0).fill(t.text.alpha(0.08)).center().shrink()
+                .child(text(job.id.clone()).font(theme::mono_small()).color(t.text_2).truncate().min_w(0.0).shrink()),
         );
     }
     // The panel row above already carries the duration; repeating it here would push the

@@ -272,13 +272,13 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
                 .gap(6.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.hairline())
                 .child(text("Current").font(theme::label()).color(t.muted))
-                .child(text(current.name.clone()).font(theme::small()).color(t.text_2).truncate()),
+                .child(text(current.name.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0)),
         );
     }
 
     let mut list = col().key("model-list").w_full().px(6.0).pb(6.0).max_h(340.0).scroll(rune::ScrollSpec { stick_bottom: false });
     if rows == 0 {
-        list = list.child(el().px(10.0).py(18.0).child(text(format!("No models match “{}”", picker.query.text.trim())).font(theme::small()).color(t.muted)));
+        list = list.child(el().px(10.0).py(18.0).child(text(format!("No models match “{}”", picker.query.text.trim())).font(theme::small()).color(t.muted).wrap_anywhere()));
     } else if comparing {
         for (i, model) in compare.iter().enumerate() {
             list = list.child(model_row(s, model, i, active, None, true, None));
@@ -412,7 +412,7 @@ fn group_head(label: &str, count: usize, t: &Theme, first: bool) -> El {
         .pt(if first { 7.0 } else { 11.0 })
         .pb(4.0)
         .center_y()
-        .child(text(label.to_uppercase()).font(theme::label()).color(t.muted))
+        .child(text(label.to_uppercase()).font(theme::label()).color(t.muted).truncate().grow(1.0).min_w(0.0))
         .child(el().grow(1.0))
         .child(text(count.to_string()).font(theme::label()).color(t.muted))
 }
@@ -465,7 +465,7 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
         r = r.child(text("Not listed by the harness: it is sent as typed").font(theme::label()).color(t.muted).truncate());
     } else if !model.levels.is_empty() && !compare {
         let ceiling = model.levels.last().map(|l| level_title(l)).unwrap_or_default();
-        r = r.child(text(format!("Reasoning up to {ceiling}")).font(theme::label()).color(t.muted));
+        r = r.child(text(format!("Reasoning up to {ceiling}")).font(theme::label()).color(t.muted).truncate().shrink());
     }
     if !add {
         if !hidden {
@@ -574,7 +574,7 @@ fn agent_row(s: &State, index: usize, active: usize, label: &str, desc: &str, cu
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text(label.to_string()).font(theme::body_medium_13()).color(t.text))
+                .child(text(label.to_string()).font(theme::body_medium_13()).color(t.text).truncate().shrink())
                 .child(if desc.is_empty() { el() } else { text(desc.to_string()).font(theme::label()).color(t.muted).wrap() }),
         );
     if current { r = r.child(icon("agent-check", icons::CHECK, 13.0, t.accent)); }
