@@ -90,6 +90,20 @@ export function scriptInfo(details: unknown, nested: unknown, describe: Describe
   return bound(calls, 0, isObj(nested) && nested.complete === false);
 }
 
+/** omp's `eval`: each recorded tool invocation, in its recorded order.
+ * Its `changes` is not a diff: each entry states the inner tool and its arguments.
+ */
+export function ompChanges(details: unknown, describe: DescribeCall): ScriptCall[] {
+  if (!isObj(details)) return [];
+  return (Array.isArray(details.changes) ? details.changes : []).filter(isObj).flatMap((raw, i) => {
+    if (typeof raw.tool !== "string" || !isObj(raw.args) || typeof raw.exitCode !== "number") return [];
+    const call = callFrom({ id: `change-${i}`, name: raw.tool, arguments: raw.args, status: raw.exitCode === 0 ? "ok" : "error" }, describe);
+    if (!call) return [];
+    const error = isObj(raw.inner) && typeof raw.inner.error === "string" ? raw.inner.error : undefined;
+    return [{ ...call, ...(error ? { error: cut(error, ERROR_CUT) } : {}) }];
+  });
+}
+
 /** One inner call from its own live event (`tool_execution_start|update|end` with a `parentToolCallId`). */
 export function scriptCallFromEvent(event: Record<string, unknown>, describe: DescribeCall): ScriptCall | null {
   const end = event.type === "tool_execution_end";
