@@ -76,6 +76,12 @@ describe("pane widths", () => {
     expect(layoutPanes({ viewportWidth: 1000, availableWidth: 1000, mainMinimum: 360, panes: [terminal, { kind: "context", width: 280, minimum: 220 }] }).docks.map((dock) => dock.kind)).toEqual(["terminal", "context"]);
   });
 
+  it("allows a single work area instead of forcing a second chat column on small desktop widths", () => {
+    expect(layoutPanes({ viewportWidth: 820, availableWidth: 640, mainMinimum: 360, panes: [{ kind: "document", width: 300, minimum: 300 }] }).docks.map((dock) => dock.kind)).toEqual(["document"]);
+    expect(layoutPanes({ viewportWidth: 390, availableWidth: 390, mainMinimum: 360, panes: [{ kind: "document", width: 300, minimum: 300 }] }).docks).toEqual([]);
+    expect(layoutPanes({ viewportWidth: 900, availableWidth: 900, mainMinimum: 360, panes: [{ kind: "terminal", width: 320, minimum: 320, activeAt: 1 }, { kind: "document", width: 300, minimum: 300, activeAt: 2 }, { kind: "side", width: 320, minimum: 320, activeAt: 3 }] }).docks.map((dock) => dock.kind)).toEqual(["document"]);
+  });
+
   it("honours every resize boundary from a phone through portrait to a desktop", () => {
     expect(contextDockWidth({ viewportWidth: 819, availableWidth: 1080, context: "floating", workOpen: false })).toBe(0);
     expect(contextDockWidth({ viewportWidth: 820, availableWidth: 800, context: "floating", workOpen: false })).toBe(0);

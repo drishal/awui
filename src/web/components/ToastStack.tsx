@@ -64,8 +64,11 @@ export function ToastStack({ toasts, onOpen }: { toasts: Toasts; onOpen: (t: Toa
       for (const el of document.querySelectorAll<HTMLElement>('[data-pane="main"] .sticky-prompt')) {
         root.style.setProperty("--toast-top", `${DOCK_GAP + el.getBoundingClientRect().bottom}px`);
       }
-      const rail = document.querySelector<HTMLElement>(".context-panel");
-      root.style.setProperty("--toast-right", `${stackInset(rail?.getBoundingClientRect().width ?? 0)}px`);
+      const float = document.querySelector<HTMLElement>(".context-panel.is-expanded.is-floating");
+      const rail = document.querySelector<HTMLElement>(".context-panel.is-expanded.is-pinned, .context-panel.is-collapsed");
+      // Notice cards clear the actual visible context surface once. A departing float never becomes a layout basis.
+      const width = float?.getBoundingClientRect().width ?? rail?.getBoundingClientRect().width ?? 0;
+      root.style.setProperty("--toast-right", `${stackInset(width)}px`);
     };
     if (typeof ResizeObserver === "undefined") {
       place();

@@ -584,8 +584,18 @@ struct State {
     tool_open: bool,
     /// The spike panel on the right (F9): every spike-only demo lives there, closed by default.
     spike_open: bool,
-    /// The Active work panel on the right (`context_ui`), opened by the header's button.
+    /// The Active work card, opened only explicitly (`context_ui`).
     ctx_open: bool,
+    /// An opt-in full-height dock. Work keeps its live frame and suspends this pin while it is open.
+    ctx_pinned: bool,
+    /// A transient peek explicitly opened over work, distinct from a pin merely suspended there.
+    ctx_peek: bool,
+    /// The actual stack height measured in the current floating card, including its 12px scroller insets.
+    ctx_content_h: f32,
+    /// The inner work-row width at the last window layout, used to demote a pin once per narrowing.
+    ctx_pane_width: f32,
+    /// The 1180px docking media query's last answer, not the 820px phone-sheet answer.
+    ctx_dock_wide: bool,
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
     shortcuts_open: bool,
@@ -990,6 +1000,11 @@ impl State {
             tool_open: false,
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
             ctx_open: false,
+            ctx_pinned: false,
+            ctx_peek: false,
+            ctx_content_h: 320.0,
+            ctx_pane_width: 0.0,
+            ctx_dock_wide: true,
             palette_open: false,
             shortcuts_open: false,
             shortcuts_query: TextEdit::new(""),
@@ -1174,7 +1189,6 @@ impl State {
         code_ui::reset_for_file(self);
         self.file_open = Some(FileOpen::File(code_ui::FilePane::new(path, source)));
         code_ui::apply_wrap_pref(self);
-        self.ctx_open = false;
         self.file_truncated = false;
     }
 
@@ -1186,7 +1200,6 @@ impl State {
         self.file_open = Some(FileOpen::Review);
         self.file_rx = None;
         self.file_request_chat = None;
-        self.ctx_open = false;
     }
 
     fn set_review_mode(&mut self, mode: &str) {
@@ -1216,7 +1229,6 @@ impl State {
         self.project_files = None;
         self.files_rx = None;
         self.file_truncated = false;
-        self.ctx_open = false;
         code_ui::reset_for_file(self);
         let path_owned = path.to_owned();
         self.file_open = Some(FileOpen::File(code_ui::FilePane::pending(&path_owned)));
@@ -1256,7 +1268,6 @@ impl State {
 
     /// Open the GitHub pane in the work slot and read the project's status; a window with no server draws the sample.
     fn open_github(&mut self) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.file_open = Some(FileOpen::Github);
         self.github_refresh();
@@ -1311,7 +1322,6 @@ impl State {
     /// Open a shell in the work slot. The PTY is created on a worker (a blocking POST), and handed back through `term_rx`.
     /// The tab strip starts with this machine's terminal; the computers a linked terminal may open on are read beside it.
     fn open_terminal(&mut self) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.term.reset();
         self.file_open = Some(FileOpen::Terminal);
@@ -1863,13 +1873,17 @@ impl State {
 
     fn open_context(&mut self) {
         self.ctx_open = !self.ctx_open;
+        self.ctx_peek = false;
         if self.ctx_open {
-            self.close_file();
+            // Opening work never gets closed by a peek. A newly requested peek above suspended
+            // work is transient; otherwise the person's pin choice persists across ordinary chats.
+            if self.file_open.is_some() || self.side.open { self.ctx_pinned = false; }
+        } else {
+            self.ctx_pinned = false;
         }
     }
 
     fn open_file_list(&mut self) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.file_request_chat = None;
         self.file_request = self.file_request.wrapping_add(1);
@@ -1897,7 +1911,6 @@ impl State {
 
     /// Open the document reader beside the chat (`document-bus.ts`): a picker, or the named document.
     fn open_document(&mut self, path: Option<&str>) {
-        self.ctx_open = false;
         self.file_rx = None;
         self.file_request_chat = None;
         code_ui::reset_for_file(self);
@@ -3364,7 +3377,6 @@ fn open_beside(s: &mut State) {
     s.side.open = opened;
     s.ops.bump(crate::r2::Destination::Side);
     s.close_file();
-    s.ctx_open = false;
     if !opened { s.side.session = None; s.side.turns.clear(); }
 }
 
@@ -6519,6 +6531,10 @@ fn main() {
             ("context-panel", |s| scene_context_panel(s, false)),
             ("context-panel-light", |s| scene_context_panel(s, true)),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
+            ("context-float-work", |s| { scene_context_panel(s, false); s.open_terminal(); s.ctx_open = true; }),
+            ("context-pinned", |s| { scene_context_panel(s, false); s.ctx_open = true; s.ctx_pinned = true; }),
+            ("context-float-base16", |s| { scene_context_panel(s, false); s.ctx_open = true; base16_ocean(s); }),
+            ("context-float-base16-light", |s| { scene_context_panel(s, false); s.ctx_open = true; base16_ocean(s); s.theme = theme::Theme::light(); }),
             ("context-pi-codemode", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi-native-codemode.json")));
                 s.ctx_open = true;

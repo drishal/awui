@@ -27,7 +27,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { flushSync } from "react-dom";
 import { handoff, landTitle, viewTransition } from "./morph.js";
 import { boxOf } from "./measure.js";
-import { useLeave, usePane } from "./hooks.js";
+import { useLeave, usePane, useMediaQuery } from "./hooks.js";
 import { useMenuKeys } from "./menu-focus.js";
 import type {
   SessionMarkState,
@@ -345,6 +345,37 @@ export function App() {
   const [contextSheet, setContextSheet] = useState(false);
   const wasWide = useRef(window.matchMedia("(min-width: 1180px)").matches);
   const contextRef = useRef<HTMLDivElement | null>(null);
+  const contextAnchor = useRef<{ x: number; y: number } | null>(null);
+  const captureContextAnchor = (element: Element | null) => {
+    const work = contextRef.current?.closest<HTMLElement>(".context-work");
+    if (!work) return;
+    let x = 0;
+    let y = 0;
+    let width = 32;
+    let height = 32;
+    if (element instanceof HTMLElement) {
+      let current: HTMLElement | null = element;
+      let relative: HTMLElement | null = current;
+      while (relative && relative !== work) {
+        x += relative.offsetLeft;
+        y += relative.offsetTop;
+        relative = relative.offsetParent as HTMLElement | null;
+      }
+      width = element.offsetWidth;
+      height = element.offsetHeight;
+      current = element;
+      while (current && current !== work) {
+        x -= current.scrollLeft;
+        y -= current.scrollTop;
+        current = current.parentElement;
+      }
+    }
+    const workRect = work.getBoundingClientRect();
+    contextAnchor.current = {
+      x: Math.max(16, Math.min(work.clientWidth - 16, x + width / 2)),
+      y: Math.max(16, Math.min(work.clientHeight - 16, y + height / 2)),
+    };
+  };
   /** The prompt turn in view, as Conversation's one scroll answer reads it: the Chapters card marks it. */
   const [activeChapter, setActiveChapter] = useState<string | null>(null);
   /** Ask Conversation for a chapter's turn; `nonce` makes a second click on the same chapter jump again. */
@@ -424,43 +455,55 @@ export function App() {
   // discard an unsent image/file attachment. Quotes still target main.
   // Two chats side by side need the room: below this the pane is not offered (and one open closes).
   const [wide, setWide] = useState(() => window.matchMedia(SPLIT_QUERY).matches);
-  const [contextPhone, setContextPhone] = useState(() => window.matchMedia("(max-width: 819px)").matches);
+  const contextPhone = useMediaQuery("(max-width: 819px)");
   const contextSuspended = contextMode === "pinned" && (toolPanel !== null || side !== null || readingDocument !== null || viewer !== null);
   const contextPane = usePane(contextMode === "closed" || contextSuspended ? null : true);
-  const [dismissReady, setDismissReady] = useState(false);
+  const dismissReady = useRef(false);
+  const contextOpener = useRef<HTMLElement | null>(null);
   // Defer outside dismissal one frame so the opening click cannot immediately dismiss the card.
   useEffect(() => {
     if (wasWide.current && !wide) setContextMode((mode) => mode === "pinned" ? "floating" : "closed");
     wasWide.current = wide;
-    setDismissReady(false);
+    dismissReady.current = false;
     if (contextMode !== "floating" || contextSuspended || !wide) return;
-    const frame = requestAnimationFrame(() => setDismissReady(true));
+    const frame = requestAnimationFrame(() => { dismissReady.current = true; });
     return () => cancelAnimationFrame(frame);
   }, [wide, contextMode, contextSuspended]);
   useEffect(() => {
-    if (!wide || contextSuspended || contextMode !== "floating" || !dismissReady) return;
+    if (!wide || contextSuspended || contextMode === "closed") return;
+    // Passive outside observation: no desktop scrim, no target cancellation and no capture handling.
     const down = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (target.closest(".head-context") || target.closest('[role="dialog"]')) return;
-      if (!contextRef.current?.contains(target)) setContextMode("closed");
+      if (!dismissReady.current || contextMode !== "floating") return;
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest(".head-context") || event.target.closest('[role="dialog"]')) return;
+      if (!contextRef.current?.contains(event.target)) setContextMode("closed");
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && event.target instanceof Element && contextRef.current?.contains(event.target)) {
+      if (event.key === "Escape" && !event.defaultPrevented && event.target instanceof Element) {
+        if (contextSuspended && !contextRef.current?.contains(event.target)) return;
+        if (contextMode === "floating" && !contextRef.current?.contains(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
         setContextMode("closed");
-        document.querySelector<HTMLButtonElement>(".head-context")?.focus({ preventScroll: true });
+        (contextOpener.current?.isConnected ? contextOpener.current : document.querySelector<HTMLButtonElement>(".head-context"))?.focus({ preventScroll: true });
       }
     };
-    document.addEventListener("pointerdown", down, true);
-    document.addEventListener("keydown", key, true);
-    return () => {
-      document.removeEventListener("pointerdown", down, true);
-      document.removeEventListener("keydown", key, true);
+    const focus = (event: FocusEvent) => {
+      if (contextMode !== "floating" || !dismissReady.current || event.relatedTarget === null) return;
+      if (event.relatedTarget instanceof Element && !contextRef.current?.contains(event.relatedTarget) && !event.relatedTarget.closest(".head-context")) setContextMode("closed");
     };
-  }, [wide, contextMode, contextSuspended, dismissReady]);
+    document.addEventListener("pointerdown", down);
+    document.addEventListener("keydown", key);
+    document.addEventListener("focusin", focus);
+    return () => {
+      document.removeEventListener("pointerdown", down);
+      document.removeEventListener("keydown", key);
+      document.removeEventListener("focusin", focus);
+    };
+  }, [wide, contextMode, contextSuspended]);
   useEffect(() => {
     if (!wide || contextSuspended || contextMode === "closed" || contextPane.motion === " is-pane-out") return;
-    if (contextRef.current?.querySelector(".context-panel") && contextMode === "floating" && document.activeElement instanceof HTMLElement && document.activeElement.closest(".head-context")) {
+    if (contextRef.current?.querySelector(".context-panel") && (contextMode === "floating" || contextMode === "pinned") && document.activeElement instanceof HTMLElement && document.activeElement.closest(".head-context")) {
       contextRef.current.querySelector<HTMLButtonElement>(".context-head-dock, .context-top .icon-btn")?.focus({ preventScroll: true });
     }
   }, [wide, contextMode, contextSuspended, contextPane.motion, contextPane.render]);
@@ -510,14 +553,8 @@ export function App() {
   useEffect(() => {
     const query = window.matchMedia(SPLIT_QUERY);
     const on = () => setWide(query.matches);
-    const phoneQuery = window.matchMedia("(max-width: 819px)");
-    const onPhone = () => setContextPhone(phoneQuery.matches);
     query.addEventListener("change", on);
-    phoneQuery.addEventListener("change", onPhone);
-    return () => {
-      query.removeEventListener("change", on);
-      phoneQuery.removeEventListener("change", onPhone);
-    };
+    return () => query.removeEventListener("change", on);
   }, []);
   useEffect(() => {
     if (!wide) setSide(null);
@@ -3101,7 +3138,11 @@ export function App() {
                 document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => { activateWork("document"); setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null }); }}><IconFile size={16} /></button> : undefined,
                 terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? openTool(null) : openTool("terminal")}><IconTerminal size={16} /></button> : undefined,
                 github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? openTool(null) : openTool("github")}><IconBranch size={16} /></button> : undefined,
-                context: !room.roomId && chat ? <ContextButton chatId={chat.chatId} wide={!contextPhone} closed={contextMode === "closed" || contextSuspended} onClick={() => contextPhone ? setContextSheet(true) : setContextMode((mode) => (mode === "pinned" && contextSuspended) || mode === "closed" ? "floating" : "closed")} /> : undefined,
+                context: !room.roomId && chat ? <ContextButton chatId={chat.chatId} wide={!contextPhone} closed={contextMode === "closed" || contextSuspended} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                contextOpener.current = event.currentTarget;
+                captureContextAnchor(event.currentTarget.closest<HTMLElement>(".head-tool") ?? event.currentTarget);
+                if (contextPhone) setContextSheet(true); else setContextMode((mode) => (mode === "pinned" && contextSuspended) || mode === "closed" ? "floating" : "closed");
+              }} /> : undefined,
                 split: !room.roomId && wide && (chat || side) ? (
                   <button
                     type="button"
@@ -3552,13 +3593,13 @@ export function App() {
             </div>
           ) : null}
         </div>
-          {chat && !contextPhone && !contextSuspended && !room.roomId ? <div className="context-rail-host" inert={contextMode === "floating"} aria-hidden={contextMode === "floating"}><LazyPanel contextPanel><ContextPanel chat={chat} presentation="rail" mode="inline" expanded={false} composerVisible={!toolPanel && !readingDocument} onOpen={() => setContextMode("floating")} onClose={() => setContextMode("closed")} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => undefined} onQuestions={() => undefined} onSubagents={() => undefined} activeChapterId={activeChapter} onChapter={() => setContextMode("floating")} /></LazyPanel></div> : null}
-          {chat && (contextPhone ? contextSheet : contextPane.render) && !room.roomId ? <div className="context-panel-host" ref={contextRef}><LazyPanel contextPanel><ContextPanel chat={chat} motion={contextPane.motion} pinned={contextMode === "pinned"} presentation={contextMode === "pinned" ? "pinned" : "floating"} resizer={contextMode === "pinned" ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null}
+          {chat && !contextPhone && !contextSuspended && !room.roomId ? <div className="context-rail-host" inert={contextMode === "floating"} aria-hidden={contextMode === "floating"}><LazyPanel contextPanel><ContextPanel chat={chat} presentation="rail" mode="inline" expanded={false} composerVisible={!toolPanel && !readingDocument} onOpen={() => { captureContextAnchor(document.querySelector(".head-context")); setContextMode("floating"); }} onClose={() => setContextMode("closed")} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => undefined} onQuestions={() => undefined} onSubagents={() => undefined} activeChapterId={activeChapter} onChapter={() => setContextMode("floating")} /></LazyPanel></div> : null}
+          {chat && (contextPhone ? contextSheet : contextPane.render) && !room.roomId ? <div className="context-panel-host" ref={contextRef} style={contextAnchor.current ? { "--context-origin-x": `${contextAnchor.current.x}px`, "--context-origin-y": `${contextAnchor.current.y}px` } as React.CSSProperties : undefined}><LazyPanel contextPanel><ContextPanel chat={chat} motion={contextPane.motion} pinned={contextMode === "pinned"} presentation={contextMode === "pinned" ? "pinned" : "floating"} resizer={contextMode === "pinned" ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null}
               onPin={() => setContextMode((mode) => mode === "pinned" ? "floating" : "pinned")} pinAvailable={wide && !side && !toolPanel && !viewer && !readingDocument} pinReason={!wide ? "Docking needs a wider window" : (side || toolPanel || viewer || readingDocument) ? "Close the other pane to dock" : undefined} expanded={!contextPhone} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
             // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
             setContextSheet(false);
             setChapterJump({ id, nonce: ++chapterNonce.current });
-          }} onOpen={() => !contextPhone ? setContextMode("floating") : setContextSheet(true)} onClose={() => !contextPhone ? setContextMode("closed") : setContextSheet(false)} mode={contextPhone ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
+          }} onOpen={() => { contextOpener.current = document.activeElement as HTMLElement; captureContextAnchor(document.querySelector(".head-context")); if (!contextPhone) setContextMode("floating"); else setContextSheet(true); }} onClose={() => { if (!contextPhone) { setContextMode("closed"); contextOpener.current?.isConnected && contextOpener.current.focus({ preventScroll: true }); } else setContextSheet(false); }} mode={contextPhone ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
             const button = document.querySelector<HTMLButtonElement>(`[data-pane="main"] [data-testid="context-ring"]`);
             // Not a click: that opens the ring's small popover. This asks for the full view (ContextRing.tsx listens).
             button?.dispatchEvent(new CustomEvent("awui:context-details"));
@@ -3878,7 +3919,7 @@ const SPLIT_QUERY = "(min-width: 1180px)";
  * running job moved out of the dock, and the badge says it is there. Its own component, so a pill's count re-renders
  * this button rather than the whole app.
  */
-function ContextButton({ chatId, wide, closed, onClick }: { chatId: string; wide: boolean; closed: boolean; onClick: () => void }) {
+function ContextButton({ chatId, wide, closed, onClick }: { chatId: string; wide: boolean; closed: boolean; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void }) {
   const inPanel = useStatusInPanel();
   const showing = useDockSlot(chatId) !== null;
   const { news } = useDockContents(chatId);
