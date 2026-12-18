@@ -166,7 +166,8 @@ test("a run stopped on a usage limit says when it resets and can continue", asyn
 test("a queued follow-up can be edited or removed before it runs", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await send(page, "slow stream for the queue");
+  // Keep the first run open through both edits before the harness drains the queue.
+  await send(page, "toolchain slow stream for the queue");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
   await box(page).fill("queued one");
   await page.getByRole("button", { name: "More send actions" }).click();
