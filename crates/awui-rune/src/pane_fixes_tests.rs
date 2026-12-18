@@ -254,6 +254,9 @@ fn github_fact_rows_keep_actions_between_dividers_and_level_with_labels() {
         let value = by_key(&elements, &format!("fact-{name}-value"));
         assert!((label.rect[1] - value.rect[1]).abs() < 0.1 || name == "upstream", "{name}'s label and value share a line: {label:?}, {value:?}");
     }
+    let watch = elements.iter().find(|e| e.text.as_deref() == Some("Watch this PR")).expect("watch action");
+    let paragraph = elements.iter().find(|e| e.text.as_deref().is_some_and(|text| text.starts_with("One opt-in watch"))).expect("watch description");
+    assert_eq!(watch.rect[0], paragraph.rect[0]);
     let push = by_key(&elements, "github-push");
     let tour = by_key(&elements, "github-tour");
     for (button, name) in [(push, "upstream"), (tour, "pr")] {
