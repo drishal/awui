@@ -38,9 +38,23 @@
 
 /* Focus is one 2px accent ring under the float's shadow. The card used to draw two (a 1px edge and a
    4px halo), and the editor's own outline had been taken away, so the pair read as one thick band with a
-   hard line inside it rather than as a single ring. */
+   hard line inside it rather than as a single ring. The ring's ink is a variable so the focus pulse
+   (motion.css) reads it instead of a second literal. */
 .composer-card:focus-within {
-  box-shadow: var(--shadow-float), 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  --composer-focus-ring: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: var(--shadow-float), 0 0 0 2px var(--composer-focus-ring);
+}
+
+/* The focus pulse (Composer.tsx arms it, motion.css draws it): the ring's spread runs out 6px on
+   the spring and settles back. Shadow-only, so the box, its children and the caret never reflow.
+   The class lands in the same commit the focus lands, and the animation runs once. */
+.composer-card.is-pulsing:focus-within {
+  animation: composer-focus-pulse var(--dur-focus-pulse) both;
+}
+
+/* Simple bars keeps the settled focused ring: the grown spread is the only thing that leaves. */
+:root:not([data-fluid-effects]) .composer-card.is-pulsing:focus-within {
+  animation: none;
 }
 
 /* An approval is waiting, not focused. Its own warn border carries the state, not the editor's accent ring. */

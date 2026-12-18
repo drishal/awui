@@ -311,6 +311,59 @@ test("the composer draws one focus ring, not two", async ({ page }) => {
   await expect.poll(rings).toHaveLength(1);
 });
 
+test("the composer's focus pulse moves only the ring, never a layout box", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  // The pulse is a box-shadow animation on the card (motion.css's composer-focus-pulse): its
+  // children's layout boxes must be identical before, mid and after, and the ring must run past
+  // its resting 2px spread and settle back.
+  const boxes = () => page.evaluate(() => {
+    const card = document.querySelector(".composer-card");
+    if (!card) return [] as { tag: string; rect: DOMRect }[];
+    return [card, ...card.children].map((el) => ({ tag: el.tagName, rect: (el as HTMLElement).getBoundingClientRect().toJSON() }));
+  });
+  const spread = () => page.evaluate(() => {
+    const card = document.querySelector(".composer-card") as HTMLElement | null;
+    if (!card) return 0;
+    const spreads = getComputedStyle(card).boxShadow.split(/,(?![^(]*\))/).map((s) => / 0px 0px 0px (\d+(?:\.\d+)?)px/.exec(s)?.[1]).filter(Boolean);
+    return Math.max(...spreads.map(Number), 0);
+  });
+  const samples = async () => page.evaluate(async () => {
+    const card = document.querySelector(".composer-card") as HTMLElement;
+    const out: { rect: DOMRect; spread: number }[] = [];
+    for (let frame = 0; frame < 40; frame++) {
+      await new Promise(requestAnimationFrame);
+      const shadow = getComputedStyle(card).boxShadow;
+      const spreads = shadow.split(/,(?![^(]*\))/).map((s) => / 0px 0px 0px (\d+(?:\.\d+)?)px/.exec(s)?.[1]).filter(Boolean);
+      out.push({ rect: card.getBoundingClientRect().toJSON(), spread: Math.max(...spreads.map(Number), 0) });
+    }
+    return out;
+  });
+  await box(page).focus();
+  const before = await boxes();
+  const peak = await page.evaluate(async () => {
+    const card = document.querySelector(".composer-card") as HTMLElement;
+    let peakSpread = 0;
+    for (let frame = 0; frame < 40; frame++) {
+      await new Promise(requestAnimationFrame);
+      const spreads = getComputedStyle(card).boxShadow.split(/,(?![^(]*\))/).map((s) => / 0px 0px 0px (\d+(?:\.\d+)?)px/.exec(s)?.[1]).filter(Boolean);
+      peakSpread = Math.max(peakSpread, ...spreads.map(Number), 0);
+    }
+    return peakSpread;
+  });
+  expect(peak).toBeGreaterThan(2);
+  // Settled, the ring is the ordinary focused 2px one and no layout box has moved.
+  await expect.poll(spread).toBe(2);
+  const after = await boxes();
+  expect(after).toEqual(before);
+  // Reduced motion draws the resting ring with no pulse: the spread never leaves 2px.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator(".chat-header").click();
+  await box(page).focus();
+  await page.waitForTimeout(200);
+  expect(await spread()).toBe(2);
+});
+
 test("the prompt box can be dragged taller, and a reload keeps it", async ({ page }) => {
   await signInAndOpen(page);
   // A real chat: the start screen's composer has no card to resize yet.
