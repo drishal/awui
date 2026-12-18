@@ -7,7 +7,6 @@ use rune::Runtime;
 use crate::State;
 
 fn start_runtime(mut s: State) -> Runtime<State> {
-    s.prefs = crate::prefs::Prefs::memory();
     s.player.no_stream = true;
     crate::start_ui::scene(&mut s);
     let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
@@ -81,6 +80,38 @@ fn reduced_motion_draws_the_resting_ring_without_a_pulse() {
 }
 
 #[test]
+fn simple_bars_draws_no_pulse_and_the_resting_ring() {
+    // Simple bars (the device's liquidEffects off) is a look, not a state: the pulse is decoration,
+    // so it leaves with the setting and the focused ring draws at rest.
+    let mut s = State::new();
+    s.prefs.set_flag("liquidEffects", false);
+    let mut rt = start_runtime(s);
+    rt.set_system_reduced_motion(false);
+    blurred(&mut rt);
+    rt.click("composer-input");
+    rt.frame(1.0 / 60.0);
+    let (_, early) = shot(&rt);
+    for _ in 0..12 { rt.frame(1.0 / 60.0); }
+    let (_, spread) = shot(&rt);
+    assert_eq!(early, Some(2.0), "Simple bars arms no pulse on focus: {early:?}");
+    assert_eq!(spread, Some(2.0), "Simple bars holds the resting focused ring: {spread:?}");
+    assert!(!crate::composer_pulse::active());
+}
+
+#[test]
+fn reduce_motion_row_draws_no_pulse_like_the_os_setting() {
+    let mut s = State::new();
+    s.reduced = true;
+    let mut rt = start_runtime(s);
+    blurred(&mut rt);
+    rt.click("composer-input");
+    settle(&mut rt);
+    let (_, spread) = shot(&rt);
+    assert_eq!(spread, Some(2.0), "the window's own Reduce motion row lands the focused ring at rest: {spread:?}");
+    assert!(!crate::composer_pulse::active());
+}
+
+#[test]
 fn a_click_inside_the_card_without_a_focus_gain_never_pulses() {
     let mut rt = start_runtime(State::new());
     blurred(&mut rt);
@@ -92,4 +123,26 @@ fn a_click_inside_the_card_without_a_focus_gain_never_pulses() {
     rt.frame(1.0 / 60.0);
     let (_, spread) = shot(&rt);
     assert_eq!(spread, Some(2.0), "a click inside the focused card never re-pulses: {spread:?}");
+}
+
+#[test]
+fn an_outside_blur_clears_the_pulse_and_a_quick_refocus_starts_a_second() {
+    let mut rt = start_runtime(State::new());
+    blurred(&mut rt);
+    rt.click("composer-input");
+    rt.frame(1.0 / 60.0);
+    // Mid-pulse, focus leaves the card (the web clears is-pulsing on outside blur the same way).
+    rt.update(|s, _| s.draft.focused = false);
+    rt.frame(1.0 / 60.0);
+    let (_, cleared) = shot(&rt);
+    assert!(!rt.state.draft.focused, "the card is blurred");
+    // A quick refocus from outside starts a second pulse: the ring runs past its rest again.
+    rt.click("composer-input");
+    let mut peak = 0.0f32;
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        if let Some(s) = shot(&rt).1 { peak = peak.max(s); }
+    }
+    let rest = cleared.map_or(2.0, |s| s);
+    assert!(peak > rest + crate::theme::FOCUS_PULSE_GROW * 0.5, "the quick refocus pulses again: peak {peak} rest {rest}");
 }
