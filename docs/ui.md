@@ -179,6 +179,20 @@ clears the completion phase immediately; reduced motion shows it at once. The
 phase stays latched across subsequent identical snapshots, so another render
 cannot truncate the draw.
 
+**Composer focus pulse.** When the composer card takes focus from outside itself
+(click, Tab, or the programmatic focus a link or a handoff lands there), its ring
+expands and settles back once: the spread runs from the focused ring's 2 px to
+2 + `--focus-pulse-grow` (6 px) on `--spring` over `--dur-focus-pulse` (460 ms),
+then eases back on `--ease-out`. `Composer.tsx` arms it in the card's own
+`onFocus` (`is-pulsing`), only when the box takes focus from outside the card: a
+keystroke never changes focus, and a menu the composer opened returns focus to a
+chip inside the card, so neither pulses again. It is a box-shadow-spread
+animation (motion.css's `composer-focus-pulse`), so the card's box, its children
+and the caret never reflow. Rune draws the same spread as a third outer shadow
+layer sampled from the frame clock (`composer_pulse.rs`; `theme::FOCUS_PULSE_SECONDS`,
+`theme::FOCUS_PULSE_GROW`), and reduced motion (the token rule, Appearance →
+Motion, or `reduced_motion()`) draws the settled focused ring with no pulse.
+
 **Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
 `theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
 their curves. `adaptive-motion.ts` samples only visible CSS indicators, and stops

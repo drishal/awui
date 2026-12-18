@@ -39,6 +39,10 @@
   /* Task completion: a 180 ms check stroke and a 220 ms eased-out line sweep. */
   --dur-check-draw: 0.18s;
   --dur-completion: 0.22s;
+  /* The composer's focus pulse: one expand-and-settle of the card's ring when the box takes
+     focus from outside the card, and how far the ring runs past its resting 2px spread. */
+  --dur-focus-pulse: 0.46s;
+  --focus-pulse-grow: 6px;
 }
 
 @keyframes task-strike {
@@ -64,6 +68,23 @@
 }
 
 @keyframes task-dim { to { color: var(--muted-text); } }
+
+/* The composer's focus pulse: the ring runs out to its grown spread on the spring (the spring's
+   own overshoot peaks just past the mark) and eases back to the resting focused ring. The float
+   shadow and the ring's ink hold through it, so only the ring's spread moves. */
+@keyframes composer-focus-pulse {
+  0% {
+    box-shadow: var(--shadow-float), 0 0 0 2px var(--composer-focus-ring);
+    animation-timing-function: var(--spring);
+  }
+  45% {
+    box-shadow: var(--shadow-float), 0 0 0 calc(2px + var(--focus-pulse-grow)) var(--composer-focus-ring);
+    animation-timing-function: var(--ease-out);
+  }
+  100% {
+    box-shadow: var(--shadow-float), 0 0 0 2px var(--composer-focus-ring);
+  }
+}
 
 /* The pops unfurl from the side they open on: a clip uncovers them from their anchor while they settle a few
    pixels, as a tool card unfurls. Never a scale: while a scale animates, the browser draws the text once and
