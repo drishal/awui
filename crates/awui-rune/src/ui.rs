@@ -249,7 +249,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::code_ui::panel(s, &mut layer)
     } else if s.ctx_open && s.ctx_pinned {
         // A pin yields its row to work but stays suspended, rather than replacing its live PTY or diff.
-        crate::context_ui::dock(s, window_w)
+        // A pin is below the chat header, beside the same work measure as the float. Its card
+        // replaces the 40px rail; it never climbs to the window's unrelated top edge.
+        crate::context_ui::dock(s, window_w).offset(0.0, HEADER_H + TAB_H)
     } else if s.ctx_open {
         // An unpinned Context is drawn only in the overlay below. This centre placeholder owns no content.
         el()
