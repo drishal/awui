@@ -204,7 +204,7 @@ fn pane_state(prefs: prefs::Prefs, kind: &str) -> State {
             s.file_open = Some(FileOpen::File(code_ui::FilePane::new("src/main.rs", "fn main() {}\n")));
             s.side.open = false; s.ctx_open = false;
         }
-        "context" => { s.ctx_open = true; s.side.open = false; s.file_open = None; }
+        "context" => { s.ctx_open = true; s.ctx_pinned = true; s.side.open = false; s.file_open = None; }
         other => panic!("unknown pane kind {other}"),
     }
     s
@@ -231,8 +231,9 @@ fn every_pane_beside_the_chat_has_a_keyboard_handle_on_its_inner_edge() {
         assert_eq!(handle[2], 8.0, "{kind} handle is 8 px wide");
         let pane_key = crate::code_ui::slot_key(kind);
         let pane = rect(&rt, &pane_key).unwrap_or_else(|| panic!("{kind} pane mounted"));
-        assert!((handle[0] - pane[0]).abs() <= 1.0, "{kind} handle sits on the pane's left edge: handle {handle:?}, pane {pane:?}");
-        assert!(handle[1] <= pane[1] + 1.0 && handle[3] >= pane[3] - 1.0, "{kind} handle spans the pane's height");
+        let inset = if kind == "context" { 12.0 } else { 0.0 };
+        assert!((handle[0] - pane[0] - inset).abs() <= 1.0, "{kind} handle sits on the pane's left edge: handle {handle:?}, pane {pane:?}");
+        assert!(handle[1] >= pane[1] + inset - 1.0 && handle[3] >= pane[3] - 2.0 * inset - 1.0, "{kind} handle spans the pane's height");
 
         let before = code_ui::pane_width_kind(kind);
         rt.focus_by_role("separator", label);
@@ -299,7 +300,8 @@ fn active_work_drags_and_clamps_to_its_own_cap() {
     frame(&mut rt, 4);
     let handle = separator(&rt, "Resize the context panel").expect("Active work handle");
     assert_eq!(code_ui::pane_width_kind("context"), 256.0, "clamp(240px, 20vw, 280px) at 1280");
-    assert_eq!(rect(&rt, "context-panel").map(|r| r[2]), Some(256.0));
+    assert_eq!(rect(&rt, "context-dock").map(|r| r[2]), Some(232.0), "the face reserves its 12 px outside insets");
+    assert_eq!(rect(&rt, "context-dock-slot").map(|r| r[2]), Some(256.0), "the slot preserves the 12 px on both sides");
     drag_handle(&mut rt, handle, -32.0, true);
     assert_eq!(code_ui::pane_width_kind("context"), 288.0);
     assert_eq!(rt.state.prefs.number("paneWidth.context"), Some(288.0));

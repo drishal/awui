@@ -21,7 +21,7 @@ use crate::State;
 pub const CELL_W: f32 = 7.5;
 pub const CELL_H: f32 = 17.0;
 const PAD: f32 = 14.0;
-const HEAD_H: f32 = 52.0;
+const HEAD_H: f32 = crate::ui::HEADER_H;
 
 /// The double-click interval: a press within this of the last one, in the same cell, carries
 /// the click run on (2, then 3), as every terminal's word and line click does.
@@ -392,8 +392,9 @@ fn pane_key(s: &mut State, k: &KeyEvent, tx: &mut rune::Tx) -> bool {
 
 /// How many cells fit the pane: its inner width less the padding, and the window's height less the head.
 pub fn cells_for(pane_width: f32, window_height: f32) -> (u16, u16) {
-    let cols = ((pane_width - 18.0 - 2.0 * PAD) / CELL_W).floor().max(10.0);
-    let rows = ((window_height - 16.0 - HEAD_H - 2.0 * PAD) / CELL_H).floor().max(4.0);
+    let frame = if crate::ui::narrow() { 0.0 } else { 24.0 };
+    let cols = ((pane_width - frame - 2.0 * PAD) / CELL_W).floor().max(10.0);
+    let rows = ((window_height - frame - HEAD_H - 2.0 * PAD) / CELL_H).floor().max(4.0);
     (cols.min(400.0) as u16, rows.min(120.0) as u16)
 }
 
@@ -524,9 +525,8 @@ fn screen_view(s: &State, grid: &Grid) -> El {
 fn tab_strip(s: &State) -> El {
     let t = &s.theme;
     let tm = &s.term;
-    // Inset 6 px so the first tab's word lands on the head mark's left edge (the head's 18 px inset
-    // less the segment's own 12 px): the strip's first text and the header icon share one edge.
-    let mut row_ = row().key("term-tabs").label("Open terminals").w_full().h(TABS_H - 1.0).pl(6.0).center_y();
+    // A full-bleed tab strip starts at the header mark's 12 px edge; its own segment adds the other 12.
+    let mut row_ = row().key("term-tabs").label("Open terminals").w_full().h(TABS_H - 1.0).center_y();
     for tab in &tm.tabs {
         let active = tm.active_tab().is_some_and(|a| a.key == tab.key);
         let key = tab.key.clone();
@@ -617,8 +617,8 @@ pub fn panel(s: &State, width: f32) -> El {
         .key("pane-head")
         .w_full()
         .h(HEAD_H)
-        .pl(18.0)
-        .pr(10.0)
+        .pl(12.0)
+        .pr(12.0)
         .gap(10.0)
         .center_y()
         .child(icon("mark", icons::TERMINAL, 15.0, t.muted))
@@ -626,9 +626,11 @@ pub fn panel(s: &State, width: f32) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
-                .child(text(title).font(theme::title()).color(t.text).truncate())
-                .child(text(status).font(theme::label()).color(if tm.error.is_some() { t.danger } else { t.muted }).truncate()),
+                .gap(0.0)
+                // Two live lines stay inside the 44px header without crowding its edges.
+                .py(2.0)
+                .child(text(title).font(theme::label().lh(14.0)).color(t.text).truncate())
+                .child(text(status).font(theme::label().lh(14.0)).color(if tm.error.is_some() { t.danger } else { t.muted }).truncate()),
         );
     if !tm.targets.is_empty() {
         head = head.child(

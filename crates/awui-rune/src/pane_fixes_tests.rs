@@ -16,7 +16,7 @@ fn texts(elements: &[rune::ElementInfo]) -> Vec<String> {
 }
 
 fn by_key<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
-    elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is drawn"))
+    elements.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("{key} is drawn; paths={:?}", elements.iter().filter_map(|e| e.key.as_deref().filter(|id| id.contains("context")).map(|id| (id, &e.path, e.exiting, e.rect))).collect::<Vec<_>>()))
 }
 
 #[test]
@@ -159,6 +159,80 @@ fn a_linked_terminal_creates_through_the_same_route_with_its_target() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&create.body).unwrap(), serde_json::json!({"cols": 100, "rows": 30, "computer": "lab00002", "computerCwd": "/home/lab/awui", "clientRequestId": "req-42"}));
     assert!(requests.iter().any(|r| r.method == "GET" && r.path == "/api/workspaces/project/terminal/term/events"), "{requests:?}");
     assert!(requests.iter().any(|r| r.method == "DELETE"), "dropping the handle deletes the shell: {requests:?}");
+}
+
+#[test]
+fn inset_work_frames_keep_their_twelve_pixel_boundary_and_fourthy_four_pixel_headers() {
+    let mut s = State::new();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "frame-chat", serde_json::json!({"chatId": "frame-chat", "sessionId": "fake:frame-chat", "harnessId": "fake", "title": "Showcase", "status": "idle", "workspace": {"id": "demo", "name": "alpha", "path": "/demo"}, "items": [], "pending": []})));
+    s.prefs = crate::prefs::Prefs::memory();
+    s.settings_kicked = true;
+    s.open_terminal();
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let centre = by_key(&rt.elements(), "centre").rect;
+    let slot = by_key(&rt.elements(), "file-slot-terminal").rect;
+    let face = by_key(&rt.elements(), "file-pane").rect;
+    let head = by_key(&rt.elements(), "pane-head").rect;
+    assert_eq!(slot[0] - centre[0] - centre[2], 0.0, "the work slot occupies its shared boundary: {centre:?}, {slot:?}");
+    assert_eq!((slot[1] + slot[3]) - (face[1] + face[3]), 12.0, "the bottom edge has the same inset");
+    assert_eq!((face[0] - slot[0], face[1] - slot[1]), (12.0, 12.0), "the rounded face insets every edge");
+    assert_eq!(head[3], crate::ui::HEADER_H, "the ordinary terminal header matches the web: {head:?}");
+    rt.update(|s, _| s.open_github());
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let elements = rt.elements();
+    let github = by_key(&elements, "pane-head");
+    assert!(github.rect[3] >= 44.0, "the GitHub two-line remote header is not squeezed below the shared height");
+    rt.set_viewport((390.0, 844.0), 1.0);
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let slot = by_key(&rt.elements(), "file-slot-github").rect;
+    let face = by_key(&rt.elements(), "file-pane").rect;
+    assert_eq!((slot[0], face[0], slot[2], face[2]), (0.0, 0.0, 390.0, 390.0), "a phone keeps the work body full width: {slot:?}, {face:?}");
+}
+
+#[test]
+fn context_floats_over_work_then_pins_yields_and_demotes() {
+    let mut s = State::new();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json")));
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "frame-chat", serde_json::json!({"chatId": "frame-chat", "sessionId": "fake:frame-chat", "harnessId": "fake", "title": "Subagents", "status": "idle", "workspace": {"id": "demo", "name": "alpha", "path": "/demo"}, "items": [], "pending": []})));
+    s.prefs = crate::prefs::Prefs::memory();
+    s.settings_kicked = true;
+    s.open_terminal();
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    rt.click("head-tool-context");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let panel = by_key(&rt.elements(), "context-float-panel").rect;
+    assert_eq!(panel[0] + panel[2], 1280.0 - 12.0, "float right edge: {panel:?}");
+    assert!(panel[3] < crate::ui::HEADER_H + crate::ui::TAB_H + 700.0, "float takes content height within its cap: {panel:?}");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("terminal-pane")), "the terminal stays mounted under the float");
+    let names: Vec<_> = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some("Agents and lineage") || e.text.as_deref() == Some("Context and usage")).map(|e| e.text.unwrap()).collect();
+    assert_eq!(names, ["Agents and lineage", "Context and usage"], "the real widgets retain their order");
+    // Close the transient peek before docking, then let work suspend that explicit pin.
+    rt.click("collapse-context");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    rt.click_by_role("button", "Close terminal");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    rt.click("head-tool-context");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    rt.click("pin-context");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.ctx_pinned, "pin is affirmative and native, not a seeded state");
+    // Open work from the still-available header while docked: a suspended dock must not replace the live slot.
+    rt.click_by_role("button", "Terminal");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.ctx_pinned, "pin stays requested while work is open");
+    assert!(rt.find_by_role("region", "Chat context").is_err(), "the retained pin yields the row to live work");
+    rt.click_by_role("button", "Close terminal");
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    let dock = by_key(&rt.elements(), "context-dock").rect;
+    assert_eq!(dock[0] + dock[2], 1268.0, "the returned pin follows the inset row; outer={:?} inner={:?} width={:?}", by_key(&rt.elements(), "context-dock-slot").rect, dock, crate::code_ui::pane_width_kind("context"));
+    assert_eq!(dock[1], 12.0, "the actual inner face occupies the full-height inset");
+    rt.set_viewport((1080.0, 1920.0), 1.0);
+    for _ in 0..40 { rt.frame(1.0 / 60.0); }
+    assert!(!rt.state.ctx_pinned && rt.state.ctx_open, "narrowing demotes the pin to a float, without surprise re-pinning");
+    assert!(by_key(&rt.elements(), "pin-context").disabled, "the portrait pin control names its unavailable action");
 }
 
 #[test]
