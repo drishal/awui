@@ -47,6 +47,7 @@
 /* Placed after the strip's own length changed (SlidingIndicator's `snap`): the far edge is pinned to that end, so
    the pair lands at once instead of gliding after a strip that is still being laid out. Last, so it outranks the
    lead rules above at the same specificity. */
-.sliding-indicator.is-placing {
+.sliding-indicator.is-placing,
+.sliding-indicator.is-vertical.is-placing {
   transition: none;
 }

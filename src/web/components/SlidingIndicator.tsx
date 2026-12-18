@@ -20,6 +20,7 @@ export function SlidingIndicator<T extends Element = Element>({
   arrival = 0,
   axis = "x",
   enabled = true,
+  dragging = false,
   className,
   style,
 }: {
@@ -33,8 +34,9 @@ export function SlidingIndicator<T extends Element = Element>({
   arrival?: number;
   /** Which way the strip runs: across the page (a tab underline) or down it (the settings rail). */
   axis?: "x" | "y";
-  /** False while a drag is going: the old position would lag the pointer. */
   enabled?: boolean;
+  /** Follow the lifted tab on every pointer move without restarting either edge. */
+  dragging?: boolean;
   className?: string;
   style?: CSSProperties;
 }) {
@@ -80,9 +82,9 @@ export function SlidingIndicator<T extends Element = Element>({
     const rect = indicatorRect(boxes, active, origin);
     if (!rect) return false;
     const moved = !sameBox(prev.current, rect);
-    const jumping = !vertical && moved && arrival > 0 && arrival !== arrived.current && Math.abs(active - oldActive.current) > 1;
+    const jumping = !dragging && !vertical && moved && arrival > 0 && arrival !== arrived.current && Math.abs(active - oldActive.current) > 1;
     oldActive.current = active;
-    const immediate = forceSnap || jumping || placedAlong.current !== along || simpleBars() || motionOff();
+    const immediate = dragging || forceSnap || jumping || placedAlong.current !== along || simpleBars() || motionOff();
     let from = prev.current;
     if (!vertical && moved && !immediate && el.getAnimations().length) {
       // Native transition reversal shortens each edge independently. Freeze both presentation
@@ -111,6 +113,7 @@ export function SlidingIndicator<T extends Element = Element>({
     // opening, a font arriving) drags it along. That is layout, not a move the eye should follow, and it is
     // written after the insets so the flush in `snap` sees them.
     if (immediate) {
+      if (dragging) for (const running of el.getAnimations()) running.cancel();
       placedAlong.current = along;
       snap();
     }
@@ -166,7 +169,7 @@ export function SlidingIndicator<T extends Element = Element>({
       window.clearTimeout(t);
       ro.disconnect();
     };
-  }, [target, of, active, enabled, attached]);
+  }, [target, of, active, enabled, attached, dragging]);
 
   const current = useRef<HTMLDivElement | null>(null);
   current.current = bar.current;

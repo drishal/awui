@@ -290,7 +290,7 @@ export function TabStrip({
           );
         })}
         {/* The active tab's underline glides to it; a drag pins it to the lifted tab. */}
-        <SlidingIndicator target={strip} active={drag ? drag.from : active} of=".session-tab" arrival={keyboardArrival} className="tab-active-line" />
+        <SlidingIndicator target={strip} active={drag ? drag.from : active} of=".session-tab" dragging={drag !== null} arrival={keyboardArrival} className="tab-active-line" />
       </div>
       {overflows ? (
         <span className="tab-overflow" ref={overflowRoot}>
