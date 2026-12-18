@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
 import { parse as parseYaml } from "yaml";
-import { openSettings, showSidebar } from "./helpers.js";
+import { openSettings, sendAndWait, showSidebar } from "./helpers.js";
 
 // A localhost server with its own settings folder, so the shared look
 // (theme, text size) can be saved to config.yml without signing in.
@@ -428,9 +428,10 @@ test.describe("shared look in config.yml", () => {
     const workspaceId = ((await opened.json()) as { id: string }).id;
     const created = await page.request.post(`${base}/api/chats`, { data: { harnessId: "fake", workspaceId } });
     const chatId = (JSON.parse(await created.text()) as { chatId: string }).chatId;
-    await page.request.post(`${base}/api/chats/${chatId}/messages`, { data: { text: "showcase", mode: "normal" } });
-
     await page.goto(`${base}/#chat=${chatId}`);
+    // Message acceptance is not completion: wait for the answer and the harness's settled status, as the other
+    // showcase specs do, so this reads the finished fold rather than whichever calls have arrived so far.
+    await sendAndWait(page, "showcase");
     const toggle = page.getByTestId("process-toggle").last();
     // Cards are the default: an icon stack and "Used N tools".
     await expect(toggle).toContainText("Used 8 tools");
@@ -478,6 +479,9 @@ test.describe("shared look in config.yml", () => {
     await expect(fold.locator(".process-time")).toHaveCount(0);
     if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
+    const openedBody = page.locator(`#${await fold.getAttribute("aria-controls")}`);
+    // aria-expanded changes before the 380ms open spring finishes. Measure the landed rows, not a turning chevron.
+    await expect(openedBody.locator("../..")).toHaveClass(/is-settled/);
     const thought = page.getByTestId("thought-row").last();
     const call = page.locator('[data-tool="bash"]').last();
     await expect(thought).toContainText("Thought");
