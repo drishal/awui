@@ -4470,8 +4470,18 @@ fn scene_evidence_context(s: &mut State) {
     let dir = std::env::var_os("AWUI_EVIDENCE_DIR").map(std::path::PathBuf::from).expect("AWUI_EVIDENCE_DIR for a parity evidence scene");
     const STATUS: &str = "status-fixture.json";
     let status_mode = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some();
+    let mut github = if let Ok(source) = std::fs::read_to_string(dir.join("github-fixture.json")) {
+        let data: serde_json::Value = serde_json::from_str(&source).expect("the fake gh fixture");
+        let status: awui_api::GithubStatus = serde_json::from_value(serde_json::json!({"available":true,"branch":"main","upstream":null,"remoteUrl":"https://github.com/awui/parity-fixture"})).expect("the workspace's real branch facts");
+        let mut pr: awui_api::PullRequestRef = serde_json::from_value(data["current"].clone()).expect("the fake current PR");
+        pr.number = Some(42);
+        let checks: Vec<awui_api::GithubCheck> = serde_json::from_value(data["checks"].clone()).expect("the recorded PR checks");
+        let view = awui_view::github::GithubView::from_responses(&status, Some(&pr), &checks, true);
+        Some((status, view))
+    } else { None };
     let record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
     let value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
+    let workspace_id = value["workspace"]["id"].as_str().unwrap_or("alpha").to_string();
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "parity", value));
     s.apply_session();
     s.ctx_open = true;
@@ -4500,7 +4510,7 @@ fn scene_evidence_context(s: &mut State) {
     s.term.opening = false;
     let phase = std::env::var_os("AWUI_EVIDENCE_PHASE").map_or_else(String::new, |phase| phase.to_string_lossy().into_owned());
     if phase == "github" {
-        let (status, view) = crate::github_ui::sample();
+        let (status, view) = github.take().expect("the recorded fake-gh view");
         s.github.status = Some(status);
         s.github.view = Some(view);
         s.file_open = Some(FileOpen::Github);
@@ -4508,7 +4518,7 @@ fn scene_evidence_context(s: &mut State) {
     } else if phase != "plain" {
         s.file_open = Some(FileOpen::Terminal);
     }
-    s.ctx_open = !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some();
+    s.ctx_open = !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() && phase != "github";
     s.ctx_peek = true;
     if phase == "pinned" {
         s.file_open = None;
@@ -4517,6 +4527,13 @@ fn scene_evidence_context(s: &mut State) {
     }
     // The phone is a dedicated native sheet proof; work stays a different mode, not underneath.
     if phase == "phone" { s.file_open = None; }
+    if phase == "document" {
+        let text = std::fs::read_to_string(dir.join("document.md")).expect("the record's real Markdown document");
+        let mut doc = document_ui::DocumentState::new(Some("README.md".into()), workspace_id);
+        doc.view = Some(awui_api::FileView { path: "README.md".into(), size: text.len() as u64, lines: text.lines().count() as u64, text: Some(text), binary: false, truncated: false });
+        s.file_open = Some(FileOpen::Document(doc));
+        s.ctx_open = false;
+    }
 }
 
 fn scene_context_panel(s: &mut State, light: bool) {

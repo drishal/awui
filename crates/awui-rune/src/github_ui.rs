@@ -264,10 +264,12 @@ fn body(s: &State) -> El {
             .child(mono(t, u))
             .child(text(if view.remote_ahead == 0 { "up to date".to_string() } else { format!("{} to push", view.remote_ahead) }).font(theme::label()).color(t.muted))
             .child(el().grow(1.0)),
-        None => row().grow(1.0).child(text("not pushed yet").font(theme::small()).color(t.muted)),
+        None => row().grow(1.0).min_w(0.0).pr(10.0).child(text("not pushed yet").font(theme::small()).color(t.muted).wrap().min_w(0.0).shrink()),
     };
     let push_label = if g.busy == Some("push") { "Pushing…" } else if status.upstream.is_some() { "Push" } else { "Push and track" };
-    let upstream = upstream.child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push()));
+    // Web's github-upstream wraps its narrow middle before touching the action. A column grows
+    // the existing fact instead of letting an intrinsic text width cover this button.
+    let upstream = col().key("upstream-facts").w_full().gap(6.0).child(upstream).child(row().center_y().child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push())));
     let mut facts = vec![
         fact(t, "fact-branch", "Branch", mono(t, view.branch.as_deref().unwrap_or("detached HEAD")), false),
         fact(t, "fact-upstream", "Upstream", upstream, view.pr.is_none() && view.checks.is_empty()),
