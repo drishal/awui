@@ -40,5 +40,22 @@ test("a running chat samples persistent clocks at 30 Hz and pauses reduced-motio
   });
   expect(hidden.after).toEqual(hidden.before);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect.poll(async () => page.locator(".round-btn.is-stop").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  const stop = page.getByRole("button", { name: "Stop the agent" });
+  await expect.poll(() => stop.evaluate(el => getComputedStyle(el, "::before").animationName)).toBe("none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const abort = page.waitForResponse("**/api/chats/*/abort");
+  await stop.click();
+  const response = await abort;
+  try {
+    await expect(stop).toBeDisabled();
+    // A stuck harness must keep its spinner even after the ordinary leave window.
+    await page.evaluate(async () => {
+      const start = performance.now();
+      while (performance.now() - start < 250) await new Promise(requestAnimationFrame);
+    });
+    await expect(stop.locator(".spinner")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
+  } finally {
+    await page.request.post(response.url().replace(/\/abort$/, "/dispose"));
+  }
 });

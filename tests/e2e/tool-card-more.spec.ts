@@ -108,7 +108,7 @@ test("a turn loaded from history shows no check", async ({ page }) => {
 test("Stop's working ring orbits without moving its button, fades on stop, and can hold still", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
-  await send(page, "slow working orbit");
+  await send(page, "halfdone working orbit");
   const stop = page.getByRole("button", { name: "Stop the agent" });
   await expect(stop).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
@@ -143,9 +143,31 @@ test("Stop's working ring orbits without moving its button, fades on stop, and c
   await page.evaluate(() => document.documentElement.removeAttribute("data-fluid-effects"));
   await expect.poll(async () => stop.evaluate((el) => getComputedStyle(el, "::before").animationName)).toBe("none");
   await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  await page.evaluate(() => {
+    document.documentElement.setAttribute("data-fluid-effects", "");
+    const observer = new MutationObserver(() => {
+      const button = document.querySelector(".round-btn.is-settling");
+      const fade = button?.getAnimations({ subtree: true }).find(a => a instanceof CSSAnimation && a.animationName === "stop-settle");
+      if (!button || !fade) return;
+      observer.disconnect();
+      fade.pause();
+      fade.currentTime = 60;
+      const style = getComputedStyle(button, "::before");
+      document.documentElement.dataset.orbitSample = JSON.stringify([fade.effect?.getTiming().duration, Number(style.opacity), style.transform]);
+      fade.play();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await expect.poll(() => stop.evaluate(el => getComputedStyle(el, "::before").transform)).not.toBe("none");
   await stop.click();
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
   await expect(stop).toHaveCount(0);
+  await expect(page.locator("html")).toHaveAttribute("data-orbit-sample", /.+/);
+  const [duration, opacity, angle] = await page.evaluate(() => JSON.parse(document.documentElement.dataset.orbitSample!));
+  expect(duration).toBe(120);
+  expect(opacity).toBeGreaterThan(0);
+  expect(opacity).toBeLessThan(1);
+  expect(angle).not.toBe("none");
   const sendButton = page.getByRole("button", { name: "Send", exact: true });
   await expect(sendButton).toBeVisible();
   await expect.poll(async () => sendButton.evaluate((el) => el.getBoundingClientRect().height)).toBe(40);

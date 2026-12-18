@@ -201,10 +201,11 @@ settled focused ring with no pulse — the pulse is decoration, not a state.
 **Working ring on Stop.** While a run is going, a short accent arc orbits the existing Stop
 button's rim over `--orbit-period` (2.4 s; Rune `theme::ORBIT_PERIOD`). The web paints it on a
 masked, rotating `::before`; Rune rotates only the arc inside that button's paint, never its glyph
-or hit area. The button and 14 px glyph keep their settled geometry. A pending request maps to the
-warn tone through `asking`, although both surfaces replace the ordinary composer with that request's
-card. Settling fades the rim over `--dur-quick` and removes its infinite clock. Reduced motion and
-Simple bars leave the arc static. The shared visibility scheduler samples it at 30 Hz.
+or hit area. The button and 14 px glyph keep their settled geometry. The 22° stroke sits 2 px inside
+the edge and stays on the disabled spinner until the server settles. Approval cards replace the
+composer and keep their text Stop actions without a ring. At settlement, the arc holds its final
+angle and fades over `--dur-quick` (120 ms). Reduced motion and Simple bars leave the arc static.
+The shared visibility scheduler samples it at 30 Hz and sleeps when the window loses focus.
 
 **Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
 `theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
