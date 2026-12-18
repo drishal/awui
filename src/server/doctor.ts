@@ -220,8 +220,12 @@ export async function gather(env: NodeJS.ProcessEnv = process.env): Promise<Doct
   let hermesBin = "hermes";
   try {
     const registry = HarnessRegistry.fromConfig(config);
-    hermesBin = registry.get("hermes")?.cliCommand ?? hermesBin;
-    harnesses = await registry.refreshStatus();
+    try {
+      hermesBin = registry.get("hermes")?.cliCommand ?? hermesBin;
+      harnesses = await registry.refreshStatus();
+    } finally {
+      await registry.shutdown();
+    }
   } catch (error) {
     harnessError = error instanceof Error ? error.message : String(error);
   }

@@ -2129,13 +2129,19 @@ impl Chat {
                 }
                 self.publish(json!({"type":"snapshot","snapshot":self.snapshot()}));
             }
-            HarnessEvent::Notice { level, text } => {
+            event @ (HarnessEvent::Notice { .. } | HarnessEvent::AmbientNotice { .. }) => {
+                let (level, text, ambient) = match event {
+                    HarnessEvent::Notice { level, text } => (level, text, false),
+                    HarnessEvent::AmbientNotice { level, text } => (level, text, true),
+                    _ => unreachable!(),
+                };
                 let id = {
                     let Ok(mut state) = self.state.lock() else {
                         return;
                     };
                     // The error notice that follows a rejection rewords the row the rejection wrote.
-                    if let Some((row_id, message)) = state.rejection_notice.take()
+                    if !ambient
+                        && let Some((row_id, message)) = state.rejection_notice.take()
                         && level == NoticeLevel::Error
                         && text.contains(message.as_str())
                         && let Some(row) = state.items.iter_mut().rev().find(|item| item.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
@@ -2149,7 +2155,8 @@ impl Chat {
                     state.next_item += 1;
                     item_id(&chat_id, state.next_item)
                 };
-                let item = json!({ "kind": "notice", "id": id, "level": level.as_str(), "text": text, "at": now_ms() });
+                let mut item = json!({ "kind": "notice", "id": id, "level": level.as_str(), "text": text, "at": now_ms() });
+                if ambient { item["ambient"] = json!(true); }
                 self.push_item(item.clone());
                 self.publish(json!({ "type": "item", "item": item }));
             }
