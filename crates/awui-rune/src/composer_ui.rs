@@ -337,7 +337,7 @@ pub fn panel_stack(s: &State) -> Option<El> {
 /// How many things the stack holds (`StatusStack.tsx`'s count): queued prompts, one group per
 /// backgrounded/running job or notice, todos, chain steps and delegated work, then the work recap.
 fn status_count(s: &State) -> Option<usize> {
-    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!shown_background(s).is_empty()) + usize::from(crate::git_panel_ui::harness_notice(s).is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.recap().is_some()) + crate::chain_ui::steps(s).len() + usize::from(s.work.section("tasks").is_some());
+    let n = s.queued.len() + usize::from(s.jobs.is_some()) + usize::from(!shown_background(s).is_empty()) + usize::from(crate::git_panel_ui::harness_notice(s).is_some()) + usize::from(!s.todos.is_empty()) + usize::from(s.lost_queue_notice) + usize::from(s.recap().is_some()) + crate::chain_ui::steps(s).len() + usize::from(s.work.section("tasks").is_some());
     (n > 0).then_some(n)
 }
 
@@ -432,7 +432,7 @@ fn stack_card(s: &State, t: &Theme, key: &str) -> El {
 fn status_stack_shown(s: &State) -> bool {
     !(s.queued.is_empty() && s.recap().is_none() && s.todos.is_empty() && s.jobs.is_none() && crate::chain_ui::steps(s).is_empty()
         && shown_background(s).is_empty() && crate::git_panel_ui::harness_notice(s).is_none() && crate::git_panel_ui::direnv_row(s).is_none()
-        && crate::git_panel_ui::git_row(s).is_none())
+        && crate::git_panel_ui::git_row(s).is_none() && !s.lost_queue_notice)
 }
 
 fn status_stack(s: &State) -> Option<El> {
@@ -443,7 +443,7 @@ fn status_stack(s: &State) -> Option<El> {
     let notice = crate::git_panel_ui::harness_notice(s);
     let direnv = crate::git_panel_ui::direnv_row(s);
     let git = crate::git_panel_ui::git_row(s);
-    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() && background.is_empty() && notice.is_none() && direnv.is_none() && git.is_none() {
+    if s.queued.is_empty() && recap.is_none() && s.todos.is_empty() && s.jobs.is_none() && chain.is_empty() && background.is_empty() && notice.is_none() && direnv.is_none() && git.is_none() && !s.lost_queue_notice {
         return None;
     }
     // `stack-grow`: the stack fades in where it belongs over 0.18 s on `--ease-out`, never moving or growing, and goes at once.
@@ -462,6 +462,9 @@ fn status_stack(s: &State) -> Option<El> {
     }
     if let Some(notice) = &notice {
         stack = stack.child(notice_card(s, notice));
+    }
+    if s.lost_queue_notice {
+        stack = stack.child(lost_queue_card(s));
     }
     if !s.queued.is_empty() {
         // One 36px row per prompt, within the card's border. The panel changes it to a grid instead.
@@ -488,6 +491,24 @@ fn status_stack(s: &State) -> Option<El> {
         stack = stack.child(git);
     }
     Some(stack)
+}
+
+/// `StatusStack.tsx`'s recoverable lost queue edit: keep the notice and its count until Dismiss.
+fn lost_queue_card(s: &State) -> El {
+    let t = &s.theme;
+    stack_card(s, t, "queue-lost-card").child(
+        row()
+            .key("queue-lost-notice")
+            .w_full()
+            .min_h(34.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .role("status")
+            .label("That message ran before the edit was saved; the edit is in the composer.")
+            .child(text("That message ran before the edit was saved; the edit is in the composer.").font(theme::small()).color(t.text_2).wrap().grow(1.0).min_w(0.0))
+            .child(crate::ui::icon_button("dismiss-lost-queue", icons::X, "Dismiss", t.muted, t).on_press(|s: &mut State| s.lost_queue_notice = false)),
+    )
 }
 
 /// The harness's own status line as one stack row (`StatusStack.tsx`'s `stack-notice`): the clock

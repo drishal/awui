@@ -523,6 +523,10 @@ struct State {
     /// The single queue request in flight; another press never races its whole-list replace.
     queue_rx: Option<std::sync::mpsc::Receiver<(u64, Result<awui_api::QueueState, String>)>>,
     queue_serial: u64,
+    /// `StatusStack`'s recoverable lost edit notice. It stays until dismissed, unlike a transient toast.
+    lost_queue_notice: bool,
+    /// The chat that owns `lost_queue_notice`, as the web's `Composer key={chatId}` owns its lost state.
+    lost_queue_chat: Option<String>,
     /// A not-yet-run message's draft and kind. It is never a transcript turn.
     queue_edit: Option<queue_ui::QueueEdit>,
     /// The agent's checklist, drawn as the stack's Todos row.
@@ -982,6 +986,8 @@ impl State {
             queue_focus: None,
             queue_rx: None,
             queue_serial: 0,
+            lost_queue_notice: false,
+            lost_queue_chat: None,
             queue_edit: None,
             todos: Vec::new(),
             working: false,
@@ -2023,7 +2029,9 @@ impl State {
         let join = if self.draft.text.trim().is_empty() { "" } else { "\n\n" };
         let draft = format!("{}{join}{}", self.draft.text.trim_end(), edit.draft.text.trim());
         self.draft = rune::TextEdit::new(&draft);
-        self.toasts.push("queue-ran", "That message ran before the edit was saved; the edit is in the composer.", toasts::Kind::Warn, self.now);
+        // The notice is part of the same stack as the queue, counted until its Dismiss control runs.
+        self.lost_queue_notice = true;
+        self.lost_queue_chat = self.session.as_ref().map(|session| session.chat_id.clone()).or_else(|| Some(format!("fixture:{}", self.fixture_serial)));
     }
 
     /// Preserve the outgoing tab's stream before changing the foreground view.
@@ -2762,6 +2770,11 @@ impl State {
         if self.context_data.as_ref().is_some_and(|_| self.context_data.is_none()) { self.queue_serial = self.queue_serial.checked_add(1).unwrap_or(1); }
         if self.queue_edit.as_ref().is_some_and(|edit| !self.message_waits_for_edit(edit)) { self.move_lost_queue_draft_to_composer(); }
         let Some(session) = &self.session else { return };
+        // Another chat remounts `StatusStack`, so its recoverable lost notice stays behind (web `key={chatId}`).
+        if Some(session.chat_id.clone()) != self.lost_queue_chat {
+            self.lost_queue_notice = false;
+            self.lost_queue_chat = None;
+        }
         // Another chat's pictures are a new mount: the store forgets them, and the viewer closes.
         let same_chat = self.images_chat.as_deref() == Some(session.chat_id.as_str());
         if !same_chat {
