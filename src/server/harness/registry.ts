@@ -83,9 +83,12 @@ const factories: Record<string, Factory> = {
   dsh: (config, launch) => new DshAdapter({ home: config.home, stateDir: config.stateDir, ...launchOf(launch) }),
   // A locked-down pi child: chat-style, read-only (web search + read tools + read-only MCP), its own agent dir.
   awui: (config) => (fakeAwuiEnabled() ? new FakeAwuiAdapter() : new AwuiAdapter(config.stateDir, config.launch.pi?.command)),
-  // Test-only adapters, selected with AWUI_HARNESSES=fake,fake-b. The awui entry above becomes a
-  // stand-in of its own only under AWUI_FAKE_AWUI=1 (see fakeAwuiEnabled).
+  // Test-only adapters, selected with AWUI_HARNESSES=fake,fake-b.
+  // fake-overflow supplies long model, permission and job labels for its dedicated fixture spec.
+  // The awui entry above becomes a stand-in of its own only under AWUI_FAKE_AWUI=1 (see fakeAwuiEnabled).
   fake: () => new FakeAdapter({ chunkDelayMs: fakeDelay(), resumeDelayMs: fakeResumeDelay() }),
+  "fake-overflow": () => new FakeAdapter({ id: "fake-overflow", displayName: "Fake Overflow", overflow: true, chunkDelayMs: fakeDelay(), resumeDelayMs: fakeResumeDelay() }),
+  "fake-overflow-b": () => new FakeAdapter({ id: "fake-overflow-b", displayName: "Fake Overflow B", overflow: true, chunkDelayMs: fakeDelay(), resumeDelayMs: fakeResumeDelay(), capabilities: { supportsSteer: false, supportsRewind: false, supportsPermissionMode: false, supportsResumeCommand: false } }),
   "fake-b": () =>
     new FakeAdapter({ id: "fake-b", displayName: "Fake B", chunkDelayMs: fakeDelay(), capabilities: { supportsSteer: false, supportsRewind: false, supportsPermissionMode: false, supportsResumeCommand: false } }),
 };

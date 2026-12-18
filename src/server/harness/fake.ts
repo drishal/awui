@@ -186,6 +186,13 @@ const CODEMODE_SOURCE = [
   "return [summary, \"done\"];",
 ].join("\n");
 
+/** Deterministic long model and job metadata for the test-only `fake-overflow` adapter. */
+const LONG_MODEL_KEY = "local/very-long-reasoning-model-with-cutting-edge-capabilities-and-safety-guardrails";
+export const FAKE_LONG_MODEL: ModelInfo = { key: LONG_MODEL_KEY, provider: "local/very-long-reasoning-model-with-cutting-edge-capabilities-and-safety-guardrails", id: LONG_MODEL_KEY, name: "A deliberately long reasoning model name", providerName: "https://models.internal.example/very/deep/catalog/provider-with-many/matching-names", reasoning: true, levels: ["low", "high"] };
+
+/** Extremely long job metadata: unbroken provider ids and counters stress a narrow card's text boxes. */
+const LONG_JOB_ID = "workspace-with-unusually-long-checksum-0123456789abcdef0123456789abcdef0123456789abcdef";
+
 const WIDE_THOUGHT = [
   "Key findings:",
   "",
@@ -222,6 +229,13 @@ const FAKE_PERMISSION_MODES: PermissionModeInfo[] = [
   { id: "bypass", label: "Bypass", description: "Runs everything without asking", caution: true },
 ];
 
+const OVERFLOW_MODELS = [...FAKE_MODELS, FAKE_LONG_MODEL];
+const OVERFLOW_PERMISSION_MODES: PermissionModeInfo[] = [
+  { id: "default", label: "Read only", description: "Reads and searches; asks before any command, and edits are refused", isDefault: true },
+  { id: "long", label: "Long descriptive choice label supplied by a harness with deliberately lengthy words", description: "Reads and searches; asks before any command, and edits are refused" },
+  ...FAKE_PERMISSION_MODES,
+];
+
 interface FakeSession {
   nativeId: string;
   cwd: string;
@@ -253,6 +267,8 @@ export interface FakeAdapterOptions {
   /** Modes the fake offers (default: ask/accept edits/bypass); a plan/read-only test sets its real wire names. */
   permissionModes?: PermissionModeInfo[];
   capabilities?: Partial<HarnessCapabilities>;
+  /** Add long catalog metadata only to the test-only `fake-overflow` adapter. */
+  overflow?: boolean;
 }
 
 class Aborted extends Error {}
@@ -288,8 +304,10 @@ export class FakeAdapter implements HarnessAdapter {
   private readonly renameDelayMs: number;
   private readonly refuseWrites: boolean;
   private readonly modes: PermissionModeInfo[];
+  private readonly overflow: boolean;
   constructor(options: FakeAdapterOptions = {}) {
-    this.modes = options.permissionModes ?? FAKE_PERMISSION_MODES;
+    this.overflow = options.overflow === true;
+    this.modes = options.permissionModes ?? (this.overflow ? OVERFLOW_PERMISSION_MODES : FAKE_PERMISSION_MODES);
     this.resumeDelayMs = options.resumeDelayMs ?? 0;
     this.stopDelayMs = options.stopDelayMs ?? 0;
     this.lateSessionId = options.lateSessionId === true;
@@ -342,7 +360,7 @@ export class FakeAdapter implements HarnessAdapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    return FAKE_MODELS;
+    return this.overflow ? OVERFLOW_MODELS : FAKE_MODELS;
   }
 
   async listThinkingLevels(): Promise<string[]> {
@@ -455,7 +473,7 @@ export class FakeAdapter implements HarnessAdapter {
       }
     }
     this.seeded.push({ nativeId: session.nativeId, readOnly: req.readOnly === true });
-    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
+    return new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, undefined, this.capabilities.supportsInteractiveRequests, this.refuseWrites, this.overflow);
   }
 
   /** Like the file-backed harnesses: each call's usage, from the stored session. */
@@ -498,7 +516,7 @@ export class FakeAdapter implements HarnessAdapter {
       this.sessions.set(session.nativeId, session);
       this.opened.push({ nativeId: session.nativeId, toolEnv: req.toolEnv, readOnly: req.readOnly === true });
     }
-    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests, this.refuseWrites);
+    const live = new FakeLiveChat(session, this.chunkDelayMs, this.capabilities.supportsPermissionMode ? this.modes : [], this.stopDelayMs, req.toolEnv, this.capabilities.supportsInteractiveRequests, this.refuseWrites, this.overflow);
     if (this.lateSessionId && !req.resumeNativeId) live.withholdSessionId();
     live.renameDelayMs = this.renameDelayMs;
     return live;
@@ -539,6 +557,7 @@ class FakeLiveChat implements LiveChat {
     private readonly requests = true,
     /** A read-only surface: the writing scripts refuse instead of writing (the Awui stand-in). */
     private readonly refuseWrites = false,
+    private readonly adapterOverflow = false,
   ) {
     this.permissionMode = this.modes[0]?.id ?? "default";
   }
@@ -589,7 +608,7 @@ class FakeLiveChat implements LiveChat {
     return {
       model: this.model,
       thinkingLevel: this.thinkingLevel,
-      models: this.refreshed ? [...FAKE_MODELS, { key: "fake/fresh", provider: "fake", id: "fresh", name: "Fake Fresh" }] : FAKE_MODELS,
+      models: this.refreshed ? [...(this.adapterOverflow ? OVERFLOW_MODELS : FAKE_MODELS), { key: "fake/fresh", provider: "fake", id: "fresh", name: "Fake Fresh" }] : (this.adapterOverflow ? OVERFLOW_MODELS : FAKE_MODELS),
       thinkingLevels: FAKE_THINKING,
       ...(this.modes.length > 0 ? { permissionMode: this.permissionMode, permissionModes: this.modes } : {}),
     };
@@ -745,7 +764,7 @@ class FakeLiveChat implements LiveChat {
     }
     if (patch.model !== undefined) {
       // A `local/…` model is one it takes but never lists (a local server's, named by hand): the model picker's custom models.
-      if (!FAKE_MODELS.some((m) => m.key === patch.model) && !patch.model.startsWith("local/")) throw new Error("Unknown model");
+      if (!(this.adapterOverflow ? OVERFLOW_MODELS : FAKE_MODELS).some((m) => m.key === patch.model) && !patch.model.startsWith("local/")) throw new Error("Unknown model");
       this.model = patch.model;
     }
     if (patch.thinkingLevel !== undefined) {
@@ -1124,6 +1143,24 @@ class FakeLiveChat implements LiveChat {
             output: "Read image file [image/png]",
             images: [{ mimeType: "image/png", data: FAKE_PICTURE }],
           },
+          signal,
+        );
+      }
+      if (/\bjoboverflow\b/i.test(text)) {
+        const job = {
+          jobId: LONG_JOB_ID, type: "bash", status: "running", label: `npm test ${LONG_JOB_ID}`, intent: `Extreme job metadata ${LONG_JOB_ID}`,
+          widget: {
+            title: "Extreme job metadata", stage: LONG_JOB_ID,
+            headline: { text: "100000000000000000000", label: "milliseconds elapsed in a deliberately long measurement" },
+            blocks: [
+              { kind: "stat", items: [{ label: "passed and checked checks", text: "100000000000", tone: "success" }, { label: "failed tasks waiting on approval", text: "100000000000", tone: "error" }] },
+              { kind: "spark", label: "many per microsecond measured during this deliberately long test", values: [2, 5, 9, 12], last: "100000000000000000000" },
+              { kind: "text", text: LONG_JOB_ID },
+            ],
+          },
+        };
+        await this.call(
+          { name: "wait", args: { i: job.intent }, output: "Still running", details: { op: "wait", jobs: [job] } },
           signal,
         );
       }
