@@ -53,7 +53,7 @@ impl Tool {
         let id = js_string(call.get("id"));
         let name = call.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
         let raw_args = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let meaningful = tool_summary(&raw_args, call.get("name").and_then(Value::as_str).unwrap_or("tool"));
+        let meaningful = tool_summary(&raw_args, &name);
         let summary = if meaningful.is_empty() { summary_from_raw(call) } else { meaningful };
         let category = crate::tool_kind::tool_category(&name).as_str();
         let edit = (category == "edit" && !crate::chats::tool_paths(&raw_args).is_empty()) || crate::tool_kind::is_render_call(&name, Some(&raw_args));
@@ -220,9 +220,17 @@ impl History {
         let Some(details) = result.details else { tool.set_diff(); return };
         if tool.category == "command" { tool.exit_code = details.get("exit").and_then(Value::as_i64); }
         if matches!(tool.category, "edit" | "write") {
-            if let Some(diff) = crate::tool_diff::details_diff(&details) { tool.diff = Some(diff); }
+            if let Some(diff) = crate::tool_diff::details_diff(&details).or_else(|| crate::tool_diff::result_diff(&details, &tool.output)) { tool.diff = Some(diff); }
             if tool.diff.is_none() {
                 if let Some((added, removed)) = output_diff_stat(&tool.output) { tool.diff_stat = Some((added, removed)); }
+            }
+        }
+        // The batch its numbered patch reports has the changed file in the snapshot.
+        if let Some(snapshot) = details.get("snapshotId").and_then(Value::as_str) {
+            if snapshot.len() < 1024 && snapshot.split('|').count() > 2 {
+                if let Some(path) = snapshot.split('|').nth(1).filter(|path| !path.is_empty()) {
+                    if !tool.paths.iter().any(|old| old == path) { tool.paths.push(path.to_string()); }
+                }
             }
         }
         tool.set_diff();
@@ -486,9 +494,9 @@ fn cut_utf16(text: &str, max: usize) -> String {
 }
 
 /// One-line description matching agent-events.ts: meaningful arguments first, never raw JSON alone.
-pub fn tool_summary(args: &Value, _name: &str) -> String {
+pub fn tool_summary(args: &Value, name: &str) -> String {
     if let Value::String(text) = args { return one_line(text); }
-    if _name.to_ascii_lowercase().contains("todo")
+    if name.to_ascii_lowercase().contains("todo")
         && let Some(action) = args.get("action").and_then(Value::as_str)
         && matches!(action, "create" | "update" | "list" | "get" | "delete" | "clear")
     {
@@ -545,6 +553,9 @@ pub fn tool_summary(args: &Value, _name: &str) -> String {
         let Some(text) = args.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()) else { continue };
         let place = paths.iter().find(|path| !matches!(path.as_str(), "." | "./"));
         return one_line(&place.map_or_else(|| text.to_string(), |place| format!("{text} in {place}")));
+    }
+    if matches!(name, "skill" | "load_skill" | "skill_view") {
+        if let Some(skill) = args.get("name").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(skill); }
     }
     if !paths.is_empty() { return if paths.len() == 1 { paths[0].clone() } else { format!("{} +{}", paths[0], paths.len() - 1) }; }
     for key in ["url", "prompt", "description", "title"] { if let Some(text) = args.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(text); } }
@@ -731,5 +742,19 @@ mod tests {
         let items = messages_items(&messages);
         let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().expect("every row has an id")).collect();
         assert_eq!(ids, ["hu0", "ha1", "t:c1", "ha2"], "ids in creation order: {ids:?}");
+    }
+
+    #[test]
+    fn hashline_insert_names_its_file_and_diffs_its_patch() {
+        let items = messages_items(&[
+            json!({"role":"assistant","content":[{"type":"toolCall","id":"ins1","name":"insert","arguments":{"anchor":"a1b2c3","direction":"after","text":"Added line"}}]}),
+            json!({"role":"toolResult","toolCallId":"ins1","content":[{"type":"text","text":"Added (+1 -0)"}],"details":{"snapshotId":"v2|/tmp/proj/src/readme.md|7|10|11|30","patch":" 1 unchanged\n+2 Added line","batch":{"batched":true}}}),
+        ]);
+        assert_eq!(items.len(),1);
+        let tool = &items[0];
+        assert_eq!(tool["category"],"edit");
+        assert_eq!(tool["paths"],json!(["/tmp/proj/src/readme.md"]));
+        assert_eq!(tool["diffStat"],json!({"added":1,"removed":0}));
+        assert_eq!(tool["diff"]["lines"][1]["text"],"Added line");
     }
 }

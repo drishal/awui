@@ -12,6 +12,7 @@ import { imageRefs } from "../image-store.js";
 import { applyReports, asyncReports, detailReports, hasAgentCells, isAgentTool, notifyReports, runsFromArgs, runsFromDetails, settleRuns, type AgentReport } from "./subagents.js";
 import { htmlRenderRef, isHtmlRenderCall, splitRenderMarker } from "./render-token.js";
 import { planFromArgs } from "./plans.js";
+import { parseNumbered } from "./tool-diff.js";
 import { applyJobReports, backgroundTasksFromState, jobReports, jobsFromCall } from "./jobs.js";
 import { mergeScript, scriptCallFromEvent, scriptInfo, scriptOutput, settleScript, type DescribeCall } from "./codemode.js";
 import { activeBranch, chainTo } from "./session-branches.js";
@@ -213,6 +214,10 @@ export function toolCategory(name: string): ToolCategory {
   if (/grep|glob|find|search|(^|_)ls($|_)|list|lsp/.test(n)) return "search";
   if (/(^|_)(read|view|cat|open)($|_)/.test(n)) return "read";
   if (/bash|shell|exec|run|eval|terminal|command|python|ssh/.test(n)) return "command";
+  // These load a named skill, not a file of their own: the row names the skill.
+  if (n === "skill" || n === "load_skill") return "read";
+  // Pi's hashline editor inserts text at an anchor, so it has a diff like its replacements.
+  if (n === "insert") return "edit";
   return "other";
 }
 
@@ -260,7 +265,7 @@ export function piToolKind(name: string, args: unknown): ToolKind | undefined {
   if (isHtmlRenderCall(name, args)) return "render";
   // Pi's codemode: one JavaScript body that calls other tools from inside (codemode.ts).
   if (name === "codemode") return "script";
-  if (name === "ask") return "ask";
+  if (name === "ask" || name === "clarify") return "ask";
   if (/^todo$/i.test(name)) return "todo";
   if (jobSurfaceOf(name, args) !== null) return "job";
   return undefined;
@@ -288,7 +293,7 @@ export function toolKindOf(item: ToolKindSource, parsed?: ToolFacts): ToolKind {
   if (item.script) return "script";
   // A plan handed over for review, and the harnesses that write their list through a tool.
   if (isPlanCall(item.name, item.plan !== undefined)) return /todo/i.test(item.name) ? "todo" : "plan";
-  if (item.name === "ask" && item.category === "other") return "ask";
+  if ((item.name === "ask" || item.name === "clarify") && item.category === "other") return "ask";
   if (item.category !== "command" && ((item.jobs?.length ?? 0) > 0 || jobSurfaceOf(item.name, args) !== null)) return "job";
   // A command whose output is a runner's summary is a test run, and says so only when it settled.
   if (item.category === "command" && (parsed ?? toolFacts(item)).kind === "test") return "test";
@@ -347,6 +352,18 @@ export function outputDiffStat(output: string): DiffStat | null {
 }
 
 /** The diff and its counts for an edit or write, from its result when the harness reported one, else its arguments. */
+/** A hashline edit's file, when its snapshot says which inode it mutated.
+ * `snapshotId` is `v2|<path>|<ino>|<mtime>|<ctime>|<size>`, so its second field is
+ * the actual path; bounded before the decode, like every other path field.
+ */
+function pathsFromPointer(details: unknown): string[] {
+  if (!isObj(details)) return [];
+  const snapshot = details.snapshotId;
+  if (typeof snapshot !== "string" || snapshot.length >= 1024) return [];
+  const parts = snapshot.split("|");
+  return parts.length > 2 && typeof parts[1] === "string" && parts[1] ? [parts[1]] : [];
+}
+
 export function editShape(diff: ToolDiff | null, output: string | null): Pick<ToolItem, "diff" | "diffStat"> {
   if (diff) return { diff, diffStat: { added: diff.added, removed: diff.removed } };
   const stat = output === null ? null : outputDiffStat(output);
@@ -516,6 +533,8 @@ export function toolSummary(args: unknown, name?: string): string {
   const todo = todoSummary(args, name);
   if (todo) return todo;
   const paths = toolPaths(args);
+  // Module names precede one of the module's files: `skill_view(name, file_path)`.
+  if (name !== undefined && (name === "skill" || name === "load_skill" || name === "skill_view") && typeof args.name === "string" && args.name.trim()) return oneLine(args.name);
   for (const key of ["command", "cmd", "script", "code"]) {
     if (typeof args[key] === "string") return oneLine(args[key] as string);
   }
@@ -701,11 +720,14 @@ export function normalizeAgentEvent(event: unknown, settledType: string): Harnes
       // Pi hands the structured side over as `details`; the adapter says what it holds as facts, and
       // keeps the blob too for the shapes only the fold reads (subagent cells, a page's reference).
       const facts: ToolResultFacts = {};
-      const diff = details === undefined ? null : resultDiff(details, output);
+      // A hashline insert's own result names the patch it applied; a codemode's
+      // nested calls are not it and are handled by scriptInfo, not by this patch reader.
+      const diff = name === "insert" && isObj(details) && typeof details.patch === "string" ? parseNumbered(details.patch) : details === undefined ? null : resultDiff(details, output);
       if (diff) facts.diff = diff;
       // A codemode script's own arguments name no file: the calls it made are the files it changed.
       const changedPaths = callPaths(details);
       if (changedPaths.length > 0) facts.paths = changedPaths;
+      else if (name === "insert" && isObj(details) && typeof details.patch === "string") facts.paths = pathsFromPointer(details);
       const todos = todoItemsFromDetails(details);
       if (todos.length > 0) facts.todos = todos;
       const script = name === "codemode" ? scriptInfo(details, isObj(event.result) ? event.result.nestedCalls : undefined, describeCall) : null;
@@ -950,14 +972,16 @@ export function historyToItems(messages: unknown[], extension?: { entries: Obj[]
           const edits = tool.category === "edit" || tool.category === "write";
           // A call that is not an edit by name can still report one (Pi's codemode runs edits inside a
           // script): read its structured side only, so a command's JSON output is never taken for a diff.
-          const reported = resultDiff(raw.details, edits ? toolResultText(raw) : "");
+          const hashline = tool.name === "insert" && isObj(raw.details) && typeof raw.details.patch === "string" ? parseNumbered(raw.details.patch) : null;
+          const reported = hashline ?? resultDiff(raw.details, edits ? toolResultText(raw) : "");
           if (edits || reported) {
             Object.assign(tool, reported ? editShape(reported, null) : tool.diff ? {} : editShape(null, bounded.text));
             if (tool.status === "error") delete tool.diffStat;
           }
           // A result can name the files it changed when the call's arguments did not (a codemode script).
           const changed = callPaths(raw.details);
-          if (changed.length > 0) tool.paths = [...new Set([...tool.paths, ...changed])];
+          const anchored = changed.length > 0 ? changed : pathsFromPointer(raw.details);
+          if (anchored.length > 0) tool.paths = [...new Set([...tool.paths, ...anchored])];
           if (tool.category === "agent" || hasAgentCells(raw.details)) {
             const runs = runsFromDetails(String(raw.toolCallId), raw.details, tool.subagents ?? null);
             if (runs) tool.subagents = settleRuns(runs, bounded.text, tool.status === "error");
