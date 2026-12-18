@@ -52,12 +52,12 @@ pub(crate) fn menu_up(el: El) -> El {
     el.transition(theme::pop_up()).transition_motion(theme::SPRING_ANIM, theme::LEAVE)
 }
 
-/// One menu row: the label, a quiet note after it, and a check on the current choice.
+/// Reuse the same row as generic action menus: named label, optional note and current check.
 pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: bool, on_press: impl Fn(&mut State) + 'static) -> El {
     let mut r = row()
         .key(key)
         .role("menuitem")
-        .label(label.to_string())
+        .label(if note.is_empty() { label.to_string() } else { format!("{label}; {note}") })
         .focusable(true)
         .w_full()
         .h(36.0)
@@ -68,11 +68,43 @@ pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: boo
         .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
         .hover(t.hover())
         .on_press(on_press)
-        .child(text(label.to_string()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }))
-        .child(el().grow(1.0));
+        .child(text(label.to_string()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }).truncate().shrink())
+        .child(el().grow(1.0).min_w(0.0));
     if !note.is_empty() {
-        r = r.child(text(note.to_string()).font(theme::label()).color(t.muted));
+        r = r.child(text(note.to_string()).font(theme::label()).color(t.muted).truncate().shrink_by(0.5));
     }
+    if current {
+        r = r.child(icon("check", icons::CHECK, 14.0, t.accent));
+    }
+    r
+}
+
+/// A permission option: name over its normal description, with the check held in the row.
+/// `PermissionPicker.tsx` wraps all of this text under the 300px menu instead of extending it.
+fn permission_item(t: &Theme, key: String, label: &str, note: &str, current: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let mut r = row()
+        .key(key)
+        .role("menuitem")
+        .label(format!("{label}; {note}"))
+        .focusable(true)
+        .w_full()
+        .min_h(36.0)
+        .px(8.0)
+        .py(7.0)
+        .gap(9.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
+        .hover(t.hover())
+        .on_press(on_press)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text(label.to_string()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }).wrap_anywhere())
+                .child(if note.is_empty() { el() } else { text(note.to_string()).font(theme::label()).color(t.muted).wrap_anywhere() }),
+        );
     if current {
         r = r.child(icon("check", icons::CHECK, 14.0, t.accent));
     }
@@ -96,10 +128,10 @@ pub(crate) fn item_tx(t: &Theme, key: String, label: &str, note: &str, current: 
         .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
         .hover(t.hover())
         .on_press(rune::TxHandler::new(on_press))
-        .child(text(label.to_string()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }))
-        .child(el().grow(1.0));
+        .child(text(label.to_string()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }).truncate().shrink())
+        .child(el().grow(1.0).min_w(0.0));
     if !note.is_empty() {
-        r = r.child(text(note.to_string()).font(theme::label()).color(t.muted));
+        r = r.child(text(note.to_string()).font(theme::label()).color(t.muted).truncate().shrink_by(0.5));
     }
     r.press_on_return()
 }
@@ -130,7 +162,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
         layer.push(m);
     }
     if s.perm_open {
-        let mut m = popup(t, "perm-menu", "permission-chip", 280.0);
+        let mut m = popup(t, "perm-menu", "permission-chip", 300.0);
         let stand_ins: Vec<(String, String, String)> = [("Ask first", "every write and command"), ("Auto-edit", "edits, asks for commands"), ("Plan only", "reads, never writes"), ("Full access", "no prompts")]
             .into_iter()
             .map(|(id, note)| (id.to_string(), id.to_string(), note.to_string()))
@@ -138,7 +170,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
         let options = if s.perm_options.is_empty() { &stand_ins } else { &s.perm_options };
         for (i, (id, label, note)) in options.iter().enumerate() {
             let (id2, label2) = (id.clone(), label.clone());
-            m = m.child(item(t, format!("perm-{i}"), label, note, *label == s.permission, move |s: &mut State| {
+            m = m.child(permission_item(t, format!("perm-{i}"), label, note, *label == s.permission, move |s: &mut State| {
                 s.permission = label2.clone();
                 s.patch_config(serde_json::json!({ "permissionMode": id2 }));
                 s.close_pops();
@@ -210,5 +242,6 @@ fn tool_item(t: &Theme, key: &str, glyph: Glyph, label: &str, act: impl Fn(&mut 
             act(s);
         })
         .child(icon(&format!("{key}-glyph"), glyph, 16.0, t.muted))
-        .child(text(label.to_string()).font(theme::body_medium_13()).color(t.text))
+        .child(text(label.to_string()).font(theme::body_medium_13()).color(t.text).truncate().shrink())
+        .child(el().grow(1.0).min_w(0.0))
 }

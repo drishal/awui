@@ -58,6 +58,7 @@ mod room_members_tests;
 mod routines_more_tests;
 #[cfg(test)]
 mod overflow_geometry_tests;
+mod text_overflow;
 #[cfg(test)]
 mod polish_icons_tests;
 #[cfg(test)]
@@ -5537,8 +5538,7 @@ fn scene_tabs_overflow_many(s: &mut State) {
             "config": {}, "capabilities": {}, "items": [], "pending": []
         })));
     }
-    s.tab_lifecycle.select_index(0);
-    s.active_tab = 0;
+    s.activate_tab(0);
     s.player.no_stream = true;
 }
 
@@ -7134,6 +7134,18 @@ fn main() {
                 s.load_fixture("showcase");
                 s.perm_open = true;
             }),
+            ("long-permission", |s| text_overflow::long_text_scene(s, "perm-menu", false)),
+            ("long-permission-light", |s| text_overflow::long_text_scene(s, "perm-menu", true)),
+            ("long-model", |s| text_overflow::long_text_scene(s, "model", false)),
+            ("long-model-light", |s| text_overflow::long_text_scene(s, "model", true)),
+            ("long-folder", |s| text_overflow::long_text_scene(s, "folder", false)),
+            ("long-folder-light", |s| text_overflow::long_text_scene(s, "folder", true)),
+            ("long-sessions", |s| text_overflow::long_text_scene(s, "sessions", false)),
+            ("long-sessions-light", |s| text_overflow::long_text_scene(s, "sessions", true)),
+            ("long-job", |s| text_overflow::long_text_scene(s, "job", false)),
+            ("long-job-light", |s| text_overflow::long_text_scene(s, "job", true)),
+            ("long-race", |s| text_overflow::long_text_scene(s, "race", false)),
+            ("long-race-light", |s| text_overflow::long_text_scene(s, "race", true)),
             ("reduced", |s| {
                 s.reduced = true;
                 s.card_open = true;

@@ -138,7 +138,7 @@ fn member_card(s: &State, race: &Race, member: &RaceMember) -> El {
     let t = &s.theme;
     let r = &s.races;
     let name = display_name(&member.harness_id);
-    let mut head = row().w_full().gap(8.0).center_y().child(text(name.to_string()).font(theme::heading()).color(t.text));
+    let mut head = row().w_full().gap(8.0).center_y().flex_wrap().child(text(name.to_string()).font(theme::heading()).color(t.text));
     if let Some(model) = member.model.as_deref().filter(|m| !m.is_empty()) {
         head = head.child(text(model.to_string()).font(theme::small()).color(t.muted).truncate().min_w(0.0).shrink());
     }
@@ -173,7 +173,7 @@ fn member_card(s: &State, race: &Race, member: &RaceMember) -> El {
             facts = facts.child(text(words).key(format!("race-breakdown-{}", member.chat_id)).font(theme::small()).color(t.text_2));
         }
     }
-    let facts = facts.child(text(member.branch.clone()).font(theme::mono_small()).color(t.muted).truncate().min_w(0.0).shrink());
+    let facts = facts.child(text(member.branch.clone()).font(theme::mono_small()).color(t.muted).wrap_anywhere().grow(1.0).min_w(0.0));
     let mut body = col().w_full().px(14.0).py(12.0).gap(8.0).child(head).child(facts);
     if let Some(answer) = member.answer.as_deref().filter(|a| !a.is_empty()) {
         body = body.child(text(answer.to_string()).font(theme::small()).color(t.text_2).wrap());
