@@ -3,7 +3,7 @@
 #
 #   ./setup.sh            ask, then build awui-serve and awui-tui, link ~/.local/bin/awui, and enable
 #                         the user service (Linux)
-#   ./setup.sh --update   git pull, rebuild, relink, restart the service, and rebuild awui-rune when installed
+#   ./setup.sh --update   ask up front whether to restart, then git pull, rebuild, relink, restart, and rebuild awui-rune when installed
 #   ./setup.sh --debug    build the debug profile instead of release (with install or --update)
 #   ./setup.sh --rune     also build the desktop client and link ~/.local/bin/awui-rune (with install or
 #                         --update); when awui is already installed, builds and links only the client
@@ -190,18 +190,28 @@ live_chats() {
   { printf '%s' "$sessions" | grep -o '"liveChatId"' || true; } | wc -l | tr -d ' '
 }
 
-# Restarting stops every live chat's harness, so with chats live it asks first (and skips when it cannot ask).
-restart_service() {
+# Asked before the pull and build, not after, so the person can step away and the update finishes on its own.
+# Restarting stops every live chat's harness: with chats live the answer defaults to no (and is no when it cannot ask).
+RESTART=0
+decide_restart() {
   service_active || return 0
   local live
   live=$(live_chats)
   if [ "${live:-0}" -gt 0 ] || [ -z "$live" ]; then
     local what="${live:+$live live chat(s)}"
     what="${what:-chats that may be live}"
-    if ! [ -t 0 ] || ! ask "The awui service has $what; restarting stops them. Restart now?" n; then
-      warn "service not restarted: run \`systemctl --user restart awui\` when your chats are done"
-      return
-    fi
+    [ -t 0 ] && ask "The awui service has $what; restart it once the update is built (this stops them)?" n && RESTART=1
+  elif ! [ -t 0 ] || ask "Restart the awui service once the update is built?" y; then
+    RESTART=1
+  fi
+  return 0
+}
+
+restart_service() {
+  service_active || return 0
+  if [ "$RESTART" != 1 ]; then
+    warn "service not restarted: run \`systemctl --user restart awui\` when your chats are done"
+    return
   fi
   say "Restarting the awui service"
   systemctl --user restart awui.service
@@ -250,6 +260,7 @@ cmd_install() {
 cmd_update() {
   check_prereqs
   [ -d "$ROOT/.git" ] || die "$ROOT is not a git checkout"
+  decide_restart
   say "Pulling the latest changes"
   git -C "$ROOT" pull --ff-only
   build
