@@ -359,10 +359,16 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
             .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.open_context(); tx.focus_when_shown("head-tool-context", true); });
     }
     let content = col().key("context-col").grow(1.0).min_w(0.0)
+        .child(if sheet {
+            // Web Dialog's quiet 36×4 drag handle sits above the phone sheet's header and Close button.
+            row().key("context-sheet-grip").w_full().h(12.0).center_y().on_drag(|s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
+                if matches!(d.phase, rune::Phase::Up) && d.touch() && dy_close(d.dy) { s.open_context(); }
+            }).child(el().grow(1.0)).child(el().key("context-sheet-handle").size(36.0, 4.0).radius(2.0).fill(t.faint())).child(el().grow(1.0))
+        } else { el() })
         .child(head).child(scroller);
     // Let grow fill the explicit dock slot. An intrinsic height here shrinks the whole
     // card to its widgets, but pins must keep the full inset frame's top and bottom.
-    let content = if pinned { content.min_h(0.0) } else { content.h(s.ctx_content_h + HEAD_H) };
+    let content = if pinned { content.min_h(0.0) } else { content.h(s.ctx_content_h + HEAD_H + if sheet { 12.0 } else { 0.0 }) };
     panel.child(content)
 }
 
@@ -383,6 +389,8 @@ pub(crate) fn dock(s: &State, window_width: f32) -> El {
         // Offset the face in its measured, un-padded slot so its caps remain its actual size.
         .child(panel_at(s, window_width, false).offset(12.0, 12.0))
 }
+
+pub(crate) fn dy_close(dy: f32) -> bool { dy >= 90.0 }
 
 /// The phone's sheet takes the window; an ordinary desktop portrait keeps its 320px float.
 #[cfg(test)]
@@ -475,7 +483,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         .focusable(true)
         .hover(t.hover())
         .on_press(move |s: &mut State| toggle_context_card(s, &key))
-        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).max_lines(if label.len() > 24 { 2 } else { 1 }).max_w(164.0).grow(1.0).min_w(0.0));
+        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
         head = head.child(el().key("attention").size(6.0, 6.0).radius(3.0).fill(ink).border(2.0, ink.alpha(0.2)));
