@@ -556,6 +556,56 @@ test("a closed Context stays out of layout; the shortcut rail opens a real float
  * headers' 13px / 600 recipe, the same one a group's name carries, so neither group outranks the panel.
  * Measured, not read off the stylesheet: a rule that quietens either side fails here.
  */
+test("a float uncovers from its header corner without moving the measured work row", async ({ page }) => {
+  // The viewport and media choice are explicit: no local preference can silently turn this motion probe off.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await newChat(page);
+  const samplePromise = page.evaluate(() => new Promise<{ widths: number[]; duration: number; earlyClip: string }>((resolve) => {
+    const widths: number[] = [];
+    let earlyClip = "";
+    let duration = 0;
+    let el: HTMLElement | null = null;
+    let started = 0;
+    const frame = () => {
+      el ??= document.querySelector<HTMLElement>(".context-panel.is-expanded");
+      if (!el || el.getBoundingClientRect().width === 0) { requestAnimationFrame(frame); return; }
+      if (!started) { started = performance.now(); earlyClip = getComputedStyle(el).clipPath; duration = Number.parseFloat(getComputedStyle(el).animationDuration) * 1000; }
+      widths.push(Math.round(el.getBoundingClientRect().width));
+      if (performance.now() - started < 450) requestAnimationFrame(frame);
+      else resolve({ widths, duration, earlyClip });
+    };
+    requestAnimationFrame(frame);
+  }));
+  await sendAndWait(page, "subagents");
+  const panel = page.locator(".context-panel.is-expanded");
+  await expect(panel.locator(".context-section-head").first()).toBeVisible();
+  const main = await page.locator('[data-pane="main"]').boundingBox();
+  const sample = await samplePromise;
+  expect(sample.duration).toBe(380);
+  expect(sample.widths.every((width) => width === 320)).toBe(true);
+  expect(sample.earlyClip).toContain("inset");
+  const laterMain = await page.locator('[data-pane="main"]').boundingBox();
+  expect(laterMain?.width).toBe(main?.width);
+  expect(laterMain?.x).toBe(main?.x);
+  await panel.getByRole("button", { name: "Pin chat context", exact: true }).click();
+  await expect(panel).toHaveClass(/is-pinned/);
+  expect(await panel.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await panel.getByRole("button", { name: "Unpin chat context", exact: true }).click();
+  await expect(panel).toHaveClass(/is-floating/);
+  expect(await panel.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
+  expect(await page.locator(".context-panel.is-pane-out").evaluate((el) => Number.parseFloat(getComputedStyle(el).animationDuration) * 1000)).toBe(120);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Expand context panel", exact: true }).click();
+  const reduced = page.locator(".context-panel.is-expanded");
+  await expect(reduced).toBeVisible();
+  expect(await reduced.evaluate((el) => el.getAnimations().length)).toBe(0);
+  expect((await reduced.boundingBox())?.width).toBe(320);
+});
+
 test("float, pin and portrait widths preserve the same real widgets and their order", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1600, height: 900 });

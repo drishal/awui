@@ -25,13 +25,23 @@
   /* The well the stack's cards lift off (--inset-well): --card in a dark scheme, the grey page in light, where
      --dock-face over --card was a 1–2 level step nobody could see. No shadow: the column stays anchored. */
   background: var(--inset-well);
-  transition: background-color 160ms var(--ease-out);
+
 }
-/* Only a person's own fold animates the width. A session switch changes it because the new chat has other
-   rows, and a 160 ms slide re-wraps every label in the rail while the transcript beside it has already
-   taken its final measure: on a switch the width is final in the same frame. */
-.context-panel[data-toggling] {
-  transition: flex-basis 160ms var(--ease-out), background-color 160ms var(--ease-out);
+/* A float never changes the measured row. Its header-corner uncover uses the same spring clock as its
+   neighbouring work panes; pin/unpin only swaps the frame, so neither operation remounts or reanimates it. */
+.context-panel.is-floating.is-pane-in {
+  animation: context-float-in var(--dur-spring) var(--spring);
+}
+.context-panel.is-floating.is-pane-out {
+  animation: pane-out var(--dur-hover) var(--ease-out) forwards;
+}
+@keyframes context-float-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+    clip-path: inset(0 0 calc(100% - var(--header-h)) calc(100% - var(--header-h)) round var(--r-panel));
+  }
+  to { clip-path: inset(0 round var(--r-panel)); }
 }
 /* The detail is a reading column, not a second page: it never takes more than a fifth of a wide
    window, so the transcript keeps its measure and the rail's own rows stay on one line. */
@@ -92,7 +102,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 44px;
+  height: var(--header-h);
   min-height: 0;
   flex-shrink: 0;
   padding: 6px 12px;

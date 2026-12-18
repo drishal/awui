@@ -115,7 +115,7 @@ describe("the web UI's stylesheets", () => {
     "chat-search.css": 2,
     "composer.css": 8,
     "composer-extras.css": 2,
-    "context-panel.css": 2,
+    "context-panel.css": 0,
     "controls.css": 1,
     "conversation.css": 8,
     "file-viewer.css": 3,
