@@ -90,6 +90,20 @@ export function scriptInfo(details: unknown, nested: unknown, describe: Describe
   return bound(calls, 0, isObj(nested) && nested.complete === false);
 }
 
+/** omp's `eval`: each recorded tool invocation, in its recorded order.
+ * Its `changes` is not a diff: each entry states the inner tool and its arguments.
+ */
+export function ompChanges(details: unknown, describe: DescribeCall): ScriptCall[] {
+  if (!isObj(details)) return [];
+  return (Array.isArray(details.changes) ? details.changes : []).filter(isObj).flatMap((raw, i) => {
+    if (typeof raw.tool !== "string" || !isObj(raw.args) || typeof raw.exitCode !== "number") return [];
+    const call = callFrom({ id: `change-${i}`, name: raw.tool, arguments: raw.args, status: raw.exitCode === 0 ? "ok" : "error" }, describe);
+    if (!call) return [];
+    const error = isObj(raw.inner) && typeof raw.inner.error === "string" ? raw.inner.error : undefined;
+    return [{ ...call, ...(error ? { error: cut(error, ERROR_CUT) } : {}) }];
+  });
+}
+
 /** One inner call from its own live event (`tool_execution_start|update|end` with a `parentToolCallId`). */
 export function scriptCallFromEvent(event: Record<string, unknown>, describe: DescribeCall): ScriptCall | null {
   const end = event.type === "tool_execution_end";
@@ -98,7 +112,7 @@ export function scriptCallFromEvent(event: Record<string, unknown>, describe: De
     {
       id: event.toolCallId,
       name: event.toolName,
-      arguments: event.args ?? {},
+      arguments: event.args,
       status: end ? (event.isError === true ? "error" : "ok") : "running",
       ...(typeof event.durationMs === "number" ? { durationMs: event.durationMs } : {}),
       ...(error ? { error } : {}),
@@ -124,15 +138,20 @@ function errorText(result: unknown): string | undefined {
  */
 export function mergeScript(prev: ScriptInfo | undefined, next: ScriptInfo | ScriptCall[]): ScriptInfo {
   const incoming = Array.isArray(next) ? next : next.calls;
-  const byId = new Map((prev?.calls ?? []).map((c) => [c.id, c] as const));
+  // Pi 1.10 calls a still-running preview `<script>/?`. When its real id arrives,
+  // they are one call, not a read plus a second stopped row named the same tool.
+  const realIds = new Set([...(prev?.calls ?? []), ...incoming].map((call) => call.id));
+  const earlier = (prev?.calls ?? []).filter((call) => !call.id.endsWith("/?") || ![...realIds].some((id) => id.startsWith(`${call.id.slice(0, -2)}/`) && !id.endsWith("/?")));
+  const byId = new Map(earlier.map((c) => [c.id, c] as const));
   for (const call of incoming) {
+    if (call.id.endsWith("/?") && [...realIds].some((id) => id.startsWith(`${call.id.slice(0, -2)}/`) && !id.endsWith("/?"))) continue;
     const old = byId.get(call.id);
     if (!old) {
       byId.set(call.id, call);
       continue;
     }
     const status = old.status !== "running" && call.status === "running" ? old.status : call.status;
-    const args = call.args.length >= old.args.length || call.args.endsWith("}") ? call.args : old.args;
+    const args = call.args.length > 0 && (call.args.length >= old.args.length || call.args.endsWith("}")) ? call.args : old.args;
     byId.set(call.id, { ...old, ...call, args, status, ...(call.summary ? {} : { summary: old.summary }), ...(call.paths.length > 0 ? {} : { paths: old.paths }) });
   }
   const dropped = (prev?.dropped ?? 0) + (Array.isArray(next) ? 0 : (next.dropped ?? 0));

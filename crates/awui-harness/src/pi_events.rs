@@ -1,6 +1,8 @@
 //! Pi-family stream normalization. `pi.ts` and `omp.ts` share the same frames except for
 //! the settled name and protocol metadata; this module keeps those differences in adapter-owned
-//! state rather than leaking raw wire records into the chat reducer.
+//! state rather than leaking raw wire records into the chat reducer. `eval` (omp) maps its
+//! recorded tool invocations into the same ScriptInfo that Pi's codemode records arrive in,
+//! while each call keeps its own code and own reported result instead of a JSON summary.
 use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 use crate::types::{DeltaField, HarnessEvent, InlineImage, InteractionRequest, NoticeLevel, StepUsage};
@@ -29,6 +31,9 @@ pub struct PiFold {
     pub settled: bool,
     /// The custom todo entry is projection-only in Pi: it must not create a transcript message.
     pub todos: Option<Vec<crate::types::TodoItem>>,
+    /// Pi 1.10 omits an inner call's arguments on its end. Its start already supplied them;
+    /// use that exact id so a generic `{}` cannot replace the recorded pathname.
+    nested_starts: HashMap<String,(String,Value)>,
 }
 
 impl PiFold {
@@ -145,8 +150,10 @@ impl PiFold {
                 let name = event.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
                 let args = event.get("args").cloned().unwrap_or_else(|| json!({}));
                 if let Some(parent) = nested_parent(event) {
-                    // The script's parent row may not exist yet (its start is streamed first, but a fixture
-                    // can interleave). Keep the nested call as a detail for the parent's existing row.
+                    // A running script's children are known to have ends; still cap a broken
+                    // harness's unclosed claims as every other recorded payload is capped.
+                    if self.nested_starts.len() < 256 { self.nested_starts.insert(id.clone(),(name.clone(),args.clone())); }
+                    // An inner event is part of the parent's record, never a row of its own.
                     let details = json!({"nestedCalls":{"calls":[{"name":name,"arguments":args,"id":id,"status":"running"}]}});
                     return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(details) }];
                 }
@@ -164,7 +171,7 @@ impl PiFold {
                     nested["nestedCalls"] = json!({"calls":[{"id":id,"name":event.get("toolName").and_then(Value::as_str).unwrap_or("tool"),"arguments":event.get("args").cloned().unwrap_or(json!({})),"status":"running","output":output}]});
                     return vec![HarnessEvent::ToolUpdate { tool_call_id: parent.to_string(), output: String::new(), details: Some(nested) }];
                 }
-                if event.get("toolName").and_then(Value::as_str) == Some("codemode") { output = script_output(output); }
+                if matches!(event.get("toolName").and_then(Value::as_str),Some("codemode"|"eval")) { output = script_output(output); }
                 vec![HarnessEvent::ToolUpdate { tool_call_id: id.to_string(), output, details }]
             }
             "tool_execution_end" => {
@@ -172,11 +179,16 @@ impl PiFold {
                 let result = event.get("result").cloned().unwrap_or(Value::Null);
                 let name = event.get("toolName").and_then(Value::as_str).unwrap_or("tool");
                 let mut output = result_text(&result);
-                if name == "codemode" { output = script_output(output); }
+                if name == "codemode" || name == "eval" { output = script_output(output); }
                 let is_error = event.get("isError").and_then(Value::as_bool) == Some(true);
                 let mut details = result.get("details").cloned();
+                if name == "eval" {
+                    let record = crate::codemode::omp_changes(details.as_ref());
+                    if record["calls"].as_array().is_some_and(|calls| !calls.is_empty()) { details = Some(crate::codemode::merge(&Value::Null,Some(&record))); }
+                }
                 if let Some(parent) = nested_parent(event) {
-                    let mut row = json!({"name":name,"arguments":event.get("args").cloned().unwrap_or(json!({})),"id":id,"status":if is_error { "error" } else { "done" },"output":output});
+                    let args = self.nested_starts.remove(&id).filter(|(started,_)| *started == name).map(|(_,args)| args).or_else(|| event.get("args").cloned()).unwrap_or(json!({}));
+                    let mut row = json!({"name":name,"arguments":args,"id":id,"status":if is_error { "error" } else { "done" },"output":output});
                     if let Some(duration) = event.get("durationMs").cloned() { row["durationMs"] = duration; }
                     if is_error { row["error"] = json!(output.chars().take(500).collect::<String>()); }
                     if let Some(details) = details { row["details"] = details; }
@@ -188,7 +200,7 @@ impl PiFold {
                 }
                 // Native Pi persists nested calls beside the result rather than under details.
                 // Present both records to the same reducer without duplicating a partial table.
-                if name == "codemode" && result.get("nestedCalls").is_some() {
+                if (name == "codemode" || name == "eval") && result.get("nestedCalls").is_some() {
                     let mut facts = details.unwrap_or_else(|| json!({}));
                     facts["nestedCalls"] = result.get("nestedCalls").cloned().unwrap_or(Value::Null);
                     details = Some(facts);
@@ -322,12 +334,7 @@ fn user_image_refs(content: Option<&Value>) -> Vec<Value> {
 fn inline_images(content: Option<&Value>) -> Vec<InlineImage> {
     content.and_then(Value::as_array).into_iter().flatten().filter(|block| block.get("type").and_then(Value::as_str) == Some("image")).filter_map(|block| Some(InlineImage { mime_type: block.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_string(), data: block.get("data").and_then(Value::as_str)?.to_string() })).filter(|image|!image.data.is_empty()).take(8).collect()
 }
-fn script_output(text: String) -> String {
-    let Some(rest) = text.strip_prefix("Script completed").or_else(|| text.strip_prefix("Script failed")) else { return text };
-    let Some(rest) = rest.trim_start_matches([' ', '\t', '\r']).strip_prefix('\n') else { return text };
-    let rest = rest.strip_prefix("Wall time ").and_then(|rest| rest.split_once('\n').map(|(_, rest)| rest)).unwrap_or(rest);
-    rest.strip_prefix("Output:").unwrap_or(rest).trim_start_matches([' ', '\t']).trim_start_matches('\n').to_string()
-}
+fn script_output(text: String) -> String { crate::history::script_output(&text) }
 
 pub fn model_info(model: &Value, omp: bool) -> Option<Value> {
     let provider = model.get("provider").and_then(Value::as_str)?;
