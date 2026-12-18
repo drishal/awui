@@ -1205,7 +1205,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
     // descendants (a menu the composer opened, its chips) fires neither arm.
     card = card.on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| {
         s.composer_focus = within;
-        if within { crate::composer_pulse::arm(crate::composer_pulse::COMPOSER, s.now); }
+        if within && s.draft.focused { crate::composer_pulse::arm(crate::composer_pulse::COMPOSER, s.now); }
         else { crate::composer_pulse::clear(crate::composer_pulse::COMPOSER); }
     });
     crate::ui::composer_surface(crate::ui::glass_rim(card, t), t, focused, crate::composer_pulse::COMPOSER)
