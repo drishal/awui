@@ -145,10 +145,10 @@ test("a run keeps going in a background tab, which says when it is done", async 
   await newChat(page);
   await send(page, "slow please");
   await newTab(page);
-  await sendAndWait(page, "meanwhile here");
   const background = tab(page, "slow please");
   await expect(background.getByRole("img", { name: "Working" })).toBeVisible();
   await expect(background).toHaveAccessibleName("slow please · Working");
+  await sendAndWait(page, "meanwhile here");
   await expect(background.getByRole("img", { name: "Finished while away" })).toBeVisible({ timeout: 20_000 });
   await expect(background).toHaveAccessibleName("slow please · Finished while away");
   await background.click();
@@ -844,7 +844,6 @@ test("a tab's box holds while it works, finishes out of sight, and swaps its dot
   await newChat(page);
   await send(page, "slow please");
   await newTab(page);
-  await sendAndWait(page, "meanwhile here");
   const background = tab(page, "slow please");
   await rest(page);
 
@@ -852,6 +851,8 @@ test("a tab's box holds while it works, finishes out of sight, and swaps its dot
   await expect(background.getByRole("img", { name: "Working" })).toBeVisible();
   const working = await boxOfTab(background);
   const inset = await titleInset(background);
+  await sendAndWait(page, "meanwhile here");
+  await rest(page);
 
   // Finished while away: the unread dot goes where the ✕ goes, out of the flow, so nothing widens.
   await expect(background.getByRole("img", { name: "Finished while away" })).toBeVisible({ timeout: 20_000 });
