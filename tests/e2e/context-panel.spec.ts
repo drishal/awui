@@ -589,12 +589,14 @@ test("a float uncovers from its header corner without moving the measured work r
   const laterMain = await page.locator('[data-pane="main"]').boundingBox();
   expect(laterMain?.width).toBe(main?.width);
   expect(laterMain?.x).toBe(main?.x);
+  const beforePinScroll = await panel.locator(".context-scroller").evaluate((el) => el.scrollTop);
   await panel.getByRole("button", { name: "Pin chat context", exact: true }).click();
   await expect(panel).toHaveClass(/is-pinned/);
-  expect(await panel.evaluate((el) => el.getAnimations().length)).toBe(0);
+  expect(await panel.evaluate((el) => el.getAnimations().filter((a) => a.id === "context-pin-frame").map((a) => a.effect?.getTiming().duration))).toEqual([380]);
   await panel.getByRole("button", { name: "Unpin chat context", exact: true }).click();
   await expect(panel).toHaveClass(/is-floating/);
-  expect(await panel.evaluate((el) => el.getAnimations().length)).toBe(0);
+  expect(await panel.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("context-pin-frame");
+  expect(await panel.locator(".context-scroller").evaluate((el) => el.scrollTop)).toBe(beforePinScroll);
   await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
   expect(await page.locator(".context-panel.is-pane-out").evaluate((el) => Number.parseFloat(getComputedStyle(el).animationDuration) * 1000)).toBe(120);
 
@@ -604,6 +606,25 @@ test("a float uncovers from its header corner without moving the measured work r
   await expect(reduced).toBeVisible();
   expect(await reduced.evaluate((el) => el.getAnimations().length)).toBe(0);
   expect((await reduced.boundingBox())?.width).toBe(320);
+});
+
+test("a live notice reserves room exactly once for the floating card", async ({ page }) => {
+  await signInAndOpen(page);
+  for (const title of ["quiet float notice one", "quiet float notice two"]) {
+    await newChat(page);
+    await send(page, `slow ${title}`);
+    await expect(page.getByTestId("user-prompt").last()).toHaveText(`slow ${title}`);
+  }
+  await newChat(page);
+  await sendAndWait(page, "subagents");
+  await expect(page.getByTestId("toast-stack")).toBeVisible({ timeout: 25_000 });
+  if (!(await page.locator(".context-panel.is-expanded").count())) await page.locator(".head-context").click();
+  await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
+  const gap = await page.getByTestId("toast-stack").evaluate(el => getComputedStyle(el).right);
+  expect(Number.parseFloat(gap)).toBe(320 + 4 + 12);
+  const card = await page.locator(".context-panel.is-expanded").boundingBox();
+  const notice = await page.getByTestId("toast-stack").boundingBox();
+  expect((notice?.x ?? 0) + (notice?.width ?? 0)).toBeLessThanOrEqual((card?.x ?? 1280) - 4);
 });
 
 test("float, pin and portrait widths preserve the same real widgets and their order", async ({ page }) => {

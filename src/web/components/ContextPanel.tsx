@@ -5,10 +5,11 @@
 /* Active work stays in what this chat's own snapshots already describe. Other
  * contexts fetched are bounded readings of its own project; ownership/actions
  * go through the host chat's native APIs, not via a second session model. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatSnapshot, DelegatedTaskView, RaceSummary, ReviewThread, SecondOpinion, SideChatSummary } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
+import { motionOff } from "../morph.js";
 import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
 import { chapters, type ChapterMark } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
@@ -88,6 +89,30 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   // The rail and all content remain mounted across a quick exit. Only an explicit request opens the card;
   // activity changes groups and badges, not whether the surface covers the work beside it.
   const [asked, setAsked] = useState<boolean | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const pinTransition = useRef<{ rect: DOMRect; scrollTop: number } | null>(null);
+  // Both pin directions keep one keyed content tree. Only this outer face clips between its two
+  // measured presentations; text and its scroll position never scale or remount.
+  useLayoutEffect(() => {
+    const switchTo = pinTransition.current;
+    const panel = panelRef.current;
+    const scroller = scrollerRef.current;
+    if (switchTo && scroller) scroller.scrollTop = switchTo.scrollTop;
+    if (panel && switchTo && presentation === (pinned ? "pinned" : "floating")) {
+      const before = switchTo.rect;
+      const after = panel.getBoundingClientRect();
+      const dx = before.x - after.x;
+      const dy = before.y - after.y;
+      const total = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dur-spring")) * 1000;
+      if (!motionOff() && (dx !== 0 || dy !== 0 || before.width !== after.width || before.height !== after.height)) {
+        panel.animate([
+          { clipPath: `inset(0 ${Math.max(0, before.width - after.width)}px ${Math.max(0, before.height - after.height)}px 0 round 16px)`, transform: `translate(${dx}px, ${dy}px)`, opacity: 1 },
+          { clipPath: "inset(0 round 16px)", transform: "translate(0, 0)", opacity: 1 },
+        ], { id: "context-pin-frame", duration: total, easing: getComputedStyle(document.documentElement).getPropertyValue("--spring") });
+      }
+    }
+    pinTransition.current = null;
+  }, [pinned, presentation]);
   // Groups that have been there while this panel was mounted; a new one may open for live work,
   // but a person's later fold of it stays put. An explicit saved fold has the same precedence.
   const seenGroups = useRef<Partial<OpenState>>({});
@@ -327,6 +352,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   const openDetail = () => { setAsked(true); onOpen(); };
   const closeDetail = () => { setAsked(false); onClose(); };
   return <aside
+    ref={panelRef}
     className={`context-panel${detail ? " is-expanded" : " is-collapsed"}${presentation === "rail" ? " is-collapsed" : pinned ? " is-pinned" : " is-floating"}${motion}`}
     aria-label="Chat context"
     id={detail ? "chat-context-panel" : undefined}
@@ -335,7 +361,10 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
     <div className={`context-top${detail ? " is-expanded" : ""}`}>
       {detail ? <>
         <h2 className="context-eyebrow">Active work</h2>
-        {onPin ? <button type="button" className={`icon-btn context-head-dock${pinned ? " is-on" : ""}`} aria-label={pinned ? "Unpin chat context" : "Pin chat context"} aria-pressed={pinned} disabled={!pinAvailable} aria-description={!pinAvailable ? pinDisabledReason : undefined} title={pinDisabledReason} onClick={onPin}><IconSidebar size={16} className="icon-flip-x" /></button> : null}
+        {onPin ? <button type="button" className={`icon-btn context-head-dock${pinned ? " is-on" : ""}`} aria-label={pinned ? "Unpin chat context" : "Pin chat context"} aria-pressed={pinned} disabled={!pinAvailable} aria-description={!pinAvailable ? pinDisabledReason : undefined} title={pinDisabledReason} onClick={() => {
+          pinTransition.current = panelRef.current === null ? null : { rect: panelRef.current.getBoundingClientRect(), scrollTop: scrollerRef.current?.scrollTop ?? 0 };
+          onPin();
+        }}><IconSidebar size={16} className="icon-flip-x" /></button> : null}
         <button type="button" className="icon-btn" aria-label="Close chat context" onClick={closeDetail}><IconStop size={16} /></button>
       </> : null}
       {detail ? null : <button className="context-rail-button" aria-label="Expand context panel" title="Open active work detail" onClick={openDetail}><IconSidebar size={16} /></button>}

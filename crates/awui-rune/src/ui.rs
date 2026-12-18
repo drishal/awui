@@ -22,7 +22,7 @@ use crate::{Approval, EFFORT_LABELS, SCROLL_AT_MS, State, millis_now};
 /// (`--header-h`) and the tab strip's (`--tab-h`).
 pub(crate) const SIDEBAR_W: f32 = 292.0;
 pub(crate) const CHAT_COL: f32 = 960.0;
-const HEADER_H: f32 = 44.0;
+pub(crate) const HEADER_H: f32 = 44.0;
 pub(crate) const TAB_H: f32 = 36.0;
 /// The spike panel holds the cards from the demo spec; it is a scratch column, not an awui surface.
 const SPIKE_W: f32 = 300.0;
@@ -232,7 +232,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             body = body.child(rail(s, &mut layer));
         }
     }
-    body = body.child(centre(s, &mut layer));
+    let chat = centre(s, &mut layer);
+    // Rune's centre has a 50px intrinsic floor. An explicit phone work selection gives it the
+    // whole row at once: keep the live centre mounted, not negated as a hidden live slot.
+    body = body.child(if narrow && s.file_open.is_some() && crate::code_ui::slot_width(crate::code_ui::slot_kind(s)) == window_w {
+        chat.w(window_w).offset(-window_w, 0.0).disabled(true)
+    } else { chat });
     // A phone's context pane is a modal, not a second squeezed column (the web's ContextPanel sheet).
     body = body.child(if s.ctx_open && narrow && !s.room_ui.members_open && !s.side.open && s.file_open.is_none() {
         el()
@@ -242,8 +247,12 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         crate::side_ui::panel(s)
     } else if s.file_open.is_some() {
         crate::code_ui::panel(s, &mut layer)
+    } else if s.ctx_open && s.ctx_pinned {
+        // A pin yields its row to work but stays suspended, rather than replacing its live PTY or diff.
+        crate::context_ui::dock(s, window_w)
     } else if s.ctx_open {
-        crate::context_ui::panel_at(s, window_w, false)
+        // An unpinned Context is drawn only in the overlay below. This centre placeholder owns no content.
+        el()
     // A phone has no standing context rail: the web draws the panel as a modal sheet, so the chat keeps its
     // full width and the start composer reaches the floor instead of losing 40 px to a right strip.
     } else if narrow {
@@ -256,7 +265,37 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     }
     // Every hover wash below without its own curves fades over `--dur-hover` on `ease`, in and out, as the web's do.
     let mut frame = col().key("root").w_full().h_full().fill(t.bg).overlay_target(crate::dialog::MODALS).hover_motion_within(theme::HOVER, theme::HOVER).child(body)
-        .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| sync_sidebar_window(s, width));
+        .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| {
+            sync_sidebar_window(s, width);
+            let dock_wide = width >= 1180.0;
+            if s.ctx_dock_wide && !dock_wide && s.ctx_pinned { s.ctx_pinned = false; }
+            s.ctx_dock_wide = dock_wide;
+        });
+    if s.ctx_open && !narrow && (!s.ctx_pinned || s.ctx_peek) {
+        // Observe the actual point without stealing the other control's activation, as the
+        // browser's outside-pointer rule does. A full-window dismiss layer would swallow the click.
+        frame = frame.on_any_press(|s: &mut State, button, point, tx| {
+            if !s.ctx_open { return; }
+            if button != rune::PointerButton::Primary { return; }
+            tx.element_at(point.window_x, point.window_y, |s: &mut State, hit, _tx| {
+                let inside = hit.is_some_and(|hit| hit.path().contains("context-float-host") || hit.path().contains("head-tool-context"));
+                if !inside { s.open_context(); }
+            });
+        });
+        frame = frame.child(
+            el()
+                .key("context-float-host")
+                .absolute((window_w - 320.0 - 12.0).max(12.0), HEADER_H + TAB_H + 12.0)
+                .w(320.0_f32.min(window_w - 24.0))
+                .h_fit()
+                // The wrapper owns travel: a child measured by h_fit can unwind its own height
+                // before the leave is visible. Quick, non-sprung exit matches the web's pane-out.
+                .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
+                .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+                // This wrapper owns only geometry: panel_at is the real Context content.
+                .child(crate::context_ui::panel_at(s, window_w, false)),
+        );
+    }
     if narrow {
         frame = frame.child(sidebar_sheet(s, shown, window_w));
         if s.ctx_open && !s.side.open && s.file_open.is_none() {

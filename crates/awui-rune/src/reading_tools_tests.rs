@@ -170,7 +170,7 @@ fn three_chapters_mark_the_one_in_view_current() {
         .map(|i| turn(&format!("u{i}"), &format!("Chapter {i}"), &"The answer's own long line. ".repeat(60)))
         .collect();
     let mut rt = runtime_with(turns, (1280.0, 800.0));
-    rt.update(|s, _tx| s.ctx_open = true);
+    rt.update(|s, _tx| { s.ctx_open = true; s.ctx_pinned = true; });
     settle(&mut rt, 30);
     // One reading position, so exactly one chapter is the current one, whichever end the chat opened at.
     let lit = |rt: &Runtime<State>| (0..3).filter(|at| width(rt, &format!("rail-tick-{at}")) == 18.0).collect::<Vec<_>>();
@@ -183,7 +183,7 @@ fn three_chapters_mark_the_one_in_view_current() {
     assert_eq!(width(&rt, "rail-tick-1"), 18.0, "the middle chapter is current after the jump");
     assert_eq!(width(&rt, "rail-tick-0"), 12.0);
     assert_eq!(width(&rt, "rail-tick-2"), 12.0);
-    // The chapters card names the same chapter: the rail and the outline never disagree.
+    // The dock remains present while the reader navigates. Compare its live row to the settled tick.
     let fill = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.effective_fill.map(|c| (c.r, c.g, c.b)));
     assert!(fill("chapter-1").is_some(), "the chapter in view takes the wash");
     assert_ne!(fill("chapter-1"), fill("chapter-0"), "the rows beside it stay unfilled");
@@ -195,10 +195,12 @@ fn a_chapter_row_jumps_to_its_turn() {
         .map(|i| turn(&format!("u{i}"), &format!("Chapter {i}"), &"The answer's own long line. ".repeat(60)))
         .collect();
     let mut rt = runtime_with(turns, (1280.0, 800.0));
-    rt.update(|s, _tx| s.ctx_open = true);
+    rt.update(|s, _tx| { s.ctx_open = true; s.ctx_pinned = true; });
     settle(&mut rt, 30);
     assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("chapter-2")).count(), 1, "the card lists every chapter");
     rt.click("chapter-2");
+    // A wait driven by the runtime’s own scroll settling avoids asserting part-way through the jump.
+    rt.rest();
     settle(&mut rt, 60);
     assert!(rt.scroll_offset_f64("transcript").map(|offset| offset.1).unwrap_or(0.0) > 200.0, "the outline scrolls the transcript to the turn");
     assert_eq!(width(&rt, "rail-tick-2"), 18.0, "and the turned-to chapter is the current one");
