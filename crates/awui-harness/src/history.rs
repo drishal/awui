@@ -243,11 +243,11 @@ impl History {
         }
         let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
         if tool.name == "codemode" {
-            let calls = result.nested.as_ref().and_then(|nested| nested.get("calls")).or_else(|| details.get("calls"));
-            if let Some(calls) = calls {
-                tool.script = Some(script_info(calls));
-                if let Some(script) = &mut tool.script { settle_script(script); }
-            }
+            let mut record = details.clone();
+            if let Some(nested) = result.nested { record["nestedCalls"] = nested; }
+            let previous = tool.script.clone().unwrap_or_else(||json!({"calls":[]}));
+            tool.script = Some(crate::codemode::merge(&previous,Some(&record)));
+            if let Some(script) = &mut tool.script { crate::codemode::settle(script); }
         }
     }
 
@@ -591,28 +591,6 @@ pub(crate) fn script_output(text: &str) -> String {
     let Some(rest) = rest.trim_start_matches([' ', '\t', '\r']).strip_prefix('\n') else { return text.to_string() };
     let rest = rest.strip_prefix("Wall time ").and_then(|rest| rest.split_once('\n').map(|(_, rest)| rest)).unwrap_or(rest);
     rest.strip_prefix("Output:").unwrap_or(rest).trim_start_matches([' ', '\t']).trim_start_matches('\n').to_string()
-}
-
-fn settle_script(info: &mut Value) {
-    if let Some(calls) = info.get_mut("calls").and_then(Value::as_array_mut) {
-        for call in calls { if call.get("status").and_then(Value::as_str) == Some("running") { call["status"] = json!("stopped"); } }
-    }
-}
-
-fn script_info(calls: &Value) -> Value {
-    let mut out = Vec::new();
-    for row in calls.as_array().into_iter().flatten().take(64) {
-        let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
-        let Some(name) = row.get("name").and_then(Value::as_str) else { continue };
-        let args = row.get("arguments").or_else(|| row.get("args").filter(|_| row.get("arguments").is_none())).cloned().unwrap_or(json!({}));
-        let args = match args { Value::String(text) => serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)), other => other };
-        let mut call = json!({"id":id,"name":name,"args":cut_utf16(&args.to_string(),1000),"category":crate::tool_kind::tool_category(name).as_str(),"summary":crate::chats::tool_summary(&args),"paths":crate::chats::tool_paths(&args),
-            "status":match row.get("status").and_then(Value::as_str).unwrap_or("") { "ok" | "done" => "done", "running" => "running", "error" => "error", _ => "stopped" }});
-        if let Some(duration) = row.get("durationMs").and_then(Value::as_f64) { call["durationMs"] = json!(duration.round()); }
-        if let Some(error) = row.get("error").and_then(Value::as_str) { call["error"] = json!(cut_utf16(error,500)); }
-        out.push(call);
-    }
-    json!({"calls":out,"dropped":calls.as_array().map_or(0, |calls| calls.len().saturating_sub(64))})
 }
 
 fn render_reference(details: &Value) -> Option<Value> {
