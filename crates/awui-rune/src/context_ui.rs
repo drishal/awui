@@ -315,7 +315,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
                 .help(if can_pin { "Dock Context beside chat" } else if window_width < 1180.0 { "Docking needs a wider window" } else { "Close the other pane to dock" })
                 .on_press(|s: &mut State| { s.ctx_pinned = !s.ctx_pinned; })
         })
-        .child(icon_button("collapse-context", icons::X, "Close chat context", t.muted, t).on_press(|s: &mut State| s.open_context()))
+        .child(icon_button("collapse-context", icons::STOP, "Close chat context", t.muted, t).on_press(|s: &mut State| s.open_context()))
         .child(el().w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
 
     let scroller = col()
@@ -335,8 +335,8 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .role("region")
         .label("Chat context")
         .w(if sheet { window_width } else if pinned { crate::code_ui::pane_width_kind("context") } else { 320.0_f32.min((window_width - 24.0).max(240.0)) })
-        .radius(if sheet { 0.0 } else { 16.0 })
-        .clip_rounded(if sheet { 0.0 } else { 16.0 })
+        .radius(if sheet { 14.0 } else { 16.0 })
+        .clip_rounded(if sheet { 14.0 } else { 16.0 })
         .border(if sheet { 0.0 } else { 1.0 }, t.hairline_strong())
         .fill(well(t))
         .transition(if pinned || sheet { Transition::offset(16.0, 0.0).combined(Transition::opacity()) } else { Transition::opacity() })
@@ -348,7 +348,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         // preferred width lives on the inset face; the row also pays its 12px left gap.
         panel = panel.key("context-dock");
     }
-    if sheet { panel = panel.h_full(); } else if pinned { panel = panel.h((rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0).max(136.0)); } else {
+    if sheet { panel = panel.h_fit().max_h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0) * 0.92); } else if pinned { panel = panel.h((rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0).max(136.0)); } else {
         // The frame includes its measured body, head and border; it never clips the card stack.
         panel = panel.h(s.ctx_content_h + HEAD_H + 2.0).max_h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::TAB_H - crate::ui::HEADER_H - 24.0);
     }
@@ -360,7 +360,9 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
     }
     let content = col().key("context-col").grow(1.0).min_w(0.0)
         .child(head).child(scroller);
-    let content = if pinned || sheet { content.h_full().min_h(0.0) } else { content.h(s.ctx_content_h + HEAD_H) };
+    // Let grow fill the explicit dock slot. An intrinsic height here shrinks the whole
+    // card to its widgets, but pins must keep the full inset frame's top and bottom.
+    let content = if pinned { content.min_h(0.0) } else { content.h(s.ctx_content_h + HEAD_H) };
     panel.child(content)
 }
 
@@ -391,6 +393,7 @@ pub fn placement_width(window: f32, narrow: bool) -> f32 {
 /// On a phone the panel is a modal over the whole conversation, never a second compressed transcript.
 /// Its cards, insets and scroller are the inline panel's; the scrim and Close button answer like any other sheet.
 pub fn sheet(s: &State, width: f32) -> El {
+    let height = rune::memo::layout_with("context-sheet-panel", |r| r[3]).unwrap_or(844.0 * 0.92);
     col()
         .key("context-sheet-scrim")
         .absolute(0.0, 0.0)
@@ -398,7 +401,8 @@ pub fn sheet(s: &State, width: f32) -> El {
         .h_full()
         .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
         .on_press(|s: &mut State| s.open_context())
-        .child(panel_at(s, width, true).on_press(|_s: &mut State| {}))
+        // Match the web phone's content-height, bottom-anchored 14px sheet, not a full-window dialog.
+        .child(panel_at(s, width, true).absolute(0.0, (rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0) - height).max(0.0)).on_press(|_s: &mut State| {}))
 }
 
 #[cfg(test)]
@@ -471,7 +475,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         .focusable(true)
         .hover(t.hover())
         .on_press(move |s: &mut State| toggle_context_card(s, &key))
-        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).max_lines(2).grow(1.0));
+        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).max_lines(2).max_w(164.0).grow(1.0).min_w(0.0));
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
         head = head.child(el().key("attention").size(6.0, 6.0).radius(3.0).fill(ink).border(2.0, ink.alpha(0.2)));

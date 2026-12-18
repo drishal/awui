@@ -269,24 +269,22 @@ fn body(s: &State) -> El {
     let push_label = if g.busy == Some("push") { "Pushing…" } else if status.upstream.is_some() { "Push" } else { "Push and track" };
     // Web's github-upstream wraps its narrow middle before touching the action. A column grows
     // the existing fact instead of letting an intrinsic text width cover this button.
-    let upstream = col().key("upstream-facts").w_full().gap(6.0).child(upstream).child(row().center_y().child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push())));
+    // Metadata may wrap inside its flexible middle; the actually sized action remains next to it.
+    let upstream = col().key("upstream-facts").w_full().gap(6.0)
+        .child(upstream)
+        .child(row().center_y().child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push())));
     let mut facts = vec![
         fact(t, "fact-branch", "Branch", mono(t, view.branch.as_deref().unwrap_or("detached HEAD")), false),
         fact(t, "fact-upstream", "Upstream", upstream, view.pr.is_none() && view.checks.is_empty()),
     ];
     if let Some(pr) = &view.pr {
         let ink = if pr.draft { t.muted } else if pr.state.eq_ignore_ascii_case("merged") { t.thinking } else if pr.state.eq_ignore_ascii_case("closed") { t.danger } else { t.ok };
-        let value = row()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(8.0)
-            .center_y()
+        let mut value = col().key("pr-facts").w_full().gap(6.0).child(row().gap(8.0).center_y()
             .child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent))
-            .child(chip(t, &pr.state.to_lowercase(), ink))
-            .child(text(pr.title.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
-        let value = match pr.number.and_then(|n| u32::try_from(n).ok()) {
-            Some(n) if g.tour.is_none() => value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false))),
-            _ => value,
+            .child(chip(t, &pr.state.to_lowercase(), ink)));
+        match pr.number.and_then(|n| u32::try_from(n).ok()) {
+            Some(n) if g.tour.is_none() => { value = value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false)).min_w(108.0).h(32.0)); },
+            _ => {},
         };
         facts.push(fact(t, "fact-pr", "Pull request", value, view.checks.is_empty()));
         if !view.checks.is_empty() {

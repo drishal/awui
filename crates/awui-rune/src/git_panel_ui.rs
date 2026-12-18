@@ -69,6 +69,10 @@ pub enum GitReply {
     Wrote(Result<Reading, String>),
 }
 
+/// Feed a recorded chat's actual `/git` response into the same branch/status UI used by live polls.
+/// Evidence scenes use this instead of suppressing the row because recorded sessions do not poll.
+pub fn recorded_reading(value: &serde_json::Value) -> Reading { parse_reading(value) }
+
 fn parse_reading(value: &serde_json::Value) -> Reading {
     Reading {
         status: value.get("status").and_then(|status| serde_json::from_value(status.clone()).ok()),

@@ -4492,10 +4492,20 @@ fn scene_evidence_context(s: &mut State) {
     let workspace_id = value["workspace"]["id"].as_str().unwrap_or("alpha").to_string();
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "parity", value));
     s.apply_session();
+    if let Ok(record) = std::fs::read_to_string(dir.join("git-fixture.json")) {
+        // The Git row comes from the evidence fixture's actual server read, not from a
+        // second fake GitHub panel fixture or a suppressed recorded-chat poll.
+        s.git_ui.reading = Some(crate::git_panel_ui::recorded_reading(&serde_json::from_str(&record).expect("the saved git response")));
+    }
     s.ctx_open = true;
     s.ctx_pinned = false;
     if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some() { s.status_place = if std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() { awui_api::StatusPlace::Composer } else { awui_api::StatusPlace::Panel }; }
-    if std::env::var_os("AWUI_EVIDENCE_BASE16").is_some() { base16_ocean(s); }
+    if std::env::var_os("AWUI_EVIDENCE_BASE16").is_some() {
+        let raw = std::fs::read_to_string(dir.join("base16-theme.json")).expect("the server's actual Base16 theme tokens");
+        let scheme: awui_client::ServerTheme = serde_json::from_str(&raw).expect("the shared computed theme payload");
+        s.theme = s.theme.clone().with_server(&scheme);
+        s.appearance.server_theme = scheme;
+    }
     if std::env::args().any(|a| a == "--light") { s.set_scheme(true); }
     s.kit = kit_for(&s.theme);
     s.prefs.set_value("context.folds", serde_json::json!({"agents": false}));

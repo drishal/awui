@@ -450,23 +450,11 @@ fn status_stack(s: &State) -> Option<El> {
     }
     if !s.queued.is_empty() {
         let mut card = stack_card(s, t, "queue-card");
-        let hint = if s.queue.steering.is_empty() { "Sent after the current run" } else { "Waiting for the agent" };
-        card = card.child(
-            row()
-                .w_full()
-                .h(34.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .child(text("Queued").font(theme::heading()).color(t.text))
-                .child(text(format!("{}", s.queued.len())).font(theme::label()).color(t.muted))
-                // The hint gives way first: in the context panel's narrower column it ends in an ellipsis, never past the card.
-                .child(el().grow(1.0))
-                .child(text(hint).font(theme::label()).color(t.muted).truncate().min_w(0.0).shrink()),
-        );
+        // Web StatusStack's stack-queue: one genuine row per prompt, not an invented summary
+        // header. The prompt keeps its text; actions stay subordinate at its row end.
         for (i, q) in s.queued.iter().enumerate() {
             let body = if s.queue_edit.is_some() && matches!(&s.queue_edit,Some(edit) if edit.steering==q.steering && s.index_for_edit(edit)==Some(i)) { crate::queue_ui::editor(s) } else { queue_row(s, q, i) };
-            card = card.child(ui::hairline(t)).child(body);
+            card = card.child(body);
         }
         stack = stack.child(card);
     }
@@ -885,7 +873,7 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
     let kind = if q.steering { "steering" } else { "follow-up" };
     let steering = q.steering;
     let edit_text = q.text.clone();
-    let body = text(q.text.clone()).font(theme::small()).color(t.text).max_lines(2).w_full();
+    let body = text(q.text.clone()).key(format!("queued-{}-{index}__prompt", q.id)).font(theme::small()).color(t.text).wrap().w_full();
     let label = format!("Edit the queued {kind}");
     let editable = s.session.as_ref().is_none_or(|session| session.capability("supportsQueueEdit")
         && !(steering && session.capability("readOnlySteering")));
@@ -910,9 +898,9 @@ fn queue_row(s: &State, q: &crate::Queued, index: usize) -> El {
         .items_start()
         .hover(t.hover())
         .child(col().grow(1.0).w_full().min_w(0.0).items_start().gap(4.0)
-            .child(row().gap(10.0).items_start()
+            .child(row().w_full().gap(10.0).items_start()
                 .child(el().w(14.0).h(18.0).center().child(icon("lead", icons::CLOCK, 14.0, t.muted)))
-                .child(col().min_w(0.0).shrink().child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2))))
+                .child(text(if q.steering { "Steer now" } else { "Queue (follow-up)" }).font(theme::label()).color(t.faint()).max_lines(2).grow(1.0).min_w(0.0)))
             .child(body))
         .child(if editable { small_icon(format!("send-{}",q.id), icons::ARROW_UP, "Send now", t, move |s: &mut State| crate::queue_ui::promote(s, steering, index)) } else { el() })
         .child(if editable { small_icon(format!("drop-{}",q.id), icons::X, &format!("Remove the queued {kind}"), t, move |s: &mut State| crate::queue_ui::remove(s, steering, index)) } else { el() })
