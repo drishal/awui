@@ -978,8 +978,8 @@ pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
                 .key("file-pane")
                 .w_full()
                 .h_full()
-                .radius(12.0)
-                .clip_rounded(12.0)
+                .radius(16.0)
+                .clip_rounded(16.0)
                 .border(1.0, t.hairline())
                 .fill(t.surface)
                 .child(body),
