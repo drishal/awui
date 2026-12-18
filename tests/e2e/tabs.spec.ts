@@ -693,11 +693,52 @@ test("the shown tab's underline glides to the tab picked, and reduced motion mak
     const a = (await tab(page, "glide alpha").boundingBox())!;
     return b.x + b.width / 2 >= a.x && b.x + b.width / 2 <= a.x + a.width;
   }).toBe(true);
-
   // Reduced motion: the glide has no duration at all.
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const duration = await line.evaluate((node) => getComputedStyle(node).transitionDuration);
-  expect(duration).toBe("0s");
+  expect(await line.evaluate((node) => getComputedStyle(node).transitionDuration)).toBe("0s");
+});
+
+test("a distant keyboard jump arrives without sweeping, and Simple bars lands at once", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "glide alpha");
+  await newTab(page);
+  await sendAndWait(page, "glide beta");
+  await newTab(page);
+  await sendAndWait(page, "glide gamma");
+  await rest(page);
+  const line = page.locator(".tab-active-line");
+  await expect(line).toBeVisible();
+  const target = (await tab(page, "glide alpha").boundingBox())!;
+  await tab(page, "glide beta").focus();
+  const recorder = page.evaluate(() => new Promise<Array<{ left: number; opacity: number }>>((resolve) => {
+    const frames: Array<{ left: number; opacity: number }> = [];
+    const tick = () => {
+      const face = document.querySelector<HTMLElement>(".tab-active-line");
+      if (face) frames.push({ left: face.getBoundingClientRect().left, opacity: Number(getComputedStyle(face).opacity) });
+      if (frames.length >= 12) resolve(frames);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await expect(tab(page, "glide alpha")).toHaveAttribute("aria-selected", "true");
+  const arrived = await recorder;
+  const moving = arrived.filter((f) => f.opacity < 1);
+  expect(moving.length, "the keyboard arrival has observable frames").toBeGreaterThan(0);
+  expect(arrived.slice(arrived.findIndex((f) => f.opacity < 1)).every((f) => Math.abs(f.left - target.x) < 1), `a distant keyboard jump does not cross intermediate tabs: ${JSON.stringify({ target, arrived })}`).toBe(true);
+  expect(arrived.some((f) => f.opacity > 0 && f.opacity < 1), "TAB_IN arrives in place with no text movement").toBe(true);
+  await page.evaluate(() => document.documentElement.removeAttribute("data-fluid-effects"));
+  await page.evaluate(() => window.dispatchEvent(new Event("awui:motion-preference")));
+  await tab(page, "glide beta").click();
+  const beta = (await tab(page, "glide beta").boundingBox())!;
+  expect((await line.boundingBox())!.x).toBeCloseTo(beta.x, 0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await tab(page, "glide gamma").click();
+  const gamma = (await tab(page, "glide gamma").boundingBox())!;
+  expect((await line.boundingBox())!.x).toBeCloseTo(gamma.x, 0);
+  expect(await line.evaluate((el) => el.getAnimations().length)).toBe(0);
 });
 
 test("a tab is named by its title and live state, not by its harness or ✕", async ({ page }) => {

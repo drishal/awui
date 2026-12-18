@@ -4,14 +4,19 @@
 // toward the target the shorter transition and lets the trailing edge lag a beat: the face stretches through the
 // move even when the two boxes are the same length, as every rail row is. Decorative only: the children keep
 // aria-selected.
-import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { edgeInsets, indicatorRect, leadingEdge, type IndicatorBox } from "../indicator.js";
 import { boxOf } from "../measure.js";
+import { glide, motionOff, tokenMs } from "../morph.js";
+import { fluidEffectsOn } from "../capillary.js";
+
+const sameBox = (a: IndicatorBox | null, b: IndicatorBox): boolean => a !== null && Math.abs(a.offset - b.offset) < 0.01 && Math.abs(a.size - b.size) < 0.01;
 
 export function SlidingIndicator<T extends Element = Element>({
   target,
   active,
   of,
+  arrival = 0,
   axis = "x",
   enabled = true,
   className,
@@ -23,6 +28,8 @@ export function SlidingIndicator<T extends Element = Element>({
   active: number;
   /** A CSS selector for the children to measure, against the strip. */
   of: string;
+  /** Advances for a distant keyboard jump: arrive on TAB_IN instead of sweeping over intervening tabs. */
+  arrival?: number;
   /** Which way the strip runs: across the page (a tab underline) or down it (the settings rail). */
   axis?: "x" | "y";
   /** False while a drag is going: the old position would lag the pointer. */
@@ -32,6 +39,8 @@ export function SlidingIndicator<T extends Element = Element>({
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const prev = useRef<IndicatorBox | null>(null);
+  const oldActive = useRef(active);
+  const arrived = useRef(0);
   /** The strip's own length when the face was last placed: a strip still being laid out moves both edges. */
   const placedAlong = useRef<number | null>(null);
   // A child's layout effect runs before its parent's ref is set, so an indicator inside its own strip (Segmented)
@@ -48,10 +57,12 @@ export function SlidingIndicator<T extends Element = Element>({
     // pass, so a class added and removed across one frame would never be seen and the transition would still
     // play. The read commits the flush, so the placement below lands with no glide.
     void el.offsetWidth;
-    requestAnimationFrame(() => el.classList.remove("is-placing"));
+    requestAnimationFrame(() => {
+      if (fluidEffectsOn() && !motionOff()) el.classList.remove("is-placing");
+    });
   };
   /** Put the face over the active child; false when there is nothing to measure (the caller hides it). */
-  const place = (): boolean => {
+  const place = (forceSnap = false): boolean => {
     const el = bar.current;
     const strip = target.current;
     if (!el || !strip || !enabled || active < 0) return false;
@@ -71,6 +82,9 @@ export function SlidingIndicator<T extends Element = Element>({
       : stripBox.left + strip.clientLeft - strip.scrollLeft;
     const rect = indicatorRect(boxes, active, origin);
     if (!rect) return false;
+    const moved = !sameBox(prev.current, rect);
+    const jumping = !vertical && moved && arrival !== arrived.current && Math.abs(active - oldActive.current) > 1;
+    oldActive.current = active;
     const lead = leadingEdge(prev.current, rect);
     // The near edge leads a move back, the far one a move on (indicator.css reads `--lead` for both axes).
     const near = vertical ? "top" : "left";
@@ -84,9 +98,17 @@ export function SlidingIndicator<T extends Element = Element>({
     // The trailing edge is pinned to the strip's own end, so a strip that is still being laid out (a dialog
     // opening, a font arriving) drags it along. That is layout, not a move the eye should follow, and it is
     // written after the insets so the flush in `snap` sees them.
-    if (placedAlong.current !== along) {
+    if (placedAlong.current !== along || forceSnap) {
       placedAlong.current = along;
       snap();
+    }
+    if (jumping) {
+      arrived.current = arrival;
+      el.classList.add("is-placing");
+      for (const running of el.getAnimations()) running.cancel();
+      void el.offsetWidth;
+      const to = boxOf(el);
+      glide({ left: to.left, top: to.top + 4, width: to.width, height: to.height }, el, { id: `indicator:${className ?? "tab"}`, duration: tokenMs(el, "--dur-enter", 200), from: { opacity: 0.35 } });
     }
     prev.current = rect;
     return true;
@@ -134,6 +156,30 @@ export function SlidingIndicator<T extends Element = Element>({
       ro.disconnect();
     };
   }, [target, of, active, enabled, attached]);
+
+  const current = useRef<HTMLDivElement | null>(null);
+  current.current = bar.current;
+  const pending = useRef<() => void>(() => {});
+  pending.current = () => place(true);
+  useEffect(() => {
+    const settle = () => {
+      if (!motionOff() && fluidEffectsOn()) return;
+      for (const running of current.current?.getAnimations() ?? []) running.cancel();
+      pending.current();
+    };
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const observer = new MutationObserver((records) => {
+      if (records.some((record) => record.attributeName === "data-fluid-effects")) settle();
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-fluid-effects"] });
+    media.addEventListener("change", settle);
+    window.addEventListener("awui:motion-preference", settle);
+    return () => {
+      media.removeEventListener("change", settle);
+      observer.disconnect();
+      window.removeEventListener("awui:motion-preference", settle);
+    };
+  }, [target, of, active, enabled, attached, arrival]);
 
   return <div ref={bar} className={`sliding-indicator${vertical ? " is-vertical" : ""} ${className ?? ""}`} style={style} hidden aria-hidden="true" />;
 }
