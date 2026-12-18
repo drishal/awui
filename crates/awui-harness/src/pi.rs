@@ -697,7 +697,8 @@ impl PiAdapter {
 fn prompt_fields(message: String, images: &[Value], stored: impl Fn(&str) -> Option<awui_core::image_store::StoredImage>) -> Result<Value,String> {
     let mut fields = json!({"message":message});
     let inline = images.iter().map(|image| {
-        if image.get("type").and_then(Value::as_str) != Some("image") && image.get("data").and_then(Value::as_str).is_none() { return Err("the image attachment shape is not pi-ai ImageContent".to_string()) }
+        // The send route hands over a stored reference (`{id, mimeType}`), not ImageContent: only a block with neither is malformed.
+        if image.get("data").and_then(Value::as_str).is_none() && image.get("id").and_then(Value::as_str).is_none() { return Err("the image attachment shape is not pi-ai ImageContent".to_string()) }
         let mime = image.get("mimeType").and_then(Value::as_str).unwrap_or("image/png");
         if let Some(data) = image.get("data").and_then(Value::as_str) { return Ok(json!({"type":"image","data":data,"mimeType":mime})) }
         let image = image.get("id").and_then(Value::as_str).and_then(&stored).ok_or_else(||"an attached image is no longer stored".to_string())?;
@@ -1042,6 +1043,9 @@ mod tests {
         let images = vec![json!({"type":"image","data":"first","mimeType":"image/png"}),json!({"type":"image","data":"second","mimeType":"image/png"})];
         assert_eq!(prompt_fields("look".into(),&images,|_|None).unwrap(),json!({"message":"look","images":images}));
         assert!(prompt_fields("stored".into(),&[json!({"id":"missing","mimeType":"image/png"})],|_|None).is_err());
+        // A stored reference, as the send route passes it, inlines the stored bytes.
+        let stored = |_: &str| Some(awui_core::image_store::StoredImage { mime_type: "image/png".into(), bytes: vec![1,2,3] });
+        assert_eq!(prompt_fields("ref".into(),&[json!({"id":"abc","mimeType":"image/png"})],stored).unwrap()["images"],json!([{"type":"image","data":"AQID","mimeType":"image/png"}]));
         assert_eq!(prompt_fields("plain".into(),&[],|_|None).unwrap(),json!({"message":"plain"}));
         let echoed = json!({"type":"message_start","message":{"role":"user","content":[{"type":"image","data":"aGVsbG8gdG8gaGVyZQ==","mimeType":"image/png"},{"type":"image","data":"stored-picture","mimeType":"image/png"},{"type":"image","data":"","mimeType":"image/png"},{"type":"text","text":"prompt"}]}});
         let mut fold = crate::pi_events::PiFold::default();
