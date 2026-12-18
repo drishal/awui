@@ -438,3 +438,18 @@ fn phone_context_uses_the_web_sidebar_glyph_and_never_draws_a_desktop_pill() {
         assert_eq!((glyph.stroke, glyph.fill), (icons::SIDEBAR.stroke, icons::SIDEBAR.fill), "the web's right-sidebar glyph is not mirrored");
     }
 }
+
+#[test]
+fn showing_a_suspended_pin_floats_over_the_existing_terminal() {
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.ctx_open = true;
+    s.ctx_pinned = true;
+    let mut rt = runtime(s, 1280.0, 900.0);
+    rt.click_by_role("button", "Terminal");
+    for _ in 0..28 { rt.frame(1.0 / 60.0); }
+    rt.click_by_role("button", "Show chat context");
+    for _ in 0..28 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.ctx_open && !rt.state.ctx_pinned);
+    assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("context-float-panel")));
+    assert_eq!(rt.find_all_by_role("button", "Close terminal").len(), 1);
+}

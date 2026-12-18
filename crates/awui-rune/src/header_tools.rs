@@ -122,7 +122,7 @@ fn action(tool: HeaderTool) -> fn(&mut State) {
 
 /// The web's `contextSuspended`: a pin yields to another work pane without losing its requested dock.
 /// The header, badge and panel measures of "shown" must all use this, not `ctx_open` alone.
-fn context_suspended(s: &State) -> bool {
+pub(crate) fn context_suspended(s: &State) -> bool {
     s.ctx_pinned && !s.ctx_peek && (s.file_open.is_some() || s.side.open)
 }
 

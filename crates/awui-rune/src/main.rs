@@ -1883,15 +1883,10 @@ impl State {
     }
 
     fn open_context(&mut self) {
-        self.ctx_open = !self.ctx_open;
+        // A deliberate peek replaces a suspended pin without closing the work pane.
+        self.ctx_open = !self.ctx_open || header_tools::context_suspended(self);
         self.ctx_peek = false;
-        if self.ctx_open {
-            // Opening work never gets closed by a peek. A newly requested peek above suspended
-            // work is transient; otherwise the person's pin choice persists across ordinary chats.
-            if self.file_open.is_some() || self.side.open { self.ctx_pinned = false; }
-        } else {
-            self.ctx_pinned = false;
-        }
+        if !self.ctx_open || self.file_open.is_some() || self.side.open { self.ctx_pinned = false; }
     }
 
     fn open_file_list(&mut self) {
