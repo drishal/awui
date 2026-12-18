@@ -4511,6 +4511,7 @@ fn scene_evidence_context(s: &mut State) {
         s.settings.light = false;
     }
     if std::env::args().any(|a| a == "--light") { s.set_scheme(true); }
+    if !std::env::args().any(|a| a == "--light" || a == "--base16") { s.set_scheme(false); }
     s.kit = kit_for(&s.theme);
     s.prefs.set_value("context.folds", serde_json::json!({"agents": false}));
     if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some_and(|v| v == "queued") {
