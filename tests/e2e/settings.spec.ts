@@ -224,14 +224,11 @@ test.describe("shared look in config.yml", () => {
 
     await settings.getByRole("button", { name: "Save", exact: true }).click();
     await expect(settings.getByText("Saved.", { exact: true })).toBeVisible();
-    const file = readFileSync(configFile, "utf8");
-    expect(file).toContain("allowedModels:");
-    expect(file).toContain("- fake/acme/gpt-5.5-mini");
-    expect(file).toContain("- pi/local2/**");
-    expect(file).toContain("- missing/model");
-    expect(file).not.toContain("- fake/**");
-    expect(file).toContain("deniedModels:");
-    expect(file).toContain("- claude/opus");
+    const delegation = (parseYaml(readFileSync(configFile, "utf8")) as { orchestration: { allowedModels: string[]; deniedModels: string[] } }).orchestration;
+    // Serialization as flow lists versus dash lists is not a behavior difference. Check the actual rules.
+    expect(delegation.allowedModels).toEqual(expect.arrayContaining(["fake/acme/gpt-5.5-mini", "pi/local2/**", "missing/model"]));
+    expect(delegation.allowedModels).not.toContain("fake/**");
+    expect(delegation.deniedModels).toContain("claude/opus");
 
     await settings.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
