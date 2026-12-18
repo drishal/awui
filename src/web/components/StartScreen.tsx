@@ -25,7 +25,7 @@ import { AgentPicker } from "./AgentPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { harnessColor } from "../harness-colors.js";
 
-const MORPH_PARTS = [".composer-bar", ".composer-input", ".composer-attach", ".composer-actions"] as const;
+const MORPH_PARTS = [".composer-images", ".composer-bar", ".composer-input", ".composer-attach", ".composer-actions"] as const;
 export function StartScreen({
   harnesses,
   harnessId,
@@ -345,18 +345,6 @@ export function StartScreen({
                 Drop images to attach them
               </div>
             ) : null}
-            {images.length > 0 ? (
-              <ul className="composer-images" aria-label="Attached images">
-                {images.map((image, i) => (
-                  <li key={image.id} className="composer-image">
-                    <img src={dataUrl(image)} alt={`Attached image #${i + 1}`} />
-                    <button type="button" className="composer-image-remove" aria-label={`Remove image #${i + 1}`} onClick={() => setImages((list) => list.filter((_, j) => j !== i))}>
-                      <IconX size={11} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
             {imageError ? (
               <p className="composer-note" role="status">
                 {imageError}
@@ -395,6 +383,20 @@ export function StartScreen({
               }}
               enterKeyHint="send"
             />
+            {/* The chat composer's order: the prompt, its attachments, then the controls.
+                Above the textarea they displace its text, not the controls below them. */}
+            {images.length > 0 ? (
+              <ul className="composer-images" aria-label="Attached images">
+                {images.map((image, i) => (
+                  <li key={image.id} className="composer-image">
+                    <img src={dataUrl(image)} alt={`Attached image #${i + 1}`} />
+                    <button type="button" className="composer-image-remove" aria-label={`Remove image #${i + 1}`} onClick={() => setImages((list) => list.filter((_, j) => j !== i))}>
+                      <IconX size={11} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <div className="composer-bar">
               <div className="composer-controls" data-harness-accent={harnesses.find((h) => h.id === harnessId)?.accent}>
                 <button

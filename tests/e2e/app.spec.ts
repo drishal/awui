@@ -2366,6 +2366,12 @@ test("images can be pasted, dropped, or picked, then removed or sent with the pr
   await strip.getByRole("button", { name: "Remove image #2" }).click();
   await expect(strip.getByRole("img")).toHaveCount(1);
   await expect(box).toHaveAttribute("aria-placeholder", "Say what to do with the image…");
+  await expect.poll(async () => {
+    const thumbnailBox = (await strip.boundingBox())!;
+    const promptBox = (await box.boundingBox())!;
+    const sendBox = (await page.getByRole("button", { name: "Send", exact: true }).boundingBox())!;
+    return thumbnailBox.y >= promptBox.y + promptBox.height && thumbnailBox.y + thumbnailBox.height <= sendBox.y;
+  }).toBe(true);
 
   // A text-only model is called out.
   const pick = async (query: string) => {
