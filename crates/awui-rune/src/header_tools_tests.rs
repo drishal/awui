@@ -257,3 +257,69 @@ fn header_tools_are_32px_squares_with_16px_glyphs_and_sidebar_icons_stay_28() {
     let collapse = els.iter().find(|e| e.key.as_deref() == Some("collapse-sidebar")).expect("sidebar collapse button");
     assert_eq!((collapse.rect[2], collapse.rect[3]), (28.0, 28.0), "sidebar icon stays 28 px: {:?}", collapse.rect);
 }
+
+#[test]
+fn open_panes_use_the_webs_neutral_box_in_dark_light_and_base16() {
+    for light in [false, true] {
+        let mut s = chat_state(prefs::Prefs::memory(), true);
+        if light { s.set_scheme(true); }
+        s.file_open = Some(FileOpen::Github);
+        let rt = runtime(s, 1680.0, 900.0);
+        let elements = rt.elements();
+        for (name, on) in [("document", false), ("terminal", false), ("github", true), ("context", false), ("split", false), ("commands", false), ("menu", false)] {
+            let key = format!("head-tool-{name}");
+            let el = elements.iter().find(|el| el.key.as_deref() == Some(key.as_str())).unwrap_or_else(|| panic!("{key} is drawn"));
+            assert_eq!(el.fill, if on { rt.state.theme.text.alpha(0.12) } else { rune::Color::TRANSPARENT }, "{name}: the web's neutral active fill");
+            let glyph = elements.iter().find(|child| child.path == format!("{}/glyph/#0", el.path)).unwrap_or_else(|| panic!("{name}'s icon is drawn"));
+            assert_eq!(glyph.rect, [el.rect[0] + 8.0, el.rect[1] + 8.0, 16.0, 16.0], "{name}: its vector glyph remains centred");
+            assert_eq!(crate::header_tools::look(&rt.state, match name {
+                "document" => HeaderTool::Document,
+                "terminal" => HeaderTool::Terminal,
+                "github" => HeaderTool::Github,
+                "context" => HeaderTool::Context,
+                "split" => HeaderTool::Split,
+                "commands" => HeaderTool::Commands,
+                _ => HeaderTool::Menu,
+            }).2, if on { rt.state.theme.text } else { rt.state.theme.muted }, "{name}: primary active ink");
+        }
+        assert_eq!(rt.state.theme.header_tool_on(), rt.state.theme.text.alpha(0.12));
+        assert_eq!(rt.state.theme.hairline_strong(), rt.state.theme.text.alpha(if light { 0.30 } else { 0.21 }));
+    }
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.file_open = Some(FileOpen::Github);
+    s.theme = s.theme.clone().with_server(&awui_client::ServerTheme {
+        source: "library".into(), name: Some("Base16 Ocean".into()), polarity: Some("dark".into()),
+        vars: [("--text".into(), "#eff1f5".into())].into(),
+    });
+    let rt = runtime(s, 1680.0, 900.0);
+    assert_eq!(rt.state.theme.header_tool_on(), rt.state.theme.text.alpha(0.12), "Base16 derives its box from its own text token");
+    assert_eq!(rt.state.theme.hairline_strong(), rt.state.theme.text.alpha(0.21), "Base16 derives the inset from its text token too");
+}
+
+#[test]
+fn document_terminal_context_and_split_all_take_the_active_box() {
+    for key in ["document", "terminal", "github", "context", "split"] {
+        let mut s = chat_state(prefs::Prefs::memory(), true);
+        s.file_open = Some(match key {
+            "document" | "context" => FileOpen::Document(document_ui::DocumentState::new(None, "ws".into())),
+            "terminal" | "split" => FileOpen::Terminal,
+            _ => FileOpen::Github,
+        });
+        s.ctx_open = key != "context";
+        s.side.open = key == "split";
+        let mut rt = runtime(s, 1680.0, 900.0);
+        if key == "context" {
+            rt.click_by_role("button", "Active work");
+            for _ in 0..28 { rt.frame(1.0 / 60.0); }
+        }
+        let elements = rt.elements();
+        let el = elements.iter().find(|el| el.key.as_deref() == Some(&format!("head-tool-{key}"))).expect("the active tool is drawn");
+        assert_eq!(el.fill, rt.state.theme.text.alpha(0.12), "{key} is a boxed pill, not a bare accent glyph");
+        assert_eq!(el.border_color, Some(rt.state.theme.hairline_strong()), "{key} has the web's 1px inset ring");
+        let glyph = elements.iter().find(|child| child.path == format!("{}/glyph/#0", el.path)).expect("the 16px vector glyph is drawn");
+        assert_eq!(glyph.rect, [el.rect[0] + 8.0, el.rect[1] + 8.0, 16.0, 16.0], "{key}'s 16px icon remains centred");
+        let boxed: Vec<&str> = elements.iter().filter_map(|el| el.key.as_deref().filter(|key| key.starts_with("head-tool-") && el.fill == rt.state.theme.text.alpha(0.12))).collect();
+        let expected: &[&str] = if key == "document" { &["head-tool-document", "head-tool-context"] } else if key == "terminal" { &["head-tool-terminal", "head-tool-context"] } else if key == "github" { &["head-tool-github", "head-tool-context"] } else if key == "split" { &["head-tool-terminal", "head-tool-context", "head-tool-split"] } else { &["head-tool-document", "head-tool-context"] };
+        assert_eq!(boxed, expected, "the work pane and any Context/split panes are the only active tools");
+    }
+}
