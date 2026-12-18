@@ -478,7 +478,9 @@ function resultEnvelope(text: string): Obj | undefined {
     return undefined;
   }
   if (!isObj(parsed)) return undefined;
-  return typeof parsed.output === "string" || parsed.content !== undefined || parsed._multimodal === true || typeof parsed.text_summary === "string" ? parsed : undefined;
+  // Skill and arbitrary plugin results carry their outcome beside their content.
+  // Keep that declaration independent from terminal/read output unwrapping.
+  return parsed;
 }
 
 /** Tool output as hermes stores it: a string, a `{content: […]}` block list, or JSON. */
@@ -529,9 +531,14 @@ function rowToMessages(row: Obj): unknown[] {
     }
     case "tool": {
       const id = str(row.tool_call_id) || randomUUID();
+      const name = str(row.name) || "tool";
+      const result = toolOutput(row.content ?? row.result);
+      const envelope = typeof row.content === "string" ? resultEnvelope(row.content) : isObj(row.content) ? row.content : undefined;
+      const failed = envelope?.success === false || envelope?.is_error === true;
+      const output = envelope?.success === false ? str(envelope.error) || result : result;
       return [
-        { role: "assistant", content: [{ type: "toolCall", id, name: str(row.name) || "tool", arguments: row.args }], ...stamp },
-        { role: "toolResult", toolCallId: id, content: [{ type: "text", text: toolOutput(row.content ?? row.result) }], isError: false, ...stamp },
+        { role: "assistant", content: [{ type: "toolCall", id, name, arguments: row.args }], ...stamp },
+        { role: "toolResult", toolCallId: id, content: [{ type: "text", text: output }], isError: failed, ...stamp },
       ];
     }
     default:
@@ -970,6 +977,7 @@ class HermesLiveChat implements LiveChat {
           toolCallId: str(p.tool_id) || randomUUID(),
           output,
           isError: p.is_error === true || (isObj(p.result) && p.result.is_error === true),
+          ...(str(p.name) === "clarify" ? { toolKind: "ask" } : {}),
           ...(diff ? { facts: { diff } } : {}),
         });
         break;

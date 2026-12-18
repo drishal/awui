@@ -242,11 +242,9 @@ fn result_envelope(text: &str) -> Option<Value> {
     if !text.trim_start().starts_with('{') { return None }
     let parsed: Value = serde_json::from_str(text.trim_start()).ok()?;
     if !parsed.is_object() { return None }
-    let named = parsed.get("output").is_some_and(Value::is_string)
-        || parsed.get("content").is_some()
-        || parsed.get("_multimodal").and_then(Value::as_bool) == Some(true)
-        || parsed.get("text_summary").is_some_and(Value::is_string);
-    named.then_some(parsed)
+    // Skill and plugin records may state success beside their content; keep that success
+    // available to row_messages, independently of the terminal/read unwrapping.
+    Some(parsed)
 }
 
 /// Tool output as Hermes stores it: a string, a `{content: […]}` block list, or JSON.
@@ -305,10 +303,16 @@ fn row_messages(row: &Value) -> Vec<Value> {
         "tool" => {
             let id = if str_of(row.get("tool_call_id")).is_empty() { crate::chats::uuid_v4() } else { str_of(row.get("tool_call_id")) };
             let name = if str_of(row.get("name")).is_empty() { "tool".to_string() } else { str_of(row.get("name")) };
-            let result = tool_output(row.get("content").or_else(|| row.get("result")).unwrap_or(&Value::Null));
+            let raw_result = row.get("content").or_else(|| row.get("result")).unwrap_or(&Value::Null);
+            let result = tool_output(raw_result);
+            let envelope = match raw_result { Value::String(text) => result_envelope(text), object @ Value::Object(_) => Some(object.clone()), _ => None };
+            let failed = envelope.as_ref().is_some_and(|value| value.get("success") == Some(&Value::Bool(false)) || value.get("is_error") == Some(&Value::Bool(true)));
+            let result = if envelope.as_ref().is_some_and(|value| value.get("success") == Some(&Value::Bool(false))) {
+                envelope.as_ref().and_then(|value| value.get("error")).and_then(Value::as_str).filter(|error| !error.is_empty()).map(str::to_string).unwrap_or(result)
+            } else { result };
             vec![
                 with(json!({ "role": "assistant", "content": [{ "type": "toolCall", "id": id, "name": name, "arguments": row.get("args").cloned().unwrap_or(json!({})) }] })),
-                json!({ "role": "toolResult", "toolCallId": id, "content": [{ "type": "text", "text": result }], "isError": false }),
+                json!({ "role": "toolResult", "toolCallId": id, "content": [{ "type": "text", "text": result }], "isError": failed }),
             ]
         }
         _ => Vec::new(),
@@ -2454,6 +2458,11 @@ mod tests {
         assert_eq!(str_of(tool.get("output")), "file.txt");
         assert_eq!(str_of(tool.get("summary")), "README.md");
         assert_eq!(str_of(tool.get("name")), "read");
+
+        let failed = transcript_items(&[json!({"role":"tool","name":"skill_view","tool_call_id":"skill-1","args":{"name":"omh-model-setup"},"content":json!({"success":false,"error":"The skill file is unavailable."}).to_string()})]);
+        let tool = failed.iter().find(|item| item["kind"]=="tool").unwrap();
+        assert_eq!(tool["status"],"error");
+        assert_eq!(tool["output"],"The skill file is unavailable.");
     }
 
     #[test]
