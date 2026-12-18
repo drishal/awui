@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HermesAdapter } from "../../src/server/harness/hermes.js";
 import { tempDir } from "../helpers/app.js";
+import { toolSentence } from "../../src/shared/tool-row.js";
 
 // readTranscript's fast path: a plain session answers from the home's own state.db (about a
 // millisecond) instead of a gateway attach (measured tenths of a second per session). No gateway
@@ -79,6 +80,26 @@ describe("a session read from the home's store", () => {
       status: "done",
       output: "short file",
     });
+  });
+
+  it("names a skill, keeps a failed skill result failed, and words clarify as a question", async () => {
+    const db = new DatabaseSync(path.join(home, "state.db"));
+    db.prepare("INSERT INTO messages (session_id, role, content, tool_name, tool_call_id, tool_calls, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("plain", "assistant", "", null, null, JSON.stringify([
+        { id: "call_skill", type: "function", function: { name: "skill_view", arguments: JSON.stringify({ name: "omh-model-setup", file_path: "references/model-chains.md" }) } },
+        { id: "call_failed", type: "function", function: { name: "skill_view", arguments: JSON.stringify({ name: "omh-model-setup" }) } },
+        { id: "call_clarify", type: "function", function: { name: "clarify", arguments: JSON.stringify({ questions: [{ question: "Which model?", choices: ["A", "B"] }] }) } },
+      ]), 1_700_000_003);
+    const result = db.prepare("INSERT INTO messages (session_id, role, content, tool_name, tool_call_id, timestamp) VALUES (?,'tool',?,?,?,?)");
+    result.run("plain", JSON.stringify({ success: false, error: "The skill file is unavailable." }), "skill_view", "call_failed", 1_700_000_004);
+    result.run("plain", "Step 1 — which model?", "skill_view", "call_skill", 1_700_000_005);
+    result.run("plain", "The user was asked the model to use.", "clarify", "call_clarify", 1_700_000_006);
+    db.close();
+    const rows = (await adapter.readTranscript({ cwd: project, nativeId: "plain" }))?.items.filter((item) => item.kind === "tool") ?? [];
+    expect(rows.find((item) => item.id === "t:call_failed")).toMatchObject({ status: "error", output: "The skill file is unavailable." });
+    expect(rows.find((item) => item.id === "t:call_skill")).toMatchObject({ status: "done", category: "read", summary: "omh-model-setup", paths: ["references/model-chains.md"] });
+    expect(toolSentence(rows.find((item) => item.id === "t:call_skill")!, project).text).toBe("Read omh-model-setup (references/model-chains.md)");
+    expect(toolSentence(rows.find((item) => item.id === "t:call_clarify")!, project).text).toBe("Asked a question");
   });
 
   it("still refuses a session that belongs to another folder", async () => {

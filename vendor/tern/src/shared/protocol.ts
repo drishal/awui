@@ -634,7 +634,7 @@ export type ToolCategory = "read" | "edit" | "write" | "command" | "search" | "w
  * a question), or the MCP server whose tool it is (`mcp:<server>`), which wears a
  * monogram instead of a category's glyph.
  */
-export type ToolKind = ToolCategory | "test" | "plan" | "todo" | "job" | "render" | "ask" | "script" | `mcp:${string}`;
+export type ToolKind = ToolCategory | "test" | "plan" | "todo" | "job" | "render" | "ask" | "script" | "cwd" | `mcp:${string}`;
 
 /**
  * One call a script made from inside itself (Pi's codemode `tools.read(…)`): what it called, on what, and how

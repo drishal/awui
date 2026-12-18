@@ -757,41 +757,6 @@ fn remove_goes_through_a_worker_and_preserves_rows_until_the_queue_event() {
 }
 
 #[test]
-fn send_now_does_one_replace_then_one_stop_and_send() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}",listener.local_addr().unwrap());
-    let queue = awui_api::QueueState { steering: vec![], follow_up: vec!["chosen".into(),"other".into()] };
-    let mut s = fixture_at(&base,"chat",queue);
-    let server = std::thread::spawn(move || {
-        let mut actual = vec![];
-        for _ in 0..2 {
-            let (mut socket,_) = listener.accept().unwrap();
-            let text = request(&mut socket);
-            reply(&mut socket);
-            actual.push(text);
-        }
-        actual
-    });
-    queue_ui::promote(&mut s,false,0);
-    assert!(s.queue_busy);
-    assert_eq!(s.queue.follow_up.len(),2,"no optimistic promotion");
-    let requests = server.join().unwrap();
-    for _ in 0..1000 {
-        if s.receive_queue() { break }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(!s.queue_busy, "both queue responses landed");
-    assert!(requests[0].starts_with("PUT /api/chats/chat/queue "), "{}", requests[0]);
-    assert!(requests[0].ends_with(r#"{"steering":[],"followUp":["other"]}"#));
-    assert!(requests[1].starts_with("POST /api/chats/chat/messages "));
-    assert!(requests[1].ends_with(r#"{"text":"chosen","mode":"stopAndSend"}"#));
-    session::apply(&mut s.session.as_mut().unwrap().value,&serde_json::from_value(serde_json::json!({"type":"queue","queue":{"steering":[],"followUp":["other"]}})).unwrap());
-    s.apply_session();
-    assert_eq!(s.queued.iter().map(|queued| queued.text.as_str()).collect::<Vec<_>>(), ["other"]);
-    assert!(s.turns.is_empty(),"the live stream, not a local promotion, creates the prompt");
-}
-
-#[test]
 fn lost_edit_preserves_the_changed_draft_and_never_writes_another_row() {
     let mut s = fixture("chat",awui_api::QueueState { steering: vec![], follow_up: vec!["first".into(),"second".into()] });
     s.queue_edit = queue_ui::edit(0,&s.queue);
@@ -799,7 +764,7 @@ fn lost_edit_preserves_the_changed_draft_and_never_writes_another_row() {
     s.session.as_mut().unwrap().value["queue"]["followUp"][0] = serde_json::json!("second");
     s.queue.follow_up.remove(0);
     s.apply_session();
-    assert_eq!(s.draft.text,"edited elsewhere");
+    assert_eq!(&s.draft.text,"edited elsewhere");
     assert!(s.queue_edit.is_none());
     assert!(s.working, "the unchanged harness status remains running until its status event");
     assert!(s.turns.is_empty(), "an editor loss never fabricates a transcript turn");

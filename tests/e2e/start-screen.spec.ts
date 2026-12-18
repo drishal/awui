@@ -446,7 +446,8 @@ test("an image pasted or dropped on the start screen's box waits there and goes 
   await signInAndOpen(page);
   await page.keyboard.press("Escape");
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==";
-  const attached = page.getByRole("list", { name: "Attached images" }).getByRole("listitem");
+  const thumbnails = page.getByRole("list", { name: "Attached images" });
+  const attached = thumbnails.getByRole("listitem");
   // As the browser sends a pasted screenshot: a file on the clipboard and no text.
   await page.evaluate((b64) => {
     const data = new DataTransfer();
@@ -462,6 +463,19 @@ test("an image pasted or dropped on the start screen's box waits there and goes 
     for (const type of ["dragover", "drop"]) card.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
   }, png);
   await expect(attached).toHaveCount(2);
+  // Poll the real boxes until the finite spring settles; the focus beam loops indefinitely.
+  const textbox = page.getByRole("textbox", { name: "Message" });
+  const sendButton = page.getByRole("button", { name: "Send", exact: true });
+  await expect.poll(async () => {
+    const thumbnailBox = (await thumbnails.boundingBox())!;
+    const textBox = (await textbox.boundingBox())!;
+    const sendBox = (await sendButton.boundingBox())!;
+    return thumbnailBox.y >= textBox.y + textBox.height && thumbnailBox.y + thumbnailBox.height <= sendBox.y;
+  }).toBe(true);
+  const thumbnailBox = (await thumbnails.boundingBox())!;
+  const cardBox = (await page.locator(".start-screen .composer-card").boundingBox())!;
+  expect(thumbnailBox.x - cardBox.x).toBe(14);
+  expect(cardBox.x + cardBox.width - (thumbnailBox.x + thumbnailBox.width)).toBe(14);
   await expect(page.getByRole("button", { name: "Attach images" })).toBeEnabled();
   // Nothing exists until the send; then both images go with the message.
   await expect(page.getByTestId("user-prompt")).toHaveCount(0);

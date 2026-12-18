@@ -181,20 +181,37 @@ pub(crate) fn card(t: &Theme, key: &str, children: Vec<El>) -> El {
 }
 
 fn group_head(t: &Theme, name: &str, count: Option<usize>) -> El {
-    let mut r = row().w_full().h(34.0).px(14.0).gap(8.0).center_y().child(text(name.to_string()).font(theme::heading()).color(t.text_2));
+    let mut r = row().w_full().h(34.0).px(14.0).gap(8.0).center_y().child(text(name.to_uppercase()).font(theme::meta_strong()).color(t.text_2));
     if let Some(n) = count {
         r = r.child(text(format!("{n}")).font(theme::label()).color(t.muted));
     }
     r
 }
 
-/// One fact: its name in a 92 px column, then the value and whatever acts on it.
-fn fact(t: &Theme, key: &str, name: &str, value: El, last: bool) -> El {
-    let mut r = row().key(key.to_string()).w_full().min_h(44.0).px(14.0).py(6.0).gap(10.0).center_y().child(text(name.to_string()).font(theme::small()).color(t.muted).w(92.0)).child(value);
-    if !last {
-        r = r.child(el().w_full().absolute(0.0, 43.0).h(1.0).fill(t.hairline()));
+/// One fact: its name in an 82 px column, then the value and whatever acts on it.
+/// Every child stays inside its own row. The divider belongs to the sibling facts column,
+/// never to a shorter row's absolute bottom edge.
+fn fact(t: &Theme, key: &str, name: &str, value: El, _last: bool) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .min_h(44.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .center_y()
+        .child(row().key(format!("{key}-label")).w(82.0).h(28.0).center_y().child(text(name.to_string()).font(TextStyle::new(12.0, 400.0).lh(28.0)).color(t.muted).grow(1.0)))
+        .child(row().key(format!("{key}-value")).grow(1.0).min_w(0.0).min_h(28.0).center_y().child(value))
+}
+
+fn facts_card(t: &Theme, facts: Vec<El>) -> El {
+    let count = facts.len();
+    let mut rows = Vec::new();
+    for (index, fact) in facts.into_iter().enumerate() {
+        rows.push(fact);
+        if index + 1 < count { rows.push(hairline(t).key(format!("github-fact-divider-{index}"))); }
     }
-    r
+    card(t, "github-facts", rows)
 }
 
 fn mono(t: &Theme, v: &str) -> El {
@@ -206,7 +223,8 @@ pub(crate) fn chip(_t: &Theme, word: &str, ink: Color) -> El {
 }
 
 pub(crate) fn button(s: &State, key: &str, label: &str, variant: ButtonVariant, on: impl Fn(&mut State) + 'static) -> El {
-    let b = Button::new(label.to_string()).variant(variant).control_size(ControlSize::Small).on_press(on).build(&s.kit).key(key.to_string());
+    // The kit's Small is a 20px compact control. Web's `.btn-small` is 28px here.
+    let b = Button::new(label.to_string()).variant(variant).control_size(ControlSize::Small).on_press(on).build(&s.kit).key(key.to_string()).h(28.0);
     crate::ripple::on(b, key, 8.0, s.theme.text, 0.12)
 }
 
@@ -264,38 +282,40 @@ fn body(s: &State) -> El {
             .child(mono(t, u))
             .child(text(if view.remote_ahead == 0 { "up to date".to_string() } else { format!("{} to push", view.remote_ahead) }).font(theme::label()).color(t.muted))
             .child(el().grow(1.0)),
-        None => row().grow(1.0).child(text("not pushed yet").font(theme::small()).color(t.muted)),
+        None => row().grow(1.0).min_w(0.0).child(text("not pushed yet").font(theme::small()).color(t.muted).wrap().min_w(0.0).shrink()),
     };
     let push_label = if g.busy == Some("push") { "Pushing…" } else if status.upstream.is_some() { "Push" } else { "Push and track" };
-    let upstream = upstream.child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push()));
+    // Web's github-upstream wraps its narrow middle before touching the action on the same row.
+    // The existing fact's fixed label plus its flexible value must add up to the row's content width.
+    let upstream = row().key("upstream-facts").grow(1.0).min_w(0.0).gap(10.0).center_y()
+        .child(upstream)
+        .child(button(s, "github-push", push_label, ButtonVariant::Outline, |s| s.github_push()));
     let mut facts = vec![
         fact(t, "fact-branch", "Branch", mono(t, view.branch.as_deref().unwrap_or("detached HEAD")), false),
         fact(t, "fact-upstream", "Upstream", upstream, view.pr.is_none() && view.checks.is_empty()),
     ];
     if let Some(pr) = &view.pr {
         let ink = if pr.draft { t.muted } else if pr.state.eq_ignore_ascii_case("merged") { t.thinking } else if pr.state.eq_ignore_ascii_case("closed") { t.danger } else { t.ok };
-        let value = row()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(8.0)
-            .center_y()
-            .child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent))
+        let mut value = row().key("pr-facts").grow(1.0).min_w(0.0).gap(8.0).center_y().flex_wrap()
+            .child(row().key("pr-number").h(28.0).center_y().child(text(format!("#{}", pr.number.map_or("?".to_string(), |n| n.to_string()))).font(theme::body_medium_13()).color(t.accent)))
             .child(chip(t, &pr.state.to_lowercase(), ink))
-            .child(text(pr.title.clone()).font(theme::small()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
-        let value = match pr.number.and_then(|n| u32::try_from(n).ok()) {
-            Some(n) if g.tour.is_none() => value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false))),
-            _ => value,
+            .child(el().key("pr-gap").grow(1.0));
+        match pr.number.and_then(|n| u32::try_from(n).ok()) {
+            Some(n) if g.tour.is_none() => { value = value.child(button(s, "github-tour", "Guided PR tour", ButtonVariant::Ghost, move |s| s.github_tour(n, false))); },
+            _ => {},
         };
         facts.push(fact(t, "fact-pr", "Pull request", value, view.checks.is_empty()));
         if !view.checks.is_empty() {
             let failing = view.checks.iter().filter(|c| c.state == CheckState::Fail).count();
-            let value = text(view.summary.clone()).font(theme::small()).color(if failing > 0 { t.danger } else { t.ok });
+            let passed = view.checks.iter().filter(|c| c.state == CheckState::Pass).count();
+            let result = if failing > 0 { format!("{failing} failing") } else { "all passing".to_string() };
+            let value = text(format!("{result} · {passed}/{} passed", view.checks.len())).font(theme::small()).color(if failing > 0 { t.danger } else { t.ok });
             facts.push(fact(t, "fact-checks", "Checks", value, true));
         }
     } else if status.available {
         facts.push(fact(t, "fact-pr", "Pull request", text("none for this branch").font(theme::small()).color(t.muted), true));
     }
-    column = column.child(card(t, "github-facts", facts));
+    column = column.child(facts_card(t, facts));
     if let Some(error) = &g.error {
         column = column.child(text(error.clone()).key("github-error").font(theme::small()).color(t.danger).wrap());
     }
@@ -684,15 +704,33 @@ fn watch_card(s: &State, view: &PrWatchView, failing: usize) -> El {
     card(t, "github-watch", vec![group_head(t, &view.title, None), body])
 }
 
+impl GithubState {
+    pub fn set_view(&mut self, view: GithubView) {
+        if self.title.text.is_empty() && let Some(pr) = &view.pr {
+            self.title = TextEdit::new(if pr.draft { format!("{} — update", pr.title) } else { pr.title.clone() });
+        }
+        self.view = Some(view);
+    }
+}
+
+fn project_remote(s: &State) -> String {
+    let project = s.session.as_ref().and_then(|session| session.value["workspace"]["name"].as_str()).unwrap_or("this project");
+    let Some(url) = s.github.status.as_ref().and_then(|status| status.remote_url.as_deref()) else { return project.to_owned() };
+    let remote = url.split_once("://").map_or(url, |(_, tail)| tail);
+    let host_path = remote.split_once('@').filter(|(user, _)| !user.contains('/')).map_or(remote, |(_, tail)| tail);
+    format!("{project} · {}", host_path.trim_end_matches(".git"))
+}
+
 /// The pane's content at `width` (the slot less its well); `code_ui::frame` wraps it.
 pub fn panel(s: &State, width: f32) -> El {
     let t = &s.theme;
     let head = row()
         .key("pane-head")
         .w_full()
-        .h(52.0)
-        .pl(18.0)
-        .pr(10.0)
+        // The remote's two-line header is taller than the ordinary 44px single-purpose work headers.
+        .h(56.0)
+        .pl(12.0)
+        .pr(12.0)
         .gap(10.0)
         .center_y()
         .child(icon("mark", icons::FORK, 15.0, t.muted))
@@ -702,7 +740,7 @@ pub fn panel(s: &State, width: f32) -> El {
                 .min_w(0.0)
                 .gap(1.0)
                 .child(text("GitHub").font(theme::title()).color(t.text))
-                .child(text(s.github.status.as_ref().and_then(|st| st.remote_url.clone()).unwrap_or_else(|| "this project".into())).font(theme::label()).color(t.muted).truncate()),
+                .child(text(project_remote(s)).font(theme::label()).color(t.muted).truncate()),
         )
         .child(icon_button("github-refresh", icons::REFRESH, "Refresh GitHub status", t.muted, t).on_press(|s: &mut State| s.github_refresh()))
         .child(icon_button("close-github", icons::X, "Close GitHub panel", t.muted, t).on_press(|s: &mut State| s.close_file()));
@@ -739,4 +777,16 @@ mod tests {
         let empty = ChatFacts::of(&serde_json::json!({ "sessionId": "" }));
         assert!(!empty.has_session);
     }
+}
+
+#[test]
+fn current_pr_seeds_an_empty_title_and_preserves_edits() {
+    let mut github = GithubState::default();
+    let (_, mut view) = sample();
+    view.pr.as_mut().unwrap().draft = true;
+    github.set_view(view);
+    assert_eq!(github.title.text, "Port the Rune panes — update");
+    github.title = TextEdit::new("My edit");
+    github.set_view(sample().1);
+    assert_eq!(github.title.text, "My edit");
 }

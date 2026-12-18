@@ -230,7 +230,7 @@ fn run_command(s: &mut State, index: usize) {
             Act::NewRoom => crate::room_ui::new_room(s),
             Act::Dashboard => crate::dashboard_ui::open(s),
             Act::OpenTeam => crate::team_ui::open_sidebar(s),
-            Act::ToggleContext => s.ctx_open = !s.ctx_open,
+            Act::ToggleContext => s.open_context(),
             Act::Usage => s.open_usage(),
             Act::HeaderReset => s.prefs.remove("headerOrder"),
             Act::Settings => s.open_settings(),

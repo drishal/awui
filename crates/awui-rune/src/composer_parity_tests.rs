@@ -56,7 +56,7 @@ fn chat_state() -> State {
     s.player.no_stream = true;
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "parity", serde_json::json!({
         "chatId": "parity", "sessionId": "fake:parity", "harnessId": "fake", "status": "idle", "title": "hello there",
-        "items": [], "pending": [], "capabilities": {}, "config": {},
+        "items": [], "pending": [], "capabilities": {"supportsQueueEdit":true}, "config": {},
         "workspace": { "id": "ws", "path": "/workspace/demo", "name": "demo" }
     })));
     s.apply_session();
@@ -68,6 +68,37 @@ fn chat_runtime(s: State) -> Runtime<State> {
     let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     for _ in 0..3 { rt.frame(0.0); }
     rt
+}
+
+#[test]
+fn panel_status_recap_and_queue_keep_their_genuine_wrapped_text() {
+    let mut s = chat_state();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")));
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.ctx_open = true;
+    s.queued.push(crate::Queued { id: "later".into(), text: "Reconnect the session, preserve the draft and run all of the focused checks".into(), steering: false });
+    let mut rt = chat_runtime(s);
+    for _ in 0..4 { rt.frame(0.0); }
+    assert!(rt.find_by_role("button", "Work recap").is_ok(), "a phone sheet keeps the genuine pending Work recap AND the current Controls");
+    let queue_row = el(&rt, "queued-later-0");
+    assert!(queue_row.rect[3] > 36.0, "the queued row grows for its wrapping text: {:?}", queue_row.rect);
+    let prompt = el(&rt, "queued-later-0__prompt");
+    assert_eq!(prompt.text.as_deref(), Some("Reconnect the session, preserve the draft and run all of the focused checks"));
+    assert!(prompt.rect[1] + prompt.rect[3] <= queue_row.rect[1] + queue_row.rect[3], "the whole prompt stays within its row");
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("edit-later")));
+    rt.update(|s, _| s.queue_hover = Some(0));
+    rt.frame(0.0);
+    let prompt = el(&rt, "queued-later-0__prompt");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("edit-later")), "the queue controls: {:?}", rt.elements().iter().filter(|e| e.role == "button").filter_map(|e| e.label.clone()).collect::<Vec<_>>());
+    let edit = el(&rt, "edit-later");
+    assert_eq!(edit.label.as_deref(), Some("Edit the queued follow-up"));
+    assert_eq!(edit.rect[2], 26.0);
+    assert!(prompt.rect[0] + prompt.rect[2] <= edit.rect[0], "the prompt never covers the edit control: {:?} / {:?}", prompt.rect, edit.rect);
+    assert!(rt.find_by_role("button", "Send now").is_err(), "web has edit/remove, never an extra Send now");
+    // Replacement/edit semantics are exercised by queue_ui tests' loopback write below; this
+    // read-only fixture has no server against which an edit could be saved.
+    let label = el(&rt, "ctx-questions-head").label.expect("the full permissions heading");
+    assert!(label.starts_with("Questions and permissions"));
 }
 
 fn ring_alpha(rt: &Runtime<State>, key: &str) -> Option<f32> {

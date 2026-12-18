@@ -15,6 +15,9 @@ use crate::{State, theme};
 
 /// The stuck bar's one-based ordinal, its selected turn, and a prompt line in the shared wording.
 pub fn sticky(s: &State) -> Option<(usize, String, String)> {
+    // Following the live tail can push a short chat under the header as the dock grows.
+    // Only overlay a reading aid once the reader has left the tail.
+    if crate::FROM_END.with(|end| end.get()) <= 0.0 { return None; }
     let prompts: Vec<&Turn> = s.turns.iter().filter(|turn| !turn.prompt.is_empty()).collect();
     if prompts.is_empty() { return None; }
     sticky_with_layout(s, &|key| rune::memo::window_layout_in("transcript", key))

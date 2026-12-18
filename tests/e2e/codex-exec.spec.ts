@@ -44,6 +44,7 @@ test.beforeAll(async () => {
       FAKE_CODEX_HOLD_START: "1",
       FAKE_CODEX_RELEASE: release,
       FAKE_CODEX_TURN_NOTIFY_DELAY_MS: "250",
+      FAKE_CODEX_MULTI_AGENT_WARNING: "turn",
       AWUI_HERDR: "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -96,6 +97,10 @@ test("a slow first thread accepts a draft, sends when ready, and renders exec as
     await test.info().attach("app-server-frames.jsonl", { body: readFileSync(path.join(base, "frames.jsonl"), "utf8"), contentType: "application/x-ndjson" });
     throw error;
   }
+  const notice = page.getByText("`[features].multi_agent` is deprecated.", { exact: false });
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveCount(1);
+  await expect(notice.locator("..").getByRole("button", { name: "Dismiss notice" })).toBeVisible();
   await page.getByTestId("tool-row").last().getByRole("button").first().click();
   await expect(page.getByText("Calls", { exact: true })).toBeVisible();
   await expect(page.getByRole("listitem", { name: /Ran git status -sb, done/ })).toBeVisible();

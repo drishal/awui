@@ -10,8 +10,6 @@ use awui_api::QueueState;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-pub enum QueueAction { Replace, Promote(String) }
-
 pub struct QueueEdit {
     pub steering: bool,
     pub index: usize,
@@ -76,12 +74,7 @@ pub fn edit(index: usize, queue: &QueueState) -> Option<QueueEdit> {
 
 pub fn remove(s: &mut State, steering: bool, index: usize) {
     let Some((changed, _)) = adjust(&s.queue, steering, index, None) else { return };
-    s.change_queue(changed, QueueAction::Replace);
-}
-
-pub fn promote(s: &mut State, steering: bool, index: usize) {
-    let Some((changed, text)) = adjust(&s.queue, steering, index, None) else { return };
-    s.change_queue(changed, QueueAction::Promote(text));
+    s.change_queue(changed);
 }
 
 pub fn save(s: &mut State) {
@@ -96,7 +89,7 @@ pub fn save(s: &mut State) {
         return;
     };
     let Some((changed, _)) = adjust(&s.queue, steering, at, Some(&draft)) else { return };
-    s.change_queue(changed, QueueAction::Replace);
+    s.change_queue(changed);
 }
 
 pub fn cancel(s: &mut State) {

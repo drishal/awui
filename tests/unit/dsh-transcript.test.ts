@@ -17,6 +17,8 @@ import {
   usageFromEvents,
   type DshEvent,
 } from "../../src/server/harness/dsh-transcript.js";
+import { toolSentence } from "../../src/shared/tool-row.js";
+import type { ToolItem } from "../../src/shared/protocol.js";
 
 const CHECKSUM = { params: { [constants.ZSTD_c_checksumFlag]: 1 } };
 const frame = (text: string) => zstdCompressSync(Buffer.from(text), CHECKSUM);
@@ -185,6 +187,43 @@ describe("DSH's session events", () => {
     );
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "tool", name: "bash", category: "command", summary: "ls", status: "error", output: "a\nb" });
+  });
+});
+
+describe("DSH's durable replay", () => {
+  it("joins a repeated result to its invocation instead of creating another answered call", () => {
+    const call = { type: "tool/call", seq: 2, time: 11, data: { callId: "skill-1", name: "skill", arguments: { name: "dsh-doc" } } };
+    const result = { type: "tool/result", seq: 3, time: 12, data: { message: { toolCallId: "skill-1", content: '<skill_content name="dsh-doc">\nInstructions\n</skill_content>', isError: false } } };
+    const invocation = { type: "assistant/message", seq: 4, time: 13, data: { turn: 1, step: 1, message: { id: "message-1", content: [{ type: "tool-call", id: "skill-1", name: "skill", arguments: { name: "dsh-doc" } }] } } };
+    for (const recorded of [[call, result, invocation, result], [call, invocation, result, invocation], [call, result, result, invocation]]) {
+      const tools = itemsFromEvents(events(...recorded));
+      expect(tools).toHaveLength(1);
+      expect(tools[0]).toMatchObject({ kind: "tool", name: "skill", status: "done", category: "read", summary: "dsh-doc" });
+      expect(toolSentence(tools[0] as ToolItem, "/work").text).toBe("Loaded skill dsh-doc");
+    }
+  });
+
+  it("reconciles a repeated result to its invocation when the call arrives before it", () => {
+    const rows = itemsFromEvents(events(
+      { type: "tool/call", seq: 2, time: 10, data: { callId: "skill-1", name: "skill", arguments: { name: "dsh-doc" } } },
+      { type: "tool/result", seq: 3, time: 12, data: { message: { toolCallId: "skill-1", content: '<skill_content name="dsh-doc">\nInstructions\n</skill_content>', isError: false } } },
+    ));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: "skill", category: "read", summary: "dsh-doc", status: "done", output: expect.stringContaining("Instructions") });
+  });
+
+  it("words the working-directory query, not the internal dispatch name", () => {
+    const rows = itemsFromEvents(events(
+      { type: "tool/call", seq: 1, time: 1, data: { callId: "cwd-1", name: "working_directory", arguments: "{}" } },
+      { type: "tool/result", seq: 2, time: 2, data: { message: { toolCallId: "cwd-1", content: [{ type: "text", text: "/home/user/proj" }], isError: false } } },
+    ));
+    expect(rows[0]).toMatchObject({ toolKind: "cwd", status: "done", output: "/home/user/proj" });
+    expect(toolSentence(rows[0] as ToolItem, "/work").text).toBe("Checked the working directory");
+  });
+
+  it("keeps a result whose invocation is missing as document text, even when a path is present", () => {
+    const result = itemsFromEvents(events({ type: "tool/result", seq: 2, time: 12, data: { message: { toolCallId: "cut-1", content: [{ type: "text", text: "<path>src/example.ts</path>\n```readme\nInstructions\n```" }], isError: false } } }));
+    expect(result).toEqual([{ kind: "assistant", id: "a1", text: "````text\n<path>src/example.ts</path>\n```readme\nInstructions\n```\n````", thinking: "", streaming: false, at: 12 }]);
   });
 });
 

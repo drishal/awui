@@ -7,6 +7,41 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const MAIN_MIN: f64 = 360.0;
+/// The shared inner-edge gap: the same 12px scale constant as the web's DOCK_GAP.
+pub const DOCK_GAP: f64 = 12.0;
+/// Chat-beside eligibility is unchanged at 1180px, independent of Context's phone breakpoint.
+pub const SPLIT_MIN: f64 = 1180.0;
+
+/// Closed, transient float, or dock. The phone sheet is deliberately separate presentation state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContextMode { Closed, Floating, Pinned }
+
+/// Resolved presentation after width validation. A pin with work open is suspended, not deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContextPresentation { Sheet, Closed, Floating, Pinned }
+
+/// Resolve Context against logical width and the actual free split row.
+pub fn context_presentation(mode: ContextMode, viewport: f64, available: f64, work_open: bool) -> ContextPresentation {
+    if viewport < 820.0 { return ContextPresentation::Sheet; }
+    if mode == ContextMode::Pinned && work_open { return ContextPresentation::Closed; }
+    if mode == ContextMode::Pinned && (viewport < SPLIT_MIN || available < MAIN_MIN + 220.0 + DOCK_GAP * 3.0) { return ContextPresentation::Floating; }
+    match mode { ContextMode::Closed => ContextPresentation::Closed, ContextMode::Floating => ContextPresentation::Floating, ContextMode::Pinned => ContextPresentation::Pinned }
+}
+
+/// A pinned dock needs 360px of main, its 220px minimum and three boundaries, at 1180px or above.
+pub fn pin_enabled(viewport: f64, available: f64, work_open: bool) -> bool {
+    viewport >= SPLIT_MIN && !work_open && available >= MAIN_MIN + 220.0 + DOCK_GAP * 3.0
+}
+
+/// Context's normal dock width is a 20vw clamp, not the float's fixed 320px overlay.
+pub fn context_dock_width(viewport: f64) -> f64 { (viewport * 0.20).clamp(240.0, 280.0) }
+
+/// Whether an idle wide layout keeps the 40px shortcut allocation behind a float.
+pub fn context_rail_visible(mode: ContextMode, viewport: f64, work_open: bool) -> bool {
+    viewport >= SPLIT_MIN && !work_open && mode == ContextMode::Floating
+}
 const PANE_MIN: [(&str, f64); 5] = [("side", 320.0), ("terminal", 320.0), ("github", 340.0), ("document", 300.0), ("context", 220.0)];
 
 /// Which panes the layout recognizes, in the same order the browser stores them.
@@ -63,6 +98,23 @@ pub fn read_pane_widths(raw: &serde_json::Value) -> BTreeMap<String, f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn context_boundaries_suspend_and_demote_without_a_surprise_repin() {
+        assert_eq!(context_presentation(ContextMode::Floating, 819.0, 1080.0, false), ContextPresentation::Sheet);
+        assert_eq!(context_presentation(ContextMode::Floating, 820.0, 800.0, false), ContextPresentation::Floating);
+        assert_eq!(context_presentation(ContextMode::Floating, 1080.0, 1080.0, false), ContextPresentation::Floating);
+        assert_eq!(context_presentation(ContextMode::Pinned, 1179.0, 1080.0, false), ContextPresentation::Floating);
+        assert_eq!(context_presentation(ContextMode::Pinned, 1180.0, 800.0, false), ContextPresentation::Pinned);
+        assert_eq!(context_presentation(ContextMode::Pinned, 1280.0, 680.0, false), ContextPresentation::Pinned);
+        assert_eq!(context_presentation(ContextMode::Pinned, 1280.0, 680.0, true), ContextPresentation::Floating);
+        assert!(pin_enabled(1280.0, 616.0, false));
+        assert!(!pin_enabled(1280.0, 615.0, false));
+        assert_eq!(context_dock_width(1280.0), 256.0);
+        assert!(context_rail_visible(ContextMode::Floating, 1180.0, false));
+        assert!(!context_rail_visible(ContextMode::Floating, 1080.0, false));
+        assert!(!context_rail_visible(ContextMode::Floating, 1280.0, true));
+    }
 
     #[test]
     fn a_pane_takes_the_main_chats_room_without_crossing_its_own_min() {

@@ -7,6 +7,7 @@ import { openChat, signInAndOpen } from "./helpers.js";
 const width = (locator: Locator) => locator.evaluate((el) => (el as HTMLElement).offsetWidth);
 
 async function drag(page: Page, handle: Locator, dx: number) {
+  await expect(handle).toBeVisible();
   const box = await handle.boundingBox();
   if (!box) throw new Error("no handle");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -26,9 +27,13 @@ test("a pane beside the chat drags, steps by key, resets, and keeps its width", 
   await expect(reader).toBeVisible();
   const handle = reader.getByRole("separator", { name: "Resize the document", exact: true });
   // Wait out the pane's arrival before measuring.
+  await expect(reader).toBeVisible();
   await expect.poll(() => reader.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await expect.poll(async () => Math.round((await reader.boundingBox())?.width ?? 0)).toBeGreaterThan(300);
   const start = await width(reader);
   const mainStart = await width(main);
+  // offsetWidth is the ResizeObserver's face width (never a sprung bounding box); read it before pointer capture.
+  await expect(handle).toHaveAttribute("aria-valuenow", String(start));
 
   // The handle is on the pane's left edge: dragging it left widens the pane and the chat gives up the same room.
   await drag(page, handle, -150);
@@ -86,13 +91,118 @@ test("the GitHub panel is a resizable pane beside the chat, not a dialog", async
   await expect(pane).toHaveCount(0);
 });
 
+test("every work pane is inset in one rounded face with a fixed head and a scrolling body", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await openChat(page);
+  for (const [button, region, closeName] of [["GitHub and pull requests", /^GitHub for /, "Close GitHub panel"]] as const) {
+    await page.getByRole("button", { name: button, exact: true }).click();
+    const pane = page.getByRole("region", { name: region });
+    await expect(pane).toBeVisible();
+    await expect.poll(() => pane.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+    await page.getByRole("button", { name: "Refresh GitHub status", exact: true }).waitFor({ state: "visible" });
+    const dimensions = await pane.locator("xpath=..").evaluate((face) => {
+      const target = face.querySelector("header") as HTMLElement;
+      const slot = face.parentElement as HTMLElement;
+      const work = (slot.closest(".context-work") as HTMLElement).getBoundingClientRect();
+      const outer = slot.getBoundingClientRect();
+      const inner = face.getBoundingClientRect();
+      const head = target;
+      const controls = [...head.querySelectorAll<HTMLElement>("button")].map((button) => button.getBoundingClientRect().height);
+      const style = getComputedStyle(face);
+      const main = (slot.parentElement?.querySelector("[data-pane=main]") as HTMLElement).getBoundingClientRect();
+      return { work, main, outer, inner, head: head.getBoundingClientRect(), controls, radius: style.borderTopLeftRadius, pad: style.padding };
+    });
+    expect(dimensions.outer.x - dimensions.main.right).toBeCloseTo(12, -1);
+    expect(dimensions.outer.y - dimensions.work.y).toBe(12);
+    // Measure the stationary rail rather than a departing float, which owns no reserved column.
+    await expect(page.locator(".context-panel.is-expanded.is-floating.is-pane-out")).toHaveCount(0);
+    const reserved = await page.locator(".context-panel.is-collapsed").boundingBox();
+    // .work-pane-face is flush with the sized slot. Exactly 12px inset lives within it; shadow needs the outside gap.
+    expect(dimensions.inner.x - dimensions.outer.x).toBe(0);
+    expect(dimensions.work.bottom - dimensions.outer.bottom).toBeCloseTo(12, 1);
+    expect(reserved?.x ?? 0).toBeGreaterThan(dimensions.outer.x);
+    expect(Math.round((reserved?.x ?? 0) - dimensions.outer.right)).toBe(12);
+    expect(dimensions.inner.x).toBe(dimensions.outer.x);
+    expect(dimensions.radius).toBe("16px");
+    expect(dimensions.head.height).toBeGreaterThanOrEqual(57);
+    expect(dimensions.controls.every((height) => height === 32)).toBe(true);
+    expect(dimensions.pad).toBe("12px");
+    if (button === "GitHub and pull requests") {
+      // Terminal and GitHub share one workspace slot, not one work family's remount.
+      await pane.getByRole("button", { name: "Close GitHub panel", exact: true }).click();
+      await expect(pane).toHaveCount(0);
+      await page.getByRole("button", { name: "Terminal", exact: true }).click();
+      await expect(pane).toHaveCount(0);
+    } else {
+      await pane.getByRole("button", { name: closeName, exact: true }).click();
+    }
+  }
+});
+
+test.describe("a work phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+test("a work pane keeps its own controls and full-width presentation on a phone", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  // Project tools fold into ⋯ on touch screens; their menu stays outside the clipped face.
+  await page.getByRole("button", { name: "Chat actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "GitHub and pull requests", exact: true }).click();
+  const pane = page.getByRole("region", { name: /^GitHub for / });
+  await expect(pane).toBeVisible();
+  await expect.poll(async () => (await pane.boundingBox())?.x ?? -1).toBe(0);
+  const box = await pane.boundingBox();
+  expect(Math.round(box?.width ?? 0)).toBe(390);
+  expect(Math.abs(box?.x ?? 0)).toBeLessThan(1);
+  await pane.getByRole("button", { name: "Close GitHub panel", exact: true }).click();
+  await expect(pane).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+});
+});
+
+test("the newest work pane wins when three minima cannot share the available row", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await openChat(page);
+  await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
+  await page.getByRole("button", { name: "Read a project document", exact: true }).click();
+  await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
+  const terminal = page.getByRole("button", { name: "Terminal", exact: true });
+  await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
+  // Deliberately replace that work in its own slot with Terminal; do not toggle it twice.
+  await terminal.click();
+  await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
+  await page.setViewportSize({ width: 1100, height: 900 });
+  // At 1056px actual split width two minima and their 36px gutters fit. They share the row.
+  await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Chat beside" })).toHaveCount(0);
+  const terminalPane = page.getByRole("region", { name: /^Terminal for / });
+  await expect(terminalPane).toBeVisible();
+  // Actually close terminal at 1100. GitHub uses that same slot; opening it afterwards is explicit.
+  await terminalPane.getByRole("button", { name: "Close terminal", exact: true }).click();
+  await page.getByRole("button", { name: "GitHub and pull requests", exact: true }).click();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  const document = page.getByRole("region", { name: "Project document" });
+  await expect(document).toBeVisible();
+  await document.getByRole("button", { name: "Close document", exact: true }).click();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  // Below 1180 the old side chat closes. At 1600 activate it, then the pane doesn't evict Terminal or the reader.
+  await page.getByRole("button", { name: "Open a chat beside", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Chat beside" })).toBeVisible();
+  // Open the terminal only when no work currently shows: at this point the earlier one did close.
+  // Its existing PTY remains: no test double-toggle opens/closes Terminal while restoring width.
+  await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project document" })).toBeVisible();
+});
+
 test("the Active work detail resizes from its inner edge", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await signInAndOpen(page);
   await openChat(page);
-  const panel = page.getByRole("complementary", { name: "Chat context" });
-  const expand = panel.getByRole("button", { name: "Expand context panel", exact: true });
-  if (await expand.count()) await expand.click();
+  const panel = page.locator(".context-panel.is-expanded");
+  if (await page.getByRole("button", { name: "Pin chat context", exact: true }).count()) await page.getByRole("button", { name: "Pin chat context", exact: true }).click();
   const handle = panel.getByRole("separator", { name: "Resize the context panel", exact: true });
   await expect(handle).toBeVisible();
   await expect.poll(async () => (await panel.evaluate((el) => el.getAnimations().length)) === 0 && (await width(panel))).toBeGreaterThan(200);
@@ -101,8 +211,8 @@ test("the Active work detail resizes from its inner edge", async ({ page }) => {
   const before = await width(panel);
   await drag(page, handle, -100);
   await expect.poll(() => width(panel)).toBeGreaterThan(before + 90);
-  // Folded, it is the 40px rail again and has nothing to drag.
-  await panel.getByRole("button", { name: "Collapse context panel", exact: true }).click();
+  // Unpinned, the Context floats and has no separator; Close removes that frame from input.
+  await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(handle).toHaveCount(0);
-  await expect.poll(() => width(panel)).toBe(40);
+  await expect.poll(() => page.locator(".context-panel.is-collapsed").evaluate((el) => (el as HTMLElement).offsetWidth)).toBe(40);
 });

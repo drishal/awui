@@ -64,6 +64,46 @@ fn sync(rt: &mut Runtime<State>) {
 }
 
 #[test]
+fn phone_context_is_a_bottom_sheet_and_pinned_context_keeps_the_full_frame() {
+    let mut s = state_with(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")));
+    s.ctx_pinned = true;
+    let mut rt = panel(s);
+    let floating_elements = rt.elements();
+    let dock = by_key(&floating_elements, "context-dock");
+    assert_eq!(dock.rect[1], crate::ui::HEADER_H + crate::ui::TAB_H + 12.0);
+    assert_eq!(dock.rect[3], 1000.0 - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0, "a dock stays full height below chat tabs");
+    let head = by_key(&floating_elements, "ctx-questions-head");
+    assert_eq!(head.rect[3], 30.0, "web has one 13px heading line with 6px padding and a 1px rule: {:?}", head.rect);
+    let title = floating_elements.iter().find(|e| e.text.as_deref() == Some("Questions and permissions")).expect("the section title");
+    assert!(title.rect[2] > 164.0, "no fixed title width cap forces a second line: {:?}", title.rect);
+    assert!((title.rect[3] - 19.0).abs() < 0.01, "one Rune line matches web's 19.5px title box to baseline: {:?}", title.rect);
+    assert!(title.rect[0] >= head.rect[0] + 8.0, "the heading keeps the card inset");
+    rt.set_viewport((390.0, 844.0), 1.0);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let phone_layout_elements = rt.elements();
+    let sheet = by_key(&phone_layout_elements, "context-sheet-panel");
+    let bottom = sheet.rect[1] + sheet.rect[3];
+    assert_eq!(bottom, 844.0, "phone keeps the web's bottom-anchored sheet rather than a full-height cover: {:?}", sheet.rect);
+    assert!(sheet.rect[3] < 844.0 * 0.92, "its own content determines height within the 92dvh cap");
+    assert!(drawn(&phone_layout_elements, "context-sheet-handle"), "phone has web's drag handle");
+    assert!(drawn(&phone_layout_elements, "collapse-context"), "phone has web's Close control");
+    let grip = by_key(&phone_layout_elements, "context-sheet-grip").rect;
+    let x = grip[0] + grip[2] / 2.0;
+    let y = grip[1] + grip[3] / 2.0;
+    rt.touch(9, rune::TouchPhase::Started, x, y, 0.0);
+    rt.touch(9, rune::TouchPhase::Moved, x, y + 20.0, 0.033);
+    rt.touch(9, rune::TouchPhase::Ended, x, y + 20.0, 0.066);
+    rt.frame(0.067);
+    assert!(rt.state.ctx_open, "a short swipe leaves the sheet open");
+    rt.touch(10, rune::TouchPhase::Started, x, y, 0.1);
+    rt.touch(10, rune::TouchPhase::Moved, x, y + 130.0, 0.133);
+    rt.touch(10, rune::TouchPhase::Ended, x, y + 130.0, 0.166);
+    rt.frame(0.167);
+    assert!(!rt.state.ctx_open, "the grip closes only past web's 90px threshold");
+}
+
+#[test]
 fn agents_start_folded_and_a_saved_fold_opens_them() {
     let rt = panel(state_with(&agent_record("done")));
     assert!(drawn(&rt.elements(), "ctx-agents-head"), "the agents card stands");

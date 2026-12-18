@@ -465,9 +465,9 @@ pub fn mono_small_plain() -> TextStyle {
 pub fn monogram() -> TextStyle {
     TextStyle::new(9.0, 700.0).lh(12.0)
 }
-/// A request's question (16 at the semibold weight).
+/// A request's question: the web's `.approval-headline`, 15 at the semibold weight on a 1.35 line.
 pub fn request_title() -> TextStyle {
-    TextStyle::new(16.0, 600.0).lh(22.0)
+    TextStyle::new(15.0, 600.0).lh(20.25)
 }
 
 #[cfg(test)]

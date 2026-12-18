@@ -17,6 +17,7 @@ interface Props {
 
 function scopeOf(handle: HTMLElement): { pane: HTMLElement; scope: HTMLElement; main: HTMLElement | null } | null {
   const pane = handle.parentElement;
+  if (pane?.classList.contains("side-pane")) return { pane: pane.parentElement!, scope: handle.closest<HTMLElement>(".context-work")!, main: handle.closest<HTMLElement>(".context-work")!.querySelector<HTMLElement>('[data-pane="main"]') };
   const scope = handle.closest<HTMLElement>(".context-work");
   if (!pane || !scope) return null;
   return { pane, scope, main: scope.querySelector<HTMLElement>('[data-pane="main"]') };
@@ -31,8 +32,10 @@ export function PaneResizer({ kind, label, width, onCommit }: Props) {
   useEffect(() => {
     const pane = handle.current?.parentElement;
     if (!pane) return;
-    // offsetWidth, never a bounding box: the pane's arrival slides it with a transform that is not its width.
-    const observer = new ResizeObserver(() => setDrawn(pane.offsetWidth));
+    // offsetWidth, never a bounding box: a running spring includes translation in that box. The inner dock's
+    // padding belongs to the outer slot, so subtract its settled margins to get the actual border-box face.
+    const measure = () => setDrawn(pane.offsetWidth);
+    const observer = new ResizeObserver(measure);
     observer.observe(pane);
     return () => observer.disconnect();
   }, []);
@@ -41,6 +44,8 @@ export function PaneResizer({ kind, label, width, onCommit }: Props) {
   const bounds = () => {
     const at = handle.current ? scopeOf(handle.current) : null;
     if (!at) return null;
+    // The outer slot still owns the same width as the old pane. Its 12px of air is excluded from the flex-basis,
+    // not from the dragging calculation; offsetWidth avoids a transform still releasing on mouseup.
     return { ...at, width: at.pane.offsetWidth, bounds: paneBounds(kind, at.pane.offsetWidth, at.main?.offsetWidth ?? 0) };
   };
   const end = (event: React.PointerEvent<HTMLDivElement>) => {

@@ -53,18 +53,18 @@ impl Tool {
         let id = js_string(call.get("id"));
         let name = call.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
         let raw_args = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let meaningful = tool_summary(&raw_args, call.get("name").and_then(Value::as_str).unwrap_or("tool"));
+        let meaningful = tool_summary(&raw_args, &name);
         let summary = if meaningful.is_empty() { summary_from_raw(call) } else { meaningful };
         let category = crate::tool_kind::tool_category(&name).as_str();
         let edit = (category == "edit" && !crate::chats::tool_paths(&raw_args).is_empty()) || crate::tool_kind::is_render_call(&name, Some(&raw_args));
         let paths = crate::chats::tool_paths(&raw_args);
         let diff = if edit && !paths.is_empty() { crate::tool_diff::args_diff(&raw_args) } else { None };
         Self {
-            id, name: name.clone(), args: stringify_args(&raw_args, edit, name == "codemode"), summary, paths,
+            id, name: name.clone(), args: stringify_args(&raw_args, edit, matches!(name.as_str(),"codemode"|"eval")), summary, paths,
             subagents: (category == "agent").then(|| crate::subagents::runs_from_args(&raw_args)).flatten(),
             plan: crate::tool_kind::plan_from_args(&name, Some(&raw_args)), raw_args, status: "running", output: String::new(), truncated: false,
             category, at, ended_at: None, diff, diff_stat: None, jobs: Vec::new(), images: Vec::new(), render: None,
-            script: (name == "codemode").then(|| json!({"calls":[]})), exit_code: None,
+            script: matches!(name.as_str(),"codemode"|"eval").then(|| json!({"calls":[]})), exit_code: None,
         }
     }
 
@@ -208,7 +208,7 @@ impl History {
         let Some(index) = self.tools.get(&result.call_id).copied() else { return };
         let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
         let (output, truncated) = bound_text(result.output, MAX_TOOL_OUTPUT_CHARS);
-        tool.output = if tool.name == "codemode" { bound_text(script_output(&output), MAX_TOOL_OUTPUT_CHARS).0 } else { output };
+        tool.output = if matches!(tool.name.as_str(),"codemode"|"eval") { bound_text(script_output(&output), MAX_TOOL_OUTPUT_CHARS).0 } else { output };
         tool.truncated = truncated;
         tool.status = if result.is_error { "error" } else { "done" };
         tool.ended_at = result.at;
@@ -220,9 +220,17 @@ impl History {
         let Some(details) = result.details else { tool.set_diff(); return };
         if tool.category == "command" { tool.exit_code = details.get("exit").and_then(Value::as_i64); }
         if matches!(tool.category, "edit" | "write") {
-            if let Some(diff) = crate::tool_diff::details_diff(&details) { tool.diff = Some(diff); }
+            if let Some(diff) = crate::tool_diff::details_diff(&details).or_else(|| crate::tool_diff::result_diff(&details, &tool.output)) { tool.diff = Some(diff); }
             if tool.diff.is_none() {
                 if let Some((added, removed)) = output_diff_stat(&tool.output) { tool.diff_stat = Some((added, removed)); }
+            }
+        }
+        // The batch its numbered patch reports has the changed file in the snapshot.
+        if let Some(snapshot) = details.get("snapshotId").and_then(Value::as_str) {
+            if snapshot.len() < 1024 && snapshot.split('|').count() > 2 {
+                if let Some(path) = snapshot.split('|').nth(1).filter(|path| !path.is_empty()) {
+                    if !tool.paths.iter().any(|old| old == path) { tool.paths.push(path.to_string()); }
+                }
             }
         }
         tool.set_diff();
@@ -242,12 +250,13 @@ impl History {
             self.report_jobs(&reports);
         }
         let Some(Item::Tool(tool)) = self.items.get_mut(index).and_then(Option::as_mut) else { return };
-        if tool.name == "codemode" {
-            let calls = result.nested.as_ref().and_then(|nested| nested.get("calls")).or_else(|| details.get("calls"));
-            if let Some(calls) = calls {
-                tool.script = Some(script_info(calls));
-                if let Some(script) = &mut tool.script { settle_script(script); }
-            }
+        if matches!(tool.name.as_str(),"codemode"|"eval") {
+            let mut record = details.clone();
+            if tool.name == "eval" { record["calls"] = crate::codemode::omp_changes(Some(&record))["calls"].clone(); }
+            if let Some(nested) = result.nested { record["nestedCalls"] = nested; }
+            let previous = tool.script.clone().unwrap_or_else(||json!({"calls":[]}));
+            tool.script = Some(crate::codemode::merge(&previous,Some(&record)));
+            if let Some(script) = &mut tool.script { crate::codemode::settle(script); }
         }
     }
 
@@ -486,9 +495,9 @@ fn cut_utf16(text: &str, max: usize) -> String {
 }
 
 /// One-line description matching agent-events.ts: meaningful arguments first, never raw JSON alone.
-pub fn tool_summary(args: &Value, _name: &str) -> String {
+pub fn tool_summary(args: &Value, name: &str) -> String {
     if let Value::String(text) = args { return one_line(text); }
-    if _name.to_ascii_lowercase().contains("todo")
+    if name.to_ascii_lowercase().contains("todo")
         && let Some(action) = args.get("action").and_then(Value::as_str)
         && matches!(action, "create" | "update" | "list" | "get" | "delete" | "clear")
     {
@@ -546,6 +555,9 @@ pub fn tool_summary(args: &Value, _name: &str) -> String {
         let place = paths.iter().find(|path| !matches!(path.as_str(), "." | "./"));
         return one_line(&place.map_or_else(|| text.to_string(), |place| format!("{text} in {place}")));
     }
+    if matches!(name, "skill" | "load_skill" | "skill_view") {
+        if let Some(skill) = args.get("name").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(skill); }
+    }
     if !paths.is_empty() { return if paths.len() == 1 { paths[0].clone() } else { format!("{} +{}", paths[0], paths.len() - 1) }; }
     for key in ["url", "prompt", "description", "title"] { if let Some(text) = args.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()) { return one_line(text); } }
     summary_fields(args)
@@ -591,28 +603,6 @@ pub(crate) fn script_output(text: &str) -> String {
     let Some(rest) = rest.trim_start_matches([' ', '\t', '\r']).strip_prefix('\n') else { return text.to_string() };
     let rest = rest.strip_prefix("Wall time ").and_then(|rest| rest.split_once('\n').map(|(_, rest)| rest)).unwrap_or(rest);
     rest.strip_prefix("Output:").unwrap_or(rest).trim_start_matches([' ', '\t']).trim_start_matches('\n').to_string()
-}
-
-fn settle_script(info: &mut Value) {
-    if let Some(calls) = info.get_mut("calls").and_then(Value::as_array_mut) {
-        for call in calls { if call.get("status").and_then(Value::as_str) == Some("running") { call["status"] = json!("stopped"); } }
-    }
-}
-
-fn script_info(calls: &Value) -> Value {
-    let mut out = Vec::new();
-    for row in calls.as_array().into_iter().flatten().take(64) {
-        let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
-        let Some(name) = row.get("name").and_then(Value::as_str) else { continue };
-        let args = row.get("arguments").or_else(|| row.get("args").filter(|_| row.get("arguments").is_none())).cloned().unwrap_or(json!({}));
-        let args = match args { Value::String(text) => serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)), other => other };
-        let mut call = json!({"id":id,"name":name,"args":cut_utf16(&args.to_string(),1000),"category":crate::tool_kind::tool_category(name).as_str(),"summary":crate::chats::tool_summary(&args),"paths":crate::chats::tool_paths(&args),
-            "status":match row.get("status").and_then(Value::as_str).unwrap_or("") { "ok" | "done" => "done", "running" => "running", "error" => "error", _ => "stopped" }});
-        if let Some(duration) = row.get("durationMs").and_then(Value::as_f64) { call["durationMs"] = json!(duration.round()); }
-        if let Some(error) = row.get("error").and_then(Value::as_str) { call["error"] = json!(cut_utf16(error,500)); }
-        out.push(call);
-    }
-    json!({"calls":out,"dropped":calls.as_array().map_or(0, |calls| calls.len().saturating_sub(64))})
 }
 
 fn render_reference(details: &Value) -> Option<Value> {
@@ -731,5 +721,19 @@ mod tests {
         let items = messages_items(&messages);
         let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().expect("every row has an id")).collect();
         assert_eq!(ids, ["hu0", "ha1", "t:c1", "ha2"], "ids in creation order: {ids:?}");
+    }
+
+    #[test]
+    fn hashline_insert_names_its_file_and_diffs_its_patch() {
+        let items = messages_items(&[
+            json!({"role":"assistant","content":[{"type":"toolCall","id":"ins1","name":"insert","arguments":{"anchor":"a1b2c3","direction":"after","text":"Added line"}}]}),
+            json!({"role":"toolResult","toolCallId":"ins1","content":[{"type":"text","text":"Added (+1 -0)"}],"details":{"snapshotId":"v2|/tmp/proj/src/readme.md|7|10|11|30","patch":" 1 unchanged\n+2 Added line","batch":{"batched":true}}}),
+        ]);
+        assert_eq!(items.len(),1);
+        let tool = &items[0];
+        assert_eq!(tool["category"],"edit");
+        assert_eq!(tool["paths"],json!(["/tmp/proj/src/readme.md"]));
+        assert_eq!(tool["diffStat"],json!({"added":1,"removed":0}));
+        assert_eq!(tool["diff"]["lines"][1]["text"],"Added line");
     }
 }

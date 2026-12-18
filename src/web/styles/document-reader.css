@@ -1,6 +1,7 @@
 /* Read-only project document beside the transcript, a pane of the chat's row (side-pane.css sizes it); an outline
    is present only where the document actually has headings. */
-.context-work.has-document > .context-panel { display: none; }
+/* Only the rail gives its place to a document. The explicit float can still open above any workspace. */
+.context-work.has-document > .context-panel.is-collapsed { display: none; }
 .document-reader {
   display: flex;
   min-width: 0;
@@ -8,7 +9,6 @@
   flex-direction: column;
   position: relative;
   background: var(--surface);
-  border-left: 1px solid var(--hairline);
   color: var(--text);
 }
 .document-head {
@@ -115,6 +115,8 @@
 }
 .document-meta > :first-child { min-width: 0; }
 .document-body { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+/* Only the document body scrolls. The outline and content clip horizontally; nested blocks keep 12px insets. */
+.document-body > * { min-width: 0; }
 .document-outline {
   flex: 0 0 142px;
   min-width: 0;
@@ -220,8 +222,8 @@
   .document-content { padding-inline: 20px; }
 }
 @media (max-width: 819px) {
-  .chat-split.has-document-panel > :not(.document-reader) { display: none; }
-  .chat-split > .document-reader { flex: 1 1 auto; min-width: 0; border-left: 0; }
+  .chat-split.has-document-panel > :not(.document-pane-slot) { display: none; }
+  .chat-split > .document-pane-slot { flex: 1 1 auto; min-width: 0; }
   .document-head { min-height: 44px; }
   .document-content { padding: 20px; }
   .document-outline { display: block; flex-basis: 130px; padding-inline: 7px; }

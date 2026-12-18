@@ -68,6 +68,32 @@ const toolItem = (chat: Chat) => {
 };
 
 describe("the codex adapter (scripted app-server)", () => {
+  it("shows Codex 0.174's config deprecation once on a live or resumed chat and reports it to doctor", async () => {
+    adapter = new CodexAdapter({ command: script, home, env: {
+      ...process.env, CODEX_HOME: codexHome, FAKE_CODEX_HOME: codexHome, FAKE_CODEX_STATE: state,
+      FAKE_CODEX_MULTI_AGENT_WARNING: "startup",
+    } });
+    expect(await adapter.discover()).toMatchObject({
+      version: "0.174.0", warnings: [expect.stringContaining("[features].multi_agent_v2 = true")],
+    });
+    const first = await openChat();
+    const nativeId = first.live.nativeId ?? "";
+    const expectNotice = (chat: Chat) => {
+      expect(chat.snapshot().items.filter((i) => i.kind === "notice")).toEqual([
+        expect.objectContaining({ level: "info", ambient: true, text: expect.stringContaining("multi_agent` is deprecated") }),
+      ]);
+    };
+    await first.chat.send("hello there", "normal");
+    await until(() => first.chat.status === "idle" && answered(first.chat, "Fake reply: hello there"));
+    expectNotice(first.chat);
+    await first.live.dispose();
+
+    const resumed = await openChat(nativeId);
+    await resumed.chat.send("hello again", "normal");
+    await until(() => resumed.chat.status === "idle" && answered(resumed.chat, "Fake reply: hello again"));
+    expectNotice(resumed.chat);
+  });
+
   it("discovers the installed CLI, and reports a missing one with the reason to install it", async () => {
     const discovery = await adapter.discover();
     expect(discovery).toMatchObject({ available: true, version: "0.167.0", warnings: [], overrides: { CODEX_HOME: "set" } });
