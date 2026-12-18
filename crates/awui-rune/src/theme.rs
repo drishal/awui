@@ -328,6 +328,12 @@ impl Theme {
         self.text.alpha(0.10)
     }
 
+    /// An open header pane's icon (`header.css` `.chat-header .icon-btn.is-on`): `--text` at 12 %.
+    /// Unlike `--active`, this is the header's own neutral fill, not the ordinary selection wash.
+    pub fn header_tool_on(&self) -> Color {
+        self.text.alpha(0.12)
+    }
+
     /// An in-page card: 62 % of the surface over the page (`--card`).
     /// An in-page card: `--card-mix` of the surface over the page (62 % dark, 76 % light).
     pub fn card(&self) -> Color {

@@ -120,14 +120,23 @@ fn action(tool: HeaderTool) -> fn(&mut State) {
     }
 }
 
-fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, Color) {
+/// Whether this tool's pane is showing, as `aria-pressed` and `.is-on` say on the web.
+fn is_on(s: &State, tool: HeaderTool) -> bool {
+    matches!((tool, &s.file_open), (HeaderTool::Document, Some(crate::FileOpen::Document(_))) | (HeaderTool::Terminal, Some(crate::FileOpen::Terminal)) | (HeaderTool::Github, Some(crate::FileOpen::Github)))
+        || matches!(tool, HeaderTool::Context if s.ctx_open)
+        || matches!(tool, HeaderTool::Split if s.side.open)
+}
+
+pub(crate) fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, Color) {
     let t = &s.theme;
+    // `header.css` `.icon-btn.is-on`: primary ink on a neutral box, never a blue icon.
+    let ink = if is_on(s, tool) { t.text } else { t.muted };
     match tool {
-        HeaderTool::Document => ("Read a project document", icons::FILE, if matches!(s.file_open, Some(crate::FileOpen::Document(_))) { t.accent } else { t.muted }),
-        HeaderTool::Terminal => ("Terminal", icons::TERMINAL, if matches!(s.file_open, Some(crate::FileOpen::Terminal)) { t.accent } else { t.muted }),
-        HeaderTool::Github => ("GitHub and pull requests", icons::BRANCH, if matches!(s.file_open, Some(crate::FileOpen::Github)) { t.accent } else { t.muted }),
-        HeaderTool::Context => (if s.ctx_open { "Collapse context panel" } else { "Active work" }, crate::context_ui::toggle_glyph(), if s.ctx_open { t.accent } else { t.muted }),
-        HeaderTool::Split => (if s.side.open { "Close the chat beside" } else { "Open a chat beside" }, icons::SPLIT, if s.side.open { t.accent } else { t.muted }),
+        HeaderTool::Document => ("Read a project document", icons::FILE, ink),
+        HeaderTool::Terminal => ("Terminal", icons::TERMINAL, ink),
+        HeaderTool::Github => ("GitHub and pull requests", icons::BRANCH, ink),
+        HeaderTool::Context => (if s.ctx_open { "Collapse context panel" } else { "Active work" }, crate::context_ui::toggle_glyph(), ink),
+        HeaderTool::Split => (if s.side.open { "Close the chat beside" } else { "Open a chat beside" }, icons::SPLIT, ink),
         HeaderTool::Commands => ("Commands", icons::SEARCH, t.muted),
         HeaderTool::Menu => ("More", icons::MORE, if s.more_open { t.text } else { t.muted }),
     }
@@ -142,6 +151,7 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
         None => 0.0,
     };
     let (label, glyph, ink) = look(s, tool);
+    let on = is_on(s, tool);
     let press = action(tool);
     let id = format!("head-tool-{}", name(tool));
     let mut slot = row()
@@ -152,8 +162,9 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
         .size(TOOL_SIZE, TOOL_SIZE)
         .radius(8.0)
         .center()
-        .fill(if lifted { t.card() } else { Color::TRANSPARENT })
-        .hover(if lifted { t.card() } else { t.hover() })
+        .fill(if lifted { t.card() } else if on { t.header_tool_on() } else { Color::TRANSPARENT })
+        .border(if on { 1.0 } else { 0.0 }, t.hairline_strong())
+        .hover(if lifted { t.card() } else if on { t.header_tool_on() } else { t.hover() })
         .offset(offset, 0.0)
         // The lifted icon follows the pointer at once; the icons it passes step aside on the web's
         // 0.38 s spring curve, and every order change glides its slots on the same curve.
