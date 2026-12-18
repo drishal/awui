@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { documentHeadings, documentKind, documentMatches } from "../../src/web/document-reader.js";
+import { activeHeading, documentHeadings, documentKind, documentMatches } from "../../src/web/document-reader.js";
 
 describe("project document reader", () => {
+  it("marks the heading leading the reader's current position", () => {
+    const headings = documentHeadings("# first\n\n## second\n\n## third");
+    expect(activeHeading(headings, [0, 150, 400], 0)).toBe(0);
+    expect(activeHeading(headings, [0, 150, 400], 240)).toBe(1);
+    expect(activeHeading(headings, [0, 150, 400], 900)).toBe(2);
+    expect(activeHeading([], [0], 0)).toBe(0);
+  });
   it("supports real bounded text documents and excludes binary or arbitrary code previews", () => {
     expect(documentKind("README.md")?.format).toBe("markdown");
     expect(documentKind("docs/api.tex")).toBeNull();

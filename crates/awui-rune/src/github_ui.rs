@@ -665,7 +665,7 @@ fn watch_card(s: &State, view: &PrWatchView, failing: usize) -> El {
     let mut actions = row().w_full().gap(8.0).center_y();
     actions = match view.action {
         PrWatchAction::WaitForSession => actions.child(text(view.action_text).font(theme::small()).color(t.muted).wrap().grow(1.0).min_w(0.0)),
-        PrWatchAction::Watch => actions.child(button(s, "watch-pr", if g.pr_busy == Some("watch") { "Watching…" } else { view.action_text }, ButtonVariant::Outline, |s| s.github_watch(true)).opacity(if busy { 0.45 } else { 1.0 })),
+        PrWatchAction::Watch => actions.child(button(s, "watch-pr", if g.pr_busy == Some("watch") { "Watching…" } else { view.action_text }, ButtonVariant::Ghost, |s| s.github_watch(true)).opacity(if busy { 0.45 } else { 1.0 })),
         PrWatchAction::Unwatch => actions.child(button(s, "unwatch-pr", view.action_text, ButtonVariant::Ghost, |s| s.github_watch(false)).opacity(if busy { 0.45 } else { 1.0 })),
     };
     let facts = chat_facts(s);

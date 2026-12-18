@@ -88,6 +88,18 @@ pub fn document_kind(path: &str) -> Option<DocumentKind> {
     Some(DocumentKind { supported: true, format, kind: kind.into() })
 }
 
+/// Which outline row leads at the reader's measured scroll mark (`document-reader.ts`'s `activeHeading`).
+/// Positions are on-line-number equivalents of rendered h1…h6 top offsets on the web,
+/// and the native segmented document's top offsets. Neither is a button history.
+pub fn active_heading<I: IntoIterator<Item = f32>>(count: usize, positions: I, scroll_mark: f32) -> usize {
+    let mut active = 0;
+    for position in positions {
+        if position > scroll_mark { break; }
+        active += 1;
+    }
+    active.min(count.saturating_sub(1))
+}
+
 /// All paths already reported by the confined index that can be shown, filtered by terms (`documentMatches`).
 pub fn document_matches(paths: &[String], query: &str) -> Vec<String> {
     let terms: Vec<String> = trim_js(query).split_whitespace().map(ascii_lower).filter(|term| !term.is_empty()).collect();
@@ -162,6 +174,15 @@ mod tests {
         assert_eq!(document_kind("package.json").unwrap().format, DocumentFormat::Json);
         assert!(document_kind("AGENTS.md").unwrap().supported);
         assert_eq!(document_kind("data/results.tsv").unwrap().kind, "TSV");
+    }
+
+    #[test]
+    fn the_active_outline_row_follows_the_reading_position_not_the_last_button_press() {
+        let positions: Vec<f32> = [0.0, 160.0, 400.0].repeat(2);
+        assert_eq!(active_heading(3, positions.clone(), 0.0), 0);
+        assert_eq!(active_heading(3, positions.clone(), 240.0), 1);
+        assert_eq!(active_heading(3, positions.clone(), 640.0), 2);
+        assert_eq!(active_heading(0, positions, 800.0), 0);
     }
 
     #[test]

@@ -1,11 +1,11 @@
 // Read-only project documents beside a chat: Markdown is rendered with awui's
 // existing inert-HTML/no-remote-images rules and has a real source-derived outline.
 // A source fallback shows plain text/CSV/JSON exactly; binary files are never decoded.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FileView, WorkspaceInfo } from "../../shared/protocol.js";
 import { api, errorText } from "../api.js";
 import { addToDraft } from "../draft-bus.js";
-import { documentHeadings, documentKind, documentMatches, formatByteCount, scrollToHeading, type DocumentHeading } from "../document-reader.js";
+import { activeHeading, documentHeadings, documentKind, documentMatches, formatByteCount, scrollToHeading, type DocumentHeading } from "../document-reader.js";
 import { IconFile, IconSearch, IconSidebar, IconX, Spinner } from "../icons.js";
 import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
@@ -31,6 +31,7 @@ export function DocumentReader({ workspace, request, motion = "", resizer = null
   const [file, setFile] = useState<{ path: string; view: FileView } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [source, setSource] = useState(false);
+  const [currentHeading, setCurrentHeading] = useState(0);
   const prose = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
@@ -68,8 +69,26 @@ export function DocumentReader({ workspace, request, motion = "", resizer = null
   const text = view?.text ?? "";
   const kind = path ? documentKind(path) : null;
   const outlines = useMemoHeadings(kind?.format === "markdown" ? text : "");
+  useLayoutEffect(() => {
+    const reader = prose.current;
+    if (!reader) return;
+    const positions = [...reader.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")].map(heading => heading.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop);
+    setCurrentHeading(activeHeading(outlines, positions, reader.scrollTop + 4));
+  }, [file, outlines]);
   const showingSource = source || (kind?.format !== "markdown" && kind?.format !== "table");
   const visibleMatches = matches.slice(0, 12);
+  useEffect(() => {
+    const reader = prose.current;
+    if (!reader) return;
+    const mark = () => {
+      // The reader starts where the next heading begins, so its neighbour remains visible beside it.
+      const positions = [...reader.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")].map(heading => heading.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop);
+      setCurrentHeading(activeHeading(outlines, positions, reader.scrollTop + 4));
+    };
+    reader.addEventListener("scroll", mark, { passive: true });
+    return () => { reader.removeEventListener("scroll", mark); };
+  }, [outlines]);
+
   const select = (next: string) => { setPath(next); setQuery(""); setMatches([]); setSource(false); setError(null); };
   const onSearchKeys = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
@@ -114,7 +133,7 @@ export function DocumentReader({ workspace, request, motion = "", resizer = null
     {error ? <div className="document-empty is-error" role="alert"><p>{error}</p><button type="button" className="btn btn-small" onClick={() => { setPath(null); setError(null); }}>Choose another document</button></div> : null}
     {path && !error && !view ? <div className="document-empty"><Spinner size={16} /> Opening {path}…</div> : null}
     {path && view ? <div className={`document-body${!showingSource && outlines.length > 0 ? " has-outline" : ""}`}>
-      {!showingSource && outlines.length > 0 ? <nav className="document-outline" aria-label="Document outline"><span className="document-outline-title"><IconSidebar size={13} /> In this document</span>{outlines.map((h, i) => <button key={`${h.line}-${i}`} type="button" style={{ "--heading-indent": h.level - 1 } as React.CSSProperties} title={h.text} onClick={() => { if (prose.current) scrollToHeading(prose.current, h.line); }}>{h.text}</button>)}</nav> : null}
+      {!showingSource && outlines.length > 0 ? <nav className="document-outline" aria-label="Document outline"><span className="document-outline-title"><IconSidebar size={13} /> In this document</span>{outlines.map((h, i) => <button key={`${h.line}-${i}`} type="button" className={i === currentHeading ? "is-active" : undefined} aria-current={i === currentHeading ? true : undefined} style={{ "--heading-indent": h.level - 1 } as React.CSSProperties} title={h.text} onClick={() => { if (prose.current) scrollToHeading(prose.current, h.line); }}>{h.text}</button>)}</nav> : null}
       <div ref={prose} className="document-content" data-source={text} role="region" aria-label={showingSource ? `Source of ${path}` : `Document ${path}`} aria-busy={false}>
         {view.binary ? <p className="document-empty">Binary files are not shown as text. Open the file in your project editor instead.</p> : !kind ? <div className="document-empty"><p>Preview is not supported for this format. Nothing has been modified.</p><button type="button" className="btn btn-small" onClick={() => setPath(null)}>Choose another document</button></div> : kind.format === "markdown" && !showingSource ? <Markdown text={text} allowRun={false} /> : kind.format === "table" && !showingSource ? <SourceTable text={text} separator={path.endsWith(".tsv") ? "\t" : ","} /> : <pre className="document-source">{text}</pre>}
         {view.truncated ? <p className="document-bounded">This file is bounded by the server. The end is not included here; open it in your project editor for the full file.</p> : null}
