@@ -176,6 +176,8 @@
   position: sticky;
   top: 0;
   z-index: 1;
+  /* Decorative label: scrolling an option under this stroke must not steal its hover reveal. */
+  pointer-events: none;
   display: flex;
   justify-content: space-between;
   gap: 8px;
