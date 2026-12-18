@@ -15,6 +15,7 @@ export function RunningSendRow({
   steer,
   followUp,
   stopping,
+  asking = false,
   sending,
   disabled,
   currentHarness,
@@ -29,6 +30,8 @@ export function RunningSendRow({
   steer: boolean;
   followUp: boolean;
   stopping: boolean;
+  /** The orbit takes the attention tone while a request waits (main approval cards replace this row). */
+  asking?: boolean;
   sending: boolean;
   disabled: boolean;
   currentHarness: string;
@@ -50,6 +53,7 @@ export function RunningSendRow({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLUListElement>(null);
   const keys = useMenuKeys(menu, { open: open && !handoffs, close: () => { setOpen(false); setHandoffs(false); }, opener: trigger });
+  const orbit = useLeave(!stopping);
   const effective = effectiveFollowupMode(preference, { supportsSteer: steer, supportsFollowUp: followUp });
   const primary: string = effective === "followUp" ? "Queue (follow-up)" : "Steer now";
   const fallback = effective === "followUp" && preference !== "queue" ? " · required" : "";
@@ -108,9 +112,9 @@ export function RunningSendRow({
           </>
         ) : null}
       </span>
-      <button type="button" className="round-btn is-stop" onClick={onStop} disabled={stopping} aria-label="Stop the agent">
+      {orbit.render ? <button type="button" className={`round-btn is-stop${asking ? " is-asking" : ""}${orbit.leaving ? " is-settling" : ""}`} onClick={onStop} disabled={stopping} aria-label="Stop the agent">
         {stopping ? <Spinner size={14} /> : <IconStop size={14} />}
-      </button>
+      </button> : null}
       </span>
     </span>
   );

@@ -1480,6 +1480,7 @@ export function Composer({
                   steer={caps.supportsSteer}
                   followUp={caps.supportsFollowUp}
                   stopping={stopping}
+                  asking={chat.pending.length > 0}
                   sending={sending}
                   disabled={empty || tooLong}
                   currentHarness={chat.harnessId}
