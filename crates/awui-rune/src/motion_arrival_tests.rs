@@ -5,6 +5,66 @@
 use crate::model::{Kind, Notice, Step, ToolCall, Turn};
 use crate::motion_fold_tests::{FRAME, runtime_with, turn};
 
+fn settle_call(rt: &mut rune::Runtime<crate::State>, status: crate::model::Status) {
+    rt.update(move |st: &mut crate::State, tx: &mut rune::Tx| {
+        tx.instant();
+        if let Some(Step::Tool(c)) = st.turns[0].process.as_mut().and_then(|p| p.steps.last_mut()) {
+            c.status = status;
+        }
+        st.ledger.merge(&mut st.turns_drawn, &st.turns);
+    });
+}
+
+fn sample_settle(rt: &mut rune::Runtime<crate::State>, frames: u64, reduced: bool) {
+    let spring = rune::Easing::cubic(0.34, 1.4, 0.64, 1.0);
+    for i in 0..frames {
+        rt.frame(if i == 0 { 0.0 } else { FRAME });
+        let (scale, opacity) = lead_of(rt, "call-t9").expect("the settled call draws its glyph");
+        let e = if reduced { 1.0 } else { spring.eval(((i as f64 * FRAME / 0.32) as f32).clamp(0.0, 1.0)) };
+        assert!((scale - (0.4 + 0.6 * e)).abs() < 0.01, "reduced {reduced}, frame {i}: scale {scale:.4} vs the web's {:.4}", 0.4 + 0.6 * e);
+        assert!((opacity - e.min(1.0)).abs() < 0.01, "reduced {reduced}, frame {i}: opacity {opacity:.4} vs the web's {:.4}", e.min(1.0));
+        assert!(!rt.state.is_open("call-t9"), "a big raw result stays shut");
+    }
+    assert!(!rt.state.gives.arrivals.active(), "the one-shot glyph leaves no idle layout clock");
+}
+
+#[test]
+fn settle_pop_can_be_captured_at_the_same_moments_as_the_web() {
+    let Ok(dir) = std::env::var("MOTION6_DIR") else { return };
+    let mut rt = runtime(false);
+    let mut call = ToolCall::new("t9", Kind::Read, "Read", "src/main.rs");
+    call.status = crate::model::Status::Running;
+    call.output = (0..40).map(|n| format!("build step {n} done")).collect::<Vec<_>>().join("\n");
+    arrive(&mut rt, vec![Step::Tool(call)], "call-t9", 40);
+    let Some(gpu) = rune::Gpu::try_new(rune::wgpu::Instance::default(), None).ok() else { panic!("no GPU for capture") };
+    let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+    let target = rune::render::Offscreen::new(&gpu.device, 1280, 1600);
+    for light in [false, true] {
+        rt.state.theme = if light { crate::theme::Theme::light() } else { crate::theme::Theme::dark() };
+        let tag = if light { "light" } else { "dark" };
+        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        rune::render::write_png(std::path::Path::new(&format!("{dir}/rune-{tag}-00-running.png")), 1280, 1600, &target.read(&gpu.device)).unwrap();
+    }
+    settle_call(&mut rt, crate::model::Status::Done);
+    let times = [0.0, 0.025, 0.054, 0.092, 0.135, 0.188, 0.320, 0.400];
+    let mut last = 0.0;
+    let mut report = Vec::new();
+    for (i, at) in times.into_iter().enumerate() {
+        rt.frame(at - last);
+        last = at;
+        for light in [false, true] {
+            rt.state.theme = if light { crate::theme::Theme::light() } else { crate::theme::Theme::dark() };
+            let tag = if light { "light" } else { "dark" };
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            rune::render::write_png(std::path::Path::new(&format!("{dir}/rune-{tag}-{:02}-{:03}ms.png", i + 1, (at * 1000.0) as u32)), 1280, 1600, &target.read(&gpu.device)).unwrap();
+        }
+        let (scale, opacity) = lead_of(&rt, "call-t9").expect("the settled call draws its glyph");
+        let (row, _) = rt.presented("call-t9").unwrap();
+        report.push(serde_json::json!({ "at": at * 1000.0, "scale": scale, "opacity": opacity, "row": row }));
+    }
+    std::fs::write(format!("{dir}/rune-samples.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
+}
+
 /// The web's `--ease-out`, cubic-bezier(0.16, 1, 0.3, 1).
 fn ease_out(x: f64) -> f32 {
     rune::Easing::cubic(0.16, 1.0, 0.3, 1.0).eval((x as f32).clamp(0.0, 1.0))
@@ -112,24 +172,24 @@ fn lead_of(rt: &rune::Runtime<crate::State>, call: &str) -> Option<(f32, f32)> {
 
 #[test]
 fn a_call_seen_running_pops_its_glyph_in_as_the_webs_icon_in() {
-    let mut rt = runtime(false);
-    // The call runs on screen, then settles while the turn goes on.
-    let mut call = ToolCall::new("t9", Kind::Read, "Read", "src/main.rs");
-    call.status = crate::model::Status::Running;
-    arrive(&mut rt, vec![Step::Tool(call)], "call-t9", 40);
-    rt.update(|st: &mut crate::State, tx: &mut rune::Tx| {
-        tx.instant();
-        if let Some(Step::Tool(c)) = st.turns[0].process.as_mut().and_then(|p| p.steps.last_mut()) {
-            c.status = crate::model::Status::Done;
+    for reduced in [false, true] {
+        let mut rt = runtime(reduced);
+        // The call runs on screen, then settles while the turn goes on. Its large raw result never opens on settlement.
+        let mut call = ToolCall::new("t9", Kind::Read, "Read", "src/main.rs");
+        call.status = crate::model::Status::Running;
+        call.output = (0..40).map(|n| format!("build step {n} done")).collect::<Vec<_>>().join("\n");
+        arrive(&mut rt, vec![Step::Tool(call)], "call-t9", 40);
+        for status in [crate::model::Status::Failed, crate::model::Status::Done] {
+            settle_call(&mut rt, status);
+            sample_settle(&mut rt, 44, reduced);
+            rt.update(|st: &mut crate::State, tx: &mut rune::Tx| {
+                tx.instant();
+                if let Some(Step::Tool(c)) = st.turns[0].process.as_mut().and_then(|p| p.steps.last_mut()) {
+                    c.status = crate::model::Status::Running;
+                }
+                st.ledger.merge(&mut st.turns_drawn, &st.turns);
+            });
+            for _ in 0..4 { rt.frame(FRAME); }
         }
-        st.ledger.merge(&mut st.turns_drawn, &st.turns);
-    });
-    let spring = rune::Easing::cubic(0.34, 1.4, 0.64, 1.0);
-    for i in 0..44 {
-        rt.frame(if i == 0 { 0.0 } else { FRAME });
-        let (scale, opacity) = lead_of(&rt, "call-t9").expect("the settled call draws its glyph");
-        let e = spring.eval(((i as f64 * FRAME / 0.32) as f32).clamp(0.0, 1.0));
-        assert!((scale - (0.4 + 0.6 * e)).abs() < 0.01, "frame {i}: scale {scale:.4} vs the web's {:.4}", 0.4 + 0.6 * e);
-        assert!((opacity - e.min(1.0)).abs() < 0.01, "frame {i}: opacity {opacity:.4} vs the web's {:.4}", e.min(1.0));
     }
 }
