@@ -334,7 +334,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .key(if sheet { "context-sheet-panel" } else if pinned { "context-panel" } else { "context-float-panel" })
         .role("region")
         .label("Chat context")
-        .w(if sheet { window_width } else if pinned { (crate::code_ui::pane_width_kind("context") - 24.0).max(160.0) } else { 320.0_f32.min((window_width - 24.0).max(240.0)) })
+        .w(if sheet { window_width } else if pinned { crate::code_ui::pane_width_kind("context") } else { 320.0_f32.min((window_width - 24.0).max(240.0)) })
         .radius(if sheet { 0.0 } else { 16.0 })
         .clip_rounded(if sheet { 0.0 } else { 16.0 })
         .border(if sheet { 0.0 } else { 1.0 }, t.hairline_strong())
@@ -348,7 +348,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         // preferred width lives on the inset face; the row also pays its 12px left gap.
         panel = panel.key("context-dock");
     }
-    if sheet { panel = panel.h_full(); } else if pinned { panel = panel.h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - 24.0); } else {
+    if sheet { panel = panel.h_full(); } else if pinned { panel = panel.h((rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0).max(136.0)); } else {
         // The frame includes its measured body, head and border; it never clips the card stack.
         panel = panel.h(s.ctx_content_h + HEAD_H + 2.0).max_h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::TAB_H - crate::ui::HEADER_H - 24.0);
     }
@@ -368,12 +368,18 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
 /// used by the float and phone; parent-relative coordinates never leak through a generic flex child.
 pub(crate) fn dock(s: &State, window_width: f32) -> El {
     let width = crate::code_ui::pane_width_kind("context");
-    let height = rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0);
+    let height = (rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H - crate::ui::TAB_H).max(160.0);
     el()
         .key("context-dock-slot")
-        .w(width)
+        // The measured width belongs to the rounded face, as on the web. Only the shared
+        // 12px gutter is additional, keeping the transcript outside the frame's shadow.
+        // Rune lays the outer row's content width back subtracting the face's offset.
+        // Reserve both 12px margins so the card itself stays the web's border-box width.
+        .w(width + 24.0)
         .h(height)
-        .child(el().key("context-dock-face-slot").absolute(12.0, 12.0).w((width - 24.0).max(160.0)).h((height - 24.0).max(100.0)).child(panel_at(s, window_width, false)))
+        // Rune's explicit width sizes its content box, unlike the web's border-box rule.
+        // Offset the face in its measured, un-padded slot so its caps remain its actual size.
+        .child(panel_at(s, window_width, false).offset(12.0, 12.0))
 }
 
 /// The phone's sheet takes the window; an ordinary desktop portrait keeps its 320px float.

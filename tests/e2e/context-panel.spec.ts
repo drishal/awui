@@ -644,6 +644,8 @@ test("float, pin and portrait widths preserve the same real widgets and their or
   expect(await panel.locator(".context-section-head h3").allTextContents()).toEqual(names);
   await expect(panel.getByRole("button", { name: "Unpin chat context", exact: true })).toHaveAttribute("aria-pressed", "true");
   expect(await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth)).toBeLessThan(mainWidth);
+  await expect(page.locator('.context-panel.is-collapsed')).toHaveCount(0);
+  await expect.poll(async () => panel.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe('16px');
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(panel).toHaveCount(0);
   // Opening a transient peek above Terminal replaces suspended dock intent and never changes that PTY.
