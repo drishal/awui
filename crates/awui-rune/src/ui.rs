@@ -215,6 +215,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     // The pulse is decoration, not a state: Simple bars (the device's liquidEffects off) draws the
     // settled focused ring, exactly as the web's Appearance -> Motion switch does.
     crate::composer_pulse::begin_frame(s.now, s.reduced_motion() || !appearance_ui::liquid(s));
+    crate::sliding_indicator::begin_frame(s.now, s.reduced_motion() || !appearance_ui::liquid(s));
     if let Some(error) = &s.startup_error {
         return startup_error_dialog(s, error);
     }

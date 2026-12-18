@@ -639,16 +639,17 @@ pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], ch
     let at = chosen.min(options.len().saturating_sub(1));
     let offset: f32 = widths.iter().take(at).sum();
     let chosen_width = widths.get(at).copied().unwrap_or(0.0);
+    let (left, face_width, _) = crate::sliding_indicator::place(key, 2.0 + offset, chosen_width, false, false);
     let mut group = row().key(key.to_string()).h(32.0).padding(2.0).gap(0.0).radius(10.0).fill(t.hover());
     group = group.child(
         el().key(format!("{key}-pill"))
-            .absolute(2.0 + offset, 2.0)
-            .w(chosen_width)
+            .absolute(left, 2.0)
+            .frame_motion(rune::Anim::INSTANT)
+            .w(face_width)
             .h(28.0)
             .radius(8.0)
             .fill(t.raised())
-            .border(1.0, t.hairline())
-            .motion(theme::SPRING),
+            .border(1.0, t.hairline()),
     );
     for (i, name) in options.iter().enumerate() {
         let pick = on_pick.clone();
