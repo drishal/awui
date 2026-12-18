@@ -381,6 +381,10 @@ pub fn result_diff(details: &Value, output: &str) -> Option<ToolDiff> {
         if let Some(text) = object.get("diff").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
             if let Some(diff) = details_diff(&json!({ "diff": text })).or_else(|| unified_diff(text)) { return Some(diff); }
         }
+        // A hashline insert calls this field `patch`; it has the same numbered shape.
+        if let Some(text) = object.get("patch").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
+            if let Some(diff) = details_diff(&json!({ "diff": text })) { return Some(diff); }
+        }
         if let Some(changes) = object.get("changes").and_then(Value::as_array).filter(|changes| !changes.is_empty())
             && let Some(diff) = parse_file_changes(changes)
         { return Some(diff); }

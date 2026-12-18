@@ -234,7 +234,7 @@ fn verb(kind: &str, tense: &str) -> &'static str {
         "edit" => ["Editing", "Edited", "Couldn't edit"], "write" => ["Writing", "Wrote", "Couldn't write"],
         "command" => ["Running", "Ran", "Couldn't run"], "fetch" => ["Fetching", "Fetched", "Couldn't fetch"],
         "websearch" => ["Searching the web for", "Searched the web for", "Couldn't search the web for"],
-        "mcp" | "ask" => ["Asking", "Asked", "Couldn't ask"], "agents" => ["Running", "Ran", "Couldn't run"],
+        "mcp" | "ask" => ["Asking", "Asked", "Couldn't ask"], "skill" => ["Loading skill", "Loaded skill", "Couldn't load skill"], "agents" => ["Running", "Ran", "Couldn't run"],
         "jobwait" => ["Waiting on", "Waited on", "Couldn't wait on"], "joblist" => ["Checking", "Checked", "Couldn't check"],
         "jobstop" => ["Stopping", "Stopped", "Couldn't stop"], "jobstart" => ["Starting", "Started", "Couldn't start"], "plan" => ["Updating", "Updated", "Couldn't update"],
         "todo_create" => ["Adding", "Added", "Couldn't add"], "todo_update" => ["Updating", "Updated", "Couldn't update"],
@@ -444,9 +444,19 @@ fn sentence_of(item: &ToolItem, workspace: &str, script: bool) -> ToolSentence {
         let todos = todo_count(&args);
         return make("plan", "the plan", false, todos.map(|(_, total)| format!("({})", plural(total as f64, "step"))), todos.filter(|(_, total)| *total > 0).map_or_else(Vec::new, |(done, total)| vec![format!("{done} of {total} done")]), item, &parsed);
     }
-    if tool_kind.map_or_else(|| named == "ask" && item.category == "other", |kind| kind == "ask") { return make("ask", "a question", false, None, Vec::new(), item, &parsed); }
+    if tool_kind.map_or_else(|| (named == "ask" || named == "clarify") && item.category == "other", |kind| kind == "ask") { return make("ask", "a question", false, None, Vec::new(), item, &parsed); }
     match item.category.as_str() {
-        "read" => make("read", path.as_deref().map(rel).unwrap_or_else(|| item.summary.clone()).as_str(), true, None, if settled { read_facts(item) } else { Vec::new() }, item, &parsed),
+        "read" => {
+            // A named module is not a file read: its instructions are its body.
+            let skill = named == "skill" || named == "load_skill" || named == "skill_view";
+            if skill {
+                let name = str_arg(args.get("name")).unwrap_or(&item.summary);
+                let rest = path.as_deref().map(rel).map(|path| format!("({path})"));
+                make(if named == "skill_view" { "read" } else { "skill" }, name, false, rest, Vec::new(), item, &parsed)
+            } else {
+                make("read", path.as_deref().map(rel).unwrap_or_else(|| item.summary.clone()).as_str(), true, None, if settled { read_facts(item) } else { Vec::new() }, item, &parsed)
+            }
+        },
         "edit" | "write" => {
             let stat = item.diff_stat.as_ref().map(|stat| (stat.added, stat.removed)).or_else(|| item.diff.as_ref().map(|diff| (diff.added, diff.removed)));
             let change = stat.and_then(|(added, removed)| change_fact(added, removed));

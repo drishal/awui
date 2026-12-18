@@ -168,6 +168,12 @@ pub fn tool_category(name: &str) -> ToolCategory {
     ) {
         return ToolCategory::Edit;
     }
+    if n == "skill" || n == "load_skill" {
+        return ToolCategory::Read;
+    }
+    if n == "insert" {
+        return ToolCategory::Edit;
+    }
     if has_word(&n, &["write", "create", "new_file", "save"]) {
         return ToolCategory::Write;
     }
@@ -343,7 +349,7 @@ pub fn tool_kind_of(item: &serde_json::Value, parsed_kind: Option<&str>) -> Stri
             "plan".to_string()
         };
     }
-    if name == "ask" && category == ToolCategory::Other {
+    if (name == "ask" || name == "clarify") && category == ToolCategory::Other {
         return "ask".to_string();
     }
     let has_jobs = item

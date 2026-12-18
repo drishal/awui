@@ -33,6 +33,21 @@ test("a run of calls is one card: a header that counts and stacks the kinds, a s
   await expect(page.locator('[data-tool="grep"] .tool-head')).toHaveAccessibleName("Searched for listen\\( in src, 2 results in 2 files, done");
 });
 
+test("a skill call names the module and opens its instructions, not raw input JSON", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "skillcall");
+  const row = page.getByTestId("tool-row").last();
+  await expect(row).toHaveAttribute("data-tool", "skill");
+  await expect(row).toHaveAttribute("data-category", "read");
+  const toggle = row.getByRole("button", { name: /Loaded skill dsh-doc/ });
+  await toggle.click();
+  await expect(row.getByText("Skill content", { exact: true })).toBeVisible();
+  await expect(row.locator(".io-text")).toContainText('<skill_content name="dsh-doc">');
+  await expect(row.locator(".io-text")).toContainText("Instructions");
+  await expect(row.locator(".io-label")).not.toContainText("Input");
+});
+
 test("the last call ends the card: no gutter or fade under it, and its opened tile takes the card's corners", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

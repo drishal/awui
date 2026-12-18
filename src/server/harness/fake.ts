@@ -1,6 +1,7 @@
 // Deterministic in-process harness for tests and UI development. It never
 // touches the network or a model. Prompt text selects scripted behaviour:
 //   "tool"  run a fake tool          "ask"   raise a confirm request first
+//   "skillcall" load the named DSH skill and its instructions (its real argument/result shapes)
 //   "askexpiry" raise a confirm that already expires (for the routine-approval sweep)
 //   "asktimeout" raise a confirm that expires through a real dialog timer in 200 ms
 //   "fail"  end with an error        "slow"  stream many chunks
@@ -927,6 +928,7 @@ class FakeLiveChat implements LiveChat {
       // before the run goes on. A capable harness denies it before the tool runs.
       if (/\bunsafe\b/i.test(text)) await this.tool("unsafe", signal);
       if (/\bdesktop\b/i.test(text)) await this.tool("desktop", signal);
+      if (/\bskillcall\b/i.test(text)) await this.call({ name: "skill", args: { name: "dsh-doc" }, output: '<skill_content name="dsh-doc">\nInstructions\n</skill_content>' }, signal);
       if (/\bshowcase\b/i.test(text)) for (const call of this.showcase()) await this.call(call, signal);
       if (/\bsubagents\b/i.test(text)) await this.subagents(signal);
       if (/\bevalagents\b/i.test(text)) await this.evalAgents(signal);
