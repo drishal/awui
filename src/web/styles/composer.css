@@ -1352,8 +1352,9 @@
 
 /* Stop: a danger wash with a firmer edge, not a solid red fill. While it runs, a short bright arc
    orbits the existing button's rim; the pseudo-element is paint only, so its 40px circle, hit area
-   and 14px glyph never move. The arc's accent ink follows base16, and a waiting chat takes warn. */
-.round-btn.is-stop {
+   and 14px glyph never move. The arc's accent ink follows base16. */
+.round-btn.is-stop,
+.round-btn.is-settling {
   position: relative;
 }
 
@@ -1363,35 +1364,37 @@
   color: var(--danger);
 }
 
-.round-btn.is-stop:not(:disabled)::before {
+.round-btn.is-stop::before,
+.round-btn.is-settling::before {
   content: "";
   position: absolute;
-  inset: 1px;
+  inset: 2px;
   border-radius: inherit;
   padding: 1px;
-  background: conic-gradient(from 0deg, transparent 0 78%, color-mix(in srgb, var(--stop-orbit-ink, var(--accent)) 25%, transparent) 88%, var(--stop-orbit-ink, var(--accent)) 100%);
+  background: conic-gradient(color-mix(in srgb, var(--accent) 95%, transparent) 0 22deg, transparent 22deg);
   -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   mask-composite: exclude;
   pointer-events: none;
+}
+
+.round-btn.is-stop:not(:disabled)::before {
+  inset: 1px; /* The enabled Stop already has a 1px border. */
+}
+
+:root[data-fluid-effects] .round-btn.is-stop::before {
   animation: stop-orbit var(--orbit-period) linear infinite;
-  transition: opacity var(--dur-quick) var(--ease-out);
 }
 
-.round-btn.is-stop.is-asking {
-  --stop-orbit-ink: var(--warn);
-}
-
-/* Stop's orbit yields to a finite opacity fade through the running row's quick leave. Removing the
-   infinite animation here is important: the adaptive scheduler must never sample this settled surface. */
-:root:not([data-fluid-effects]) .round-btn.is-stop::before {
-  animation: none;
-}
-
-.round-btn.is-stop.is-settling::before {
-  animation: none;
+.round-btn.is-settling::before {
   opacity: 0;
+  transform: var(--stop-angle);
+  animation: stop-settle var(--dur-quick) var(--ease-out) both;
+}
+
+@keyframes stop-settle {
+  from { opacity: 1; }
 }
 
 @keyframes stop-orbit {

@@ -239,6 +239,16 @@ export function Composer({
   const running = chat.status === "running";
   const stopping = chat.status === "stopping";
   const busy = running || stopping || chat.status === "compacting";
+  // Stop and Send mount in different rows. Transfer just the last sampled angle before
+  // React removes Stop, so Send can paint the finite exit without keeping a clock alive.
+  const orbit = useLeave(busy);
+  const lastAngle = useRef("none");
+  const stopRef = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => { lastAngle.current = getComputedStyle(button, "::before").transform; };
+  }, []);
+  const sendRef = useCallback((button: HTMLButtonElement | null) => {
+    if (button && orbit.leaving) button.style.setProperty("--stop-angle", lastAngle.current);
+  }, [orbit.leaving]);
   const closed = chat.status === "disposed";
   // Capturing a window is a desktop gesture; on a phone the picker would offer the phone itself.
   const canCapture = useMemo(() => canCaptureScreen() && !coarsePointer(), []);
@@ -1480,7 +1490,7 @@ export function Composer({
                   steer={caps.supportsSteer}
                   followUp={caps.supportsFollowUp}
                   stopping={stopping}
-                  asking={chat.pending.length > 0}
+                  stopRef={stopRef}
                   sending={sending}
                   disabled={empty || tooLong}
                   currentHarness={chat.harnessId}
@@ -1491,7 +1501,7 @@ export function Composer({
                   onStop={onStop}
                 />
               ) : (
-                <button type="button" className="round-btn" aria-label="Send" disabled={empty || sending || closed || tooLong} onClick={() => void submit("normal")}>
+                <button ref={sendRef} type="button" className={orbit.leaving ? "round-btn is-settling" : "round-btn"} aria-label="Send" disabled={empty || sending || closed || tooLong} onClick={() => void submit("normal")}>
                   <IconArrowUp size={16} />
                 </button>
               )}
