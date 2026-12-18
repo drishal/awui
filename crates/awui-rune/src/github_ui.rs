@@ -690,9 +690,10 @@ pub fn panel(s: &State, width: f32) -> El {
     let head = row()
         .key("pane-head")
         .w_full()
-        .h(52.0)
-        .pl(18.0)
-        .pr(10.0)
+        // The remote's two-line header is taller than the ordinary 44px single-purpose work headers.
+        .h(56.0)
+        .pl(12.0)
+        .pr(12.0)
         .gap(10.0)
         .center_y()
         .child(icon("mark", icons::FORK, 15.0, t.muted))

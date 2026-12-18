@@ -646,7 +646,7 @@ pub(crate) fn pane_audit(rt: &mut Runtime<State>, open: &str, close: &str, key: 
 #[test]
 fn panes_land_and_leave_as_the_web_frame_by_frame() {
     let mut rt = runtime(false);
-    let mut checks = pane_audit(&mut rt, "expand-context", "collapse-context", "context-panel");
+    let mut checks = pane_audit(&mut rt, "expand-context", "collapse-context", "context-float-panel");
     checks.extend(pane_audit(&mut rt, "head-tool-terminal", "close-terminal", "file-slot-terminal"));
     let report: String = checks.iter().map(|(_, t, _)| t.as_str()).collect();
     println!("{report}");

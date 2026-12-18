@@ -792,7 +792,7 @@ fn raw_pane_width(kind: &str) -> f32 {
 /// pane owns its `usePane`: swapping the work panel's occupant then slides the new
 /// pane in on the spring while the old one leaves quick, instead of a cut.
 pub(crate) fn slot_key(kind: &str) -> String {
-    if kind == "context" { "context-panel".to_string() } else { format!("file-slot-{kind}") }
+    if kind == "context" { "context-dock-slot".to_string() } else { format!("file-slot-{kind}") }
 }
 
 /// The pane's drawn width from the last layout, else its raw width (the first frame has no box yet).
@@ -801,7 +801,11 @@ fn drawn_pane_width(kind: &str, fallback: f32) -> f32 {
 }
 
 /// Record the measured main chat width from a layout pass (handlers run outside view memo scopes).
-pub(crate) fn record_main_width(s: &mut State, width: f32) { s.main_width_for_panes = width; }
+pub(crate) fn record_main_width(s: &mut State, width: f32) {
+    s.main_width_for_panes = width;
+    // Keep the real measured row for Context docking, separate from the high-level 1180px media query.
+    s.ctx_pane_width = width;
+}
 
 /// Record one pane slot's measured width from a layout pass.
 pub(crate) fn record_drawn(s: &mut State, kind: &str, width: f32) { s.pane_drawn[pane_index(kind)] = width; }
@@ -836,7 +840,7 @@ pub(crate) fn pane_width_kind(kind: &str) -> f32 {
 }
 
 /// The kind of the pane currently in the slot (`panel`'s dispatch; the review and the chat beside share `side`).
-fn slot_kind(s: &State) -> &'static str {
+pub(crate) fn slot_kind(s: &State) -> &'static str {
     match &s.file_open {
         Some(crate::FileOpen::Terminal) => "terminal",
         Some(crate::FileOpen::Github) => "github",
@@ -944,7 +948,9 @@ pub(crate) fn frame(t: &Theme, body: El) -> El {
 /// 390 px phone would sit past the right edge, clipping the pane's own header controls and squeezing
 /// the chat to a sliver (the web's phone panes are full width: its terminal is a bottom sheet).
 pub(crate) fn slot_width(kind: &str) -> f32 {
-    if (kind == "document" || kind == "terminal") && crate::ui::narrow() { root_width() } else { pane_width_kind(kind) }
+    // A phone puts each kind (including review/GitHub) over the whole live chat: its desktop minimum
+    // must not leave a 50 px sliver or require a second desktop layout pass.
+    if crate::ui::narrow() { root_width() } else { pane_width_kind(kind) }
 }
 
 /// The width the terminal grid is fitted to outside a view build (opening, the poll-time resize):
@@ -956,14 +962,15 @@ pub(crate) fn terminal_fit_width() -> f32 {
     if window < awui_view::sidebar_layout::PHONE_BELOW as f32 { window } else { pane_width_kind("terminal") }
 }
 
-/// The slot is exactly the pane kind's width, with an 8 px well around a 12 px card (a work card, not a modal);
-/// the body inside takes the card's inner width, which is the slot less the well and the hairline.
+/// Work is a rounded card 12 px from its occupied row boundaries. On a phone it keeps full width and
+/// loses the exterior insets; no gap or frame styling leaks into the content module.
 pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
+    let pad = if crate::ui::narrow() { 0.0 } else { 12.0 };
     el()
         .key(slot_key(kind))
         .w(slot_width(kind))
         .h_full()
-        .padding(8.0)
+        .padding(pad)
         .fill(t.bg)
         .child(resizer(t, kind))
         .child(
@@ -987,7 +994,7 @@ pub(crate) fn frame_kind(t: &Theme, kind: &'static str, body: El) -> El {
 
 /// The viewer occupies the same work slot as the context panel, with a centred 12px card inside.
 pub(crate) fn panel(s: &State, layer: &mut Vec<El>) -> El {
-    let width = slot_width(slot_kind(s)) - 18.0;
+    let width = slot_width(slot_kind(s)) - if crate::ui::narrow() { 0.0 } else { 24.0 };
     match s.file_open {
         Some(crate::FileOpen::Review) => review_panel(s, width),
         Some(crate::FileOpen::Github) => crate::github_ui::panel(s, width),
@@ -998,7 +1005,7 @@ pub(crate) fn panel(s: &State, layer: &mut Vec<El>) -> El {
 }
 
 fn head(t: &Theme, title: &str, file: bool) -> El {
-    row().key("pane-head").w_full().h(52.0).pl(18.0).pr(14.0).gap(10.0).center_y()
+    row().key("pane-head").w_full().h(crate::ui::HEADER_H).pl(12.0).pr(12.0).gap(10.0).center_y()
         .child(icon("mark", icons::FILE, 15.0, t.muted))
         .child(text(title.to_owned()).font(if file { theme::mono_target() } else { theme::title() }).color(t.text).truncate().grow(1.0).min_w(0.0))
         .child(icon_button("close-file", icons::X, "Close file viewer", t.muted, t).on_press(|s: &mut State| s.close_file()))
@@ -1521,6 +1528,7 @@ pub(crate) fn scene_image(s: &mut State) {
     s.file_truncated = false;
     s.file_open = Some(crate::FileOpen::File(FilePane::from_view(view)));
     s.ctx_open = false;
+    s.ctx_open = false;
     s.file_viewer.media = Some(scene_picture(480, 260));
     s.file_viewer.media_path = Some("assets/guide-banner.png".into());
 }
@@ -1532,7 +1540,6 @@ pub(crate) fn scene_binary(s: &mut State) {
     reset_for_file(s);
     s.file_truncated = false;
     s.file_open = Some(crate::FileOpen::File(FilePane::from_view(view)));
-    s.ctx_open = false;
 }
 
 use rune_kit::diff::FileStatus;
