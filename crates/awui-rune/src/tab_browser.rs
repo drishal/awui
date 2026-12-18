@@ -3,7 +3,13 @@
 use std::sync::Arc;
 
 use awui_view::tab_order::{TabDrag, TabRect};
+
+thread_local! {
+    pub(crate) static SELECTED_TAB_FOR_NEXT_COMMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 use rune::{Anim, Align, Color, Drag, El, KeyEvent, Phase, ScrollSpec, Side, Transition, col, el, row, text};
+
 use crate::{State, theme, ui};
 use crate::ui::{icon, icons};
 
@@ -70,6 +76,8 @@ impl State {
     }
 
     pub(crate) fn activate_tab(&mut self, index: usize) {
+        if index >= self.tab_lifecycle.state.tabs.len() { return; }
+        SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(Some(index)));
         self.tab_controls.action = None;
         self.tab_controls.overflow = false;
         self.tab_lifecycle.clear_unread(index);
@@ -160,6 +168,7 @@ impl State {
 
 pub fn strip(s: &State) -> El {
     if s.tab_lifecycle.state.tabs.is_empty() { return col().key("tab-strip-empty"); }
+    // Selection marks retained tab identity, so only a cached session is any state's visible selected row.
     let t = &s.theme;
     let tabs = &s.tab_lifecycle.state.tabs;
     let available = rune::memo::layout_with("tab-strip-wrap", |r| r[2]).unwrap_or(0.0);
@@ -169,45 +178,21 @@ pub fn strip(s: &State) -> El {
     // Closed-session restore remains available on the overflow menu's own last row; that extra
     // history never invents an overflow button when the visible tabs already fit.
     let needs_overflow = available > 0.0 && required > available;
-    // The web shrinks its tabs together toward a 120 px floor and scrolls what is left; a tab the
-    // scrollport cuts in half hard-clipped its title mid-word at the chevron. Rune shrinks the same
-    // way, then draws only the whole tabs that fit (the window follows the active tab): the rest
-    // stay one press away in the overflow menu, and no label is ever cut by the strip's edge.
-    // The chevron (28) and the New tab button (28 in 8 px padding) reserve their widths first.
-    let tabs_avail = if available > 0.0 { (available - 44.0 - if needs_overflow { 28.0 } else { 0.0 }).max(0.0) } else { 0.0 };
+    // Match the web: narrow every tab toward 120 px (never the padding), then scroll the
+    // strip horizontally. The overflow chevron is the second way to reach every tab; the
+    // selected tab follows its scrollport instead of vanishing into a tiny unreadable rune.
     let mut widths = desired.clone();
-    if tabs_avail > 0.0 {
-        let mut excess = widths.iter().sum::<f32>() + separators - tabs_avail;
-        while excess > 0.5 {
-            let reducible: Vec<usize> = widths.iter().enumerate().filter(|(_, w)| **w > 120.0).map(|(i, _)| i).collect();
-            if reducible.is_empty() { break; }
-            let share = excess / reducible.len() as f32;
-            let mut spent = 0.0;
-            for i in reducible {
-                let cut = share.min(widths[i] - 120.0);
-                widths[i] -= cut;
-                spent += cut;
+    if available > 0.0 {
+        let extra = widths.iter().sum::<f32>() + separators - (available - 44.0 - if needs_overflow { 28.0 } else { 0.0 }).max(0.0);
+        if extra > 0.0 {
+            let shrink = (extra / widths.len().max(1) as f32).min(96.0);
+            for (index, w) in widths.iter_mut().enumerate() {
+                let floor = if tabs[index].pinned == Some(true) { 104.0 } else { 120.0 };
+                *w = (*w - shrink).max(floor);
             }
-            if spent <= 0.0 { break; }
-            excess -= spent;
         }
     }
-    let visible: Vec<usize> = if tabs_avail <= 0.0 || widths.iter().sum::<f32>() + separators <= tabs_avail {
-        (0..tabs.len()).collect()
-    } else {
-        let mut count = 0usize;
-        let mut used = 0.0f32;
-        for (i, w) in widths.iter().enumerate() {
-            let next = used + w + if i + 1 < tabs.len() { 1.0 } else { 0.0 };
-            if next > tabs_avail && count > 0 { break; }
-            used = next;
-            count += 1;
-        }
-        let count = count.max(1).min(tabs.len());
-        let start = if s.active_tab >= count { s.active_tab + 1 - count } else { 0 };
-        let start = start.min(tabs.len().saturating_sub(count));
-        (start..start + count).collect()
-    };
+    let visible: Vec<usize> = (0..tabs.len()).collect();
     // Each tab's layout box (no drag offset), read while the view builds: the drag's slot geometry
     // measures these, as the header row's drag does. Unmeasured tabs fall back to their stacked widths.
     let mut fallback_left = 0.0;
@@ -321,7 +306,13 @@ fn all_tabs_menu(s: &State) -> El {
         row().key(format!("overflow-tab-{}", tab.key)).w_full().h(32.0).radius(8.0).px(10.0).gap(8.0).center_y()
             .role("menuitem").label(spoken).focusable(true)
             .hover(s.theme.hover()).fill(if current { s.theme.hover() } else { Color::TRANSPARENT })
-            .on_press(move |s: &mut State| s.activate_tab(index))
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.activate_tab(index);
+                tx.scroll_into_view_in("tabs-scroll", format!("tab-{index}"));
+                if SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.get()) != Some(index) {
+                    SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(Some(index)));
+                }
+            })
             .child(text(display_title(tab)).font(rune::TextStyle::new(13.5, 400.0).lh(19.5)).color(s.theme.text).truncate().min_w(0.0).shrink())
             .children(word.map(|word| text(word).font(theme::subline()).color(s.theme.muted)))
             .children(current.then(|| icon("current", icons::CHECK, 13.0, s.theme.accent)))
@@ -430,6 +421,12 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         // (instant under reduced motion, which the runtime turns every spring into), and the drop
         // lands in place when the class goes with the new order. Tree order never changes mid-drag.
         .offset(offset, 0.0)
+        .on_layout_tx(move |_s: &mut State, _rect: [f32; 4], tx: &mut rune::Tx| {
+            if SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.get()) == Some(index) {
+                tx.scroll_into_view(format!("tab-{index}"));
+                SELECTED_TAB_FOR_NEXT_COMMIT.with(|pending| pending.set(None));
+            }
+        })
         .offset_motion(if lifted { Anim::INSTANT } else { theme::SPRING_CURVE.into() })
         .frame_motion(theme::SPRING_CURVE)
         .motion(theme::SPRING)
@@ -486,10 +483,10 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
                 return true;
             }
             match key.key {
-                rune::Key::Right => { tx.focus(format!("tab-{}", if index == last { 0 } else { index + 1 }), true); true }
-                rune::Key::Left => { tx.focus(format!("tab-{}", if index == 0 { last } else { index - 1 }), true); true }
-                rune::Key::Home => { tx.focus("tab-0", true); true }
-                rune::Key::End => { tx.focus(format!("tab-{last}"), true); true }
+                rune::Key::Right => { tx.scroll_into_view(format!("tab-{}", if index == last { 0 } else { index + 1 })); tx.focus(format!("tab-{}", if index == last { 0 } else { index + 1 }), true); true }
+                rune::Key::Left => { tx.scroll_into_view(format!("tab-{}", if index == 0 { last } else { index - 1 })); tx.focus(format!("tab-{}", if index == 0 { last } else { index - 1 }), true); true }
+                rune::Key::Home => { tx.scroll_into_view("tab-0"); tx.focus("tab-0", true); true }
+                rune::Key::End => { tx.scroll_into_view(format!("tab-{last}")); tx.focus(format!("tab-{last}"), true); true }
                 rune::Key::Enter => { s.activate_tab(index); true }
                 rune::Key::Text(ref t) if t.as_str() == " " => { s.activate_tab(index); true }
                 rune::Key::Delete | rune::Key::Backspace => {
@@ -549,7 +546,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
             }
             Phase::Up => {
                 let stale = s.tab_controls.drag_keys != drag_keys;
-                let Some(drag) = s.tab_controls.drag.take() else { return };
+                let Some(drag) = s.tab_controls.drag.take().filter(|drag| drag.from == from) else { return };
                 s.tab_controls.drag_keys.clear();
                 if d.cancelled() || stale || drag.from != from {
                     // A cancelled or stale lift returns its tabs to rest at once, unsaved.
@@ -689,6 +686,49 @@ mod native_interaction_tests {
         rt.click_by_role("button", "New chat in a new tab");
         assert_eq!(rt.state.tab_lifecycle.state.tabs.len(), before + 1);
         assert!(rt.state.is_draft_tab(rt.state.active_tab));
+    }
+
+    #[test]
+    fn selection_at_twelve_tabs_stays_readable_and_end_enters_last_tab() {
+        let mut s = State::new();
+        s.prefs = crate::prefs::Prefs::memory();
+        for native in (0..12).map(|index| format!("fake:overflow-{index}")).collect::<Vec<_>>() { s.adopt_native_session(fixture(&native)); }
+        let mut rt = rune::Runtime::new(s, crate::view, (760.0, 700.0), rune::Env::new(true, 1.0));
+        for _ in 0..4 { rt.frame(0.0); }
+        let elements = rt.elements();
+        let tabs: Vec<_> = elements.iter().filter(|element| element.role == "tab").collect();
+        assert!(tabs.len() >= 12, "every tab stays in the strip's horizontally scrolling content: {}", tabs.len());
+        assert!(tabs.iter().all(|tab| tab.rect[2] >= 120.0 - 0.5), "tabs never crush to a title fragment: {:?}", tabs.iter().map(|tab| tab.rect).collect::<Vec<_>>());
+        assert!(elements.iter().any(|element| element.key.as_deref() == Some("tab-overflow")), "overflow retains its ordinary chevron menu");
+        assert!(rt.elements().iter().filter(|element| element.text.as_deref().is_some_and(|text| text.chars().count() > 2)).count() > 0);
+        let first = elements.iter().find(|element| element.key.as_deref() == Some("tab-0")).expect("first tab laid out");
+        let viewport = elements.iter().find(|element| element.key.as_deref() == Some("tabs-scroll")).expect("horizontal scroll viewport");
+        assert!(first.rect[0] >= viewport.rect[0] - 1.0 && first.rect[0] + first.rect[2] <= viewport.rect[0] + viewport.rect[2] + 1.0,
+            "first selected tab is visible: {:?} vs {:?}", first.rect, viewport.rect);
+        assert_eq!(crate::tab_state::canonical(rt.state.session.as_ref().unwrap()), "fake:overflow-11", "adoption foregrounds the last cached tab");
+        rt.update(|_, tx| tx.focus("tab-0", true));
+        for _ in 0..3 { rt.frame(0.0); }
+        rt.key(rune::KeyEvent { key: rune::Key::End, mods: rune::Mods::default() });
+        rt.frame(0.0);
+        assert!(rt.elements().iter().find(|element| element.key.as_deref() == Some("tab-11")).is_some_and(|tab| tab.focused), "focus lands at the last tab");
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+        for _ in 0..32 { rt.frame(1.0 / 60.0); }
+        let chosen = rt.state.tab_lifecycle.index_of("fake:overflow-11").unwrap();
+        assert_eq!(chosen, 11);
+        let elements = rt.elements();
+        let active = elements.iter().find(|element| element.key.as_deref() == Some("tab-11")).expect("active tab laid out");
+        let viewport = elements.iter().find(|element| element.key.as_deref() == Some("tabs-scroll")).expect("horizontal scroll viewport");
+        assert!(active.rect[0] >= viewport.rect[0] - 1.0 && active.rect[0] + active.rect[2] <= viewport.rect[0] + viewport.rect[2] + 1.0,
+            "the keyboard-selected tab is revealed: tab {:?}, strip {:?}", active.rect, viewport.rect);
+        rt.click("tab-overflow");
+        rt.frame(0.0);
+        rt.click_by_role("menuitem", "Open fake:overflow-0, Working");
+        for _ in 0..32 { rt.frame(1.0 / 60.0); }
+        let elements = rt.elements();
+        let active = elements.iter().find(|element| element.key.as_deref() == Some("tab-0")).expect("menu-selected tab");
+        let viewport = elements.iter().find(|element| element.key.as_deref() == Some("tabs-scroll")).expect("horizontal scroll viewport");
+        assert!(active.rect[0] >= viewport.rect[0] - 1.0 && active.rect[0] + active.rect[2] <= viewport.rect[0] + viewport.rect[2] + 1.0,
+            "the menu-selected tab is revealed: tab {:?}, strip {:?}", active.rect, viewport.rect);
     }
 
     #[test]

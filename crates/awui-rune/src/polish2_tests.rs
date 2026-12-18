@@ -147,10 +147,8 @@ fn scheme_action_columns_line_up_across_rows() {
 
 #[test]
 fn no_tab_runs_under_the_overflow_chevron() {
-    // The web shrinks its tabs toward a 120 px floor and ellipsises the title inside the box; Rune
-    // drew fixed 220 px tabs into a scroll row, so the last visible tab was hard-clipped mid-word
-    // by the chevron slot (1280 px) and by the strip edge (390 px). Tabs now shrink to fit, and the
-    // ones past the floor move to the overflow menu whole instead of being cut in half.
+    // Tabs keep their web width floor and then scroll horizontally. Their titles
+    // ellipsise inside the tab box rather than being squeezed into one letter.
     for (width, height, all_six) in [(1280.0, 800.0, true), (390.0, 844.0, false)] {
         let mut s = State::new();
         s.prefs = prefs::Prefs::memory();
@@ -158,19 +156,22 @@ fn no_tab_runs_under_the_overflow_chevron() {
         let mut rt = runtime(s, width, height);
         settle(&mut rt);
         let chevron = rect(&rt, "tab-overflow");
-        let mut drawn = 0;
         for i in 0..6 {
             if let Some(tab) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(format!("tab-{i}").as_str())).map(|e| e.rect) {
-                drawn += 1;
-                assert!(tab[0] + tab[2] <= chevron[0] + 0.5, "at {width} px tab-{i} ends at {} px, under the overflow chevron at {} px", tab[0] + tab[2], chevron[0]);
+                assert!(tab[2] >= 120.0 - 0.5, "at {width} px tab-{i} is crushed to {} px", tab[2]);
+                let title = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("Restore native tabs")));
+                if let Some(title) = title {
+                    assert!(title.rect[0] >= chevron[0] - 1.0 || title.rect[0] + title.rect[2] <= chevron[0] + 1.0,
+                        "title crosses into the overflow chevron: {title:?} at {chevron:?}");
+                }
             }
         }
-        assert!(drawn >= 1, "at {width} px no tab is drawn");
-        if all_six {
-            assert_eq!(drawn, 6, "at {width} px every tab fits by shrinking, none drops to the menu");
-        }
-        // The active tab is always among the drawn, whole.
+        // Every tab remains in the strip's scrolling content; past the floor another is opened by the menu.
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("tab-overflow")), "at {width} px overflow menu stays available");
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("tab-0")), "at {width} px the active tab is not drawn");
+        if all_six {
+            assert_eq!(rt.elements().iter().filter(|e| e.role == "tab").count(), 6, "at {width} px every tab has its horizontal-scroll row");
+        }
     }
 }
 
