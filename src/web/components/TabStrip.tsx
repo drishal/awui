@@ -63,6 +63,8 @@ export function TabStrip({
   const press = useRef<{ id: number; x: number; from: number; rects: TabRect[]; started: boolean } | null>(null);
   const swallowClick = useRef(false);
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  /** A distant keyboard jump arrives in place; a pointer switch moves between the tab boxes. */
+  const [keyboardArrival, setKeyboardArrival] = useState(0);
   const overflowButton = useRef<HTMLButtonElement>(null);
   const overflowRoot = useRef<HTMLSpanElement>(null);
   const overflowMenu = useRef<HTMLUListElement>(null);
@@ -141,6 +143,7 @@ export function TabStrip({
     else if (e.key === "End") go(last);
     else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
+      setKeyboardArrival((n) => n + 1);
       onActivate(i);
     } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
@@ -228,6 +231,7 @@ export function TabStrip({
               style={{ ...harnessColor(tab.harnessId), ...(shift !== 0 ? { transform: `translateX(${shift}px)` } : {}) }}
               title={`${label} · ${kind}${tab.pinned ? " · pinned" : ""}`}
               onClick={() => {
+                setKeyboardArrival(0);
                 if (swallowClick.current) swallowClick.current = false;
                 else onActivate(i);
               }}
@@ -286,7 +290,7 @@ export function TabStrip({
           );
         })}
         {/* The active tab's underline glides to it; a drag pins it to the lifted tab. */}
-        <SlidingIndicator target={strip} active={drag ? drag.from : active} of=".session-tab" className="tab-active-line" />
+        <SlidingIndicator target={strip} active={drag ? drag.from : active} of=".session-tab" arrival={keyboardArrival} className="tab-active-line" />
       </div>
       {overflows ? (
         <span className="tab-overflow" ref={overflowRoot}>
