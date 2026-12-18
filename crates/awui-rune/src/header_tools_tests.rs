@@ -153,8 +153,12 @@ fn hidden_tools_keep_their_whole_order_slots_when_shown_ones_move() {
     assert_eq!(rt.state.prefs.value("headerOrder"), &serde_json::json!(["document", "terminal", "github", "split", "commands", "menu", "context"]));
 
     // A plain click still runs the icon's action.
-    rt.click_by_role("button", "Active work");
+    rt.click_by_role("button", "Show chat context");
     assert!(rt.state.ctx_open, "click on the header icon still toggles the context panel");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(crate::header_tools::look(&rt.state, HeaderTool::Context).0, "Hide chat context");
+    rt.click_by_role("button", "Hide chat context");
+    assert!(!rt.state.ctx_open, "the desktop Hide label closes the panel again");
 }
 
 #[test]
@@ -309,7 +313,7 @@ fn document_terminal_context_and_split_all_take_the_active_box() {
         s.side.open = key == "split";
         let mut rt = runtime(s, 1680.0, 900.0);
         if key == "context" {
-            rt.click_by_role("button", "Active work");
+            rt.click_by_role("button", "Show chat context");
             for _ in 0..28 { rt.frame(1.0 / 60.0); }
         }
         let elements = rt.elements();
@@ -334,7 +338,7 @@ fn context_badge_counts_hidden_status_news_and_matches_the_web_badge() {
     let rt = runtime(s, 1280.0, 900.0);
     let elements = rt.elements();
     let button = elements.iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("the context button");
-    assert_eq!(button.label.as_deref(), Some("Active work, 2 in status"), "the web adds the hidden status count to its accessible name");
+    assert_eq!(button.label.as_deref(), Some("Show chat context, 2 in status"), "the web adds the hidden status count to its accessible name");
     let badge = elements.iter().find(|el| el.key.as_deref() == Some("head-badge")).expect("two queued prompts count, not just an accent glyph");
     assert_eq!(badge.fill, rt.state.theme.accent);
     assert_eq!(badge.radius, 7.0);
@@ -387,4 +391,50 @@ fn badge_disappears_when_the_stack_is_visible_and_excludes_the_recap() {
     rt.update(|s, _| { s.ctx_open = false; s.status_place = awui_api::StatusPlace::Composer; });
     for _ in 0..4 { rt.frame(1.0 / 60.0); }
     assert!(rt.elements().iter().all(|el| el.key.as_deref() != Some("head-badge")), "a stack above the composer needs no duplicate badge");
+}
+
+#[test]
+fn a_suspended_dock_is_not_active_and_keeps_its_badge_until_visible_again() {
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "badge", serde_json::from_str(include_str!("../tests/fixtures/status-queue.json")).expect("the recorded two-message queue")));
+    s.apply_session();
+    s.ctx_open = true;
+    s.ctx_pinned = true;
+    let mut rt = runtime(s, 1280.0, 900.0);
+    rt.click_by_role("button", "Terminal");
+    for _ in 0..28 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.ctx_open && rt.state.ctx_pinned, "the suspended pin stays requested");
+    let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("header context button");
+    assert_eq!(button.fill, rune::Color::TRANSPARENT, "a suspended pin does not draw an active pill");
+    assert_eq!(button.label.as_deref(), Some("Show chat context, 2 in status"));
+    assert_eq!(button.expanded, Some(false));
+    assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("head-badge")), "the suspended dock keeps its pending-status badge");
+    rt.click_by_role("button", "Close terminal");
+    for _ in 0..28 { rt.frame(1.0 / 60.0); }
+    let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("restored context button");
+    assert_eq!(button.fill, rt.state.theme.text.alpha(0.12), "the restored dock shows the active pill again");
+    assert_eq!(button.label.as_deref(), Some("Hide chat context"));
+    assert_eq!(button.expanded, Some(true));
+    assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 0, "the visible dock clears the duplicate badge");
+}
+
+#[test]
+fn phone_context_uses_the_web_sidebar_glyph_and_never_draws_a_desktop_pill() {
+    let mut s = chat_state(prefs::Prefs::memory(), true);
+    s.sidebar_pref = Some(false);
+    let mut rt = runtime(s, 390.0, 844.0);
+    for open in [false, true] {
+        if open {
+            rt.click_by_role("button", "Expand chat context");
+            for _ in 0..28 { rt.frame(1.0 / 60.0); }
+            assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("context-sheet-panel")), "the phone sheet is genuinely open");
+        }
+        let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("phone context button");
+        assert_eq!(button.fill, rune::Color::TRANSPARENT, "phone keeps wide=false even with its sheet open: {open}");
+        assert_eq!(button.label.as_deref(), Some("Expand chat context"));
+        assert_eq!(button.expanded, Some(false));
+        let glyph = crate::header_tools::look(&rt.state, HeaderTool::Context).1;
+        assert_eq!((glyph.stroke, glyph.fill), (icons::SIDEBAR.stroke, icons::SIDEBAR.fill), "the web's right-sidebar glyph is not mirrored");
+    }
 }

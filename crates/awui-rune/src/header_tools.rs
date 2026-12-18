@@ -120,10 +120,21 @@ fn action(tool: HeaderTool) -> fn(&mut State) {
     }
 }
 
+/// The web's `contextSuspended`: a pin yields to another work pane without losing its requested dock.
+/// The header, badge and panel measures of "shown" must all use this, not `ctx_open` alone.
+fn context_suspended(s: &State) -> bool {
+    s.ctx_pinned && !s.ctx_peek && (s.file_open.is_some() || s.side.open)
+}
+
+/// Desktop-only `is-on`: on a phone the button keeps `wide=false`, even with its sheet open.
+fn context_active(s: &State) -> bool {
+    !crate::ui::narrow() && s.ctx_open && !context_suspended(s)
+}
+
 /// Whether this tool's pane is showing, as `aria-pressed` and `.is-on` say on the web.
 fn is_on(s: &State, tool: HeaderTool) -> bool {
     matches!((tool, &s.file_open), (HeaderTool::Document, Some(crate::FileOpen::Document(_))) | (HeaderTool::Terminal, Some(crate::FileOpen::Terminal)) | (HeaderTool::Github, Some(crate::FileOpen::Github)))
-        || matches!(tool, HeaderTool::Context if s.ctx_open)
+        || matches!(tool, HeaderTool::Context if context_active(s))
         || matches!(tool, HeaderTool::Split if s.side.open)
 }
 
@@ -135,7 +146,13 @@ pub(crate) fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, 
         HeaderTool::Document => ("Read a project document", icons::FILE, ink),
         HeaderTool::Terminal => ("Terminal", icons::TERMINAL, ink),
         HeaderTool::Github => ("GitHub and pull requests", icons::BRANCH, ink),
-        HeaderTool::Context => (if s.ctx_open { "Collapse context panel" } else { "Active work" }, crate::context_ui::toggle_glyph(), ink),
+        HeaderTool::Context => {
+            // `ContextButton`: the phone's Expand is always closed, even while its sheet is up.
+            let narrow = crate::ui::narrow();
+            let closed = !context_active(s);
+            let label = if narrow { "Expand chat context" } else if closed { "Show chat context" } else { "Hide chat context" };
+            (label, icons::SIDEBAR, if is_on(s, tool) { t.text } else { t.muted })
+        },
         HeaderTool::Split => (if s.side.open { "Close the chat beside" } else { "Open a chat beside" }, icons::SPLIT, ink),
         HeaderTool::Commands => ("Commands", icons::SEARCH, t.muted),
         HeaderTool::Menu => ("More", icons::MORE, if s.more_open { t.text } else { t.muted }),
@@ -160,6 +177,7 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
         .role("button")
         .label(if count > 0 { format!("{label}, {count} in status") } else { label.to_string() })
         .focusable(true)
+        .expanded(matches!(tool, HeaderTool::Context) && context_active(s))
         .size(TOOL_SIZE, TOOL_SIZE)
         .radius(8.0)
         .center()
