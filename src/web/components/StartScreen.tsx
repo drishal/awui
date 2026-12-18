@@ -9,6 +9,7 @@ import { IMAGE_MIME_TYPES, MAX_IMAGES, type HarnessStatus, type ModelInfo } from
 import type { AgentInfo, PermissionModeInfo } from "../../shared/protocol.js";
 import { useAddImagesToDraft } from "../draft-bus.js";
 import { useDismiss, useLeave } from "../hooks.js";
+import { useFocusPulse } from "../composer-pulse.js";
 import { useMorph } from "../hooks.js";
 import { handoff, handheld, land, pending, type Box } from "../morph.js";
 import { fluidEffectsOn } from "../capillary.js";
@@ -131,6 +132,9 @@ export function StartScreen({
   const [dragging, setDragging] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const card = useRef<HTMLDivElement>(null);
+  // The focus pulse (composer-pulse.ts), shared with the chat composer: the screen's autofocus
+  // box pulses like the chat's does, and Rune's start card does at boot.
+  const { pulsing, onFocus: pulseOnFocus, onBlur: pulseOnBlur, onAnimationEnd: pulseOnAnimationEnd } = useFocusPulse();
   const filePicker = useRef<HTMLInputElement>(null);
   const setup = (): StartSetup => startSetup(harnesses, harnessId, workspace?.name ?? null, text, images.length, busy);
   const heading = startHeading(setup());
@@ -324,7 +328,10 @@ export function StartScreen({
         <div className="composer is-hero">
           <div
             ref={card}
-            className={`composer-card${dragging ? " is-dragging" : ""}`}
+            className={`composer-card${dragging ? " is-dragging" : ""}${pulsing ? " is-pulsing" : ""}`}
+            onFocus={pulseOnFocus}
+            onAnimationEnd={pulseOnAnimationEnd}
+            onBlur={pulseOnBlur}
             onDragOver={(e) => {
               if (busy || !hasFiles(e)) return;
               e.preventDefault();
