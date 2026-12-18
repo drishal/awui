@@ -440,13 +440,11 @@ pub fn panel(s: &State, width: f32) -> El {
             }
             if kind.as_ref().is_some_and(|kind| kind.format == awui_view::document_reader::DocumentFormat::Markdown) {
                 meta = meta.child(row().key("document-preview-with-icon").h(32.0).center_y().gap(6.0)
-                    .child(icon("document-toggle-icon", icons::FILE, 13.0, t.muted))
                     .child(row().key("document-view-toggle").role("group").label("Document view").h(32.0).padding(1.0).gap(1.0).radius(16.0).fill(t.hover())
                         .child(seg_button(t, "document-preview-toggle", "Preview", !showing_source, false))
                         .child(seg_button(t, "document-source-toggle", "Source", showing_source, true))));
             }
             // Web keeps Copy path on the metadata row and Mention as a quiet button on its own.
-            body = body.child(meta);
             let copy_shown = s.copy_button_label("document-copy-path", "Copy path", "Copied");
             let copy_path = p.clone();
             let copy = row().key("text-document-copy-path").role("button").label(copy_shown.clone()).focusable(true).h(28.0).px(10.0).radius(8.0).gap(5.0).center_y().hover(t.hover()).motion(theme::SPRING)
@@ -454,14 +452,15 @@ pub fn panel(s: &State, width: f32) -> El {
                     let content = copy_path.clone();
                     tx.copy_then(content, move |s: &mut State, result, _tx| s.copy_feedback("document-copy-path".into(), result.is_ok()));
                 })
-                .child(icon("document-copy-file", icons::FILE, 13.0, t.muted))
-                .child(text(copy_shown).font(theme::small()).color(t.muted));
+                .help(copy_shown)
+                .child(icon("document-toggle-icon", icons::FILE, 13.0, t.muted));
+            body = body.child(meta.child(copy));
             let mention_path = p.clone();
             let mention = row().key("document-mention").role("button").label("Mention").focusable(true).h(28.0).px(10.0).radius(8.0).center_y().hover(t.hover()).motion(theme::SPRING)
                 .help("Add this document to your message")
                 .on_press(move |s: &mut State| s.add_to_draft(&format!("@{mention_path}")))
                 .child(text("Mention").font(theme::small()).color(t.text_2));
-            let actions = row().key("document-actions").w_full().px(14.0).pb(10.0).gap(5.0).center_y().flex_wrap().child(copy).child(mention);
+            let actions = row().key("document-actions").w_full().px(14.0).pb(10.0).gap(5.0).center_y().flex_wrap().child(mention);
             body = body.child(actions).child(el().key("document-meta-rule").w_full().h(1.0).fill(t.hairline()));
         }
     }
