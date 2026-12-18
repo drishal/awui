@@ -4463,7 +4463,6 @@ fn scene_evidence_context(s: &mut State) {
     };
     const STATUS: &str = "status-fixture.json";
     let status_mode = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some();
-    let status_with_agents = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some_and(|value| value == "agents");
     let mut github = if let Ok(source) = std::fs::read_to_string(dir.join("github-fixture.json")) {
         let data: serde_json::Value = serde_json::from_str(&source).expect("the fake gh fixture");
         let status: awui_api::GithubStatus = serde_json::from_value(serde_json::json!({"available":true,"branch":"main","upstream":null,"remoteUrl":"https://github.com/awui/parity-fixture"})).expect("the workspace's real branch facts");
@@ -4473,24 +4472,11 @@ fn scene_evidence_context(s: &mut State) {
         let view = awui_view::github::GithubView::from_responses(&status, Some(&pr), &checks, true);
         Some((status, view))
     } else { None };
-    let mut record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
-    if status_with_agents {
-        // Web's single ordinary sequence is subagents, ask, then two queue sends. Combine only
-        // those recorded chat events, not another harness or fabricated agent output.
-        let shared = std::fs::read_to_string(dir.join("fixture.json")).expect("the web's recorded snapshot");
-        let source: serde_json::Value = serde_json::from_str(&shared).expect("the actual fake agent snapshot");
-        let mut value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
-        let source_items = source["items"].as_array().expect("agent turns");
-        let turns = value["items"].as_array_mut().expect("the pending question");
-        let prompt = turns.iter().position(|item| item["kind"] == "user").unwrap_or(0);
-        turns.splice(prompt..prompt, source_items.iter().cloned());
-        for key in ["usage", "lineage"] {
-            if let Some(fact) = source.get(key) { value[key] = fact.clone(); }
-        }
-        record = value.to_string();
-    }
+    let record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
     let value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
     let workspace_id = value["workspace"]["id"].as_str().unwrap_or("alpha").to_string();
+    s.tabs = vec![value["title"].as_str().unwrap_or_default().to_owned()];
+    s.active_tab = 0;
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "parity", value));
     // Poll skips a recorded fixture's inert SSE source, so web's saved connected state stays.
     if let Some(session) = s.session.as_mut() { session.live = true; }
@@ -4517,12 +4503,6 @@ fn scene_evidence_context(s: &mut State) {
     if !std::env::args().any(|a| a == "--light" || a == "--base16") { s.set_scheme(false); }
     s.kit = kit_for(&s.theme);
     s.prefs.set_value("context.folds", serde_json::json!({"agents": false}));
-    if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some_and(|v| v == "queued") {
-        let record = std::fs::read_to_string(dir.join("status-fixture.json")).expect("the browser's real status chat");
-        let source: serde_json::Value = serde_json::from_str(&record).expect("the real queued chat record");
-        s.queue = serde_json::from_value(source["queue"].clone()).expect("the browser's actual queued prompt");
-        s.queued = queue_ui::rows(&s.queue);
-    }
     // This is an explicitly recorded PTY replay: the ordinary offline screen path paints the
     // captured bytes, without a fabricated live socket or its error banner.
     s.term.tabs = vec![terminal_ui::TermTab::local("alpha")];
