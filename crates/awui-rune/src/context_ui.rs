@@ -307,7 +307,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .px(12.0)
         .gap(6.0)
         .center_y()
-        .child(text("Active work").font(theme::heading()).color(t.text_2).truncate().grow(1.0))
+        .child(text(if sheet { "Active chat context" } else { "Active work" }).font(theme::heading()).color(t.text_2).max_lines(2).grow(1.0))
         .child(if sheet { el().size(0.0, 0.0) } else {
             let can_pin = window_width >= 1180.0 && (s.ctx_pane_width == 0.0 || s.ctx_pane_width >= awui_view::pane_widths::MAIN_MIN as f32) && s.file_open.is_none() && !s.side.open;
             icon_button("pin-context", icons::SIDEBAR, if s.ctx_pinned { "Unpin chat context" } else { "Pin chat context" }, if s.ctx_pinned { t.text } else { t.muted }, t)
@@ -460,8 +460,9 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
     let mut head = row()
         .key(format!("ctx-{id}-head"))
         .w_full()
-        .h(CARD_HEAD_H - 2.0)
+        .min_h(CARD_HEAD_H - 2.0)
         .px(8.0)
+        .py(4.0)
         .gap(6.0)
         .center_y()
         .role("button")
@@ -470,7 +471,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         .focusable(true)
         .hover(t.hover())
         .on_press(move |s: &mut State| toggle_context_card(s, &key))
-        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).truncate().grow(1.0));
+        .child(text(label.to_string()).font(theme::heading()).color(t.text_2).max_lines(2).grow(1.0));
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
         head = head.child(el().key("attention").size(6.0, 6.0).radius(3.0).fill(ink).border(2.0, ink.alpha(0.2)));
@@ -528,11 +529,13 @@ fn list() -> El {
 fn context_row(key: String, lead: El, title: &str, meta: Option<&str>, aside: Option<El>, current: bool, t: &Theme) -> El {
     // A chapter is one line (`.is-chapter`: 32 px, centred, a single-line title); every other row may wrap to two.
     let chapter = key.starts_with("chapter-");
-    let title_text = text(title.to_string()).font(row_title()).color(t.text);
-    let title_text = if chapter { title_text.truncate() } else { title_text.max_lines(2) };
+    // HTML's ordinary title whitespace rule: an embedded paragraph separator collapses,
+    // preserving the words without inventing a blank line the web never shows.
+    let title_text = text(title.split_whitespace().collect::<Vec<_>>().join(" ")).font(row_title()).color(t.text);
+    let title_text = if chapter { title_text.truncate() } else { title_text.wrap() };
     let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0).child(title_text);
     if let Some(m) = meta {
-        text_col = text_col.child(text(m.to_string()).font(row_meta()).color(t.muted).truncate());
+        text_col = text_col.child(text(m.to_string()).font(row_meta()).color(t.muted).wrap());
     }
     let mut r = row()
         .key(key)
@@ -840,7 +843,7 @@ fn idle_card(t: &Theme) -> El {
 fn usage_card(s: &State) -> El {
     let t = &s.theme;
     let Some(data) = crate::context_details::data(s) else {
-        return card(s, "usage", "memory", "Context and usage", None, None, list().child(context_row("usage-unreported".into(), el().w(24.0), "Context unreported", None, None, false, t)));
+        return card(s, "usage", "memory", "Context and usage", None, None, list().child(context_row("usage-unreported".into(), el().w(24.0), "Context unreported", Some("No context figures reported"), None, false, t)));
     };
     let mut rows = list();
     // The delegated children's own totals, kept apart from this chat's window (`ContextPanel.tsx`):

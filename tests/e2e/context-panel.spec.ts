@@ -633,10 +633,17 @@ test("float, pin and portrait widths preserve the same real widgets and their or
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "subagents");
+  await send(page, "ask");
+  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
   let panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toHaveClass(/is-floating/);
   await expect(panel.getByRole("heading", { name: "Agents and lineage" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Questions and permissions" })).toBeVisible();
   const names = await panel.locator(".context-section-head h3").allTextContents();
+  const group = panel.locator('.context-section-questions .context-section-head');
+  expect(await group.evaluate((el) => ({ height: el.clientHeight, clipped: el.scrollHeight > el.clientHeight }))).toMatchObject({ clipped: false });
+  await expect(panel.locator('.context-section-questions h3')).toHaveText('Questions and permissions');
+  expect(await panel.locator('.context-section-questions h3').evaluate((el) => getComputedStyle(el).display)).toBe('-webkit-box');
   const mainWidth = await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth);
   await page.getByRole("button", { name: "Pin chat context", exact: true }).click();
   panel = page.locator(".context-panel.is-expanded");

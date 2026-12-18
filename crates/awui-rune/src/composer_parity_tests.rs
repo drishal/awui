@@ -70,6 +70,21 @@ fn chat_runtime(s: State) -> Runtime<State> {
     rt
 }
 
+#[test]
+fn panel_status_recap_and_queue_keep_their_genuine_wrapped_text() {
+    let mut s = chat_state();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json")));
+    s.status_place = awui_api::StatusPlace::Panel;
+    s.ctx_open = true;
+    s.queued.push(crate::Queued { id: "later".into(), text: "Reconnect the session, preserve the draft and run all of the focused checks".into(), steering: false });
+    let mut rt = chat_runtime(s);
+    for _ in 0..4 { rt.frame(0.0); }
+    assert!(rt.find_by_role("button", "Work recap").is_ok(), "a phone sheet keeps the genuine pending Work recap AND the current Controls");
+    assert!(el(&rt, "queued-later-0").rect[3] > 36.0, "the queued row grows for its wrapping text");
+    let label = el(&rt, "ctx-questions-head").label.expect("the full permissions heading");
+    assert!(label.starts_with("Questions and permissions"));
+}
+
 fn ring_alpha(rt: &Runtime<State>, key: &str) -> Option<f32> {
     rt.presented_pose(key)?.shadows().iter().find(|s| !s.inset && s.spread == 2.0).map(|s| s.color.a)
 }

@@ -300,8 +300,8 @@ fn active_work_drags_and_clamps_to_its_own_cap() {
     frame(&mut rt, 4);
     let handle = separator(&rt, "Resize the context panel").expect("Active work handle");
     assert_eq!(code_ui::pane_width_kind("context"), 256.0, "clamp(240px, 20vw, 280px) at 1280");
-    assert_eq!(rect(&rt, "context-dock").map(|r| r[2]), Some(232.0), "the face reserves its 12 px outside insets");
-    assert_eq!(rect(&rt, "context-dock-slot").map(|r| r[2]), Some(256.0), "the slot preserves the 12 px on both sides");
+    assert_eq!(rect(&rt, "context-dock").map(|r| r[2]), Some(256.0), "the rounded face owns the same border-box width as the web");
+    assert_eq!(rect(&rt, "context-dock-slot").map(|r| r[2]), Some(280.0), "its outer slot reserves only the two shared gutters");
     drag_handle(&mut rt, handle, -32.0, true);
     assert_eq!(code_ui::pane_width_kind("context"), 288.0);
     assert_eq!(rt.state.prefs.number("paneWidth.context"), Some(288.0));
