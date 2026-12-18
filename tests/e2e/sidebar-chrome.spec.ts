@@ -1001,6 +1001,7 @@ test("a run's mark holds still and swells on the one working clock", async ({ pa
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "slow working mark");
+  await expect(page.locator(".status.status-running")).toBeVisible();
   // A harness-led row with a subline draws the run on its avatar tile's ring (::after); any other row draws the 10px working ring.
   const tile = page.locator(".session.has-avatar.is-working > .session-harness").first();
   const onTile = (await tile.count()) > 0;
@@ -1012,7 +1013,7 @@ test("a run's mark holds still and swells on the one working clock", async ({ pa
     const pseudo = onTile ? "::after" : undefined;
     const dot = document.querySelector(".status.status-running");
     const stop = document.querySelector(".round-btn.is-stop");
-    const read = (el: Element | null, part?: string) => (el ? { name: getComputedStyle(el, part).animationName, duration: getComputedStyle(el, part).animationDuration } : null);
+    const read = (el: Element | null, part?: string) => (el ? { name: getComputedStyle(el, el.classList.contains("is-stop") ? "::before" : part).animationName, duration: getComputedStyle(el, el.classList.contains("is-stop") ? "::before" : part).animationDuration } : null);
     const readDot = dot ? { name: getComputedStyle(dot, "::before").animationName, duration: getComputedStyle(dot, "::before").animationDuration } : null;
     return { pulse, ring: read(ring, pseudo), dot: readDot, stop: read(stop) };
   }, onTile);
@@ -1031,8 +1032,8 @@ test("a run's mark holds still and swells on the one working clock", async ({ pa
   expect(marks.dot, "the header's running dot").not.toBeNull();
   expect(marks.dot!.name, "the header's running dot takes the same clock").toBe("working-pulse");
   expect(marks.dot!.duration).toBe(marks.pulse);
-  expect(marks.stop, "and the composer's stop ring breathes on it too").not.toBeNull();
-  expect(marks.stop!.duration).toBe(marks.pulse);
+  expect(marks.stop, "and the composer's stop arc orbits its rim").not.toBeNull();
+  expect(marks.stop!.duration).toBe(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--orbit-period").trim()));
 
   // A card's rays are the same mark in eight paths, spread over the whole cycle: each starts a different eighth in
   // (a negative delay), so the swell travels round the ring and no ray jumps when the animation loops.

@@ -198,6 +198,14 @@ pulse. Reduced motion (the token rule, Appearance → Motion, or
 `reduced_motion()`) and Simple bars (`appearance_ui::liquid(s)` off) draw the
 settled focused ring with no pulse — the pulse is decoration, not a state.
 
+**Working ring on Stop.** While a run is going, a short accent arc orbits the existing Stop
+button's rim over `--orbit-period` (2.4 s; Rune `theme::ORBIT_PERIOD`). The web paints it on a
+masked, rotating `::before`; Rune rotates only the arc inside that button's paint, never its glyph
+or hit area. The button and 14 px glyph keep their settled geometry. A pending request maps to the
+warn tone through `asking`, although both surfaces replace the ordinary composer with that request's
+card. Settling fades the rim over `--dur-quick` and removes its infinite clock. Reduced motion and
+Simple bars leave the arc static. The shared visibility scheduler samples it at 30 Hz.
+
 **Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
 `theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
 their curves. `adaptive-motion.ts` samples only visible CSS indicators, and stops

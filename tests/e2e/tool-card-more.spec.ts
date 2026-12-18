@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { newChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
+import { newChat, openChat, send, sendAndWait, signInAndOpen } from "./helpers.js";
 
 // The tool card's later touches: every call in a long run, a test run's own glyph, the working label's mark.
 
@@ -103,6 +103,55 @@ test("a turn loaded from history shows no check", async ({ page }) => {
   await page.reload();
   await expect(page.getByTestId("process-toggle").last()).toContainText("Worked for");
   await expect(page.locator(".check-draw")).toHaveCount(0);
+});
+
+test("Stop's working ring orbits without moving its button, fades on stop, and can hold still", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "slow working orbit");
+  const stop = page.getByRole("button", { name: "Stop the agent" });
+  await expect(stop).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  // A running turn grows the status dock on its own spring; the orbit must not add movement of its own.
+  await expect.poll(async () => page.locator(".composer-card").evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
+  const running = await stop.evaluate((el) => {
+    const before = el.getBoundingClientRect().toJSON();
+    const glyph = el.querySelector("svg")!.getBoundingClientRect().toJSON();
+    const orbit = getComputedStyle(el, "::before");
+    return { before, glyph, animation: orbit.animationName, duration: orbit.animationDuration, period: getComputedStyle(document.documentElement).getPropertyValue("--orbit-period").trim() };
+  });
+  expect(running.animation).toBe("stop-orbit");
+  expect(running.duration).toBe(running.period);
+  await expect.poll(async () => stop.evaluate((el) => {
+    const animation = el.getAnimations({ subtree: true }).find((candidate) => candidate instanceof CSSAnimation && candidate.animationName === "stop-orbit");
+    return animation?.currentTime ?? 0;
+  })).toBeGreaterThan(0);
+  const stopped = await stop.evaluate((el) => ({ box: el.getBoundingClientRect().toJSON(), glyph: el.querySelector("svg")!.getBoundingClientRect().toJSON() }));
+  expect(stopped.box).toEqual(running.before);
+  expect(stopped.glyph).toEqual(running.glyph);
+
+  // Reduced motion leaves a static arc on the same clipped rim: appearance -> Motion is separate and is also covered below.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(async () => stop.evaluate((el) => getComputedStyle(el, "::before").animationName)).toBe("none");
+  await expect.poll(async () => stop.evaluate((el) => getComputedStyle(el, "::before").backgroundImage)).toContain("conic-gradient");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => window.localStorage.removeItem("awui.liquidEffects"));
+  await page.reload();
+  await expect(stop).toBeVisible();
+  await expect.poll(async () => page.locator(".composer-card").evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
+  await expect.poll(async () => stop.evaluate((el) => getComputedStyle(el, "::before").animationName)).toBe("stop-orbit");
+  await page.evaluate(() => document.documentElement.removeAttribute("data-fluid-effects"));
+  await expect.poll(async () => stop.evaluate((el) => getComputedStyle(el, "::before").animationName)).toBe("none");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  await stop.click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
+  await expect(stop).toHaveCount(0);
+  const sendButton = page.getByRole("button", { name: "Send", exact: true });
+  await expect(sendButton).toBeVisible();
+  await expect.poll(async () => sendButton.evaluate((el) => el.getBoundingClientRect().height)).toBe(40);
+  await expect.poll(async () => page.locator(".composer-card").evaluate((el) => el.getAnimations({ subtree: true }).filter((a) => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
+  const settled = await sendButton.evaluate((el) => ({ box: el.getBoundingClientRect().toJSON(), glyph: el.querySelector("svg")!.getBoundingClientRect().toJSON() }));
+  expect(settled.box).toEqual(running.before);
 });
 
 test.describe("reduced motion", () => {

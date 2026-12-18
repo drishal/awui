@@ -24,6 +24,10 @@
   --dur-press: 0.22s;
   --dur-enter: 0.18s;
   --dur-hover: 0.12s;
+  /* The short fade a settled indicator makes; the quick clock's other name. */
+  --dur-quick: var(--dur-hover);
+  /* One orbit of the composer's working ring. Rune: theme::ORBIT_PERIOD. */
+  --orbit-period: 2.4s;
   /* A sliding face's leading edge moves first, at --dur-lead; its trailing edge follows at --dur-lag. */
   --dur-lead: 0.16s;
   --dur-lag: var(--dur-spring);
@@ -170,9 +174,9 @@
 }
 
 /* A mark that is working holds still and swells: one brand of "running" motion across the sidebar, the
-   tabs, the card headers, the composer and the header (WorkingRing, Spinner, RaySpinner). Nothing rotates,
-   nothing brightens, and the swell is shallow, so a run reads as alive rather than as an alarm. Simple bars
-   and reduced motion draw the same mark still (just below, and tokens.css). */
+   tabs, the card headers and the header. Stop's rim instead carries a short bright orbit: it belongs to
+   that button's own --orbit-period, not the gentle shared pulse. Simple bars and reduced motion draw
+   both marks still (just below, and tokens.css). */
 @keyframes working-pulse {
   50% {
     opacity: 0.55;
@@ -182,7 +186,7 @@
 /* Simple bars: no liquid on this device, so no swell either — the mark stays in its own ink, still. The
    list's ring, a card's rays, a run's dot in the header (and the composer's) are one mark. A loading spinner is
    not one of them: it keeps its turn, since a progress arc held still reads as frozen. */
-:root:not([data-fluid-effects]) :is(.working-ring, .rays, .rays path, .typing, .round-btn.is-stop, .context-ring.is-compacting svg) {
+:root:not([data-fluid-effects]) :is(.working-ring, .rays, .rays path, .typing, .context-ring.is-compacting svg) {
   animation: none;
 }
 
@@ -195,6 +199,12 @@
   background: none;
   color: var(--text-2);
   animation: none;
+}
+
+/* Simple bars and reduced motion leave a still arc. The orbit element is the animated one, so
+   pause it there rather than on the button itself. */
+.round-btn.is-stop[data-motion-still]::before {
+  animation-play-state: paused;
 }
 
 /* Popovers: up from the composer, down from the sidebar and the header. */
