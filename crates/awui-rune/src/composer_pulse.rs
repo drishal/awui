@@ -42,6 +42,12 @@ pub(crate) fn spread(key: &str) -> Option<f32> {
     FRAME.with_borrow(|state| state.spread(key, NOW.get(), REDUCED.get()))
 }
 
+/// Focus left the card: retire its running pulse, so the next outside focus gain pulses again
+/// (the web clears `is-pulsing` on outside blur the same way).
+pub(crate) fn clear(key: &str) {
+    FRAME.with_borrow_mut(|state| state.clear(key));
+}
+
 /// Per textual card, never a duplicated state database: only presentation memory.
 #[derive(Default)]
 struct Pulse {
@@ -73,6 +79,11 @@ impl Pulse {
             1.0 - theme::EASE_OUT.eval((t - 0.45) / 0.55)
         };
         Some(theme::FOCUS_PULSE_GROW * eased)
+    }
+
+    fn clear(&mut self, key: &str) {
+        self.start.remove(key);
+        self.live.remove(key);
     }
 }
 

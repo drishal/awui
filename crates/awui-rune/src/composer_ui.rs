@@ -1200,12 +1200,13 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         card = card.child(note);
     }
     // The focus pulse (composer_pulse.rs): focus entering the card from outside arms the ring's
-    // expand-and-settle at the State clock (the poll hook has already advanced it this frame); focus
-    // returning from a menu the composer opened stays inside the card, so the callback fires with
-    // `within == true` only on a real outside gain and a real outside leave.
+    // expand-and-settle at the State clock; focus leaving the card clears a running pulse, so a
+    // quick refocus from outside starts a second one. Focus moving between the card's own
+    // descendants (a menu the composer opened, its chips) fires neither arm.
     card = card.on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| {
         s.composer_focus = within;
         if within { crate::composer_pulse::arm(crate::composer_pulse::COMPOSER, s.now); }
+        else { crate::composer_pulse::clear(crate::composer_pulse::COMPOSER); }
     });
     crate::ui::composer_surface(crate::ui::glass_rim(card, t), t, focused, crate::composer_pulse::COMPOSER)
 }

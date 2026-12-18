@@ -212,7 +212,9 @@ fn startup_error_dialog(s: &State, error: &str) -> El {
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::completion::begin_frame(s.now, s.reduced_motion());
-    crate::composer_pulse::begin_frame(s.now, s.reduced_motion());
+    // The pulse is decoration, not a state: Simple bars (the device's liquidEffects off) draws the
+    // settled focused ring, exactly as the web's Appearance -> Motion switch does.
+    crate::composer_pulse::begin_frame(s.now, s.reduced_motion() || !appearance_ui::liquid(s));
     if let Some(error) = &s.startup_error {
         return startup_error_dialog(s, error);
     }
@@ -674,14 +676,13 @@ pub(crate) fn composer_surface(mut e: El, t: &Theme, focused: bool, pulse_key: &
     let black = |a: f32| Color::p3(0.0, 0.0, 0.0).alpha(a);
     if focused {
         // The focus pulse (composer_pulse.rs, the web's composer-focus-pulse keyframe): the ring's
-        // spread runs out and settles back on the same spring the web's keyframe draws it on. It is
-        // one shadow layer, so the card's box, its children and the caret never reflow.
-        if let Some(grow) = crate::composer_pulse::spread(pulse_key) {
-            e = e.box_shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0 + grow, color: t.accent.alpha(0.55), inset: false });
-        }
+        // own spread runs out and settles back on the same spring the web's keyframe draws it on.
+        // One ring shadow at either spread, so no second accent edge shows mid-pulse, and the
+        // card's box, its children and the caret never reflow.
+        let ring_spread = crate::composer_pulse::spread(pulse_key).map_or(2.0, |grow| 2.0 + grow);
         e = e.box_shadow(Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: black(strength), inset: false });
         e = e.box_shadow(Shadow { x: 0.0, y: 16.0, blur: 40.0, spread: 0.0, color: black((strength * 1.4).min(1.0)), inset: false });
-        e = e.box_shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0, color: t.accent.alpha(0.55), inset: false });
+        e = e.box_shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: ring_spread, color: t.accent.alpha(0.55), inset: false });
     } else {
         e = e.box_shadow(Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: black(strength * 0.8), inset: false });
         e = e.box_shadow(Shadow { x: 0.0, y: 8.0, blur: 24.0, spread: 0.0, color: black(strength * 0.55), inset: false });

@@ -573,10 +573,11 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
         card = card.child(el().key("start-drop").absolute(0.0, 0.0).w_full().h_full().radius(20.0).center().fill(t.card().alpha(0.88)).child(text("Drop images to attach them").font(theme::small()).color(t.accent)));
     }
     // The focus pulse (composer_pulse.rs), the start card's own: a real outside focus gain arms it
-    // at the State clock.
+    // at the State clock; an outside blur clears a running one, so the next gain pulses again.
     card = card.on_focus_within_change(|s: &mut State, within, _tx: &mut rune::Tx| {
         s.composer_focus = within;
         if within { crate::composer_pulse::arm(crate::composer_pulse::START, s.now); }
+        else { crate::composer_pulse::clear(crate::composer_pulse::START); }
     });
     crate::ui::composer_surface(crate::ui::glass_rim(card, t), t, focused, crate::composer_pulse::START)
 }
