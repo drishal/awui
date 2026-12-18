@@ -188,6 +188,34 @@ async function dragTab(page: Page, title: string, x: number): Promise<void> {
   await page.mouse.up();
 }
 
+test("the underline follows both edges of the lifted tab before drop", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "lift alpha");
+  await newTab(page);
+  await sendAndWait(page, "lift beta");
+  await rest(page);
+  const box = (await tab(page, "lift alpha").boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const dx of [40, 90, 25]) {
+    await page.mouse.move(x + dx, y);
+    const gaps = await page.locator(".session-tab.is-lifted").evaluate((lifted) => {
+      const tab = lifted.getBoundingClientRect();
+      const line = document.querySelector(".tab-active-line")!;
+      const rect = line.getBoundingClientRect();
+      return { left: rect.left - tab.left, right: rect.right - tab.right, animations: line.getAnimations().length };
+    });
+    expect(gaps.animations).toBe(0);
+    // The indicator rounds its offset and width separately to whole pixels.
+    expect(Math.abs(gaps.left)).toBeLessThan(1);
+    expect(Math.abs(gaps.right)).toBeLessThan(1);
+  }
+  await page.mouse.up();
+});
+
 test("tabs reorder by dragging, pin from a menu, and move by keyboard; order and pins survive a reload", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);

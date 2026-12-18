@@ -1052,6 +1052,30 @@ test.describe("shared look in config.yml", () => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
   });
 
+  for (const mode of ["Simple bars", "reduced motion"]) {
+    test(`the rail snaps in both directions under ${mode}`, async ({ page }) => {
+      const { base } = ctx as NonNullable<typeof ctx>;
+      await page.goto(`${base}/`);
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings" });
+      const face = settings.locator(".settings-rail-face");
+      await expect(face).toBeVisible();
+      if (mode === "reduced motion") await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.evaluate((fluid) => document.documentElement.toggleAttribute("data-fluid-effects", fluid), mode === "reduced motion");
+      for (const name of ["Appearance", "Layout", "Appearance"]) {
+        await openSection(settings, name);
+        const gaps = await face.evaluate((el) => {
+          const row = document.querySelector('.settings-rail-item[aria-selected="true"]')!.getBoundingClientRect();
+          const rect = el.getBoundingClientRect();
+          return { top: rect.top - row.top, bottom: rect.bottom - row.bottom, animations: el.getAnimations().length };
+        });
+        expect(gaps.animations).toBe(0);
+        expect(gaps.top).toBeCloseTo(0, 0);
+        expect(gaps.bottom).toBeCloseTo(0, 0);
+      }
+    });
+  }
+
   test("the rail's face glides to the open section, and snaps under reduced motion", async ({ page }) => {
     const { base } = ctx as NonNullable<typeof ctx>;
     await page.goto(`${base}/`);
