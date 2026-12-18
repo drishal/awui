@@ -118,6 +118,7 @@ function hostAndPath(url: string): string {
 
 const VERBS: Record<string, Record<Tense, string>> = {
   read: { running: "Reading", done: "Read", error: "Couldn't read" },
+  cwd: { running: "Checking", done: "Checked", error: "Couldn't check" },
   search: { running: "Searching for", done: "Searched for", error: "Couldn't search for" },
   edit: { running: "Editing", done: "Edited", error: "Couldn't edit" },
   write: { running: "Writing", done: "Wrote", error: "Couldn't write" },
@@ -503,6 +504,7 @@ function sentenceOf(item: ToolItem, workspace: string, script = true): ToolSente
 
 
   if (item.toolKind !== undefined ? item.toolKind === "ask" : (item.name === "ask" || item.name === "clarify") && item.category === "other") return make("ask", "a question", false, undefined, []);
+  if (item.toolKind === "cwd") return make("cwd", "the working directory", false, undefined, []);
 
   switch (item.category) {
     case "read": {

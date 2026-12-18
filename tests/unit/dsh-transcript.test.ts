@@ -212,6 +212,15 @@ describe("DSH's durable replay", () => {
     expect(rows[0]).toMatchObject({ name: "skill", category: "read", summary: "dsh-doc", status: "done", output: expect.stringContaining("Instructions") });
   });
 
+  it("words the working-directory query, not the internal dispatch name", () => {
+    const rows = itemsFromEvents(events(
+      { type: "tool/call", seq: 1, time: 1, data: { callId: "cwd-1", name: "working_directory", arguments: "{}" } },
+      { type: "tool/result", seq: 2, time: 2, data: { message: { toolCallId: "cwd-1", content: [{ type: "text", text: "/home/user/proj" }], isError: false } } },
+    ));
+    expect(rows[0]).toMatchObject({ toolKind: "cwd", status: "done", output: "/home/user/proj" });
+    expect(toolSentence(rows[0] as ToolItem, "/work").text).toBe("Checked the working directory");
+  });
+
   it("keeps a result whose invocation is missing as document text, even when a path is present", () => {
     const result = itemsFromEvents(events({ type: "tool/result", seq: 2, time: 12, data: { message: { toolCallId: "cut-1", content: [{ type: "text", text: "<path>src/example.ts</path>\n```readme\nInstructions\n```" }], isError: false } } }));
     expect(result).toEqual([{ kind: "assistant", id: "a1", text: "````text\n<path>src/example.ts</path>\n```readme\nInstructions\n```\n````", thinking: "", streaming: false, at: 12 }]);

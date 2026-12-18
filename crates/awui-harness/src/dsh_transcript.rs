@@ -130,6 +130,7 @@ fn args(raw:Option<&Value>)->Value{raw.and_then(Value::as_str).map(|text|serde_j
 fn make_tool(id:&str,name:&str,args:&Value,at:Option<i64>)->Value{
     let category=crate::tool_kind::tool_category(name).as_str();
     let mut row=json!({"kind":"tool","id":format!("t:{id}"),"name":name,"args":crate::chats::stringify_args(args),"status":"running","output":"","truncated":false,"category":category,"summary":crate::history::tool_summary(args, name),"paths":crate::chats::tool_paths(args)});
+    if name=="working_directory"{row["toolKind"]=json!("cwd")}
     if let Some(at)=at{row["at"]=json!(at)}row
 }
 fn result_details(item:&mut Value,event:&Value){
@@ -332,6 +333,8 @@ mod tests {
         assert_eq!(document.len(),1);
         assert_eq!(document[0]["kind"],"assistant");
         assert_eq!(document[0]["text"],"````text\n<path>src/example.ts</path>\n```readme\nInstructions\n```\n````");
+        let cwd=items_from_events(&[json!({"type":"tool/call","time":1,"data":{"callId":"cwd-1","name":"working_directory","arguments":"{}"}}),json!({"type":"tool/result","time":2,"data":{"message":{"toolCallId":"cwd-1","content":[{"type":"text","text":"/home/user/proj"}],"isError":false}}})]);
+        assert_eq!(cwd[0]["toolKind"],"cwd");
     }
     #[test]fn the_frame_scan_decodes_every_append_and_tolerates_a_torn_tail(){
         let frame=|text:&str|zstd::stream::encode_all(text.as_bytes(),1).unwrap();

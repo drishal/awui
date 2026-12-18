@@ -668,6 +668,7 @@ class DshLiveChat implements LiveChat {
       output: bounded.text,
       isError: isError ?? update.status === "failed",
       ...(page ? { details: { htmlRender: page } } : {}),
+      ...(this.openTools.get(toolCallId)?.name === "working_directory" ? { toolKind: "cwd" } : {}),
     });
   }
 
