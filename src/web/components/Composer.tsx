@@ -45,6 +45,7 @@ import { ROTATION_OFF_KEY, chatRotation } from "../rotation.js";
 import { fluidEffectsOn } from "../capillary.js";
 import { boxOf } from "../measure.js";
 import { useDismiss, useLeave, useMediaQuery, useMorph, useNow } from "../hooks.js";
+import { useFocusPulse } from "../composer-pulse.js";
 import type { HandoffOptions } from "../../shared/handoff.js";
 import { durationMs, glide, handheld, land, motionOff, peekBox, pending as pendingHandoff, takeBox, type Box } from "../morph.js";
 import { composerFolded } from "../composer-fold.js";
@@ -213,8 +214,9 @@ export function Composer({
   const cardRef = useRef<HTMLDivElement>(null);
   // In the box, or still on something inside the card: the folded phone card stays open (composer-fold.ts).
   const [writing, setWriting] = useState(false);
-  /** The focus pulse (motion.css's composer-focus-pulse): armed in the commit focus lands in, cleared when it ends. */
-  const [pulsing, setPulsing] = useState(false);
+  // The focus pulse (composer-pulse.ts), shared with the start screen's composer: armed when the
+  // box takes focus from outside the card, cleared on outside blur and when the animation ends.
+  const { pulsing, onFocus: pulseOnFocus, onBlur: pulseOnBlur, onAnimationEnd: pulseOnAnimationEnd } = useFocusPulse();
   const touching = useRef(false);
   // The divider above the card (pi-vot's): drag it up for a taller prompt. The
   // height is the textarea's, kept per device; double-click or the keyboard resets.
@@ -1069,22 +1071,14 @@ export function Composer({
           ref={cardRef}
           className={`composer-card${closed ? " is-closed" : ""}${dragging ? " is-dragging" : ""}${pillRow ? " is-folded" : ""}${pulsing ? " is-pulsing" : ""}`}
           // Writing opens the folded card; it folds again once focus has left it (a touch on its chip keeps it open).
-          // The focus pulse arms only when the box takes focus from outside the card (a click, Tab, or the
-          // programmatic focus a link or a handoff lands there): a keystroke never changes focus, and a menu the
-          // composer itself opened returns the focus to a chip inside the card, so neither pulses again.
+          // The focus pulse (composer-pulse.ts) arms only when the box takes focus from outside the card.
           onFocus={(e) => {
-            if ((e.target as HTMLElement).closest(".composer-input")) {
-              setWriting(true);
-              if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) {
-                setPulsing(false);
-                requestAnimationFrame(() => setPulsing(true));
-              }
-            }
+            if ((e.target as HTMLElement).closest(".composer-input")) setWriting(true);
+            pulseOnFocus(e);
           }}
-          onAnimationEnd={(e) => {
-            if (e.animationName === "composer-focus-pulse") setPulsing(false);
-          }}
+          onAnimationEnd={pulseOnAnimationEnd}
           onBlur={() => {
+            pulseOnBlur();
             window.setTimeout(() => {
               const card = cardRef.current;
               if (card && !card.contains(document.activeElement) && !touching.current) setWriting(false);

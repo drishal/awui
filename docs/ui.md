@@ -183,15 +183,20 @@ cannot truncate the draw.
 (click, Tab, or the programmatic focus a link or a handoff lands there), its ring
 expands and settles back once: the spread runs from the focused ring's 2 px to
 2 + `--focus-pulse-grow` (6 px) on `--spring` over `--dur-focus-pulse` (460 ms),
-then eases back on `--ease-out`. `Composer.tsx` arms it in the card's own
-`onFocus` (`is-pulsing`), only when the box takes focus from outside the card: a
-keystroke never changes focus, and a menu the composer opened returns focus to a
-chip inside the card, so neither pulses again. It is a box-shadow-spread
-animation (motion.css's `composer-focus-pulse`), so the card's box, its children
-and the caret never reflow. Rune draws the same spread as a third outer shadow
-layer sampled from the frame clock (`composer_pulse.rs`; `theme::FOCUS_PULSE_SECONDS`,
-`theme::FOCUS_PULSE_GROW`), and reduced motion (the token rule, Appearance →
-Motion, or `reduced_motion()`) draws the settled focused ring with no pulse.
+then eases back on `--ease-out`. One hook arms it for both composers
+(`composer-pulse.ts`'s `useFocusPulse`, on `Composer.tsx`'s card and the start
+screen's), so autofocus on the start screen pulses like the chat's does. It is
+driven by `is-pulsing`, set only when the box takes focus from outside the card:
+a keystroke never changes focus, and a menu the composer opened returns focus to
+a chip inside the card, so neither pulses again; outside blur clears a running
+pulse, so a quick refocus starts a second. It is a box-shadow-spread animation
+(motion.css's `composer-focus-pulse`), so the card's box, its children and the
+caret never reflow. Rune draws the same spread on the ring's own shadow layer,
+sampled from the frame clock (`composer_pulse.rs`; `theme::FOCUS_PULSE_SECONDS`,
+`theme::FOCUS_PULSE_GROW`), keyed per card, with outside blur retiring a running
+pulse. Reduced motion (the token rule, Appearance → Motion, or
+`reduced_motion()`) and Simple bars (`appearance_ui::liquid(s)` off) draw the
+settled focused ring with no pulse — the pulse is decoration, not a state.
 
 **Adaptive persistent clocks.** `--indicator-fps` (30 Hz; Rune
 `theme::INDICATOR_FPS`) caps working rings, rays and spinners without changing
