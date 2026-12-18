@@ -295,6 +295,22 @@ fn dragging_the_terminal_handle_keeps_360px_for_the_chat_and_persists_once_relea
 }
 
 #[test]
+fn an_upstream_without_tracking_never_loses_its_push_action_to_text_overlap() {
+    let mut s = pane_state(prefs::Prefs::memory(), "github");
+    let (status, view) = crate::github_ui::sample();
+    let status = awui_api::GithubStatus { upstream: None, ..status };
+    s.github.status = Some(status);
+    s.github.view = Some(view);
+    let mut rt = runtime(s, 1280.0, 800.0);
+    frame(&mut rt, 4);
+    let elements = rt.elements();
+    let text = elements.iter().find(|e| e.text.as_deref() == Some("not pushed yet")).expect("the upstream fact");
+    let button = rect(&rt, "github-push").expect("the Push action");
+    assert!(text.rect[0] + text.rect[2] + 8.0 <= button[0] || text.rect[1] + text.rect[3] + 4.0 <= button[1],
+        "the label and action must not overlap: meta {:?}, action {:?}", text.rect, button);
+}
+
+#[test]
 fn active_work_drags_and_clamps_to_its_own_cap() {
     let mut rt = runtime(pane_state(prefs::Prefs::memory(), "context"), 1280.0, 800.0);
     frame(&mut rt, 4);
