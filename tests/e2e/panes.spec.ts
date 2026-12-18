@@ -115,7 +115,9 @@ test("every work pane is inset in one rounded face with a fixed head and a scrol
     });
     expect(dimensions.outer.x - dimensions.main.right).toBeCloseTo(12, -1);
     expect(dimensions.outer.y - dimensions.work.y).toBe(12);
-    const reserved = await page.locator(".context-panel").boundingBox();
+    // Measure the stationary rail rather than a departing float, which owns no reserved column.
+    await expect(page.locator(".context-panel.is-expanded.is-floating.is-pane-out")).toHaveCount(0);
+    const reserved = await page.locator(".context-panel.is-collapsed").boundingBox();
     // .work-pane-face is flush with the sized slot. Exactly 12px inset lives within it; shadow needs the outside gap.
     expect(dimensions.inner.x - dimensions.outer.x).toBe(0);
     expect(dimensions.work.bottom - dimensions.outer.bottom).toBeCloseTo(12, 1);

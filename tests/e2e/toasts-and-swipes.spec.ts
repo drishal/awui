@@ -125,13 +125,15 @@ test("a notice wears the dock's face — a hairline, the shared radius, and no f
 test("a notice keeps its lane left of the context rail", async ({ page }) => {
   await twoFinishInTheBackground(page, "rail lane");
   await expect(cards(page).first()).toBeVisible();
-  const rail = await page.locator(".context-panel").boundingBox();
+  // The 40px rail reserves this lane even while Context's independent floating mirror is open.
+  const rail = await page.locator(".context-panel:not(.is-expanded)").boundingBox();
   const stack = await page.getByTestId("toast-stack").boundingBox();
   // The rail is a column of its own (its header, its buttons, its first rows): a notice starts where it ends.
   await expectNoticeEdge(page, "--toast-right");
   expect(stack!.x + stack!.width).toBeLessThanOrEqual(rail!.x + 1);
   // And the rail's own control is still there to take: nothing of the stack sits over it.
-  const toggle = page.locator(".context-panel .context-top button").first();
+  // The visible frame offers its own Close/Pin controls while the mirrored rail is inert.
+  const toggle = page.locator(".context-panel:visible .context-top button").first();
   await expect(toggle).toBeVisible();
   const button = (await toggle.boundingBox())!;
   expect(stack!.x + stack!.width).toBeLessThanOrEqual(button.x + 1);
@@ -162,10 +164,11 @@ test("a notice raised on the start screen keeps its lane left of the rail once a
   await expectNoticeEdge(page, "--toast-right");
   await page.locator(".session", { hasText: "late rail idle" }).first().click();
   await expect(page.locator(".context-panel")).toBeVisible();
-  const rail = (await page.locator(".context-panel").boundingBox())!;
+  const rail = (await page.locator(".context-panel:not(.is-expanded)").boundingBox())!;
   await expect.poll(async () => {
-    const stack = await page.getByTestId("toast-stack").boundingBox();
-    return stack ? stack.x + stack.width <= rail.x + 1 : true;
+    const current = await page.getByTestId("toast-stack").boundingBox();
+    const railNow = (await page.locator(".context-panel.is-collapsed").boundingBox())!;
+    return current ? current.x + current.width <= railNow.x + 1 : true;
   }).toBe(true);
 });
 
