@@ -1130,6 +1130,9 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         }
     }
     let bar_top = if crate::ui::window_width() <= 600.0 { 2.0 } else { 6.0 };
+    if let Some(chips) = crate::composer_images::composer_chips(s) {
+        card = card.child(chips);
+    }
     card = card
         .child(controls.mt(bar_top))
         .child(menu_anchor)
@@ -1137,9 +1140,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .matched_motion(theme::SPRING_ANIM)
         // Its resize runs on the dock's clock (`useMorph`'s `--spring`), so its bottom edge holds while its top rises.
         .frame_motion(theme::SPRING_ANIM);
-    if let Some(chips) = crate::composer_images::composer_chips(s) {
-        card = card.child(chips);
-    }
     if let Some(menu) = crate::mention_ui::mention_menu(s, layer) {
         card = card.child(menu);
     }
@@ -1569,6 +1569,26 @@ mod tests {
             let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is missing"));
             assert!(e.opacity > 0.0 && !e.inert && !e.exiting, "{key} is not visible: opacity {}, inert {}, exiting {}", e.opacity, e.inert, e.exiting);
         }
+    }
+
+    #[test]
+    fn attachments_sit_below_the_prompt_and_above_the_controls() {
+        let mut s = crate::State::new();
+        s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "images", serde_json::json!({
+            "chatId":"images", "harnessId":"fake", "status":"idle", "title":"images",
+            "items":[], "pending":[], "capabilities":{}, "config":{},
+            "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"}
+        })));
+        s.player.no_stream = true;
+        let mut rt = rune::Runtime::new(s, crate::view, (1200.0,844.0), rune::Env::new(true,1.0));
+        rt.frame(0.0);
+        rt.update(|s,_| crate::composer_images::add_image_from_bytes(s,"image/png",b"png",Some(1920.0),Some(1080.0)));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let rect = |key:&str| rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).map(|e|e.rect).unwrap_or_else(||panic!("{key} has no layout"));
+        let (input,chips,bar) = (rect("composer-input"),rect("composer-chips"),rect("composer-bar"));
+        assert!(chips[1]>=input[1]+input[3] && chips[1]+chips[3]<=bar[1],"attachments sit between the prompt {:?} and controls {:?}: {:?}",input,bar,chips);
     }
 
     /// The quit path: the draft is saved as it changes, with no tab-switch capture, so a
