@@ -2588,20 +2588,14 @@ impl State {
 
     /// Stop the run: the server settles it, and the status event turns the button back into Send.
     fn stop_run(&mut self) {
-        let stopped = match &self.session {
-            Some(session) => match session.stop() {
-                Ok(()) => true,
-                Err(error) => {
-                    self.toasts.push("stop-failed", &format!("Could not stop: {error}"), toasts::Kind::Danger, self.now);
-                    false
+        match &self.session {
+            Some(session) => {
+                if let Err(error) = session.stop() {
+                    let now = self.now;
+                    self.toasts.push("stop-failed", &format!("Could not stop: {error}"), toasts::Kind::Danger, now);
                 }
-            },
-            None => false,
-        };
-        if stopped || self.session.is_none() {
-            // End the persistent orbit now; the next snapshot supplies the settled record.
-            self.working = false;
-            if let Some(session) = &mut self.session { session.value["status"] = serde_json::json!("stopping"); }
+            }
+            None => self.working = false,
         }
     }
 
@@ -4663,6 +4657,14 @@ fn scene_images(s: &mut State, missing: bool, viewer: bool) {
     }
 }
 
+fn scene_stop_orbit(s: &mut State) {
+    s.prefs = prefs::Prefs::memory();
+    s.set_scheme(std::env::args().any(|arg| arg == "--light"));
+    s.load_fixture("running");
+    s.working = true;
+    s.draft.focused = false;
+}
+
 /// The Base16 Ocean scheme the `*-base16` scenes draw with (the same vars `sidebar-unified-base16`).
 fn scene_base16_theme(s: &mut State) {
     s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme {
@@ -6576,18 +6578,14 @@ fn main() {
             }),
             // A frozen live run for the Stop button's ring (polish item 1). Its arc samples come from
             // the real frame clock, not a second server or a different composer fixture.
-            ("stop-orbit", |s| {
-                s.load_fixture("running");
-                s.working = true;
-                s.player.no_stream = true;
-                s.draft.focused = false;
-            }),
+            ("stop-orbit", scene_stop_orbit),
             ("stop-orbit-simple", |s| {
-                s.load_fixture("running");
-                s.working = true;
-                s.player.no_stream = true;
-                s.draft.focused = false;
+                scene_stop_orbit(s);
                 s.prefs.set_flag("liquidEffects", false);
+            }),
+            ("stop-orbit-base16", |s| {
+                scene_stop_orbit(s);
+                scene_base16_theme(s);
             }),
             ("failed", |s| {
                 s.load_fixture("failed");

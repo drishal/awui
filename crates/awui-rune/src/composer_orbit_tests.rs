@@ -1,6 +1,6 @@
 //! Runtime proofs for Stop's working ring: the arc rotates at the shared 30 Hz, never the
-//! button or glyph, and reduced/Simple motion hold one static arc. Settling removes the loop,
-//! the orbit clock, and restores the same 40 px Send circle.
+//! button or glyph, and reduced/Simple motion hold one static arc. Settling freezes the ink,
+//! stops the orbit clock and restores the same 40 px Send circle.
 
 use rune::Runtime;
 use crate::State;
@@ -69,20 +69,28 @@ fn the_orbit_turns_at_30hz_without_moving_stop_or_its_glyph() {
 }
 
 #[test]
-fn settling_removes_the_orbit_its_clock_and_no_button_geometry_changes() {
+fn settling_fades_at_the_final_angle_without_moving_the_button() {
     let mut rt = runtime(true, false, false);
     let before = element(&rt, "composer-send").rect;
+    let final_angle = angle(&rt);
     rt.update(|s, _| {
         // A server status event is how a genuine run settles (polish item 1); a recorded session's
         // unavailable network stop is not a substitute for that input.
         s.working = false;
         s.session.as_mut().unwrap().value["status"] = serde_json::json!("idle");
     });
-    for _ in 0..12 { rt.frame(0.3 / 12.0); }
+    rt.frame(0.0);
+    rt.frame(0.06);
+    let (_, opacity) = rt.presented("stop-orbit").expect("arc fades on Send");
+    assert!(opacity > 0.0 && opacity < 1.0, "{opacity}");
+    assert_eq!(angle(&rt), final_angle);
+    rt.frame(0.07);
+    assert_eq!(rt.presented("stop-orbit-fade").unwrap().1, 0.0);
+    rt.frame(0.3);
+    assert_eq!(rt.wake_deadline(), None);
     assert_eq!(element(&rt, "composer-send").label.as_deref(), Some("Send"));
     assert_eq!(element(&rt, "composer-send").rect, before);
-    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("stop-orbit")), "settled draws no orbit");
-    assert!(!orbit_work(&rt), "settled needs no orbit clock");
+    assert_eq!(angle(&rt), final_angle);
 }
 
 #[test]
@@ -97,4 +105,36 @@ fn reduced_and_simple_motion_draw_a_static_arc_without_a_wake() {
         assert!(!orbit_work(&rt), "reduced {reduced} static orbit needs no clock");
         assert_eq!(element(&rt, "stop").rect[2], 14.0);
     }
+}
+
+#[test]
+fn hidden_unfocused_and_settled_buttons_request_no_frames() {
+    // Isolate the button from the transcript's independent working indicators.
+    let mut state = State::new();
+    state.prefs = crate::prefs::Prefs::memory();
+    state.working = true;
+    let mut rt = Runtime::new(state, |s, _| {
+        rune::el().on_window_focus(|s: &mut State, focused, _: &mut rune::Tx| s.window_focused = focused)
+            .child(crate::composer_ui::send_button(s))
+    }, (100.0, 100.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.wake_deadline().is_some());
+    rt.set_live_visible(false);
+    assert!(!rt.frame(0.04));
+    assert_eq!(rt.wake_deadline(), None);
+    rt.set_live_visible(true);
+    rt.window_focus(true);
+    rt.frame(0.04);
+    assert!(rt.wake_deadline().is_some());
+    rt.window_focus(false);
+    assert!(!rt.frame(0.04));
+    assert_eq!(rt.wake_deadline(), None);
+    rt.window_focus(true);
+    rt.frame(0.04);
+    assert!(rt.wake_deadline().is_some());
+    rt.update(|s, _| s.working = false);
+    rt.frame(0.0);
+    for _ in 0..30 { rt.frame(1.0 / 30.0); }
+    assert!(!rt.frame(0.04));
+    assert_eq!(rt.wake_deadline(), None);
 }
