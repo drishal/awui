@@ -181,14 +181,14 @@ pub(crate) fn card(t: &Theme, key: &str, children: Vec<El>) -> El {
 }
 
 fn group_head(t: &Theme, name: &str, count: Option<usize>) -> El {
-    let mut r = row().w_full().h(34.0).px(14.0).gap(8.0).center_y().child(text(name.to_string()).font(theme::heading()).color(t.text_2));
+    let mut r = row().w_full().h(34.0).px(14.0).gap(8.0).center_y().child(text(name.to_uppercase()).font(theme::meta_strong()).color(t.text_2));
     if let Some(n) = count {
         r = r.child(text(format!("{n}")).font(theme::label()).color(t.muted));
     }
     r
 }
 
-/// One fact: its name in a 92 px column, then the value and whatever acts on it.
+/// One fact: its name in an 82 px column, then the value and whatever acts on it.
 /// Every child stays inside its own row. The divider belongs to the sibling facts column,
 /// never to a shorter row's absolute bottom edge.
 fn fact(t: &Theme, key: &str, name: &str, value: El, _last: bool) -> El {
@@ -200,7 +200,7 @@ fn fact(t: &Theme, key: &str, name: &str, value: El, _last: bool) -> El {
         .py(8.0)
         .gap(10.0)
         .center_y()
-        .child(row().key(format!("{key}-label")).w(92.0).h(28.0).center_y().child(text(name.to_string()).font(TextStyle::new(12.0, 400.0).lh(28.0)).color(t.muted).grow(1.0)))
+        .child(row().key(format!("{key}-label")).w(82.0).h(28.0).center_y().child(text(name.to_string()).font(TextStyle::new(12.0, 400.0).lh(28.0)).color(t.muted).grow(1.0)))
         .child(row().key(format!("{key}-value")).grow(1.0).min_w(0.0).min_h(28.0).center_y().child(value))
 }
 
@@ -282,7 +282,7 @@ fn body(s: &State) -> El {
             .child(mono(t, u))
             .child(text(if view.remote_ahead == 0 { "up to date".to_string() } else { format!("{} to push", view.remote_ahead) }).font(theme::label()).color(t.muted))
             .child(el().grow(1.0)),
-        None => row().grow(1.0).min_w(0.0).pr(10.0).child(text("not pushed yet").font(theme::small()).color(t.muted).wrap().min_w(0.0).shrink()),
+        None => row().grow(1.0).min_w(0.0).child(text("not pushed yet").font(theme::small()).color(t.muted).wrap().min_w(0.0).shrink()),
     };
     let push_label = if g.busy == Some("push") { "Pushing…" } else if status.upstream.is_some() { "Push" } else { "Push and track" };
     // Web's github-upstream wraps its narrow middle before touching the action on the same row.
@@ -307,7 +307,9 @@ fn body(s: &State) -> El {
         facts.push(fact(t, "fact-pr", "Pull request", value, view.checks.is_empty()));
         if !view.checks.is_empty() {
             let failing = view.checks.iter().filter(|c| c.state == CheckState::Fail).count();
-            let value = text(view.summary.clone()).font(theme::small()).color(if failing > 0 { t.danger } else { t.ok });
+            let passed = view.checks.iter().filter(|c| c.state == CheckState::Pass).count();
+            let result = if failing > 0 { format!("{failing} failing") } else { "all passing".to_string() };
+            let value = text(format!("{result} · {passed}/{} passed", view.checks.len())).font(theme::small()).color(if failing > 0 { t.danger } else { t.ok });
             facts.push(fact(t, "fact-checks", "Checks", value, true));
         }
     } else if status.available {
@@ -702,6 +704,23 @@ fn watch_card(s: &State, view: &PrWatchView, failing: usize) -> El {
     card(t, "github-watch", vec![group_head(t, &view.title, None), body])
 }
 
+impl GithubState {
+    pub fn set_view(&mut self, view: GithubView) {
+        if self.title.text.is_empty() && let Some(pr) = &view.pr {
+            self.title = TextEdit::new(if pr.draft { format!("{} — update", pr.title) } else { pr.title.clone() });
+        }
+        self.view = Some(view);
+    }
+}
+
+fn project_remote(s: &State) -> String {
+    let project = s.session.as_ref().and_then(|session| session.value["workspace"]["name"].as_str()).unwrap_or("this project");
+    let Some(url) = s.github.status.as_ref().and_then(|status| status.remote_url.as_deref()) else { return project.to_owned() };
+    let remote = url.split_once("://").map_or(url, |(_, tail)| tail);
+    let host_path = remote.split_once('@').filter(|(user, _)| !user.contains('/')).map_or(remote, |(_, tail)| tail);
+    format!("{project} · {}", host_path.trim_end_matches(".git"))
+}
+
 /// The pane's content at `width` (the slot less its well); `code_ui::frame` wraps it.
 pub fn panel(s: &State, width: f32) -> El {
     let t = &s.theme;
@@ -721,7 +740,7 @@ pub fn panel(s: &State, width: f32) -> El {
                 .min_w(0.0)
                 .gap(1.0)
                 .child(text("GitHub").font(theme::title()).color(t.text))
-                .child(text(s.github.status.as_ref().and_then(|st| st.remote_url.clone()).unwrap_or_else(|| "this project".into())).font(theme::label()).color(t.muted).truncate()),
+                .child(text(project_remote(s)).font(theme::label()).color(t.muted).truncate()),
         )
         .child(icon_button("github-refresh", icons::REFRESH, "Refresh GitHub status", t.muted, t).on_press(|s: &mut State| s.github_refresh()))
         .child(icon_button("close-github", icons::X, "Close GitHub panel", t.muted, t).on_press(|s: &mut State| s.close_file()));
@@ -758,4 +777,16 @@ mod tests {
         let empty = ChatFacts::of(&serde_json::json!({ "sessionId": "" }));
         assert!(!empty.has_session);
     }
+}
+
+#[test]
+fn current_pr_seeds_an_empty_title_and_preserves_edits() {
+    let mut github = GithubState::default();
+    let (_, mut view) = sample();
+    view.pr.as_mut().unwrap().draft = true;
+    github.set_view(view);
+    assert_eq!(github.title.text, "Port the Rune panes — update");
+    github.title = TextEdit::new("My edit");
+    github.set_view(sample().1);
+    assert_eq!(github.title.text, "My edit");
 }

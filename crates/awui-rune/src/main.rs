@@ -3774,7 +3774,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 match result {
                     Ok(read) => {
                         s.github.status = Some(read.status);
-                        s.github.view = Some(read.view);
+                        s.github.set_view(read.view);
                         s.github.watch = read.watch;
                         s.github.stack = read.stack;
                         s.github.error = read.note;
@@ -4522,7 +4522,7 @@ fn scene_evidence_context(s: &mut State) {
     if phase == "github" {
         let (status, view) = github.take().expect("the recorded fake-gh view");
         s.github.status = Some(status);
-        s.github.view = Some(view);
+        s.github.set_view(view);
         s.file_open = Some(FileOpen::Github);
         s.ctx_open = false;
     } else if phase == "terminal" {
