@@ -13,6 +13,7 @@ mod composer_images;
 mod composer_keys;
 mod composer_send;
 mod running_send_menu;
+mod composer_pulse;
 mod composer_ui;
 mod picker_ui;
 mod start_extras_ui;
@@ -268,6 +269,8 @@ mod backdrop_parity_tests;
 mod small_action_tests;
 #[cfg(test)]
 mod composer_parity_tests;
+#[cfg(test)]
+mod composer_pulse_tests;
 mod code_ui_actions;
 mod markdown_ui;
 mod transcript_nav;
@@ -4297,6 +4300,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // The completion paint owns a short bounded clock; history and settled rows request nothing.
     completion::tick(t, tx);
     changed |= arrivals::tick(s, t, tx);
+    // The focus pulse's bounded clock (composer_pulse.rs): the ring settles, then no frame is asked for.
+    composer_pulse::tick(t, tx);
+    changed |= composer_pulse::active();
     // The composer's context ring sweeps to the figure this frame brought.
     changed |= context_sweep::tick(s, t, tx);
     changed
@@ -6234,6 +6240,37 @@ fn main() {
                 s.composer.pastes.push(crate::composer_send::ParkedPaste { id: "paste_prev".into(), path: "/tmp/paste-prev.txt".into(), bytes: 812, lines: 18 });
                 s.draft = rune::TextEdit::new("here is the log tail");
                 s.draft.focused = true;
+            }),
+            ("composer-focus", |s| {
+                // The focus pulse's still: the settled focused card (its 2px ring, the boot pulse
+                // landed), as the web's autofocus composer shows it.
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.draft = rune::TextEdit::new("Say what to build next");
+                s.draft.set_caret(s.draft.text.len());
+                s.draft.focused = true;
+                s.set_scheme(false);
+            }),
+            ("composer-focus-light", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.draft = rune::TextEdit::new("Say what to build next");
+                s.draft.set_caret(s.draft.text.len());
+                s.draft.focused = true;
+                s.set_scheme(true);
+            }),
+            ("composer-focus-base16", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.draft = rune::TextEdit::new("Say what to build next");
+                s.draft.set_caret(s.draft.text.len());
+                s.draft.focused = true;
+                s.set_scheme(false);
+                base16_ocean(s);
+            }),
+            ("composer-focus-phone", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+                s.draft = rune::TextEdit::new("Say what to build next");
+                s.draft.set_caret(s.draft.text.len());
+                s.draft.focused = true;
+                s.set_scheme(false);
             }),
             ("composer-mentions", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));

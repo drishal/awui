@@ -80,6 +80,12 @@ pub const INDICATOR_FPS: f32 = 30.0;
 pub const COMPLETION_CHECK: f64 = 0.18;
 pub const COMPLETION_STRIKE: f64 = 0.22;
 
+/// The composer's focus pulse (motion.css's `--dur-focus-pulse`): the card's ring expands and
+/// settles back on the web's 0.38 s spring stops over 0.46 s when the box takes focus from outside
+/// the card, and how far the ring's spread runs past its resting 2 px (`--focus-pulse-grow`).
+pub const FOCUS_PULSE_SECONDS: f64 = 0.46;
+pub const FOCUS_PULSE_GROW: f32 = 6.0;
+
 /// The working clock: one slow swell for everything that says "running" (`--dur-pulse`).
 pub const PULSE_SECONDS: f64 = 2.6;
 

@@ -212,6 +212,7 @@ fn startup_error_dialog(s: &State, error: &str) -> El {
 
 pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::completion::begin_frame(s.now, s.reduced_motion());
+    crate::composer_pulse::begin_frame(s.now, s.reduced_motion());
     if let Some(error) = &s.startup_error {
         return startup_error_dialog(s, error);
     }
@@ -668,10 +669,16 @@ pub(crate) fn glass_rim(mut e: El, t: &Theme) -> El {
 /// A composer card's elevation and focus ring (web `.composer-card` and `:focus-within`):
 /// the soft/cast shadows under a hairline edge at rest, the float pair plus a 2 px accent ring
 /// (55 %) while focus sits inside. The caller keeps the card's border and glass lip.
-pub(crate) fn composer_surface(mut e: El, t: &Theme, focused: bool) -> El {
+pub(crate) fn composer_surface(mut e: El, t: &Theme, focused: bool, pulse_key: &str) -> El {
     let strength = if t.light { 0.2 } else { 0.4 };
     let black = |a: f32| Color::p3(0.0, 0.0, 0.0).alpha(a);
     if focused {
+        // The focus pulse (composer_pulse.rs, the web's composer-focus-pulse keyframe): the ring's
+        // spread runs out and settles back on the same spring the web's keyframe draws it on. It is
+        // one shadow layer, so the card's box, its children and the caret never reflow.
+        if let Some(grow) = crate::composer_pulse::spread(pulse_key) {
+            e = e.box_shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0 + grow, color: t.accent.alpha(0.55), inset: false });
+        }
         e = e.box_shadow(Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: black(strength), inset: false });
         e = e.box_shadow(Shadow { x: 0.0, y: 16.0, blur: 40.0, spread: 0.0, color: black((strength * 1.4).min(1.0)), inset: false });
         e = e.box_shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0, color: t.accent.alpha(0.55), inset: false });
