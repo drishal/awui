@@ -4204,6 +4204,72 @@ mod tests {
         assert_eq!(chat.items()[0]["output"],"outer log");
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_pi_recording_keeps_one_script_row_with_its_own_args_and_output() {
+        let chats = Chats::new();
+        let mut fold = crate::pi_events::PiFold::default();
+        let mut code = String::new();
+        let mut started = Vec::new();
+        for line in include_str!("../../../tests/fixtures/pi-1.10/live-events.jsonl").lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            for event in fold.record(&event,false) {
+                if let HarnessEvent::ToolStart { tool_call_id, name, args } = &event {
+                    code = args.get("code").and_then(Value::as_str).unwrap().to_string();
+                    started.push(format!("{tool_call_id}:{name}"));
+                }
+            }
+        }
+        // A settled call's header is stripped on every path, including a result without `details`.
+        struct RawLive { inner: Box<dyn crate::types::LiveChat> }
+        impl crate::types::LiveChat for RawLive {
+            fn native_id(&self) -> String { self.inner.native_id() }
+            fn prompt(&self,text:String,source:Option<&'static str>) { self.inner.prompt(text,source) }
+            fn stop(&self) { self.inner.stop() }
+            fn raw_tool_names(&self) -> bool { true }
+        }
+        struct RawChat { inner: FakeAdapter }
+        impl crate::types::Adapter for RawChat {
+            fn id(&self) -> &str { "pi" }
+            fn display_name(&self) -> &str { "Pi" }
+            fn capabilities(&self) -> crate::types::Capabilities { crate::types::Capabilities::default() }
+            fn open(&self,native:Option<&str>,cwd:&std::path::Path,options:crate::types::OpenChat)->(Box<dyn crate::types::LiveChat>,tokio::sync::mpsc::UnboundedReceiver<crate::types::HarnessEvent>) {
+                let (chat,rx) = crate::types::Adapter::open(&self.inner,native,cwd,options);
+                (Box::new(RawLive { inner:chat }),rx)
+            }
+        }
+        let direct = chats.create(&RawChat { inner:FakeAdapter::default() },workspace());
+        direct.seed(Vec::new());
+        for line in include_str!("../../../tests/fixtures/pi-1.10/live-events.jsonl").lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            for event in fold.record(&event,false) { direct.apply(event); }
+        }
+        let history = direct.items();
+        assert_eq!(started, ["chatcmpl-tool-954a2c5d894ee470:codemode"], "the inner call never starts its own row");
+        assert!(!code.is_empty());
+        assert_eq!(history.len(),1);
+        assert_eq!(history[0]["args"],code);
+        assert_eq!(history[0]["output"],"{\"lines\":302}");
+        assert_eq!(history[0]["script"]["calls"][0]["summary"],"flake.nix");
+        assert_eq!(history[0]["script"]["calls"].as_array().unwrap().len(),1);
+        let item: awui_view::turns::ToolItem = serde_json::from_value(history[0].clone()).unwrap();
+        assert_eq!(awui_view::tool_row::tool_sentence(&item,"/tmp/proj").text,"Read flake.nix");
+
+        let session = crate::history::pi_items(include_str!("../../../tests/fixtures/pi-1.10/session.jsonl"));
+        let tools: Vec<_> = session.iter().filter(|item| item["kind"]=="tool").collect();
+        assert_eq!(tools.len(),8);
+        for item in &tools {
+            assert!(item["args"].as_str().unwrap().contains("tools."));
+            assert!(!item["args"].as_str().unwrap().starts_with('{'));
+            assert!(!item["output"].as_str().unwrap().starts_with("Script completed\n") && !item["output"].as_str().unwrap().starts_with("Script failed\n"));
+            assert!(item["script"]["calls"].as_array().unwrap().iter().all(|call| call["args"].as_str().unwrap().starts_with('{')));
+        }
+        assert!(tools[1]["output"].as_str().unwrap().starts_with("15: inputs"));
+        assert!(tools[2]["output"].as_str().unwrap().starts_with("Script error:"));
+        assert!(tools[5]["script"]["calls"][0]["error"].as_str().unwrap().contains("ENOENT"));
+        let multi: awui_view::turns::ToolItem = serde_json::from_value(tools[5].clone()).unwrap();
+        assert_eq!(awui_view::tool_row::tool_sentence(&multi,"/tmp/proj").text,"Read 2 files: mult-inputs-debug, flake.nix");
+    }
+
     #[tokio::test]
     async fn a_prompt_becomes_a_user_item_and_an_answer() {
         let chats = Chats::new();
