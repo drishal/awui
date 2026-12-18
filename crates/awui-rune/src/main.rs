@@ -1949,10 +1949,9 @@ impl State {
     }
 
     /// The server owns the queue. A refusal preserves both the old rows and the edit's draft for a retry.
-    fn change_queue(&mut self, next: awui_api::QueueState, action: queue_ui::QueueAction) {
+    fn change_queue(&mut self, next: awui_api::QueueState) {
         if self.queue_busy { return; }
         let Some(session) = &self.session else {
-            if matches!(action, queue_ui::QueueAction::Promote(_)) { self.promote_demo_queue(&next); }
             self.queue = next;
             self.queued = queue_ui::rows(&self.queue);
             self.queue_edit.take();
@@ -1970,15 +1969,7 @@ impl State {
         self.queue_busy = true;
         std::thread::spawn(move || {
 
-            let result = client.replace_queue(&chat, &next).and_then(|()| {
-                match action {
-                    queue_ui::QueueAction::Replace => Ok(next),
-                    queue_ui::QueueAction::Promote(text) => {
-                        client.send_message_mode(&chat, &text, "stopAndSend")?;
-                        Ok(next)
-                    }
-                }
-            });
+            let result = client.replace_queue(&chat, &next).map(|()| next).map_err(|error| error.to_string());
             let _ = tx.send((serial, result.map_err(|error| error.to_string())));
         });
     }
@@ -2028,12 +2019,6 @@ impl State {
         let draft = format!("{}{join}{}", self.draft.text.trim_end(), edit.draft.text.trim());
         self.draft = rune::TextEdit::new(&draft);
         self.toasts.push("queue-ran", "That message ran before the edit was saved; the edit is in the composer.", toasts::Kind::Warn, self.now);
-    }
-
-    /// A demo alone uses the old local animation; no server transcript is fabricated in a live chat.
-    fn promote_demo_queue(&mut self, next: &awui_api::QueueState) {
-        let Some(removed) = self.queued.iter().find(|q| !next.steering.contains(&q.text) && !next.follow_up.contains(&q.text)).cloned() else { return };
-        self.turns.push(Turn { id: removed.id, prompt: removed.text, time: "now".into(), process: None, work_after: None, model_switch: None, answer: String::new(), files: Vec::new(), plan: None, running: true, answer_streaming: false, prompt_source: None, answer_error: None, ending: None, errors: Vec::new(), after: Vec::new() });
     }
 
     /// Preserve the outgoing tab's stream before changing the foreground view.
@@ -4478,6 +4463,7 @@ fn scene_evidence_context(s: &mut State) {
     };
     const STATUS: &str = "status-fixture.json";
     let status_mode = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some();
+    let status_with_agents = std::env::var_os("AWUI_EVIDENCE_STATUS").is_some_and(|value| value == "agents");
     let mut github = if let Ok(source) = std::fs::read_to_string(dir.join("github-fixture.json")) {
         let data: serde_json::Value = serde_json::from_str(&source).expect("the fake gh fixture");
         let status: awui_api::GithubStatus = serde_json::from_value(serde_json::json!({"available":true,"branch":"main","upstream":null,"remoteUrl":"https://github.com/awui/parity-fixture"})).expect("the workspace's real branch facts");
@@ -4487,10 +4473,27 @@ fn scene_evidence_context(s: &mut State) {
         let view = awui_view::github::GithubView::from_responses(&status, Some(&pr), &checks, true);
         Some((status, view))
     } else { None };
-    let record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
+    let mut record = std::fs::read_to_string(dir.join(if status_mode { STATUS } else { "fixture.json" })).expect("the web's recorded snapshot");
+    if status_with_agents {
+        // Web's single ordinary sequence is subagents, ask, then two queue sends. Combine only
+        // those recorded chat events, not another harness or fabricated agent output.
+        let shared = std::fs::read_to_string(dir.join("fixture.json")).expect("the web's recorded snapshot");
+        let source: serde_json::Value = serde_json::from_str(&shared).expect("the actual fake agent snapshot");
+        let mut value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
+        let source_items = source["items"].as_array().expect("agent turns");
+        let turns = value["items"].as_array_mut().expect("the pending question");
+        let prompt = turns.iter().position(|item| item["kind"] == "user").unwrap_or(0);
+        turns.splice(prompt..prompt, source_items.iter().cloned());
+        for key in ["usage", "lineage"] {
+            if let Some(fact) = source.get(key) { value[key] = fact.clone(); }
+        }
+        record = value.to_string();
+    }
     let value: serde_json::Value = serde_json::from_str(&record).expect("a real fake-harness chat");
     let workspace_id = value["workspace"]["id"].as_str().unwrap_or("alpha").to_string();
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "parity", value));
+    // Poll skips a recorded fixture's inert SSE source, so web's saved connected state stays.
+    if let Some(session) = s.session.as_mut() { session.live = true; }
     s.apply_session();
     if let Ok(record) = std::fs::read_to_string(dir.join("git-fixture.json")) {
         // The Git row comes from the evidence fixture's actual server read, not from a
@@ -4538,8 +4541,10 @@ fn scene_evidence_context(s: &mut State) {
         s.github.view = Some(view);
         s.file_open = Some(FileOpen::Github);
         s.ctx_open = false;
-    } else if phase != "plain" {
+    } else if phase == "terminal" {
         s.file_open = Some(FileOpen::Terminal);
+    } else {
+        s.file_open = None;
     }
     s.ctx_open = !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() && phase != "github";
     s.ctx_peek = true;
