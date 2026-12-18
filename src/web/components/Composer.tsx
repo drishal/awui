@@ -216,7 +216,7 @@ export function Composer({
   const [writing, setWriting] = useState(false);
   // The focus pulse (composer-pulse.ts), shared with the start screen's composer: armed when the
   // box takes focus from outside the card, cleared on outside blur and when the animation ends.
-  const { pulsing, onFocus: pulseOnFocus, onBlur: pulseOnBlur, onAnimationEnd: pulseOnAnimationEnd } = useFocusPulse();
+  const { pulsing, onFocus: pulseOnFocus, onBlur: pulseOnBlur } = useFocusPulse(cardRef);
   const touching = useRef(false);
   // The divider above the card (pi-vot's): drag it up for a taller prompt. The
   // height is the textarea's, kept per device; double-click or the keyboard resets.
@@ -1076,9 +1076,8 @@ export function Composer({
             if ((e.target as HTMLElement).closest(".composer-input")) setWriting(true);
             pulseOnFocus(e);
           }}
-          onAnimationEnd={pulseOnAnimationEnd}
-          onBlur={() => {
-            pulseOnBlur();
+          onBlur={(e) => {
+            pulseOnBlur(e);
             window.setTimeout(() => {
               const card = cardRef.current;
               if (card && !card.contains(document.activeElement) && !touching.current) setWriting(false);

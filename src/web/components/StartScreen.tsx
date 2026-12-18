@@ -134,7 +134,7 @@ export function StartScreen({
   const card = useRef<HTMLDivElement>(null);
   // The focus pulse (composer-pulse.ts), shared with the chat composer: the screen's autofocus
   // box pulses like the chat's does, and Rune's start card does at boot.
-  const { pulsing, onFocus: pulseOnFocus, onBlur: pulseOnBlur, onAnimationEnd: pulseOnAnimationEnd } = useFocusPulse();
+  const { pulsing, onFocus: pulseOnFocus, onBlur: pulseOnBlur } = useFocusPulse(card);
   const filePicker = useRef<HTMLInputElement>(null);
   const setup = (): StartSetup => startSetup(harnesses, harnessId, workspace?.name ?? null, text, images.length, busy);
   const heading = startHeading(setup());
@@ -330,7 +330,6 @@ export function StartScreen({
             ref={card}
             className={`composer-card${dragging ? " is-dragging" : ""}${pulsing ? " is-pulsing" : ""}`}
             onFocus={pulseOnFocus}
-            onAnimationEnd={pulseOnAnimationEnd}
             onBlur={pulseOnBlur}
             onDragOver={(e) => {
               if (busy || !hasFiles(e)) return;

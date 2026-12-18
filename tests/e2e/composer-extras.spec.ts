@@ -356,6 +356,21 @@ test("the composer's focus pulse moves only the ring, never a layout box", async
   await expect.poll(spread).toBe(2);
   const after = await boxes();
   expect(after).toEqual(before);
+  const card = page.locator(".composer-card");
+  await box(page).evaluate(async (editor) => {
+    editor.blur();
+    editor.focus();
+    editor.blur();
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(card).not.toHaveClass(/is-pulsing/);
+  await box(page).focus();
+  await expect(card).toHaveClass(/is-pulsing/);
+  await card.evaluate((el) => {
+    for (const animation of el.getAnimations()) if (animation instanceof CSSAnimation && animation.animationName === "composer-focus-pulse") animation.cancel();
+  });
+  await expect(card).not.toHaveClass(/is-pulsing/);
   // Reduced motion draws the resting ring with no pulse: the spread never leaves 2px.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.locator(".chat-header").click();

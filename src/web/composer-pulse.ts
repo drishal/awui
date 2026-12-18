@@ -8,21 +8,20 @@
 // inside the card, so neither pulses again. Reduced motion (the token rule) or Simple bars
 // (capillary.ts's liquidEffects off) never runs the animation; the state clears on outside blur
 // and on animation end, so it cannot stick.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { fluidEffectsOn } from "./capillary.js";
 
-export function useFocusPulse(): {
+export function useFocusPulse(card: React.RefObject<HTMLElement | null>): {
   pulsing: boolean;
   onFocus: (e: React.FocusEvent<HTMLElement>) => void;
-  onBlur: () => void;
-  onAnimationEnd: (e: React.AnimationEvent<HTMLElement>) => void;
+  onBlur: (e: React.FocusEvent<HTMLElement>) => void;
 } {
   const [pulsing, setPulsing] = useState(false);
   // The queued arm's rAF id: cancelled on a re-arm and on unmount, so a re-render or a cancelled
   // animation cannot leave the class stuck on the card.
   const frame = useRef(0);
 
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  useLayoutEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   const onFocus = useCallback((e: React.FocusEvent<HTMLElement>) => {
     if (!(e.target as HTMLElement).closest(".composer-input")) return;
@@ -35,17 +34,26 @@ export function useFocusPulse(): {
     frame.current = requestAnimationFrame(() => setPulsing(true));
   }, []);
 
-  const onBlur = useCallback(() => {
-    window.setTimeout(() => {
-      // Focus has settled: outside the card retires the pulse (a quick refocus starts a second),
-      // inside keeps it running.
-      if (!document.querySelector(".composer-card")?.contains(document.activeElement)) setPulsing(false);
-    }, 160);
+  const onBlur = useCallback((e: React.FocusEvent<HTMLElement>) => {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    cancelAnimationFrame(frame.current);
+    setPulsing(false);
   }, []);
 
-  const onAnimationEnd = useCallback((e: React.AnimationEvent<HTMLElement>) => {
-    if (e.animationName === "composer-focus-pulse") setPulsing(false);
-  }, []);
+  // React has no animationcancel prop. Listen for both outcomes on this card alone.
+  useLayoutEffect(() => {
+    const node = card.current;
+    if (!node || !pulsing) return;
+    const finish = (e: AnimationEvent) => {
+      if (e.target === node && e.animationName === "composer-focus-pulse") setPulsing(false);
+    };
+    node.addEventListener("animationend", finish);
+    node.addEventListener("animationcancel", finish);
+    return () => {
+      node.removeEventListener("animationend", finish);
+      node.removeEventListener("animationcancel", finish);
+    };
+  }, [card, pulsing]);
 
-  return { pulsing, onFocus, onBlur, onAnimationEnd };
+  return { pulsing, onFocus, onBlur };
 }
