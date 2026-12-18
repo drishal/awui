@@ -315,7 +315,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
                 .help(if can_pin { "Dock Context beside chat" } else if window_width < 1180.0 { "Docking needs a wider window" } else { "Close the other pane to dock" })
                 .on_press(|s: &mut State| { s.ctx_pinned = !s.ctx_pinned; })
         })
-        .child(icon_button("collapse-context", icons::STOP, "Close chat context", t.muted, t).on_press(|s: &mut State| s.open_context()))
+        .child(icon_button("collapse-context", if sheet { icons::X } else { icons::STOP }, "Close chat context", t.muted, t).on_press(|s: &mut State| s.open_context()))
         .child(el().w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
 
     let scroller = col()
