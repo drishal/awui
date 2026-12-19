@@ -7,6 +7,7 @@ import { IconArrowUp, IconChevronDown, IconChevronRight, IconStop, Spinner } fro
 import { keyHint } from "../shortcuts.js";
 import { useDismiss, useLeave } from "../hooks.js";
 import { useMenuKeys } from "../menu-focus.js";
+import { SendStateGlyph } from "./SendStateGlyph.js";
 
 type Sending = Extract<SendMode, "steer" | "followUp" | "stopAndSend">;
 
@@ -111,7 +112,7 @@ export function RunningSendRow({
         ) : null}
       </span>
       <button ref={stopRef} type="button" className="round-btn is-stop" onClick={onStop} disabled={stopping} aria-label="Stop the agent">
-        {stopping ? <Spinner size={14} /> : <IconStop size={14} />}
+        {stopping ? <Spinner size={14} /> : <SendStateGlyph busy={!stopping} size={14} />}
       </button>
       </span>
     </span>

@@ -36,6 +36,7 @@ import { recallStep, sentPrompts, type Recall } from "../prompt-history.js";
 import { continueList, indentList } from "../list-continue.js";
 import { loadStash, saveStash, stashDraft, takeFromStash, type StashEntry } from "../stash.js";
 import { CONTINUE_TEXT, limitStop } from "../../shared/limit-stop.js";
+import { SendStateGlyph } from "./SendStateGlyph.js";
 import { LimitRecovery } from "./LimitRecovery.js";
 import { DirenvNote } from "./DirenvNote.js";
 import { ColdResumeHint } from "./ColdResumeHint.js";
@@ -1504,7 +1505,7 @@ export function Composer({
                 />
               ) : (
                 <button ref={sendRef} type="button" className={orbit.leaving ? "round-btn is-settling" : "round-btn"} aria-label="Send" disabled={empty || sending || closed || tooLong} onClick={() => void submit("normal")}>
-                  <IconArrowUp size={16} />
+                <SendStateGlyph busy={orbit.render} size={16} />
                 </button>
               )}
             </div>

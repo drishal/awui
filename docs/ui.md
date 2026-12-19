@@ -213,6 +213,8 @@ pulse. Reduced motion (the token rule, Appearance → Motion, or
 `reduced_motion()`) and Simple bars (`appearance_ui::liquid(s)` off) draw the
 settled focused ring with no pulse — the pulse is decoration, not a state.
 
+**Send/Stop glyph morph.** When the harness's reducer starts or ends a run, `SendStateGlyph` in `Composer.tsx` and `RunningSendRow.tsx` holds the outgoing arrow with `useLeave` (120 ms `--dur-hover`), then puts the stop square or returning send arrow into the same fixed 40 px button on `--spring-press` over `--dur-enter`. Class changes cannot move or resize the button or delay Send/Stop; the glyph wrapper and any outgoing SVG have `pointer-events: none`. No check competes with the ordinary idle arrow. Reduced motion and Appearance → Motion Simple land the settled glyph at once. Rune portrays the actual session status with the same enter/leave curves, never simulating a completion that has not arrived.
+
 **Working ring on Stop.** While a run is going, a short accent arc orbits the existing Stop
 button's rim over `--orbit-period` (2.4 s; Rune `theme::ORBIT_PERIOD`). The web paints it on a
 masked, rotating `::before`; Rune rotates only the arc inside that button's paint, never its glyph
