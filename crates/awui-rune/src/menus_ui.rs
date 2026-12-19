@@ -55,7 +55,7 @@ pub(crate) fn menu_up(el: El) -> El {
 /// Reuse the same row as generic action menus: named label, optional note and current check.
 pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: bool, on_press: impl Fn(&mut State) + 'static) -> El {
     let mut r = row()
-        .key(key)
+        .key(key.clone())
         .role("menuitem")
         .label(if note.is_empty() { label.to_string() } else { format!("{label}; {note}") })
         .focusable(true)
@@ -76,14 +76,14 @@ pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: boo
     if current {
         r = r.child(icon("check", icons::CHECK, 14.0, t.accent));
     }
-    r
+    crate::ripple::row(r, &key, 8.0, t.text, 0.16)
 }
 
 /// A permission option: name over its normal description, with the check held in the row.
 /// `PermissionPicker.tsx` wraps all of this text under the 300px menu instead of extending it.
 fn permission_item(t: &Theme, key: String, label: &str, note: &str, current: bool, on_press: impl Fn(&mut State) + 'static) -> El {
     let mut r = row()
-        .key(key)
+        .key(key.clone())
         .role("menuitem")
         .label(format!("{label}; {note}"))
         .focusable(true)
@@ -108,13 +108,13 @@ fn permission_item(t: &Theme, key: String, label: &str, note: &str, current: boo
     if current {
         r = r.child(icon("check", icons::CHECK, 14.0, t.accent));
     }
-    r
+    crate::ripple::row(r, &key, 8.0, t.text, 0.16)
 }
 
 /// A menu row that uses the frame's real transaction for a send or another async action.
 pub(crate) fn item_tx(t: &Theme, key: String, label: &str, note: &str, current: bool, enabled: bool, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
     let mut r = row()
-        .key(key)
+        .key(key.clone())
         .role("menuitem")
         .label(label.to_string())
         .focusable(enabled)
@@ -133,7 +133,7 @@ pub(crate) fn item_tx(t: &Theme, key: String, label: &str, note: &str, current: 
     if !note.is_empty() {
         r = r.child(text(note.to_string()).font(theme::label()).color(t.muted).truncate().shrink_by(0.5));
     }
-    r.press_on_return()
+    crate::ripple::row(r.press_on_return(), &key, 8.0, t.text, 0.16)
 }
 
 /// Whichever popover is open, pushed onto the overlay layer; the returned element is the zero-size anchor
@@ -225,7 +225,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
 
 /// A header-menu row: a 16 px glyph and the label on `menu-list`'s 36 px row; it runs its action and closes the menu.
 fn tool_item(t: &Theme, key: &str, glyph: Glyph, label: &str, act: impl Fn(&mut State) + 'static) -> El {
-    row()
+    let r = row()
         .key(key.to_string())
         .role("menuitem")
         .label(label.to_string())
@@ -243,5 +243,6 @@ fn tool_item(t: &Theme, key: &str, glyph: Glyph, label: &str, act: impl Fn(&mut 
         })
         .child(icon(&format!("{key}-glyph"), glyph, 16.0, t.muted))
         .child(text(label.to_string()).font(theme::body_medium_13()).color(t.text).truncate().shrink())
-        .child(el().grow(1.0).min_w(0.0))
+        .child(el().grow(1.0).min_w(0.0));
+    crate::ripple::row(r, key, 8.0, t.text, 0.16)
 }

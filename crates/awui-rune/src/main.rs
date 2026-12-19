@@ -303,6 +303,8 @@ mod motion_flight_tests;
 mod motion_pane_tests;
 #[cfg(test)]
 mod motion_presence_tests;
+#[cfg(test)]
+mod press_feedback_tests;
 
 use awui_client::ApiError;
 use awui_view::settings::SettingsDraft;
@@ -5597,6 +5599,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reduced = s.reduced || cx.system_reduced_motion();
     s.effective_reduced.store(cx.system_reduced_motion(), Ordering::Relaxed);
     cx.reduced_motion(reduced);
+    ripple::begin_frame(reduced);
     ui::view(s, cx)
 }
 
@@ -6853,6 +6856,18 @@ fn main() {
                 ripple::start_at("save-button", 28.0, 18.0, 64.0, 36.0, -0.22);
                 ripple::start_at("switch-Grok Build", 24.0, 10.0, 34.0, 20.0, -0.15);
                 ripple::start_at("switch-Pi", 8.0, 10.0, 34.0, 20.0, -0.30);
+            }),
+            ("ripple-row", |s| {
+                scene_session_nav(s, "row-hover");
+                let index = first_drawn_row(s);
+                let key = s.rows.get(index).map(|row| format!("session-{}", row.id)).expect("a hovered session row");
+                ripple::start_at(&key, 84.0, 16.0, 258.0, 44.0, -0.20);
+            }),
+            ("ripple-tab-menu", |s| {
+                scene_tabs(s, false);
+                s.tab_controls.action = Some(s.tab_lifecycle.state.tabs[0].key.clone());
+                ripple::start_at("tab-1", 84.0, 18.0, 220.0, 36.0, -0.20);
+                ripple::start_at("tab-close-action", 42.0, 18.0, 196.0, 38.0, -0.15);
             }),
             // CHAT-04 reading tools: find's exact marks, the rail's current and live states, the chapters card's marks,
             // and the sticky prompt reading a turn whose answer is still on screen.

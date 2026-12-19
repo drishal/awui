@@ -221,11 +221,11 @@ fn small_button(s: &State, key: String, label: &str, variant: ButtonVariant, dis
 
 fn chip(s: &State, key: String, label: String, selected: bool, disabled: bool, act: impl Fn(&mut State) + 'static) -> El {
     let t = &s.theme;
-    let mut row_el = row().key(key).min_h(30.0).px(10.0).gap(6.0).radius(8.0).center_y().role("button").label(label.clone()).focusable(true).checked(selected)
+    let mut row_el = row().key(key.clone()).min_h(30.0).px(10.0).gap(6.0).radius(8.0).center_y().role("button").label(label.clone()).focusable(true).checked(selected)
         .fill(if selected { t.accent.alpha(0.14) } else { rune::Color::TRANSPARENT }).hover(t.hover()).opacity(if disabled { 0.45 } else { 1.0 })
-        .child(text(label).font(theme::label()).color(if selected { t.accent } else { t.text_2 }));
-    if !disabled { row_el = row_el.on_press(act); }
-    row_el
+        .child(text(label.to_string()).font(theme::label()).color(if selected { t.accent } else { t.text_2 }));
+    if !disabled { row_el = row_el.on_press(act).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP); }
+    crate::ripple::on(row_el, &key, 8.0, t.text, 0.14)
 }
 
 fn model_choices(s: &State, prefix: &str, harness_id: &str, current: &Option<String>, set: impl Fn(&mut State, Option<String>) + Clone + 'static) -> El {

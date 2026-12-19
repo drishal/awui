@@ -236,26 +236,27 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
         .child(icon("model-search-mark", icons::SEARCH, 14.0, t.muted))
         .child(el().grow(1.0).min_w(0.0).child(field))
         .child(text(format!("{rows} {}", if rows == 1 { "model" } else { "models" })).font(theme::label()).color(t.muted));
-    search = search.child(
-        row()
-            .key("model-compare")
-            .role("button")
-            .label("Compare models")
-            .focusable(true)
-            .h(26.0)
-            .px(7.0)
-            .gap(5.0)
-            .radius(8.0)
-            .center_y()
-            .fill(if comparing { t.active() } else { Color::TRANSPARENT })
-            .hover(t.hover())
-            .on_press(|s: &mut State| {
-                if let Some(picker) = &mut s.picker { picker.comparing = !picker.comparing; picker.active = 0; }
-                refocus_search(s);
-            })
-            .child(icon("compare-mark", icons::SPARK, 12.0, if comparing { t.accent } else { t.muted }))
-            .child(text("Compare").font(theme::label()).color(if comparing { t.text } else { t.muted })),
-    );
+    let compare_button = row()
+        .key("model-compare")
+        .role("button")
+        .label("Compare models")
+        .focusable(true)
+        .h(26.0)
+        .px(7.0)
+        .gap(5.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if comparing { t.active() } else { Color::TRANSPARENT })
+        .hover(t.hover())
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
+        .on_press(|s: &mut State| {
+            if let Some(picker) = &mut s.picker { picker.comparing = !picker.comparing; picker.active = 0; }
+            refocus_search(s);
+        })
+        .child(icon("compare-mark", icons::SPARK, 12.0, if comparing { t.accent } else { t.muted }))
+        .child(text("Compare").font(theme::label()).color(if comparing { t.text } else { t.muted }));
+    search = search.child(crate::ripple::on(compare_button, "model-compare", 8.0, t.text, 0.14));
     search = search.child(
         icon_button("model-refresh", if picker.refreshing { icons::RAYS } else { icons::REFRESH }, "Refresh models", t.muted, t)
             .opacity(if picker.refreshing { 0.55 } else { 1.0 })
@@ -308,27 +309,27 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
     if hidden_total > 0 && !comparing {
         let showing = picker.show_hidden;
         let words = format!("{} {hidden_total} hidden {}", if showing { "Leave out" } else { "Show" }, if hidden_total == 1 { "model" } else { "models" });
-        menu = menu.child(
-            row()
-                .key("model-hidden-toggle")
-                .role("button")
-                .label(words.clone())
-                .focusable(true)
-                .expanded(showing)
-                .w_full()
-                .h(32.0)
-                .px(14.0)
-                .gap(7.0)
-                .center_y()
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline())
-                .hover(t.hover())
-                .on_press(|s: &mut State| {
-                    if let Some(picker) = &mut s.picker { picker.show_hidden = !picker.show_hidden; }
-                    refocus_search(s);
-                })
-                .child(icon("hidden-mark", if showing { icons::EYE_OFF } else { icons::EYE }, 13.0, t.muted))
-                .child(text(words).font(theme::label()).color(t.muted)),
-        );
+        let hidden = row()
+            .key("model-hidden-toggle")
+            .role("button")
+            .label(words.clone())
+            .focusable(true)
+            .expanded(showing)
+            .w_full()
+            .h(32.0)
+            .px(14.0)
+            .gap(7.0)
+            .center_y()
+            .radius(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline())
+            .hover(t.hover())
+            .on_press(|s: &mut State| {
+                if let Some(picker) = &mut s.picker { picker.show_hidden = !picker.show_hidden; }
+                refocus_search(s);
+            })
+            .child(icon("hidden-mark", if showing { icons::EYE_OFF } else { icons::EYE }, 13.0, t.muted))
+            .child(text(words).font(theme::label()).color(t.muted));
+        menu = menu.child(crate::ripple::row(hidden, "model-hidden-toggle", 8.0, t.text, 0.16));
     }
     if let Some(error) = &picker.prefs_error {
         menu = menu.child(el().key("model-prefs-error").px(14.0).py(7.0).child(text(error.clone()).font(theme::label()).color(t.danger).wrap()));
@@ -520,7 +521,7 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
 
 /// A row's own star/hide control: acts on the prefs and never picks the row (ModelRowActions).
 fn row_action(key: &str, glyph: Glyph, label: &str, ink: Color, act: impl Fn(&mut State) + 'static) -> El {
-    el()
+    let r = el()
         .key(key.to_string())
         .role("button")
         .label(label.to_string())
@@ -528,8 +529,11 @@ fn row_action(key: &str, glyph: Glyph, label: &str, ink: Color, act: impl Fn(&mu
         .size(24.0, 24.0)
         .radius(6.0)
         .center()
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(act)
-        .child(icon("glyph", glyph, 13.0, ink))
+        .child(icon("glyph", glyph, 13.0, ink));
+    crate::ripple::on(r, key, 6.0, ink, 0.14)
 }
 
 // ------------------------------------------------------------------ agent listbox

@@ -13,7 +13,8 @@ pub fn open(s: &mut State) { session_nav::open(s, session_nav::Scope::Sessions);
 pub fn close(s: &mut State) { session_nav::close(s); }
 
 fn chip(key: String, name: String, on: bool, t: &crate::theme::Theme, press: impl Fn(&mut State) + 'static) -> El {
-    row().key(key).h(32.0).px(10.0).radius(8.0).center_y().role("button").label(name.clone()).focusable(on).checked(on).fill(if on { t.active() } else { t.hover() }).hover(t.active()).motion(theme::SPRING).on_press(press).child(text(name).font(theme::small()).color(if on { t.text } else { t.text_2 }))
+    let control = row().key(key.clone()).h(32.0).px(10.0).radius(8.0).center_y().role("button").label(name.clone()).focusable(on).checked(on).fill(if on { t.active() } else { t.hover() }).hover(t.active()).motion(theme::SPRING).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(press).child(text(name).font(theme::small()).color(if on { t.text } else { t.text_2 }));
+    crate::ripple::on(control, &key, 8.0, t.text, 0.14)
 }
 
 pub fn filters(s: &State) -> El {
@@ -243,7 +244,7 @@ pub fn row_actions(s: &State, index: usize) -> El {
         if action == "snooze" && !snoozed {
             menu_row = menu_row.child(el().grow(1.0)).child(icon("snooze-chevron", if snooze_fold_open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, t.muted));
         }
-        list = list.child(menu_row);
+        list = list.child(crate::ripple::row(menu_row, &format!("row-{action}-{index}"), 8.0, t.text, 0.16));
         if action == "snooze" && snooze_fold_open {
             let mut choices: Vec<(String, Option<i64>)> = Vec::new();
             if let Some(reset) = s.nav.snooze_reset { choices.push(("Until the limit resets".into(), Some(reset + 20_000))); }
@@ -253,13 +254,15 @@ pub fn row_actions(s: &State, index: usize) -> El {
             choices.push(("Until a time…".into(), None));
             for (choice_index, (label, until)) in choices.into_iter().enumerate() {
                 let id = entry.id.clone();
-                list = list.child(row().key(format!("row-snooze-choice-{choice_index}-{index}")).w_full().h(32.0).radius(8.0).px(10.0).py(6.0).gap(8.0).center_y().hover(t.active()).fill(Color::TRANSPARENT).role("menuitem").label(if busy { format!("{label}; waiting for server") } else { label.clone() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
+                let key = format!("row-snooze-choice-{choice_index}-{index}");
+                let choice = row().key(key.clone()).w_full().h(32.0).radius(8.0).px(10.0).py(6.0).gap(8.0).center_y().hover(t.active()).fill(Color::TRANSPARENT).role("menuitem").label(if busy { format!("{label}; waiting for server") } else { label.clone() }).focusable(!busy).disabled(busy).on_press(move |s: &mut State| {
                     if s.nav.busy_ids.contains(&id) { return; }
                     match until {
                         Some(at) => session_nav::snooze_until(s, &id, at),
                         None => session_nav::open_snooze_until(s, &id),
                     }
-                }).child(el().size(14.0, 14.0)).child(text(label).font(theme::small()).color(t.text_2)));
+                }).child(el().size(14.0, 14.0)).child(text(label).font(theme::small()).color(t.text_2));
+                list = list.child(crate::ripple::row(choice, &key, 8.0, t.text, 0.16));
             }
         }
     }

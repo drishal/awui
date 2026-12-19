@@ -114,9 +114,10 @@ pub fn banner(s: &State) -> El {
 }
 
 fn retry_pill(t: &Theme) -> El {
-    row()
+    let pill = row()
         .key("remote-retry").role("button").label("Retry").focusable(true).h(30.0).px(12.0).radius(15.0).center_y()
         .fill(t.hover()).border(1.0, t.hairline()).hover(t.active()).motion(theme::SPRING)
+        .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(|s: &mut State| {
             if let Some(i) = s.open_row {
                 s.open_row(i);
@@ -125,7 +126,8 @@ fn retry_pill(t: &Theme) -> El {
                 s.remote.online = Some(false);
             }
         })
-        .child(text("Retry").font(theme::label()).color(t.text))
+        .child(text("Retry").font(theme::label()).color(t.text));
+    crate::ripple::on(pill, "remote-retry", 15.0, t.text, 0.16)
 }
 
 fn computers(s: &State) -> &[Computer] {
@@ -221,15 +223,16 @@ pub fn target_chip(s: &State) -> Option<El> {
 fn target_item(s: &State, key: String, name: &str, note: &str, id: Option<String>, chosen: bool, enabled: bool) -> El {
     let t = &s.theme;
     let ink = if !enabled { t.muted } else if chosen { t.accent } else { t.text };
-    row()
-        .key(key).role("menuitem").label(format!("{name}, {note}")).focusable(enabled).w_full().min_h(36.0).px(10.0).py(5.0).gap(8.0).radius(8.0).center_y()
+    let r = row()
+        .key(key.clone()).role("menuitem").label(format!("{name}, {note}")).focusable(enabled).w_full().min_h(36.0).px(10.0).py(5.0).gap(8.0).radius(8.0).center_y()
         .fill(if chosen { t.accent.alpha(0.14) } else { Color::TRANSPARENT }).hover(if enabled { t.hover() } else { Color::TRANSPARENT }).opacity(if enabled { 1.0 } else { 0.6 })
         .on_press(move |s: &mut State| if enabled { choose_target(s, id.clone()); })
         .child(icon("monitor", icons::MONITOR, 13.0, if chosen { t.accent } else { t.muted }))
         .child(text(name.to_string()).font(theme::body_medium_13()).color(ink).truncate().min_w(0.0))
         .child(el().grow(1.0))
         .child(text(note.to_string()).font(theme::label()).color(t.muted))
-        .child(if chosen { icon("chosen", icons::CHECK, 14.0, t.accent) } else { el().size(14.0, 14.0) })
+        .child(if chosen { icon("chosen", icons::CHECK, 14.0, t.accent) } else { el().size(14.0, 14.0) });
+    crate::ripple::row(r, &key, 8.0, t.text, 0.16)
 }
 
 pub fn target_menu(s: &State, layer: &mut Vec<El>) {
@@ -272,8 +275,10 @@ pub fn presence(s: &State) -> Option<El> {
 
 /// The selected presence mark's actions: browse its rows, start on it, or edit its grants.
 fn presence_action(s: &State, name: &str, note: &str, press: impl Fn(&mut State) + 'static) -> El {
-    row().key(format!("presence-action-{name}")).role("menuitem").label(format!("{name}, {note}")).focusable(true).w_full().h(32.0).px(12.0).radius(8.0).center_y()
-        .hover(s.theme.hover()).on_press(press).child(text(note).font(theme::small()).color(s.theme.text).truncate())
+    let key = format!("presence-action-{name}");
+    let r = row().key(key.clone()).role("menuitem").label(format!("{name}, {note}")).focusable(true).w_full().h(32.0).px(12.0).radius(8.0).center_y()
+        .hover(s.theme.hover()).on_press(press).child(text(note).font(theme::small()).color(s.theme.text).truncate());
+    crate::ripple::row(r, &key, 8.0, s.theme.text, 0.16)
 }
 
 pub fn presence_menu(s: &State, layer: &mut Vec<El>) {

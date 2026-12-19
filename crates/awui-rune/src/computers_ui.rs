@@ -374,8 +374,8 @@ pub(crate) fn mark(s: &State, key: &str, tone: Option<words::DotTone>, busy: boo
 
 /// A pill-shaped chip with its label and a chevron (`choice`'s 28 / 14 shape), the anchor of the level menu.
 fn level_chip(t: &Theme, key: String, words: &str, open: bool, press: impl Fn(&mut State) + 'static) -> El {
-    row()
-        .key(key)
+    let chip = row()
+        .key(key.clone())
         .role("button")
         .label(format!("Level: {words}"))
         .focusable(true)
@@ -390,15 +390,18 @@ fn level_chip(t: &Theme, key: String, words: &str, open: bool, press: impl Fn(&m
         .border(1.0, t.hairline())
         .hover(t.active())
         .motion(theme::SPRING)
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(press)
         .child(text(words.to_string()).font(theme::small()).color(t.text))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    crate::ripple::on(chip, &key, 14.0, t.text, 0.14)
 }
 
 /// The danger-outline pill that takes the chip's place when a computer's identity changed.
 fn danger_pill(t: &Theme, key: String, words: &str, press: impl Fn(&mut State) + 'static) -> El {
-    row()
-        .key(key)
+    let chip = row()
+        .key(key.clone())
         .role("button")
         .label(words.to_string())
         .focusable(true)
@@ -408,8 +411,11 @@ fn danger_pill(t: &Theme, key: String, words: &str, press: impl Fn(&mut State) +
         .center_y()
         .border(1.0, t.danger)
         .hover(t.danger.alpha(0.10))
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(press)
-        .child(text(words.to_string()).font(theme::small()).color(t.danger))
+        .child(text(words.to_string()).font(theme::small()).color(t.danger));
+    crate::ripple::on(chip, &key, 14.0, t.danger, 0.14)
 }
 
 /// The accent pill that opens the pairing sheet.
@@ -427,6 +433,8 @@ pub(crate) fn accent_pill(t: &Theme, key: &str, words: &str, glyph: Option<crate
         .fill(t.accent)
         .hover(t.accent_hover)
         .motion(theme::SPRING)
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(press);
     if let Some(g) = glyph {
         p = p.child(icon("glyph", g, 12.0, t.accent_fg));
@@ -457,7 +465,7 @@ pub(crate) fn level_pills(t: &Theme, key: &str, levels: &[ComputerLevel], chosen
             let pick = pick.clone();
             pill = pill.hover(t.hover()).on_press(move |s: &mut State| pick(s, level));
         }
-        crate::ripple::on(pill, &item_key, 14.0, t.text, 0.12)
+        crate::ripple::surface(pill, &item_key, 14.0, t.text, 0.12, if editable { theme::PILL_PRESS } else { 1.0 })
     };
     if crate::ui::narrow() {
         // Two pills per row fit a phone's width; the chosen face lives in its own row.
@@ -788,8 +796,8 @@ fn advanced(s: &State, c: &Computer) -> El {
 
 /// A small choice chip, as `roles_ui`'s harness line draws one.
 fn chip(t: &Theme, key: String, name: &str, on: bool, press: impl Fn(&mut State) + 'static) -> El {
-    row()
-        .key(key)
+    let control = row()
+        .key(key.clone())
         .h(28.0)
         .px(12.0)
         .radius(14.0)
@@ -802,8 +810,11 @@ fn chip(t: &Theme, key: String, name: &str, on: bool, press: impl Fn(&mut State)
         .border(1.0, if on { t.hairline_strong() } else { t.hairline() })
         .motion(theme::SPRING)
         .hover(t.active())
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(press)
-        .child(text(name.to_string()).font(theme::small()).color(if on { t.text } else { t.text_2 }))
+        .child(text(name.to_string()).font(theme::small()).color(if on { t.text } else { t.text_2 }));
+    crate::ripple::on(control, &key, 14.0, t.text, 0.14)
 }
 
 /// One linked computer's card: the header row, and the editor when it is unfurled.

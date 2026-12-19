@@ -1256,6 +1256,7 @@ fn branch_chip(s: &State, mark_only: bool) -> Option<El> {
             r = r.child(text(format!("↑{ahead}")).font(theme::label()).color(t.muted));
         }
     }
+    r = r.press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP);
     Some(crate::ripple::on(r, "branch-chip", 10.0, t.text, 0.12))
 }
 
@@ -1406,8 +1407,11 @@ fn chip_group(s: &State) -> El {
                 _ => false,
             }
         })
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(label)
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if model_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+    let model = crate::ripple::on(model, "model-chip", 8.0, t.text, 0.16);
     let effort = row()
         .key("effort-chip")
         .role("button")
@@ -1423,11 +1427,14 @@ fn chip_group(s: &State) -> El {
         .fill(if s.effort_open { t.active() } else { Color::TRANSPARENT })
         .hover(t.active())
         .on_press(|s: &mut State| s.pop(1))
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child({
             let label = text(effort_title).font(theme::pill_small_label()).color(t.text);
             if s.effort_open { label } else { s.effort_motion(label) }
         })
         .child(icon("effort-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if s.effort_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+    let effort = crate::ripple::on(effort, "effort-chip", 8.0, t.text, 0.16);
     let settings = row().key("chip-group-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(model).child(effort);
     group.child(settings)
 }
@@ -1467,6 +1474,8 @@ fn permission_pill(s: &State, compact: bool) -> El {
         .expanded(open)
         .on_press(|s: &mut State| s.pop(2))
         .focusable(true)
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .h(32.0)
         .pl(12.0)
         .pr(10.0)
@@ -1479,7 +1488,7 @@ fn permission_pill(s: &State, compact: bool) -> El {
         .child(if compact { el() } else { text(s.permission.clone()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0) })
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
-    chip
+    crate::ripple::on(chip, "permission-chip", 8.0, t.text, 0.16)
 }
 
 /// A composer action: outlined by default; optionally interrupted by a capability's disabled state.

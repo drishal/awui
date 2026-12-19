@@ -168,8 +168,11 @@ fn startup_error_dialog(s: &State, error: &str) -> El {
         .fill(t.hover())
         .hover(t.active())
         .motion(theme::SPRING)
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(|_s: &mut State, tx: &mut rune::Tx| tx.quit())
         .child(text("Quit").font(theme::small()).color(t.text));
+    let quit = crate::ripple::on(quit, "startup-error-quit", 8.0, t.text, 0.16);
     let demo = row()
         .key("startup-error-demo")
         .role("button")
@@ -182,11 +185,14 @@ fn startup_error_dialog(s: &State, error: &str) -> El {
         .fill(t.accent)
         .hover(t.accent_hover)
         .motion(theme::SPRING)
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .on_press(|s: &mut State, _tx: &mut rune::Tx| {
             s.startup_error = None;
             crate::start_ui::scene(s);
         })
         .child(text("Open demo").font(theme::small()).color(t.accent_fg));
+    let demo = crate::ripple::on(demo, "startup-error-demo", 8.0, t.accent_fg, 0.26);
     el()
         .key("startup-error")
         .absolute(0.0, 0.0)
@@ -736,7 +742,9 @@ pub(crate) fn small_action(t: &Theme, key: impl Into<String>, label: &str, tone:
         .press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP);
     if !enabled && !matches!(tone, SmallTone::Primary) { e = e.opacity(0.5); }
     if let Some(glyph) = lead { e = e.child(icon("lead", glyph, 13.0, ink)); }
-    e.child(text(label.to_string()).font(theme::body_medium_13()).color(ink))
+    let key = e.key_ref().unwrap_or_default().to_string();
+    let e = e.child(text(label.to_string()).font(theme::body_medium_13()).color(ink));
+    crate::ripple::on(e, &key, 8.0, if matches!(tone, SmallTone::Primary | SmallTone::Saved | SmallTone::Failed) { t.bg } else { t.text }, if enabled && matches!(tone, SmallTone::Primary | SmallTone::Saved | SmallTone::Failed) { 0.26 } else { 0.16 })
 }
 
 /// A composer pill (`--pill-h` 32, `--r-control`, `--hover` face, 13 at the medium weight).
@@ -760,7 +768,8 @@ pub(crate) fn pill(key: impl rune::IntoMemoKey, label: &str, value: &str, chevro
     if chevron {
         chip = chip.child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
     }
-    chip
+    let key = chip.key_ref().unwrap_or_default().to_string();
+    crate::ripple::surface(chip, &key, 8.0, t.text, 0.14, theme::PILL_PRESS)
 }
 
 // ------------------------------------------------------------------ left column

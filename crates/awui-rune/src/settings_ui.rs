@@ -665,6 +665,7 @@ pub(crate) fn segmented_enabled_width(t: &Theme, key: &str, options: &[&str], ch
             b = b.hover(t.hover());
         }
         b = b.child(text(name.to_string()).font(theme::body_medium_13()).color(if i == chosen { t.text } else { t.muted }).truncate().min_w(0.0).motion(theme::SPRING));
+        b = b.press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP);
         group = group.child(crate::ripple::on(b, &item_key, 8.0, t.text, 0.12));
     }
     group
