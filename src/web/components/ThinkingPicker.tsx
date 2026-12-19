@@ -11,6 +11,7 @@ import { clipBand } from "./ModelPicker.js";
 import { EffortSlider } from "./EffortSlider.js";
 import { usePopupMorph } from "../model-morph.js";
 import { boxOf } from "../measure.js";
+import { rememberChoice, useChoiceLanding } from "../choice-morph.js";
 
 export function ThinkingPicker({
   levels,
@@ -35,7 +36,11 @@ export function ThinkingPicker({
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
+  const effortLabelSource = useRef<HTMLElement | null>(null);
   const still = motionOff();
+  const chipLabelRef = useRef<HTMLSpanElement>(null);
+  const chosen = useRef<string | null>(null);
+  useChoiceLanding(chosen.current === current ? current : null, chipLabelRef);
 
   const close = (refocus = true) => {
     setOpen(false);
@@ -54,6 +59,9 @@ export function ThinkingPicker({
   }, [open]);
 
   usePopupMorph(trigger, pop, showPop, leaving, true);
+  useLayoutEffect(() => {
+    if (showPop) effortLabelSource.current = pop.current?.querySelector<HTMLElement>(".effort-roll") ?? null;
+  }, [showPop]);
   return (
     <div className="model-picker" ref={wrap}>
       <button
@@ -69,7 +77,7 @@ export function ThinkingPicker({
         data-level={current ?? ""}
         onClick={() => (open ? close() : setOpen(true))}
       >
-        <span className="pill-label">
+        <span className="pill-label" ref={chipLabelRef}>
           {levelTitle(current ?? "default")}
           {sent ? ` → ${levelTitle(sent)}` : ""}
         </span>
@@ -80,7 +88,7 @@ export function ThinkingPicker({
           <div className={`model-backdrop${leaving ? " is-leaving" : ""}`} aria-hidden="true" onClick={() => close(false)} />
           <div ref={pop} className={`model-pop effort-pop${below ? " is-below" : ""}${leaving ? " is-leaving" : ""}${still ? " is-still" : ""}`} role="dialog" aria-label="Thinking effort">
 
-            <EffortSlider levels={defaultLevel ? ["", ...levels] : levels} current={current} titleOf={(level) => level === "" ? (defaultLevel ?? "Default") : levelTitle(level)} sent={sent} disabled={disabled} closing={leaving} onSelect={onSelect} onDone={close} />
+            <EffortSlider levels={defaultLevel ? ["", ...levels] : levels} current={current} titleOf={(level) => level === "" ? (defaultLevel ?? "Default") : levelTitle(level)} sent={sent} disabled={disabled} closing={leaving} onSelect={(level) => { chosen.current = level; rememberChoice(level, effortLabelSource.current); onSelect(level); }} onDone={close} />
           </div>
         </>
       ) : null}

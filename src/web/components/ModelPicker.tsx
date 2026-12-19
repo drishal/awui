@@ -19,6 +19,7 @@ import { Dot } from "./Dot.js";
 import { EffortSlider } from "./EffortSlider.js";
 import { harnessColor } from "../harness-colors.js";
 import { IconSpark } from "../icons.js";
+import { rememberChoice, useChoiceLanding } from "../choice-morph.js";
 
 /** A start-level stop's words: no level at all is the model's own default. */
 const startLevelTitle = (level: string): string => (level === "" ? "Model default" : levelTitle(level));
@@ -136,6 +137,12 @@ export function ModelPicker({
   const reasoningLabel = onThinking && thinking ? levelTitle(thinking) : !current && currentModel?.reasoning && defaultModel?.thinkingLevel ? levelTitle(defaultModel.thinkingLevel) : null;
   const label = nameLabel ? (reasoningLabel ? `${nameLabel} · ${reasoningLabel}` : nameLabel) : (current ?? (loading ? "Loading…" : emptyLabel));
   const chipLabel = triggerLabel ?? shortName(label);
+  const chipLabelRef = useRef<HTMLSpanElement>(null);
+  const picked = useRef<string | null>(null);
+  // Refs don't cause renders: claims vanish only if another model becomes authoritative, and reduced motion is already handled by landTitle.
+  const claimed = useRef<string | null>(null);
+  const landingId = picked.current === effectiveKey && claimed.current !== effectiveKey ? effectiveKey : null;
+  useChoiceLanding(landingId, chipLabelRef);
 
   // A typed `provider/id` no model has: a row that adds it as a custom model and picks it.
   const typedKey = query.trim();
@@ -188,11 +195,13 @@ export function ModelPicker({
     setOpen(true);
   };
 
-  const choose = (model: ModelInfo) => {
+  const choose = (model: ModelInfo, source?: HTMLElement | null) => {
     // The Add row: saved as a custom model first, so the chip can name it once the harness takes it.
     if (model.key === addKey) savePrefs(addCustomModel(prefs, { key: model.key }));
     const recent = [model.key, ...load<string[]>(recentKey, []).filter((k) => k !== model.key)].slice(0, 8);
     save(recentKey, recent);
+    rememberChoice(model.key, source?.querySelector<HTMLElement>(".model-name") ?? null);
+    picked.current = model.key;
     // The composer's chip closes on a pick; Board's combined chip stays open so the thinking
     // levels of the newly chosen model can be set in the same visit.
     if (onThinking === undefined) close();
@@ -270,7 +279,7 @@ export function ModelPicker({
       case "Enter": {
         e.preventDefault();
         const model = rows[active];
-        if (model) choose(model);
+        if (model) choose(model, document.getElementById(`${listId}-opt-${active}`));
         break;
       }
       case "Escape":
@@ -314,7 +323,7 @@ export function ModelPicker({
           openWith(e.key);
         }}
       >
-        <span className="pill-label">{chipLabel}</span>
+        <span ref={chipLabelRef} className="pill-label">{chipLabel}</span>
         <IconChevronDown size={12} />
       </button>
       {showPop ? (() => {
@@ -495,7 +504,7 @@ export function ModelPicker({
                         aria-selected={model.key === current}
                         className={`model-option${i === active ? " is-active" : ""}${model.key === current ? " is-current" : ""}`}
                         onPointerMove={() => setActive(i)}
-                        onClick={() => choose(model)}
+                        onClick={(event) => choose(model, event.currentTarget)}
                       >
                         <span className="model-name">{model.name}</span>
                         {model.name.toLowerCase().replaceAll(" ", "-") !== model.id && providerLabel(section).toLowerCase() !== model.id.toLowerCase() ? <span className="model-id">{section.recent ? model.key : model.id}</span> : null}

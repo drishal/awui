@@ -17,38 +17,42 @@ const WAIT_MS = 2500;
 
 const landings = new Map<string, { spot: Spot; at: number }>();
 const waiters = new Map<string, { run: (spot: Spot) => void; at: number }>();
+function bound<T>(map: Map<string, T>, value: T, key: string): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= 64) map.delete(map.keys().next().value!);
+  map.set(key, value);
+}
 
-const keyOf = (text: string) => text.trim();
 
 /** A queued message left the queue by running: remember where its row was. */
-export function announceLanding(text: string, spot: Spot, now = Date.now()): void {
-  const key = keyOf(text);
+export function announceLanding(id: string, spot: Spot, now = Date.now()): void {
+  const key = id.trim();
   const waiting = waiters.get(key);
   if (waiting && now - waiting.at < WAIT_MS) {
     waiters.delete(key);
     waiting.run(spot);
     return;
   }
-  landings.set(key, { spot, at: now });
+  bound(landings, { spot, at: now }, key);
 }
 
 /**
- * A prompt that just arrived asks for the spot of the queued message with its text; `run` is called
+ * A prompt that just arrived asks for the spot of its exact queued source (`UserItem.queueId`); `run` is called
  * with it now or as soon as the queue row's departure is announced. Returns a function that cancels the wait.
  */
-export function claimLanding(text: string, run: (spot: Spot) => void, now = Date.now()): () => void {
-  const key = keyOf(text);
-  for (const [k, v] of landings) if (now - v.at >= WAIT_MS) landings.delete(k);
+export function claimLanding(id: string, run: (spot: Spot) => void, now = Date.now()): () => void {
+  for (const [key, value] of landings) if (now - value.at >= WAIT_MS) landings.delete(key);
+  const key = id.trim();
   const found = landings.get(key);
   if (found) {
     landings.delete(key);
     run(found.spot);
     return () => {};
   }
-  const mine = { run, at: now };
-  waiters.set(key, mine);
+  const own = { run, at: now };
+  bound(waiters, own, key);
   return () => {
-    if (waiters.get(key) === mine) waiters.delete(key);
+    if (waiters.get(key) === own) waiters.delete(key);
   };
 }
 

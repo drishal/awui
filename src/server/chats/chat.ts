@@ -51,6 +51,7 @@ import { branchMessages } from "../harness/session-files.js";
 import { rememberImage } from "../image-store.js";
 import type { HarnessAdapter, HarnessEvent, HarnessUsage, LiveChat } from "../harness/types.js";
 import type { Plan } from "../../shared/protocol.js";
+import { QueueLinks } from "./queue-links.js";
 import type { ChatCheckpoints, CheckpointHost } from "../checkpoints.js";
 import { REWIND_COMMAND } from "../harness/rewind-extension.js";
 import { SIDE_READ_ONLY_LINE } from "../harness/handoff.js";
@@ -364,7 +365,7 @@ class EventReducer {
    */
   pendingSources: Array<"agent" | "guest"> = [];
   /** A steer accepted during this run opens an interjection; a follow-up drained into a new turn does not. */
-  expectedMessage?: { text: string; mode: SendMode };
+  expectedMessage?: { text: string; mode: SendMode; queueId?: string };
   private currentAssistant: string | null = null;
   private currentModel: string | undefined;
   private pendingDeltas: Array<{ itemId: string; field: "text" | "thinking" | "output"; append: string }> = [];
@@ -374,6 +375,8 @@ class EventReducer {
   /** A harness can compact the context inside a run and carry on; this remembers the run was going. */
   private ranBeforeCompact = false;
   private flushTimer: NodeJS.Timeout | null = null;
+  /** Motion continuity: one queued row's own later user item, never inferred in the browser by matching text. */
+  readonly queueLinks = new QueueLinks();
 
   constructor(
     private readonly log: EventLog,
@@ -459,10 +462,12 @@ class EventReducer {
         // shows the words after it and nothing else: the contract is the agent's business, never the
         // transcript's, and an ordinary prompt is unchanged (envelope.ts).
         const visible = visibleOfEnvelope(event.text);
+        const queueId = this.expectedMessage?.queueId ?? this.queueLinks.userMessage(event.text, interjected ? "steer" : "followUp", visible);
         this.put({
           kind: "user",
           id: this.nextId("u"),
           text: visible,
+          ...(queueId ? { queueId } : {}),
           ...(event.imageCount ? { imageCount: event.imageCount } : {}),
           ...(event.images?.length ? { images: event.images } : {}),
           ...(event.command ? { command: true as const } : {}),
@@ -703,6 +708,8 @@ class EventReducer {
       case "queue":
         this.steeringEcho = this.queue.steering.length === event.queue.steering.length + 1 &&
           event.queue.steering.every((text, index) => text === this.queue.steering[index + 1]) ? this.queue.steering[0] : undefined;
+        const previous = this.queue;
+        this.queueLinks.sync(event.queue, previous.steering.length === event.queue.steering.length && previous.steering.every((text, index) => text === event.queue.steering[index]) && previous.followUp.length === event.queue.followUp.length && previous.followUp.every((text, index) => text === event.queue.followUp[index]));
         this.queue = { steering: [...event.queue.steering], followUp: [...event.queue.followUp] };
         this.emit({ type: "queue", queue: this.queue });
         break;
@@ -1639,7 +1646,7 @@ export class Chat implements CheckpointHost {
         if (!caps.supportsSteer) throw new ChatError(400, "unsupported", "This harness cannot steer");
         if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is running to steer");
         await this.checkpoints?.beforePrompt(text);
-        const expected = { text, mode };
+        const expected = { text, queueId: this.reducer.queueLinks.send(text, mode), mode };
         this.reducer.expectedMessage = expected;
         try {
           await this.live.steer(text, images);
@@ -1653,6 +1660,8 @@ export class Chat implements CheckpointHost {
         if (!caps.supportsFollowUp) throw new ChatError(400, "unsupported", "This harness has no follow-up queue");
         if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is running to follow");
         await this.checkpoints?.beforePrompt(text);
+        this.reducer.expectedMessage = undefined;
+        this.reducer.queueLinks.send(text, mode);
         await this.live.followUp(text, images);
         return;
       case "stopAndSend":
@@ -1671,7 +1680,7 @@ export class Chat implements CheckpointHost {
     await this.checkpoints?.beforePrompt(text);
     if (this.status !== "running") return;
     this.timing.markHandoff();
-    this.reducer.expectedMessage = { text, mode: "normal" };
+    this.reducer.expectedMessage = { text, queueId: this.reducer.queueLinks.echo(text, "followUp"), mode: "normal" };
     const busyBefore = this.reducer.busyCount();
     try {
       await this.live.prompt(text, images);
@@ -1931,6 +1940,7 @@ export class Chat implements CheckpointHost {
    */
   async replaceQueue(queue: QueueState): Promise<void> {
     this.assertOpen();
+    this.reducer.queueLinks.revise(queue);
     if (!this.adapter.capabilities.supportsQueueEdit || !this.live.replaceQueue) throw new ChatError(400, "unsupported", "This harness cannot change its queue");
     if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is queued: the run has ended");
     await this.live.replaceQueue(queue);
