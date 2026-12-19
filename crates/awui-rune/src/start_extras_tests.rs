@@ -3,6 +3,7 @@
 //! faces, image paste/drop onto the start composer, and favourite-model drag-to-reorder
 //! persisted through the real `PUT /api/settings` modelPrefs route on a loopback fixture.
 use std::io::{Read, Write};
+use base64::Engine as _;
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
@@ -129,7 +130,7 @@ fn an_image_pasted_or_dropped_on_the_start_composer_attaches_with_the_chats_thum
     let dir = std::env::temp_dir().join(format!("awui-start-extras-drop-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let image = dir.join("shot.png");
-    std::fs::write(&image, b"png-bytes").unwrap();
+    std::fs::write(&image, base64::Engine::decode(&base64::engine::general_purpose::STANDARD, "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR4nGP8z8DwnwEKmBgYGJ4BACTUA/9rVnpxAAAAAElFTkSuQmCC").unwrap()).unwrap();
     let note = dir.join("notes.txt");
     std::fs::write(&note, b"hi").unwrap();
     let card = rect(&rt, "composer-card");

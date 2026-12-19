@@ -18,6 +18,7 @@ png = "0.18"
 # Rune's own decoder sits behind its live `ImageCache`, so the same `image` build (already in this
 # tree through `rune-image`) is named directly with only the four formats a prompt may carry.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+base64 = "0.22"
 # The code and diff engines sit behind `code_ui`, the only module that names this crate's types.
 opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "28da73474fa21336526d27ddfec69bf81525ef45" }
 # One pinned Ghostty VT engine serves both terminal emulation and input encoding; its Rust API is unreleased.

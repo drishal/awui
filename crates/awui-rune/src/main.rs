@@ -6386,6 +6386,19 @@ fn main() {
                 s.draft.focused = true;
                 s.composer.refs = vec![awui_view::draft_chips::ImageRefRange { id: 1, start: 8, length: 10 }, awui_view::draft_chips::ImageRefRange { id: 2, start: 24, length: 10 }, awui_view::draft_chips::ImageRefRange { id: 3, start: 41, length: 10 }];
             }),
+            ("composer-images-file-only", |s| {
+                s.session = Some(session::Session::recorded("http://127.0.0.1:1", "file-only", serde_json::json!({
+                    "chatId":"file-only", "harnessId":"fake", "status":"idle", "title":"Read the attached file", "items": [], "pending": [],
+                    "workspace":{"id":"ws","path":"/workspace/demo","name":"demo"},
+                    "config":{"model":"zeta/text","thinkingLevel":null,"thinkingLevels":[],"models":[{"key":"zeta/text","provider":"zeta","id":"text","name":"Text only","vision":false}]}
+                })));
+                s.composer.images.push(make_demo_image(1.0));
+                s.images.admit(&image_store::pending_key(1.0), scene_picture(480, 300, 2));
+                s.draft = rune::TextEdit::new("inspect [Image #1]");
+                s.draft.focused = true;
+                s.composer.refs = vec![awui_view::draft_chips::ImageRefRange { id: 1, start: 8, length: 10 }];
+                s.set_scheme(std::env::args().any(|arg| arg == "--light"));
+            }),
             ("composer-paste", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
                 let blob = (1..=42).map(|i| format!("row {i}: some server log line mentioning port 4783 and a stack frame\n")).collect::<String>();

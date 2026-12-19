@@ -1152,6 +1152,7 @@ fn fixture_catalog() -> awui_client::ModelCatalog {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
     use super::*;
 
     #[test]
@@ -1292,7 +1293,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("awui-start-drop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("shot.png");
-        std::fs::write(&image, b"png-bytes").unwrap();
+        std::fs::write(&image, base64::Engine::decode(&base64::engine::general_purpose::STANDARD, "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR4nGP8z8DwnwEKmBgYGJ4BACTUA/9rVnpxAAAAAElFTkSuQmCC").unwrap()).unwrap();
         let note = dir.join("notes.txt");
         std::fs::write(&note, b"hi").unwrap();
         rt.update(|s, _| drop_start_files(s, &[note.clone(), image.clone()]));

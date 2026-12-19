@@ -325,3 +325,26 @@ fn the_composer_draws_its_attached_pictures_and_opens_them() {
     assert!(rt.state.composer.images.is_empty());
     assert_eq!(rt.find_all_by_role("button", "View image #1").len(), 0);
 }
+
+
+#[test]
+fn a_text_only_models_image_chip_says_it_goes_as_a_file() {
+    let mut s = crate::State::new();
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "blind", serde_json::json!({
+        "chatId":"blind", "harnessId":"fake", "status":"idle", "items":[], "pending":[],
+        "workspace":{"id":"ws","path":"/tmp/ws","name":"demo"},
+        "config":{"model":"zeta/text","models":[{"key":"zeta/text","provider":"zeta","id":"text","name":"Text only","vision":false}]}
+    })));
+    crate::composer_images::add_image_from_bytes(&mut s, "image/png", &png(2, 2), Some(2.0), Some(2.0));
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find_all_by_role("button", "View image #1. Sent as a file: this model can't see images").len() == 1);
+    assert_eq!(rt.elements().iter().filter(|element| element.text.as_deref() == Some("Sent as a file: this model can't see images")).count(), 1, "the chip says it once, not again in a separate note");
+
+    rt.update(|s, _| {
+        s.session.as_mut().unwrap().value["config"] = serde_json::json!({"model":"zeta/unknown","models":[{"key":"zeta/unknown","provider":"zeta","id":"unknown","name":"Unknown"}]});
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.find_all_by_role("button", "View image #1").len(), 1, "unknown capability retains inline images");
+    assert!(rt.elements().iter().all(|element| element.text.as_deref() != Some("Sent as a file: this model can't see images")));
+}
