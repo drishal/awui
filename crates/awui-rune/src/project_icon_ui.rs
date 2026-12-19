@@ -5,11 +5,10 @@
 //! load falls back to the detected glyph, then the letter, exactly as the web's broken `<img>` does.
 use awui_api::project_icon::{PROJECT_GLYPHS, ProjectIcon, ProjectIconPick, glyph_name, parse_icon};
 use awui_view::project_badge::{BadgeFace, automatic_label, badge_face, badge_hue, project_slots};
-use rune::{El, SurfaceFit, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune::{El, SurfaceFit, TextEdit, TextStyle, col, el, row, text};
 
 use crate::theme::{self, Theme, srgb_mix};
-use crate::ui::{icon, icons};
+use crate::ui::{SmallTone, icon, icons};
 use crate::State;
 
 /// The dialog's own state: the workspace being dressed, the server's folded icon for it, and the unsaved pick
@@ -297,10 +296,10 @@ pub fn receive(s: &mut State, reply: Reply) -> bool {
 // ------------------------------------------------------------------ drawing
 
 fn field_label(t: &Theme, words: &str) -> El {
-    text(words.to_string()).font(theme::label()).color(t.muted)
+    text(words.to_string()).font(TextStyle::new(11.5, 400.0).lh(17.25)).color(t.muted)
 }
 
-/// The picker over the whole app, in the shared dialog shell: preview, glyphs, text, hues, actions.
+/// The picker over the whole app, in the shared web dialog shell: preview, glyphs, text, hues, actions.
 pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     if !s.project_icon.open {
         return None;
@@ -316,7 +315,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let home = std::env::var("HOME").unwrap_or_default();
     let path = awui_view::project_path::short_path(&workspace.path, &home, 48.0);
 
-    let mut body = col().key("project-icon-body").w_full().px(20.0).pt(12.0).pb(20.0).gap(14.0);
+    let mut body = col().key("project-icon-body").w_full().px(18.0).pb(18.0).gap(14.0);
     body = body.child(
         row()
             .key("project-icon-preview")
@@ -328,12 +327,12 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
                 col()
                     .gap(2.0)
                     .min_w(0.0)
-                    .child(text(name.clone()).font(theme::title()).color(t.text).truncate())
-                    .child(text(format!("{path} · automatic: {auto}")).font(theme::label()).color(t.muted).truncate()),
+                    .child(text(name.clone()).font(TextStyle::new(14.0, 700.0).lh(21.0)).color(t.text).truncate())
+                    .child(text(format!("{path} · automatic: {auto}")).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(t.muted).truncate()),
             ),
     );
 
-    // Glyphs: eight to a row, 32 px cells, the checked one washed in the badge hue it will wear.
+    // Glyphs: eight to a row, 32 px cells, the checked one blended over card in the badge hue it will wear.
     let mut grid = col().key("project-icon-glyphs").w_full().gap(6.0);
     for chunk in PROJECT_GLYPHS.chunks(8) {
         let mut cells = row().w_full().gap(6.0);
@@ -354,7 +353,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
                     .grow(1.0)
                     .radius(8.0)
                     .center()
-                    .fill(if checked { hue.alpha(0.22) } else { t.hover() })
+                    .fill(if checked { srgb_mix(t.card(), hue, 0.22) } else { t.hover() })
                     .border(1.0, if checked { hue.alpha(0.6) } else { rune::Color::TRANSPARENT })
                     .hover(t.active())
                     .on_press(move |s: &mut State| {
@@ -369,82 +368,103 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     }
     body = body.child(col().key("project-icon-glyph-field").w_full().gap(6.0).child(field_label(t, "Glyph")).child(grid));
 
-    let input = TextInput::new(&state.text)
+    let raw_input = rune::text_input(&state.text, TextStyle::new(18.0, 400.0).lh(27.0))
+        .key("project-icon-text-input")
+        .single_line()
+        .align(rune::Align::Center)
         .label("Or a letter or emoji")
-        .placeholder("Aa")
-        .width(None)
+        .placeholder("Aa", t.muted.alpha(0.7))
+        .color(t.text)
+        .caret(t.text, t.accent.alpha(0.2))
+        .w_full()
+        .grow(1.0)
         .on_edit(|s: &mut State| &mut s.project_icon.text)
-        .on_submit(|s: &mut State, _tx| save(s))
-        .build(&s.kit)
-        .key("project-icon-text");
+        .on_submit(|s: &mut State, _tx| save(s));
+    let input = row()
+        .key("project-icon-text")
+        .w(88.0)
+        .h(41.0)
+        .radius(8.0)
+        .px(10.0)
+        .center()
+        .fill(t.bg)
+        .border(1.0, if state.text.focused { t.accent } else { t.hairline_strong() })
+        .on_press(|_s: &mut State, tx: &mut rune::Tx| { tx.focus("project-icon-text-input", true); })
+        .child(raw_input);
     body = body.child(
         col()
             .key("project-icon-text-field")
             .gap(6.0)
             .child(field_label(t, "Or a letter or emoji"))
-            .child(row().w(120.0).child(input.grow(1.0))),
+            .child(input),
     );
 
-    // Colours: the automatic swatch (the sidebar's own slot) beside the six badge hues.
+    // Colours: the automatic swatch beside the six badge hues. Checked swatches draw CSS `outline: 2px solid var(--text); outline-offset: 2px;` outside the 22px circle.
     let mut hues = row().key("project-icon-hues").gap(10.0).center_y();
     let auto_checked = state.hue.is_none();
-    hues = hues.child(
-        el()
-            .key("project-icon-hue-auto")
+    let mut auto_swatch = el()
+        .key("project-icon-hue-auto")
+        .role("radio")
+        .label("Automatic colour")
+        .checked(auto_checked)
+        .focusable(true)
+        .size(22.0, 22.0)
+        .radius(11.0)
+        .center()
+        .fill(t.hover())
+        .hover(t.active())
+        .on_press(|s: &mut State| s.project_icon.hue = None)
+        .child(text("A").font(TextStyle::new(10.0, 700.0).lh(15.0)).color(t.muted));
+    if auto_checked {
+        auto_swatch = auto_swatch.child(el().key("project-icon-hue-ring").absolute(-4.0, -4.0).size(30.0, 30.0).radius(15.0).border(2.0, t.text));
+    }
+    hues = hues.child(auto_swatch);
+    for n in 1..=6u8 {
+        let checked = state.hue == Some(n);
+        let mut swatch = el()
+            .key(format!("project-icon-hue-{n}"))
             .role("radio")
-            .label("Automatic colour")
-            .checked(auto_checked)
+            .label(format!("Colour {n}"))
+            .checked(checked)
             .focusable(true)
             .size(22.0, 22.0)
             .radius(11.0)
-            .center()
-            .fill(t.hover())
-            .border(if auto_checked { 2.0 } else { 0.0 }, t.text)
+            .fill(badge_color(t, n))
             .hover(t.active())
-            .on_press(|s: &mut State| s.project_icon.hue = None)
-            .child(text("A").font(theme::label()).color(t.muted)),
-    );
-    for n in 1..=6u8 {
-        let checked = state.hue == Some(n);
-        hues = hues.child(
-            el()
-                .key(format!("project-icon-hue-{n}"))
-                .role("radio")
-                .label(format!("Colour {n}"))
-                .checked(checked)
-                .focusable(true)
-                .size(22.0, 22.0)
-                .radius(11.0)
-                .fill(badge_color(t, n))
-                .border(if checked { 2.0 } else { 0.0 }, t.text)
-                .hover(t.active())
-                .on_press(move |s: &mut State| s.project_icon.hue = Some(n)),
-        );
+            .on_press(move |s: &mut State| s.project_icon.hue = Some(n));
+        if checked {
+            swatch = swatch.child(el().key("project-icon-hue-ring").absolute(-4.0, -4.0).size(30.0, 30.0).radius(15.0).border(2.0, t.text));
+        }
+        hues = hues.child(swatch);
     }
     body = body.child(col().key("project-icon-colour-field").w_full().gap(6.0).child(field_label(t, "Colour")).child(hues));
 
     if let Some(error) = &state.error {
-        body = body.child(text(error.clone()).key("project-icon-error").font(theme::small()).color(t.danger).wrap());
+        body = body.child(text(error.clone()).key("project-icon-error").font(theme::small()).color(t.danger).wrap().role("alert"));
     }
 
     let automatic_live = !state.busy && state.icon.as_ref().is_some_and(|icon| icon.pick.is_some());
-    let mut automatic = Button::new("Use automatic".to_string()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small);
-    automatic = if automatic_live { automatic.on_press(use_automatic) } else { automatic.disabled(true) };
-    let mut save_button = Button::new("Save".to_string()).variant(ButtonVariant::Contrast).control_size(ControlSize::Small);
-    save_button = if state.busy { save_button.disabled(true) } else { save_button.on_press(save) };
+    let mut automatic = crate::ui::action(t, "project-icon-automatic", "Use automatic", SmallTone::Ghost, automatic_live, None);
+    if automatic_live {
+        automatic = automatic.on_press(use_automatic);
+    }
+    let mut save_button = crate::ui::action(t, "project-icon-save", "Save", SmallTone::Primary, !state.busy, None);
+    if !state.busy {
+        save_button = save_button.on_press(save);
+    }
     body = body.child(
         row()
             .key("project-icon-actions")
             .w_full()
+            .pt(16.0)
             .gap(8.0)
             .center_y()
-            .child(automatic.build(&s.kit).key("project-icon-automatic"))
             .child(el().grow(1.0))
-            .child(save_button.build(&s.kit).key("project-icon-save")),
+            .child(automatic)
+            .child(save_button),
     );
 
-    let width = (window.0 - 48.0).min(440.0).max(300.0);
-    Some(crate::dialog::shell(s, "project-icon", &format!("Icon for {name}"), width, window, close, body))
+    Some(crate::dialog::web_shell(s, "project-icon", &format!("Icon for {name}"), 480.0, window, close, body))
 }
 
 #[cfg(test)]
@@ -606,5 +626,26 @@ mod runtime_tests {
         assert_eq!(icon.pick, None, "automatic drops the pick");
         assert_eq!(badge_face(Some(&icon)), BadgeFace::Glyph("braces".into()), "the detected glyph is the badge again");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn project_icon_dialog_matches_web_geometry_and_right_aligned_actions() {
+        let mut s = dialog_state("http://127.0.0.1:1".into(), json!({ "kind": "nix", "pick": { "glyph": "flask", "hue": 3 } }));
+        s.project_icon.glyph = Some("flask".into());
+        s.project_icon.hue = Some(3);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        let find = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
+        let room = find(&rt, "project-icon-room");
+        let close = find(&rt, "project-icon-close");
+        let input = find(&rt, "project-icon-text");
+        let auto = find(&rt, "project-icon-automatic");
+        let save = find(&rt, "project-icon-save");
+        assert!((room.rect[2] - 480.0).abs() <= 1.0, "room width {} vs web 480", room.rect[2]);
+        assert!((close.rect[0] + close.rect[2] - (room.rect[0] + room.rect[2] - 18.0)).abs() <= 1.0, "close right inset vs 18");
+        assert!((input.rect[2] - 88.0).abs() <= 2.0 && (input.rect[3] - 41.0).abs() <= 2.0, "input {:?} vs web 88x41", input.rect);
+        assert!((auto.rect[3] - 34.0).abs() <= 1.0 && (save.rect[3] - 34.0).abs() <= 1.0, "action heights {} / {} vs web 34", auto.rect[3], save.rect[3]);
+        assert!((save.rect[0] - (auto.rect[0] + auto.rect[2]) - 8.0).abs() <= 1.5, "Use automatic sits 8px left of Save, right-aligned (auto={:?}, save={:?})", auto.rect, save.rect);
+        assert!((save.rect[0] + save.rect[2] - (room.rect[0] + room.rect[2] - 18.0)).abs() <= 1.0, "Save right inset vs 18");
     }
 }
