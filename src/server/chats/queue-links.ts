@@ -10,12 +10,18 @@ const lanes = ["steering", "followUp"] as const;
 export class QueueLinks {
   private live: Record<Lane, Row[]> = { steering: [], followUp: [] };
   private departed: (Row & { lane: Lane })[] = [];
-  private edit?: QueueState;
+  private edit?: Record<Lane, Row[]>;
 
   // A harness can publish synchronously inside replaceQueue, or after it returns.
   revise(queue: QueueState): () => void {
-    this.edit = queue;
-    return () => { if (this.edit === queue) this.edit = undefined; };
+    // Pi clears then rebuilds. Match once against the full edit, exposing only
+    // confirmed prefixes so the clear never creates delivery candidates.
+    const next = new QueueLinks();
+    next.live = { ...this.live };
+    next.reconcile(queue, true);
+    const edit = next.live;
+    this.edit = edit;
+    return () => { if (this.edit === edit) this.edit = undefined; };
   }
 
   reset(): void {
@@ -26,9 +32,18 @@ export class QueueLinks {
 
   sync(queue: QueueState): QueueState {
     const edit = this.edit;
-    const replacing = edit && lanes.every((lane) => edit[lane].length === queue[lane].length &&
-      edit[lane].every((text, i) => text === queue[lane][i]));
-    if (replacing) this.edit = undefined;
+    if (edit && lanes.every((lane) => queue[lane].every((text, i) => edit[lane][i]?.text === text))) {
+      for (const lane of lanes) this.live[lane] = edit[lane].slice(0, queue[lane].length);
+      if (lanes.every((lane) => edit[lane].length === queue[lane].length)) this.edit = undefined;
+    } else {
+      this.edit = undefined;
+      this.reconcile(queue, false);
+    }
+    const ids = lanes.flatMap((lane) => this.live[lane].map((row) => row.id));
+    return { steering: [...queue.steering], followUp: [...queue.followUp], ...(ids.length ? { ids } : {}) };
+  }
+
+  private reconcile(queue: QueueState, replacing: boolean): void {
     for (const lane of lanes) {
       const before = this.live[lane];
       const after = queue[lane];
@@ -46,8 +61,6 @@ export class QueueLinks {
       }
     }
     this.departed = this.departed.slice(-64);
-    const ids = lanes.flatMap((lane) => this.live[lane].map((row) => row.id));
-    return { steering: [...queue.steering], followUp: [...queue.followUp], ...(ids.length ? { ids } : {}) };
   }
 
   userMessage(text: string, lane: Lane): string | undefined {
@@ -56,6 +69,8 @@ export class QueueLinks {
     const held = this.live[lane].filter((row) => row.text === text);
     const ids = [...matches, ...held.filter((row) => !row.spent)].map((row) => row.id);
     for (const row of held) row.spent = true;
+    // An echo can arrive after revise but before the first queue update.
+    for (const row of this.edit?.[lane] ?? []) if (ids.includes(row.id)) row.spent = true;
     return ids.length === 1 ? ids[0] : undefined;
   }
 }
