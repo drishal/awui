@@ -16,7 +16,6 @@
 // final height.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { motionOff, tokenMs } from "../morph.js";
-import { fluidEffectsOn } from "../capillary.js";
 
 /** How long a small disclosure's grow takes (motion.css's .collapse), and how long a closed body stays mounted. */
 const COLLAPSE_MS = 290;
@@ -198,7 +197,7 @@ export function Collapse({
     const el = root.current;
     const wasOpen = wasExpanded.current;
     const is_unfurl = unfurl && wasOpen && el && typeof el.animate === "function" && !motionOff();
-    const quick = closeDuration !== undefined && is_unfurl && fluidEffectsOn();
+    const quick = closeDuration !== undefined && is_unfurl;
     if (quick) {
       const height = el.getBoundingClientRect().height;
       if (height >= 1) {
@@ -208,7 +207,7 @@ export function Collapse({
         shutAnim.current?.cancel();
         shutAnim.current = el.animate([{ height: `${height}px` }, { height: "0px" }], {
           duration: tokenMs(document.documentElement, "--dur-hover", closeDuration),
-          easing: "cubic-bezier(0.0, 0.0, 0.58, 1.0)",
+          easing: getComputedStyle(el).getPropertyValue("--ease-out").trim() || "ease-out",
           fill: "forwards",
         });
       }
@@ -236,7 +235,7 @@ export function Collapse({
         }
       }
     }
-    const gone = window.setTimeout(() => setMounted(false), quick ? closeDuration : motionOff() || !fluidEffectsOn() ? 0 : COLLAPSE_MS + 40);
+    const gone = window.setTimeout(() => setMounted(false), quick ? closeDuration : COLLAPSE_MS + 40);
     return () => window.clearTimeout(gone);
   }, [open]);
 
