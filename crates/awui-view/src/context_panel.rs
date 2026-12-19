@@ -125,6 +125,64 @@ pub struct DelegatedTaskView {
 /// Count delegated work that has no result to read yet.
 pub fn task_attention(tasks: &[DelegatedTaskView]) -> usize { tasks.iter().filter(|task| task.state != "result_available").count() }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContextPriority { Requests, Work, Status }
+
+/// The three independent categories of the header's one priority badge. Status is never added to work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextSummary {
+    pub requests: usize,
+    pub work: usize,
+    pub status: usize,
+    pub priority: Option<ContextPriority>,
+    pub count: usize,
+    pub name: String,
+    pub description: String,
+}
+
+/// The exact inputs of `context_summary`: the active snapshot plus the separately computed hidden-status count.
+pub fn context_summary(chat: &PanelChat, hidden_status: usize) -> ContextSummary {
+    let requests = chat.pending.len();
+    let work = task_attention(chat.delegated.as_deref().unwrap_or_default())
+        + run_entries(&chat.items).iter().filter(|run| matches!(run.status.as_str(), "running" | "pending")).count()
+        + job_entries(&chat.items).iter().filter(|job| job.status == "running").count()
+        + chat.side_chats.as_deref().unwrap_or_default().iter().filter(|side| side_chat_wants_attention(side)).count();
+    let (priority, count, suffix) = if requests > 0 {
+        (Some(ContextPriority::Requests), requests, format!("{} awaiting your answer", count_words(requests, "request")))
+    } else if work > 0 {
+        (Some(ContextPriority::Work), work, format!("{work} active"))
+    } else if hidden_status > 0 {
+        (Some(ContextPriority::Status), hidden_status, format!("{hidden_status} in status"))
+    } else {
+        (None, 0, String::new())
+    };
+    let mut descriptions = Vec::new();
+    if requests > 0 { descriptions.push(format!("{} awaiting your answer", count_words(requests, "request"))); }
+    if work > 0 { descriptions.push(count_words(work, "active work item")); }
+    if hidden_status > 0 { descriptions.push(count_words(hidden_status, "hidden status item")); }
+    ContextSummary { requests, work, status: hidden_status, priority, count, name: suffix, description: descriptions.join("; ") }
+}
+
+/// One exact number and its correctly inflected unit, shared by the header and its description.
+pub fn count_words(count: usize, singular: &str) -> String { format!("{count} {singular}{}", if count == 1 { "" } else { "s" }) }
+
+/// The badge caps only its visible count; the accessible text retains the real total.
+pub fn summary_badge(count: usize) -> String { if count > 9 { "9+".into() } else { count.to_string() } }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAction { pub label: String, pub percent: Option<f64> }
+
+/// An actual context report also opens from the header when a replacement request hides the composer ring.
+pub fn usage_action(context: Option<&ContextUsage>) -> Option<UsageAction> {
+    let context = context?;
+    let has_figure = context.percent.is_some_and(|percent| percent >= 0.5);
+    let label = context.percent.filter(|_| has_figure).map_or_else(|| "Open context and model usage".into(), |percent| format!("Context used: {}% of {}", crate::words::js_number_to_string(crate::words::js_round(percent)), token_count(context.window)));
+    Some(UsageAction { label, percent: context.percent.filter(|_| has_figure) })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RaceSummary {
@@ -452,6 +510,32 @@ mod tests {
         ContextCardsInput { chat: PanelChat { items, workspace: serde_json::json!({"id":"ws-1","name":"alpha","path":"/tmp/alpha"}), ..Default::default() }, ..Default::default() }
     }
 
+    #[test]
+    fn header_summary_keeps_priority_exact_counts_and_chat_identity() {
+        let mut input = chat(vec![tool("run", Some(serde_json::json!([{"id":"r","agent":"scout","task":"Run","status":"running"}])), Some(serde_json::json!([{"id":"j","kind":"shell","label":"Tests","status":"running"}]))) ]);
+        input.chat.pending = vec![InteractionRequest::default(), InteractionRequest { id: "two".into(), ..Default::default() }];
+        input.chat.delegated = Some(vec![DelegatedTaskView { id: "working".into(), state: "working".into(), ..Default::default() }, DelegatedTaskView { id: "done".into(), state: "result_available".into(), ..Default::default() }]);
+        input.chat.side_chats = Some(vec![SideChatSummary { status: "needs_attention".into(), ..Default::default() }]);
+        let summary = context_summary(&input.chat, 2);
+        assert_eq!((summary.requests, summary.work, summary.status, summary.count), (2, 4, 2, 2));
+        assert_eq!(summary.description, "2 requests awaiting your answer; 4 active work items; 2 hidden status items");
+        input.chat.pending.clear();
+        let work = context_summary(&input.chat, 0);
+        assert!(!work.description.contains("awaiting your answer"));
+        assert_eq!(work.count, 4);
+        input.chat.pending = (0..10).map(|_| InteractionRequest::default()).collect();
+        assert_eq!(summary_badge(context_summary(&input.chat, 0).count), "9+");
+        input.chat.pending.clear();
+        let next = PanelChat { items: vec![], pending: vec![], delegated: Some(vec![]), side_chats: Some(vec![]), ..input.chat.clone() };
+        assert_eq!(context_summary(&next, 0).priority, None, "switching to an empty chat clears the old count");
+        assert_eq!(usage_action(Some(&ContextUsage { percent: None, window: Some(200000.0), ..Default::default() })).unwrap().label, "Open context and model usage");
+        assert_eq!(usage_action(None), None);
+    }
+
+    #[test]
+    fn status_fallback_works_with_an_empty_chat() {
+        assert_eq!(context_summary(&PanelChat::default(), 2).priority, Some(ContextPriority::Status));
+    }
     #[test]
     fn run_views_deduplicate_under_the_latest_call_id() {
         let start = tool("first", Some(serde_json::json!([{"id":"0","agent":"scout","task":"Read code","status":"running","activity":["bash rg listen"]}])), None);

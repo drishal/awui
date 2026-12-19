@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub use awui_view::{fold, model, session};
+use awui_view::context_panel::{self, PanelChat};
 mod chat_ui;
 mod harness_mark;
 mod appearance_ui;
@@ -824,6 +825,10 @@ struct State {
     effective_reduced: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Whether the context/usage/timing modal is open.
     context_details_open: bool,
+    /// On close prefer the ring that invoked the dialog, unless its owner left the layout.
+    context_details_header: bool,
+    /// The close callback asks the next frame for this target because the shell accepts only state callbacks.
+    context_details_close_focus: bool,
     /// The Active work cards' open state for this window (`context-panel.ts`): the web's
     /// defaults laid over the saved `context.folds`, mutated by a person's toggles and by the
     /// one-time attention auto-open. `ctx_seen` is which cards have existed while this window
@@ -1154,6 +1159,8 @@ impl State {
             context_sweep: context_sweep::Sweep::default(),
             effective_reduced: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             context_details_open: false,
+            context_details_header: false,
+            context_details_close_focus: false,
             ctx_cards: std::collections::BTreeMap::new(),
             ctx_seen: std::collections::BTreeMap::new(),
             ctx_saved0: std::collections::BTreeMap::new(),
@@ -4376,6 +4383,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= composer_pulse::active();
     changed |= sliding_indicator::tick(tx);
     // The composer's context ring sweeps to the figure this frame brought.
+    // The shell releases its modal first. The end-of-poll ask then targets the ring that owns the current composer.
+    if s.context_details_close_focus && !s.context_details_open {
+        s.context_details_close_focus = false;
+        s.context_details_header = header_usage_visible(s);
+        tx.focus_when_shown(if s.context_details_header { "head-context-usage" } else { "context-figure" }, true);
+        changed = true;
+    }
     changed |= context_sweep::tick(s, t, tx);
     changed
 }
@@ -4643,6 +4657,47 @@ fn scene_evidence_context(s: &mut State) {
         s.file_open = Some(FileOpen::Document(doc));
         s.ctx_open = false;
     }
+}
+
+/// The current snapshot's summary. Task identity is no longer the shortcut rail's row count.
+pub(crate) fn context_summary(s: &State) -> context_panel::ContextSummary {
+    let chat: PanelChat = serde_json::from_value(s.session.as_ref().map_or_else(|| serde_json::Value::Object(Default::default()), |session| session.value.clone())).unwrap_or_default();
+    context_panel::context_summary(&chat, crate::composer_ui::hidden_status_news(s))
+}
+
+/// A null-percent report gets a quiet report ring, not a fabricated zero-percent progress value.
+pub(crate) fn usage_label(s: &State) -> Option<String> {
+    crate::context_details::fallback_label(s)
+}
+
+/// Work replaces the composer; a request replaces its card; a narrow bar drops its usage figure.
+/// Context's own open state and a side chat's composer never affect this main-chat rule.
+pub(crate) fn header_usage_visible(s: &State) -> bool {
+    (s.file_open.is_some() || !s.requests.is_empty() || crate::composer_ui::tier_for(crate::ui::chat_width()) >= 2)
+        && crate::usage_label(s).is_some()
+}
+
+/// The header opens the full usage dialog directly.
+fn open_context_details_from_header(s: &mut State) {
+    s.context_details_header = true;
+    s.context_details_open = true;
+}
+
+/// The panel opens the same dialog through the mounted composer or header owner.
+fn open_context_details(s: &mut State) {
+    s.context_details_header = header_usage_visible(s);
+    s.context_details_open = true;
+}
+
+fn open_context_details_from_composer(s: &mut State) {
+    s.context_details_header = false;
+    s.context_details_open = true;
+}
+
+/// Keep the current usage owner across Escape, Close, and outside dismissal before returning focus.
+fn close_context_details(s: &mut State) {
+    s.context_details_open = false;
+    s.context_details_close_focus = true;
 }
 
 fn scene_context_panel(s: &mut State, light: bool) {
@@ -6790,6 +6845,8 @@ fn main() {
             ("approval-summary-pill", |s| { s.load_fixture("ask"); s.ctx_open = true; s.ctx_cards.insert("questions".into(), false); }),
             ("approval-summary-details", |s| { s.load_fixture("ask"); s.ctx_open = true; s.ctx_cards.insert("questions".into(), true); }),
             ("context-panel-light", |s| scene_context_panel(s, true)),
+            ("context-header-light", |s| { scene_context_panel(s, true); s.ctx_open = false; }),
+            ("context-header", |s| { s.ctx_open = false; }),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
             ("context-float-work", |s| { scene_context_panel(s, false); s.open_terminal(); s.ctx_open = true; }),
             ("context-pinned", |s| { scene_context_panel(s, false); s.ctx_open = true; s.ctx_pinned = true; }),

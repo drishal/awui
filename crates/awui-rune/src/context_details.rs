@@ -63,7 +63,15 @@ impl ContextData {
     }
 }
 
-// Header rule and the panel row both use this; Some no-percent produces no ring.
+pub fn fallback_label(s: &State) -> Option<String> {
+    let Some(context) = s.session.as_ref().and_then(|session| session.value.get("context")) else {
+        return None;
+    };
+    let context: awui_view::context_panel::ContextUsage = serde_json::from_value(context.clone()).ok()?;
+    awui_view::context_panel::usage_action(Some(&context)).map(|action| action.label)
+}
+
+/// The composer and the panel row both use this; Some no-percent produces no ring.
 pub fn for_current(s: &State) -> Option<ContextData> {
     let mut data = s.context_data.clone()?;
     // Each redraw estimates a large current draft against the newest server figure, without changing either input.
@@ -76,6 +84,11 @@ pub fn for_current(s: &State) -> Option<ContextData> {
 pub fn data(s: &State) -> Option<&ContextData> {
     let data = s.context_data.as_ref()?;
     context_tone::has_context_figure(Some(&data.context)).then_some(data)
+}
+
+/// A header ring has no meaningful percentage of its own to show.
+pub fn empty() -> ContextData {
+    ContextData::from_value(&serde_json::json!({"context":{"percent":null,"window":null,"tokens":null}}), "", 0.0)
 }
 
 /// A cheap arc is decorative only: its accessible parent always carries the true percentage.
@@ -201,7 +214,7 @@ pub fn body(s:&State,width:f32)->El {
 pub fn dialog_ui(s:&State,window:(f32,f32))->Option<El> {
     if !s.context_details_open {return None}
     let width=(window.0 - 24.0).min(560.0).max(280.0);
-    Some(dialog::shell(s,"context-details","Context, usage, and timing",width,window,|s|s.context_details_open=false,body(s,width)))
+    Some(dialog::shell(s,"context-details","Context, usage, and timing",width,window,crate::close_context_details,body(s,width)).focus_return(if s.context_details_header { "head-context-usage" } else { "context-figure" }))
 }
 
 pub fn scene(s:&mut State,percent:Option<f64>,draft:bool,compacting:bool,flight:bool) {
