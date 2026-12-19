@@ -1,7 +1,5 @@
 /* Read-only project document beside the transcript, a pane of the chat's row (side-pane.css sizes it); an outline
    is present only where the document actually has headings. */
-/* Only the rail gives its place to a document. The explicit float can still open above any workspace. */
-.context-work.has-document > .context-panel.is-collapsed { display: none; }
 .document-reader {
   display: flex;
   min-width: 0;

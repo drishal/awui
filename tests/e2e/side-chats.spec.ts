@@ -15,13 +15,12 @@ const sideSection = (page: Page) => rail(page).locator(".context-section-sideCha
  * The rail has no width while a pane sits beside the chat (the pane takes it), so its groups are
  * drawn only once the pane is closed. A test that reads a row closes the pane, then asks for the rail.
  */
-async function openRail(page: Page): Promise<void> {
-  // The panel is a lazy chunk: after a reload it mounts behind the rail's own placeholder.
-  await expect(rail(page)).toBeVisible();
+async function openContext(page: Page): Promise<void> {
+  // Close the side pane, then restore Context from its header button.
   const close = sidePane(page).getByRole("button", { name: "Close the chat beside" });
   if (await close.isVisible().catch(() => false)) await close.click();
-  const expand = rail(page).getByRole("button", { name: "Expand context panel" });
-  if (await expand.isVisible().catch(() => false)) await expand.click();
+  await page.getByRole("button", { name: /^Show chat context/ }).click();
+  await expect(rail(page)).toBeVisible();
   // The detail is drawn: its own heading is the one thing every chat has.
   await expect(rail(page).getByRole("heading", { name: "Active work" })).toBeVisible();
 }
@@ -76,7 +75,7 @@ test("wide: /btw asks beside the chat, the rail lists it, and a follow-up stays 
   await expect(parentPrompts(page)).toHaveCount(1);
 
   // The rail lists it with its own status word, under a heading of its own, once the pane gives it room.
-  await openRail(page);
+  await openContext(page);
   const group = rail(page).getByRole("button", { name: /^Side chats/ });
   await expect(group).toBeVisible();
   await expect(group).toHaveAttribute("aria-expanded", "true");
@@ -148,7 +147,7 @@ test("bare /btw reopens the latest side chat without adding a turn, and /side is
   // The alias makes another side chat of the same kind, and the rail carries both rows.
   await command(page, "/side second question");
   await expect(sidePane(page).getByRole("heading", { name: "second question" })).toBeVisible();
-  await openRail(page);
+  await openContext(page);
   await expect(sideSection(page).locator(".context-row")).toHaveCount(2);
 });
 
@@ -174,7 +173,7 @@ test("a side approval shows Needs attention in the rail, and the row opens it", 
   await openChat(page);
   await command(page, "/btw ask me something");
   // Close the pane first: the row is the way back to the waiting card, and the rail has no width beside it.
-  await openRail(page);
+  await openContext(page);
   const row = sideSection(page).locator(".context-row").first();
   await expect(row.locator(".context-status")).toHaveText("Needs attention", { timeout: 20_000 });
   await row.getByRole("button", { name: /^Open / }).click();
@@ -193,7 +192,7 @@ test("discard hides the side chat for good, and a reload keeps the parent link a
 
   // Reload first: the parent's snapshot carries its children again, so the rail still lists them.
   await page.reload();
-  await openRail(page);
+  await openContext(page);
   await expect(sideSection(page).locator(".context-row")).toHaveCount(1);
   // …and the sidebar's own session list never shows the side chat.
   const sessions = (await (await page.request.get("/api/sessions")).json()) as { sessions: Array<{ title: string }> };
@@ -206,7 +205,7 @@ test("discard hides the side chat for good, and a reload keeps the parent link a
   await page.getByRole("button", { name: "Confirm: Discard" }).click();
   await expect(sideSection(page)).toHaveCount(0);
   await page.reload();
-  await openRail(page);
+  await openContext(page);
   await expect(sideSection(page)).toHaveCount(0);
   // A discarded session cannot be resumed as an ordinary chat either.
   const native = (await (await page.request.get(`/api/harnesses/fake/sessions?workspaceId=${await workspaceOf(page)}`)).json()) as { sessions: Array<{ title: string }> };

@@ -19,19 +19,16 @@ test("a second page on the same chat shows '2 devices' in the header, and it goe
   await expect(page.getByTestId("chat-viewers")).toHaveCount(0, { timeout: 10_000 });
 });
 
-test("the chat menu sits on the rail's column", async ({ page }) => {
+test("a closed chat has no duplicate Context shortcut rail", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
   await page.setViewportSize({ width: 1360, height: 720 });
-  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toBeVisible();
-  const lastAction = page.locator(".chat-header .head-actions button:visible").last();
-  const menu = (await lastAction.count()) ? lastAction : page.locator(".chat-header > button:visible").last();
-  const menuBox = (await menu.boundingBox())!;
-  const rail = (await page.locator(".context-rail-button:visible").first().boundingBox())!;
-  expect(Math.abs(menuBox.x + menuBox.width / 2 - (rail.x + rail.width / 2))).toBeLessThanOrEqual(1);
+  await expect(page.getByRole("button", { name: "Show chat context", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: "Chat context" })).toHaveCount(0);
 });
 
-test("the context toggle looks pressed while the rail shows", async ({ page }) => {
+test("the context toggle looks pressed while Context shows", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
   const hide = page.getByRole("button", { name: "Hide chat context", exact: true });
@@ -94,7 +91,7 @@ test("after a compaction the panel says 'Compacted' for a moment", async ({ page
 test("the context panel draws how the context grew, with a name a screen reader can read", async ({ page }) => {
   await signInAndOpen(page);
   await openChat(page);
-  await page.getByRole("button", { name: "Open contextual work details" }).click();
+  await page.getByRole("button", { name: /^Show chat context/ }).click();
   await expect(page.getByRole("complementary", { name: "Chat context" }).getByText("No agents, jobs or comments.")).toBeVisible();
   // The sentence is a card of its own, not loose text: the same face as a group, one 32px row, and the stack's
   // 6px gap to the usage card below it.

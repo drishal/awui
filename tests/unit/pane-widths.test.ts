@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DOCK_GAP, MAIN_MIN, PANE_MIN, clampDockWidths, clampPane, contextDockWidth, layoutPanes, paneBounds, paneKey, paneStyle, readPaneWidths } from "../../src/web/pane-widths.js";
+import { DOCK_GAP, MAIN_MIN, PANE_MIN, clampDockWidths, clampPane, layoutPanes, paneBounds, paneKey, paneStyle, readPaneWidths } from "../../src/web/pane-widths.js";
 
 const panes = [
   // Exact fixture shapes, no DOM order semantics hidden in the activation clock.
@@ -83,15 +83,9 @@ describe("pane widths", () => {
   });
 
   it("honours every resize boundary from a phone through portrait to a desktop", () => {
-    expect(contextDockWidth({ viewportWidth: 819, availableWidth: 1080, context: "floating", workOpen: false })).toBe(0);
-    expect(contextDockWidth({ viewportWidth: 820, availableWidth: 800, context: "floating", workOpen: false })).toBe(0);
-    expect(contextDockWidth({ viewportWidth: 1080, availableWidth: 1080, context: "floating", workOpen: false })).toBe(0);
-    expect(contextDockWidth({ viewportWidth: 1179, availableWidth: 1200, context: "floating", workOpen: false })).toBe(0);
-    expect(contextDockWidth({ viewportWidth: 1180, availableWidth: 800, context: "floating", workOpen: false })).toBe(40);
-    expect(contextDockWidth({ viewportWidth: 1180, availableWidth: 800, context: "pinned", workOpen: true })).toBe(0);
-    expect(contextDockWidth({ viewportWidth: 1280, availableWidth: 680, context: "pinned", workOpen: false })).toBe(256);
-    // 360 main + two 220 docks + 36px of edges/gaps needs at least 836px of actual split-row room.
-    expect(contextDockWidth({ viewportWidth: 1280, availableWidth: 835, context: "pinned", workOpen: false })).toBe(256);
+    expect(layoutPanes({ viewportWidth: 1180, availableWidth: 1000, mainMinimum: MAIN_MIN, panes: [] }).main).toBe(1000);
+    expect(layoutPanes({ viewportWidth: 820, availableWidth: 800, mainMinimum: MAIN_MIN, panes: [] }).main).toBe(800);
+    expect(layoutPanes({ viewportWidth: 390, availableWidth: 390, mainMinimum: MAIN_MIN, panes: [] }).main).toBe(390);
   });
 
   it("clamps the context dock and the float differently: full-height dock, natural-height float", () => {
@@ -99,8 +93,7 @@ describe("pane widths", () => {
     expect(clampDockWidths({ availableWidth: 1040, mainWidth: 360, contextWidth: 280, panes: [] })).toEqual({ context: 280, terminal: 0 });
   });
 
-  it("does not confuse logical width with used space: the still 320px float is an overlay", () => {
-    expect(contextDockWidth({ viewportWidth: 1080, availableWidth: 1080, context: "floating", workOpen: false })).toBe(0);
+  it("keeps the shared main-column and dock-gap geometry", () => {
     expect(DOCK_GAP).toBe(12);
     expect(MAIN_MIN).toBe(360);
   });

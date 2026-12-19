@@ -38,15 +38,11 @@ pub fn pin_enabled(viewport: f64, available: f64, work_open: bool) -> bool {
 /// Context's normal dock width is a 20vw clamp, not the float's fixed 320px overlay.
 pub fn context_dock_width(viewport: f64) -> f64 { (viewport * 0.20).clamp(240.0, 280.0) }
 
-/// Whether an idle wide layout keeps the 40px shortcut allocation behind a float.
-pub fn context_rail_visible(mode: ContextMode, viewport: f64, work_open: bool) -> bool {
-    viewport >= SPLIT_MIN && !work_open && mode == ContextMode::Floating
-}
-const PANE_MIN: [(&str, f64); 5] = [("side", 320.0), ("terminal", 320.0), ("github", 340.0), ("document", 300.0), ("context", 220.0)];
 
 /// Which panes the layout recognizes, in the same order the browser stores them.
 pub const PANE_KINDS: [&str; 5] = ["side", "terminal", "github", "document", "context"];
 
+const PANE_MIN: [(&str, f64); 5] = [("side", 320.0), ("terminal", 320.0), ("github", 340.0), ("document", 300.0), ("context", 220.0)];
 /// A pane's smallest usable width, where its own header's controls still fit.
 pub fn pane_min(kind: &str) -> Option<f64> { PANE_MIN.iter().find(|(name, _)| *name == kind).map(|(_, min)| *min) }
 
@@ -111,9 +107,6 @@ mod tests {
         assert!(pin_enabled(1280.0, 616.0, false));
         assert!(!pin_enabled(1280.0, 615.0, false));
         assert_eq!(context_dock_width(1280.0), 256.0);
-        assert!(context_rail_visible(ContextMode::Floating, 1180.0, false));
-        assert!(!context_rail_visible(ContextMode::Floating, 1080.0, false));
-        assert!(!context_rail_visible(ContextMode::Floating, 1280.0, true));
     }
 
     #[test]

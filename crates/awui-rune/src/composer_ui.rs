@@ -315,9 +315,6 @@ pub fn status_in_panel(s: &State) -> bool {
 }
 
 /// What the stack counts while it sits in the panel, so the panel's button can show it (nothing hides a waiting queue).
-pub fn panel_status_count(s: &State) -> usize {
-    if status_in_panel(s) { status_news(s) } else { 0 }
-}
 
 /// The count while the panel does not draw the stack (`ContextButton.tsx`):
 /// `StatusStack.news`, which leaves out the work recap, and no badge while its slot is showing.

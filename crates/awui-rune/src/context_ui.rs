@@ -10,7 +10,7 @@
 //! fold wins over the default, a group that first appears with live work opens once unless the saved fold
 //! was an explicit close, and every toggle is written back whole through prefs.
 
-use awui_view::chapters::{Chapter, ChapterMark};
+use awui_view::chapters::Chapter;
 use rune::{Color, El, GrowthSpec, ScrollSpec, Shadow, TextStyle, Transition, col, el, row, text};
 
 use crate::icons::Glyph;
@@ -66,7 +66,7 @@ pub(crate) fn toggle_context_card(s: &mut State, id: &str, tx: &mut rune::Tx) {
     s.prefs.set_value("context.folds", serde_json::Value::Object(saved));
 }
 
-/// Open one card when it is folded (the rail buttons' unfold, as the web's `if (!open[id]) toggle(id)`).
+/// Open one card when it is folded. A section jump never toggles an already open group.
 fn unfold_context_card(s: &mut State, id: &str) {
     if !context_card_open(s, id) {
         init_context_cards(s);
@@ -191,15 +191,8 @@ fn row_meta() -> TextStyle {
     TextStyle::new(11.5, 400.0).lh(15.5)
 }
 
-/// The chat-header toggle's glyph: the sidebar's silhouette, flipped so its rule sits on the panel's side.
-pub fn toggle_glyph() -> Glyph {
-    icons::PANEL_RIGHT
-}
-
-
-
-/// The genuine prompt turns as chapters, by the ported `chapters.ts`: true ordinals, the web's label, and its mark
-/// (waiting on you, or how the last turn stopped). A demo scene has no record, so its drawn turns stand in.
+/// The genuine prompt turns as chapters, by the ported `chapters.ts`: true ordinals, the web's label,
+/// and its mark (waiting on you, or how the last turn stopped).
 fn chapters(s: &State) -> Vec<Chapter> {
     if !s.source.is_empty() {
         return awui_view::chapters::chapters(&s.source);
@@ -212,12 +205,12 @@ fn chapters(s: &State) -> Vec<Chapter> {
             ordinal: i + 1,
             label: crate::ui::rail_label(&turn.prompt),
             mark: turn.process.as_ref().is_some_and(|p| p.steps.iter().any(|st| matches!(st, Step::Waiting { .. })))
-                .then(|| ChapterMark { kind: "waiting".into(), text: "Waiting for you".into() }),
+                .then(|| awui_view::chapters::ChapterMark { kind: "waiting".into(), text: "Waiting for you".into() }),
         })
         .collect()
 }
 
-/// A delegated run as its row says it: the label (else the agent), the agent and what it is doing, and its status readout.
+/// A delegated run as its row says it: the label (else the agent), the agent, its activity and status.
 #[derive(Clone)]
 struct AgentRow {
     title: String,
@@ -226,16 +219,10 @@ struct AgentRow {
     word: String,
     /// The run's agent name, for its Open press's label.
     agent: String,
-    /// The transcript call that carries the run, when the record knows it (a demo scene's drawn
-    /// steps have none, so their rows stay plain text).
+    /// The transcript call that carries the run, when the record knows it.
     tool_id: Option<String>,
 }
 
-impl AgentRow {
-    fn active(&self) -> bool {
-        matches!(self.tone.as_str(), "working" | "waiting")
-    }
-}
 
 /// The chat's delegated runs, deduplicated by their reported run reference (`context-panel.ts`'s `runEntries`), every
 /// one counted and the latest eight drawn. A demo scene has no record behind it, so its drawn agent steps stand in.
@@ -333,6 +320,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .child(el().key("context-divider").w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
     // Web's `.context-top` is 44px including the border; the panel itself supplies the rounded face.
     let head = el().w_full().h(HEAD_H).child(head);
+    let jumps = jump_row(s, &chapters);
 
     let scroller = col()
         .key("context-scroller")
@@ -400,7 +388,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
                 }
             }).child(el().grow(1.0)).child(el().key("context-sheet-handle").size(36.0, 4.0).radius(2.0).fill(t.faint())).child(el().grow(1.0))
         } else { el() })
-        .child(head).child(scroller);
+        .child(head).child(jumps).child(scroller);
     // `.float-panel` border-box sizing grows Rune's intrinsic `content-pad` by the two outer edges.
     // Subtract those now, before clipping and frame layout, instead of patching individual cards.
     let content = if pinned { content.min_h(0.0) } else { content.h(s.ctx_content_h + HEAD_H + if sheet { 12.0 } else { 0.0 }) };
@@ -942,77 +930,75 @@ fn usage_card(s: &State) -> El {
     card(s, "usage", "memory", "Context and usage", None, (data.percent() >= awui_view::context_tone::CONTEXT_WARN_PERCENT).then_some(t.warn), rows)
 }
 
-/// The folded panel: a 40 px rail with the fold control, a jump to the chapters, one to the work, one to the
-/// project's races, each badged with what waits (`.context-rail-button`: 34 px, `--r-sm`, a 14 px accent pill).
-pub fn rail(s: &State) -> El {
+
+/// A fixed row of ordinary navigation actions. They reveal real groups and focus their disclosures,
+/// never tabs, and never answer a request. Counts stay inside the 32px targets.
+fn jump_row(s: &State, chapters: &[Chapter]) -> El {
     let t = &s.theme;
-    let chapters = chapters(s);
-    let waiting = agent_rows(s).iter().filter(|a| a.active()).count() + s.requests.len() + crate::composer_ui::panel_status_count(s);
-    let mut buttons = col().key("context-rails").gap(4.0).items_center();
+    let h = if crate::ui::narrow() { 48.0 } else { 32.0 };
+    let mut nav = row().key("context-jumps").role("navigation").label("Jump to section").w_full().h(h + 13.0).px(12.0).py(6.0).gap(6.0);
     if chapters.len() >= 3 {
-        // The web's rail chapters button opens the panel on its own list: unfold that card first.
-        buttons = buttons.child(rail_button("rail-chapters", icons::MENU, "Open chapters in this conversation", chapters.len(), true, t, |s: &mut State, _tx: &mut rune::Tx| {
+        nav = nav.child(jump_button("jump-chapters", icons::MENU, &format!("Jump to chapters, {}", chapters.len()), chapters.len(), true, h, t, |s, tx| {
             unfold_context_card(s, "chapters");
-            s.open_context();
+            tx.scroll_into_view_in("context-scroller", "ctx-chapters-head".to_string());
+            tx.focus_when_shown("ctx-chapters-head", true);
         }));
     }
-    buttons = buttons
-        // As the web's: with a question waiting, the rail button jumps to it; otherwise it opens the panel.
-        .child(rail_button("rail-work", icons::AGENTS, "Open contextual work details", waiting, false, t, |s: &mut State, tx: &mut rune::Tx| {
-            if s.requests.is_empty() { s.open_context() } else { jump_to_request(s, tx) }
-        }))
-        .child(rail_button("rail-races", icons::FLASK, "Inspect project races", s.work.race_count, false, t, |s: &mut State, _tx: &mut rune::Tx| {
-            // As the web's: with no race in this project, the Races room's list; otherwise the panel on its unfolded races card.
-            if s.work.section("races").is_some() { unfold_context_card(s, "races"); s.open_context() } else { s.open_race(None) }
-        }));
-    // Work panes replace this rail, so its composer is always visible and owns the usage ring.
-    row()
-        .key("context-rail")
-        .w(40.0)
-        .h_full()
-        .fill(well(t))
-        .child(el().w(1.0).h_full().fill(t.hairline()))
-        .child(
-            col()
-                .grow(1.0)
-                .h_full()
-                .items_center()
-                .pt(10.0)
-                .gap(6.0)
-                .child(icon_button("expand-context", toggle_glyph(), "Expand context panel", t.muted, t).size(34.0, 34.0).on_press(|s: &mut State| s.open_context()))
-                .child(buttons),
-        )
+    let requests = s.requests.len();
+    let work = crate::context_summary(s).count;
+    let work_label = if requests > 0 { "Jump to the request" } else { "Jump to active work" };
+    let work_name = if work > 0 { format!("{work_label}, {work}") } else { work_label.to_string() };
+    nav = nav.child(jump_button("jump-work", icons::AGENTS, &work_name, work, false, h, t, move |s, tx| {
+        if requests > 0 {
+            if crate::ui::narrow() { s.open_context(); }
+            jump_to_request(s, tx);
+            return;
+        }
+        if crate::ui::narrow() { s.open_context(); }
+        let agents = agent_rows(s);
+        let runs = if s.work.section("tasks").is_some() { Vec::new() } else { agents };
+        let first = if !runs.is_empty() || lineage_of(s).is_some() { "agents" }
+            else if s.work.section("tasks").is_some() { "tasks" }
+            else if !s.background_jobs.is_empty() { "jobs" }
+            else if s.work.section("sideChats").is_some() { "sideChats" }
+            else { "memory" };
+        unfold_context_card(s, first);
+        let head = if first == "memory" { "ctx-usage-head".to_string() } else { format!("ctx-{first}-head") };
+        tx.scroll_into_view_in("context-scroller", head.clone());
+        tx.focus_when_shown(head, true);
+    }));
+    let races = s.work.section("races").is_some();
+    let count = s.work.race_count;
+    let race_label = if count > 0 { format!("Inspect project races, {count}") } else { "Inspect project races".to_string() };
+    nav = nav.child(jump_button("jump-races", icons::FLASK, &race_label, count, false, h, t, move |s, tx| {
+        if crate::ui::narrow() { s.open_context(); }
+        if !races { s.open_race(None); return; }
+        unfold_context_card(s, "races");
+        tx.scroll_into_view_in("context-scroller", "ctx-races-head".to_string());
+        tx.focus_when_shown("ctx-races-head", true);
+    }));
+    nav
 }
 
-/// One rail button: a 16 px glyph in a 34 px square, and a badge at its corner when something is counted
-/// (position badges are the muted face, attention badges the accent; "9+" past nine).
-fn rail_button(key: &str, glyph: Glyph, label: &str, badge: usize, position: bool, t: &Theme, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
-    let mut b = el()
-        .key(key.to_string())
-        .role("button")
-        .label(label.to_string())
-        .focusable(true)
-        .size(34.0, 34.0)
-        .radius(6.0)
-        .hover(t.hover())
-        .center()
-        .on_press(on_press)
+/// One 16px glyph, an optional 14px count and 6px between them, on the shared 32px control radius.
+fn jump_button(key: &str, glyph: Glyph, label: &str, count: usize, chapters: bool, height: f32, t: &Theme, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+    let action = std::sync::Arc::new(on_press);
+    let keyboard = action.clone();
+    let mut b = row()
+        .key(key.to_string()).role("button").label(label.to_string()).focusable(true)
+        .grow(1.0).min_w(0.0).h(height).px(6.0).gap(6.0).center().radius(8.0)
+        .hover(t.hover()).on_press(move |s: &mut State, tx: &mut rune::Tx| action(s, tx))
+        .on_key(move |s, key, tx| {
+            let activate = match key.key { rune::Key::Enter => true, rune::Key::Text(ref text) if text == " " => true, _ => false };
+            if !activate { return false; }
+            keyboard(s, tx);
+            true
+        })
         .child(icon("g", glyph, 16.0, t.muted));
-    if badge > 0 {
-        let (fill, ink) = if position { (crate::theme::srgb_mix(face(t), t.text, 0.12), t.text_2) } else { (t.accent, t.accent_fg) };
-        let word = if badge > 9 { "9+".to_string() } else { badge.to_string() };
-        b = b.child(
-            el()
-                .key("badge")
-                .absolute(19.0, 1.0)
-                .min_w(14.0)
-                .h(14.0)
-                .px(3.0)
-                .radius(7.0)
-                .fill(fill)
-                .center()
-                .child(text(word).font(TextStyle::new(9.5, 600.0).lh(14.0)).color(ink)),
-        );
+    if count > 0 {
+        let (fill, ink) = if chapters { (crate::theme::srgb_mix(face(t), t.text, 0.12), t.text_2) } else { (t.accent, t.accent_fg) };
+        b = b.child(el().key("badge").min_w(14.0).h(14.0).px(3.0).radius(7.0).fill(fill).center()
+            .child(text(awui_view::context_panel::summary_badge(count)).font(TextStyle::new(9.5, 600.0).lh(14.0)).color(ink)));
     }
     b
 }

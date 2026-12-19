@@ -270,13 +270,11 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     } else if s.ctx_open {
         // An unpinned Context is drawn only in the overlay below. This centre placeholder owns no content.
         el()
-    // A phone has no standing context rail: the web draws the panel as a modal sheet, so the chat keeps its
-    // full width and the start composer reaches the floor instead of losing 40 px to a right strip.
+    // A phone draws the panel as a modal sheet, so the chat keeps its full width.
     } else if narrow {
         el()
     } else {
-        let tabs = if s.tab_lifecycle.state.tabs.is_empty() { 0.0 } else { TAB_H };
-        col().h_full().pt(HEADER_H + tabs).child(crate::context_ui::rail(s))
+        el()
     });
     if s.spike_open {
         body = body.child(spike_panel(s));
@@ -597,7 +595,7 @@ fn rail_peek(s: &State, which: RowState) -> El {
 }
 
 /// The chat column's width: the window less the sidebar and whatever sits on the right (a work pane, the context
-/// panel or its rail). Read from the last layout, so the first frame assumes the roomy case.
+/// panel). Read from the last layout, so the first frame assumes the roomy case.
 pub(crate) fn chat_width() -> f32 {
     rune::memo::layout_with("centre", |r| r[2]).unwrap_or(1000.0)
 }
@@ -1032,7 +1030,7 @@ fn chat_header(s: &State) -> El {
             .child(text("/").font(theme::header_project()).color(t.faint()))
             // The title ellipsizes: `min_w(0)` + `shrink` (the composer's truncating texts'
             // pattern) let the crumb shrink it, so a long title cannot push the header tools
-            // past the header's right edge, over the context rail, where two buttons would
+            // past the header's right edge, over another header button, where two buttons would
             // share one press point and either could take it.
             .child(text(title).font(theme::header_title()).color(t.text).truncate().min_w(0.0).shrink())
             .children(crate::remote_ui::header_chip(s))
@@ -2324,7 +2322,7 @@ fn overlay(s: &State, cx: &mut rune::Cx<State>) -> El {
         .key("overlay")
         // Below the tab strip and the chat header, over the transcript's top-right corner: the
         // header's own toolbar stays reachable while the HUD is on.
-        .absolute((w - if s.spike_open { SPIKE_W } else { 0.0 } - if s.ctx_open { crate::context_ui::PANEL_W } else { 40.0 } - 244.0).max(8.0), HEADER_H + TAB_H + 8.0)
+        .absolute((w - if s.spike_open { SPIKE_W } else { 0.0 } - if s.ctx_open { crate::context_ui::PANEL_W } else { 0.0 } - 244.0).max(8.0), HEADER_H + TAB_H + 8.0)
         .w(236.0)
         .padding(8.0)
         .gap(2.0)

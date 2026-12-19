@@ -3018,13 +3018,10 @@ export function App() {
             newDisabled={newChatDisabled !== null}
           />
         ) : null}
-        {/* The rail owns the last 40px of this row, so the header says so and gives ⋯ back the 4px that put its
-            centre on the rail's column (header.css). */}
-        <header className={`chat-header${wide && chat && contextMode !== "closed" && !room.roomId ? " has-context-rail" : ""}`}>
+        <header className="chat-header">
           <button type="button" className="icon-btn drawer-open" aria-label="Open menu" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}>
             <IconMenu size={18} />
           </button>
-          {/* With the rail showing, its own expand button is the one: the header keeps no second one. */}
           {collapsed && !railed ? (
             <button type="button" className="icon-btn sidebar-expand" aria-label="Expand sidebar" title="Expand sidebar" onClick={() => collapseSidebar(false)}>
               <IconSidebar size={16} />
@@ -3600,18 +3597,17 @@ export function App() {
             </div>
           ) : null}
         </div>
-          {chat && !contextPhone && !contextSuspended && contextMode !== "pinned" && !room.roomId ? <div className="context-rail-host" inert={contextMode === "floating"} aria-hidden={contextMode === "floating"}><LazyPanel contextPanel><ContextPanel chat={chat} presentation="rail" mode="inline" expanded={false} composerVisible={true} onOpen={() => { captureContextAnchor(document.querySelector(".head-context")); setContextMode("floating"); }} onClose={() => setContextMode("closed")} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => undefined} onQuestions={() => undefined} onSubagents={() => undefined} activeChapterId={activeChapter} onChapter={() => setContextMode("floating")} /></LazyPanel></div> : null}
           {chat && (contextPhone ? contextSheet : contextPane.render) && !room.roomId ? <div className="context-panel-host" ref={contextRef} style={contextAnchor.current ? { "--context-origin-x": `${contextAnchor.current.x}px`, "--context-origin-y": `${contextAnchor.current.y}px` } as React.CSSProperties : undefined}><LazyPanel contextPanel><ContextPanel chat={chat} motion={contextPane.motion} pinned={contextMode === "pinned"} presentation={contextMode === "pinned" ? "pinned" : "floating"} resizer={contextMode === "pinned" ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null}
-              onPin={() => setContextMode((mode) => mode === "pinned" ? "floating" : "pinned")} pinAvailable={wide && !side && !toolPanel && !viewer && !readingDocument} pinReason={!wide ? "Docking needs a wider window" : (side || toolPanel || viewer || readingDocument) ? "Close the other pane to dock" : undefined} expanded={!contextPhone} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
+              onPin={() => setContextMode((mode) => mode === "pinned" ? "floating" : "pinned")} pinAvailable={wide && !side && !toolPanel && !viewer && !readingDocument} pinReason={!wide ? "Docking needs a wider window" : (side || toolPanel || viewer || readingDocument) ? "Close the other pane to dock" : undefined} expanded={!contextPhone} activeChapterId={activeChapter} onChapter={(id) => {
             // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
             setContextSheet(false);
             setChapterJump({ id, nonce: ++chapterNonce.current });
-          }} onOpen={() => { contextOpener.current = document.activeElement as HTMLElement; captureContextAnchor(document.querySelector(".head-context")); if (!contextPhone) setContextMode("floating"); else setContextSheet(true); }} onClose={() => { if (!contextPhone) { setContextMode("closed"); contextOpener.current?.isConnected && contextOpener.current.focus({ preventScroll: true }); } else setContextSheet(false); }} mode={contextPhone ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
+          }} onClose={() => { if (!contextPhone) { setContextMode("closed"); contextOpener.current?.isConnected && contextOpener.current.focus({ preventScroll: true }); } else setContextSheet(false); }} mode={contextPhone ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
             // Ask the current usage owner in its mounted wrapper, whether it is in the composer or the header fallback.
             const button = document.querySelector<HTMLButtonElement>('[data-pane="main"] [data-testid="context-ring"], .head-context-group [data-testid="header-context-usage"]');
             button?.dispatchEvent(new CustomEvent("awui:context-details", { bubbles: true }));
           }} onQuestions={() => {
-            if (wide) setContextMode("closed"); else setContextSheet(false);
+            setContextSheet(false);
             const cards = [...document.querySelectorAll<HTMLElement>('[data-pane="main"] [data-testid="approval-card"]')];
             const current = cards[0];
             if (!current) return;

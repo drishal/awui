@@ -17,12 +17,7 @@
   container: chathead / inline-size;
 }
 
-/* The context rail owns the last 40px of the row. ⋯ keeps 4px of it, so its centre (right − 4 − 16) lands on the
-   rail's own centre, and the header and the rail read as one column. The containment above traps the overflow
-   menu inside the header, so the header keeps a level of its own to stay over the chat body it drops onto. */
-.chat-header.has-context-rail {
-  padding-right: 4px;
-}
+/* The header contains its own overflow menus, so it sits above the chat body they drop onto. */
 
 /* The header's controls are one dense row beside the title: 32px squares, so four of them weigh less than the
    words they sit next to. A touch screen keeps the 44px squares phones.css gives every icon button. */

@@ -33,15 +33,13 @@ test("a long reply, its code block, and a long prompt render in full, with no re
 
 /** The Active work panel, opened on its Chapters card the way a person reaches it: the rail's own control. */
 async function openChapters(page: Page): Promise<Locator> {
+  await page.getByRole("button", { name: /^Show chat context/ }).click();
   const panel = page.getByRole("complementary", { name: "Chat context" });
-  const rail = panel.getByRole("button", { name: "Open chapters in this conversation" });
-  if (await rail.isVisible()) await rail.click();
-  else {
-    const fold = panel.getByRole("button", { name: "Expand context panel", exact: true });
-    if (await fold.isVisible()) await fold.click();
-    const head = panel.getByRole("button", { name: /^Chapters/ });
-    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
-  }
+  const jump = panel.getByRole("button", { name: /^Jump to chapters/ });
+  await expect(jump).toBeVisible();
+  await jump.click();
+  const head = panel.getByRole("button", { name: /^Chapters/ });
+  await expect(head).toHaveAttribute("aria-expanded", "true");
   return panel.locator(".context-section-chapters");
 }
 
@@ -53,12 +51,12 @@ test("chapters live in the Active work panel, jump to their turn, and follow the
   // The floating outline is gone from the transcript: no opener over its corner and no chapters dialog.
   await expect(page.getByRole("button", { name: "Conversation chapters", exact: true })).toHaveCount(0);
   await expect(page.locator(".chapter-opener")).toHaveCount(0);
-  // The collapsed rail opens the panel on the outline, and its own count says how many prompts there are.
+  // The fixed jump row opens the outline and names the number of genuine prompt chapters.
   const panel = page.getByRole("complementary", { name: "Chat context" });
-  const rail = panel.getByRole("button", { name: "Open chapters in this conversation" });
-  await expect(rail).toBeVisible();
-  await expect(rail.locator(".context-rail-badge")).toHaveText("3");
-  await rail.click();
+  const jump = panel.getByRole("button", { name: "Jump to chapters, 3", exact: true });
+  await expect(jump).toBeVisible();
+
+  await jump.click();
   const card = panel.locator(".context-section-chapters");
   await expect(card.getByRole("heading", { name: "Chapters" })).toBeVisible();
   // One row per genuine prompt: "hello", then the two chapters, each labelled by its own first line.
@@ -83,8 +81,9 @@ test("chapters live in the Active work panel, jump to their turn, and follow the
   const body = panel.locator(".context-section-chapters .context-section-body");
   await panel.getByRole("button", { name: /^Chapters/ }).click();
   await expect(body).toHaveCount(0);
-  await panel.getByRole("button", { name: "Collapse context panel", exact: true }).click();
-  await panel.getByRole("button", { name: "Open chapters in this conversation" }).click();
+  await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
+  await page.getByRole("button", { name: /^Show chat context/ }).click();
+  await panel.getByRole("button", { name: "Jump to chapters, 3", exact: true }).click();
   await expect(body).toHaveCount(1);
   await expect(body.locator(".context-row")).toHaveCount(3);
 });

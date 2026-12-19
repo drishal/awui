@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 /** The actual glance, never the independent 40px shortcut rail under it. */
+/** The actual glance. Closing it leaves no independent shortcut rail under it. */
 export function contextAside(page: Page): Locator { return page.locator(".context-panel.is-expanded, .context-panel.is-floating"); }
 
 /**

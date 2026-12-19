@@ -20,7 +20,6 @@ export interface ContextWindow {
 
 export interface ContextSurface {
   presentation: ContextPresentation;
-  rail: boolean;
   pinEnabled: boolean;
   suspended: boolean;
   reason: "wide" | "narrow" | "crowded" | "occupied" | "suspended" | null;
@@ -31,7 +30,7 @@ export interface ContextSurface {
 
 /** Below 1180 or where a dock would leave the main transcript too narrow, a pin reads as a float. */
 export function contextSurfaceAt(window: ContextWindow): ContextSurface {
-  if (window.viewportWidth < 820) return { presentation: "sheet", rail: false, pinEnabled: false, suspended: false, reason: "narrow", width: window.viewportWidth, right: 0 };
+  if (window.viewportWidth < 820) return { presentation: "sheet", pinEnabled: false, suspended: false, reason: "narrow", width: window.viewportWidth, right: 0 };
   const occupied = window.workOpen || window.viewerOpen;
   const suspended = window.context === "pinned" && occupied;
   // Minima are independent of the requested width: both the transcript and the dock must fit before pinning.
@@ -39,7 +38,7 @@ export function contextSurfaceAt(window: ContextWindow): ContextSurface {
   const presentation: ContextPresentation = suspended ? "closed" : window.context === "pinned" && tooNarrow ? "floating" : window.context;
   return {
     presentation,
-    rail: window.viewportWidth >= SPLIT_MIN && !occupied && window.context !== "pinned",
+
     pinEnabled: !occupied && !tooNarrow,
     suspended,
     reason: suspended ? "suspended" : tooNarrow ? (window.viewportWidth < SPLIT_MIN ? "narrow" : "crowded") : occupied ? "occupied" : "wide",
@@ -76,7 +75,7 @@ export function nextContextMode({ viewportWidth, availableWidth, context, workOp
   return context;
 }
 
-/** A rail, a float or a pinned card is mounted from an explicit open state only. */
+/** A float or a pinned card is mounted from an explicit open state only. */
 export function hasContextPane(surface: ContextSurface, { explicitOpen, sideOpen, hasStatus = false }: { explicitOpen: boolean; sideOpen: boolean; hasStatus?: boolean }): boolean {
   if (sideOpen) return false;
   // Status contents extend the badge and become a card after an explicit open; activity never opens one itself.
