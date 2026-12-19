@@ -98,7 +98,7 @@ fn panel_status_recap_and_queue_keep_their_genuine_wrapped_text() {
     // Replacement/edit semantics are exercised by queue_ui tests' loopback write below; this
     // read-only fixture has no server against which an edit could be saved.
     let label = el(&rt, "ctx-questions-head").label.expect("the full permissions heading");
-    assert!(label.starts_with("Questions and permissions"));
+    assert!(label.starts_with("Approval: Allow tool:"), "the compact summary names the pending request: {label}");
 }
 
 fn ring_alpha(rt: &Runtime<State>, key: &str) -> Option<f32> {
