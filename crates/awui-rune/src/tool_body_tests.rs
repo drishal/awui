@@ -210,3 +210,39 @@ fn at_phone_width_the_sentence_keeps_its_line_and_the_fact_drops_below() {
     let ran = by_text(&elements, "Ran npm test -- --run tool-diff");
     assert!(ran.rect[2] >= 150.0, "the command label is not crushed by 5 passed: {}", ran.rect[2]);
 }
+
+#[test]
+fn zen_phone_keeps_the_test_count_out_of_zero_width_space() {
+    let mut rt = record_runtime_sized(&["show-3"], 390.0);
+    rt.state.appearance.tool_style = Some(awui_client::ToolStyle::Zen);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let count = by_text(&elements, "5 passed");
+    assert!(count.rect[2] > 40.0, "a quiet outcome stays legible: {count:?}");
+}
+
+#[test]
+fn failed_test_lines_take_danger_ink_and_a_done_failure_keeps_its_test_name() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")));
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("keeps the order of two lists"))), "a settled failing test retains its name");
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("failed")), "an outcome failure has the quiet failure icon");
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("fact") && e.text.as_deref().is_some_and(|text| text.contains("1 failed"))), "the tally agrees");
+}
+
+#[test]
+fn opened_calls_keep_their_failure_reason_only_in_the_body() {
+    let mut turn = crate::fixture::failed();
+    set_output(&mut turn, "t2", "boom");
+    let mut rt = runtime(turn);
+    rt.state.open.insert("call-t2".to_string());
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| !e.path.ends_with("call-t2/sentence") || e.text.as_deref().is_none_or(|text| !text.contains("boom"))), "the head no longer repeats the body's failure");
+}

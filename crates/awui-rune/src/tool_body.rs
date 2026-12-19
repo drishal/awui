@@ -26,9 +26,69 @@ pub fn call_item<'a>(s: &'a State, turn: &crate::model::Turn, call: &ToolCall) -
 
 pub(crate) fn args(item: &ToolItem) -> serde_json::Map<String, Value> { awui_view::output_facts::tool_args(&item.args) }
 
+/// Wrap an expanded call body in its skin's single seamless tile (`tool-card.css`):
+/// - Cards: flat edge-to-edge inside `tool_row`'s already-tinted `--code-bg` tile.
+/// - Lines: 32 px under the sentence, 8 px rounded `--code-bg` tile.
+/// - Zen: 24 px into the line (38 px from the column edge), 8 px rounded `--code-bg` tile with a 1 px hairline outline.
+pub(crate) fn wrap_tile(s: &State, failed: bool, content: El) -> El {
+    let th = &s.theme;
+    let mut card = content;
+    if failed {
+        card = card.border_sides([0.0, 0.0, 0.0, 2.0], th.danger.alpha(0.55));
+    }
+    match crate::appearance_ui::tool_style(s) {
+        awui_client::ToolStyle::Zen => col()
+            .key("body")
+            .w_full()
+            .pl(24.0)
+            .pt(2.0)
+            .pb(8.0)
+            .child(col().key("tool-card").w_full().radius(8.0).clip_rounded(8.0).fill(th.code_bg()).outline(1.0, -1.0, th.hairline()).child(card)),
+        awui_client::ToolStyle::Lines => col()
+            .key("body")
+            .w_full()
+            .pl(32.0)
+            .pt(2.0)
+            .pb(6.0)
+            .child(col().key("tool-card").w_full().radius(8.0).clip_rounded(8.0).fill(th.code_bg()).child(card)),
+        _ => col().key("body").w_full().child(card),
+    }
+}
+
+/// Web `.io-section`: sticky left label column (11 px sans `--muted-text`, 14 px gap) beside the section content.
+pub(crate) fn io_section(s: &State, label: &str, content: El) -> El {
+    let th = &s.theme;
+    let label_font = rune::TextStyle::new(11.0, 400.0).lh(16.5);
+    if label.is_empty() {
+        return col().key("io-section").w_full().px(12.0).py(10.0).child(content);
+    }
+    row()
+        .key(format!("io-{}", label.to_ascii_lowercase()))
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(14.0)
+        .items_start()
+        .child(text(label.to_string()).font(label_font).color(th.muted).w(52.0))
+        .child(col().grow(1.0).min_w(0.0).child(content))
+}
+
+fn diff_note(s: &State, output: &str, failed: bool) -> El {
+    let th = &s.theme;
+    let ink = if failed { th.danger } else { th.muted };
+    row()
+        .key("tool-card-note")
+        .w_full()
+        .px(12.0)
+        .py(7.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], th.hairline())
+        .child(text(output.to_string()).font(rune::TextStyle::new(12.0, 400.0).lh(18.0)).color(ink).wrap().grow(1.0).min_w(0.0))
+}
+
 /// An opened call's body inset under its sentence, per skin: cards under the
 /// 34 px sentence column, lines under theirs at 32 px, zen hanging 24 px into
 /// its line (38 px from the column edge, under the sentence's start).
+#[allow(dead_code)]
 pub(crate) fn body_pl(s: &State) -> f32 {
     match crate::appearance_ui::tool_style(s) {
         awui_client::ToolStyle::Zen => 24.0,
@@ -53,16 +113,26 @@ fn argument_rows(args: &serde_json::Map<String, Value>, skip: &[&str]) -> Vec<(S
     args.iter().filter(|(key, value)| !skip.contains(&key.as_str()) && !value.is_null() && value.as_str() != Some("")).map(|(key, value)| (key.clone(), displayed(value))).collect()
 }
 
-fn text_rows(s: &State, label: Option<&str>, rows: Vec<(String, String)>) -> El {
+fn text_rows(s: &State, rows: Vec<(String, String)>) -> El {
     let t = &s.theme;
-    let mut out = col().key(if label.is_some() { "arguments" } else { "body" }).w_full().gap(6.0);
-    if let Some(label) = label {
-        out = out.child(text(label.to_string()).font(theme::label()).color(t.muted));
-    }
+    let mono = rune::TextStyle::new(12.0, 400.0).lh(18.0).mono();
+    let mut out = col().key("arguments").w_full().gap(4.0);
     for (i, (key, value)) in rows.into_iter().enumerate() {
-        out = out.child(col().key(format!("arg-{i}")).w_full().gap(1.0)
-            .child(text(key).font(theme::mono_small_plain()).color(t.info).wrap())
-            .child(text(value).key("value").font(theme::mono_small_plain()).color(t.text_2).wrap()));
+        let block = value.contains('\n') || value.len() > 120;
+        if block {
+            out = out.child(
+                col().key(format!("arg-{i}")).w_full().gap(3.0)
+                    .child(text(key).font(mono.clone()).color(t.muted).wrap())
+                    .child(col().w_full().radius(8.0).fill(t.surface_2.alpha(0.55)).px(9.0).py(6.0)
+                        .child(text(value).key("value").font(mono.clone()).color(t.text_2).wrap())),
+            );
+        } else {
+            out = out.child(
+                row().key(format!("arg-{i}")).w_full().gap(12.0).items_start()
+                    .child(text(key).font(mono.clone()).color(t.muted))
+                    .child(text(value).key("value").font(mono.clone()).color(t.text_2).wrap().grow(1.0).min_w(0.0)),
+            );
+        }
     }
     out
 }
@@ -71,25 +141,26 @@ fn text_rows(s: &State, label: Option<&str>, rows: Vec<(String, String)>) -> El 
 /// result carried pictures draws them first, the same numbered thumbnails a prompt's images get
 /// and opening the same viewer (`tool-images` in the web's ToolRow).
 pub fn body(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
-    let thumbs = call_item(s, t, c).and_then(|item| {
-        let images = crate::image_store::tool_images(item);
-        // `.tool-images` sits inset like the body's own blocks, above them (8 px down, 12 px in).
-        crate::image_store::thumbs(s, &format!("call-{}", item.id), &images, crate::ui::chat_col(s), crate::image_store::Place::Tool)
-            .map(|strip| col().key("tool-images").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pt(8.0).child(strip))
-    });
-    let inner = body_inner(s, t, c);
-    match thumbs {
-        Some(thumbs) => col().key("body-with-images").w_full().gap(8.0).child(thumbs).child(inner),
-        None => inner,
-    }
-}
-
-fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     if c.kind == Kind::Script {
         if let Some(item) = call_item(s, t, c) {
             return crate::script_ui::script_body(s, c, item);
         }
     }
+    let thumbs = call_item(s, t, c).and_then(|item| {
+        let images = crate::image_store::tool_images(item);
+        // `.tool-images` sits inset inside the tile (8 px down, 12 px in).
+        crate::image_store::thumbs(s, &format!("call-{}", item.id), &images, crate::ui::chat_col(s), crate::image_store::Place::Tool)
+            .map(|strip| col().key("tool-images").w_full().px(12.0).pt(8.0).child(strip))
+    });
+    let inner = body_inner(s, t, c);
+    let content = match thumbs {
+        Some(thumbs) => col().key("body-with-images").w_full().gap(8.0).child(thumbs).child(inner),
+        None => inner,
+    };
+    wrap_tile(s, c.status == Status::Failed, content)
+}
+
+fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     let Some(item) = call_item(s, t, c) else {
         // No typed record (a fixture): the model's own fact carries a failed test run.
         let highlight = matches!(c.kind, Kind::Command | Kind::Test) && (c.status == Status::Failed || c.fact.contains("failed"));
@@ -98,18 +169,20 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
     // A published page is body content, not a synthesized success tale under raw tool JSON.
     // The real owning chat ID, not the harness-native session id, scopes the server's page route.
     if let Some(render) = item.html_render.as_ref() {
-        let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0)
-            .child(crate::render_ui::card(s, s.session.as_ref().map_or(t.id.as_str(), |session| session.chat_id.as_str()), render));
-        out = out.child(generic_input(s, item));
-        if c.status == Status::Failed && !c.error.is_empty() { out = out.child(error_block(s, &c.error)); }
-        out = out.child(output_section(s, item, "Output"));
+        let mut out = col().key("render-body").w_full().gap(8.0)
+            .child(col().w_full().px(12.0).pt(10.0).child(crate::render_ui::card(s, s.session.as_ref().map_or(t.id.as_str(), |session| session.chat_id.as_str()), render)));
+        if !item.args.trim().is_empty() {
+            out = out.child(crate::ui::hairline(&s.theme)).child(generic_input(s, item));
+        }
+        if c.status == Status::Failed && !c.error.is_empty() { out = out.child(col().px(12.0).child(error_block(s, &c.error))); }
+        out = out.child(crate::ui::hairline(&s.theme)).child(output_section(s, item, "Output"));
         return out;
     }
     // A call that watched background jobs shows them flat here and nothing else
     // (`Conversation.tsx`'s `watchedJobs`): the full progress lives with the composer.
     let jobs = awui_view::jobs::jobs_of_item(item);
     if !jobs.is_empty() {
-        return col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).pt(8.0).child(crate::job_ui::flat_jobs(s, &jobs));
+        return col().key("jobs-body").w_full().px(12.0).py(8.0).child(crate::job_ui::flat_jobs(s, &jobs));
     }
     if c.kind == Kind::Command || c.kind == Kind::Test {
         if let Some(command) = string_arg(&args(item), &["command", "cmd", "script", "code", "input"]) {
@@ -124,15 +197,21 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
             Some(lines) => crate::diff_ui::tool_diff(s, item, lines),
             None => crate::chat_ui::diff(&s.theme, &c.diff),
         };
-        let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0).child(diff_el);
-        if c.status == Status::Failed && !c.error.is_empty() {
+        let mut out = col().key("diff-body").w_full().child(diff_el);
+        let failed = c.status == Status::Failed;
+        let echoes = !failed && item.diff.as_ref().is_some_and(|diff| awui_view::tool_row::echoes_diff(Some(&item.output), diff.added, diff.removed));
+        if failed && !c.error.is_empty() {
             // A failed call's reason is in this body once, after its diff as the web's failure notes read.
-            out = out.child(error_block(s, &c.error));
-        } else if !item.output.is_empty() && should_show_diff_output(item) {
-            out = out.child(output_section(s, item, "Output"));
+            out = out.child(diff_note(s, &c.error, true));
+        } else if !echoes && !item.output.is_empty() && item.status != "running" {
+            if failed || item.output.len() < 400 {
+                out = out.child(diff_note(s, &item.output, failed));
+            } else {
+                out = out.child(crate::ui::hairline(&s.theme)).child(output_section(s, item, "Output"));
+            }
         }
         if !item.args.trim().is_empty() && !matches!(item.category.as_str(), "read" | "edit" | "write") {
-            out = out.child(generic_input(s, item));
+            out = out.child(crate::ui::hairline(&s.theme)).child(generic_input(s, item));
         }
         return out;
     }
@@ -165,16 +244,19 @@ fn body_inner(s: &State, t: &crate::model::Turn, c: &ToolCall) -> El {
             return todo_body(s, c, item, &entries);
         }
     }
-    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
-    out = out.child(generic_input(s, item));
+    let mut out = col().key("generic-body").w_full();
+    if !item.args.trim().is_empty() {
+        out = out.child(generic_input(s, item)).child(crate::ui::hairline(&s.theme));
+    }
     if c.status == Status::Failed && !c.error.is_empty() {
-        out = out.child(error_block(s, &c.error));
+        out = out.child(col().px(12.0).py(6.0).child(error_block(s, &c.error)));
     }
     out = out.child(output_section(s, item, "Output"));
     out
 }
 
 /// The web omits a short acknowledgement echoing a successful edit, but keeps a long real tool result.
+#[allow(dead_code)]
 fn should_show_diff_output(item: &ToolItem) -> bool {
     if item.status == "error" { return true; }
     let Some(diff) = item.diff.as_ref() else { return true };
@@ -183,6 +265,7 @@ fn should_show_diff_output(item: &ToolItem) -> bool {
     !(output.len() < 400 && output.contains(&change))
 }
 
+#[allow(dead_code)]
 fn js_number(value: f64) -> String { awui_view::words::js_number_to_string(value) }
 
 fn generic_input(s: &State, item: &ToolItem) -> El {
@@ -192,12 +275,12 @@ fn generic_input(s: &State, item: &ToolItem) -> El {
     if item.args.trim().is_empty() { return el().key("no-input"); }
     if object.is_some_and(|object| object.values().any(|value| matches!(value, Value::Object(_) | Value::Array(_)))) {
         let Some(value) = parsed else { return el() };
-        return col().key("arguments").w_full().gap(4.0).child(text("Input").font(theme::label()).color(t.muted)).child(json_tree(s, format!("args-{}", item.id), &value, &item.args, "Input as JSON"));
+        return io_section(s, "Input", json_tree(s, format!("args-{}", item.id), &value, &item.args, "Input as JSON")).key("arguments");
     }
     let Some(object) = object else {
-        return col().key("arguments").w_full().gap(4.0).child(text("Input").font(theme::label()).color(t.muted)).child(text(item.args.clone()).font(theme::mono_small_plain()).color(t.text_2).wrap());
+        return io_section(s, "Input", text(item.args.clone()).font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(t.text_2).wrap()).key("arguments");
     };
-    text_rows(s, Some("Input"), argument_rows(object, &[]))
+    io_section(s, "Input", text_rows(s, argument_rows(object, &[]))).key("arguments")
 }
 
 fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
@@ -208,23 +291,26 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
     let description = string_arg(&item_args, &["description"]);
     // A failed test run's FAIL and × lines take the danger ink, as the web's Output colours them.
     let highlight = item.category == "command" && awui_view::output_facts::tool_facts(item).failed == Some(true);
-    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
+    let cmd_font = rune::TextStyle::new(12.0, 400.0).lh(18.0).mono();
+    let mut out = col().key("command-body").w_full();
     // The description is the head's prose with the chips beside it; neither belongs in the terminal.
     // Without a description the chips float at the terminal's top right (the web's `.term-meta`).
     if let Some(description) = description.as_deref() {
-        let mut head = row().key("command-head").w_full().gap(8.0).items_start()
+        let mut head = row().key("command-head").w_full().px(12.0).py(7.0).gap(8.0).items_start()
+            .fill(th.surface_2.alpha(0.4))
+            .border_sides([0.0, 0.0, 1.0, 0.0], th.hairline())
             .child(icon("command-icon", icons::TERMINAL, 13.0, th.muted))
             .child(text(description.to_string()).key("command-description").font(theme::small()).color(th.text_2).wrap().grow(1.0).min_w(0.0));
         if !chips.is_empty() { head = head.child(arg_chips_row(s, &chips)); }
         out = out.child(head);
     }
-    let mut terminal = col().key("command").w_full().radius(8.0).clip_rounded(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(7.0);
+    let mut terminal = col().key("command").w_full().px(12.0).py(9.0).gap(6.0);
     if description.is_none() && !chips.is_empty() {
         terminal = terminal.child(row().key("term-meta").w_full().justify_end().child(arg_chips_row(s, &chips)));
     }
     let mut command_row = row().key("command-row").w_full().items_start().gap(8.0)
-        .child(text("$").key("term-prompt").font(theme::mono_small_plain()).color(th.ok))
-        .child(text(command.to_string()).key("command-line").font(theme::mono()).color(th.text).wrap().grow(1.0).min_w(0.0));
+        .child(text("$").key("term-prompt").font(rune::TextStyle::new(12.0, 600.0).lh(18.0).mono()).color(th.ok))
+        .child(text(command.to_string()).key("command-line").font(cmd_font).color(th.text).wrap().grow(1.0).min_w(0.0));
     if item.output.is_empty() {
         terminal = terminal.child(command_row);
     } else {
@@ -234,9 +320,9 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
         // the command line ends clear of them.
         let actions_w = if tail { 68.0 } else { 32.0 };
         command_row = command_row.pr(actions_w + 8.0);
-        let chips_h = if description.is_none() && !chips.is_empty() { 20.5 + 7.0 } else { 0.0 };
+        let chips_h = if description.is_none() && !chips.is_empty() { 20.5 + 6.0 } else { 0.0 };
         terminal = terminal.child(command_row).child(wrap)
-            .child(crate::chat_ui::output_actions(s, c, &item.output, tail).pin(None, Some(8.0 + chips_h), Some(10.0), None));
+            .child(crate::chat_ui::output_actions(s, c, &item.output, tail).pin(None, Some(9.0 + chips_h), Some(12.0), None));
     }
     if c.status == Status::Running {
         terminal = terminal.child(row().key("term-cursor-row").child(crate::chat_ui::term_cursor(s)));
@@ -245,7 +331,7 @@ fn command_body(s: &State, c: &ToolCall, item: &ToolItem, command: &str) -> El {
         terminal = terminal.child(error_block(s, &c.error));
     }
     if item.truncated {
-        terminal = terminal.child(text("Output truncated").font(theme::label()).color(th.muted));
+        terminal = terminal.child(text("Output truncated").font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.muted));
     }
     out.child(terminal)
 }
@@ -264,7 +350,7 @@ fn arg_chips_row(s: &State, chips: &[awui_view::tool_body_words::ArgChip]) -> El
 /// A body whose only extra over its output is an optional head row (a search keeps just the output:
 /// its sentence already named the pattern and the place).
 fn section_body(s: &State, item: &ToolItem, head: Option<El>) -> El {
-    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
+    let mut out = col().key("section-body").w_full();
     if let Some(head) = head {
         out = out.child(head);
     }
@@ -277,7 +363,7 @@ fn read_body(s: &State, item: &ToolItem, raw_path: &str) -> El {
     let th = &s.theme;
     let rel = awui_view::words::relative_path(raw_path, &s.workspace_path).into_owned();
     let range = awui_view::tool_body_words::line_range(&args(item));
-    let mut head = row().key("read-head").w_full().gap(8.0).center_y();
+    let mut head = row().key("read-head").w_full().px(12.0).pt(7.0).gap(8.0).center_y();
     if awui_view::tool_body_words::file_linkable(&rel) {
         let label = format!("Open {rel}{}", range.as_deref().map_or_else(String::new, |range| format!(", {range}")));
         let open_path = rel.clone();
@@ -286,14 +372,14 @@ fn read_body(s: &State, item: &ToolItem, raw_path: &str) -> El {
         let hover_path = rel.clone();
         let hover_anchor = anchor.clone();
         let press_anchor = anchor.clone();
-        head = head.child(text(rel).key(anchor).role("button").label(label).focusable(true).font(theme::mono_small_plain()).color(th.text_2).truncate().grow(1.0).min_w(0.0).hover(th.hover())
+        head = head.child(text(rel).key(anchor).role("button").label(label).focusable(true).font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(th.text_2).truncate().grow(1.0).min_w(0.0).hover(th.hover())
             .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut rune::Tx| crate::file_preview_ui::hover(st, &hover_anchor.clone(), &hover_path.clone(), inside))
             .on_press(move |st: &mut State| { crate::file_preview_ui::hide(st, &press_anchor); st.read_file(&open_path); }));
     } else {
-        head = head.child(text(rel).key("file-plain").font(theme::mono_small_plain()).color(th.text_2).truncate().grow(1.0).min_w(0.0));
+        head = head.child(text(rel).key("file-plain").font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(th.text_2).truncate().grow(1.0).min_w(0.0));
     }
     if let Some(range) = range {
-        head = head.child(text(range).key("read-range").font(theme::label()).color(th.muted));
+        head = head.child(text(range).key("read-range").font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.muted));
     }
     section_body(s, item, Some(head))
 }
@@ -305,12 +391,14 @@ fn web_body(s: &State, item: &ToolItem, url: Option<String>, query: Option<Strin
     let is_url = url.as_deref().is_some_and(|url| url.starts_with("http://") || url.starts_with("https://"));
     let title = url.clone().or(query);
     let glyph = if url.is_some() { icons::GLOBE } else { icons::SEARCH };
-    let mut head = row().key("web-head").w_full().gap(8.0).items_start()
+    let mut head = row().key("web-head").w_full().px(12.0).py(7.0).gap(8.0).items_start()
+        .fill(th.surface_2.alpha(0.4))
+        .border_sides([0.0, 0.0, 1.0, 0.0], th.hairline())
         .child(icon("web-icon", glyph, 13.0, th.muted));
     match title {
         Some(title) if is_url => {
             let open_url = title.clone();
-            head = head.child(text(title).key("web-link").role("button").label(format!("Open {open_url}")).focusable(true).font(theme::mono_small_plain()).color(th.link).truncate().grow(1.0).min_w(0.0).hover(th.hover())
+            head = head.child(text(title).key("web-link").role("button").label(format!("Open {open_url}")).focusable(true).font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(th.link).truncate().grow(1.0).min_w(0.0).hover(th.hover())
                 .on_press(move |st: &mut State, tx: &mut rune::Tx| {
                     if let Err(error) = tx.open_url(&open_url) {
                         st.toasts.push("open-url", &format!("Could not open the page: {error}"), crate::toasts::Kind::Danger, st.now);
@@ -353,18 +441,18 @@ fn todo_body(s: &State, c: &ToolCall, item: &ToolItem, entries: &[awui_view::tod
         );
         drawn = true;
     }
-    let mut out = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0).child(card);
+    let mut out = col().key("todo-body").w_full().child(card);
     if c.status == Status::Failed {
         let reason = if !c.error.is_empty() { c.error.as_str() } else { item.output.as_str() };
         if !reason.is_empty() {
-            out = out.child(error_block(s, reason));
+            out = out.child(diff_note(s, reason, true));
         }
     }
     out
 }
 
 fn error_block(s: &State, error: &str) -> El {
-    text(error.to_string()).key("call-error").font(theme::mono_small_plain()).color(s.theme.danger).wrap()
+    text(error.to_string()).key("call-error").font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(s.theme.danger).wrap()
 }
 
 fn output_section(s: &State, item: &ToolItem, label: &str) -> El {
@@ -376,11 +464,7 @@ fn output_section(s: &State, item: &ToolItem, label: &str) -> El {
     // file text and a command's terminal stay plain (`json_output_tree`, the web's branches).
     if item.status != "error" && !item.truncated && awui_view::tool_body_words::json_output_tree(&item.category) {
         if let Some(value) = parse_json_container(&item.output) {
-            let mut section = col().w_full().gap(4.0);
-            if !label.is_empty() {
-                section = section.child(text(label.to_string()).font(theme::label()).color(s.theme.muted));
-            }
-            return section.child(json_tree(s, format!("output-{}", item.id), &value, &item.output, "Output as JSON"));
+            return io_section(s, label, json_tree(s, format!("output-{}", item.id), &value, &item.output, "Output as JSON"));
         }
     }
     // A failed test run's FAIL and × lines take the danger ink, as the web's Output colours them.
@@ -389,16 +473,24 @@ fn output_section(s: &State, item: &ToolItem, label: &str) -> El {
 }
 
 /// JSON rows and their folds share the same `json_tree::flatten_json` as the web tree.
+/// Matches web `.json-tree`: flat inside its `.io-section`, 12 px mono on a 1.55 line,
+/// `.tk-*` colours from `file-viewer.css`, and a compact top-right Copy JSON button.
 pub(crate) fn json_tree(s: &State, key: String, value: &Value, raw: &str, accessible: &str) -> El {
     let th = &s.theme;
     let toggled = s.json_toggled.iter().filter_map(|path| path.strip_prefix(&(key.clone() + ":json:")).map(str::to_string)).collect();
     let whole = s.json_whole.iter().filter_map(|path| path.strip_prefix(&(key.clone() + ":whole:")).map(str::to_string)).collect();
     let namespace = key.clone();
     let flat = flatten_json(value, &toggled, &whole);
-    let mut tree = col().key(key.clone()).w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(2.0).role("tree").label(accessible.to_string());
-    tree = tree.child(row().justify_end().child(crate::chat_ui::copy_text_button(s, key.clone(), "Copy JSON", "Copied", raw.to_string())));
+    let mono = rune::TextStyle::new(12.0, 400.0).lh(18.6).mono();
+    let key_ink = theme::srgb_mix(th.link, th.text, 0.15);
+    let str_ink = theme::srgb_mix(th.ok, th.text, 0.15);
+    let num_ink = theme::srgb_mix(th.orange, th.text, 0.15);
+    let mut tree = col().key(key.clone()).w_full().gap(1.0).role("tree").label(accessible.to_string());
     for (i, node) in flat.rows.iter().enumerate() {
         let mut row_ = row().key(format!("json-{i}")).w_full().pl(node.depth as f32 * 14.0).gap(5.0).items_start();
+        if i == 0 {
+            row_ = row_.pr(78.0);
+        }
         if node.foldable {
             let path = node.path.clone();
             let key = namespace.clone();
@@ -408,20 +500,20 @@ pub(crate) fn json_tree(s: &State, key: String, value: &Value, raw: &str, access
                     if !s.json_toggled.remove(&path) { s.json_toggled.insert(path); }
                 });
         }
-        let mut row__ = row_.child(text(if node.foldable { if node.open { "▾" } else { "▸" } } else { " " }).font(theme::mono_small_plain()).color(th.muted));
+        let mut row__ = row_.child(el().w(14.0).child(text(if node.foldable { if node.open { "▾" } else { "▸" } } else { " " }).font(mono.clone()).color(th.muted)));
         if let Some(key) = node.key.as_deref() {
-            row__ = row__.child(text(format!("{key}:")).font(theme::mono_small_plain()).color(th.info).wrap());
+            row__ = row__.child(text(format!("{key}:")).font(mono.clone()).color(key_ink).wrap());
         }
         let ink = match node.kind {
             JsonKind::Object | JsonKind::Array => th.muted,
-            JsonKind::String => th.ok,
-            JsonKind::Number | JsonKind::Boolean | JsonKind::Null => th.thinking,
+            JsonKind::String => str_ink,
+            JsonKind::Number | JsonKind::Boolean | JsonKind::Null => num_ink,
         };
-        row__ = row__.child(text(node.preview.clone()).font(theme::mono_small_plain()).color(ink).wrap());
+        row__ = row__.child(text(node.preview.clone()).font(mono.clone()).color(ink).wrap());
         if node.more {
             let path = node.path.clone();
             let key = namespace.clone();
-            row__ = row__.child(text("…more").key("more").role("button").label("Show the whole string").focusable(true).font(theme::mono_small_plain()).color(th.accent)
+            row__ = row__.child(text("…more").key("more").role("button").label("Show the whole string").focusable(true).font(mono.clone()).color(th.link)
                 .on_press(move |s: &mut State| {
                     let path = format!("{key}:whole:{path}");
                     if !s.json_whole.remove(&path) { s.json_whole.insert(path); }
@@ -430,17 +522,34 @@ pub(crate) fn json_tree(s: &State, key: String, value: &Value, raw: &str, access
         tree = tree.child(row__);
     }
     if flat.capped {
-        tree = tree.child(text(format!("Only the first {} nodes are shown.", awui_view::json_tree::MAX_NODES)).font(theme::label()).color(th.muted));
+        tree = tree.child(text(format!("Only the first {} nodes are shown.", awui_view::json_tree::MAX_NODES)).font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.muted));
     }
-    tree
+    let copy_key = key.clone();
+    let copy_raw = raw.to_string();
+    let copy_label = s.copy_button_label(&copy_key, "Copy JSON", "Copied");
+    let copy_btn = row()
+        .key(format!("text-{copy_key}"))
+        .role("button")
+        .label(copy_label.clone())
+        .focusable(true)
+        .px(7.0)
+        .py(1.0)
+        .radius(8.0)
+        .fill(th.surface_2.alpha(0.7))
+        .hover(th.active())
+        .center_y()
+        .on_press(move |_s: &mut State, tx: &mut rune::Tx| {
+            let key = copy_key.clone();
+            tx.copy_then(copy_raw.clone(), move |s: &mut State, result, _tx| s.copy_feedback(key, result.is_ok()));
+        })
+        .child(text(copy_label).font(rune::TextStyle::new(11.0, 400.0).lh(17.05)).color(th.muted));
+    tree.child(copy_btn.pin(None, Some(0.0), Some(0.0), None))
 }
 
 /// One labelled plain-text section (a script's Console or Error): the section
-/// label over its words on the code surface.
+/// label in the left column over the code surface.
 pub(crate) fn labelled_text(s: &State, label: &str, content: String, ink: Color) -> El {
-    col().key(label.to_ascii_lowercase()).w_full().radius(8.0).fill(s.theme.code_bg()).px(10.0).py(8.0).gap(4.0)
-        .child(text(label.to_string()).font(theme::label()).color(s.theme.muted))
-        .child(text(content).font(theme::mono()).color(ink).wrap())
+    io_section(s, label, text(content).font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(ink).wrap())
 }
 
 /// The item's original raw JSON survives Copy even while its tree is folded.
