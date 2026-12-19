@@ -937,7 +937,7 @@ fn usage_card(s: &State) -> El {
             .role("button")
             .label("Open context and timings")
             .focusable(true)
-            .on_press(|s: &mut State| s.context_details_open = true),
+            .on_press(crate::open_context_details),
     );
     card(s, "usage", "memory", "Context and usage", None, (data.percent() >= awui_view::context_tone::CONTEXT_WARN_PERCENT).then_some(t.warn), rows)
 }

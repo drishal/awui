@@ -32,7 +32,7 @@ fn agent_record(status: &str) -> String {
             {"kind":"user","id":"u1","text":"delegate","at":1796703001000_u64},
             {"kind":"tool","id":"call-1","name":"task","category":"agent","args":"{\"task\":\"find entry\"}","status":"done","output":"done","truncated":false,"summary":"Ran 1 agent","paths":[],"at":1796703001100_u64,"endedAt":1796703002300_u64,
              "subagents":{"runs":[{"id":"r1","agent":"scout","task":"find the entry point","status":status,"durationMs":1200}]}},
-            {"kind":"assistant","id":"a1","text":"Echo","streaming":false,"at":1796703002400_u64},
+            {"kind":"assistant","id":"a1","text":"Echo","thinking":"","streaming":false,"at":1796703002400_u64},
         ],
         "pending": [], "status": "idle", "title": "delegated",
     }).to_string()
@@ -264,6 +264,111 @@ fn jump_to_the_request_is_a_working_button() {
     rt.frame(0.0);
     rt.frame(0.0);
     assert!(drawn(&rt.elements(), &request_key), "the request is still there after the jump");
+}
+
+#[test]
+fn simultaneous_header_counts_use_priority_then_cap_and_reset_with_the_chat() {
+    let mut s = State::new();
+    let mut record: serde_json::Value = serde_json::from_str(&agent_record("running")).unwrap();
+    record["pending"] = serde_json::json!([{"id":"ask","kind":"confirm","title":"Question"}]);
+    record["delegated"] = serde_json::json!([{"id":"live","state":"working"},{"id":"done","state":"result_available"}]);
+    record["sideChats"] = serde_json::json!([{"id":"side","status":"needs_attention"}]);
+    let result = crate::session::Session::recorded("http://127.0.0.1:1", "counts", record);
+    s.session = Some(result);
+    s.apply_session();
+    let summary = crate::context_summary(&s);
+    assert_eq!((summary.requests, summary.work, summary.count), (1, 3, 1));
+    assert_eq!(summary.description, "1 request awaiting your answer; 3 active work items");
+    assert_eq!(crate::context_summary(&State::new()).count, 0, "a new chat carries none of the old chat's requests");
+    assert_eq!(awui_view::context_panel::summary_badge(10), "9+");
+    assert_eq!(crate::context_details::fallback_label(&State::new()), None, "no report means no fallback usage ring");
+}
+
+#[test]
+fn header_usage_fallback_has_the_web_ring_geometry_and_opens_the_full_dialog() {
+    let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json"));
+    let mut value: serde_json::Value = serde_json::from_str(record).unwrap();
+    value["context"] = serde_json::json!({"window":200000,"tokens":122000,"percent":61});
+    value["workspace"] = serde_json::json!({"id":"ws-1","name":"alpha","path":"/tmp/alpha"});
+    let mut s = State::new();
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "asking", value));
+    s.apply_session();
+    let mut rt = Runtime::new(s, crate::view, (1600.0, 900.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(crate::poll);
+    for _ in 0..4 { rt.frame(0.0); }
+    let elements = rt.elements();
+    let button = by_key(&elements, "head-tool-context");
+    assert_eq!(button.label.as_deref(), Some("Show chat context, 1 request awaiting your answer"));
+    let badge = by_key(&elements, "head-badge");
+    assert_eq!(badge.rect, [button.rect[0] + button.rect[2] - 1.0 - badge.rect[2], button.rect[1] + 2.0, badge.rect[2], 14.0]);
+    let ring = by_key(&elements, "head-context-usage");
+    assert_eq!(ring.rect[2..4], [32.0, 32.0], "usage target itself is 32px");
+    let pie = elements.iter().find(|el| el.key.as_deref() == Some("context-pie") && el.parent.is_some_and(|parent| elements[parent].key.as_deref() == Some("head-context-usage"))).expect("the actual header usage pie");
+    assert_eq!(pie.rect[2..4], [28.0, 28.0], "the single 28px usage ring sits inside its 32px target");
+    assert_eq!(button.rect[0] - ring.rect[0] - ring.rect[2], 6.0, "usage sits immediately before the 32px Context button");
+    assert_eq!(button.rect[2], 32.0, "Context stays a 32px target even with a fallback beside it");
+    assert!((ring.rect[1] - button.rect[1]).abs() < 0.1);
+    rt.click("head-context-usage");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.state.context_details_open, "the header opens Context, usage, and timing directly");
+    assert!(!rt.state.ctx_open, "the usage action does not toggle Context");
+    assert!(drawn(&rt.elements(), "context-details-modal"));
+    assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Context, usage, and timing")));
+    rt.click("context-details-close");
+    rt.frame(0.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!(!rt.state.context_details_open, "Close leaves the shared dialog");
+    assert!(by_key(&rt.elements(), "head-context-usage").focused, "closing the dialog returns to its invoking ring");
+
+    // Between composer states the invocation's replacement owns focus, never another chat's ring.
+    rt.click("head-tool-terminal");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.state.apply_session();
+    assert!(crate::header_usage_visible(&rt.state), "the work pane keeps the fallback mounted");
+    rt.frame(0.0);
+    rt.click("head-context-usage");
+    rt.state.requests.clear();
+    rt.state.session.as_mut().unwrap().value["pending"] = serde_json::json!([]);
+    rt.state.toggle_terminal();
+    rt.state.apply_session();
+    for _ in 0..2 { rt.frame(0.0); }
+    assert!(drawn(&rt.elements(), "context-figure"), "the composer's replacement is mounted after both changes");
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!(by_key(&rt.elements(), "context-figure").focused, "closing after the pane change returns to the composer's replacement");
+
+    // An ordinary completed chat has no replacement ring; a work pane supplies the other fallback path.
+    let record = agent_record("done");
+    let mut value: serde_json::Value = serde_json::from_str(&record).unwrap();
+    value["context"] = serde_json::json!({"window":200000,"tokens":122000,"percent":61});
+    rt.state.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "completed", value));
+    rt.state.apply_session();
+    assert!(!crate::header_usage_visible(&rt.state), "the idle composer keeps its ordinary usage action");
+    rt.state.open_terminal();
+    assert!(crate::header_usage_visible(&rt.state), "a visible work pane takes the composer's place");
+    rt.state.open_terminal();
+
+    let mut s = state_with(&agent_record("running"));
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "running", serde_json::from_str(&agent_record("running")).unwrap()));
+    let mut ask: serde_json::Value = serde_json::from_str(&agent_record("running")).unwrap();
+    ask["pending"] = serde_json::json!([{"id":"fake-ask-1","kind":"confirm","title":"Allow tool: read"}]);
+    ask["context"] = serde_json::json!({"window":200000,"tokens":null,"percent":null});
+    assert_eq!(awui_view::context_panel::run_entries(&awui_view::fold::fold(&ask).items).iter().filter(|run| run.status == "running").count(), 1);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "ask2", ask));
+    s.apply_session();
+    s.context_data = Some(crate::context_details::ContextData::from_value(&serde_json::json!({"context":{"window":200000,"tokens":null,"percent":null}}), "", 0.0));
+    assert_eq!(crate::usage_label(&s).as_deref(), Some("Open context and model usage"));
+    s.requests.clear();
+    s.session.as_mut().unwrap().value["pending"] = serde_json::json!([]);
+    s.apply_session();
+    let summary = crate::context_summary(&s);
+    assert!(!summary.description.contains("awaiting your answer"));
+    assert_eq!(summary.count, 1);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "empty", serde_json::from_str(&agent_record("done")).unwrap()));
+    s.apply_session();
+    assert_eq!(crate::context_summary(&s).requests, 0, "a chat switch discards pending requests");
 }
 
 fn context_state() -> State {

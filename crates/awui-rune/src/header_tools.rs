@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use awui_view::header_order::{self, HeaderTool, ToolRect};
-use rune::{Anim, Color, Drag, El, KeyEvent, Phase, TextStyle, row, text};
+use rune::{Anim, Color, Drag, El, KeyEvent, Phase, TextStyle, el, row, text};
 
 use crate::{State, icons, theme, ui};
 
@@ -95,6 +95,11 @@ fn tool_rects(shown: &[HeaderTool]) -> Vec<ToolRect> {
         .collect()
 }
 
+/// The header owns usage only while the composer's ring cannot be used.
+fn usage_fallback(s: &State) -> bool {
+    crate::header_usage_visible(s) && crate::usage_label(s).is_some()
+}
+
 /// Write the moved order back into the whole order, keeping hidden icons in their slots. The default
 /// order is not stored (a fresh device reads its default), as the web saves `null` for it.
 fn commit(s: &mut State, from: usize, to: usize, shown: &[HeaderTool]) {
@@ -151,7 +156,7 @@ pub(crate) fn look(s: &State, tool: HeaderTool) -> (&'static str, icons::Glyph, 
             let narrow = crate::ui::narrow();
             let closed = !context_active(s);
             let label = if narrow { "Expand chat context" } else if closed { "Show chat context" } else { "Hide chat context" };
-            (label, icons::SIDEBAR, if is_on(s, tool) { t.text } else { t.muted })
+            (label, if s.requests.is_empty() { icons::SIDEBAR } else { icons::WARNING }, if is_on(s, tool) { t.text } else if s.requests.is_empty() { t.muted } else { t.warn })
         },
         HeaderTool::Split => (if s.side.open { "Close the chat beside" } else { "Open a chat beside" }, icons::SPLIT, ink),
         HeaderTool::Commands => ("Commands", icons::SEARCH, t.muted),
@@ -169,13 +174,15 @@ fn slot(s: &State, tool: HeaderTool, shown: &[HeaderTool], rects: &Arc<[ToolRect
     };
     let (label, glyph, ink) = look(s, tool);
     let on = is_on(s, tool);
-    let count = if matches!(tool, HeaderTool::Context) { crate::composer_ui::hidden_status_news(s) } else { 0 };
+    let summary = if matches!(tool, HeaderTool::Context) { crate::context_summary(s) } else { awui_view::context_panel::ContextSummary { requests: 0, work: 0, status: 0, priority: None, count: 0, name: String::new(), description: String::new() } };
+    let count = summary.count;
     let press = action(tool);
     let id = format!("head-tool-{}", name(tool));
     let mut slot = row()
         .key(id.clone())
         .role("button")
-        .label(if count > 0 { format!("{label}, {count} in status") } else { label.to_string() })
+        .label(if summary.name.is_empty() { label.to_string() } else { format!("{label}, {}", summary.name) })
+        .description(if summary.description.is_empty() { "Active work, agent runs and review context".to_string() } else { summary.description.clone() })
         .focusable(true)
         .expanded(matches!(tool, HeaderTool::Context) && context_active(s))
         .size(TOOL_SIZE, TOOL_SIZE)
@@ -287,9 +294,24 @@ pub(crate) fn tools(s: &State) -> El {
     let items = shown_tools(s);
     let drag = s.header_drag.as_ref().filter(|drag| drag.active && drag.shown == items);
     let rects: Arc<[ToolRect]> = Arc::from(if items.len() > 1 { tool_rects(&items) } else { Vec::new() });
-    let mut row = row().key("head-tools").gap(TOOL_GAP).items_center();
+    let mut icons_row = row().key("head-tools").gap(TOOL_GAP).items_center();
     for (index, tool) in items.iter().copied().enumerate() {
-        row = row.child(slot(s, tool, &items, &rects, index, drag));
+        // Nothing changes for a tool without a Context fallback: keep the original slot in the original row.
+        if tool != HeaderTool::Context || !usage_fallback(s) {
+            icons_row = icons_row.child(slot(s, tool, &items, &rects, index, drag));
+            continue;
+        }
+        let usage_label = crate::usage_label(s).expect("the checked report supplied a label");
+        let usage = el().key("head-context-usage")
+            .role("button").label(usage_label).description("Open context and model usage")
+            .focus_return("head-context-usage")
+            .focusable(true).size(TOOL_SIZE, TOOL_SIZE).radius(8.0).center().hover(s.theme.hover())
+            .on_press(crate::open_context_details_from_header)
+            .children(crate::context_details::for_current(s).or_else(|| Some(crate::context_details::empty())).map(|report| crate::context_details::pie_at(&report, &s.theme, 28.0, s.context_sweep.shown(report.share().unwrap_or(0.0).clamp(0.0, 1.0)))));
+        let group = row().key("head-context-group").gap(6.0).items_center()
+            .child(usage)
+            .child(slot(s, tool, &items, &rects, index, drag));
+        icons_row = icons_row.child(group);
     }
-    row
+    icons_row
 }

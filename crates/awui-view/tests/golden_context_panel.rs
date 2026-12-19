@@ -25,6 +25,9 @@ fn context_panel_answers_as_the_web_does() {
             "gitSummaryLine" => json!(context_panel::git_summary_line(arg::<Option<context_panel::GitStatus>>(args, 0).as_ref())),
             "tokenCount" => json!(context_panel::token_count(args[0].as_f64())),
             "contextCards" => json!(context_panel::context_cards(&arg(args, 0))),
+            "contextSummary" => json!(context_panel::context_summary(&arg(args, 0), args[1].as_u64().unwrap_or(0) as usize)),
+            "summaryBadge" => json!(context_panel::summary_badge(args[0].as_u64().unwrap_or(0) as usize)),
+            "usageAction" => json!(context_panel::usage_action(arg::<Option<context_panel::ContextUsage>>(args, 0).as_ref())),
             "constants" => json!({"labels": context_panel::CONTEXT_LABELS.into_iter().collect::<BTreeMap<_, _>>()}),
             _ => return None,
         })

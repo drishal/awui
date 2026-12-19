@@ -338,13 +338,13 @@ fn context_badge_counts_hidden_status_news_and_matches_the_web_badge() {
     let rt = runtime(s, 1280.0, 900.0);
     let elements = rt.elements();
     let button = elements.iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("the context button");
-    assert_eq!(button.label.as_deref(), Some("Show chat context, 2 in status"), "the web adds the hidden status count to its accessible name");
+    assert_eq!(button.label.as_deref(), Some("Show chat context, 1 request awaiting your answer"), "the actual pending request outranks its two queued status entries");
     let badge = elements.iter().find(|el| el.key.as_deref() == Some("head-badge")).expect("two queued prompts count, not just an accent glyph");
     assert_eq!(badge.fill, rt.state.theme.accent);
     assert_eq!(badge.radius, 7.0);
     assert_eq!(badge.rect, [button.rect[0] + 17.0, button.rect[1] + 2.0, 14.0, 14.0], "the one-digit badge's web bounds: right 1, top 2");
     assert!(badge.inert, "the web badge has pointer-events: none");
-    let text = elements.iter().find(|el| el.parent.is_some_and(|index| elements[index].key.as_deref() == Some("head-badge")) && el.text.as_deref() == Some("2")).expect("the badge's actual count");
+    let text = elements.iter().find(|el| el.parent.is_some_and(|index| elements[index].key.as_deref() == Some("head-badge")) && el.text.as_deref() == Some("1")).expect("the actual request badge, before the two queued entries");
     assert_eq!(text.text_color, Some(rt.state.theme.accent_fg));
     let style = text.text_style.as_ref().expect("badge font measurements");
     assert_eq!((style.size, style.weight, style.line_height), (9.5, 600.0, 14.0));
@@ -407,14 +407,14 @@ fn a_suspended_dock_is_not_active_and_keeps_its_badge_until_visible_again() {
     assert!(rt.state.ctx_open && rt.state.ctx_pinned, "the suspended pin stays requested");
     let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("header context button");
     assert_eq!(button.fill, rune::Color::TRANSPARENT, "a suspended pin does not draw an active pill");
-    assert_eq!(button.label.as_deref(), Some("Show chat context, 2 in status"));
+    assert_eq!(button.label.as_deref(), Some("Show chat context, 1 request awaiting your answer"));
     assert_eq!(button.expanded, Some(false));
     assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("head-badge")), "the suspended dock keeps its pending-status badge");
     rt.click_by_role("button", "Close terminal");
     for _ in 0..28 { rt.frame(1.0 / 60.0); }
     let button = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("head-tool-context")).expect("restored context button");
     assert_eq!(button.fill, rt.state.theme.text.alpha(0.12), "the restored dock shows the active pill again");
-    assert_eq!(button.label.as_deref(), Some("Hide chat context"));
+    assert_eq!(button.label.as_deref(), Some("Hide chat context, 1 request awaiting your answer"), "priority stays first even while Context is open");
     assert_eq!(button.expanded, Some(true));
     assert_eq!(crate::composer_ui::hidden_status_news(&rt.state), 0, "the visible dock clears the duplicate badge");
 }
