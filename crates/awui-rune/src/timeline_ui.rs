@@ -160,13 +160,12 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
     }
     // The web's columns (`timing.css`): a 36% label, the track, a 64 px duration, 12 px gaps.
     // Rows carry no gap of their own, so the axis row mirrors the same three widths to align.
-    // `width` already nets out every padding outside the columns (the shell's, and this body's
-    // own 20 px sides when not bare), leaving the three columns and their two 12 px gaps. Under
-    // 420 px the web stacks the label over the track (`timing.css` under 640 px), so the bars
-    // keep their width and the tick labels, spread over the whole track, never collide.
-    let inner = if bare { width } else { width - 40.0 }.max(64.0);
+    // `width` already includes the caller's content insets. The desktop's extra
+    // 20 px sides do not apply to a narrow stacked row or a bare card section.
+    let inner = if bare || width < 460.0 { width } else { width - 40.0 }.max(64.0);
     let stacked = inner < 420.0;
-    let labels = if stacked { inner - 72.0 } else { (inner * 0.36).clamp(120.0, 240.0) };
+    let labels = if stacked { inner - 72.0 } else { inner * 0.36 };
+    // A stacked row supplies its track's whole available width, inset 4 px by the row itself.
     let track = if stacked { inner } else { (inner - labels - 64.0 - 24.0).max(64.0) };
     let tick_x = |ms: f64| (ms / total * track as f64) as f32;
     let mut axis = el().key(format!("{prefix}-axis-track")).w(track).h(14.0);
@@ -175,7 +174,7 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
         // Centred on its tick like the web's translateX(-50%); the first label starts at its
         // tick and the last ends at its (the web's first/last transforms), so no label hangs
         // over the label or duration columns.
-        let box_w = 48.0f32;
+        let box_w = tick.label.chars().count() as f32 * 6.6 + 1.0;
         let at = (tick_x(tick.ms) - box_w / 2.0).clamp(0.0, (track - box_w).max(0.0));
         let words = text(tick.label.clone()).font(TextStyle::new(11.0, 500.0).lh(14.0).mono()).color(t.muted);
         let cell = el().key(format!("{prefix}-tick-{j}")).absolute(at, 0.0).w(box_w).h(14.0);
@@ -187,7 +186,7 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
             cell.center().child(words)
         });
     }
-    let mut axis_row = row().key(format!("{prefix}-axis")).w_full().h(14.0).gap(12.0).center_y();
+    let mut axis_row = row().key(format!("{prefix}-axis")).w_full().h(18.0).px(4.0).gap(12.0).center_y();
     if !stacked { axis_row = axis_row.child(el().w(labels).h(14.0)); }
     axis_row = axis_row.child(axis);
     if !stacked { axis_row = axis_row.child(el().w(64.0).h(14.0)); }
@@ -214,7 +213,7 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
         // ellipsised, then the slowest badge and any reported extra in words.
         let mut label = rune::row().w(labels).gap(6.0).center_y();
         if row.depth > 0 { label = label.child(el().w(16.0 * row.depth as f32).h(14.0)); }
-        label = label.child(text(row.label.clone()).font(theme::label()).color(if row.depth > 0 { t.muted } else { t.text_2 }).truncate().grow(1.0).min_w(0.0));
+        label = label.child(text(row.label.clone()).font(theme::subline()).color(if row.depth > 0 { t.muted } else { t.text_2 }).truncate().grow(1.0).min_w(0.0));
         if row.slowest {
             label = label.child(el().key(format!("{prefix}-slowest-{i}")).h(16.0).px(6.0).radius(8.0).fill(t.warn.alpha(0.16)).center()
                 .child(text("slowest").font(TextStyle::new(10.0, 600.0).lh(16.0)).color(t.warn)));
@@ -222,9 +221,9 @@ pub(crate) fn timing_view(s: &State, turn: &awui_view::turns::Turn, width: f32, 
         if !row.extra.is_empty() {
             label = label.child(text(row.extra.clone()).font(theme::label()).color(t.muted).truncate());
         }
-        let duration = text(awui_view::waterfall::at_label(row.end - row.start)).font(theme::mono_small()).color(t.muted).w(64.0).align(rune::Align::End);
+        let duration = text(awui_view::waterfall::at_label(row.end - row.start)).key(format!("{prefix}-duration-{i}")).font(theme::mono_small()).color(t.muted).w(if stacked { 56.0 } else { 64.0 }).align(rune::Align::End);
         let focus_prefix = prefix.to_string();
-        let mut line = if stacked { col().key(format!("{prefix}-{i}")).w_full().gap(2.0) } else { rune::row().key(format!("{prefix}-{i}")).w_full().h(30.0).gap(12.0).center_y() };
+        let mut line = if stacked { col().key(format!("{prefix}-{i}")).w_full().px(4.0).py(4.0).gap(2.0).radius(8.0) } else { rune::row().key(format!("{prefix}-{i}")).w_full().h(30.0).px(4.0).gap(12.0).center_y().radius(8.0) };
         line = line.hover(t.hover()).role("listitem").label(awui_view::waterfall::row_name(row)).focusable(true)
             .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
                 s.timeline.timing_hover = inside.then_some(i);

@@ -66,3 +66,21 @@ fn usage_matches_the_web_chart_and_its_shared_dialog_shell() {
     assert!(has(&rt, "usage-day-detail"), "day press draws textual detail");
     assert_eq!(rect(&rt, "day-13")[1], previous, "the day does not jump when selected");
 }
+
+#[test]
+fn report_orders_limits_before_range_cards_and_keeps_other_rows_outside_mask() {
+    let mut rt = runtime(1280.0, 800.0);
+    rt.update(|s, _tx| s.usage.limits = Some(crate::limits_ui::sample()));
+    rt.frame(0.0);
+    assert!(rect(&rt, "usage-limits")[1] < rect(&rt, "usage-top")[1], "web puts Plan limits before the range row");
+    assert!(rect(&rt, "usage-top")[1] < rect(&rt, "usage-cards")[1], "range controls precede cost/cache summary cards");
+    for key in ["usage-runway", "usage-chart", "usage-split", "top-0"] {
+        rt.update(|_, tx| tx.scroll_into_view_in("usage-scroll", key.to_string()));
+        rt.frame(0.0);
+        let row = rect(&rt, key);
+        let last = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("row visible");
+        let scroller = rect(&rt, "usage-scroll");
+        assert!(row[3] >= 1.0, "{key} has a whole scoped row, not height clamped away: {row:?} {last:?}");
+        assert!(row[1] >= scroller[1] && row[1] + row[3] <= scroller[1] + scroller[3], "{key} is reachable inside the independent report scroller, not pushed into a new page: {row:?} inside {scroller:?}");
+    }
+}

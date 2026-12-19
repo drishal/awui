@@ -16,6 +16,12 @@ fn runtime(width: f32, height: f32) -> Runtime<State> {
         "workspace": {"id": "ws", "name": "demo", "path": "/ws"}
     });
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "usage", record));
+    s.harnesses = [
+        ("claude", "Claude Code", "thinking"), ("pi", "Pi", "orange"), ("opencode", "OpenCode", "info"),
+    ].into_iter().map(|(id, name, accent)| awui_client::HarnessStatus {
+        id: id.into(), display_name: name.into(), available: true, capabilities: Default::default(), accent: accent.into(),
+        base_id: None, version: None, version_detail: None, reason: None, warnings: vec![], overrides: Default::default(), enabled: None, setup_command: None, icon: None,
+    }).collect();
     s.tabs = vec!["Usage".into()];
     let mut rt = Runtime::new(s, crate::view, (width, height), rune::Env::new(true, 1.0));
     rt.poll = Some(crate::poll);
@@ -49,12 +55,12 @@ fn the_usage_dialog_draws_limits_heatmap_and_runway() {
     let mut rt = runtime(1280.0, 800.0);
     open_sample_usage(&mut rt);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("usage-limits")), "the plan limits section draws");
-    assert!(has_text(&rt, "Plan limits"));
+    assert!(has_text(&rt, "PLAN LIMITS"));
     assert!(has_text(&rt, "Claude"), "the account name draws: {:?}", rt.elements().iter().filter_map(|e| e.text.clone()).collect::<Vec<_>>());
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("resets in 2h 0m")), "the reset words draw");
-    assert!(has_text(&rt, "Activity"), "the heatmap title draws");
+    assert!(has_text(&rt, "ACTIVITY"), "the heatmap title draws");
     assert!(rt.elements().iter().any(|e| e.role == "gridcell"), "heatmap cells are grid cells");
-    assert!(has_text(&rt, "Runway"));
+    assert!(has_text(&rt, "RUNWAY"));
     assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("At recent daily usage"))), "the runway projection draws");
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("usage-foot")), "the foot note draws");
     // The Refresh button stands beside the range, named for both reads it makes.
@@ -132,6 +138,111 @@ fn settings_shows_the_test_button_only_while_notifications_are_on() {
     settle(&mut rt, 12);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("notify-test")), "the test button stands beside the switch while on");
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("On, even with this window closed.")), "the on status words draw");
+}
+#[test]
+fn report_charts_use_the_servers_harness_hues_and_keep_small_values_visible() {
+    let mut rt = runtime(1280.0, 800.0);
+    open_sample_usage(&mut rt);
+    for id in ["claude", "pi", "opencode"] {
+        let legend = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(format!("legend-{id}").as_str())).unwrap_or_else(|| panic!("legend {id}"));
+        let index = rt.elements().iter().position(|e| e.path == legend.path).expect("legend in the element tree");
+        let children: Vec<_> = rt.elements().into_iter().filter(|e| e.parent == Some(index) && e.text.is_none() && e.rect[2] > 0.0).collect();
+        let expected = crate::harness_mark::accent(&rt.state.theme, &rt.state.harnesses.iter().find(|h| h.id == id).unwrap().accent);
+        assert!(children.iter().any(|e| e.fill == expected), "{id}'s legend uses the server accent, not a hash: {children:?}");
+        assert_eq!(crate::inbox::harness_name(id), match id { "claude" => "Claude Code", "pi" => "Pi", "opencode" => "OpenCode", _ => unreachable!() });
+    }
+    rt.update(|s, _tx| {
+        let mut report = crate::usage_ui::sample();
+        report["byDay"][0]["tokensByHarness"]["pi"] = serde_json::json!(0.1);
+        report["byDay"][0]["totals"]["input"] = serde_json::json!(100.0);
+        report["byDay"][0]["totals"]["cachedInput"] = serde_json::json!(0.0);
+        report["byDay"][0]["totals"]["output"] = serde_json::json!(0.0);
+        s.usage.report = Some(report);
+    });
+    settle(&mut rt, 8);
+    assert!(rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("model-") || key.starts_with("harness-"))).all(|e| e.text_cut == false), "comparison labels are not cut while they have a column");
+}
+#[test]
+fn daily_chart_keeps_full_dates_and_distinct_report_harness_colors() {
+    let mut rt = runtime(1280.0, 800.0);
+    open_sample_usage(&mut rt);
+    for day in ["Nov 15", "Nov 20", "Nov 25", "Dec 1", "Dec 5", "Dec 10", "Dec 14"] {
+        let labels: Vec<_> = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(day)).collect();
+        assert!(!labels.is_empty(), "the chart keeps {day} whole, not 'No…'");
+        assert!(labels.iter().all(|e| !e.text_cut), "{day} is clipped: {labels:?}");
+    }
+    let hues: Vec<_> = ["claude", "pi", "opencode"].into_iter().map(|id| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(format!("legend-dot-{id}").as_str())).unwrap_or_else(|| panic!("{id}'s named dot")).fill
+    }).collect();
+    assert_eq!(hues, vec![rt.state.theme.thinking, rt.state.theme.orange, rt.state.theme.info], "legend colors follow the server's accent tokens");
+    assert_eq!(hues.iter().filter(|hue| **hue != hues[0]).count() + 1, 3, "three distinct harnesses have three distinct accents");
+}
+
+#[test]
+fn top_chats_keep_project_metadata_and_all_reported_chats_stay_reachable() {
+    let mut rt = runtime(1280.0, 800.0);
+    rt.update(|s, _tx| {
+        let mut report = crate::usage_ui::sample();
+        report["workspaces"] = serde_json::json!([{ "id": "ws-sample", "name": "Sample project", "path": "/tmp/awui-v17-sandbox/projects/awui" }]);
+        assert_eq!(report["top"][0]["session"]["workspaceId"].as_str(), Some("ws-sample"));
+        s.usage.report = Some(report);
+    });
+    open_sample_usage(&mut rt);
+    rt.update(|s, _tx| {
+        let mut report = s.usage.report.take().unwrap();
+        report["workspaces"] = serde_json::json!([{ "id": "ws-sample", "name": "Sample project", "path": "/tmp/awui-v17-sandbox/projects/awui" }]);
+        s.usage.report = Some(report);
+    });
+    settle(&mut rt, 8);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Claude Code") && e.key.as_deref().is_some_and(|key| key.starts_with("usage-chat-harness-"))), "the top row names its harness");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sample project")), "the top row names its project");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("usage-chat-meta-0")), "metadata is a quiet column beside the title, not discarded");
+    let row = rect_of(&rt, "top-0");
+    assert!((row[3] - 35.5).abs() < 0.1, "the web's 8px vertical padding on a 19.5px line: {row:?}");
+    for i in 0..7 {
+        rt.update(|s, _tx| {
+            let mut report = s.usage.report.take().unwrap();
+            let extra = report["top"][0].clone();
+            report["top"].as_array_mut().unwrap().push(extra);
+            report["top"][i]["session"]["id"] = serde_json::json!(format!("extra-{i}"));
+            report["top"][i]["session"]["title"] = serde_json::json!(format!("Extra chat {i}"));
+            s.usage.report = Some(report);
+        });
+    }
+    settle(&mut rt, 8);
+    assert!(has_text(&rt, "Extra chat 6"), "the seventh reported chat is not silently dropped");
+}
+
+#[test]
+fn limits_stack_the_label_meter_reset_and_pace_like_the_web() {
+    let mut rt = runtime(1280.0, 800.0);
+    open_sample_usage(&mut rt);
+    let card = rect_of(&rt, "limits-account-claude");
+
+    let window = rect_of(&rt, "limits-window-claude-0");
+    let bar = rect_of(&rt, "limits-window-claude-0-bar");
+    let second = rect_of(&rt, "limits-window-claude-1");
+    assert!(second[1] >= window[1] + 65.5, "the web's four slots total 65.5px, then its 8px top margin: {window:?} then {second:?}");
+    let reset = rect_of(&rt, "limits-reset-claude-0");
+    let pace = rect_of(&rt, "limits-pace-claude-0");
+    assert!(reset[1] > bar[1] + bar[3] && pace[1] >= reset[1] + 16.5, "meter, reset and pace occupy separate vertical rows: {bar:?} {reset:?} {pace:?}");
+    assert!((bar[3] - 5.0).abs() < 0.1, "the web's five-pixel meter: {bar:?}");
+    let label = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("5 hours")).expect("the label text");
+    let reset = rect_of(&rt, "limits-reset-claude-0");
+    assert!(bar[1] >= label.rect[1] + label.rect[3] + 4.0 && bar[1] < reset[1], "meter sits below the first-line label, not on its right: {bar:?} under {label:?}");
+    assert!((card[3] - 209.5).abs() <= 8.5, "card padding 10/11, head 19.5, 2px gaps, two 73.5px windows within engine rounding: {card:?}");
+    assert!((second[1] - window[1] - window[3] - 10.0).abs() < 0.1, "the web's 8px margin before the next window: {window:?} then {second:?}");
+    for heading in ["PLAN LIMITS", "RUNWAY", "ACTIVITY", "BY HARNESS", "BY MODEL", "CHATS THAT USED THE MOST"] {
+        assert!(has_text(&rt, heading), "uppercase report heading {heading}");
+    }
+}
+
+#[test]
+fn zero_usage_still_draws_a_hairline_not_a_two_pixel_empty_block() {
+    let mut rt = runtime(1280.0, 800.0);
+    open_sample_usage(&mut rt);
+    let hairline = rt.elements().into_iter().find(|e| e.parent.is_some_and(|i| rt.elements()[i].key.as_deref() == Some("day-0-stack")) && e.key.is_some()).expect("the baseline under a day's bars");
+    assert!((hairline.rect[3] - 1.0).abs() < 0.1, "web chart baseline is a hairline: {:?}", hairline.rect);
 }
 
 #[test]
