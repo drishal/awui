@@ -339,7 +339,10 @@ fn a_text_only_models_image_chip_says_it_goes_as_a_file() {
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.find_all_by_role("button", "View image #1. Sent as a file: this model can't see images").len() == 1);
-    assert_eq!(rt.elements().iter().filter(|element| element.text.as_deref() == Some("Sent as a file: this model can't see images")).count(), 1, "the chip says it once, not again in a separate note");
+    assert_eq!(rt.elements().iter().filter(|element| element.text.as_deref() == Some("Sent as a file: this model can't see images")).count(), 1, "the status line says it once, above the input");
+    let note = rt.elements().into_iter().find(|element| element.key.as_deref() == Some("image-file-only-note")).expect("status note above input");
+    let input = rt.elements().into_iter().find(|element| element.key.as_deref() == Some("composer-input")).expect("composer input");
+    assert!(note.rect[1] + note.rect[3] <= input.rect[1] + 0.5, "the file-only note {:?} sits above the input {:?}", note.rect, input.rect);
 
     rt.update(|s, _| {
         s.session.as_mut().unwrap().value["config"] = serde_json::json!({"model":"zeta/unknown","models":[{"key":"zeta/unknown","provider":"zeta","id":"unknown","name":"Unknown"}]});

@@ -51,9 +51,9 @@ pub fn attach_button(s: &State) -> El {
         .opacity(if disabled { 0.45 } else { 1.0 })
         .disabled(disabled)
         .on_press(|_s: &mut State, tx: &mut rune::Tx| crate::composer_images::pick_images(tx));
-    // The web's phone bar pulls the attach button 4px into its card gutter so 44px touch
-    // targets keep the chips' common 6px pitch (composer.css's margin-left: -4px).
-    if phone { button.size(44.0, 44.0).ml(-4.0) } else { button.size(32.0, 32.0) }
+    // The web's phone bar pulls the attach button 4px into its card gutter (6px on desktop) so
+    // targets keep the chips' common 6px pitch (composer.css margin-left: -6px / -4px).
+    if phone { button.size(44.0, 44.0).ml(-4.0) } else { button.size(32.0, 32.0).ml(-6.0) }
 }
 
 // ------------------------------------------------------------------ favourite-model reorder

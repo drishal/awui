@@ -17,19 +17,23 @@ use crate::State;
 /// The popover face: raised, hairlined, shadowed, anchored above `chip` and aligned to its start, gliding
 /// as the web's composer pickers do (`theme::picker`). A menu list built on it takes `theme::pop_up` instead.
 pub(crate) fn popup(t: &Theme, key: &str, chip: &str, width: f32) -> El {
-    col()
+    popup_fit(t, key, chip).w(width)
+}
+
+/// Like `popup`, without a fixed width so callers may hug content between `min_w` and `max_w`.
+pub(crate) fn popup_fit(t: &Theme, key: &str, chip: &str) -> El {
+    let box_el = col()
         .key(key.to_string())
         .anchored(chip.to_string(), Side::Top, Align::Start, 8.0)
-        .w(width)
         .padding(6.0)
         .gap(2.0)
         .radius(12.0)
         .fill(t.raised())
         .border(1.0, t.hairline())
-        .shadow(16.0, 28.0, t.bg.alpha(0.55))
         .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.close_pops())
         .transition(theme::picker(8.0))
-        .transition_motion(theme::PICK_IN, theme::PICK_OUT)
+        .transition_motion(theme::PICK_IN, theme::PICK_OUT);
+    crate::ui::float_shadow(box_el, t)
 }
 
 /// A `menu-list` anchored beside `anchor` that opens on the web's pop-down: a clip from the anchor's side and 6 px on
@@ -81,20 +85,22 @@ pub(crate) fn item(t: &Theme, key: String, label: &str, note: &str, current: boo
 
 /// A permission option: name over its normal description, with the check held in the row.
 /// `PermissionPicker.tsx` wraps all of this text under the 300px menu instead of extending it.
-fn permission_item(t: &Theme, key: String, label: &str, note: &str, current: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+pub(crate) fn permission_item(t: &Theme, key: String, label: &str, note: &str, current: bool, caution: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let name_ink = if caution { t.warn } else { t.text };
     let mut r = row()
         .key(key.clone())
-        .role("menuitem")
-        .label(format!("{label}; {note}"))
+        .role("option")
+        .label(label.to_string())
+        .checked(current)
         .focusable(true)
         .w_full()
         .min_h(36.0)
         .px(8.0)
         .py(7.0)
         .gap(9.0)
-        .radius(8.0)
+        .radius(10.0)
         .center_y()
-        .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
+        .fill(if current { t.hover() } else { Color::TRANSPARENT })
         .hover(t.hover())
         .on_press(on_press)
         .child(
@@ -102,13 +108,13 @@ fn permission_item(t: &Theme, key: String, label: &str, note: &str, current: boo
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text(label.to_string()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }).wrap_anywhere())
-                .child(if note.is_empty() { el() } else { text(note.to_string()).font(theme::label()).color(t.muted).wrap_anywhere() }),
+                .child(text(label.to_string()).font(theme::body_medium_13()).color(name_ink).wrap_anywhere())
+                .child(if note.is_empty() { el() } else { text(note.to_string()).font(rune::TextStyle::new(12.0, 400.0).lh(16.2)).color(t.muted).wrap_anywhere() }),
         );
     if current {
-        r = r.child(icon("check", icons::CHECK, 14.0, t.accent));
+        r = r.child(icon("check", icons::CHECK, 13.0, t.accent));
     }
-    crate::ripple::row(r, &key, 8.0, t.text, 0.16)
+    crate::ripple::row(r, &key, 10.0, t.text, 0.16)
 }
 
 /// A menu row that uses the frame's real transaction for a send or another async action.
@@ -170,7 +176,7 @@ pub fn menus(s: &State, layer: &mut Vec<El>) -> El {
         let options = if s.perm_options.is_empty() { &stand_ins } else { &s.perm_options };
         for (i, (id, label, note)) in options.iter().enumerate() {
             let (id2, label2) = (id.clone(), label.clone());
-            m = m.child(permission_item(t, format!("perm-{i}"), label, note, *label == s.permission, move |s: &mut State| {
+            m = m.child(permission_item(t, format!("perm-{i}"), label, note, *label == s.permission, false, move |s: &mut State| {
                 s.permission = label2.clone();
                 s.patch_config(serde_json::json!({ "permissionMode": id2 }));
                 s.close_pops();

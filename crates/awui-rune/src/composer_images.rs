@@ -296,20 +296,46 @@ fn file_only(s: &State) -> bool {
     };
     key.as_deref().and_then(|key| models.iter().find(|model| model.key == key)).is_some_and(|model| model.vision == Some(false))
 }
+/// The web's `.composer-note` status line above the input: image errors take precedence over the
+/// non-vision file-only hint (`imageError ?? imageHint`), drawn once instead of beside every tile.
+pub fn note_line(s: &State) -> Option<El> {
+    if let Some(error) = s.composer.error.as_ref() {
+        return Some(
+            text(error.clone())
+                .key("composer-error")
+                .role("status")
+                .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
+                .color(s.theme.danger)
+                .pb(4.0)
+                .wrap()
+                .transition(rune::Transition::none()),
+        );
+    }
+    if !s.composer.images.is_empty() && file_only(s) {
+        return Some(
+            text(FILE_ONLY_HINT)
+                .key("image-file-only-note")
+                .role("status")
+                .font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
+                .color(s.theme.warn)
+                .pb(4.0)
+                .wrap()
+                .transition(rune::Transition::none()),
+        );
+    }
+    None
+}
+
 /// The strip of chips above the composer bar: images first, then parked pastes. Each chip carries
 /// the same 26 px pill face as the queue chip (composer.css), with a hover × inside its own padding.
 pub fn composer_chips(s: &State) -> Option<El> {
     if !has_chips(s) { return None; }
     // The strip has no motion of its own (`.composer-pastes`, `.composer-images`): each chip settles in by itself.
     let mut strip = row().key("composer-chips").w_full().gap(8.0).center_y().flex_wrap().transition(rune::Transition::none());
-    let file_only = s.composer.images.iter().any(|_| file_only(s));
     let pending: Vec<String> = s.composer.images.iter().map(|image| crate::image_store::pending_key(image.id)).collect();
     let shown: Vec<(usize, String)> = pending.iter().enumerate().filter(|(_, key)| s.images.picture(key).is_some()).map(|(at, key)| (at, key.clone())).collect();
     for (at, image) in s.composer.images.iter().enumerate() {
         strip = strip.child(settling(composer_image_tile(s, image, &shown, at)));
-        if file_only {
-            strip = strip.child(settling(text(FILE_ONLY_HINT).key(format!("image-file-only-{at}")).font(theme::label()).color(s.theme.warn).wrap().max_w(420.0).center_y()));
-        }
     }
     for paste in &s.composer.pastes {
         let id = paste.id.clone();
@@ -432,12 +458,6 @@ pub fn pending_paste_offer(s: &State) -> Option<El> {
             .child(rune_kit::Button::new("Keep as text").variant(rune_kit::ButtonVariant::Ghost).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| inline_pending_paste(s)).build(&s.kit).key("paste-inline"))
             .child(rune_kit::Button::new("Send as file").variant(rune_kit::ButtonVariant::Outline).control_size(rune_kit::ControlSize::Small).on_press(|s: &mut State| attach_pending_paste(s)).build(&s.kit).key("paste-park")),
     )
-}
-
-/// The error line under the composer (web's `imageError`).
-pub fn error_line(s: &State) -> Option<El> {
-    let error = s.composer.error.as_ref()?;
-    Some(text(error.clone()).key("composer-error").font(theme::label()).color(s.theme.danger).wrap())
 }
 
 /// Screenshot capture is not wired on the native host yet (no portal integration); the button
