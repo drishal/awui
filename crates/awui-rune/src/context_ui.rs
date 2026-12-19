@@ -864,7 +864,7 @@ fn questions_card(s: &State, count: usize, sheet: bool) -> El {
                 .px(7.0)
                 .pb(2.0)
                 .child(el().mt(2.0).child(icon("warn", icons::WARNING, 13.0, t.warn)))
-                .child(text("This chat needs a human answer before it can proceed.").font(TextStyle::new(12.0, 400.0).lh(16.8)).color(t.text_2).wrap().grow(1.0).min_w(0.0)),
+                .child(text(s.requests.first().map(|r| r.subject.trim()).filter(|m| !m.is_empty()).unwrap_or("This chat needs a human answer before it can proceed.").to_string()).font(TextStyle::new(12.0, 400.0).lh(16.8)).color(t.text_2).wrap().grow(1.0).min_w(0.0)),
         )
         .child(
             row()
@@ -890,7 +890,9 @@ fn questions_card(s: &State, count: usize, sheet: bool) -> El {
         );
     let summary = s.requests.first().map_or_else(|| "Questions and permissions".to_string(), |request| {
         let title = request.title.lines().next().unwrap_or("request").trim();
-        format!("Approval: {}", if title.is_empty() { "request" } else { title })
+        // The web's words: a plain approval is an "Approval", any other ask a "Request".
+        let kind = if matches!(request.kind, awui_view::model::RequestKind::Approval) { "Approval" } else { "Request" };
+        format!("{kind}: {}", if title.is_empty() { "request" } else { title })
     });
     card(s, "questions", "questions", &summary, Some(count), Some(t.warn), body)
 }
