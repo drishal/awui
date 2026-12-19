@@ -35,8 +35,7 @@ export function tokenMs(el: Element, name: string, fallback: number): number {
 /** No motion at all: the browser cannot animate an element, or the user asked for none. */
 export function motionOff(): boolean {
   if (typeof Element === "undefined" || typeof Element.prototype.animate !== "function") return true;
-  return document.documentElement?.hasAttribute("data-fluid-effects") === false ||
-    (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
 /**
@@ -181,7 +180,9 @@ export function glide(from: Box, el: HTMLElement | null, opts: LandOptions = {})
   let frames = [{ ...frame(move.dx, move.dy, start.height), ...opts.from }, frame(0, 0, to.height)];
   let duration = opts.duration ?? 420;
   let easing = getComputedStyle(el).getPropertyValue(opts.spring ? "--spring" : "--ease-out").trim() || "ease-out";
-  if (frozen) {
+  // Only a sprung glide carries the interrupted velocity; an eased one keeps its caller's clock and only
+  // starts from the painted pose, so a short indicator slide never becomes a second-long spring.
+  if (frozen && opts.spring) {
     // Long flights amplify integration error. Subdivide each sample to avoid
     // numerical damping of the landing while keeping the same spring and clock.
     const axis = (x: number, v: number) => springFrames(x, v, 4);
@@ -194,7 +195,7 @@ export function glide(from: Box, el: HTMLElement | null, opts: LandOptions = {})
     duration = (count - 1) * 1000 / 120;
     easing = "linear";
   }
-  const run = el.animate(frames, { id, duration, delay: frozen ? 0 : opts.delay ?? 0, easing, fill: "backwards" });
+  const run = el.animate(frames, { id, duration, delay: frozen && opts.spring ? 0 : opts.delay ?? 0, easing, fill: "backwards" });
   destinations.set(run, to);
   if (hold) run.onfinish = run.oncancel = () => el.classList.remove(hold);
   return run;
