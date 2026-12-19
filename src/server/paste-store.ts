@@ -62,9 +62,7 @@ export async function storeImage(chatId: string, image: ImageAttachment): Promis
 }
 
 /** Where a model reads an image that it may not receive as inline content. */
-export function imageAttachmentLine(file: string): string {
-  return `[Image is saved as ${file}. Read that file with your tools rather than asking me to resend it.]`;
-}
+export { imageNoteLine as imageAttachmentLine } from "../shared/image-note.js";
 /** Drop an unsent attachment, never a project file or a path sent to a harness. */
 export async function deletePaste(chatId: string, id: string) {
   if (!/^([0-9a-f-]{36})$/.test(chatId)) throw new ChatError(400, "bad_chat", "Unknown chat");

@@ -27,6 +27,16 @@ pub fn as_quote(text: &str) -> String {
         .join("\n")
 }
 
+/// A prompt as the person wrote it (`src/shared/image-note.ts` `withoutImageNotes`):
+/// the server's "[Image is saved as …]" lines out, since the image tiles show them.
+pub fn without_image_notes(text: &str) -> String {
+    if !text.contains("[Image is saved as ") {
+        return text.to_string();
+    }
+    let note = |line: &str| line.starts_with("[Image is saved as ") && line.ends_with(" Read that file with your tools rather than asking me to resend it.]");
+    text.split('\n').filter(|line| !note(line)).collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
 /// A prompt's leading-`>` lines as quote blocks, the rest as plain text, in
 /// order. Plain parts lose their surrounding blank lines; empty ones drop out.
 pub fn quote_parts(text: &str) -> Vec<PromptPart> {
@@ -116,6 +126,14 @@ pub fn linkified(text: &str) -> Vec<PromptSegment> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn image_notes_are_hidden_from_the_drawn_prompt() {
+        let note = "[Image is saved as /tmp/awui-pastes/x/a.png. Read that file with your tools rather than asking me to resend it.]";
+        assert_eq!(super::without_image_notes(&format!("describe it\n\n{note}")), "describe it");
+        assert_eq!(super::without_image_notes(note), "");
+        assert_eq!(super::without_image_notes("[Image is saved as] typed"), "[Image is saved as] typed");
+    }
+
     use super::*;
 
     #[test]

@@ -163,7 +163,7 @@ fn prompt_bubble(s: &State, t: &Turn) -> El {
     }
     let (face, highlight, shadow) = bubble_face(th);
     let mut body = col().key(format!("bubble-{}", t.id)).max_w(BODY_CAP).px(16.0).py(10.0).corners(prompt_bubble_corners()).fill(face).border(1.0, th.hairline_strong()).gap(6.0).box_shadow(highlight).box_shadow(shadow);
-    for (i, part) in awui_view::prompt_parts::quote_parts(&t.prompt).iter().enumerate() {
+    for (i, part) in awui_view::prompt_parts::quote_parts(&awui_view::prompt_parts::without_image_notes(&t.prompt)).iter().enumerate() {
         if part.quote {
             body = body.child(
                 col().key(format!("bubble-quote-{}-{i}", t.id)).border_sides([0.0, 0.0, 0.0, 2.0], th.muted).pl(10.0).py(2.0)

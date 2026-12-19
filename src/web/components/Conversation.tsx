@@ -35,6 +35,7 @@ import { Dot } from "./Dot.js";
 import { useLeave, useNow } from "../hooks.js";
 import { callDuration, isScriptCall, TOOK_AFTER_MS, toolSentence } from "../../shared/tool-row.js";
 import { testProgress } from "../../shared/output-facts.js";
+import { withoutImageNotes } from "../../shared/image-note.js";
 import { TestMeter } from "./TestMeter.js";
 import { JobCard } from "./JobCard.js";
 import { chatJobs } from "../jobs.js";
@@ -756,7 +757,7 @@ function UserPrompt({
             {reaction ? (
               <span className="reaction-emoji">{item.text.trim()}</span>
             ) : (
-              quoteParts(item.text).map((part, i) =>
+              quoteParts(withoutImageNotes(item.text)).map((part, i) =>
                 part.quote ? (
                   <blockquote key={i} className="bubble-quote">
                     {part.text}

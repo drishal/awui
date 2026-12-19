@@ -188,7 +188,8 @@ pub fn prepare_images(chat_id: &str, text: &str, images: &[Value], config: &Valu
         return Ok((text.to_string(), inline));
     }
     let lines = files.into_iter().map(|file| format!("[Image is saved as {}. Read that file with your tools rather than asking me to resend it.]", file.to_string_lossy())).collect::<Vec<_>>().join("\n");
-    Ok((format!("{lines}\n\n{text}"), inline))
+    // After the person's words, so the session's title stays their first line.
+    Ok((if text.is_empty() { lines } else { format!("{text}\n\n{lines}") }, inline))
 }
 
 fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
