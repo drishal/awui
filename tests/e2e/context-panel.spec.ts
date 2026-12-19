@@ -33,7 +33,7 @@ test("the header unifies questions, active work, status, and the usage fallback"
   const asking = page.getByRole("button", { name: "Show chat context, 1 request awaiting your answer", exact: true });
   await expect(asking).toBeVisible();
   await expect(asking).toHaveAttribute("aria-description", "1 request awaiting your answer; 1 active work item");
-  // The approval replaces the composer's ring. A separate 28px ring sits immediately before the 32px Context button.
+  // The approval replaces the composer's ring. The composer's 16px figure sits immediately before the 32px Context button.
   const usage = page.getByTestId('header-context-usage');
   await expect(usage).toBeVisible();
   const geometry = await page.evaluate(() => {
@@ -46,7 +46,7 @@ test("the header unifies questions, active work, status, and the usage fallback"
   });
   expect(geometry.a.width).toBe(32); expect(geometry.a.height).toBe(32); expect(geometry.b.width).toBe(32);
   expect(geometry.b.x - (geometry.a.x + geometry.a.width)).toBe(6);
-  expect(geometry.pie.width).toBe(28); expect(geometry.pie.height).toBe(28);
+  expect(geometry.pie.width).toBe(16); expect(geometry.pie.height).toBe(16);
   expect(geometry.usageRadius).toBe("8px");
   expect(geometry.count.height).toBe(14); expect(geometry.count.width).toBeGreaterThanOrEqual(14);
   expect(geometry.badge).toMatchObject({ top: "2px", right: "1px", padding: "0px 3px", fontSize: "9.5px", fontWeight: "600" });
