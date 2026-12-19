@@ -138,6 +138,7 @@ struct State {
     thinking_level: String,
     /// The harness's queue: steering for this run, follow-ups for the next.
     queue: (Vec<String>, Vec<String>),
+    links: queue_links::Links,
     /// The harness's own status lines, by key: a provider wait, a retry, a compaction.
     extension_status: std::collections::BTreeMap<String, String>,
     /// The last context reading (what the ring draws) and the recent ones (the sparkline).
@@ -477,24 +478,40 @@ impl Chat {
         }
         let next = {
             let Ok(mut state) = self.state.lock() else { return };
-            if !state.queue.0.is_empty() {
-                Some((state.queue.0.remove(0), state.queue.1.clone(), Vec::new()))
-            } else if !state.queue.1.is_empty() {
-                let text = state.queue.1.remove(0);
-                Some((text, Vec::new(), state.queue.1.clone()))
-            } else {
-                None
-            }
+            let steer = !state.queue.0.is_empty();
+            let lane = if steer { &mut state.queue.0 } else { &mut state.queue.1 };
+            if lane.is_empty() { return; }
+            let text = lane.remove(0);
+            let (steering, follow) = state.queue.clone();
+            state.links.sync(&steering, &follow);
+            let id = state.links.take(&text, steer);
+            (text, id, steering, follow)
         };
-        let Some((text, steering, follow_up)) = next else { return };
-        self.publish(json!({ "type": "queue", "queue": { "steering": steering, "followUp": follow_up } }));
-        self.send_as(&text, None);
+        let (text, id, steering, follow) = next;
+        // Keep the fake adapter's backing queue in sync for subsequent appends.
+        self.live.replace_queue(&steering, &follow);
+        self.publish_queue();
+        self.send_linked(&text, None, Vec::new(), id);
+    }
+
+    fn publish_queue(&self) {
+        let queue = {
+            let Ok(state) = self.state.lock() else { return };
+            let mut queue = json!({"steering":state.queue.0, "followUp":state.queue.1});
+            let ids = state.links.ids();
+            if !ids.is_empty() { queue["ids"] = json!(ids); }
+            queue
+        };
+        self.publish(json!({"type":"queue","queue":queue}));
     }
     /// Replace a queue before the harness drains it, and return the published next queue.
     pub fn replace_queue(&self, steering: Vec<String>, follow_up: Vec<String>) -> Result<Value, (u16, &'static str)> {
         if !self.capabilities.supports_queue_edit { return Err((400, "unsupported")); }
         if self.status() != Status::Running { return Err((409, "not_running")); }
+        // Queue events are folded by the reader thread after the adapter accepts.
+        let mut state = self.state.lock().map_err(|_| (500, "closed"))?;
         if !self.live.replace_queue(&steering, &follow_up) { return Err((400, "unsupported")); }
+        state.links.edit = Some((steering.clone(), follow_up.clone()));
         Ok(json!({"steering":steering,"followUp":follow_up}))
     }
 
@@ -694,6 +711,10 @@ impl Chat {
     pub fn send_as(&self, text: &str, source: Option<&'static str>) { self.send_as_with_images(text, source, Vec::new()) }
 
     fn send_as_with_images(&self, text: &str, source: Option<&'static str>, images: Vec<Value>) {
+        self.send_linked(text, source, images, None);
+    }
+
+    fn send_linked(&self, text: &str, source: Option<&'static str>, images: Vec<Value>, queue_id: Option<String>) {
         self.ran_here.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut state) = self.state.lock() {
             if state.status == Status::Disposed {
@@ -745,6 +766,7 @@ impl Chat {
                 "text": text,
                 "at": now_ms(),
             });
+            if let Some(id) = queue_id { item["queueId"] = json!(id); }
             if let Some(source) = source {
                 item["source"] = serde_json::Value::String(source.to_string());
             }
@@ -834,6 +856,10 @@ impl Chat {
     /// Abort the run: the scripted answer stops and the chat settles. A stop calls
     /// off a continuation the user scheduled, as the reference's own stop does.
     pub fn abort(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.links = Default::default();
+            state.queue = Default::default();
+        }
         self.live.stop();
         self.clear_continue(true);
         let mut stopped = None;
@@ -1620,6 +1646,9 @@ impl Chat {
                         state.next_item += 1;
                         json!({ "kind": "user", "id": item_id(&chat_id, state.next_item), "text": text, "at": now_ms() })
                     };
+                    if existing.is_none() && let Some(id) = state.links.take(&text, interjected) {
+                        item["queueId"] = json!(id);
+                    }
                     if interjected && existing.is_none() { item["interjected"] = json!(true); }
                     if let Some(count) = image_count { item["imageCount"] = json!(count); }
                     if !images.is_empty() { item["images"] = Value::Array(images); }
@@ -1806,9 +1835,10 @@ impl Chat {
             }
             HarnessEvent::Queue { steering, follow_up } => {
                 if let Ok(mut state) = self.state.lock() {
-                    state.queue = (steering.clone(), follow_up.clone());
+                    state.links.sync(&steering, &follow_up);
+                    state.queue = (steering, follow_up);
                 }
-                self.publish(json!({ "type": "queue", "queue": { "steering": steering, "followUp": follow_up } }));
+                self.publish_queue();
             }
             HarnessEvent::ToolStart {
                 tool_call_id,
@@ -2650,6 +2680,8 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
         struct Queue<'a> {
             steering: &'a [String],
             follow_up: &'a [String],
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            ids: Vec<&'a str>,
         }
         let state = &*self.state;
         let status = state.status.as_str();
@@ -2687,7 +2719,7 @@ impl serde::Serialize for SnapshotBorrowed<'_> {
         wire.serialize_field("status", status)?;
         wire.serialize_field("runStartedAt", &state.run_started_at)?;
         wire.serialize_field("items", &state.items)?;
-        wire.serialize_field("queue", &Queue { steering: &state.queue.0, follow_up: &state.queue.1 })?;
+        wire.serialize_field("queue", &Queue { steering: &state.queue.0, follow_up: &state.queue.1, ids: state.links.ids() })?;
         wire.serialize_field("pending", &state.pending)?;
         wire.serialize_field("config", &self.config)?;
         wire.serialize_field("capabilities", &self.chat.capabilities)?;
@@ -3076,6 +3108,7 @@ impl Chats {
                 permission_mode: "default".to_string(),
                 thinking_level: "low".to_string(),
                 queue: (Vec::new(), Vec::new()),
+                links: Default::default(),
                 extension_status: std::collections::BTreeMap::new(),
                 context: None,
                 context_history: Vec::new(),
@@ -4071,11 +4104,22 @@ mod tests {
         chat.send_mode("slow", "prompt").await.unwrap();
         chat.send_mode("one", "followUp").await.unwrap();
         chat.send_mode("two", "followUp").await.unwrap();
+        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(2);
+        while chat.snapshot()["queue"]["followUp"] != json!(["one","two"]) {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let original = chat.snapshot()["queue"]["ids"].clone();
+        assert_eq!(original.as_array().unwrap().len(), 2);
         assert_eq!(chat.replace_queue(vec!["steer".into()],vec!["edited".into()]).unwrap()["followUp"],json!(["edited"]));
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(4);
         while chat.status()==Status::Running && std::time::Instant::now()<deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        let delivered: Vec<_> = chat.items().iter().filter_map(|item| item.get("queueId").cloned()).collect();
+        assert_eq!(delivered.len(), 2);
+        assert_ne!(delivered[0], delivered[1]);
+        assert!(delivered.iter().all(|id| !original.as_array().unwrap().contains(id)));
         assert_eq!(chat.snapshot()["queue"],json!({"steering":[],"followUp":[]}));
         assert!(chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some("edited")));
         assert!(!chat.items().iter().any(|item|item.get("kind").and_then(Value::as_str)==Some("user") && item.get("text").and_then(Value::as_str)==Some("two")));
@@ -4352,3 +4396,6 @@ mod tests {
     }
 
 }
+
+#[path = "queue_links.rs"]
+mod queue_links;

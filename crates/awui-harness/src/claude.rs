@@ -2470,13 +2470,19 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         until(|| chat.pending_requests().len() == 1).await;
         chat.send_mode("also this", "steer").await.expect("a steer is taken");
         chat.send_mode("and then that", "followUp").await.expect("a follow-up is queued");
-        let queue = json!({"steering": ["also this"], "followUp": ["and then that"]});
-        until(|| chat.snapshot().get("queue") == Some(&queue)).await;
+        until(|| {
+            let queue = &chat.snapshot()["queue"];
+            queue["steering"] == json!(["also this"]) && queue["followUp"] == json!(["and then that"])
+        }).await;
+        let ids = chat.snapshot()["queue"]["ids"].clone();
+        assert_eq!(ids.as_array().unwrap().len(), 2);
         let id = chat.pending_requests()[0].get("id").and_then(Value::as_str).unwrap().to_string();
         chat.answer(&id, json!({"kind": "select", "value": "Allow once"}), None).expect("an answer");
         until(|| chat.status() == Status::Idle && answered(&chat, "claude says and then that")).await;
         let prompts: Vec<String> = chat.items().iter().filter(|item| item.get("kind").and_then(Value::as_str) == Some("user"))
             .filter_map(|item| item.get("text").and_then(Value::as_str).map(str::to_string)).collect();
+        let delivered: Vec<_> = chat.items().iter().filter_map(|item| item.get("queueId").cloned()).collect();
+        assert_eq!(json!(delivered), ids);
         assert_eq!(prompts, vec!["ask first".to_string(), "also this".to_string(), "and then that".to_string()]);
         assert_eq!(chat.snapshot().get("queue"), Some(&json!({"steering": [], "followUp": []})));
     }
