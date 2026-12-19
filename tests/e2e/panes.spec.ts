@@ -2,7 +2,7 @@
 // its outer one: a drag, the arrow keys, a reset, and the width kept for the next visit. The GitHub panel is one
 // of those panes, never a dialog over the conversation.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openChat, signInAndOpen } from "./helpers.js";
+import { openChat, openContext, signInAndOpen } from "./helpers.js";
 
 const width = (locator: Locator) => locator.evaluate((el) => (el as HTMLElement).offsetWidth);
 
@@ -115,14 +115,10 @@ test("every work pane is inset in one rounded face with a fixed head and a scrol
     });
     expect(dimensions.outer.x - dimensions.main.right).toBeCloseTo(12, -1);
     expect(dimensions.outer.y - dimensions.work.y).toBe(12);
-    // Measure the stationary rail rather than a departing float, which owns no reserved column.
-    await expect(page.locator(".context-panel.is-expanded.is-floating.is-pane-out")).toHaveCount(0);
-    const reserved = await page.locator(".context-panel.is-collapsed").boundingBox();
-    // .work-pane-face is flush with the sized slot. Exactly 12px inset lives within it; shadow needs the outside gap.
+    // No hidden Context remains below a short card or after closing: the chat reclaims the entire slot.
+    await expect(page.locator(".context-panel.is-expanded")).toHaveCount(0);
     expect(dimensions.inner.x - dimensions.outer.x).toBe(0);
     expect(dimensions.work.bottom - dimensions.outer.bottom).toBeCloseTo(12, 1);
-    expect(reserved?.x ?? 0).toBeGreaterThan(dimensions.outer.x);
-    expect(Math.round((reserved?.x ?? 0) - dimensions.outer.right)).toBe(12);
     expect(dimensions.inner.x).toBe(dimensions.outer.x);
     expect(dimensions.radius).toBe("16px");
     expect(dimensions.head.height).toBeGreaterThanOrEqual(57);
@@ -201,8 +197,8 @@ test("the Active work detail resizes from its inner edge", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await signInAndOpen(page);
   await openChat(page);
+  await openContext(page);
   const panel = page.locator(".context-panel.is-expanded");
-  if (await page.getByRole("button", { name: "Pin chat context", exact: true }).count()) await page.getByRole("button", { name: "Pin chat context", exact: true }).click();
   const handle = panel.getByRole("separator", { name: "Resize the context panel", exact: true });
   await expect(handle).toBeVisible();
   await expect.poll(async () => (await panel.evaluate((el) => el.getAnimations().length)) === 0 && (await width(panel))).toBeGreaterThan(200);
@@ -211,8 +207,11 @@ test("the Active work detail resizes from its inner edge", async ({ page }) => {
   const before = await width(panel);
   await drag(page, handle, -100);
   await expect.poll(() => width(panel)).toBeGreaterThan(before + 90);
-  // Unpinned, the Context floats and has no separator; Close removes that frame from input.
+  // Close removes the whole column, its handle and the reserved width; there is no collapsed rail.
   await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(handle).toHaveCount(0);
-  await expect.poll(() => page.locator(".context-panel.is-collapsed").evaluate((el) => (el as HTMLElement).offsetWidth)).toBe(40);
+  await expect(page.locator(".context-panel")).toHaveCount(0);
+  const main = await page.locator('[data-pane="main"]').boundingBox();
+  const row = await page.locator(".context-work").boundingBox();
+  expect(main?.width).toBe(row?.width);
 });

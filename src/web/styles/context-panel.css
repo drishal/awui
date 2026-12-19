@@ -13,88 +13,58 @@
   min-height: 0;
 }
 .context-work > .chat-split { min-width: 0; }
-.context-panel {
-  position: relative;
+/* The sized host is stationary. Only its face glides, so the transcript gives up width once. */
+.context-panel-host {
   display: flex;
+  position: relative;
   flex: 0 0 auto;
-  flex-direction: column;
+  align-items: flex-start;
+  width: 0;
   min-width: 0;
   min-height: 0;
-  border-left: 1px solid var(--hairline);
-  /* The well the stack's cards lift off (--inset-well): --card in a dark scheme, the grey page in light, where
-     --dock-face over --card was a 1–2 level step nobody could see. No shadow: the column stays anchored. */
-  background: var(--inset-well);
-
 }
-/* A float never changes the measured row. Its header-corner uncover uses the same spring clock as its
-   neighbouring work panes; pin/unpin only swaps the frame, so neither operation remounts or reanimates it. */
-.context-panel.is-floating.is-pane-in {
-  animation: context-float-in var(--dur-spring) var(--spring);
+.context-panel-host.is-desktop-host {
+  flex-basis: calc(var(--pane-context, clamp(240px, 20vw, 280px)) + 24px);
 }
-.context-panel.is-floating.is-pane-out {
-  animation: pane-out var(--dur-hover) var(--ease-out) forwards;
+.context-panel-host.is-desktop-host.is-leaving,
+.context-panel-host.is-pane-in,
+.context-panel-host.is-pane-out {
+  width: 0;
+  flex-basis: 0;
+  transition: none;
 }
-@keyframes context-float-in {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-    clip-path: inset(0 0 calc(100% - var(--pill-h)) calc(100% - var(--pill-h)) round var(--context-radius));
-  }
-  to { clip-path: inset(-24px round var(--context-radius)); }
-}
-/* The detail is a reading column, not a second page: it never takes more than a fifth of a wide
-   window, so the transcript keeps its measure and the rail's own rows stay on one line. */
-/* A person may drag it wider (PaneResizer, `--pane-context`); the default is the fifth of the window above. */
-.context-panel.is-expanded { --context-radius: var(--r-panel); }
-.context-panel.is-expanded:not(.is-floating):not(.is-pinned) { flex-basis: var(--pane-context, clamp(240px, 20vw, 280px)); }
-
-.context-panel.is-floating,
-.context-panel.is-pinned {
-  border: 1px solid var(--hairline-strong);
-  box-shadow: var(--shadow-float);
-  border-radius: var(--context-radius);
-  background: var(--inset-well);
-}
-
-.context-panel.is-floating {
-  position: absolute;
-  z-index: 7;
-  inset: 12px 12px auto auto;
-  flex: 0 1 auto;
-  width: min(320px, calc(100% - 24px));
-  max-height: calc(100% - 24px);
-  overflow: visible;
-  --context-radius: 16px;
-  border-radius: var(--context-radius);
-}
-
-.context-panel.is-pinned {
+.context-panel-host.is-desktop-host:not(.is-leaving) > .context-panel.is-pane-out { animation: none; }
+.context-panel-host.is-pane-in,
+.context-panel-host.is-pane-out { transition: none; }
+.context-panel {
+  --context-radius: var(--r-panel);
+  position: relative;
+  display: flex;
   flex: 0 0 var(--pane-context, clamp(240px, 20vw, 280px));
+  flex-direction: column;
+  align-self: flex-start;
+  min-width: 0;
   min-height: 0;
+  max-height: calc(100% - 24px);
   margin: 12px;
-  border-color: var(--hairline);
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--context-radius);
+  background: var(--inset-well);
   box-shadow: var(--shadow-soft);
 }
-
-.context-panel.is-floating .context-scroller,
-.context-panel.is-pinned .context-scroller {
+.context-panel.is-pane-in { animation: pane-in var(--dur-spring) var(--spring); }
+.context-panel.is-pane-out { pointer-events: none; animation: pane-out var(--dur-hover) var(--ease-out) forwards; }
+.context-scroller {
   flex: 0 1 auto;
+  min-height: 0;
   padding: 12px;
   overscroll-behavior: contain;
   border-radius: 0 0 var(--context-radius) var(--context-radius);
 }
-.context-panel.is-floating .context-scrim,
-.context-panel.is-pinned .context-scrim { top: -12px; }
-
-.context-panel.is-floating .context-details,
-.context-panel.is-pinned .context-details { flex: none; }
-
-@media (max-width: 819px) {
-  .context-panel.is-floating .context-head-dock { display: none; }
-}
-
-.context-work > .context-panel-host > .context-panel > .loader { margin: auto; padding: 14px; }
-.context-panel-host { display: contents; }
+.context-scrim { top: -12px; }
+.context-details { flex: none; }
+.context-work > .context-panel-host > .context-panel > .loader { margin: 0; padding: 14px; width: calc(100% - 24px); box-sizing: border-box; }
 .context-work > .context-panel > .loader .loader-label { white-space: normal; text-align: center; }
 
 /* ---- the header: the panel's name, and the one control that folds it away ---- */

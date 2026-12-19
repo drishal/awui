@@ -41,10 +41,9 @@ export interface PaneLayout {
 }
 
 /**
- * Inset dock geometry in CSS pixels. Each requested width is a border-box width, excluding the 12px of air
- * around it. Fit the minima before shrinking the requested widths. A context peek is not one of these requests:
- * it overlays the work area and leaves this row unchanged. `viewportWidth` decides only whether a phone permits
- * a split at all; `availableWidth` is the real free row, after the sidebar has taken its space.
+ * Inset dock geometry in CSS pixels. Context is resolved after this work layout: its one stationary
+ * right slot replaces the visible work layout, so it never becomes an extra dock beside a live PTY.
+ * `availableWidth` is the real free row after the left navigation; viewportWidth controls split views.
  */
 export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes }: { viewportWidth: number; availableWidth: number; mainMinimum: number; panes: readonly DockRequest[] }): PaneLayout {
   const hidden = panes.map((pane) => pane.kind);
@@ -52,13 +51,9 @@ export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes 
   const floor = Math.max(MAIN_MIN, mainMinimum);
   let shown = panes.filter((pane) => viewportWidth >= SPLIT_MIN || pane.kind !== "side");
   // Newer activation wins at equal absence, not the newest kind alphabetically. Explicit DOM order is a
-  // different concern (work before document before side before the context dock) retained in the caller's list.
+  // different concern (work before document before side) retained in the caller's list.
   const activeAt = (pane: DockRequest) => pane.activeAt ?? -panes.indexOf(pane);
-  // A single narrow work pane reserves its own minimum plus outer edges, not the transcript on top of it.
-  // Close returns the transcript; below the normal split minimum one workspace takes the work area alone.
   const fitMinima = (list: readonly DockRequest[]) => availableWidth >= MAIN_MIN + list.reduce((sum, pane) => sum + pane.minimum, 0) + DOCK_GAP * (list.length + 1) || (list.length === 1 && list[0]!.minimum + DOCK_GAP * 2 <= availableWidth);
-  // The Context dock suspends rather than evicting a workspace; its explicit float remains an overlay elsewhere.
-  if (shown.length > 1 && shown.some((pane) => pane.kind === "context") && !fitMinima(shown)) shown = shown.filter((pane) => pane.kind !== "context");
   while (shown.length > 1 && !fitMinima(shown)) {
     let oldest = 0;
     for (let at = 1; at < shown.length; at += 1) {
@@ -87,12 +82,14 @@ export function layoutPanes({ viewportWidth, availableWidth, mainMinimum, panes 
 }
 
 
-/** Clamp the saved context dock width for a real split. Empty output means float instead; persist nothing. */
+/** Clamp the saved context width against this free row; persist only the person's unclamped choice. */
 export function clampDockWidths({ availableWidth, mainWidth, contextWidth, panes }: { availableWidth: number; mainWidth: number; contextWidth: number; panes: readonly DockRequest[] }): { context: number; terminal: number } {
   const terminal = panes.find((pane) => pane.kind === "terminal")?.width ?? 0;
-  const remaining = availableWidth - Math.max(MAIN_MIN, mainWidth) - terminal - DOCK_GAP * 3;
+  const remaining = availableWidth - Math.max(MAIN_MIN, mainWidth) - terminal - DOCK_GAP * 2;
   return { context: remaining >= 220 ? Math.min(560, Math.max(220, Math.min(contextWidth, remaining))) : 0, terminal };
 }
+
+
 
 /** How far one pane may go, given its width now and the main chat's: the chat gives up room down to MAIN_MIN. */
 export function paneBounds(kind: PaneKind, width: number, mainWidth: number): { min: number; max: number } {
@@ -136,7 +133,15 @@ export function readPaneWidths(raw: unknown): PaneWidths {
 }
 
 export function usePaneWidths() {
-  const [widths, setWidths] = useState<PaneWidths>(() => readPaneWidths(load<unknown>("paneWidths", {})));
+  const [widths, setWidths] = useState<PaneWidths>(() => {
+    const saved = readPaneWidths(load<unknown>("paneWidths", {}));
+    // Rune's former flat keys still restore once; every new choice shares the browser map.
+    for (const kind of Object.keys(PANE_MIN) as PaneKind[]) {
+      const legacy = load<unknown>(`paneWidth.${kind}`, null);
+      if (saved[kind] === undefined && typeof legacy === "number") saved[kind] = readPaneWidths({ [kind]: legacy })[kind] ?? saved[kind];
+    }
+    return saved;
+  });
   const style = useMemo(() => paneStyle(widths), [widths]);
   /** A settled width (a drag's end, a key) or null for the default; saved for the next visit. */
   const commit = (kind: PaneKind, width: number | null) => setWidths((current) => {

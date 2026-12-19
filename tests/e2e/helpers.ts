@@ -1,6 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 /** The actual glance, never the independent 40px shortcut rail under it. */
+/** Open the actual Context column after a step that may have closed it. */
+export async function openContext(page: Page): Promise<void> {
+  const show = page.getByRole("button", { name: /^Show chat context(?:, \d+ (?:in status|active)|, \d+ requests? awaiting your answer)?$/ });
+  if (await show.count()) await show.click();
+  await expect(contextAside(page)).toBeVisible();
+}
 /** The actual glance. Closing it leaves no independent shortcut rail under it. */
 export function contextAside(page: Page): Locator { return page.locator(".context-panel.is-expanded, .context-panel.is-floating"); }
 
@@ -108,9 +114,7 @@ export async function sendAndWait(page: Page, text: string): Promise<void> {
   await expect(turns).toHaveCount(before + 1, { timeout: 15_000 });
   await expect(turns.last().getByTestId("answer")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
-  // Context is explicit by design; activity alone never opens it. Ask for the same frame a person would.
-  const openContext = page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ });
-  if (await openContext.count()) await openContext.click();
+  // Tests open Context explicitly from the control they are about to inspect.
 }
 
 /**

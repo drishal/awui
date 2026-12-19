@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signInAndOpen, newChat, sendAndWait } from "./helpers.js";
-
+import { signInAndOpen, newChat, sendAndWait, openContext } from "./helpers.js";
 test("context scroller shows a painted scrim only after scrolling, never a mask", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });
   await signInAndOpen(page);
@@ -8,6 +7,7 @@ test("context scroller shows a painted scrim only after scrolling, never a mask"
   await sendAndWait(page, "subagents");
   await sendAndWait(page, "bgjob");
 
+  await openContext(page);
   const panel = page.getByRole("complementary", { name: "Chat context" });
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
 
