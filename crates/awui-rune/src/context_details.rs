@@ -103,7 +103,8 @@ pub fn pie_at(data: &ContextData, t: &Theme, size: f32, share: f32) -> El {
     let disc = if t.light { ink.alpha(0.2) } else { ink.alpha(0.29) };
     let mut shape = Shape::new().view_box(16.0,16.0).fill_svg("M8 1a7 7 0 1 1 0 14a7 7 0 1 1 0 -14Z", disc);
     let mix = usage::capacity_mix(&data.capacity());
-    let visible = |part: &usage::CapacityPart| usage::visible_share(part.share) as f32 / 100.0;
+    // Shares are percents, as `pct` is.
+    let visible = |part: &usage::CapacityPart| usage::visible_share(part.share) as f32;
     let named: f32 = mix.categories.iter().map(|part| visible(part)).sum();
     let drawn = mix.categories.iter().fold(0.0f32, |share, part| visible(part).min(pct - share).max(0.0) + share);
     let mut start = 0.0;
@@ -141,18 +142,15 @@ fn colour(token: &str, t: &Theme) -> Color {
     }
 }
 
-/// The disc's used share is a stroke of its own width at r 3.5, not another thin outline.
+/// One filled wedge of the r 7 disc from `start` to `end` percent, clockwise from the top. A wedge is
+/// filled, not a 7 px stroke along r 3.5: the thick butt-capped arc rasterised as a fan of slivers.
 fn sector(shape: Shape, start: f32, end: f32, colour: Color) -> Shape {
+    let end = end.min(100.0);
     if end <= start { return shape; }
-    let (c,r) = (8.0f32,3.5f32);
-    let path = if end >= 100.0 {
-        Path::from_svg("M8 1a3.5 3.5 0 1 1 0 7a3.5 3.5 0 1 1 0 -7Z")
-    } else {
-        let angle = end / 100.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let (x,y) = (c+r*angle.cos(),c+r*angle.sin());
-        Path::from_svg(&format!("M{c} 1A{r} {r} 0 {} 1 {x:.4} {y:.4}", if end > 50.0 {1} else {0}))
-    };
-    shape.stroke_path(&path,7.0,rune::LineCap::Butt,colour)
+    if end - start >= 100.0 { return shape.fill_svg("M8 1a7 7 0 1 1 0 14a7 7 0 1 1 0 -14Z", colour); }
+    let point = |p: f32| { let a = p / 100.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2; (8.0 + 7.0 * a.cos(), 8.0 + 7.0 * a.sin()) };
+    let ((x0, y0), (x1, y1)) = (point(start), point(end));
+    shape.fill_svg(&format!("M8 8L{x0:.4} {y0:.4}A7 7 0 {} 1 {x1:.4} {y1:.4}Z", if end - start > 50.0 { 1 } else { 0 }), colour)
 }
 
 /// The liquid endpoint is a small filled round cap at the last share, like the web's meniscus.
