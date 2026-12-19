@@ -904,8 +904,6 @@ export function Composer({
         // Where the card is painted *with the base's shift taken out*: the rect now carries the old flight plus the
         // shift, so subtracting it puts the flight back where the eye last saw it, exactly, instead of a frame behind.
         const from = { left: painted.left, top: painted.top - shift, width: painted.width, height: painted.height };
-        flight.run.oncancel = flight.run.onfinish = null;
-        flight.run.cancel();
         el.dataset.landingRetargets = String(Number(el.dataset.landingRetargets ?? "0") + 1);
         const again = glide(from, el, { height: true, anchor: "bottom", while: "is-landing", duration: left, id: "morph:start-card", spring: true });
         if (!again) {

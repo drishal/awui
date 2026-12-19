@@ -104,6 +104,12 @@ Components draw from those; they never call a harness.
 
 ## 2. Where each part lives
 
+On a phone, pull a sheet down by its grip or swipe a notice sideways. Let go past 90 px or flick
+outward faster than 0.4 px/ms over the last 80 ms to dismiss it. A shorter, slower drag or a
+cancelled pointer springs back. Grab it again during the return to continue from its current
+position. Reduced motion skips the return. A redirected selection glide carries its current
+position and speed into the new move.
+
 `App.tsx` is the shell: it owns which chat is shown and hands each region its
 props. Styles are `src/web/styles/*.css`, imported in cascade order by
 `src/web/styles.css`. Find a class's rules with

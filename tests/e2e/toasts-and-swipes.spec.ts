@@ -239,7 +239,7 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
     // (a phone has no such pointer): move it off the page, and swipe the stack as a finger finds it, gathered.
     await page.mouse.move(0, 0);
     await expect(page.getByTestId("toast-stack")).toHaveAttribute("data-open", "false");
-    const front = cards(page).filter({ hasText: /swiped (one|two)/ }).last();
+    const front = page.locator('.toast[data-slot="0"]');
     // The notices ride the dock's top, and the dock settles after this chat's own run (the composer folds back to its
     // idle height and glides there): a finger aimed at a card mid-glide lands beside it. Aim once it is at rest.
     let box = await front.boundingBox();
@@ -260,9 +260,36 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
       await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: to, y }] });
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     };
-    // Short: it comes back.
-    await drag(box.x + 120, box.x + 90);
-    await expect(swiped).toHaveCount(2);
+    // Hold at the end so this is a distance-only release. Sample the actual painted card.
+    await front.evaluate(el => Promise.all(el.getAnimations().map(run => run.finished)));
+    const x = async () => (await front.boundingBox())!.x;
+    const rest = await x();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 500));
+    const pointer = (type: string, dx: number) => front.dispatchEvent(type, { pointerType: "touch", clientX: 200 + dx, clientY: y });
+    for (const kind of ["release", "cancel", "reversal"]) {
+      const distance = kind === "cancel" ? -110 : -44;
+      await pointer("pointerdown", 0);
+      await pointer("pointermove", distance);
+      await page.clock.runFor(100);
+      await pointer(kind === "cancel" ? "pointercancel" : "pointerup", distance);
+      expect(await x()).toBeCloseTo(rest + distance, 0);
+      await page.clock.runFor(48);
+      const midway = await x();
+      expect(midway).toBeGreaterThan(rest + distance);
+      expect(midway).toBeLessThan(rest);
+      if (kind === "reversal") {
+        await pointer("pointerdown", 0);
+        expect(await x()).toBeCloseTo(midway, 0);
+        await pointer("pointermove", 65);
+        expect(await x()).toBeGreaterThan(rest);
+        await pointer("pointercancel", 65);
+      }
+      await page.clock.runFor(500);
+      expect(await x()).toBeCloseTo(rest, 0);
+      await expect(swiped).toHaveCount(2);
+    }
+    await page.clock.resume();
     // Long: the front card goes, and the one behind it (and an earlier spec's ask) stays.
     await drag(box.x + 250, box.x + 100);
     await expect(swiped).toHaveCount(1);

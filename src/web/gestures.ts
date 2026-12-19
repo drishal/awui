@@ -1,17 +1,18 @@
 // Touch gestures for phones: a swipe in from the left edge opens the sessions
 // drawer and a swipe left closes it; a sheet follows a downward drag on its
-// handle and closes past a threshold; a long press on a message opens its
+// handle and closes with travel or recent velocity; a long press on a message opens its
 // actions; a notice card swipes sideways away; a session row swipes left to
-// show its actions. The deciding is pure (swipeIntent, dragCloses, pressIntent,
-// lockAxis, toastSwipe, rowSwipe, rowRelease) so it can be tested; the hooks
-// only wire it to touch events.
+// show its actions. release-motion.ts decides when to dismiss.
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { RELEASE_TRAVEL, releaseIntent, sample, type Sample } from "./release-motion.js";
+import { springBack } from "./gesture-return.js";
+export { releaseIntent };
 
 /** How close to the left edge a swipe must start to open the drawer, and how far it must travel. */
 export const EDGE_PX = 24;
 export const SWIPE_PX = 60;
 /** How far a sheet is dragged down before it closes. */
-export const SHEET_CLOSE_PX = 90;
+export const SHEET_CLOSE_PX = RELEASE_TRAVEL;
 /** How long a press is held to count as a long press, and how far it may wander. */
 export const LONG_PRESS_MS = 480;
 export const PRESS_SLOP_PX = 10;
@@ -33,7 +34,7 @@ export function swipeIntent(start: Point, end: Point, drawerOpen: boolean): "ope
 }
 
 /** Whether a sheet dragged by `dy` pixels (down is positive) should close on release. */
-export const dragCloses = (dy: number): boolean => dy >= SHEET_CLOSE_PX;
+export const dragCloses = (dy: number): boolean => dy > SHEET_CLOSE_PX;
 
 /** Whether a press held for `ms` and moved to `moved` is still a long press. */
 export function pressIntent(ms: number, moved: Point): "long" | "moved" | "short" {
@@ -43,8 +44,8 @@ export function pressIntent(ms: number, moved: Point): "long" | "moved" | "short
 
 /** How far a finger travels before the gesture picks its direction. */
 export const AXIS_SLOP_PX = 8;
-/** A notice card dismissed by a sideways swipe at least this far; a shorter one springs back. */
-export const TOAST_SWIPE_PX = 64;
+/** A notice card dismissed by a sideways swipe past this distance; a shorter one springs back. */
+export const TOAST_SWIPE_PX = RELEASE_TRAVEL;
 /** The width of one revealed row action, and how much of the row a swipe must cross to run the first action outright. */
 export const ROW_ACTION_PX = 64;
 export const ROW_FULL_FRACTION = 0.7;
@@ -59,24 +60,7 @@ export function lockAxis(dx: number, dy: number): Axis | null {
 
 /** What letting go of a notice card does: a long enough, mostly sideways swipe dismisses it, anything else springs back. */
 export function toastSwipe(dx: number, dy: number): "dismiss" | "back" {
-  return Math.abs(dx) >= TOAST_SWIPE_PX && Math.abs(dx) > Math.abs(dy) ? "dismiss" : "back";
-}
-
-/** A fling faster than this dismisses without insisting on the full gesture distance. */
-export const TOAST_FLICK_MS = 0.4;
-
-/** The release's last 80 ms, as full signed displacement and velocity (deltas, not absolute positions). */
-export function releaseIntent(samples: readonly { dx: number; dy: number; at: number }[], threshold: number, cancelled = false): { action: "dismiss" | "back"; dx: number; vx: number; vy: number } {
-  const end = samples.at(-1);
-  if (!end) return { action: "back", dx: 0, vx: 0, vy: 0 };
-  if (cancelled) return { action: "back", dx: end.dx, vx: 0, vy: 0 };
-  const start = samples.findLast((s) => end.at - s.at >= 80) ?? samples[0] as typeof end;
-  const elapsed = Math.max(1, end.at - start.at);
-  const vx = (end.dx - start.dx) / elapsed;
-  const vy = (end.dy - start.dy) / elapsed;
-  const mostlyHorizontal = Math.abs(end.dx) >= Math.abs(end.dy) && Math.abs(vx) >= Math.abs(vy);
-  const dismiss = (Math.abs(vx) > TOAST_FLICK_MS || Math.abs(end.dx) >= threshold) && end.dx * vx > 0 && mostlyHorizontal;
-  return { action: dismiss ? "dismiss" : "back", dx: end.dx, vx, vy };
+  return Math.abs(dx) > TOAST_SWIPE_PX && Math.abs(dx) > Math.abs(dy) ? "dismiss" : "back";
 }
 
 /** Tiny bounded out-of-bounds damping; it never touches ordinary scrolling. */
@@ -154,71 +138,56 @@ export function useEdgeSwipe(open: boolean, setOpen: (open: boolean) => void): v
   }, []);
 }
 
-/**
- * A sheet that follows a downward drag on `handle` and closes past the
- * threshold; let go short of it and it springs back. `sheet` is what moves.
- */
-/** The ordinary return position uses the native spring token; leaves always ease out. Damping is
- *  for a drag in the wrong direction (up, past the sheet's closed position), not ordinary scrolling. */
+/** Only damp a sheet pulled above its resting position. */
 export function swipeOffset(dy: number): number {
   return dy < 0 ? damped(dy) : dy;
 }
 
-/** What a release into its final resting value does, from the last point's displacement and velocity.
- *  Every sample records its own timestamp, so there is no arbitrary browser event interval dependence. */
-export function useSwipeDown(handle: RefObject<HTMLElement | null>, sheet: RefObject<HTMLElement | null>, onClose: () => void): void {
+/** A downward touch gesture owns the sheet only while moving or springing back. */
+export function useSwipeDown(handle: RefObject<HTMLElement | null>, sheet: RefObject<HTMLElement | null>, onClose: () => void | boolean): void {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     const el = handle.current;
     if (!el) return;
-    let startY: number | null = null;
-    let dy = 0;
-    const move = (y: number) => {
-      const s = sheet.current;
-      if (s) s.style.transform = y !== 0 ? `translateY(${y}px)` : "";
+    let drag: { id: number; origin: number; samples: Sample[] } | null = null;
+    let stop: (() => void) | undefined;
+    let y = 0;
+    const write = (value: number) => {
+      y = value;
+      if (sheet.current) sheet.current.style.transform = y ? `translateY(${y}px)` : "";
     };
-    const sample = (dy: number, at: number) => { samples.push({ dy, at }); if (samples.length > 25) samples.shift(); };
-    let samples: { dy: number; at: number }[] = [];
-    const onStart = (e: TouchEvent) => {
-      startY = e.touches.length === 1 ? (e.touches[0]?.clientY ?? null) : null;
-      samples = [];
-      dy = 0;
-      if (sheet.current) sheet.current.style.transition = "none";
-      if (startY !== null) sample(0, Date.now());
+    const onStart = (event: PointerEvent) => {
+      if (event.pointerType === "mouse" || drag) return;
+      stop?.();
+      // Undo the upward rubber band before applying the new pointer delta.
+      const origin = event.clientY - (y < 0 ? 4 * y : y);
+      drag = { id: event.pointerId, origin, samples: [{ dx: y, dy: 0, at: event.timeStamp }] };
     };
-    const onMove = (e: TouchEvent) => {
-      if (startY === null) return;
-      dy = (e.touches[0]?.clientY ?? startY) - startY;
-      if (e.cancelable) e.preventDefault();
-      sample(dy, Date.now());
-      move(swipeOffset(dy));
+    const onMove = (event: PointerEvent) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      write(swipeOffset(event.clientY - drag.origin));
+      sample(drag.samples, { dx: y, dy: 0, at: event.timeStamp });
     };
-    const onEnd = (cancelled: boolean) => {
-      if (startY === null) return;
-      startY = null;
-      const s = sheet.current;
-      const decision = cancelled ? "back" : releaseIntent(samples.map(({ dy: x, at }) => ({ dx: x, dy: 0, at })), SHEET_CLOSE_PX).action;
-      const from = samples.at(-1)?.dy ?? 0;
-      samples = [];
-      if (s) s.style.transition = "";
-      if (decision === "dismiss") {
-        close.current();
-      } else if (s) {
-        const easing = getComputedStyle(s).getPropertyValue("--ease-out").trim() || "ease-out";
-        if (s.animate) s.animate([{ transform: `translateY(${swipeOffset(from)}px)` }, { transform: "none" }], { duration: 180, easing, fill: "backwards" });
-        else move(0);
-      }
+    const finish = (event: PointerEvent) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const cancelled = event.type === "pointercancel";
+      if (!cancelled) onMove(event);
+      const decision = releaseIntent(drag.samples, SHEET_CLOSE_PX, cancelled);
+      drag = null;
+      if (y > 0 && decision.action === "dismiss" && close.current() !== false) return;
+      stop = springBack(y, decision.vx * 1000, write);
     };
-    el.addEventListener("touchstart", onStart, { passive: true });
-    el.addEventListener("touchmove", onMove, { passive: false });
-    el.addEventListener("touchend", () => { onEnd(false); }, { passive: true });
-    el.addEventListener("touchcancel", () => { onEnd(true); }, { passive: true });
+    el.addEventListener("pointerdown", onStart);
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", finish);
+    el.addEventListener("pointercancel", finish);
     return () => {
-      el.removeEventListener("touchstart", onStart);
-      el.removeEventListener("touchmove", onMove);
-      el.removeEventListener("touchend", () => { onEnd(false); });
-      el.removeEventListener("touchcancel", () => { onEnd(true); });
+      stop?.();
+      el.removeEventListener("pointerdown", onStart);
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", finish);
+      el.removeEventListener("pointercancel", finish);
     };
   }, [handle, sheet]);
 }

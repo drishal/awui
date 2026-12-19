@@ -14,7 +14,7 @@ describe("gestures", () => {
   });
 
   it("closes a sheet dragged far enough down, and springs back otherwise", () => {
-    expect(dragCloses(SHEET_CLOSE_PX)).toBe(true);
+    expect(dragCloses(SHEET_CLOSE_PX)).toBe(false);
     expect(dragCloses(SHEET_CLOSE_PX - 1)).toBe(false);
     expect(dragCloses(-200)).toBe(false);
   });
@@ -32,7 +32,7 @@ describe("gestures", () => {
   });
 
   it("dismisses a notice card on a long enough sideways swipe and springs back otherwise", () => {
-    expect(toastSwipe(-TOAST_SWIPE_PX, 4)).toBe("dismiss");
+    expect(toastSwipe(-TOAST_SWIPE_PX, 4)).toBe("back");
     expect(toastSwipe(TOAST_SWIPE_PX + 10, 0)).toBe("dismiss");
     expect(toastSwipe(-(TOAST_SWIPE_PX - 1), 0)).toBe("back");
     expect(toastSwipe(-TOAST_SWIPE_PX, TOAST_SWIPE_PX * 2)).toBe("back");

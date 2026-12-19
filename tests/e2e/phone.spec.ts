@@ -41,6 +41,24 @@ test("a long press on a message opens its actions as a sheet, and a drag down on
   await expect(sheet.getByRole("heading")).toHaveText(/^Message · .*\d{1,2}:\d{2}/);
   await expect(sheet.getByRole("menuitem", { name: "Copy", exact: true })).toBeVisible();
   await expect(sheet.getByRole("menuitem", { name: "Retry" })).toBeVisible();
+  // Cancellation keeps the sheet open even beyond the distance threshold.
+  const handle = sheet.locator(".sheet-grip");
+  const body = sheet.locator(".dialog-body");
+  await expect.poll(() => sheet.evaluate(el => el.getAnimations().length)).toBe(0);
+  const top = async () => (await body.boundingBox())!.y;
+  const rest = await top();
+  const pointer = (type: string, clientY: number) => handle.dispatchEvent(type, { pointerType: "touch", clientY });
+  await pointer("pointerdown", 100);
+  await pointer("pointermove", 205);
+  expect(await top()).toBeCloseTo(rest + 105, 0);
+  await pointer("pointercancel", 0);
+  await expect.poll(async () => Math.abs(await top() - rest)).toBeLessThan(0.5);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await pointer("pointerdown", 100);
+  await pointer("pointermove", 205);
+  await pointer("pointercancel", 0);
+  expect(await top()).toBeCloseTo(rest, 0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   // Drag its handle down past the threshold.
   const grip = await center(page, "dialog[open] .sheet-grip");
   await touch(page, [
