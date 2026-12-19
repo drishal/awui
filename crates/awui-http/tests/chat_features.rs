@@ -144,3 +144,15 @@ async fn second_opinion_requests_one_review_and_reads_its_bounded_opening() {
     let (_, unanswered) = request(&f, "GET", &format!("/api/chats/not-live/second-opinion"), None).await;
     assert_eq!(unanswered["code"], "chat_not_found");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_message_carries_a_pasted_screenshot_past_the_text_bound() {
+    // A 3 MiB screenshot is far over the text-only bound; the send must still be accepted as app.ts's messageJson allows.
+    use base64::Engine as _;
+    let f = fixture().await;
+    let chat = chat(&f).await; let id = chat["chatId"].as_str().unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec(); png.resize(3 * 1024 * 1024, 0);
+    let data = base64::engine::general_purpose::STANDARD.encode(&png);
+    let answer = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"look [Image #1]","images":[{"mimeType":"image/png","data":data}]}))).await;
+    assert_eq!(answer.0, 202, "{:?}", answer.1.get("error"));
+}
