@@ -1,7 +1,7 @@
 // Phones' gestures, the deciding part: which swipe opens or closes the
 // drawer, how far a sheet is dragged to close, and what counts as a long press.
 import { describe, expect, it } from "vitest";
-import { dragCloses, EDGE_PX, lockAxis, LONG_PRESS_MS, pressIntent, ROW_ACTION_PX, rowRelease, rowSwipe, damped, releaseIntent, releasePhase, SHEET_CLOSE_PX, SWIPE_PX, swipeIntent, TOAST_SWIPE_PX, toastSwipe } from "../../src/web/gestures.js";
+import { dragCloses, EDGE_PX, lockAxis, LONG_PRESS_MS, pressIntent, ROW_ACTION_PX, rowReadiness, rowRelease, rowSwipe, damped, releaseIntent, releasePhase, SHEET_CLOSE_PX, SWIPE_PX, swipeIntent, TOAST_SWIPE_PX, toastSwipe } from "../../src/web/gestures.js";
 
 describe("gestures", () => {
   it("opens the drawer only from the left edge, and closes it with a swipe left", () => {
@@ -96,6 +96,19 @@ describe("gestures", () => {
       expect(rowRelease(rowSwipe(-100, 0, "x", o), 3)).toBe("open");
       expect(rowRelease(rowSwipe(-60, 0, "x", o), 3)).toBe("close");
       expect(rowRelease(rowSwipe(-100, 90, "y", o), 3)).toBe("close");
+    });
+    it("grows the first action with travel and reads fully ready only at the commit threshold", () => {
+      const start = rowReadiness({ reveal: 0, full: false }, 300);
+      const middle = rowReadiness({ reveal: 105, full: false }, 300);
+      const almost = rowReadiness(rowSwipe(-209, 0, "x", o), 300);
+      const ready = rowReadiness(rowSwipe(-210, 0, "x", o), 300);
+      expect(start).toEqual({ opacity: 0.35, scale: 0.72 });
+      expect(middle.opacity).toBeCloseTo(0.675);
+      expect(middle.scale).toBeCloseTo(0.86);
+      expect(almost.opacity).toBeLessThan(1);
+      expect(almost.scale).toBeLessThan(1);
+      expect(ready).toEqual({ opacity: 1, scale: 1 });
+      expect(rowReadiness({ reveal: 280, full: true }, 300)).toEqual(ready);
     });
   });
 });
