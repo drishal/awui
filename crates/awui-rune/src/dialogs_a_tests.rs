@@ -793,7 +793,9 @@ fn hover_card_status_line_wraps_inside_the_card() {
     s.rows[index].subtitle = long.into();
     let rt = runtime(s);
     let card = by_key(&rt, "session-preview-card");
-    let line = by_text(&rt, long);
+    // The row draws the same subtitle as its own truncated subline; the card's copy is the one inside the card.
+    let inside = |e: &&rune::runtime::ElementInfo| e.rect[1] >= card.rect[1] && e.rect[1] < card.rect[1] + card.rect[3] && e.rect[0] >= card.rect[0];
+    let line = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(long)).find(|e| inside(&e)).expect("the card's status line");
     assert!(line.rect[0] + line.rect[2] <= card.rect[0] + card.rect[2] - 11.0, "status right {} vs card right {} less its 12 px inset", line.rect[0] + line.rect[2], card.rect[0] + card.rect[2]);
     assert!(line.rect[3] > 20.0, "the sentence wraps to more than one line; height {}", line.rect[3]);
 }

@@ -168,7 +168,15 @@ fn title_metrics_and_status_words_follow_the_web_model() {
     assert_eq!(review.subtitle, "ready to merge · ws");
     let blocked = inbox::inbox(&s.sessions, crate::wall_ms()).rows.into_iter().find(|r| r.id == "blocked").expect("blocked row");
     assert_eq!(blocked.subtitle, "blocked · waiting on CI · ws");
-    assert_eq!(awui_view::session_state::row_state(&review.detail.unwrap(), &awui_view::session_state::RowStateOptions { working:false, show_harness:true, now:Some(crate::wall_ms() as i64), ..Default::default() }).word.unwrap().text, "Review");
+    assert_eq!(awui_view::session_state::row_state(&review.detail.clone().unwrap(), &awui_view::session_state::RowStateOptions { working:false, show_harness:true, now:Some(crate::wall_ms() as i64), ..Default::default() }).word.unwrap().text, "Review");
+    // The drawn row keeps the whole line, the fact before the project, as the web's TagLine does (not the project alone).
+    s.rows = vec![review, blocked];
+    fn rows(s: &State, _: &mut rune::Cx<State>) -> rune::El { rune::col().w(280.0).child(crate::sidebar_ui::session_row(s, 0, 0)).child(crate::sidebar_ui::session_row(s, 1, 1)) }
+    let mut rt = rune::Runtime::new(s, rows, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "ready to merge · ws"), "review row's subline: {texts:?}");
+    assert!(texts.iter().any(|t| t == "blocked · waiting on CI · ws"), "blocked row's subline");
 }
 
 #[test]
