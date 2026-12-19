@@ -626,8 +626,14 @@ a literal colour.
   stay disabled until the request settles. `applying` guards the role pane's own
   Back/Escape, while `closeLocked` guards Close, backdrop Cancel, and swipe
   dismissal. Disabled controls dim without losing the current selection or
-  keyboard-navigation cues. The measured outgoing root keeps its end frame
-  (`fill: "forwards"`) until its settings view replaces it. Close restores the
+  keyboard-navigation cues. On phones, Primary agent and Hand off share one
+  dialog. The old pane becomes an inert preview that recedes 12 px to 65%
+  opacity as the new pane takes focus. The body springs from its current
+  layout height to the new height over `--dur-open`. Back restores focus
+  immediately and moves the outgoing preview up 8 px over `--dur-hover`
+  on `--ease-out`. Reopening cancels the return. Reduced motion skips both
+  transitions. Rune opens these controls directly from the composer and
+  has no parent Chat settings sheet to return to. Close restores the
   composer settings invoker even if it hid the previous inner focus owner. A
   configuration failure stays in the awaiting pane as its one error announcement;
   Back clears it. Composer controls use `onConfigError` for their original single

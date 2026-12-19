@@ -942,7 +942,8 @@ button.harness-chip:disabled {
 
 /* Leaving role choices cannot select a second option during their 140 ms return. */
 .agent-menu.is-leaving { pointer-events: none; }
-.config-agent-pane.is-returning { pointer-events: none; }
+/* The live sheet owns pointer and keyboard input throughout the reveal. */
+.config-preview-cover { position: absolute; z-index: 2; inset: 0; overflow: clip; pointer-events: none; background: var(--card); }
 @media (pointer: coarse) {
   .model-search .model-refresh { width: 44px; height: 44px; margin-right: -10px; }
   .model-option { min-height: 44px; }
