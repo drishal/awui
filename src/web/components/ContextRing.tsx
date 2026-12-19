@@ -584,6 +584,7 @@ function ContextDetails({
   compacted,
   timing,
   onClose,
+  focusTarget,
 }: {
   context: ContextUsage;
   delegated: DelegatedTaskView[];
@@ -595,6 +596,7 @@ function ContextDetails({
   compacted: boolean;
   timing: { items: ChatItem[]; status: ChatStatus; workspace: string } | null;
   onClose: () => void;
+  focusTarget?: () => HTMLElement | null;
 }) {
   const items = timing?.items;
   const status = timing?.status;
@@ -604,7 +606,7 @@ function ContextDetails({
     return turns[turns.length - 1] ?? null;
   }, [items, status]);
   return (
-    <Dialog title="Context, usage, and timing" onClose={onClose} className="usage-details">
+    <Dialog title="Context, usage, and timing" onClose={onClose} focusTarget={focusTarget} className="usage-details">
       <DetailsBody context={context} usage={usage} delegated={delegated} draft={draft} canCompact={canCompact} history={history} compacting={compacting} compacted={compacted} turn={turn} workspace={timing?.workspace ?? ""} />
     </Dialog>
   );
@@ -620,6 +622,7 @@ export function ContextRing({
   history,
   compacting,
   timing,
+  header = false,
 }: {
   context: ContextUsage | null;
   usage: SessionUsage | null;
@@ -631,9 +634,12 @@ export function ContextRing({
   compacting: boolean;
   /** The chat's items and status, for the full view's turn timing; null where there is no chat to time. */
   timing: { items: ChatItem[]; status: ChatStatus; workspace: string } | null;
+  /** A header invocation keeps its own control mounted for both the fallback and the usage dialog. */
+  header?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [details, setDetails] = useState(false);
+  const lastInvoker = useRef<HTMLElement | null>(null);
   const { render: showPop, leaving } = useLeave(open);
   const wrap = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
@@ -646,17 +652,19 @@ export function ContextRing({
 
   // The context panel's "Open context and timings" row asks this ring (the main pane's own, so a split
   // pane's is untouched) for the full view, not the small popover a click gives. App.tsx sends the event.
-  const present = hasContextFigure(context);
+  // Context's usage event belongs to this mounted owner. A pending approval cannot discard that listener or its ring.
   useEffect(() => {
-    const el = ring.current;
-    if (!present || !el) return undefined;
+    const el = wrap.current;
+    if (!el) return undefined;
     const show = () => {
+      const active = document.activeElement;
+      lastInvoker.current = active instanceof HTMLElement && el.contains(active) ? active : ring.current;
       setOpen(false);
       setDetails(true);
     };
     el.addEventListener("awui:context-details", show);
     return () => el.removeEventListener("awui:context-details", show);
-  }, [present]);
+  }, []);
 
   // The ring sits anywhere in the composer's wrapped control row, so the panel
   // pulls itself back inside the viewport and inside the room above the ring.
@@ -708,38 +716,38 @@ export function ContextRing({
   );
 
   // Hidden until the harness itself knows how full the window is: an empty ring reads like a spinner.
-  if (!hasContextFigure(context)) return figure ? <div className="context-ring-wrap">{figure}</div> : null;
-  const pct = Math.max(0, Math.min(100, context.percent));
+  // No known percentage stays quiet in the composer. The header still gives a null report its usage action.
+  if (context === null || !(header || hasContextFigure(context))) return figure ? <div className="context-ring-wrap" ref={wrap}>{figure}</div> : null;
+  const pct = context.percent === null ? 0 : Math.max(0, Math.min(100, context.percent));
   const tone = contextTone(pct);
-  const detail = `${compacting ? "Compacting context. " : ""}Context used: ${Math.round(pct)}% of ${compact(context.window)}${context.tokens !== null ? ` · ${compact(context.tokens)} tokens used` : ""}`;
+  const detail = context.percent === null ? "Open context and model usage" : `${compacting ? "Compacting context. " : ""}Context used: ${Math.round(pct)}% of ${compact(context.window)}${context.tokens !== null ? ` · ${compact(context.tokens)} tokens used` : ""}`;
   const peek = { context, usage, draft: size, canCompact, history, compacting, compacted };
-
   return (
     <div className="context-ring-wrap" ref={wrap}>
       {figure}
       <button
         ref={ring}
         type="button"
-        className={`context-ring tone-${tone}${compacting ? " is-compacting" : ""}`}
+        className={`icon-btn context-ring tone-${tone}${compacting ? " is-compacting" : ""}${header ? " head-usage" : ""}`}
         aria-label={detail}
         aria-expanded={open}
         aria-haspopup="dialog"
-        data-testid="context-ring"
-        onClick={() => setOpen((v) => !v)}
+        data-testid={header ? "header-context-usage" : "context-ring"}
+        onClick={(event) => { lastInvoker.current = event.currentTarget; if (header) { setOpen(false); setDetails(true); } else setOpen((value) => !value); }}
       >
-        <ContextPie percent={pct} segments={slices} />
-        <span className="context-pct">
+        <ContextPie percent={pct} size={header ? 28 : 16} segments={slices} />
+        {!header ? <span className="context-pct">
           <Rolling text={`${Math.round(pct)}%`} />
-        </span>
+        </span> : null}
       </button>
       {showPop && !coarse() ? (
         <div className={`usage-pop${leaving ? " is-leaving" : ""}`} ref={pop} role="dialog" aria-label="Context and usage" data-testid="usage-panel">
-          <UsageBody {...peek} onShowMore={() => { setOpen(false); setDetails(true); }} />
+          <UsageBody {...peek} onShowMore={() => { lastInvoker.current = ring.current; setOpen(false); setDetails(true); }} />
         </div>
       ) : null}
       {open && coarse() ? (
         <Dialog title="Context and usage" onClose={() => setOpen(false)} className="usage-sheet">
-          <UsageBody {...peek} onShowMore={() => { setOpen(false); setDetails(true); }} />
+          <UsageBody {...peek} onShowMore={() => { lastInvoker.current = ring.current; setOpen(false); setDetails(true); }} />
         </Dialog>
       ) : null}
       {/* The dialog closed on its own terms: focus comes back to the chip, since the foot that opened it is gone. */}
@@ -748,9 +756,13 @@ export function ContextRing({
           {...peek}
           delegated={delegated}
           timing={timing}
-          onClose={() => {
-            setDetails(false);
-            ring.current?.focus();
+          onClose={() => setDetails(false)}
+          focusTarget={() => {
+            if (lastInvoker.current?.isConnected) return lastInvoker.current;
+            if (ring.current?.isConnected) return ring.current;
+            // The header owner unmounted after the work pane brought the composer back. Find its replacement,
+            // but never restore focus to another (side) chat's ring.
+            return document.querySelector<HTMLButtonElement>('[data-pane="main"] [data-testid="context-ring"], .head-context-group [data-testid="header-context-usage"]');
           }}
         />
       ) : null}

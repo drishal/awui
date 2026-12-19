@@ -161,6 +161,7 @@ const surfaceFrames = (page: Page, button: string, surface: string) =>
 const moving = (frames: (number | null)[]) => frames.filter((o) => o !== null && o > 0.02 && o < 0.98).length;
 
 test("every surface the chat header opens arrives and leaves with motion, and cuts under reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "a chat for the header's surfaces");
