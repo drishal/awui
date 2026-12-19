@@ -73,7 +73,7 @@
    "id": "show-1",
    "kind": "tool",
    "name": "edit",
-   "output": "Edited src/server.ts",
+   "output": "Successfully replaced 1 block in src/server.ts.",
    "paths": [
     "src/server.ts"
    ],

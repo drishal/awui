@@ -52,10 +52,10 @@ fn zen_draws_24px_lines_on_the_rail_with_segments_and_no_status_column() {
     let sentence = elements.iter().find(|e| e.text.as_deref() == Some("Edited src/server.ts")).expect("the first sentence is drawn");
     let at = sentence.rect[0] - card.rect[0];
     assert!((at - 38.0).abs() <= 1.5, "the sentence hangs at 38 px: {at}");
-    // The body's rail border sits at 2 px, and eight segments hang on it (one per call).
+    // The body's rail border sits at 2 px, and nine segments hang on it (eight calls + one thought row).
     assert!((by_key(&elements, "proc-p1-steps").rect[0] - card.rect[0] - 2.0).abs() <= 1.5, "the rail is at 2 px");
     let segments = keys(&elements, "zen-segment");
-    assert_eq!(segments.len(), 8, "one segment per call: {}", segments.len());
+    assert_eq!(segments.len(), 9, "one segment per row (8 calls + 1 thought): {}", segments.len());
     for seg in &segments {
         let rel = seg.rect[0] - card.rect[0];
         assert!((rel - 1.0).abs() <= 1.5, "the segment sits on the rail: {rel}");
@@ -200,11 +200,86 @@ fn zen_open_body_hangs_under_the_sentence_and_the_segment_runs_beside_it() {
     let body = by_key(&elements, "diff");
     let at = body.rect[0] - card_left;
     assert!((at - 38.0).abs() <= 2.0, "the zen body hangs at 38 px: {at}");
-    // The open row's segment stays lit in the quiet ink at its head.
+    // Open row's segment stays lit in the quiet ink at its head.
     let segments = keys(&elements, "zen-segment");
     let open_seg = segments.iter().find(|seg| seg.opacity == 0.55).expect("the open row's segment is quiet");
     assert_eq!(open_seg.fill, rt.state.theme.muted);
     assert_eq!(open_seg.rect[3], 14.0, "the segment is the line less its 5 px ends");
     // And its chevron stays shown while open.
     assert_eq!(by_key(&elements, "call-show-1-chev").opacity, 0.7);
+}
+
+#[test]
+fn cards_open_tool_tile_spans_full_card_width_and_single_call_drops_top_rule() {
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.appearance.tool_style = Some(awui_client::ToolStyle::Cards);
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")));
+    for turn in &s.turns {
+        if let Some(process) = &turn.process {
+            if process.steps.iter().any(|step| matches!(step, crate::model::Step::Tool(call) if call.id == "show-1")) {
+                s.open.insert(format!("proc-{}", process.id));
+                s.open.insert("call-show-1".to_string());
+            }
+        }
+    }
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 1800.0), rune::Env::new(true, 1.0));
+    settle(&mut rt, 0.0, 3);
+    let elements = rt.elements();
+    let card = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("proc-process"))).expect("process card");
+    let open_row = by_key(&elements, "call-show-1");
+    let diff = by_key(&elements, "diff");
+    assert!((open_row.rect[2] - card.rect[2]).abs() <= 2.0, "open row spans card: {} vs {}", open_row.rect[2], card.rect[2]);
+    assert!((diff.rect[2] - card.rect[2]).abs() <= 2.0, "diff runs edge to edge: {} vs {}", diff.rect[2], card.rect[2]);
+    assert_eq!(open_row.fill, rt.state.theme.code_bg(), "open cards row fills code_bg seamlessly");
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("tool-card-note")), "short non-echo output draws compact note");
+    assert!(!elements.iter().any(|e| e.key.as_deref() == Some("output-block")), "no nested output-block card for diff note");
+
+    // Single-call card: no hairline above the sole tool row.
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/testrun.json")));
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    settle(&mut rt, 0.0, 3);
+    let elements = rt.elements();
+    let single = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("proc-process"))).expect("single card");
+    let top_rules = elements.iter().filter(|e| {
+        e.rect[3] == 1.0 && e.fill == rt.state.theme.hairline() && e.rect[0] >= single.rect[0] && e.rect[0] + e.rect[2] <= single.rect[0] + single.rect[2] + 1.0 && (e.rect[1] - single.rect[1]).abs() <= 4.0
+    }).count();
+    assert_eq!(top_rules, 0, "a single-call card has no top rule");
+}
+
+#[test]
+fn thought_rows_align_with_tool_rows_in_lines_and_zen_and_zen_phone_keeps_facts_whole() {
+    // Lines: thought head shares the tool head's x and height.
+    let mut rt = runtime(crate::fixture::showcase(), awui_client::ToolStyle::Lines);
+    settle(&mut rt, 0.0, 2);
+    let elements = rt.elements();
+    let tool_head = by_key(&elements, "call-t8-head");
+    let thought_head = by_key(&elements, "thought-th1-head");
+    assert!((thought_head.rect[0] - tool_head.rect[0]).abs() <= 0.5, "lines thought aligns with tool");
+    assert_eq!(thought_head.rect[3], 32.0, "lines thought matches 32 px pitch");
+
+    // Zen: thought head shares the tool head's x and 24 px height.
+    let mut rt = runtime(crate::fixture::showcase(), awui_client::ToolStyle::Zen);
+    settle(&mut rt, 0.0, 2);
+    let elements = rt.elements();
+    let tool_head = by_key(&elements, "call-t8-head");
+    let thought_head = by_key(&elements, "thought-th1-head");
+    assert!((thought_head.rect[0] - tool_head.rect[0]).abs() <= 0.5, "zen thought aligns with tool");
+    assert_eq!(thought_head.rect[3], 24.0, "zen thought matches 24 px pitch");
+
+    // Zen phone: facts stay untruncated beside the sentence.
+    let mut s = State::new();
+    s.prefs = crate::prefs::Prefs::memory();
+    s.appearance.tool_style = Some(awui_client::ToolStyle::Zen);
+    s.player.no_stream = true;
+    s.open.insert("proc-p1".to_string());
+    s.turns = vec![crate::fixture::showcase()];
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+    let mut rt = Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
+    settle(&mut rt, 0.0, 3);
+    let elements = rt.elements();
+    let passed = elements.iter().find(|e| e.text.as_deref() == Some("5 passed")).expect("5 passed is shown");
+    assert!(passed.rect[2] >= 48.0, "zen phone keeps 5 passed uncrushed: {}", passed.rect[2]);
 }

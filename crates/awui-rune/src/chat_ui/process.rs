@@ -22,7 +22,7 @@ pub(super) fn process_card(s: &State, t: &Turn, p: &Process) -> El {
         // draws its items plain, no fold and no head (`Conversation.tsx` `turn-preamble`).
         let mut plain = col().key(format!("proc-{}", p.id)).w_full().growth(crate::fold_give::growth(s));
         for (i, step) in p.steps.iter().enumerate() {
-            plain = plain.child(crate::fold_give::riding(s, step_row(s, t, p, i, step)));
+            plain = plain.child(crate::fold_give::riding(s, step_row(s, t, p, i, step, false)));
         }
         return plain;
     }
@@ -74,7 +74,7 @@ fn segmented_card(s: &State, t: &Turn, p: &Process) -> El {
             // A stretch of thinking alone stands as its rows, unfolded into a card (`process-inline`).
             let mut rows = col().key(format!("{key}-seg{n}-inline")).w_full().gap(1.0);
             for step in segment.steps {
-                rows = rows.child(step_row(s, t, p, 0, step));
+                rows = rows.child(step_row(s, t, p, 0, step, false));
             }
             out = out.child(crate::fold_give::riding(s, rows));
         } else if !segment.steps.is_empty() || live_seg {
@@ -198,7 +198,9 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
         } else {
             format!("Used {} {}", count, if count == 1 { "tool" } else { "tools" })
         };
-        head = head.child(text(if label.is_empty() { words } else { format!("·  {words}") }).key("count").font(theme::small()).color(th.muted));
+        // Web `.process-counts` is 13 px / 500 across all three skins.
+        let count_font = rune::TextStyle::new(13.0, 500.0).lh(19.5);
+        head = head.child(text(if label.is_empty() { words } else { format!("·  {words}") }).key("count").font(count_font).color(th.muted));
     }
     if p.compacted() {
         head = head.child(compaction_chip(s));
@@ -252,10 +254,10 @@ fn fold_card(s: &State, t: &Turn, key: &str, label: &str, steps: &[Step], p: &Pr
     if !line_skin {
         card = card.radius(12.0).clip_rounded(12.0).fill(th.card()).border(1.0, th.hairline());
     }
-    // The flat skins' bodies carry their own gutter (steps_body's), so the fold
-    // wrapper adds none; the rail zen hangs its lines from is the body's own
-    // left border in steps_body, never a line beside the head.
-    let body_inset = line_skin.then_some((0.0, 0.0, 0.0));
+    // Every skin's body carries its own gutter (edge-to-edge rows in cards,
+    // 2 px gutter in lines, and zen's rail border in steps_body), so the fold
+    // wrapper adds no extra 10 px inset around rows or open tool tiles.
+    let body_inset = Some((0.0, 0.0, 0.0));
     card = card.child(fold_body(s, key, open || single, body_inset, || steps_body(s, t, p, steps, key, style, single)));
     card
 }
@@ -331,12 +333,27 @@ fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, style
         body = body.ml(2.0).mr(-2.0).pl(11.0).pt(2.0).pb(6.0).border_sides([0.0, 0.0, 0.0, 1.0], th.hairline());
     } else if line_skin {
         body = body.pt(4.0);
+    } else if let Some(last) = steps.last() {
+        // Cards skin matches `.process-card .process-body`: zero bottom padding when the tail is
+        // collapsed or an open tool tile (its tile fills the card foot); 12 px only for an open prose row.
+        let tail_open_prose = match last {
+            Step::Thought { id, streaming, .. } => s.is_open(&format!("thought-{id}")) ^ *streaming,
+            Step::Notice(n) => n.detail.is_some() && s.is_open(&format!("notice-{}", n.id)),
+            Step::Waiting { id, .. } | Step::Settled { id, .. } => s.is_open(&format!("request-{id}")),
+            _ => false,
+        };
+        if tail_open_prose {
+            body = body.pb(12.0);
+        }
     }
     let more_px = if zen { 6.0 } else if line_skin { 2.0 } else { 12.0 };
     if start > 0 {
         let toggle = all_key.clone();
         let label = format!("Show {start} earlier {}", if start == 1 { "call" } else { "calls" });
-        body = body.child(hairline(th)).child(
+        if !zen && !single {
+            body = body.child(hairline(th));
+        }
+        body = body.child(
             row().key(format!("{key}-more")).w_full().h(36.0).px(more_px).gap(8.0).center_y().role("button").label(label.clone()).focusable(true).hover(th.hover())
                 .on_press(move |st: &mut State| st.toggle(&toggle))
                 .child(icon("more", icons::CHEVRON_DOWN, 13.0, th.muted))
@@ -344,9 +361,11 @@ fn steps_body(s: &State, t: &Turn, p: &Process, steps: &[Step], key: &str, style
         );
     }
     for (i, step) in steps.iter().enumerate().skip(start) {
-        // Cards and lines rule between rows; zen alone drops every hairline but its rail.
-        if !zen { body = body.child(crate::fold_give::riding(s, hairline(th))); }
-        body = body.child(crate::fold_give::riding(s, step_row(s, t, p, i, step)));
+        // Cards and lines rule between rows; zen drops every hairline, and a single-call card has no top rule.
+        if !zen && !(single && i == start) && !(line_skin && i == start && start == 0) {
+            body = body.child(crate::fold_give::riding(s, hairline(th)));
+        }
+        body = body.child(crate::fold_give::riding(s, step_row(s, t, p, i, step, single)));
     }
     if all && total > VISIBLE_STEPS {
         let toggle = all_key.clone();
@@ -384,7 +403,7 @@ fn seg_kind_stack(s: &State, steps: &[Step]) -> El {
     let stack = icon_stack(&chips, 3);
     let mut out = row().key("kinds").gap(1.0).center_y().transition(rune::Transition::opacity()).transition_motion(theme::ENTER, theme::LEAVE);
     for (i, chip) in stack.shown.iter().enumerate() {
-        out = out.child(el().key(format!("k{i}")).size(18.0, 20.0).center().child(icon("g", chip_glyph(chip), 14.0, th.muted)));
+        out = out.child(el().key(format!("k{i}")).size(18.0, 20.0).center().child(icon("g", script_chip_glyph(chip), 14.0, th.muted)));
     }
     if stack.more > 0 {
         out = out.child(text(format!("+{}", stack.more)).key("more").font(rune::TextStyle::new(11.0, 500.0).lh(14.0)).color(th.muted).pl(3.0));
@@ -584,7 +603,7 @@ fn kind_stack(s: &State, t: &Turn, p: &Process) -> El {
                 el().key(format!("k{i}")).size(18.0, 18.0).radius(4.0).center().fill(hue.alpha(0.25))
                     .child(text(monogram(server)).font(rune::TextStyle::new(10.0, 600.0).lh(12.0)).color(th.text))
             }
-            None => el().key(format!("k{i}")).size(18.0, 20.0).center().child(icon("g", chip_glyph(chip), 14.0, th.muted)),
+            None => el().key(format!("k{i}")).size(18.0, 20.0).center().child(icon("g", script_chip_glyph(chip), 14.0, th.muted)),
         });
     }
     if stack.more > 0 {
@@ -594,7 +613,7 @@ fn kind_stack(s: &State, t: &Turn, p: &Process) -> El {
 }
 
 /// A chip's glyph, by the same rule as a row's lead: the flags first (a test run, a plan, a script), then the category.
-fn chip_glyph(chip: &awui_view::tool_kinds::ToolKindChip) -> Glyph {
+pub(super) fn script_chip_glyph(chip: &awui_view::tool_kinds::ToolKindChip) -> Glyph {
     if chip.test == Some(true) { return icons::FLASK; }
     if chip.plan == Some(true) { return icons::PLAN; }
     if chip.script == Some(true) { return icons::BRACES; }
@@ -652,15 +671,15 @@ pub(crate) fn spinner(s: &State, key: &str, size: f32, color: rune::Color) -> El
     if s.reduced { mark } else { crate::indicator::indicator(mark, LoopSpec::rotation(0.8)) }
 }
 
-fn step_row(s: &State, t: &Turn, p: &Process, _i: usize, step: &Step) -> El {
+fn step_row(s: &State, t: &Turn, p: &Process, _i: usize, step: &Step, single: bool) -> El {
     // A row the run brought while the chat is on screen slides in (`arrivals`).
-    crate::arrivals::arrive(s, crate::arrivals::step_id(step), step_body(s, t, p, step))
+    crate::arrivals::arrive(s, crate::arrivals::step_id(step), step_body(s, t, p, step, single))
 }
 
-fn step_body(s: &State, t: &Turn, p: &Process, step: &Step) -> El {
+fn step_body(s: &State, t: &Turn, p: &Process, step: &Step, single: bool) -> El {
     match step {
         Step::Tool(call) => tool_row(s, t, p, call),
-        Step::Thought { id, text: body, took, streaming } => thought_row(s, id, body, took.as_deref(), *streaming),
+        Step::Thought { id, text: body, took, streaming } => thought_row(s, id, body, took.as_deref(), *streaming, !single),
         Step::Agents { id, title, runs, .. } => agents_block(s, id, title, runs),
         Step::Waiting { id, kind_word, subject, detail, .. } => waiting_row(s, id, kind_word, subject, detail),
         Step::Settled { id, kind_word, title, outcome, detail, .. } => settled_row(s, id, kind_word, title, outcome, detail),

@@ -17,11 +17,16 @@ use awui_view::turns::ToolItem;
 use awui_view::unified_diff::{DiffKind, DiffLine};
 use rune::{Color, El, ScrollSpec, Span, col, el, row, text};
 
-use crate::theme::{self, Theme};
+use crate::theme::Theme;
 use crate::State;
 
 /// One sign per row kind, in words where a person needs them (`SIGN`).
 const SIGN: &[(DiffKind, &str)] = &[(DiffKind::Add, "+"), (DiffKind::Del, "−"), (DiffKind::Ctx, " ")];
+
+/// Web `.diff`: 12 px monospace on an 18 px line.
+fn diff_mono() -> rune::TextStyle {
+    rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()
+}
 
 /// The diff's tints, keyed on the page being light (the web raises the row
 /// tint from 8% to 11% there; the word marks keep their stronger 46%/42%).
@@ -59,19 +64,19 @@ pub fn tool_diff(s: &State, item: &ToolItem, lines: &[DiffLine]) -> El {
 
     let light = light_page(t);
     let (add_tint, del_tint) = if light { (0.11, 0.11) } else { (0.08, 0.08) };
-    let mut rows = col().key("diff-rows").w_full().py(4.0);
+    let mut rows = col().key("diff-rows").w_full().pt(8.0).pb(4.0);
     for (i, line) in lines.iter().take(shown).enumerate() {
         rows = rows.child(match line.kind {
             DiffKind::Gap => gap_row(t, i, &line.text),
             DiffKind::Hunk => {
                 let label = if s.workspace_path.is_empty() { line.text.clone() } else { awui_view::words::relative_path(&line.text, &s.workspace_path).into_owned() };
                 row().key(format!("diff-hunk-{i}")).w_full().px(12.0).py(3.0).fill(t.accent.alpha(0.07))
-                    .child(text(label).key("diff-hunk-text").font(theme::mono_small_plain()).color(t.accent).wrap_anywhere().grow(1.0).min_w(0.0))
+                    .child(text(label).key("diff-hunk-text").font(diff_mono()).color(t.accent).wrap_anywhere().grow(1.0).min_w(0.0))
             }
             kind => code_row(t, i, kind, line, marks[i], tokens.as_deref().and_then(|run| run.get(i).map(Vec::as_slice)), numbered, digits, add_tint, del_tint),
         });
     }
-    let block = col().key("diff").w_full().radius(8.0).clip_rounded(8.0).fill(t.code_bg())
+    let block = col().key("diff").w_full()
         .role("table").label("Changes")
         .child(rows.max_h(440.0).scroll(ScrollSpec { stick_bottom: false }));
     if !expanded && lines.len() > diff_words::FOLDED_LINES {
@@ -81,19 +86,29 @@ pub fn tool_diff(s: &State, item: &ToolItem, lines: &[DiffLine]) -> El {
             .child(
                 row().key("diff-more").w_full().py(6.0).center().role("button").label(format!("Show all {} lines", lines.len())).focusable(true).hover(t.hover())
                     .on_press(move |st: &mut State| { st.toggle(&id); })
-                    .child(text(format!("Show all {} lines", lines.len())).font(theme::small()).color(t.link)),
+                    .child(text(format!("Show all {} lines", lines.len())).font(rune::TextStyle::new(12.0, 400.0).lh(18.0)).color(t.link)),
             )
     } else {
         block
     }
 }
 
-/// A skipped run between hunks: hairline, the words (or `⋯`), hairline
-/// (`.diff-gap`, 12 px insets, muted sans at 11 px).
+/// A skipped run between hunks: hairline, the words (or three midline dots), hairline
+/// (`.diff-gap`, 12 px insets, muted sans at 11 px). Inter.ttf lacks U+22EF (`⋯`), so an
+/// empty gap draws three 2 px circles labelled `⋯` rather than a missing-glyph box.
 fn gap_row(t: &Theme, i: usize, words: &str) -> El {
-    row().key(format!("diff-gap-{i}")).w_full().px(12.0).py(4.0).gap(8.0).center_y()
+    let mid = if words.is_empty() {
+        row().key("gap-dots").gap(3.0).center_y().label("⋯")
+            .child(el().size(2.0, 2.0).radius(1.0).fill(t.muted))
+            .child(el().size(2.0, 2.0).radius(1.0).fill(t.muted))
+            .child(el().size(2.0, 2.0).radius(1.0).fill(t.muted))
+    } else {
+        row().key("gap-text-wrap").center_y()
+            .child(text(words).key("gap-text").font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(t.muted))
+    };
+    row().key(format!("diff-gap-{i}")).w_full().min_h(24.5).px(12.0).py(4.0).gap(8.0).center_y()
         .child(el().key("gap-rule").grow(1.0).h(1.0).fill(t.hairline()))
-        .child(text(if words.is_empty() { "⋯" } else { words }).key("gap-text").font(rune::TextStyle::new(11.0, 400.0).lh(14.0)).color(t.muted))
+        .child(mid)
         .child(el().key("gap-rule-2").grow(1.0).h(1.0).fill(t.hairline()))
 }
 
@@ -127,14 +142,14 @@ fn code_row(
         row_ = row_.child(
             el().key(format!("diff-no-cell-{i}")).w(digits * 7.5 + 20.0)
                 .child(row().w_full().pl(16.0).pr(4.0).justify_end()
-                    .child(text(number).key(format!("diff-no-{i}")).font(theme::mono_small_plain()).color(t.muted))),
+                    .child(text(number).key(format!("diff-no-{i}")).font(diff_mono()).color(t.muted))),
         );
     }
     let sign = SIGN.iter().find(|(checked, _)| *checked == kind).map_or(" ", |(_, sign)| *sign);
     // The sign sits on the row's first line, never centred in a wrapped row.
     row_ = row_
         .child(row().key(format!("diff-sign-cell-{i}")).w(if numbered { 20.0 } else { 22.0 }).items_start()
-            .child(text(sign.to_string()).key(format!("diff-sign-{i}")).font(theme::mono_small_plain()).color(t.muted)))
+            .child(text(sign.to_string()).key(format!("diff-sign-{i}")).font(diff_mono()).color(t.muted)))
         // The text itself grows and may break anywhere (`ui.rs`'s code panel):
         // a wrapper el would not pass the constraint down, and a long line
         // would run past the box instead of wrapping as the web's does.
@@ -200,7 +215,7 @@ fn code_text(t: &Theme, i: usize, kind: DiffKind, line: &DiffLine, mark: Option<
     if spans.is_empty() {
         return marked_plain(t, i, content, mark, kind, base_ink);
     }
-    El::rich_shared(content, std::rc::Rc::from(spans)).key(format!("diff-text-{i}")).font(theme::mono()).color(base_ink).wrap_anywhere()
+    El::rich_shared(content, std::rc::Rc::from(spans)).key(format!("diff-text-{i}")).font(diff_mono()).color(base_ink).wrap_anywhere()
 }
 
 fn byte_of(text: &str, char_index: usize) -> usize {
@@ -218,8 +233,8 @@ fn marked_plain(t: &Theme, i: usize, content: String, mark: Option<(usize, usize
     match (mark, bg) {
         (Some((from, to)), Some(bg)) if to > from => {
             let spans = vec![Span::new(byte_of(&content, from), byte_of(&content, to)).bg(bg, 1.0)];
-            El::rich_shared(content, std::rc::Rc::from(spans)).key(format!("diff-text-{i}")).font(theme::mono()).color(ink).wrap_anywhere()
+            El::rich_shared(content, std::rc::Rc::from(spans)).key(format!("diff-text-{i}")).font(diff_mono()).color(ink).wrap_anywhere()
         }
-        _ => text(content).key(format!("diff-text-{i}")).font(theme::mono()).color(ink).wrap_anywhere(),
+        _ => text(content).key(format!("diff-text-{i}")).font(diff_mono()).color(ink).wrap_anywhere(),
     }
 }

@@ -55,6 +55,12 @@ fn the_recorded_script_draws_calls_source_fold_console_and_returns() {
     rt.frame(0.0);
     rt.frame(0.0);
     let elements = rt.elements();
+    // The header's lead summarizes the script's three inner families, not generic braces.
+    for key in ["stack-0", "stack-1", "stack-2"] {
+        let glyph = by_key(&elements, key);
+        assert_eq!(glyph.rect[2], 13.0, "{key} is one of the inner-kind glyphs");
+        assert!(glyph.rect[0] < by_text(&elements, "Searched for 1 pattern, read 2 files, ran 1 command").rect[0], "{key} precedes the sentence");
+    }
     // Four inner calls, each named by its sentence and state word.
     for i in 0..4 {
         assert!(has_key(&elements, &format!("script-call-{i}")), "inner call {i} is drawn");

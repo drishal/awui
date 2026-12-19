@@ -16,7 +16,6 @@ use rune::{Color, El, col, el, row, text};
 use serde_json::Value;
 
 use crate::model::ToolCall;
-use crate::theme;
 use crate::ui::{icon, icons};
 use crate::State;
 
@@ -82,22 +81,26 @@ fn call_row(s: &State, call: &Value, i: usize) -> El {
         content.push_str(&sentence.target);
         let mut span = rune::Span::new(start, content.len()).color(th.text);
         if sentence.code {
-            span = span.mono().size(12.5);
+            span = span.mono().size(12.0);
         }
         spans.push(span);
     }
     if let Some(rest) = sentence.rest.as_deref().filter(|rest| !rest.is_empty()) {
-        let start = content.len() + 1;
-        content.push(' ');
+        let start = if rest.starts_with(':') {
+            content.len()
+        } else {
+            content.push(' ');
+            content.len()
+        };
         content.push_str(rest);
         spans.push(rune::Span::new(start, content.len()).color(th.muted));
     }
     let mut line = row().key(format!("script-call-{i}")).w_full().gap(8.0).items_start()
         .label(format!("{}, {state}", sentence.text))
         .child(el().key(format!("script-call-mark-{i}")).size(14.0, 14.0).center().child(mark))
-        .child(El::rich_shared(content, std::rc::Rc::from(spans)).key(format!("script-call-text-{i}")).font(theme::small()).color(th.muted).truncate().grow(1.0).min_w(0.0));
+        .child(El::rich_shared(content, std::rc::Rc::from(spans)).key(format!("script-call-text-{i}")).font(rune::TextStyle::new(13.0, 400.0).lh(20.15)).color(th.muted).truncate().grow(1.0).min_w(0.0));
     if let Some(time) = call_time_word(call) {
-        line = line.child(text(time).key(format!("script-call-time-{i}")).font(theme::mono_small()).color(th.muted));
+        line = line.child(text(time).key(format!("script-call-time-{i}")).font(rune::TextStyle::new(11.0, 400.0).lh(17.05)).color(th.muted));
     }
     if status == "stopped" {
         line = line.opacity(0.55);
@@ -106,7 +109,7 @@ fn call_row(s: &State, call: &Value, i: usize) -> El {
         // Under the sentence, starting where the words start (mark 14 + gap 8).
         return col().key(format!("script-call-wrap-{i}")).w_full().gap(1.0)
             .child(line)
-            .child(text(error.to_string()).key(format!("script-call-error-{i}")).font(theme::mono_small_plain()).color(th.danger).wrap().pl(22.0));
+            .child(text(error.to_string()).key(format!("script-call-error-{i}")).font(rune::TextStyle::new(11.0, 400.0).lh(17.05).mono()).color(th.danger).wrap().pl(22.0));
     }
     line
 }
@@ -118,25 +121,26 @@ fn more_button(s: &State, key: String, fold_key: &str, label: String) -> El {
     let fold = fold_key.to_string();
     row().key(key).role("button").label(label.clone()).focusable(true).hover(th.hover())
         .on_press(move |st: &mut State| st.toggle(&fold))
-        .child(text(label).font(theme::mono_small_plain()).color(th.link))
+        .child(text(label).font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.link))
 }
 
 /// The calls section: the newer eight, the earlier calls (and a dropped note)
 /// behind the fold's button, an incomplete note after the list.
 fn calls_section(s: &State, item: &ToolItem, script: &Value) -> El {
     let th = &s.theme;
+    let note_font = rune::TextStyle::new(11.0, 400.0).lh(16.5);
     let calls = script.get("calls").and_then(Value::as_array).cloned().unwrap_or_default();
     let dropped = script.get("dropped").and_then(Value::as_u64).unwrap_or(0) as usize;
     let incomplete = script.get("incomplete").and_then(Value::as_bool).unwrap_or(false);
     let fold_key = format!("script-calls-{}", item.id);
     let all = s.is_open(&fold_key);
     let hidden = script_output::hidden_calls(calls.len(), all);
-    let mut rows = col().key("script-calls").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(4.0).child(text("Calls").font(theme::label()).color(th.muted));
+    let mut rows = col().key("script-calls").w_full().gap(4.0);
     if hidden > 0 {
         rows = rows.child(more_button(s, "script-calls-more".into(), &fold_key, script_output::earlier_calls_label(hidden)));
     }
     if dropped > 0 && (all || hidden == 0) {
-        rows = rows.child(text(script_output::dropped_note(dropped)).key("script-dropped").font(theme::mono_small_plain()).color(th.muted).wrap());
+        rows = rows.child(text(script_output::dropped_note(dropped)).key("script-dropped").font(note_font.clone()).color(th.muted).wrap());
     }
     let mut list = col().key("script-call-list").w_full().gap(1.0);
     for (i, call) in calls.iter().enumerate().skip(hidden) {
@@ -144,13 +148,13 @@ fn calls_section(s: &State, item: &ToolItem, script: &Value) -> El {
     }
     rows = rows.child(list);
     if incomplete {
-        rows = rows.child(text("Pi recorded only some of this script's calls").key("script-incomplete").font(theme::mono_small_plain()).color(th.muted).wrap());
+        rows = rows.child(text("Pi recorded only some of this script's calls").key("script-incomplete").font(note_font).color(th.muted).wrap());
     }
-    rows
+    crate::tool_body::io_section(s, "Calls", rows)
 }
 
 /// The source section: the script's code coloured as JavaScript, folded past
-/// ten lines behind "Show all N lines".
+/// ten lines behind "Show all N lines", with a bottom fade over the last lines.
 fn source_section(s: &State, item: &ToolItem, code: &str) -> El {
     let th = &s.theme;
     let code = code.trim_end_matches('\n');
@@ -158,22 +162,29 @@ fn source_section(s: &State, item: &ToolItem, code: &str) -> El {
     let fold_key = format!("script-source-{}", item.id);
     let all = s.is_open(&fold_key);
     let shown = script_output::source_shown(total, all);
+    let folded = shown < total;
     let tokens = highlight::highlight_lines(code, Some("js"));
-    let mut rows = col().key("script-source").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(1.0).child(text("Script").font(theme::label()).color(th.muted));
+    let src_font = rune::TextStyle::new(12.0, 400.0).lh(18.0).mono();
+    let mut lines_col = col().key("script-source-lines").w_full().gap(0.0);
     for (i, line) in code.split('\n').enumerate().take(shown) {
         let line_tokens = tokens.get(i).map(Vec::as_slice);
-        let cell = crate::ui::code_line_el(th, line, line_tokens, theme::mono());
+        let cell = crate::ui::code_line_el(th, line, line_tokens, src_font.clone());
         let cell = if line.is_empty() {
-            text(" ").key(format!("script-source-line-{i}")).font(theme::mono()).color(th.text_2)
+            text(" ").key(format!("script-source-line-{i}")).font(src_font.clone()).color(th.text_2)
         } else {
             cell.key(format!("script-source-line-{i}")).wrap_anywhere()
         };
-        rows = rows.child(cell.grow(1.0).min_w(0.0));
+        lines_col = lines_col.child(cell.grow(1.0).min_w(0.0));
     }
-    if shown < total {
-        rows = rows.child(more_button(s, "script-source-more".into(), &fold_key, script_output::source_all_label(total)));
+    if folded {
+        let fade_frac = (36.0 / (shown.max(1) as f32 * 18.0)).min(0.45);
+        lines_col = lines_col.mask_fade_y(0.0, fade_frac);
     }
-    rows
+    let mut wrap = col().key("script-source").w_full().gap(4.0).child(lines_col);
+    if folded {
+        wrap = wrap.child(more_button(s, "script-source-more".into(), &fold_key, script_output::source_all_label(total)));
+    }
+    crate::tool_body::io_section(s, "Script", wrap)
 }
 
 fn labelled(s: &State, key: &str, label: &str, content: String, ink: Color) -> El {
@@ -184,63 +195,63 @@ fn labelled(s: &State, key: &str, label: &str, content: String, ink: Color) -> E
 /// made, drawn by the shared diff renderer when the record carries one.
 pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
     let th = &s.theme;
-    let mut body = col().key("body").w_full().pl(crate::tool_body::body_pl(s)).pr(12.0).pb(10.0).gap(8.0);
-    if item.status == "error" {
-        body = body.border_sides([0.0, 0.0, 0.0, 2.0], th.danger.alpha(0.55));
-    }
+    let mut sections: Vec<El> = Vec::new();
     let mut before = 0usize;
     if let Some(script) = item.extra.get("script") {
         let calls = script.get("calls").and_then(Value::as_array).map_or(0, Vec::len);
         let dropped = script.get("dropped").and_then(Value::as_u64).unwrap_or(0);
         if calls > 0 || dropped > 0 {
-            body = body.child(calls_section(s, item, script));
+            sections.push(calls_section(s, item, script));
             before += 1;
         }
     }
     let source = awui_view::tool_row::script_source(item);
     if !source.trim().is_empty() {
-        body = body.child(source_section(s, item, &source));
+        sections.push(source_section(s, item, &source));
         before += 1;
     }
     // The diff the script's edits made, on the shared renderer (typed lines
     // first, the folded model as the fallback the web's DiffView also reads).
     if let Some(lines) = awui_view::diff_words::diff_lines_of(item) {
-        body = body.child(crate::diff_ui::tool_diff(s, item, &lines));
+        sections.push(col().key("script-changes").w_full().py(2.0).child(crate::diff_ui::tool_diff(s, item, &lines)));
         before += 1;
     } else if !c.diff.is_empty() {
-        body = body.child(crate::chat_ui::diff(&s.theme, &c.diff));
+        sections.push(col().key("script-changes").w_full().py(2.0).child(crate::chat_ui::diff(&s.theme, &c.diff)));
         before += 1;
     }
     let parts = awui_view::script_output::script_output_parts(&item.output);
     let mut drew_output = false;
     if !parts.console.is_empty() {
-        body = body.child(labelled(s, "console", "Console", parts.console.clone(), th.text_2));
+        sections.push(labelled(s, "console", "Console", parts.console.clone(), th.text_2));
         drew_output = true;
     }
     if let Some(error) = parts.error.clone() {
-        body = body.child(labelled(s, "error", "Error", error, th.danger));
+        sections.push(labelled(s, "error", "Error", error, th.danger));
         drew_output = true;
     }
     if !parts.results.is_empty() {
-        let mut returned = col().key("returned").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(8.0).child(text(format!("Returned{}", if item.truncated { " (truncated)" } else { "" })).font(theme::label()).color(th.muted));
+        let mut results = col().key("script-results").w_full().gap(8.0);
         for (i, result) in parts.results.iter().enumerate() {
+            let mut part_col = col().key(format!("script-result-wrap-{i}")).w_full().gap(2.0);
             if parts.results.len() > 1 {
-                returned = returned.child(text(format!("{} of {}", i + 1, parts.results.len())).key(format!("script-part-{i}")).font(theme::mono_small_plain()).color(th.muted));
+                part_col = part_col.child(text(format!("{} of {}", i + 1, parts.results.len())).key(format!("script-part-{i}")).font(rune::TextStyle::new(11.0, 400.0).lh(16.5)).color(th.muted));
             }
             if let Some(value) = (!item.truncated).then(|| parse_json_container(result)).flatten() {
-                returned = returned.child(crate::tool_body::json_tree(s, format!("returned-{i}"), &value, result, "Returned value as JSON"));
+                part_col = part_col.child(crate::tool_body::json_tree(s, format!("returned-{i}"), &value, result, "Returned value as JSON"));
             } else {
-                returned = returned.child(text(result.clone()).key(format!("script-result-{i}")).font(theme::mono()).color(th.text_2).wrap());
+                part_col = part_col.child(text(result.clone()).key(format!("script-result-{i}")).font(rune::TextStyle::new(12.0, 400.0).lh(18.0).mono()).color(th.text_2).wrap());
             }
+            results = results.child(part_col);
         }
-        body = body.child(returned);
+        let label = format!("Returned{}", if item.truncated { " (truncated)" } else { "" });
+        sections.push(crate::tool_body::io_section(s, &label, results).key("returned"));
         drew_output = true;
     }
     // The fallbacks, only when nothing at all drew (the web's `sections.length === before`).
     if before == 0 && !drew_output {
         if item.status == "error" {
             let words = awui_view::strings::trim_js(&item.output);
-            body = body.child(labelled(s, "error", "Error", if words.is_empty() { "(no output)".to_string() } else { words.to_string() }, th.danger));
+            sections.push(labelled(s, "error", "Error", if words.is_empty() { "(no output)".to_string() } else { words.to_string() }, th.danger));
         } else if item.status == "running" {
             let mut dots = row().key("script-pending").gap(4.0).center_y().role("status").label("Running");
             for i in 0..3 {
@@ -250,13 +261,19 @@ pub fn script_body(s: &State, c: &ToolCall, item: &ToolItem) -> El {
                 }
                 dots = dots.child(dot);
             }
-            body = body.child(col().key("output").w_full().radius(8.0).fill(th.code_bg()).px(10.0).py(8.0).gap(4.0)
-                .child(text("Output").font(theme::label()).color(th.muted)).child(dots));
+            sections.push(crate::tool_body::io_section(s, "Output", dots).key("output"));
         } else {
-            body = body.child(labelled(s, "returned", "Returned", "(nothing)".to_string(), th.muted));
+            sections.push(labelled(s, "returned", "Returned", "(nothing)".to_string(), th.muted));
         }
     }
-    body
+    let mut inner = col().key("script-card").w_full();
+    for (i, section) in sections.into_iter().enumerate() {
+        if i > 0 {
+            inner = inner.child(crate::ui::hairline(th));
+        }
+        inner = inner.child(section);
+    }
+    crate::tool_body::wrap_tile(s, item.status == "error", inner)
 }
 
 /// `.io-pending`'s `dot-wave` (conversation.css): 1.1 s, each dot dim (0.3) at rest, lit and 3 px up at 30 %, dim and down again

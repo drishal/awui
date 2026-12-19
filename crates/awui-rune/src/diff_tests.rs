@@ -46,9 +46,12 @@ fn the_recorded_edit_draws_gap_marks_and_one_gutter() {
     let block = by_key(&elements, "diff");
     assert_eq!(block.role, "table");
     assert_eq!(block.label.as_deref(), Some("Changes"));
-    // The gap row between the hunks, with the web's `⋯` when the run has no words.
-    assert!(has_key(&elements, "diff-gap-8"), "the skipped run is drawn as a gap row");
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("⋯")), "an empty gap reads ⋯");
+    // The gap row between the hunks, rendered as three midline dots labelled `⋯` (Inter.ttf lacks U+22EF).
+    let gap = by_key(&elements, "diff-gap-8");
+    assert!(gap.rect[3] >= 24.0, "gap row matches web 24.5 px height: {}", gap.rect[3]);
+    let dots = by_key(&elements, "gap-dots");
+    assert_eq!(dots.label.as_deref(), Some("⋯"), "an empty gap draws the ⋯ dots");
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("⋯")), "no raw U+22EF tofu glyph is emitted");
     // One number column: every number starts on the same x, and the signs share theirs.
     let numbers = keys_with(&elements, "diff-no-");
     let signs = keys_with(&elements, "diff-sign-");
