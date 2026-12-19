@@ -735,7 +735,7 @@ export function ContextRing({
         data-testid={header ? "header-context-usage" : "context-ring"}
         onClick={(event) => { lastInvoker.current = event.currentTarget; if (header) { setOpen(false); setDetails(true); } else setOpen((value) => !value); }}
       >
-        <ContextPie percent={pct} size={header ? 28 : 16} segments={slices} />
+        <ContextPie percent={pct} size={16} segments={slices} />
         {!header ? <span className="context-pct">
           <Rolling text={`${Math.round(pct)}%`} />
         </span> : null}
