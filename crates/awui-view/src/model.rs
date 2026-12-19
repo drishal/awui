@@ -408,6 +408,8 @@ pub struct Request {
     pub subject: String,
     /// Seconds it has waited, for the head's "2s".
     pub waited: u32,
+    /// Optional deadline timestamp (ms since epoch), when the harness sets `expiresAt`.
+    pub expires_at: Option<u64>,
     /// A question's option descriptions (`optionDetails`), aligned with its choices by index; empty when it sent none.
     pub details: Vec<String>,
     /// An input field's prefill (never a secret's; the web never fills a masked answer back).

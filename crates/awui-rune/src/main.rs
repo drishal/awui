@@ -6790,6 +6790,10 @@ fn main() {
             ("quiz", |s| {
                 s.load_fixture("quiz");
             }),
+            ("quiz-described", |s| {
+                s.load_fixture("quiz");
+                s.requests = vec![fixture::question_described()];
+            }),
             ("running", |s| {
                 s.load_fixture("running");
             }),
@@ -6974,6 +6978,7 @@ fn main() {
                     detail: String::new(),
                     subject: "The fake agent wants to read README.md".into(),
                     waited: 2,
+                    expires_at: None,
                     details: Vec::new(),
                     prefill: String::new(),
                     placeholder: String::new(),
