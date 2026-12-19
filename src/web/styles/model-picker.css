@@ -943,7 +943,8 @@ button.harness-chip:disabled {
 /* Leaving role choices cannot select a second option during their 140 ms return. */
 .agent-menu.is-leaving { pointer-events: none; }
 /* The live sheet owns pointer and keyboard input throughout the reveal. */
-.config-preview-cover { position: absolute; z-index: 2; inset: 0; overflow: clip; pointer-events: none; background: var(--card); }
+.config-panes { position: relative; }
+.config-preview-cover { position: absolute; inset: -12px -18px -18px; padding: 12px 18px 18px; pointer-events: none; background: var(--card); }
 @media (pointer: coarse) {
   .model-search .model-refresh { width: 44px; height: 44px; margin-right: -10px; }
   .model-option { min-height: 44px; }
@@ -993,8 +994,8 @@ button.harness-chip:disabled {
 
 /* Back and choices share the sheet's readable left edge and a real thumb-sized tap row. */
 .config-back { min-height: 44px; }
-.config-agent-pane .agent-menu.is-pane { margin-inline-start: -6px; }
-.config-agent-pane .permission-option { padding-inline: 10px; }
+.config-agent-pane .agent-menu.is-pane { margin-inline: -6px; width: auto; }
+.config-agent-pane .agent-menu.is-pane .permission-option { padding-inline: 6px; }
 .config-pane-note { margin: -2px 0 12px; color: var(--muted-text); font-size: 12px; line-height: 1.5; }
 .config-pane-note.config-error { color: var(--danger-hover); font-weight: 550; }
 .config-sheet .config-row .pill-trigger { height: 44px; }

@@ -627,8 +627,9 @@ a literal colour.
   Back/Escape, while `closeLocked` guards Close, backdrop Cancel, and swipe
   dismissal. Disabled controls dim without losing the current selection or
   keyboard-navigation cues. On phones, Primary agent and Hand off share one
-  dialog. The old pane becomes an inert preview that recedes 12 px to 65%
-  opacity as the new pane takes focus. The body springs from its current
+  dialog. The grip, title and Close button stay in place. The old body pane
+  becomes an inert preview that recedes 12 px to 65% opacity and fades
+  through the card color as the new pane takes focus. The body springs from its current
   layout height to the new height over `--dur-open`. Back restores focus
   immediately and moves the outgoing preview up 8 px over `--dur-hover`
   on `--ease-out`. Reopening cancels the return. Reduced motion skips both
