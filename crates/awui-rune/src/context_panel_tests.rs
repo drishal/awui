@@ -61,42 +61,38 @@ fn sync(rt: &mut Runtime<State>) {
 }
 
 #[test]
-fn phone_context_is_a_bottom_sheet_and_pinned_context_keeps_the_full_frame() {
+fn phone_context_is_a_sheet_and_desktop_context_is_an_intrinsic_column() {
     let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json"));
     let mut s = state_with(record);
-    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "float", serde_json::from_str(record).unwrap()));
-    s.ctx_open = true;
-    s.ctx_pinned = true;
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "column", serde_json::from_str(record).unwrap()));
     let mut rt = panel(s);
-    let floating_elements = rt.elements();
-    assert!(rt.state.ctx_open, "the requested floating Context owns its overlay");
-    let dock = by_key(&floating_elements, if rt.state.ctx_pinned { "context-dock" } else { "context-float-panel" });
-    assert_eq!(dock.rect[1], crate::ui::HEADER_H + 12.0, "the header ends before the dock's 12px inset");
-    assert_eq!(dock.rect[3], 1000.0 - (crate::ui::HEADER_H + crate::ui::TAB_H) - 24.0, "a real tab reserves its 37px before the dock's measured work area");
-    let head_box = by_key(&floating_elements, "context-head");
+    let elements = rt.elements();
+    assert!(rt.state.ctx_open && rt.state.ctx_selected, "the requested Context owns the desktop right slot");
+    let dock = by_key(&elements, "context-panel");
+    assert_eq!(dock.rect[1], crate::ui::HEADER_H + 12.0, "the actual header ends before the column's 12px inset");
+    assert_eq!(dock.rect[2], 256.0, "20vw at 1280");
+    assert!(dock.rect[3] < 1000.0 - dock.rect[1] - 12.0, "a short card leaves page background below it");
+    let head_box = by_key(&elements, "context-head");
     assert_eq!(head_box.rect[3], 44.0, "the web's 44px border-box panel header");
-    let active = floating_elements.iter().find(|e| e.text.as_deref() == Some("Active work")).expect("one-line panel title");
+    let active = elements.iter().find(|e| e.text.as_deref() == Some("Active work")).expect("one-line panel title");
     let style = active.text_style.as_ref().expect("panel font");
     assert_eq!((style.size, style.weight, style.line_height), (13.0, 600.0, 19.5), "the measured web panel-heading type");
-    assert_eq!(active.rect[0], head_box.rect[0] + 12.0, "the web frame's outer border centres the header's own 12px inset");
-    let head = by_key(&floating_elements, "ctx-questions-head");
-    assert_eq!(head.rect[3], 30.0, "web has one 13px heading line with 6px padding and a 1px rule: {:?}", head.rect);
-    let title = floating_elements.iter().find(|e| e.text.as_deref() == Some("Approval: Allow tool: read")).expect("the compact request summary");
-    assert!(title.rect[2] > 164.0, "no fixed title width cap forces a second line: {:?}", title.rect);
-    assert!((title.rect[3] - 19.5).abs() < 0.01, "one Rune title uses web's measured line box: {:?}", title.rect);
-    assert!(title.rect[0] >= head.rect[0] + 8.0, "the heading keeps the card inset");
-    let inner = by_key(&floating_elements, "context-scroller");
-    assert_eq!(inner.rect[1], dock.rect[1] + 44.0 + 45.0, "the scroller starts below the 44px head and the 45px jump row, including its hairline");
-    let cards = by_key(&floating_elements, "ctx-questions");
-    assert_eq!(cards.rect[0], dock.rect[0] + 12.0, "scroller carries its 12px card inset from the web border-box");
+    assert_eq!(active.rect[0], head_box.rect[0] + 12.0, "the header keeps the shared inset");
+    let head = by_key(&elements, "ctx-questions-head");
+    assert_eq!(head.rect[3], 30.0, "one compact disclosure line");
+    let inner = by_key(&elements, "context-scroller");
+    assert_eq!(inner.rect[1], dock.rect[1] + 44.0 + 45.0, "the body starts below the head and jump row");
+    let cards = by_key(&elements, "ctx-questions");
+    assert_eq!(cards.rect[0], dock.rect[0] + 12.0, "scroller carries its 12px card inset");
     rt.set_viewport((390.0, 844.0), 1.0);
+    rt.update(|s, _| s.ctx_sheet = true);
     rt.frame(0.0);
     rt.frame(0.0);
     let phone_layout_elements = rt.elements();
     let sheet = by_key(&phone_layout_elements, "context-sheet-panel");
     let bottom = sheet.rect[1] + sheet.rect[3];
-    assert_eq!(bottom, 844.0, "phone keeps the web's bottom-anchored sheet rather than a full-height cover: {:?}", sheet.rect);
-    assert!(sheet.rect[3] < 844.0 * 0.92, "its own content determines height within the 92dvh cap");
+    assert_eq!(bottom, 844.0, "phone keeps the web's bottom-anchored sheet");
+    assert!(sheet.rect[3] < 844.0 * 0.92, "its content determines height within the cap");
     assert!(drawn(&phone_layout_elements, "context-sheet-handle"), "phone has web's drag handle");
     assert!(drawn(&phone_layout_elements, "collapse-context"), "phone has web's Close control");
     let grip = by_key(&phone_layout_elements, "context-sheet-grip").rect;
@@ -106,12 +102,12 @@ fn phone_context_is_a_bottom_sheet_and_pinned_context_keeps_the_full_frame() {
     rt.touch(9, rune::TouchPhase::Moved, x, y + 20.0, 0.033);
     rt.touch(9, rune::TouchPhase::Ended, x, y + 20.0, 0.066);
     rt.frame(0.067);
-    assert!(rt.state.ctx_open, "a short swipe leaves the sheet open");
+    assert!(rt.state.ctx_sheet, "a short swipe leaves the sheet open");
     rt.touch(10, rune::TouchPhase::Started, x, y, 0.1);
     rt.touch(10, rune::TouchPhase::Moved, x, y + 130.0, 0.133);
     rt.touch(10, rune::TouchPhase::Ended, x, y + 130.0, 0.166);
     rt.frame(0.167);
-    assert!(!rt.state.ctx_open, "the grip closes only past web's 90px threshold");
+    assert!(!rt.state.ctx_sheet, "the grip closes only past web's 90px threshold");
 }
 
 #[test]
@@ -311,7 +307,7 @@ fn header_usage_fallback_has_the_web_ring_geometry_and_opens_the_full_dialog() {
     rt.frame(0.0);
     rt.frame(0.0);
     assert!(rt.state.context_details_open, "the header opens Context, usage, and timing directly");
-    assert!(!rt.state.ctx_open, "the usage action does not toggle Context");
+    assert!(!rt.state.ctx_open, "the usage action does not toggle Context's saved intent");
     assert!(drawn(&rt.elements(), "context-details-modal"));
     assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Context, usage, and timing")));
     rt.click("context-details-close");

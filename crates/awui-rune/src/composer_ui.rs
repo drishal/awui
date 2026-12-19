@@ -319,7 +319,7 @@ pub fn status_in_panel(s: &State) -> bool {
 /// The count while the panel does not draw the stack (`ContextButton.tsx`):
 /// `StatusStack.news`, which leaves out the work recap, and no badge while its slot is showing.
 pub fn hidden_status_news(s: &State) -> usize {
-    if !status_in_panel(s) || crate::header_tools::context_active(s) || crate::ui::context_sheet_visible(s) {
+    if !status_in_panel(s) || (if crate::ui::narrow() { s.ctx_sheet && s.side.open == false && s.file_open.is_none() } else { crate::header_tools::context_active(s) }) {
         return 0;
     }
     status_news(s)

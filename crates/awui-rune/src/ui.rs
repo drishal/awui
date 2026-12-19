@@ -50,7 +50,7 @@ pub(crate) fn narrow() -> bool {
 }
 
 pub(crate) fn context_sheet_visible(s: &State) -> bool {
-    narrow() && s.ctx_open && !s.side.open && s.file_open.is_none()
+    narrow() && s.ctx_sheet
 }
 
 pub(crate) fn set_narrow(value: bool) {
@@ -248,31 +248,27 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         }
     }
     let chat = centre(s, &mut layer);
-    // Rune's centre has a 50px intrinsic floor. An explicit phone work selection gives it the
+    // Parked work stays live while Context owns its width; draw it before the selected column.
+    if s.file_open.is_some() && s.ctx_open && s.ctx_selected && !narrow {
+        body = body.child(crate::code_ui::panel(s, &mut layer).w(0.0).disabled(true));
+    }
     // whole row at once: keep the live centre mounted, not negated as a hidden live slot.
     body = body.child(if narrow && s.file_open.is_some() && crate::code_ui::slot_width(crate::code_ui::slot_kind(s)) == window_w {
         chat.w(window_w).offset(-window_w, 0.0).disabled(true)
     } else { chat });
     // A phone's context pane is a modal, not a second squeezed column (the web's ContextPanel sheet).
-    body = body.child(if s.ctx_open && narrow && !s.room_ui.members_open && !s.side.open && s.file_open.is_none() {
+    // A phone's Context sheet is a separate modal, never a squeezed second column.
+    body = body.child(if s.ctx_sheet && narrow {
         el()
     } else if s.room_ui.members_open {
         crate::room_ui::members_drawer(s)
-    } else if s.side.open {
+    } else if s.side.open && !s.ctx_selected {
         crate::side_ui::panel(s)
-    } else if s.file_open.is_some() {
+    } else if s.file_open.is_some() && !s.ctx_selected {
         crate::code_ui::panel(s, &mut layer)
-    } else if s.ctx_open && s.ctx_pinned {
-        // A pin yields its row to work but stays suspended, rather than replacing its live PTY or diff.
-        // Work and the dock begin below the header. Rune already reserves its desktop tab slot
-        // inside the chat header's measured row; there is no second TAB_H to pay on the right.
-        crate::context_ui::dock(s, window_w).offset(0.0, HEADER_H)
-    } else if s.ctx_open {
-        // An unpinned Context is drawn only in the overlay below. This centre placeholder owns no content.
-        el()
-    // A phone draws the panel as a modal sheet, so the chat keeps its full width.
-    } else if narrow {
-        el()
+    } else if s.ctx_open && s.ctx_selected && !narrow {
+        // The slot starts after the actual header and visible tabs, without paying TAB_H twice.
+        crate::context_ui::dock(s, window_w).offset(0.0, HEADER_H + if s.tab_lifecycle.state.tabs.is_empty() { 0.0 } else { TAB_H })
     } else {
         el()
     });
@@ -283,38 +279,14 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let mut frame = col().key("root").w_full().h_full().fill(t.bg).overlay_target(crate::dialog::MODALS).hover_motion_within(theme::HOVER, theme::HOVER).child(body)
         .on_layout_tx(|s: &mut State, [_, _, width, _], _tx| {
             sync_sidebar_window(s, width);
-            let dock_wide = width >= 1180.0;
-            if s.ctx_dock_wide && !dock_wide && s.ctx_pinned { s.ctx_pinned = false; }
-            s.ctx_dock_wide = dock_wide;
+            if width >= 820.0 && s.ctx_sheet {
+                // Regaining desktop space restores the saved preference, never a second mounted Context.
+                s.ctx_sheet = false;
+                s.ctx_motion = Default::default();
+                s.ctx_selected = true;
+            }
         });
-    if s.ctx_open && !narrow && (!s.ctx_pinned || s.ctx_peek) {
-        // Web puts Context 12px below the header, not below a phantom tab strip.
-        // Rune reserves the strip in this row even when there are no tabs to draw.
-        let context_top = if s.tab_lifecycle.state.tabs.is_empty() { HEADER_H + 12.0 } else { HEADER_H + TAB_H + 12.0 };
-        // Observe the actual point without stealing the other control's activation, as the
-        // browser's outside-pointer rule does. A full-window dismiss layer would swallow the click.
-        frame = frame.on_any_press(|s: &mut State, button, point, tx| {
-            if !s.ctx_open { return; }
-            if button != rune::PointerButton::Primary { return; }
-            tx.element_at(point.window_x, point.window_y, |s: &mut State, hit, _tx| {
-                let inside = hit.is_some_and(|hit| hit.path().contains("context-float-host") || hit.path().contains("head-tool-context"));
-                if !inside { s.open_context(); }
-            });
-        });
-        frame = frame.child(
-            el()
-                .key("context-float-host")
-                .absolute((window_w - 320.0 - 12.0).max(12.0), context_top)
-                .w(320.0_f32.min(window_w - 24.0))
-                .h(rune::memo::layout_with("context-float-panel", |r| r[3]).unwrap_or(s.ctx_content_h + 44.0 + 2.0))
-                // The wrapper owns travel: a child measured by h_fit can unwind its own height
-                // before the leave is visible. Quick, non-sprung exit matches the web's pane-out.
-                .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
-                .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-                // This wrapper owns only geometry: panel_at is the real Context content.
-                .child(crate::context_ui::panel_at(s, window_w, false)),
-        );
-    }
+    // Unlike the old float, an in-flow column never installs an outside-dismissal catcher.
     if narrow {
         frame = frame.child(sidebar_sheet(s, shown, window_w));
         if context_sheet_visible(s) {

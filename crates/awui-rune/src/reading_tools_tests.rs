@@ -170,7 +170,7 @@ fn three_chapters_mark_the_one_in_view_current() {
         .map(|i| turn(&format!("u{i}"), &format!("Chapter {i}"), &"The answer's own long line. ".repeat(60)))
         .collect();
     let mut rt = runtime_with(turns, (1280.0, 800.0));
-    rt.update(|s, _tx| { s.ctx_open = true; s.ctx_pinned = true; });
+    rt.update(|s, _tx| { s.ctx_open = true; s.ctx_selected = true; });
     settle(&mut rt, 30);
     // One reading position, so exactly one chapter is the current one, whichever end the chat opened at.
     let lit = |rt: &Runtime<State>| (0..3).filter(|at| width(rt, &format!("rail-tick-{at}")) == 18.0).collect::<Vec<_>>();
@@ -195,7 +195,7 @@ fn a_chapter_row_jumps_to_its_turn() {
         .map(|i| turn(&format!("u{i}"), &format!("Chapter {i}"), &"The answer's own long line. ".repeat(60)))
         .collect();
     let mut rt = runtime_with(turns, (1280.0, 800.0));
-    rt.update(|s, _tx| { s.ctx_open = true; s.ctx_pinned = true; });
+    rt.update(|s, _tx| { s.ctx_open = true; s.ctx_selected = true; });
     settle(&mut rt, 30);
     assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("chapter-2")).count(), 1, "the card lists every chapter");
     rt.click("chapter-2");
@@ -236,13 +236,13 @@ fn a_narrow_window_drops_the_rail_and_the_chapters_sheet_jumps() {
         .map(|i| turn(&format!("u{i}"), &format!("Chapter {i}"), &"The answer's own long line. ".repeat(60)))
         .collect();
     let mut rt = runtime_with(turns, (390.0, 800.0));
-    rt.update(|s, _tx| s.ctx_open = true);
+    rt.update(|s, _tx| s.ctx_sheet = true);
     settle(&mut rt, 30);
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("turn-rail")), "no tick rail on a phone");
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("rail-tick-0")), "and no tick either");
     rt.click("chapter-2");
     settle(&mut rt, 60);
-    assert!(!rt.state.ctx_open, "picking a chapter closes the sheet so the jump is visible");
+    assert!(!rt.state.ctx_sheet, "picking a chapter closes the sheet so the jump is visible");
     assert!(rt.scroll_offset_f64("transcript").map(|offset| offset.1).unwrap_or(0.0) > 200.0, "the pick scrolls the transcript");
 }
 

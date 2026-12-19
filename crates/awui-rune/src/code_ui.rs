@@ -751,6 +751,14 @@ fn pane_index(kind: &str) -> usize { awui_view::pane_widths::PANE_KINDS.iter().p
 
 fn pane_pref(kind: &str) -> String { format!("paneWidth.{kind}") }
 
+/// Rune and the web commit one map, so the committed width is the same on a later client.
+fn save_pane_width(prefs: &mut crate::prefs::Prefs, kind: &str, width: Option<f64>) {
+    let mut widths = awui_view::pane_widths::read_pane_widths(&prefs.value("paneWidths"));
+    match width { Some(w) => { widths.insert(kind.into(), w); }, None => { widths.remove(kind); } }
+    prefs.set_value("paneWidths", if widths.is_empty() { serde_json::Value::Null } else { serde_json::to_value(widths).unwrap() });
+    prefs.set_number(&pane_pref(kind), None);
+}
+
 fn pane_label(kind: &str) -> &'static str {
     match kind {
         "terminal" => "Resize the terminal",
@@ -803,8 +811,6 @@ fn drawn_pane_width(kind: &str, fallback: f32) -> f32 {
 /// Record the measured main chat width from a layout pass (handlers run outside view memo scopes).
 pub(crate) fn record_main_width(s: &mut State, width: f32) {
     s.main_width_for_panes = width;
-    // Keep the real measured row for Context docking, separate from the high-level 1180px media query.
-    s.ctx_pane_width = width;
 }
 
 /// Record one pane slot's measured width from a layout pass.
@@ -859,10 +865,12 @@ pub(crate) fn set_pane_width_kind(kind: &str, width: Option<f32>) {
     });
 }
 
-/// Take the saved widths at start (the pre-per-kind `paneWidth.side` key is `side`'s, so it still reads).
+/// Take the saved widths at start. A stale Context width stays unwritten and clamps only after a work row is measured.
+/// Take the web-compatible map at start. Stale widths clamp only against the measured work row.
 pub(crate) fn restore_pane_width(prefs: &crate::prefs::Prefs) {
     for kind in awui_view::pane_widths::PANE_KINDS {
-        set_pane_width_kind(kind, prefs.number(&pane_pref(kind)).map(|n| n as f32));
+        let parsed = awui_view::pane_widths::read_pane_widths(&prefs.value("paneWidths")).get(kind).copied().or_else(|| prefs.number(&pane_pref(kind)));
+        set_pane_width_kind(kind, parsed.map(|n| n as f32));
     }
 }
 
@@ -894,7 +902,7 @@ pub(crate) fn resizer(t: &Theme, kind: &'static str) -> El {
                 rune::Phase::Down => {
                     if d.clicks >= 2 {
                         set_pane_width_kind(kind, None);
-                        s.prefs.set_number(&pane_pref(kind), None);
+                        save_pane_width(&mut s.prefs, kind, None);
                     }
                     d.data = pane_width_in(s, kind);
                 }
@@ -907,7 +915,7 @@ pub(crate) fn resizer(t: &Theme, kind: &'static str) -> El {
                     let clamped = awui_view::pane_widths::clamp_pane(want, b) as f32;
                     set_pane_width_kind(kind, Some(clamped));
                     if matches!(d.phase, rune::Phase::Up) {
-                        s.prefs.set_number(&pane_pref(kind), Some(clamped as f64));
+                        save_pane_width(&mut s.prefs, kind, Some(clamped as f64));
                     }
                 }
             }
@@ -927,11 +935,11 @@ pub(crate) fn resizer(t: &Theme, kind: &'static str) -> El {
             match pane_key(name, width as f64, b, k.mods.shift) {
                 PaneKey::Reset => {
                     set_pane_width_kind(kind, None);
-                    s.prefs.set_number(&pane_pref(kind), None);
+                    save_pane_width(&mut s.prefs, kind, None);
                 }
                 PaneKey::Width(w) => {
                     set_pane_width_kind(kind, Some(w as f32));
-                    s.prefs.set_number(&pane_pref(kind), Some(w));
+                    save_pane_width(&mut s.prefs, kind, Some(w));
                 }
                 PaneKey::Ignored => return false,
             }
@@ -1531,7 +1539,7 @@ pub(crate) fn scene_image(s: &mut State) {
     s.file_truncated = false;
     s.file_open = Some(crate::FileOpen::File(FilePane::from_view(view)));
     s.ctx_open = false;
-    s.ctx_open = false;
+    s.ctx_selected = false;
     s.file_viewer.media = Some(scene_picture(480, 260));
     s.file_viewer.media_path = Some("assets/guide-banner.png".into());
 }
@@ -1650,6 +1658,10 @@ use crate::fixture;
         prefs.set_number("paneWidth.context", Some(500.0));
         restore_pane_width(&prefs);
         assert_eq!(pane_width_kind("context"), 500.0);
+        save_pane_width(&mut prefs, "context", Some(480.0));
+        restore_pane_width(&prefs);
+        assert_eq!(pane_width_kind("context"), 480.0);
+        assert_eq!(prefs.value("paneWidths").get("context").and_then(|w| w.as_f64()), Some(480.0));
         set_pane_width_kind("context", None);
         assert_ne!(pane_width_kind("context"), 500.0);
     }

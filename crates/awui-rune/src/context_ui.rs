@@ -268,8 +268,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
     let agents = if s.work.section("tasks").is_some() { Vec::new() } else { agents };
     let idle = agents.is_empty() && lineage.is_none() && asking == 0 && jobs.is_empty() && s.work.sections.is_empty();
 
-    // The new outer frame owns presentation. These are the existing rows, cards, folds and order unchanged.
-    let pinned = !sheet && s.ctx_pinned && s.file_open.is_none() && !s.side.open;
+    // The outer stationary slot owns width and entry motion. Only these real rows and cards draw here.
     let mut cards = col().key("context-cards").w_full().gap(6.0).growth(GrowthSpec::default());
     // The chat's computer leads the panel once a computer is linked (owner decision 5): which one, and whether it is up.
     if let Some(computer) = computer_card(s) {
@@ -309,14 +308,10 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .gap(6.0)
         .center_y()
         .child(text(if sheet { "Active chat context" } else { "Active work" }).font(theme::heading()).color(t.text_2).max_lines(2).grow(1.0))
-        .child(if sheet { el().size(0.0, 0.0) } else {
-            let can_pin = window_width >= 1180.0 && (s.ctx_pane_width == 0.0 || s.ctx_pane_width >= awui_view::pane_widths::MAIN_MIN as f32) && s.file_open.is_none() && !s.side.open;
-            icon_button("pin-context", icons::SIDEBAR, if s.ctx_pinned { "Unpin chat context" } else { "Pin chat context" }, if s.ctx_pinned { t.text } else { t.muted }, t)
-                .disabled(!can_pin)
-                .help(if can_pin { "Dock Context beside chat" } else if window_width < 1180.0 { "Docking needs a wider window" } else { "Close the other pane to dock" })
-                .on_press(|s: &mut State| { s.ctx_pinned = !s.ctx_pinned; })
-        })
-        .child(icon_button("collapse-context", if sheet { icons::X } else { icons::STOP }, "Close chat context", t.muted, t).on_press(|s: &mut State| s.open_context()))
+        .child(if sheet { el().size(0.0, 0.0) } else { el() })
+        .child(icon_button("collapse-context", if sheet { icons::X } else { icons::STOP }, "Close chat context", t.muted, t).on_press(move |s: &mut State| {
+            if sheet { s.ctx_sheet = false; } else { s.ctx_open = false; s.prefs.set_flag("context.open", false); s.ctx_selected = true; }
+        }))
         .child(el().key("context-divider").w_full().absolute(0.0, HEAD_H - 1.0).h(1.0).fill(t.hairline()));
     // Web's `.context-top` is 44px including the border; the panel itself supplies the rounded face.
     let head = el().w_full().h(HEAD_H).child(head);
@@ -330,41 +325,34 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .child(col().key("context-pad").w_full().padding(12.0).child(cards)
             // CSS has each bordered group inside its 1px rim; Rune reports its rim plus that same intrinsic group.
             // Eight net pixels compensates the panel/body model, not the visible cards or typography.
-            .on_layout_tx(|s: &mut State, [_, _, _, height], _tx| { if !s.ctx_pinned { s.ctx_content_h = height + 8.0; } }));
-    // A float's scroller measures intrinsically until its frame cap. Growing flex without
-    // a definite parent height otherwise measures as zero and clips every real card below it.
-    let scroller = if pinned || sheet { scroller.grow(1.0) } else {
-        scroller.h_fit().max_h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - HEAD_H)
-    };
-    let mut panel = row()
-        .key(if sheet { "context-sheet-panel" } else if pinned { "context-panel" } else { "context-float-panel" })
-        .role("region")
-        .label("Chat context")
-        .w(if sheet { window_width } else if pinned { crate::code_ui::pane_width_kind("context") } else { 320.0_f32.min((window_width - 24.0).max(240.0)) })
+            .on_layout_tx(|s: &mut State, [_, _, _, height], _tx| { s.ctx_content_h = height; }));
+    // Measure the stack intrinsically, then cap only its scroll body. The outer face follows the clamped result.
+    let chrome = HEAD_H + jump_row_height(s, &chapters) + if sheet { 12.0 } else { 0.0 } + 2.0;
+    let available = rune::memo::layout_with("context-dock-slot", |r| r[3]).unwrap_or_else(|| rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0));
+    let body_limit = (available - chrome - 24.0).max(0.0);
+    let content_body = if sheet { s.ctx_content_h.min(available * 0.92 - chrome) } else { s.ctx_content_h.min(body_limit) };
+    let scroller = if sheet { scroller.h(content_body) } else { scroller.h(content_body) };
+    let panel = row()
+        .key(if sheet { "context-sheet-panel" } else { "context-panel" })
+        .role(if sheet { "dialog" } else { "region" })
+        .label(if sheet { "Active chat context" } else { "Chat context" })
+        .w(if sheet { window_width } else { crate::code_ui::pane_width_kind("context") })
         .radius(if sheet { 14.0 } else { 16.0 })
         .clip_rounded(if sheet { 14.0 } else { 16.0 })
-        .border(if sheet { 0.0 } else { 1.0 }, t.hairline_strong())
-        .fill(well(t))
-        .transition(if pinned || sheet { Transition::offset(16.0, 0.0).combined(Transition::opacity()) } else { Transition::opacity() })
+        .border(if sheet { 0.0 } else { 1.0 }, t.hairline())
+        .fill(if sheet { t.surface } else { well(t) })
+        .transition(Transition::identity())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .on_layout_tx(move |s: &mut State, [_, _, width, _], _tx| { if !sheet && s.ctx_pinned { crate::code_ui::record_drawn(s, "context", width); } })
-;
-    if pinned {
-        // Match the web's inset dock, not the old edge-to-edge well. Its ordinary 280px
-        // preferred width lives on the inset face; the row also pays its 12px left gap.
-        panel = panel.key("context-dock");
-    }
-    if sheet { panel = panel.h_fit().max_h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0) * 0.92); } else if pinned { panel = panel.h((rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H - crate::ui::TAB_H - 24.0).max(136.0)); } else {
-        // The frame includes its measured body, head and border; it never clips the card stack.
-        panel = panel.h(s.ctx_content_h + HEAD_H + 2.0).max_h(rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::TAB_H - crate::ui::HEADER_H - 24.0);
-    }
-    if pinned { panel = panel.child(crate::code_ui::resizer(t, "context")); }
-    if !sheet && !pinned {
-        panel = panel
-            .box_shadow(Shadow { x: 0.0, y: 8.0, blur: 24.0, spread: -2.0, color: t.shadow_far(), inset: false })
-            .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.open_context(); tx.focus_when_shown("head-tool-context", true); });
-    }
-    let content = col().key("context-col").w(if sheet { window_width } else if pinned { crate::code_ui::pane_width_kind("context") - 2.0 } else { PANEL_W - 2.0 });
+        .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .on_escape(move |s: &mut State, tx: &mut rune::Tx| {
+            if sheet { s.ctx_sheet = false; } else { s.ctx_open = false; s.prefs.set_flag("context.open", false); s.ctx_selected = true; }
+            tx.focus_when_shown("head-tool-context", true);
+        });
+    let panel = if sheet { panel.h(12.0 + HEAD_H + jump_row_height(s, &chapters) + content_body) } else {
+        panel.h(HEAD_H + jump_row_height(s, &chapters) + content_body + 2.0)
+            .box_shadow(Shadow { x: 0.0, y: 4.0, blur: 18.0, spread: -4.0, color: t.shadow_far(), inset: false })
+    };
+    let content = col().key("context-col").w(if sheet { window_width } else { crate::code_ui::pane_width_kind("context") - 2.0 });
     let content = content.min_w(0.0)
         // Only the panel carries its surface; a second filled wrapper would touch its rim.
         .fill(Color::TRANSPARENT)
@@ -381,7 +369,7 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
                         let v = s.ctx_motion.release(d.time(), d.cancelled(), s.reduced_motion());
                         if !d.cancelled() && (y > 90.0 || (y > 0.0 && v > 400.0)) {
                             s.ctx_motion = Default::default();
-                            s.open_context();
+                            s.ctx_sheet = false;
                         }
                         tx.animated();
                     }
@@ -389,28 +377,27 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
             }).child(el().grow(1.0)).child(el().key("context-sheet-handle").size(36.0, 4.0).radius(2.0).fill(t.faint())).child(el().grow(1.0))
         } else { el() })
         .child(head).child(jumps).child(scroller);
-    // `.float-panel` border-box sizing grows Rune's intrinsic `content-pad` by the two outer edges.
-    // Subtract those now, before clipping and frame layout, instead of patching individual cards.
-    let content = if pinned { content.min_h(0.0) } else { content.h(s.ctx_content_h + HEAD_H + if sheet { 12.0 } else { 0.0 }) };
     panel.child(content)
 }
 
 /// The dock's outer slot and its 12px face inset. The raw panel remains the same real widget tree
 /// used by the float and phone; parent-relative coordinates never leak through a generic flex child.
-pub(crate) fn dock(s: &State, window_width: f32) -> El {
+pub(crate) fn dock(s: &State, _window_width: f32) -> El {
     let width = crate::code_ui::pane_width_kind("context");
-    let height = (rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0) - crate::ui::HEADER_H - crate::ui::TAB_H).max(160.0);
+    let available = rune::memo::layout_with("root", |r| r[3]).unwrap_or(800.0);
     el()
         .key("context-dock-slot")
-        // The measured width belongs to the rounded face, as on the web. Only the shared
-        // 12px gutter is additional, keeping the transcript outside the frame's shadow.
-        // Rune lays the outer row's content width back subtracting the face's offset.
-        // Reserve both 12px margins so the card itself stays the web's border-box width.
+        // The width and both 12px boundaries stay still while the face glides.
         .w(width + 24.0)
-        .h(height)
-        // Rune's explicit width sizes its content box, unlike the web's border-box rule.
-        // Offset the face in its measured, un-padded slot so its caps remain its actual size.
-        .child(panel_at(s, window_width, false).offset(12.0, 12.0))
+        .h_full()
+        // The stationary host itself never arrives or fades: only the real face carries the pane motion.
+        .transition(Transition::offset(16.0, 0.0).combined(Transition::opacity()))
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .transition_opacity_motion(theme::SPRING_ANIM, theme::LEAVE)
+        .child(crate::code_ui::resizer(&s.theme, "context").offset(6.0, 12.0))
+        .child(panel_at(s, available, false).offset(12.0, 12.0))
 }
 
 
@@ -430,7 +417,7 @@ pub fn sheet(s: &State, width: f32) -> El {
         .w(width)
         .h_full()
         .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
-        .on_press(|s: &mut State| s.open_context())
+        .on_press(|s: &mut State| { s.ctx_sheet = false; })
         // Match the web phone's content-height, bottom-anchored 14px sheet, not a full-window dialog.
         .child(panel_at(s, width, true).offset(0.0, s.ctx_motion.position()).offset_motion(rune::Anim::INSTANT).absolute(0.0, (rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0) - height).max(0.0)).on_press(|_s: &mut State| {}))
 }
@@ -666,7 +653,7 @@ fn chapters_card(s: &State, chapters: &[Chapter], sheet: bool) -> El {
             .focusable(true)
             .label(format!("Chapter {}: {label}{mark}", c.ordinal))
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                if sheet { s.open_context(); }
+                if sheet { s.ctx_sheet = false; }
                 tx.scroll_key_to(format!("turn-{target}"), 0.0);
             })
             .hover(t.hover());
@@ -930,6 +917,11 @@ fn usage_card(s: &State) -> El {
     card(s, "usage", "memory", "Context and usage", None, (data.percent() >= awui_view::context_tone::CONTEXT_WARN_PERCENT).then_some(t.warn), rows)
 }
 
+
+fn jump_row_height(s: &State, chapters: &[Chapter]) -> f32 {
+    let _ = (s, chapters);
+    if crate::ui::narrow() { 61.0 } else { 45.0 }
+}
 
 /// A fixed row of ordinary navigation actions. They reveal real groups and focus their disclosures,
 /// never tabs, and never answer a request. Counts stay inside the 32px targets.

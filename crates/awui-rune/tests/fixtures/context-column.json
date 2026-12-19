@@ -1,0 +1,333 @@
+{
+  "chatId": "9f103890-8dea-4538-a54b-eb236d44f55b",
+  "harnessId": "fake",
+  "sessionId": "fake:c4e2e269-97e0-4e1e-a19f-19dca52cbc1e",
+  "workspace": {
+    "id": "E55Xi_md7n3rSgQhKIMdhb",
+    "path": "/tmp/awui-e2e-1DLZm6/workspaces/alpha",
+    "name": "alpha"
+  },
+  "title": "subagents orphanshell",
+  "status": "running",
+  "runStartedAt": 1797718101409,
+  "items": [
+    {
+      "kind": "user",
+      "id": "u1",
+      "text": "subagents orphanshell",
+      "at": 1797718097315
+    },
+    {
+      "kind": "tool",
+      "id": "t:148ad5da-6abe-459e-889d-8a00e861242c",
+      "name": "subagent",
+      "args": "{\n  \"tasks\": [\n    {\n      \"agent\": \"scout\",\n      \"task\": \"Find where the server starts listening.\\n\\nReport the file and line.\"\n    },\n    {\n      \"agent\": \"worker\",\n      \"task\": \"Summarize the startup path in two sentences.\"\n    }\n  ]\n}",
+      "status": "done",
+      "output": "`src/server.ts:13` calls `listen(port, host)`.\n\nThe server reads its config, then listens on the configured host and port.",
+      "truncated": false,
+      "category": "agent",
+      "summary": "tasks: [{\"agent\":\"scout\",\"task\":\"Find where the server starts listening.\\n\\nReport the file and line.\"}, {\"agent\":\"worker\",\"task\":\"Summarize the startup path in",
+      "paths": [],
+      "subagents": {
+        "mode": "parallel",
+        "runs": [
+          {
+            "id": "0",
+            "agent": "scout",
+            "task": "Find where the server starts listening.\n\nReport the file and line.",
+            "status": "done",
+            "model": "fake/echo",
+            "toolCount": 1,
+            "tokens": 2340,
+            "cost": 0.0012,
+            "durationMs": 1200,
+            "output": "`src/server.ts:13` calls `listen(port, host)`.",
+            "transcript": true
+          },
+          {
+            "id": "1",
+            "agent": "worker",
+            "task": "Summarize the startup path in two sentences.",
+            "status": "done",
+            "model": "fake/echo",
+            "toolCount": 1,
+            "tokens": 2340,
+            "cost": 0.0012,
+            "durationMs": 0,
+            "output": "The server reads its config, then listens on the configured host and port.",
+            "transcript": true
+          }
+        ]
+      },
+      "at": 1797718097317,
+      "toolKind": "agent",
+      "endedAt": 1797718098102
+    },
+    {
+      "kind": "tool",
+      "id": "t:47d1799d-2299-43e2-adb8-b9420e73122f",
+      "name": "bash",
+      "args": "{\n  \"command\": \"sleep 30\",\n  \"i\": \"Sleeping\"\n}",
+      "status": "done",
+      "output": "Backgrounded as job bg_1",
+      "truncated": false,
+      "category": "command",
+      "summary": "sleep 30",
+      "paths": [],
+      "at": 1797718098104,
+      "toolKind": "command",
+      "endedAt": 1797718098225,
+      "jobs": [
+        {
+          "id": "bg_1",
+          "kind": "shell",
+          "status": "running",
+          "label": "sleep 30",
+          "title": "Sleeping",
+          "startedAt": 1797718098104
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "a2",
+      "text": "Echo: subagents orphanshell\n\n- line 1 with **markdown**",
+      "thinking": "Considering: Echo: subagents orphanshell",
+      "streaming": false,
+      "at": 1797718098258,
+      "model": "fake/echo",
+      "endedAt": 1797718098899
+    },
+    {
+      "kind": "user",
+      "id": "u3",
+      "text": "second prompt",
+      "at": 1797718099935
+    },
+    {
+      "kind": "assistant",
+      "id": "a4",
+      "text": "Echo: second prompt\n\n- line 1 with **markdown**",
+      "thinking": "Considering: Echo: second prompt",
+      "streaming": false,
+      "at": 1797718099966,
+      "model": "fake/echo",
+      "endedAt": 1797718100513
+    },
+    {
+      "kind": "user",
+      "id": "u5",
+      "text": "third prompt",
+      "at": 1797718100672
+    },
+    {
+      "kind": "assistant",
+      "id": "a6",
+      "text": "Echo: third prompt\n\n- line 1 with **markdown**",
+      "thinking": "Considering: Echo: third prompt",
+      "streaming": false,
+      "at": 1797718100702,
+      "model": "fake/echo",
+      "endedAt": 1797718101249
+    },
+    {
+      "kind": "user",
+      "id": "u7",
+      "text": "ask",
+      "at": 1797718101409
+    },
+    {
+      "kind": "request",
+      "id": "r:a5952374-c7bd-454b-b746-5f5d8ea11756",
+      "request": {
+        "id": "a5952374-c7bd-454b-b746-5f5d8ea11756",
+        "kind": "confirm",
+        "title": "Allow tool: read",
+        "message": "The fake agent wants to read README.md",
+        "createdAt": 1797718101409
+      }
+    }
+  ],
+  "queue": {
+    "steering": [],
+    "followUp": []
+  },
+  "pending": [
+    {
+      "id": "a5952374-c7bd-454b-b746-5f5d8ea11756",
+      "kind": "confirm",
+      "title": "Allow tool: read",
+      "message": "The fake agent wants to read README.md",
+      "createdAt": 1797718101409
+    }
+  ],
+  "config": {
+    "model": "fake/echo",
+    "thinkingLevel": "low",
+    "models": [
+      {
+        "key": "fake/echo",
+        "provider": "fake",
+        "id": "echo",
+        "name": "Fake Echo",
+        "reasoning": true,
+        "vision": true,
+        "levels": [
+          "low",
+          "high"
+        ]
+      },
+      {
+        "key": "fake/slow",
+        "provider": "fake",
+        "id": "slow",
+        "name": "Fake Slow",
+        "reasoning": false
+      },
+      {
+        "key": "acme/gpt-5.5",
+        "provider": "acme",
+        "id": "gpt-5.5",
+        "name": "GPT-5.5",
+        "reasoning": true,
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      {
+        "key": "acme/gpt-5.5-mini",
+        "provider": "acme",
+        "id": "gpt-5.5-mini",
+        "name": "GPT-5.5 Mini"
+      },
+      {
+        "key": "zeta/glm-5.3-flash",
+        "provider": "zeta",
+        "id": "glm-5.3-flash",
+        "name": "GLM-5.3-Flash",
+        "reasoning": true,
+        "vision": false,
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      }
+    ],
+    "thinkingLevels": [
+      "off",
+      "low",
+      "high"
+    ],
+    "permissionMode": "default",
+    "permissionModes": [
+      {
+        "id": "default",
+        "label": "Ask first",
+        "description": "Asks before edits and commands",
+        "isDefault": true
+      },
+      {
+        "id": "acceptEdits",
+        "label": "Accept edits",
+        "description": "Edits files without asking; asks before commands"
+      },
+      {
+        "id": "bypass",
+        "label": "Bypass",
+        "description": "Runs everything without asking",
+        "caution": true
+      }
+    ]
+  },
+  "capabilities": {
+    "supportsSteer": true,
+    "supportsFollowUp": true,
+    "supportsThinkingLevel": true,
+    "supportsCompact": true,
+    "supportsExtensions": true,
+    "supportsInteractiveRequests": true,
+    "supportsRename": true,
+    "supportsModelSelection": true,
+    "supportsFork": true,
+    "supportsBranches": true,
+    "supportsHandoff": true,
+    "supportsRewind": true,
+    "supportsHtmlRender": true,
+    "supportsQueueEdit": true,
+    "supportsPermissionMode": true,
+    "supportsReadOnlyOpen": true,
+    "supportsResumeCommand": true,
+    "readOnlyHarness": false,
+    "supportsAccountSelection": false,
+    "jobsSurviveRestart": false,
+    "supportsProjectFolders": true,
+    "webOnly": false
+  },
+  "extensionStatus": {},
+  "context": {
+    "tokens": 15200,
+    "window": 100000,
+    "percent": 15.2,
+    "categories": [
+      {
+        "id": "system",
+        "label": "System prompt",
+        "tokens": 1500
+      },
+      {
+        "id": "tools",
+        "label": "Tool definitions",
+        "tokens": 5200
+      },
+      {
+        "id": "messages",
+        "label": "Messages",
+        "tokens": 8500
+      }
+    ]
+  },
+  "usage": {
+    "turns": 3,
+    "steps": 5,
+    "input": 6000,
+    "cachedInput": 3600,
+    "cacheWrite": 0,
+    "output": 200,
+    "cost": null,
+    "llmMs": 1834,
+    "ttftMs": 32,
+    "tokensPerSecond": 22
+  },
+  "todos": [],
+  "checkpoints": [],
+  "chain": [],
+  "chainPaused": null,
+  "continueAt": null,
+  "viewers": 1,
+  "contextHistory": [
+    {
+      "percent": 6.7,
+      "tokens": 6700
+    },
+    {
+      "percent": 11.799999999999999,
+      "tokens": 11800
+    },
+    {
+      "percent": 13.5,
+      "tokens": 13500
+    },
+    {
+      "percent": 15.2,
+      "tokens": 15200
+    }
+  ],
+  "generation": 1,
+  "lastEventId": 98,
+  "limitedAccounts": []
+}

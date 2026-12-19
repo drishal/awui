@@ -606,16 +606,12 @@ struct State {
     /// The Active work card, opened only explicitly (`context_ui`).
     ctx_motion: gesture_motion::Motion,
     ctx_open: bool,
-    /// An opt-in full-height dock. Work keeps its live frame and suspends this pin while it is open.
-    ctx_pinned: bool,
-    /// A transient peek explicitly opened over work, distinct from a pin merely suspended there.
-    ctx_peek: bool,
-    /// The actual stack height measured in the current floating card, including its 12px scroller insets.
+    /// Whether Context, rather than a mounted work pane, transiently owns the desktop right slot.
+    ctx_selected: bool,
+    /// An explicit small-screen modal, separate from the saved desktop request.
+    ctx_sheet: bool,
+    /// The actual stack height measured independently of its clipped scroller, including its 12px insets.
     ctx_content_h: f32,
-    /// The inner work-row width at the last window layout, used to demote a pin once per narrowing.
-    ctx_pane_width: f32,
-    /// The 1180px docking media query's last answer, not the 820px phone-sheet answer.
-    ctx_dock_wide: bool,
     /// The command palette (Ctrl+K): its search, the chosen row, and whether it is up.
     palette_open: bool,
     shortcuts_open: bool,
@@ -951,6 +947,8 @@ impl State {
     }
 
     fn new() -> State {
+        let prefs = prefs::Prefs::load();
+        let context_open = prefs.flag("context.open");
         let device_light = std::env::args().any(|a| a == "--light") || prefs::Prefs::load().flag("lightTheme");
         let mut appearance = appearance_state::Appearance { text_scale: 1.0, ..Default::default() };
         let server_theme = LIVE.get().and_then(|base| base.as_ref()).and_then(|base| match awui_client::Client::new(base.as_str()).and_then(|client| client.theme()) {
@@ -995,7 +993,7 @@ impl State {
             workspace_path: String::new(),
             cold: None,
             continue_at: None,
-            prefs: prefs::Prefs::load(),
+            prefs: prefs,
             requests: Vec::new(),
             request_drafts: request_ui::Drafts::default(),
             form_rx: std::collections::HashMap::new(),
@@ -1036,12 +1034,10 @@ impl State {
             tool_open: false,
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
             ctx_motion: Default::default(),
-            ctx_open: false,
-            ctx_pinned: false,
-            ctx_peek: false,
+            ctx_open: context_open,
+            ctx_selected: true,
+            ctx_sheet: false,
             ctx_content_h: 320.0,
-            ctx_pane_width: 0.0,
-            ctx_dock_wide: true,
             palette_open: false,
             shortcuts_open: false,
             shortcuts_query: TextEdit::new(""),
@@ -1229,6 +1225,8 @@ impl State {
     }
 
     fn open_file(&mut self, path: &str, source: &str) {
+        self.ctx_selected = false;
+        self.ctx_sheet = false;
         code_ui::reset_for_file(self);
         self.file_open = Some(FileOpen::File(code_ui::FilePane::new(path, source)));
         code_ui::apply_wrap_pref(self);
@@ -1253,6 +1251,8 @@ impl State {
     }
 
     fn close_file(&mut self) {
+        if self.ctx_open { self.ctx_selected = true; }
+        self.ctx_sheet = false;
         self.term.reset();
         self.term_rx = None;
         self.term_targets_rx = None;
@@ -1265,6 +1265,8 @@ impl State {
     }
 
     fn read_file(&mut self, path: &str) {
+        self.ctx_selected = false;
+        self.ctx_sheet = false;
         self.file_request = self.file_request.wrapping_add(1);
         let seq = self.file_request;
         self.file_request_chat = self.session.as_ref().map(|session| session.chat_id.clone());
@@ -1311,6 +1313,8 @@ impl State {
 
     /// Open the GitHub pane in the work slot and read the project's status; a window with no server draws the sample.
     fn open_github(&mut self) {
+        self.ctx_selected = false;
+        self.ctx_sheet = false;
         self.file_rx = None;
         self.file_open = Some(FileOpen::Github);
         self.github_refresh();
@@ -1365,6 +1369,8 @@ impl State {
     /// Open a shell in the work slot. The PTY is created on a worker (a blocking POST), and handed back through `term_rx`.
     /// The tab strip starts with this machine's terminal; the computers a linked terminal may open on are read beside it.
     fn open_terminal(&mut self) {
+        self.ctx_selected = false;
+        self.ctx_sheet = false;
         self.file_rx = None;
         self.term.reset();
         self.file_open = Some(FileOpen::Terminal);
@@ -1425,18 +1431,24 @@ impl State {
     }
 
     fn toggle_terminal(&mut self) {
-        if matches!(self.file_open, Some(FileOpen::Terminal)) {
+        if matches!(self.file_open, Some(FileOpen::Terminal)) && !self.ctx_selected {
             self.close_file();
+            self.ctx_selected = true;
         } else {
-            self.open_terminal();
+            self.ctx_selected = false;
+            self.ctx_sheet = false;
+            if !matches!(self.file_open, Some(FileOpen::Terminal)) { self.open_terminal(); }
         }
     }
 
     fn toggle_github(&mut self) {
-        if matches!(self.file_open, Some(FileOpen::Github)) {
+        if matches!(self.file_open, Some(FileOpen::Github)) && !self.ctx_selected {
             self.close_file();
+            self.ctx_selected = true;
         } else {
-            self.open_github();
+            self.ctx_selected = false;
+            self.ctx_sheet = false;
+            if !matches!(self.file_open, Some(FileOpen::Github)) { self.open_github(); }
         }
     }
 
@@ -1915,13 +1927,21 @@ impl State {
     }
 
     fn open_context(&mut self) {
-        // A deliberate peek replaces a suspended pin without closing the work pane.
-        self.ctx_open = !self.ctx_open || header_tools::context_suspended(self);
-        self.ctx_peek = false;
-        if !self.ctx_open || self.file_open.is_some() || self.side.open { self.ctx_pinned = false; }
+        if crate::ui::window_width() < 820.0 {
+            self.ctx_sheet = true;
+            return;
+        }
+        let next = !(self.ctx_open && self.ctx_selected);
+
+        self.ctx_open = next;
+        self.prefs.set_flag("context.open", next);
+        self.ctx_selected = true;
+        self.ctx_sheet = false;
     }
 
     fn open_file_list(&mut self) {
+        self.ctx_selected = false;
+        self.ctx_sheet = false;
         self.file_rx = None;
         self.file_request_chat = None;
         self.file_request = self.file_request.wrapping_add(1);
@@ -1949,6 +1969,8 @@ impl State {
 
     /// Open the document reader beside the chat (`document-bus.ts`): a picker, or the named document.
     fn open_document(&mut self, path: Option<&str>) {
+        self.ctx_selected = false;
+        self.ctx_sheet = false;
         self.file_rx = None;
         self.file_request_chat = None;
         code_ui::reset_for_file(self);
@@ -1960,10 +1982,13 @@ impl State {
     }
 
     fn toggle_document(&mut self) {
-        if matches!(self.file_open, Some(FileOpen::Document(_))) {
+        if matches!(self.file_open, Some(FileOpen::Document(_))) && !self.ctx_selected {
             self.close_file();
+            self.ctx_selected = true;
         } else {
-            self.open_document(None);
+            self.ctx_selected = false;
+            self.ctx_sheet = false;
+            if !matches!(self.file_open, Some(FileOpen::Document(_))) { self.open_document(None); }
         }
     }
     /// The newest turn's evidence (`work-recap.ts`'s `buildComposerRecap` over the web's turns): its changed files, its
@@ -3312,6 +3337,7 @@ impl State {
     /// Restore this device's saved sidebar/pane state from the prefs file (open at start).
     fn restore_device_prefs(&mut self) {
         code_ui::restore_pane_width(&self.prefs);
+        if self.file_open.is_some() { self.ctx_selected = false; }
         self.sidebar_width = self.prefs.number("sidebarWidth").map(|width| width as f32);
         self.sidebar_collapsed = self.prefs.flag("sidebarCollapsed");
     }
@@ -4579,7 +4605,7 @@ fn scene_evidence_context(s: &mut State) {
         // Generic scene enumeration and the alignment checker do not provide evidence files.
         // Show the already-recorded ordinary float instead of refusing a proof run.
         scene_context_panel(s, false);
-        s.ctx_pinned = false;
+        s.ctx_selected = false;
         s.open_terminal();
         s.ctx_open = true;
         return;
@@ -4613,7 +4639,7 @@ fn scene_evidence_context(s: &mut State) {
         s.git_ui.chat_id = s.session.as_ref().map(|session| session.chat_id.clone()).unwrap_or_default();
     }
     s.ctx_open = true;
-    s.ctx_pinned = false;
+    s.ctx_selected = true;
     if std::env::var_os("AWUI_EVIDENCE_STATUS").is_some() { s.status_place = if std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some() { awui_api::StatusPlace::Composer } else { awui_api::StatusPlace::Panel }; }
     if std::env::args().any(|a| a == "--base16") {
         let raw = std::fs::read_to_string(dir.join("base16-theme.json")).expect("the server's actual Base16 tokens");
@@ -4651,15 +4677,13 @@ fn scene_evidence_context(s: &mut State) {
     } else {
         s.file_open = None;
     }
-    // A transient peek hides the web's rail contents without removing its 40px allocation.
-    // Do not suppress it for proof: doing so falsely widens the composer against the reference.
+    // Work and Context share the same right slot in the evidence replay.
     if std::env::var_os("AWUI_EVIDENCE_FLOAT_HOST").is_some() { s.ctx_open = false; }
     s.ctx_open = s.ctx_open && phase != "github" && !std::env::var_os("AWUI_EVIDENCE_COMPOSER").is_some();
-    s.ctx_peek = true;
+    s.ctx_selected = phase != "terminal";
     if phase == "pinned" {
         s.file_open = None;
-        s.ctx_pinned = true;
-        s.ctx_peek = false;
+        s.ctx_selected = true;
     }
     // The phone is a dedicated native sheet proof; work stays a different mode, not underneath.
     if phase == "phone" { s.file_open = None; }
@@ -4713,19 +4737,27 @@ fn close_context_details(s: &mut State) {
     s.context_details_close_focus = true;
 }
 
+/// The stills and the browser's parity proof fold this exact fake-harness snapshot. The scene
+/// adds only presentation state; it never invents lineage, work or usage absent from the server.
 fn scene_context_panel(s: &mut State, light: bool) {
-    let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/subagents.json"));
-    // One enriched record carries everything the panel derives (poll re-folds the session value):
-    // the lineage, a waiting request, and a context report whose child session carries usage.
-    let mut value: serde_json::Value = serde_json::from_str(record).expect("fixture JSON");
-    value["lineage"] = serde_json::json!({"kind": "delegate", "taskId": "t1", "parentChatId": "parent-1", "parentTitle": "Fix the queue", "depth": 2});
-    value["pending"] = serde_json::json!([{"id":"r1","kind":"confirm","title":"Allow tool: read","message":"The fake agent wants to read README.md"}]);
-    value["context"] = serde_json::json!({"window":200000,"tokens":122000,"percent":61});
-    value["delegated"] = serde_json::json!([{"id":"t1","parentChatId":"parent-1","childChatId":"child-1","title":"scout the repo","harnessId":"omp","state":"result_available","outcome":"done","result":{"finalText":"ok","error":null,"usage":{"turns":1,"steps":2,"input":12000,"cachedInput":3000,"cacheWrite":0,"output":5000,"cost":null,"llmMs":null,"ttftMs":null,"tokensPerSecond":null}}}]);
-    s.load_record(&value.to_string());
-    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "kid-1", value));
-    s.prefs.set_value("context.folds", serde_json::json!({"agents": true}));
-    s.ctx_open = true;
+    let state = std::env::args().find_map(|arg| arg.strip_prefix("--context-state=").map(str::to_string)).unwrap_or_else(|| "short".into());
+    let window = std::env::args().find_map(|arg| arg.strip_prefix("--size=").and_then(|size| size.split_once('x')).and_then(|(w, _)| w.parse::<f32>().ok()));
+    s.prefs = prefs::Prefs::memory();
+    let folds: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::from([
+        ("chapters".into(), true),
+        ("agents".into(), state != "short"),
+        ("jobs".into(), state != "short"),
+        ("questions".into(), state != "short"),
+        ("memory".into(), state != "short"),
+    ]);
+    s.prefs.set_value("context.folds", serde_json::to_value(&folds).unwrap());
+    s.session = Some(session::Session::recorded("http://127.0.0.1:1", "context-column", serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/context-column.json"))).unwrap()));
+    s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/context-column.json")));
+    s.ctx_cards = folds;
+    s.ctx_init = true;
+    s.ctx_open = state != "closed";
+    s.ctx_sheet = state == "phone" || (state == "short" && window.is_some_and(|width| width < 820.0));
+    if state == "resized" { s.prefs.set_value("paneWidths", serde_json::json!({"context": 272})); code_ui::restore_pane_width(&s.prefs); }
     s.settings.light = light;
     s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
     s.kit = kit_for(&s.theme);
@@ -7085,8 +7117,8 @@ fn main() {
             ("context-header-light", |s| { scene_context_panel(s, true); s.ctx_open = false; }),
             ("context-header", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
-            ("context-float-work", |s| { scene_context_panel(s, false); s.open_terminal(); s.ctx_open = true; }),
-            ("context-pinned", |s| { scene_context_panel(s, false); s.ctx_open = true; s.ctx_pinned = true; }),
+            ("context-float-work", |s| { scene_context_panel(s, false); s.open_terminal(); s.ctx_selected = false; }),
+            ("context-pinned", |s| { scene_context_panel(s, false); s.ctx_open = true; s.ctx_selected = true; }),
             ("context-float-base16", |s| { scene_context_panel(s, false); s.ctx_open = true; base16_ocean(s); }),
             ("context-float-base16-light", |s| { scene_context_panel(s, false); s.ctx_open = true; base16_ocean(s); s.theme = theme::Theme::light(); }),
             ("context-pi-codemode", |s| {
