@@ -352,7 +352,8 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
     expect(middle.width).toBeGreaterThan(early.width);
     await touch("touchMove", 0.7);
     const ready = pending.getByRole("button", { name: "Pin", exact: true });
-    await expect(ready).toContainText("Release to Pin");
+    await expect(ready).toHaveAttribute("data-ready", "true");
+    await expect(ready).toHaveText("Pin");
     const threshold = await ready.locator("svg").evaluate((el) => ({ opacity: Number(getComputedStyle(el).opacity), width: el.getBoundingClientRect().width }));
     expect(threshold.opacity).toBe(1);
     expect(threshold.width).toBeCloseTo(16, 1);
@@ -376,9 +377,9 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
       await expect(pin).toBeVisible();
       const before = await pin.locator("svg").evaluate((el) => ({ opacity: Number(getComputedStyle(el).opacity), width: el.getBoundingClientRect().width }));
       expect(before).toEqual({ opacity: 1, width: 16 });
-      await expect(pin).not.toContainText("Release to");
+      await expect(pin).not.toHaveAttribute("data-ready", "true");
       await touch("touchMove", 0.7);
-      await expect(pin).toContainText("Release to Pin");
+      await expect(pin).toHaveAttribute("data-ready", "true");
       await touch("touchEnd");
       await expect(page.getByTestId("toast")).toContainText(`Pinned “${title}”`);
     });
