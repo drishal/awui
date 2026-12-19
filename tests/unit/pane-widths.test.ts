@@ -88,8 +88,8 @@ describe("pane widths", () => {
     expect(layoutPanes({ viewportWidth: 390, availableWidth: 390, mainMinimum: MAIN_MIN, panes: [] }).main).toBe(390);
   });
 
-  it("clamps the context dock and the float differently: full-height dock, natural-height float", () => {
-    expect(clampDockWidths({ availableWidth: 1000, mainWidth: 360, contextWidth: 560, panes: [{ kind: "terminal", width: 320, minimum: 320 }] })).toEqual({ context: 284, terminal: 320 });
+  it("clamps the Context face against the actual main and its two boundary gaps", () => {
+    expect(clampDockWidths({ availableWidth: 1000, mainWidth: 360, contextWidth: 560, panes: [{ kind: "terminal", width: 320, minimum: 320 }] })).toEqual({ context: 296, terminal: 320 });
     expect(clampDockWidths({ availableWidth: 1040, mainWidth: 360, contextWidth: 280, panes: [] })).toEqual({ context: 280, terminal: 0 });
   });
 

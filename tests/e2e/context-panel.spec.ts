@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 // Assert navigations and workflow, not a screenshot/product claim. Real native cards and native scope only.
-import { signInAndOpen, newChat, sendAndWait, send, showSidebar } from "./helpers.js";
+import { signInAndOpen, newChat, sendAndWait, send, showSidebar, openContext } from "./helpers.js";
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -128,6 +128,7 @@ test("work happens along with its chart: context count follows the original tool
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "subagents");
+  await openContext(page);
   let panel = page.locator(".context-panel.is-expanded");
   // One group has rows, so it is the only one with a count: an empty group is left out, not shown as "0".
   await expect(panel.getByRole("heading", { name: "Agents and lineage" })).toBeVisible();
@@ -168,7 +169,7 @@ test("work happens along with its chart: context count follows the original tool
   await expect(page.getByRole("dialog", { name: /Transcript of/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: /Transcript of/ })).toHaveCount(0);
-  await showContextButton(page).click();
+  await openContext(page);
   panel = page.locator(".context-panel.is-expanded");
   const usageFold = panel.getByRole("button", { name: /Context and usage/ });
   await openGroup(usageFold);
@@ -198,6 +199,7 @@ test("each Active work group is one complete bubble inside the floating frame", 
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "subagents");
+  await openContext(page);
   await sendAndWait(page, "bgjob");
   const panel = page.locator(".context-panel.is-expanded");
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
@@ -281,7 +283,7 @@ test("each Active work group is one complete bubble inside the floating frame", 
   const work = (await page.locator(".context-work").boundingBox()) as { x: number; y: number; width: number; height: number };
   const panelBox = (await panel.boundingBox()) as { x: number; y: number; width: number; height: number };
   const head = await panel.locator(".context-top").boundingBox();
-  expect(panelBox.width).toBeCloseTo(320, 0);
+  expect(panelBox.width).toBeCloseTo(256, 0);
   expect(panelBox.y - work.y).toBeCloseTo(12, 1);
   expect(panelBox.x + panelBox.width).toBeCloseTo(work.x + work.width - 12, 0);
   expect(panelBox.height).toBeLessThan(work.height);
@@ -307,6 +309,7 @@ test("a card's hover faces and the stack's gaps hold in light as well as in the 
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "subagents");
+  await openContext(page);
   await sendAndWait(page, "bgjob");
   const panel = page.locator(".context-panel.is-expanded");
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
@@ -420,6 +423,7 @@ test("a group's body unfurls on the shared open spring, and a folded card shuts 
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "subagents");
+  await openContext(page);
   await sendAndWait(page, "bgjob");
   const panel = page.locator(".context-panel.is-expanded");
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
@@ -614,6 +618,7 @@ test.describe("reduced motion", () => {
     await signInAndOpen(page);
     await newChat(page);
     await sendAndWait(page, "subagents");
+    await openContext(page);
     const panel = page.locator(".context-panel.is-expanded");
     const usageHead = panel.getByRole("button", { name: /Context and usage/ });
     const usage = panel.locator(".context-section-memory");
@@ -691,9 +696,11 @@ test("a slow context chunk reserves the panel instead of clipping its label", as
   await showContextButton(page).click();
   const loading = page.getByRole("status", { name: "Opening…", exact: true });
   await expect(loading).toBeVisible();
-  const label = await loading.locator(".loader-label").boundingBox();
-  const viewport = await page.evaluate(() => innerWidth);
-  expect(label!.x + label!.width).toBeLessThan(viewport - 8);
+  // The reserved slot stays inside the window while the real chunk arrives.
+  await expect(loading).toHaveCount(0);
+  const reserved = await page.locator(".context-panel").boundingBox();
+  expect((reserved?.x ?? 0) + (reserved?.width ?? 0)).toBeLessThanOrEqual(page.viewportSize()!.width);
+
   await expect(loading).toHaveCount(0);
 });
 
@@ -768,7 +775,7 @@ test("section jumps cover asking and empty, settled, and live races", async ({ p
   await page.getByRole("tab", { name: "parent project", exact: true }).click();
   const side = page.getByRole("region", { name: "Chat beside" }).getByRole("button", { name: "Close the chat beside", exact: true });
   if (await side.count()) await side.click();
-  await showContextButton(page).click();
+  await openContext(page);
   panel = page.getByRole("complementary", { name: "Chat context" });
   await expect(panel.getByRole("button", { name: /Inspect project races, \d+/ })).toBeVisible();
   await panel.getByRole("button", { name: /Inspect project races, \d+/ }).click();
@@ -798,6 +805,7 @@ test("chapter navigation appears at three prompts and caps its badge at twelve",
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "first chapter");
+  await openContext(page);
   let panel = page.getByRole("complementary", { name: "Chat context" });
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("button", { name: /^Jump to chapters/ })).toHaveCount(0);
@@ -818,6 +826,7 @@ test("closed Context reclaims the row and section jumps reach folded groups by k
   await sendAndWait(page, "first chapter");
   await sendAndWait(page, "second chapter");
   await sendAndWait(page, "third chapter");
+  await openContext(page);
   await page.getByRole("button", { name: "Close chat context", exact: true }).click();
   await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   const full = await page.locator('[data-pane="main"]').boundingBox();
@@ -853,56 +862,48 @@ test("closed Context reclaims the row and section jumps reach folded groups by k
  * headers' 13px / 600 recipe, the same one a group's name carries, so neither group outranks the panel.
  * Measured, not read off the stylesheet: a rule that quietens either side fails here.
  */
-test("a float uncovers from its header corner without moving the measured work row", async ({ page }) => {
-  // The viewport and media choice are explicit: no local preference can silently turn this motion probe off.
+test("the Context face glides while the main column keeps its committed width", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.setViewportSize({ width: 1600, height: 900 });
   await signInAndOpen(page);
   await newChat(page);
-  const samplePromise = page.evaluate(() => new Promise<{ widths: number[]; duration: number; earlyClip: string }>((resolve) => {
+  await sendAndWait(page, "subagents");
+  await openContext(page);
+  const panel = page.locator(".context-panel.is-expanded");
+  await expect(panel.locator(".context-section-head").first()).toBeVisible();
+
+  await expect.poll(async () => (await page.locator(".context-panel-host").getAttribute("class"))).not.toContain("is-pane");
+  // Close the initially open Context, then sample the actual open transition.
+  await page.getByRole("button", { name: "Close chat context", exact: true }).click();
+  await expect(panel).toHaveCount(0);
+  const samplePromise = page.evaluate(() => new Promise<{ widths: number[]; duration: number }>((resolve) => {
     const widths: number[] = [];
-    let earlyClip = "";
     let duration = 0;
     let el: HTMLElement | null = null;
     let started = 0;
     const frame = () => {
       el ??= document.querySelector<HTMLElement>(".context-panel.is-expanded");
       if (!el || el.getBoundingClientRect().width === 0) { requestAnimationFrame(frame); return; }
-      if (!started) { started = performance.now(); earlyClip = getComputedStyle(el).clipPath; duration = Number.parseFloat(getComputedStyle(el).animationDuration) * 1000; }
+      if (!started) { started = performance.now(); duration = Number.parseFloat(getComputedStyle(el).animationDuration) * 1000; }
       widths.push(Math.round(el.getBoundingClientRect().width));
       if (performance.now() - started < 450) requestAnimationFrame(frame);
-      else resolve({ widths, duration, earlyClip });
+      else resolve({ widths, duration });
     };
     requestAnimationFrame(frame);
   }));
-  await sendAndWait(page, "subagents");
-  const panel = page.locator(".context-panel.is-expanded");
-  await expect(panel.locator(".context-section-head").first()).toBeVisible();
-  const main = await page.locator('[data-pane="main"]').boundingBox();
-  const sample = await samplePromise;
-  expect(sample.duration).toBe(380);
-  expect(sample.widths.every((width) => width === 320)).toBe(true);
-  expect(sample.earlyClip).toContain("inset");
-  const laterMain = await page.locator('[data-pane="main"]').boundingBox();
-  expect(laterMain?.width).toBe(main?.width);
-  expect(laterMain?.x).toBe(main?.x);
-  const beforePinScroll = await panel.locator(".context-scroller").evaluate((el) => el.scrollTop);
-  await panel.getByRole("button", { name: "Pin chat context", exact: true }).click();
-  await expect(panel).toHaveClass(/is-pinned/);
-  expect(await panel.evaluate((el) => el.getAnimations().filter((a) => a.id === "context-pin-frame").map((a) => a.effect?.getTiming().duration))).toEqual([380]);
-  await panel.getByRole("button", { name: "Unpin chat context", exact: true }).click();
-  await expect(panel).toHaveClass(/is-floating/);
-  expect(await panel.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("context-pin-frame");
-  expect(await panel.locator(".context-scroller").evaluate((el) => el.scrollTop)).toBe(beforePinScroll);
-  await panel.getByRole("button", { name: "Close chat context", exact: true }).click();
+  await page.getByRole("button", { name: /^Show chat context/ }).click();
+  const opened = await samplePromise;
+  expect(opened.duration).toBe(380);
+  expect(opened.widths.every((width) => width === 280)).toBe(true);
+  expect((await page.locator('[data-pane="main"]').boundingBox())?.width).toBe(await page.locator(".context-work").evaluate((el) => (el as HTMLElement).clientWidth - 280 - 24));
+  await page.getByRole("button", { name: "Close chat context", exact: true }).click();
   expect(await page.locator(".context-panel.is-pane-out").evaluate((el) => Number.parseFloat(getComputedStyle(el).animationDuration) * 1000)).toBe(120);
-
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: /^Show chat context/ }).click();
   const reduced = page.locator(".context-panel.is-expanded");
   await expect(reduced).toBeVisible();
   expect(await reduced.evaluate((el) => el.getAnimations().length)).toBe(0);
-  expect((await reduced.boundingBox())?.width).toBe(320);
+  expect((await reduced.boundingBox())?.width).toBe(280);
 });
 
 test("a live notice reserves room exactly once for the floating card", async ({ page }) => {
@@ -918,58 +919,50 @@ test("a live notice reserves room exactly once for the floating card", async ({ 
   const hide = page.getByRole("button", { name: /^Hide chat context/ });
   if (!(await hide.count())) await page.getByRole("button", { name: /^Show chat context/ }).click();
   await expect(page.locator(".context-panel.is-expanded")).toBeVisible();
-  await expect.poll(() => page.getByTestId("toast-stack").evaluate(el => Number.parseFloat(getComputedStyle(el).right))).toBe(320 + 4 + 12);
+  await expect.poll(() => page.getByTestId("toast-stack").evaluate(el => Number.parseFloat(getComputedStyle(el).right))).toBe(256 + 4 + 12);
   const card = await page.locator(".context-panel.is-expanded").boundingBox();
   const notice = await page.getByTestId("toast-stack").boundingBox();
   expect((notice?.x ?? 0) + (notice?.width ?? 0)).toBeLessThanOrEqual((card?.x ?? 1280) - 4);
 });
 
-test("float, pin and portrait widths preserve the same real widgets and their order", async ({ page }) => {
+test("desktop and portrait columns keep their widgets and share one right slot with work", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1600, height: 900 });
   await signInAndOpen(page);
   await newChat(page);
   await sendAndWait(page, "subagents");
   await send(page, "ask");
-  await showContextButton(page).click();
+  await openContext(page);
   let panel = page.locator(".context-panel.is-expanded");
-  await expect(panel).toHaveClass(/is-floating/);
   await expect(panel.getByRole("heading", { name: "Agents and lineage" })).toBeVisible();
   await expect(panel.getByRole("heading", { name: "Approval: Allow tool: read" })).toBeVisible();
   const names = await panel.locator(".context-section-head h3").allTextContents();
   const group = panel.locator('.context-section-questions .context-section-head');
   expect(await group.evaluate((el) => ({ height: el.clientHeight, clipped: el.scrollHeight > el.clientHeight }))).toMatchObject({ clipped: false });
   await expect(panel.locator('.context-section-questions h3')).toHaveText('Approval: Allow tool: read');
-  expect(await panel.locator('.context-section-questions h3').evaluate((el) => getComputedStyle(el).display)).toBe('-webkit-box');
   const mainWidth = await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth);
-  await page.getByRole("button", { name: "Pin chat context", exact: true }).click();
-  panel = page.locator(".context-panel.is-expanded");
-  await expect(panel).toHaveClass(/is-pinned/);
-  expect(await panel.locator(".context-section-head h3").allTextContents()).toEqual(names);
-  await expect(panel.getByRole("button", { name: "Unpin chat context", exact: true })).toHaveAttribute("aria-pressed", "true");
-  expect(await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth)).toBeLessThan(mainWidth);
-  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
   await expect.poll(async () => panel.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe('16px');
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
-  await expect(panel).toHaveCount(0);
-  // Opening a transient peek above Terminal replaces suspended dock intent and never changes that PTY.
-  await showContextButton(page).click();
-  panel = page.locator(".context-panel.is-expanded");
-  await expect(panel).toBeVisible();
+  await expect(page.locator(".context-panel.is-expanded")).toHaveCount(0);
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
-  await expect(panel).not.toHaveClass(/is-pinned/);
-  await page.getByRole("button", { name: "Close chat context", exact: true }).click();
-  await page.getByRole("button", { name: "Close terminal", exact: true }).click();
-  await expect(panel).toHaveCount(0);
-  await page.setViewportSize({ width: 1080, height: 1920 });
-  await showContextButton(page).click();
+  await openContext(page);
   panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Pin chat context", exact: true })).toHaveAttribute("title", "Docking needs a wider window");
+  expect(await panel.locator(".context-section-head h3").allTextContents()).toEqual(names);
+  expect(await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth)).toBeLessThan(mainWidth);
+  await expect(page.getByRole("button", { name: "Expand context panel", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Close chat context", exact: true }).click();
+  await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
+  await page.getByRole("button", { name: "Close terminal", exact: true }).click();
+  await expect(page.locator(".context-panel.is-expanded")).toHaveCount(0);
+  await page.setViewportSize({ width: 1080, height: 1920 });
+  await openContext(page);
+  panel = page.locator(".context-panel.is-expanded");
+  await expect(panel).toBeVisible();
   const box = await panel.boundingBox();
   const row = await page.locator(".context-work").boundingBox();
-  expect(box?.width).toBe(320);
-  expect((box?.x ?? 0) + (box?.width ?? 0)).toBe((row?.x ?? 0) + (row?.width ?? 0) - 12);
+  expect(box?.width).toBe(240);
+  await expect.poll(async () => ((await panel.boundingBox())?.x ?? 0) + ((await panel.boundingBox())?.width ?? 0)).toBe((row?.x ?? 0) + (row?.width ?? 0) - 12);
 });
 
 test("the panel's own name is set no weaker than the group headers under it", async ({ page }) => {

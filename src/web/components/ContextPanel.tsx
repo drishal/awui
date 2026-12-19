@@ -10,7 +10,7 @@ import type { ChatSnapshot, DelegatedTaskView, RaceSummary, ReviewThread, Second
 import { api, errorText } from "../api.js";
 import { save, load } from "../storage.js";
 import { motionOff } from "../morph.js";
-import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSidebar, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
+import { IconAgents, IconChat, IconChevronRight, IconEdit, IconFlask, IconFork, IconMenu, IconSpark, IconSplit, IconStop, IconTerminal, IconTool, IconWarning } from "../icons.js";
 import { chapters, type ChapterMark } from "../chapters.js";
 import { MIN_PROMPTS } from "../turn-spy.js";
 import { buildTurns } from "../turns.js";
@@ -46,13 +46,6 @@ export interface ContextRailProps extends ContextActions {
   mode?: "inline" | "sheet";
   expanded?: boolean;
   onClose: () => void;
-  /** The frame around the same real cards. Pin owns layout, while `presentation` changes only the container. */
-  pinned?: boolean;
-  onPin?: () => void;
-  /** Float (default) or pinned: same cards, scroller and fold model, only the frame's geometry. */
-  presentation?: "floating" | "pinned";
-  pinAvailable?: boolean;
-  pinReason?: string;
   /** The pane's arrival or exit class when its header button opens or shuts it (App's usePane); the inline panel only. */
   motion?: string;
   /** The handle on the expanded detail's inner edge (App's PaneResizer). */
@@ -81,33 +74,9 @@ function ChapterMarkView({ mark }: { mark: ChapterMark }) {
   );
 }
 
-export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents, pinned = false, presentation = "floating", onPin, pinAvailable = true, pinReason: pinDisabledReason }: Props) {
+export function ContextPanel({ chat, motion = "", resizer = null, expanded = true, activeChapterId = null, onChapter, mode, onClose, onOpenChat, onSide, onCancelTask, onReview, onRace, onOpinion, onUsage, onQuestions, onSubagents }: Props) {
   // Activity changes groups and badges, not whether the surface covers the work beside it.
   const panelRef = useRef<HTMLElement | null>(null);
-  const pinTransition = useRef<{ rect: DOMRect; scrollTop: number } | null>(null);
-  // Both pin directions keep one keyed content tree. Only this outer face clips between its two
-  // measured presentations; text and its scroll position never scale or remount.
-  useLayoutEffect(() => {
-    const switchTo = pinTransition.current;
-    const panel = panelRef.current;
-    const scroller = scrollerRef.current;
-    if (switchTo && scroller) scroller.scrollTop = switchTo.scrollTop;
-    if (panel && switchTo && presentation === (pinned ? "pinned" : "floating")) {
-      const before = switchTo.rect;
-      const after = panel.getBoundingClientRect();
-      const dx = before.x - after.x;
-      const dy = before.y - after.y;
-      const total = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dur-spring")) * 1000;
-      if (!motionOff() && (dx !== 0 || dy !== 0 || before.width !== after.width || before.height !== after.height)) {
-        panel.animate([
-          { clipPath: `inset(0 ${Math.max(0, before.width - after.width)}px ${Math.max(0, before.height - after.height)}px 0 round 16px)`, transform: `translate(${dx}px, ${dy}px)`, opacity: 1 },
-          { clipPath: "inset(0 round 16px)", transform: "translate(0, 0)", opacity: 1 },
-        ], { id: "context-pin-frame", duration: total, easing: getComputedStyle(document.documentElement).getPropertyValue("--spring") });
-      }
-    }
-    pinTransition.current = null;
-  }, [pinned, presentation]);
-  // Groups that have been there while this panel was mounted; a new one may open for live work,
   // but a person's later fold of it stays put. An explicit saved fold has the same precedence.
   const seenGroups = useRef<Partial<OpenState>>({});
   const savedFolds = useRef<Partial<OpenState>>(validatedFolds(load<Partial<OpenState>>("context.folds", {})));
@@ -269,7 +238,7 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   useEffect(() => {
     if (!activeChapterId || !detail || !open.chapters) return;
     scrollerRef.current?.querySelector<HTMLElement>(`[data-chapter="${CSS.escape(activeChapterId)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeChapterId, detail, open.chapters, presentation]);
+  }, [activeChapterId, detail, open.chapters]);
   const error = noteError ?? reviewError;
 
   const cards = (
@@ -397,17 +366,13 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
   const closeDetail = () => { onClose(); };
   return <aside
     ref={panelRef}
-    className={`context-panel is-expanded${pinned ? " is-pinned" : " is-floating"}${motion}`}
+    className={`context-panel is-expanded${motion}`}
     aria-label="Chat context"
     id={detail ? "chat-context-panel" : undefined}
   >
     {detail ? resizer : null}
     <div className="context-top">
       <h2 className="context-eyebrow">Active work</h2>
-      {onPin ? <button type="button" className={`icon-btn context-head-dock${pinned ? " is-on" : ""}`} aria-label={pinned ? "Unpin chat context" : "Pin chat context"} aria-pressed={pinned} disabled={!pinAvailable} aria-description={!pinAvailable ? pinDisabledReason : undefined} title={pinDisabledReason} onClick={() => {
-        pinTransition.current = panelRef.current === null ? null : { rect: panelRef.current.getBoundingClientRect(), scrollTop: scrollerRef.current?.scrollTop ?? 0 };
-        onPin();
-      }}><IconSidebar size={16} className="icon-flip-x" /></button> : null}
       <button type="button" className="icon-btn" aria-label="Close chat context" onClick={closeDetail}><IconStop size={16} /></button>
     </div>
     <nav className="context-jumps" aria-label="Jump to section">
