@@ -654,7 +654,7 @@ test("phone role selection applies before closing and keeps errors in the owning
     expect(attemptedActive.bg).not.toBe("rgba(0, 0, 0, 0)");
     await pane.getByRole("listbox", { name: "Primary agent" }).press("Escape");
     // Escape routes through the role's Back handler too; it may not merely hide behind a 120 ms leave timer.
-    await expect(pane.locator(".config-agent-pane.is-returning")).toHaveCount(0);
+    await expect(pane.locator(".config-preview")).toHaveCount(0);
     await expect(pane).toBeVisible();
     await expect(pane.getByRole("button", { name: "Close", exact: true })).toHaveAttribute("title", "Close when saving finishes");
     const emphasis = async (name: "Build" | "Plan" | "orchestrator") => pane.getByRole("option", { name, exact: true }).evaluate(el => ({
@@ -687,66 +687,9 @@ test("phone role selection applies before closing and keeps errors in the owning
     await expect(pane.getByRole("option", { name: "orchestrator", exact: true })).toHaveAttribute("aria-selected", "false");
     await expect(page.getByText("Fixture role save failed", { exact: true })).toHaveCount(1);
     await pane.getByRole("button", { name: "Back to chat settings" }).click();
-    await expect(pane).toBeVisible();
-    const snapshot = page.locator(".config-agent-pane.is-returning");
-    await expect.poll(() => snapshot.evaluate(root => root.getAnimations().some(run => run.id === "morph:pane")), { intervals: [16] }).toBe(true);
-    await expect.poll(() => snapshot.evaluate(root => root.closest("dialog")!.querySelector(".dialog-body")!.getAnimations().some(run => run.id === "morph:pane-size")), { intervals: [16] }).toBe(true);
-    const reverse = await snapshot.evaluate(root => {
-      const dialog = root.closest("dialog")!;
-      const body = dialog.querySelector<HTMLElement>(".dialog-body")!;
-      const leave = root.getAnimations().find(a => a.id === "morph:pane");
-      const size = body.getAnimations().find(a => a.id === "morph:pane-size");
-      if (!leave || !size) throw new Error("Expected the actual outgoing pane and subsequent sizing movement");
-      // Make the paused timeline deterministic before reading its start height.
-      // Unpaused native motion is separately sampled throughout the full sequence.
-      size.pause(); size.currentTime = 0;
-      const before = body.getBoundingClientRect().height;
-      size.currentTime = 40;
-      const keyframes = (size.effect as KeyframeEffect | null)?.getKeyframes() ?? [];
-      const from = Number.parseFloat(String(keyframes[0]?.height));
-      const target = Number.parseFloat(String(keyframes[1]?.height));
-      const panel = dialog.getBoundingClientRect();
-      const rows = root.querySelectorAll<HTMLElement>("[role=option]");
-      return {
-        at: size.currentTime, outgoingState: leave.playState,
-        fill: leave.effect?.getComputedTiming().fill, opacity: Number(getComputedStyle(root).opacity), clip: getComputedStyle(root).clipPath,
-        labels: root.querySelectorAll(".permission-option-name").length,
-        selected: root.querySelector("[aria-selected=true] .permission-option-name")?.textContent,
-        owner: dialog.getAttribute("aria-label"), disabled: root.querySelector("[role=listbox]")?.getAttribute("aria-disabled"),
-        from, target, before, current: body.getBoundingClientRect().height, sizeFill: size.effect?.getComputedTiming().fill,
-        roleInside: [...rows].every(row => { const r = row.getBoundingClientRect(); return r.top >= panel.top - 0.01 && r.bottom <= panel.bottom + 0.01; }),
-        textInside: [...root.querySelectorAll<HTMLElement>(".permission-option-name,.permission-option-desc")].every(part => { const r = part.getBoundingClientRect(); return r.top >= panel.top - 0.01 && r.bottom <= panel.bottom + 0.01; }),
-        futureButtons: root.querySelectorAll("[data-testid=model-picker]").length,
-      };
-    });
-    expect(reverse.labels).toBe(4);
-    expect(reverse.selected).toBe("Plan");
-    expect(reverse.at).toBe(40);
-    expect(reverse.clip).toBe("none");
-    expect(reverse.fill).toBe("forwards");
-    // The outgoing pane has finished fading: substitution never shows a ghost.
-    expect(reverse.opacity).toBe(0);
-    expect(reverse.outgoingState).toBe("finished");
-    expect(reverse.owner).toBe("Primary agent");
-    expect(reverse.disabled).toBe("true");
-    expect(reverse.roleInside).toBe(true);
-    expect(reverse.textInside).toBe(true);
-    expect(reverse.futureButtons).toBe(0);
-    expect(Number.isFinite(reverse.from) && Number.isFinite(reverse.target)).toBe(true);
-    const low = Math.min(reverse.from, reverse.target);
-    expect(Math.abs(reverse.before - reverse.from)).toBeLessThan(0.02);
-    const high = Math.max(reverse.from, reverse.target);
-    expect(reverse.sizeFill).toBe("forwards");
-    expect(reverse.current).toBeGreaterThan(low);
-    expect(reverse.current).toBeLessThan(high);
-    await snapshot.evaluate(async root => {
-      const dialog = root.closest("dialog")!;
-      const runs = [...root.getAnimations(), ...dialog.querySelector(".dialog-body")!.getAnimations()].filter(a => a.id === "morph:pane" || a.id === "morph:pane-size");
-      for (const run of runs) run.play();
-      await Promise.all(runs.map(a => a.finished.catch(() => undefined)));
-    });
-    await expect(snapshot).toHaveCount(0);
     const settings = page.getByRole("dialog", { name: "Chat settings" });
+    await expect(settings.getByTestId("agent-picker")).toBeFocused();
+    await expect(settings.locator(".config-preview")).toHaveCount(0);
     const released = await settings.locator(".dialog-body").evaluate(async body => {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       return {
@@ -1052,38 +995,56 @@ test("coarse secondary model controls are thumb-sized", async ({ browser }) => {
   } finally { await context.close(); }
 });
 
-
-test("a Back during role-pane entry waits its owner instead of starting a competing reverse", async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
-  try {
-    const page = await context.newPage();
-    await openCodeChat(page);
-    await page.getByTestId("config-chip").click();
-    const sheet = page.getByRole("dialog", { name: "Chat settings" });
-    await sheet.getByTestId("agent-picker").click();
-    const root = page.locator(".config-agent-pane");
-    await expect(page.getByRole("dialog", { name: "Primary agent", exact: true })).toBeVisible();
-    await expect.poll(() => root.evaluate(el => el.getAnimations().some(a => a.id === "morph:pane"))).toBe(true);
-    await root.evaluate(el => {
-      const entry = el.getAnimations().find(a => a.id === "morph:pane");
-      if (!entry) throw new Error("no real live entry");
-      entry.pause();
-    });
-    // Repeated Escape before React commits returning cannot create a second same-owner leave.
-    await root.getByRole("listbox", { name: "Primary agent" }).press("Escape");
-    await root.getByRole("listbox", { name: "Primary agent" }).press("Escape");
-    await expect(root).toHaveClass(/is-returning/);
-    const ownedEntries = await root.evaluate(el => el.getAnimations().filter(animation => animation.id === "morph:pane").length);
-    expect(ownedEntries).toBe(1);
-    await root.evaluate(async el => {
-      const entry = el.getAnimations().find(a => a.id === "morph:pane");
-      if (!entry) throw new Error("lost the original entrance");
-      entry.play(); await entry.finished;
-    });
-    await expect(sheet).toBeVisible();
-    await expect(sheet.getByTestId("agent-picker")).toBeFocused();
-    await expect(root).toHaveCount(0);
-  } finally { await context.close(); }
+test("phone settings reverse a moving branch and immediately accept another choice", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openCodeChat(page);
+  await page.getByTestId("config-chip").click();
+  const settings = page.getByRole("dialog", { name: "Chat settings" });
+  const picker = settings.getByRole("button", { name: "Agent: Harness default" });
+  const roles = page.getByRole("dialog", { name: "Primary agent", exact: true });
+  const list = roles.getByRole("listbox", { name: "Primary agent" });
+  const frames = await picker.evaluate(async button => {
+    const dialog = button.closest("dialog")!;
+    const body = dialog.querySelector<HTMLElement>(".dialog-body")!;
+    const measure = () => {
+      const run = body.getAnimations().find(a => a.id === "morph:pane-size")!;
+      const preview = dialog.querySelector<HTMLElement>(".config-preview")!;
+      const exit = preview.getAnimations().find(a => a.id === "morph:preview")!;
+      run.pause();
+      exit.pause();
+      exit.currentTime = 60;
+      run.currentTime = 0;
+      const start = body.offsetHeight;
+      run.currentTime = 40;
+      const mid = body.offsetHeight;
+      const style = getComputedStyle(preview);
+      return { start, mid, dy: new DOMMatrix(style.transform).m42, opacity: Number(style.opacity),
+        duration: run.effect!.getTiming().duration, inert: preview.inert };
+    };
+    (button as HTMLButtonElement).click();
+    await Promise.resolve();
+    const push = measure();
+    body.querySelector<HTMLButtonElement>(".config-back")!.click();
+    await Promise.resolve();
+    const back = measure();
+    return { push, back };
+  });
+  expect(frames.push).toMatchObject({ duration: 380, inert: true });
+  expect(frames.push.mid).not.toBe(frames.push.start);
+  expect(frames.push.dy).toBeLessThan(-1);
+  expect(frames.push.opacity).toBeLessThan(1);
+  expect(frames.back).toMatchObject({ start: frames.push.mid, duration: 120, inert: true });
+  expect(frames.back.dy).toBeLessThan(0);
+  expect(frames.back.mid).not.toBe(frames.back.start);
+  await expect(picker).toBeFocused();
+  // The return is still paused. It must neither block reopening nor steal focus later.
+  await picker.evaluate(button => (button as HTMLButtonElement).click());
+  await expect(list).toBeFocused();
+  await expect(roles.locator(".config-preview")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(list.getByRole("option", { name: "Harness default" })).toBeVisible();
+  await list.press("Escape");
+  await expect(picker).toBeFocused();
 });
 
 test("reduced motion returns role settings directly with no live pane or size morph", async ({ browser }) => {
@@ -1115,17 +1076,21 @@ test("closing during an outgoing role transition returns to the actual settings 
     const pane = page.getByRole("dialog", { name: "Primary agent", exact: true });
     await expect(pane).toBeVisible();
     await pane.evaluate(async root => { await Promise.all(root.getAnimations({ subtree: true }).map(a => a.finished.catch(() => undefined))); });
-    await pane.getByRole("button", { name: "Back to chat settings" }).click();
-    const outgoing = page.locator(".config-agent-pane.is-returning");
-    await expect.poll(() => outgoing.evaluate(el => el.getAnimations().some(a => a.id === "morph:pane"))).toBe(true);
-    await outgoing.evaluate(el => { for (const a of el.getAnimations()) a.pause(); });
-    // The outgoing motion remains unsatisfied. Native close must cancel, not await a fake complete Back.
-    await pane.getByRole("button", { name: "Close", exact: true }).click();
+    await pane.getByRole("button", { name: "Back to chat settings" }).evaluate(async el => {
+      const dialog = el.closest("dialog")!;
+      (el as HTMLButtonElement).click();
+      await Promise.resolve();
+      for (const run of dialog.getAnimations({ subtree: true })) if (run.id.startsWith("morph:")) run.pause();
+    });
+    const outgoing = page.locator(".config-preview");
+    await expect(outgoing).toHaveCount(1);
+    // Native close must cancel even a paused return.
+    await page.getByRole("dialog", { name: "Chat settings" }).getByRole("button", { name: "Close", exact: true }).click();
     await expect(pane).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Chat settings" })).toHaveCount(0);
     await expect(outgoing).toHaveCount(0);
     await expect(page.getByTestId("config-chip")).toBeFocused();
-    // A cancelled resize/outgoing phase must not resurrect outer or inner focus through finishBack.
+    // A cancelled resize/outgoing phase must not resurrect outer or inner focus after close.
     await expect(page.getByRole("dialog", { name: /Primary agent|Chat settings/ })).toHaveCount(0);
   } finally { await context.close(); }
 });

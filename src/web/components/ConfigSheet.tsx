@@ -10,8 +10,9 @@ import type { ConfigPatch, HarnessStatus } from "../../shared/protocol.js";
 import { handoffChoice } from "../handoff.js";
 import { handoffSource } from "../../shared/handoff.js";
 import { errorText } from "../api.js";
-import { motionOff } from "../morph.js";
-import { POPUP_ENTER_MS, POPUP_LEAVE_MS } from "../model-morph.js";
+import { motionOff, durationMs } from "../morph.js";
+import { branchChange, type ConfigBranch } from "../config-branch.js";
+import { sheetFrames } from "../nested-sheet-geometry.js";
 import { harnessColor } from "../harness-colors.js";
 import { IconArrowLeft, IconCheck } from "../icons.js";
 import { HarnessMark } from "./HarnessMark.js";
@@ -21,18 +22,7 @@ import { PermissionPicker } from "./PermissionPicker.js";
 import { ThinkingPicker } from "./ThinkingPicker.js";
 import { AccountPicker } from "./AccountPicker.js";
 
-function AgentPane({ harnessName, agents, current, disabled, applying, returning, error, onBack, onSelect, onDefault }: { harnessName: string; agents: NonNullable<ChatState["config"]["agents"]>; current: string | null; disabled: boolean; applying: boolean; returning: boolean; error: string | null; onBack: () => void; onSelect: (id: string) => void; onDefault: () => void }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root || motionOff() || typeof root.animate !== "function") return;
-    // One current native root moves. There is no second overlay, clip or text rescale.
-    const run = root.animate(
-      [{ opacity: 0.72, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
-      { id: "morph:pane", duration: POPUP_ENTER_MS, easing: "cubic-bezier(.65,0,.35,1)" },
-    );
-    return () => run.cancel();
-  }, []);
+function AgentPane({ harnessName, agents, current, disabled, applying, error, onBack, onSelect, onDefault }: { harnessName: string; agents: NonNullable<ChatState["config"]["agents"]>; current: string | null; disabled: boolean; applying: boolean; error: string | null; onBack: () => void; onSelect: (id: string) => void; onDefault: () => void }) {
   const onKey = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape") return;
     event.preventDefault();
@@ -40,10 +30,10 @@ function AgentPane({ harnessName, agents, current, disabled, applying, returning
     onBack();
   };
   return (
-    <div className={`config-agent-pane${returning ? " is-returning" : ""}`} ref={rootRef} onKeyDown={onKey}>
-      <button type="button" className="btn btn-ghost config-back" disabled={applying || returning} title={applying ? "Close when saving finishes" : "Back to chat settings"} onClick={onBack}><IconArrowLeft size={14} />Back to chat settings</button>
+    <div className="config-agent-pane" onKeyDown={onKey}>
+      <button type="button" className="btn btn-ghost config-back" disabled={applying} title={applying ? "Close when saving finishes" : "Back to chat settings"} onClick={onBack}><IconArrowLeft size={14} />Back to chat settings</button>
       <p className={`config-pane-note${error ? " config-error" : ""}`} aria-live="polite" aria-busy={applying}>{error ?? (applying ? "Saving…" : `${current === null ? "Harness default. " : ""}Role changes how ${harnessName} approaches the prompt; model and permissions stay separate. Tap a role, or use Arrow keys and Enter.`)}</p>
-      <AgentOptions agents={agents} current={current} onBack={onBack} pane disabled={disabled || returning} onSelect={onSelect} onDefault={onDefault} />
+      <AgentOptions agents={agents} current={current} onBack={onBack} pane disabled={disabled} onSelect={onSelect} onDefault={onDefault} />
     </div>
   );
 }
@@ -55,16 +45,6 @@ function AgentPane({ harnessName, agents, current, disabled, applying, returning
  * dialog has, stacked, with Hand off full width. Back returns to the list (the caller puts focus back on the row).
  */
 function HandoffPane({ target, chat, harnesses, draft, busy, onBack, onBusy, run, onClose, onError }: { target: HarnessStatus; chat: ChatState; harnesses: HarnessStatus[]; draft: string; busy: boolean; onBack: () => void; onBusy: (busy: boolean) => void; run: RunHandoff; onClose: () => void; onError: (error: unknown) => void }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root || motionOff() || typeof root.animate !== "function") return;
-    const enter = root.animate(
-      [{ opacity: 0.72, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
-      { id: "morph:pane", duration: POPUP_ENTER_MS, easing: "cubic-bezier(.65,0,.35,1)" },
-    );
-    return () => enter.cancel();
-  }, []);
   const onKey = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || busy) return;
     event.preventDefault();
@@ -72,7 +52,7 @@ function HandoffPane({ target, chat, harnesses, draft, busy, onBack, onBusy, run
     onBack();
   };
   return (
-    <div className="config-handoff-pane" ref={rootRef} onKeyDown={onKey}>
+    <div className="config-handoff-pane" onKeyDown={onKey}>
       <button type="button" className="btn btn-ghost config-back" disabled={busy} title={busy ? "Wait until the handoff starts" : "Back to chat settings"} onClick={onBack}><IconArrowLeft size={14} />Back to chat settings</button>
       <HandoffForm
         pane
@@ -115,26 +95,18 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
   const [handoffBusy, setHandoffBusy] = useState(false);
   const refocusChoice = useRef<string | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const [returning, setReturning] = useState(false);
-  const transitioning = useRef(false);
   const primaryRow = useRef<HTMLDivElement>(null);
   const ownerRef = useRef<HTMLDialogElement>(null);
   // The role pane can hide Dialog's own previous focus target. The composer chip is the outside owner.
   const returnFocus = useRef<HTMLElement | null>(document.activeElement instanceof HTMLElement ? document.activeElement : null);
-  const resized = useRef<Animation | null>(null);
   const restoreRoleFocus = useRef(false);
   useLayoutEffect(() => {
-    // Reduced-motion Back skips the outgoing phase. It has the same focus target,
-    // so depend on actual settings replacing the role pane, not returning flags.
     if (!choosing && restoreRoleFocus.current) {
       restoreRoleFocus.current = false;
       const picker = primaryRow.current?.querySelector<HTMLButtonElement>("[data-testid=agent-picker]");
       if (picker && !picker.disabled) picker.focus();
-      resized.current?.cancel();
-      resized.current = null;
-      ownerRef.current?.querySelector<HTMLElement>(".dialog-body")?.style.removeProperty("height");
     }
-  }, [choosing, returning]);
+  }, [choosing]);
   // Back from the handoff pane: focus returns to the row that opened it.
   useLayoutEffect(() => {
     if (handingTo !== null || refocusChoice.current === null) return;
@@ -142,12 +114,6 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
     refocusChoice.current = null;
     ownerRef.current?.querySelector<HTMLButtonElement>(`[data-handoff-target="${CSS.escape(id)}"]`)?.focus();
   }, [handingTo]);
-  const closeHandoff = () => {
-    if (handoffBusy) return;
-    refocusChoice.current = handingTo?.id ?? null;
-    setHandingTo(null);
-  };
-  const settingsHeight = useRef<number | null>(null);
   const [applying, setApplying] = useState(false);
   const [configError, setConfigError] = useState<string | null>(null);
   // Role instructions/model affect the next model call: the same idle-only rule as models.
@@ -181,75 +147,85 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
     }
   };
 
-  const back = async () => {
-    // Both Back and its Escape route obey the single in-flight owner's lock.
-    if (applying || transitioning.current) return;
-    const dialog = ownerRef.current;
-    const root = dialog?.querySelector<HTMLElement>(".config-agent-pane");
-    const body = dialog?.querySelector<HTMLElement>(".dialog-body");
-    const target = settingsHeight.current;
-    if (!root || !dialog || !body) return;
-    transitioning.current = true;
-    restoreRoleFocus.current = true;
-    setReturning(true);
-    const finishBack = () => {
-      transitioning.current = false;
-      setReturning(false);
-      setConfigError(null);
-      setChoosing(false);
-    };
-    // Cancellation of the outgoing animation is an ordinary exit: leave no lock and do not wait for a future frame.
-    if (!motionOff() && typeof root.animate === "function" && typeof body.animate === "function") {
-      // Earlier entrance takes precedence. Repeated Escape/click cannot start another outgoing call.
-      const entry = root.getAnimations().find(run => run.id === "morph:pane" && run.playState !== "finished");
-      if (entry) await entry.finished.catch(() => undefined);
-      if (root.isConnected) {
-        const current = body.getBoundingClientRect().height;
-        const leave = root.animate(
-          [{ opacity: 1, transform: "translateY(0)" }, { opacity: 0, transform: "translateY(-8px)" }],
-          { id: "morph:pane", duration: POPUP_LEAVE_MS, easing: getComputedStyle(root).getPropertyValue("--ease-out").trim() || "ease-out", fill: "forwards" },
-        );
-        // Exit toward Back. Pushing the bottom choice down would clip it through
-        // the sheet before its container had finished moving into its next size.
-      const left = await leave.finished.then(() => true, () => false);
-        if (!left) return finishBack();
-        if (!root.isConnected) return finishBack();
-        if (target !== null && target !== current) {
-          resized.current = body.animate(
-            [{ height: `${current}px` }, { height: `${target}px` }],
-            { id: "morph:pane-size", duration: POPUP_LEAVE_MS, easing: "cubic-bezier(.65,0,.35,1)", fill: "forwards" },
-          );
-          const sized = await resized.current.finished.then(() => true, () => false);
-            if (!sized) {
-              return finishBack();
-            }
-          // Preserve this completed size until settings commits; cancellation and
-          // native focus then belong to that same replacement, not a newer RAF.
-        }
-        finishBack();
-        // Settings mount only after the outgoing pane has left and its native body fits.
+  const branch = handingTo ? "handoff" : choosing ? "agent" : "settings";
+  const pending = useRef<{ preview: HTMLElement; height: number; direction: "push" | "back" } | null>(null);
+  const navigate = (to: ConfigBranch, target?: HarnessStatus) => {
+    const direction = branchChange(branch, to, applying || handoffBusy);
+    if (!direction) return;
+    const body = ownerRef.current?.querySelector<HTMLElement>(".dialog-body");
+    if (body && !motionOff()) {
+      // Capture before React swaps children. The copy never owns input, focus or ids.
+      const preview = body.cloneNode(true) as HTMLElement;
+      preview.inert = true;
+      preview.setAttribute("aria-hidden", "true");
+      preview.classList.add("config-preview");
+      for (const node of preview.querySelectorAll("[id], [data-testid]")) {
+        node.removeAttribute("id");
+        node.removeAttribute("data-testid");
       }
+      const pane = body.querySelector<HTMLElement>(".config-agent-pane, .config-handoff-pane, .config-settings-pane");
+      const copy = preview.querySelector<HTMLElement>(".config-agent-pane, .config-handoff-pane, .config-settings-pane");
+      if (pane && copy) {
+        const style = getComputedStyle(pane);
+        copy.style.transform = style.transform;
+        copy.style.opacity = style.opacity;
+      }
+      pending.current = { preview, height: body.offsetHeight, direction };
     }
-    finishBack();
-  };
-  const openAgent = () => {
-    if (applying || returning) return;
-    settingsHeight.current = ownerRef.current?.querySelector<HTMLElement>(".dialog-body")?.getBoundingClientRect().height ?? null;
+    restoreRoleFocus.current = choosing;
+    refocusChoice.current = handingTo?.id ?? null;
     setConfigError(null);
-    setChoosing(true);
+    setChoosing(to === "agent");
+    setHandingTo(target ?? null);
   };
+  const back = () => navigate("settings");
+
+  useLayoutEffect(() => {
+    const swap = pending.current;
+    pending.current = null;
+    const dialog = ownerRef.current;
+    const body = dialog?.querySelector<HTMLElement>(".dialog-body");
+    if (branch === "handoff") body?.querySelector<HTMLButtonElement>(".config-back")?.focus();
+    if (!swap || !dialog || !body || motionOff()) return;
+    const { preview, height, direction } = swap;
+    const frames = sheetFrames(direction, height, body.offsetHeight);
+    const style = getComputedStyle(body);
+    const quick = { duration: durationMs(body, "--dur-hover", 120), easing: style.getPropertyValue("--ease-out").trim() };
+    const timing = direction === "push"
+      ? { duration: durationMs(body, "--dur-open", 380), easing: style.getPropertyValue("--spring").trim() }
+      : quick;
+    // An opaque backing keeps old and new text from showing through one another.
+    const cover = document.createElement("div");
+    cover.className = "config-preview-cover";
+    cover.inert = true;
+    cover.append(preview);
+    dialog.append(cover);
+    const reveal = cover.animate([{ clipPath: "inset(0)" }, { clipPath: "inset(0 0 100%)" }], { ...quick, id: "morph:reveal" });
+    const exit = preview.animate(frames.preview, { ...quick, id: "morph:preview" });
+    exit.onfinish = exit.oncancel = () => cover.remove();
+    const size = frames.height && body.animate(frames.height, { ...timing, id: "morph:pane-size" });
+    const pane = body.querySelector<HTMLElement>(".config-agent-pane, .config-handoff-pane, .config-settings-pane");
+    const enter = pane?.animate(frames.enter, { ...timing, id: "morph:pane" });
+    return () => {
+      cover.remove();
+      reveal.cancel();
+      exit.cancel();
+      size?.cancel();
+      enter?.cancel();
+    };
+  }, [branch]);
   return (
     <Dialog title={handingTo ? `Hand off to ${handingTo.displayName}` : choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
       {handingTo ? (
-        <HandoffPane target={handingTo} chat={chat} harnesses={harnesses} draft={draft} busy={handoffBusy} onBack={closeHandoff} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} />
+        <HandoffPane target={handingTo} chat={chat} harnesses={harnesses} draft={draft} busy={handoffBusy} onBack={back} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} />
       ) : agents && choosing ? (
-        <AgentPane harnessName={harnesses.find(h => h.id === chat.harnessId)?.displayName ?? chat.harnessId} agents={agents} current={config.agent ?? null} disabled={!idle || applying} applying={applying} returning={returning} error={configError} onBack={back} onSelect={(agent) => pick({ agent })} onDefault={useDefault} />
+        <AgentPane harnessName={harnesses.find(h => h.id === chat.harnessId)?.displayName ?? chat.harnessId} agents={agents} current={config.agent ?? null} disabled={!idle || applying} applying={applying} error={configError} onBack={back} onSelect={(agent) => pick({ agent })} onDefault={useDefault} />
       ) : (
-        <>
+        <div className="config-settings-pane">
           {agents ? (
             <div className="config-row" ref={primaryRow}>
               <span className="config-row-label">Primary agent</span>
-              <AgentPicker agents={agents} current={config.agent ?? null} disabled={!idle || applying} onOpen={openAgent} onSelect={() => undefined} onDefault={onDefaultChat ? useDefault : undefined} />
+              <AgentPicker agents={agents} current={config.agent ?? null} disabled={!idle || applying} onOpen={() => navigate("agent")} onSelect={() => undefined} onDefault={onDefaultChat ? useDefault : undefined} />
             </div>
           ) : null}
           {caps.supportsModelSelection ? (
@@ -275,7 +251,7 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
               const note = here ? "This chat" : (choice.blocked ?? choice.note);
               return (
                 <button key={h.id} type="button" className="config-choice" disabled={here || choice.blocked !== null || applying} aria-current={here ? "true" : undefined} data-handoff-target={h.id}
-                  onClick={() => { setConfigError(null); setHandingTo(h); }}>
+                  onClick={() => navigate("handoff", h)}>
                   <span className="harness-dot" style={harnessColor(h.id)}><HarnessMark harness={h} /></span>
                   <span className="config-choice-main"><span className="config-choice-name">{h.displayName}</span><span className="config-choice-note">{note}</span></span>
                   {here ? <IconCheck size={14} /> : null}
@@ -283,7 +259,7 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
               );
             })}
           </div>
-        </>
+        </div>
       )}
     </Dialog>
   );
