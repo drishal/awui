@@ -2484,10 +2484,34 @@ body.is-resizing {
     background: color-mix(in srgb, var(--accent) 18%, transparent);
   }
 
+  /* Direct manipulation, not a timed reveal: only the action that a full swipe would run gains readiness.
+     A settled open row shows every action fully. The threshold also says exactly what release will do. */
+  .session-item.is-swiping .row-swipe-actions button:first-child svg {
+    opacity: var(--swipe-opacity, 1);
+    scale: var(--swipe-scale, 1);
+  }
+
+  .row-swipe-actions button:first-child[data-ready="true"] {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  :root:not([data-fluid-effects]) .session-item.is-swiping .row-swipe-actions button:first-child svg {
+    opacity: 1;
+    scale: 1;
+  }
+
   .row-swipe-actions button span {
     overflow: hidden;
     text-overflow: clip;
     white-space: nowrap;
+  }
+}
+
+@media (pointer: coarse) and (prefers-reduced-motion: reduce) {
+  .session-item.is-swiping .row-swipe-actions button:first-child svg {
+    opacity: 1;
+    scale: 1;
   }
 }
 

@@ -110,6 +110,11 @@ cancelled pointer springs back. Grab it again during the return to continue from
 position. Reduced motion skips the return. A redirected selection glide carries its current
 position and speed into the new move.
 
+On a phone session row, the first non-destructive swipe action gains opacity and scale with drag distance. At
+70% of the row width its label says “Release to Pin”; below that threshold release only opens or closes the
+actions. Simple Motion and reduced motion draw the icon fully from the start. Readiness follows the held pointer
+with no animation loop; Rune has no session-row swipe counterpart.
+
 `App.tsx` is the shell: it owns which chat is shown and hands each region its
 props. Styles are `src/web/styles/*.css`, imported in cascade order by
 `src/web/styles.css`. Find a class's rules with

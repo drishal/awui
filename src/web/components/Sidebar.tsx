@@ -19,7 +19,7 @@ import { isModKey, shortcutHint } from "../shortcuts.js";
 import { copyResumeCommand, useResumeCommand } from "../resume-command.js";
 import type { UsageLimits } from "../../shared/protocol.js";
 import { limitResetAt } from "../../shared/limit-stop.js";
-import { coarse, useRowSwipe } from "../gestures.js";
+import { coarse, rowReadiness, useRowSwipe } from "../gestures.js";
 import { focusProject, groupByProject, isWorking as statusWorking, localeWeekStart, isTrunkBranch, movedOrder, projectRows, sidebarSections, snoozeOptions, wakeLabel, type ProjectGroup } from "../session-groups.js";
 import { placementKey, placementRows } from "../sidebar-placement.js";
 import { RECENT_PAGE, SHOW_MORE, projectTag, recentRows, type ProjectTag } from "../recent-view.js";
@@ -574,7 +574,11 @@ function SessionRow({
     <li
       data-row-swipe=""
       {...swipe.handlers}
-      style={swipe.reveal > 0 ? ({ "--reveal": `${swipe.reveal}px` } as React.CSSProperties) : undefined}
+      style={swipe.reveal > 0 ? (() => {
+        const ready = rowReadiness(swipe, swipe.width);
+        // Readiness comes from the pointer delta, never from a box with an in-flight transition.
+        return { "--reveal": `${swipe.reveal}px`, "--swipe-opacity": ready.opacity, "--swipe-scale": ready.scale } as React.CSSProperties;
+      })() : undefined}
       className={`session-item${swipe.reveal > 0 ? " is-swiped" : ""}${swipe.dragging ? " is-swiping" : ""}${menuAt ? " is-menu-open" : ""}${drag?.dragging ? " is-dragging" : ""}${drag?.drop ? ` is-drop-${drag.drop}` : ""}`}
       draggable={drag ? true : undefined}
       onDragStart={drag?.onStart}
@@ -727,13 +731,16 @@ function SessionRow({
             <button
               key={a.label}
               type="button"
+              // The action's accessible name stays stable while its held-drag hint adds the release words.
+              aria-label={a === swipeActions[0] ? a.label : undefined}
+              data-ready={a === swipeActions[0] && swipe.dragging && swipe.full ? "true" : undefined}
               onClick={() => {
                 swipe.close();
                 onMark(a.change);
               }}
             >
               {a.icon}
-              <span>{a.label}</span>
+              <span>{a === swipeActions[0] && swipe.dragging && swipe.full ? `Release to ${a.label}` : a.label}</span>
             </button>
           ))}
         </div>

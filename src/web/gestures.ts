@@ -95,6 +95,12 @@ export function rowSwipe(dx: number, dy: number, locked: Axis | null, o: { actio
   return { axis, reveal, full: reveal >= o.width * ROW_FULL_FRACTION };
 }
 
+/** How the first action reads at the current drag distance: restrained while partial, unmistakable at the commit threshold. */
+export function rowReadiness(swipe: Pick<RowSwipe, "reveal" | "full">, width: number): { opacity: number; scale: number } {
+  const progress = swipe.full ? 1 : Math.max(0, Math.min(1, swipe.reveal / (width * ROW_FULL_FRACTION)));
+  return { opacity: 0.35 + 0.65 * progress, scale: 0.72 + 0.28 * progress };
+}
+
 /** What letting go of a row does: run the first action (full swipe), stay open (past half the actions), or close (also for a cancelled touch, which never calls this). */
 export function rowRelease(swipe: RowSwipe, actions: number): "run" | "open" | "close" {
   if (swipe.axis !== "x") return "close";
@@ -257,6 +263,10 @@ export function useRowSwipe(
 ): {
   reveal: number;
   dragging: boolean;
+  /** The commit threshold for the first action, updated from the current pointer delta. */
+  full: boolean;
+  /** The measured row width, for painting readiness; never read from a transformed box. */
+  width: number;
   close: () => void;
   handlers: {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => void;
@@ -266,13 +276,13 @@ export function useRowSwipe(
     onClickCapture: (e: React.MouseEvent) => void;
   };
 } {
-  const [view, setView] = useState({ reveal: 0, dragging: false });
+  const [view, setView] = useState({ reveal: 0, dragging: false, full: false, width: 0 });
   const drag = useRef<{ x: number; y: number; axis: Axis | null; width: number; open: boolean; last: RowSwipe | null } | null>(null);
   // The click that follows a swipe (or that lands on an open row) must not open the session.
   const swallow = useRef(false);
   const latest = useRef({ run, actions, reveal: view.reveal });
   latest.current = { run, actions, reveal: view.reveal };
-  const close = useCallback(() => setView({ reveal: 0, dragging: false }), []);
+  const close = useCallback(() => setView({ reveal: 0, dragging: false, full: false, width: 0 }), []);
   // Any press elsewhere closes an open row.
   useEffect(() => {
     if (view.reveal === 0 || view.dragging) return;
@@ -299,7 +309,7 @@ export function useRowSwipe(
         if (sw.axis !== "x") return;
         d.last = sw;
         swallow.current = true;
-        setView({ reveal: sw.reveal, dragging: true });
+        setView({ reveal: sw.reveal, dragging: true, full: sw.full, width: d.width });
       },
       onPointerUp: () => {
         const d = drag.current;
@@ -307,15 +317,15 @@ export function useRowSwipe(
         if (!d?.last) return;
         const outcome = rowRelease(d.last, latest.current.actions);
         if (outcome === "run") {
-          setView({ reveal: 0, dragging: false });
+          setView({ reveal: 0, dragging: false, full: false, width: 0 });
           latest.current.run();
-        } else setView({ reveal: outcome === "open" ? latest.current.actions * ROW_ACTION_PX : 0, dragging: false });
+        } else setView({ reveal: outcome === "open" ? latest.current.actions * ROW_ACTION_PX : 0, dragging: false, full: false, width: d.width });
       },
       // The browser took the touch for a scroll (or it was interrupted): nothing is kept half-way.
       onPointerCancel: () => {
         const d = drag.current;
         drag.current = null;
-        if (d?.last) setView({ reveal: 0, dragging: false });
+        if (d?.last) setView({ reveal: 0, dragging: false, full: false, width: d.width });
       },
       onClickCapture: (e) => {
         if ((e.target as Element).closest(".row-swipe-actions")) return;

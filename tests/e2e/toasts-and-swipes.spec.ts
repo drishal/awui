@@ -312,6 +312,78 @@ test("a notice card swipes sideways away, and a short swipe springs back", async
     await touch("touchEnd");
   }
 
+  /** Start a real touch drag on one session and hold it, so readiness can be measured before release. */
+  async function holdRow(page: Page, title: string) {
+    const row = page.locator(".sidebar").locator(".session", { hasText: title });
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    if (!box) throw new Error("no row");
+    const y = box.y + box.height / 2;
+    const from = box.x + box.width - 20;
+    const cdp = await page.context().newCDPSession(page);
+    const touch = async (type: "touchStart" | "touchMove" | "touchEnd", fraction = 0) => {
+      await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: from - box.width * fraction, y }] });
+      // The readiness is driven by the pointer delta, not an animation clock.
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    };
+    await touch("touchStart");
+    return touch;
+  }
+
+  async function prepareReadinessRow(page: Page, title: string) {
+    await signInAndOpen(page);
+    await newChat(page);
+    await sendAndWait(page, title);
+    await showSidebar(page);
+    const row = page.locator(".sidebar").locator(".session", { hasText: title });
+    await expect(row).toHaveCount(1);
+    return { touch: await holdRow(page, title), actions: page.getByRole("group", { name: `Actions for ${title}` }) };
+  }
+
+  test("the first row action grows ready with the drag, without running before release", async ({ page }) => {
+    const { actions: pending, touch } = await prepareReadinessRow(page, "readiness progressive");
+    const pin = pending.getByRole("button", { name: "Pin", exact: true });
+    await touch("touchMove", 0.2);
+    const early = await pin.locator("svg").evaluate((el) => ({ opacity: Number(getComputedStyle(el).opacity), width: el.getBoundingClientRect().width }));
+    await expect(pin).toBeVisible();
+    await touch("touchMove", 0.35);
+    const middle = await pin.locator("svg").evaluate((el) => ({ opacity: Number(getComputedStyle(el).opacity), width: el.getBoundingClientRect().width }));
+    expect(middle.opacity).toBeGreaterThan(early.opacity);
+    expect(middle.width).toBeGreaterThan(early.width);
+    await touch("touchMove", 0.7);
+    const ready = pending.getByRole("button", { name: "Pin", exact: true });
+    await expect(ready).toContainText("Release to Pin");
+    const threshold = await ready.locator("svg").evaluate((el) => ({ opacity: Number(getComputedStyle(el).opacity), width: el.getBoundingClientRect().width }));
+    expect(threshold.opacity).toBe(1);
+    expect(threshold.width).toBeCloseTo(16, 1);
+    await expect(page.getByTestId("toast")).toHaveCount(0);
+    // Reversing below the threshold takes readiness away; release then only opens the actions.
+    await touch("touchMove", 0.35);
+    await expect(pin).toBeVisible();
+    await touch("touchEnd");
+    await expect(pin).toBeVisible();
+    await expect(page.getByTestId("toast")).toHaveCount(0);
+  });
+
+  for (const mode of ["reduced motion", "Simple appearance"]) {
+    test(`row readiness with ${mode} is fully drawn and changes only at the threshold`, async ({ page }) => {
+      if (mode === "reduced motion") await page.emulateMedia({ reducedMotion: "reduce" });
+      else await page.addInitScript(() => { localStorage.setItem("awui.liquidEffects", "false"); });
+      const title = `readiness ${mode}`;
+      const { actions: pending, touch } = await prepareReadinessRow(page, title);
+      await touch("touchMove", 0.35);
+      const pin = pending.getByRole("button", { name: "Pin", exact: true });
+      await expect(pin).toBeVisible();
+      const before = await pin.locator("svg").evaluate((el) => ({ opacity: Number(getComputedStyle(el).opacity), width: el.getBoundingClientRect().width }));
+      expect(before).toEqual({ opacity: 1, width: 16 });
+      await expect(pin).not.toContainText("Release to");
+      await touch("touchMove", 0.7);
+      await expect(pin).toContainText("Release to Pin");
+      await touch("touchEnd");
+      await expect(page.getByTestId("toast")).toContainText(`Pinned “${title}”`);
+    });
+  }
+
   test("a session row slides left for its actions, and a full swipe runs the first", async ({ page }) => {
     await signInAndOpen(page);
     await newChat(page);
