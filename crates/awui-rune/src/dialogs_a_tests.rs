@@ -812,3 +812,85 @@ fn browse_results_name_the_harness_and_show_the_matched_message() {
     assert!(first.label.as_deref().is_some_and(|label| label.ends_with("Claude Code")), "first result: {:?}", first.label);
     by_text(&rt, "The stale result was rejected and this answer opened the right session.");
 }
+
+/// The row menu's keyboard contract matches web `useMenuKeys`: Down/Up wrap across menuitems,
+/// Home/End jump to the ends, Tab dismisses without trapping, and Escape returns focus to opener.
+#[test]
+fn row_menu_arrows_home_end_and_tab_match_use_menu_keys() {
+    let (base, _rx) = marks_server();
+    let mut rt = runtime(listed_state(base));
+    open_row_menu(&mut rt, "Beta");
+    rt.focus_by_role_in("session-actions", "menuitem", "Open in new tab");
+    rt.frame(0.016);
+    rt.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+    rt.frame(0.016);
+    let focused_label = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.label);
+    assert_eq!(focused_label(&rt).as_deref(), Some("Copy resume command"), "Down steps to next item");
+    rt.key(KeyEvent { key: Key::End, mods: Mods::default() });
+    rt.frame(0.016);
+    assert_eq!(focused_label(&rt).as_deref(), Some("Archive"), "End jumps to last item");
+    rt.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+    rt.frame(0.016);
+    assert_eq!(focused_label(&rt).as_deref(), Some("Open in new tab"), "Down wraps to first item");
+    rt.key(KeyEvent { key: Key::Up, mods: Mods::default() });
+    rt.frame(0.016);
+    assert_eq!(focused_label(&rt).as_deref(), Some("Archive"), "Up wraps to last item");
+    rt.key(KeyEvent { key: Key::Home, mods: Mods::default() });
+    rt.frame(0.016);
+    assert_eq!(focused_label(&rt).as_deref(), Some("Open in new tab"), "Home jumps to first item");
+    rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+    for _ in 0..4 { rt.frame(0.016); }
+    assert!(rt.state.nav.row_menu.is_none(), "Tab closes the row menu");
+}
+
+/// The snooze fold mirrors web `.menu-fold [role="group"]`: a labeled group indented 22px with a
+/// hairline rail and 8px inner padding (no blank 14px spacer column inside each button).
+#[test]
+fn row_menu_snooze_fold_is_a_railed_indented_group() {
+    let (base, _rx) = marks_server();
+    let mut s = listed_state(base);
+    s.nav.snooze_reset = Some((crate::wall_ms() + 7_200_000.0) as i64);
+    let mut rt = runtime(s);
+    let index = rt.state.rows.iter().position(|row| row.title == "Beta").unwrap();
+    rt.update(|s, _tx| {
+        s.nav.row_menu = Some(index);
+        s.nav.snooze_open_for = s.rows.get(index).map(|row| row.id.clone());
+    });
+    for _ in 0..6 { rt.frame(1.0 / 60.0); }
+    let menu = by_key(&rt, "session-actions");
+    let group = rt.elements().into_iter().find(|e| e.role == "group" && e.label.as_deref() == Some("Snooze until")).expect("snooze choices sit in role=group Snooze until");
+    let first_choice = by_label(&rt, "Until the limit resets");
+    // menu pad 5 + border 1 + margin-left 22 = 28 from menu outer edge; group left border 1 + pad 8 = +9 -> choice x = menu.x + 37.
+    let expected_group_x = menu.rect[0] + 28.0;
+    assert!((group.rect[0] - expected_group_x).abs() <= 1.5, "group x {} vs {}", group.rect[0], expected_group_x);
+    assert!((first_choice.rect[0] - (group.rect[0] + 9.0)).abs() <= 1.5, "choice x {} vs {}", first_choice.rect[0], group.rect[0] + 9.0);
+}
+
+/// Near the bottom of the window the row menu flips above the whole session row (clearing its
+/// title, not only the ⋯ button on its subline), matching web `Sidebar.tsx` RowMenu.
+#[test]
+fn row_menu_flip_clears_the_whole_row() {
+    let mut s = State::new();
+    crate::scene_session_nav(&mut s, "row-actions");
+    s.nav.row_menu = None;
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    // Pick the lowest visible session anchor near the bottom of the 800 px viewport so the menu must flip above its whole row.
+    let els = rt.elements();
+    let (index, anchor) = els.iter()
+        .filter_map(|e| e.key.as_deref()?.strip_prefix("session-menu-anchor-")?.parse::<usize>().ok().map(|idx| (idx, e.rect)))
+        .filter(|(_, r)| r[1] > 580.0 && r[1] < 740.0)
+        .max_by(|a, b| a.1[1].total_cmp(&b.1[1]))
+        .expect("a mounted session anchor near the bottom of the viewport");
+    let row_top = els.iter()
+        .filter(|e| e.role == "button" && e.rect[2] > 200.0 && e.rect[1] <= anchor[1] && e.rect[1] + e.rect[3] >= anchor[1] + anchor[3] - 1.0)
+        .map(|e| e.rect[1])
+        .min_by(|a, b| a.total_cmp(b))
+        .expect("the enclosing session row button");
+    rt.update(|s, _tx| s.nav.row_menu = Some(index));
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    let menu = by_key(&rt, "session-actions");
+    assert!(menu.rect[1] + menu.rect[3] <= row_top - 3.0, "flipped menu bottom {} clears row top {} (anchor top {})", menu.rect[1] + menu.rect[3], row_top, anchor[1]);
+    assert!((row_top - (menu.rect[1] + menu.rect[3]) - 4.0).abs() <= 1.0, "gap {} vs 4 px", row_top - (menu.rect[1] + menu.rect[3]));
+}
+
