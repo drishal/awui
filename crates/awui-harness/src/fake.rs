@@ -684,6 +684,7 @@ impl LiveChat for FakeChat {
         true
     }
     fn stop(&self) {
+        self.replace_queue(&[], &[]);
         // A long scripted answer stops where it is; the chat's own abort settles the run.
         self.run_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
