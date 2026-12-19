@@ -62,15 +62,3 @@ export function glideOffset(from: Spot, to: Spot): { dx: number; dy: number } | 
   const dy = Math.round(from.top - to.top);
   return dx === 0 && dy === 0 ? null : { dx, dy };
 }
-
-/** Which texts left the queue, from the last render's to this one's, minus the ones the user took out. */
-export function ranFromQueue(before: readonly string[], after: readonly string[], taken: ReadonlySet<string>): string[] {
-  const left = [...after];
-  const gone: string[] = [];
-  for (const text of before) {
-    const at = left.indexOf(text);
-    if (at >= 0) left.splice(at, 1);
-    else if (!taken.has(text)) gone.push(text);
-  }
-  return gone;
-}

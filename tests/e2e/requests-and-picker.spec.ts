@@ -109,7 +109,7 @@ test("a queued follow-up leaves the queue and becomes the next prompt", async ({
   await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 20_000 });
 });
 
-test("a queued prompt keeps its source identity through an edit, but not after a rejected send", async ({ page }) => {
+test("a queued prompt keeps its source identity through an edit, but not after withdrawal", async ({ page }) => {
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "toolchain slow work for queue identity");
@@ -122,19 +122,48 @@ test("a queued prompt keeps its source identity through an edit, but not after a
   await queuePrompt("words the visible prompt keeps");
   await queuePrompt("the queued row changes its words");
   await expect(page.getByTestId("queue-row")).toHaveCount(2);
+  const rows = page.getByTestId("queue-row");
+  const withdrawnId = await rows.first().getAttribute("data-queue-id");
+  const editedId = await rows.last().getAttribute("data-queue-id");
+  expect(withdrawnId).toBeTruthy();
+  expect(editedId).toBeTruthy();
   expect((await page.request.put(`/api/chats/${chat.chatId}/queue`, { data: { steering: [], followUp: ["words the visible prompt keeps", "edited but still the same request"] } })).ok()).toBe(true);
   await expect(page.getByTestId("queue-row")).toHaveCount(2);
 
+  await expect(rows.last()).toContainText("edited but still the same request");
+  await expect(rows.last()).toHaveAttribute("data-queue-id", editedId!);
   // Removing the edited queued row discards that intent; it cannot become a transcript prompt later.
   expect((await page.request.put(`/api/chats/${chat.chatId}/queue`, { data: { steering: [], followUp: [] } })).ok()).toBe(true);
   await expect(page.getByTestId("queue-row")).toHaveCount(0);
   await expect(page.getByTestId("user-prompt").filter({ hasText: "edited but still the same request" })).toHaveCount(0);
   await queuePrompt("words the visible prompt keeps");
   await expect(page.getByTestId("queue-row")).toHaveCount(1);
+  const replacement = await rows.first().getAttribute("data-queue-id");
+  expect(replacement).toBeTruthy();
+  expect(replacement).not.toBe(withdrawnId);
+  await rows.first().evaluate(async (row) => {
+    await Promise.all(row.getAnimations().map((a) => a.finished.catch(() => {})));
+    let rect = row.getBoundingClientRect();
+    const measure = () => {
+      if (!row.isConnected) return;
+      rect = row.getBoundingClientRect();
+      requestAnimationFrame(measure);
+    };
+    requestAnimationFrame(measure);
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options);
+      if (animation.id === "morph:queue") {
+        const start = this.getBoundingClientRect();
+        this.setAttribute("data-start-error", String(Math.hypot(start.x - rect.x, start.y - rect.y)));
+      }
+      return animation;
+    };
+  });
   const originalWords = page.getByTestId("user-prompt").filter({ hasText: "words the visible prompt keeps" });
-  await expect(originalWords).toBeVisible({ timeout: 20_000 });
-  const withdrawnId = originalWords.first().getAttribute("data-queue-id");
-  const queueEnd = await originalWords.first().boundingBox();
+  await expect(originalWords).toHaveAttribute("data-queue-id", replacement!, { timeout: 20_000 });
+  await expect(originalWords).toHaveAttribute("data-start-error", /.+/);
+  expect(Number(await originalWords.getAttribute("data-start-error"))).toBeLessThan(2);
   const frames = await originalWords.first().evaluate(async (bubble) => {
     const at: { x: number; y: number; landed: boolean; queueId: string | null }[] = [];
     for (let i = 0; i < 25; i++) {
@@ -147,8 +176,6 @@ test("a queued prompt keeps its source identity through an edit, but not after a
   expect(frames.at(-1)?.landed).toBe(true);
   await expect(page.getByTestId("user-prompt").filter({ hasText: "edited but still the same request" })).toHaveCount(0);
   const destination = frames.at(-1)!;
-  const standalone = queueEnd!.x - destination.x + queueEnd!.y - destination.y;
-  expect(Math.abs(standalone)).not.toBe(0);
   expect(frames.at(-1)?.queueId).not.toBe(withdrawnId);
   expect(frames.filter((f) => f.landed).length).toBeGreaterThan(1);
   expect(frames.slice(1, -1).some((f) => Math.abs(f.y - destination.y) > 4)).toBe(true);
@@ -234,4 +261,61 @@ test("the context ring's usage panel takes the composers' one morph, and closes 
   await expect.poll(() => panel.evaluate((el) => el.getAnimations().map((a) => a.id))).toContain("morph:popup");
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
+});
+
+test("a reconnect preserves duplicate queue IDs and an ambiguous removal cannot claim either", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "ask before reading");
+  await expect(page.getByTestId("approval-card")).toBeVisible();
+  const base = "/api/chats/" + page.url().split("#chat=")[1];
+  for (let i = 0; i < 2; i++) expect((await page.request.post(base + "/messages", { data: { mode: "followUp", text: "same" } })).ok()).toBeTruthy();
+  const rows = page.getByTestId("queue-row");
+  await expect(rows).toHaveCount(2);
+  const ids = () => rows.evaluateAll((list) => list.map((row) => row.getAttribute("data-queue-id")));
+  const original = await ids();
+  expect(new Set(original).size).toBe(2);
+  await page.reload();
+  await expect(rows).toHaveCount(2);
+  expect(await ids()).toEqual(original);
+  expect((await page.request.put(base + "/queue", { data: { steering: [], followUp: ["same"] } })).ok()).toBeTruthy();
+  await expect(rows).toHaveCount(1);
+  expect(original).not.toContain((await ids())[0]);
+  await page.request.post(base + "/abort");
+});
+
+test("a steer keeps its occurrence when the queue clears before its echo", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "slow work for steer identity");
+  await expect(page.getByTestId("chat-status")).toHaveText("Working");
+  const base = "/api/chats/" + page.url().split("#chat=")[1];
+  expect((await page.request.post(base + "/messages", { data: { mode: "steer", text: "new direction" } })).ok()).toBeTruthy();
+  const row = page.getByTestId("queue-row");
+  await expect(row).toBeVisible();
+  const id = await row.getAttribute("data-queue-id");
+  expect(id).toBeTruthy();
+  await expect(page.locator('[data-queue-id="' + id + '"]').filter({ hasText: "new direction" }).and(page.getByTestId("user-prompt"))).toBeVisible({ timeout: 20_000 });
+});
+
+test("confirmed effort travels to its composer label", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  const picker = page.getByTestId("thinking-picker");
+  await picker.click();
+  const slider = page.getByRole("slider");
+  await expect(slider).toBeVisible();
+  const high = await picker.getAttribute("data-level") !== "high";
+  await picker.locator(".pill-label").evaluate((el) => {
+    const animate = el.animate.bind(el);
+    el.animate = (frames, options) => {
+      const animation = animate(frames, options);
+      if (animation.id === "morph:choice") el.setAttribute("data-flight", animation.id);
+      return animation;
+    };
+  });
+  await slider.press(high ? "End" : "Home");
+  if (high) await expect(picker).toHaveAttribute("data-level", "high");
+  else await expect(picker).not.toHaveAttribute("data-level", "high");
+  await expect(picker.locator(".pill-label")).toHaveAttribute("data-flight", "morph:choice");
 });

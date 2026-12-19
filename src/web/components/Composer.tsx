@@ -1000,7 +1000,6 @@ export function Composer({
         chatId={chat.chatId}
         workspaceId={chat.workspace.id}
         queue={chat.queue}
-        recentItems={chat.items.slice(-20)}
         todos={chat.todos}
         notice={chat.extensionStatus[`${chat.harnessId}:status`] ?? null}
         onEditQueue={editQueue}
