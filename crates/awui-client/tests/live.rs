@@ -358,17 +358,17 @@ fn run_real_server(binary: &Path) -> Result<(), String> {
     client.send_message_mode(&queued.chat_id, "edit this", "followUp").map_err(|error| error.to_string())?;
     client.send_message_mode(&queued.chat_id, "remove this", "followUp").map_err(|error| error.to_string())?;
     wait_for(&client, &queued.chat_id, |snapshot| snapshot.queue.follow_up == ["edit this", "remove this"], Duration::from_secs(5))?;
-    client.replace_queue(&queued.chat_id, &awui_client::QueueState { steering: vec![], follow_up: vec!["edited".into(), "remove this".into()] }).map_err(|error| error.to_string())?;
+    client.replace_queue(&queued.chat_id, &awui_client::QueueState { ids: vec![], steering: vec![], follow_up: vec!["edited".into(), "remove this".into()] }).map_err(|error| error.to_string())?;
     wait_for(&client, &queued.chat_id, |snapshot| snapshot.queue.follow_up.first().map(String::as_str) == Some("edited"), Duration::from_secs(5))?;
-    client.replace_queue(&queued.chat_id, &awui_client::QueueState { steering: vec![], follow_up: vec!["remove this".into(), "keep behind".into()] }).map_err(|error| error.to_string())?;
+    client.replace_queue(&queued.chat_id, &awui_client::QueueState { ids: vec![], steering: vec![], follow_up: vec!["remove this".into(), "keep behind".into()] }).map_err(|error| error.to_string())?;
     wait_for(&client, &queued.chat_id, |snapshot| snapshot.queue.follow_up == ["remove this", "keep behind"], Duration::from_secs(5))?;
-    client.replace_queue(&queued.chat_id, &awui_client::QueueState { steering: vec![], follow_up: vec!["keep behind".into()] }).map_err(|error| error.to_string())?;
+    client.replace_queue(&queued.chat_id, &awui_client::QueueState { ids: vec![], steering: vec![], follow_up: vec!["keep behind".into()] }).map_err(|error| error.to_string())?;
     client.send_message_mode(&queued.chat_id, "remove this", "stopAndSend").map_err(|error| error.to_string())?;
     wait_for(&client, &queued.chat_id, |snapshot| snapshot.queue.follow_up == ["keep behind"], Duration::from_secs(30))?;
     // The harness survives its queue after a promotion; a subsequent normal send must add one more row, never replace it.
-    if client.get_chat(&queued.chat_id).map_err(|error| error.to_string())?.queue.follow_up.is_empty() { client.replace_queue(&queued.chat_id, &awui_client::QueueState { steering: vec![], follow_up: vec!["keep behind".into()] }).map_err(|error| error.to_string())?; }
+    if client.get_chat(&queued.chat_id).map_err(|error| error.to_string())?.queue.follow_up.is_empty() { client.replace_queue(&queued.chat_id, &awui_client::QueueState { ids: vec![], steering: vec![], follow_up: vec!["keep behind".into()] }).map_err(|error| error.to_string())?; }
     wait_for(&client, &queued.chat_id, |snapshot| snapshot.queue.follow_up == ["keep behind"], Duration::from_secs(30))?;
-    client.replace_queue(&queued.chat_id, &awui_client::QueueState { steering: vec![], follow_up: vec![] }).map_err(|error| error.to_string())?;
+    client.replace_queue(&queued.chat_id, &awui_client::QueueState { ids: vec![], steering: vec![], follow_up: vec![] }).map_err(|error| error.to_string())?;
     client.send_message_mode(&queued.chat_id, "keep behind", "stopAndSend").map_err(|error| error.to_string())?;
     let promoted = wait_for(&client, &queued.chat_id, |snapshot| snapshot.status == ChatStatus::Idle && snapshot.items.len() >= 4, Duration::from_secs(30))?;
     let prompts:Vec<&str> = promoted.items.iter().filter_map(|item| match item { ChatItem::User(user) => Some(user.text.as_str()), _ => None }).collect();

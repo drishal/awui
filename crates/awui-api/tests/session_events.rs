@@ -106,7 +106,9 @@ fn a_recorded_chat_snapshot_replaces_and_the_queue_and_todos_survive_later_event
     assert_eq!(chat["items"].as_array().unwrap().len(), 5);
     let mut state = chat.clone();
     // A queue event on the finished record is authoritative, idempotent, and leaves the items alone.
-    let queue = json!({"type":"queue","queue":{"steering":["one"],"followUp":["two"]}});
+    let queue: serde_json::Value = serde_json::from_str(include_str!("fixtures/queue.json")).unwrap();
+    let typed: awui_api::ChatEvent = serde_json::from_value(queue.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), queue);
     assert!(apply(&mut state, &queue));
     assert_eq!(state["queue"]["steering"][0], "one");
     assert!(!apply(&mut state, &queue));

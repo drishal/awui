@@ -517,7 +517,7 @@ fn enter_steers_the_running_turn_instead_of_defaulting_to_follow_up() {
     assert!(rt.state.working, "Steer keeps the run active; no follow-up queue substitutes for it");
     server.join().unwrap();
 
-    let queue = serde_json::json!({"type":"queue","queue":{"steering":["Correct its course"],"followUp":[]}});
+    let queue = serde_json::json!({"type":"queue","queue":{"steering":["Correct its course"],"followUp":[],"ids":["steer-id"]}});
     rt.update(|s, _| {
         session::apply(&mut s.session.as_mut().unwrap().value, &serde_json::from_value(queue).unwrap());
         s.apply_session();
@@ -534,7 +534,7 @@ fn enter_steers_the_running_turn_instead_of_defaulting_to_follow_up() {
     rt.update(|s, _| {
         for event in [
             serde_json::json!({"type":"queue","queue":{"steering":[],"followUp":[]}}),
-            serde_json::json!({"type":"item","item":{"kind":"user","id":"delivered","text":"Correct its course","interjected":true}}),
+            serde_json::json!({"type":"item","item":{"kind":"user","id":"delivered","queueId":"steer-id","text":"Correct its course","interjected":true}}),
         ] {
             session::apply(&mut s.session.as_mut().unwrap().value, &serde_json::from_value(event).unwrap());
         }
@@ -718,11 +718,11 @@ fn native_pi_codemode_jobs_and_persisted_clear_survive_rune_projection() {
 
 #[test]
 fn queue_events_redraw_without_waiting_for_another_snapshot() {
-    let queue = awui_api::QueueState { steering: vec!["first".into()], follow_up: vec!["later".into()] };
+    let queue = awui_api::QueueState { ids: vec![], steering: vec!["first".into()], follow_up: vec!["later".into()] };
     let mut s = fixture("chat", queue);
     assert_eq!(s.queued.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["first","later"]);
     assert!(s.turns.is_empty());
-    let next = awui_api::QueueState { steering: vec![], follow_up: vec!["changed".into(),"last".into()] };
+    let next = awui_api::QueueState { ids: vec![], steering: vec![], follow_up: vec!["changed".into(),"last".into()] };
     session::apply(&mut s.session.as_mut().unwrap().value, &serde_json::from_value(serde_json::json!({"type":"queue","queue":next})).unwrap());
     s.apply_session();
     assert_eq!(s.queued.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["changed","last"]);
@@ -733,7 +733,7 @@ fn queue_events_redraw_without_waiting_for_another_snapshot() {
 fn remove_goes_through_a_worker_and_preserves_rows_until_the_queue_event() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}",listener.local_addr().unwrap());
-    let queue = awui_api::QueueState { steering: vec!["steer".into()], follow_up: vec!["remove".into()] };
+    let queue = awui_api::QueueState { ids: vec![], steering: vec!["steer".into()], follow_up: vec!["remove".into()] };
     let mut s = fixture_at(&base,"chat/id",queue);
     let server = std::thread::spawn(move || {
         let (mut socket,_) = listener.accept().unwrap();
@@ -758,7 +758,7 @@ fn remove_goes_through_a_worker_and_preserves_rows_until_the_queue_event() {
 
 #[test]
 fn lost_edit_preserves_the_changed_draft_and_never_writes_another_row() {
-    let mut s = fixture("chat",awui_api::QueueState { steering: vec![], follow_up: vec!["first".into(),"second".into()] });
+    let mut s = fixture("chat",awui_api::QueueState { ids: vec![], steering: vec![], follow_up: vec!["first".into(),"second".into()] });
     s.queue_edit = queue_ui::edit(0,&s.queue);
     s.queue_edit.as_mut().unwrap().draft.text = "edited elsewhere".into();
     s.session.as_mut().unwrap().value["queue"]["followUp"][0] = serde_json::json!("second");
@@ -772,7 +772,7 @@ fn lost_edit_preserves_the_changed_draft_and_never_writes_another_row() {
 
 #[test]
 fn switching_chats_drops_the_outgoing_queue_editor_and_pending_reply() {
-    let mut s = fixture("chat", awui_api::QueueState { steering: vec![], follow_up: vec!["first".into()] });
+    let mut s = fixture("chat", awui_api::QueueState { ids: vec![], steering: vec![], follow_up: vec!["first".into()] });
     s.queue_edit = queue_ui::edit(0, &s.queue);
     s.queue_edit.as_mut().unwrap().draft.text = "outgoing edit".into();
     s.queue_busy = true;
@@ -787,7 +787,7 @@ fn switching_chats_drops_the_outgoing_queue_editor_and_pending_reply() {
 
 #[test]
 fn a_lost_queue_edit_counts_until_its_status_notice_is_dismissed() {
-    let mut s = fixture("chat",awui_api::QueueState { steering: vec![], follow_up: vec!["first".into(),"second".into()] });
+    let mut s = fixture("chat",awui_api::QueueState { ids: vec![], steering: vec![], follow_up: vec!["first".into(),"second".into()] });
     s.status_place = awui_api::StatusPlace::Panel;
     s.queue_edit = queue_ui::edit(0,&s.queue);
     s.queue_edit.as_mut().unwrap().draft.text = "edited elsewhere".into();
@@ -1055,7 +1055,7 @@ fn an_exact_tool_hit_has_its_own_fold_and_scroll_target() {
     assert_eq!(crate::find_exact::scroll_key(&hits[0]), "call-show-8");
     assert_eq!(crate::find_exact::open_keys(&hits[0]), ["proc-p1", "call-show-8"]);
     assert!(crate::find_exact::from_turn(&turn, "nonsense").is_empty());
-    let mut s = fixture("find-sequential", awui_api::QueueState { steering: Vec::new(), follow_up: Vec::new() });
+    let mut s = fixture("find-sequential", awui_api::QueueState { ids: vec![], steering: Vec::new(), follow_up: Vec::new() });
     s.session.as_mut().unwrap().value["items"] = serde_json::json!([
         {"kind":"user","id":"prompt-1","text":"ticket"},
         {"kind":"tool","id":"read-1","name":"read","args":"","status":"done","output":"","truncated":false,"category":"read","toolKind":"read","summary":"/workspace/demo/ticket","paths":["/workspace/demo/ticket"]},

@@ -1375,6 +1375,11 @@ fn chip_group(s: &State) -> El {
     let inner = rune::memo::layout_with("composer-card", |r| (r[2] - 32.0).max(160.0)).unwrap_or(928.0);
     let mut group = row().key("chip-group").h(32.0).min_w(0.0).shrink().max_w(inner).radius(8.0).clip_rounded(8.0);
     group = group.child(handoff_chip(s));
+    let label = text(s.model.as_str()).font(theme::pill_small_label()).color(if model_open { t.text } else { t.text_2 }).min_w(MODEL_MIN_W).truncate().max_w(170.0);
+    let label = match s.session.as_ref().and_then(|session| session.value["config"]["model"].as_str()) {
+        Some(key) => label.key(format!("model-label-{key}")).transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT).matched(format!("choice-model-{key}")).matched_motion(theme::SPRING_ANIM),
+        None => label,
+    };
     let model = row()
         .key("model-chip")
         .role("button")
@@ -1401,7 +1406,7 @@ fn chip_group(s: &State) -> El {
                 _ => false,
             }
         })
-        .child(text(s.model.as_str()).font(theme::pill_small_label()).color(if model_open { t.text } else { t.text_2 }).min_w(MODEL_MIN_W).truncate().max_w(170.0))
+        .child(label)
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if model_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     let effort = row()
         .key("effort-chip")
@@ -1418,7 +1423,10 @@ fn chip_group(s: &State) -> El {
         .fill(if s.effort_open { t.active() } else { Color::TRANSPARENT })
         .hover(t.active())
         .on_press(|s: &mut State| s.pop(1))
-        .child(text(effort_title).font(theme::pill_small_label()).color(t.text))
+        .child({
+            let label = text(effort_title).font(theme::pill_small_label()).color(t.text);
+            if s.effort_open { label } else { s.effort_motion(label) }
+        })
         .child(icon("effort-chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if s.effort_open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     let settings = row().key("chip-group-settings").h(32.0).min_w(0.0).shrink_by(20.0).fill(t.hover()).child(model).child(effort);
     group.child(settings)

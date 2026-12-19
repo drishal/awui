@@ -463,7 +463,7 @@ mod tests {
         });
         let session = Session::recorded(&format!("http://{address}"), "chat/one", json!({"capabilities":{"supportsQueueEdit":true}}));
         assert!(session.supports_queue_edit());
-        session.replace_queue(&QueueState { steering: vec!["steer".into()], follow_up: vec!["after".into()] }).expect("replace");
+        session.replace_queue(&QueueState { ids: vec![], steering: vec!["steer".into()], follow_up: vec!["after".into()] }).expect("replace");
         session.send_now("and now").expect("send now");
         requests.join().expect("requests");
         let requests = actual.lock().unwrap();

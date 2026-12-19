@@ -281,9 +281,11 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
         list = list.child(el().px(10.0).py(18.0).child(text(format!("No models match “{}”", picker.query.text.trim())).font(theme::small()).color(t.muted).wrap_anywhere()));
     } else if comparing {
         for (i, model) in compare.iter().enumerate() {
-            list = list.child(model_row(s, model, i, active, None, true, None));
+            list = list.child(model_row(s, model, i, active, None, true, false, None));
         }
     } else {
+        let mut counts = std::collections::HashMap::new();
+        for model in &flat { *counts.entry(&model.key).or_insert(0) += 1; }
         let mut index = 0usize;
         for section in &sections {
             list = list.child(group_head(&section.label, section.models.len(), t, index == 0));
@@ -296,7 +298,7 @@ pub fn model_menu(s: &State, source: &ModelSource, popup: El) -> El {
                 });
             for (fav_pos, model) in section.models.iter().enumerate() {
                 let drag = fav.as_ref().map(|(keys, rects, _)| (fav_pos, keys.clone(), rects.clone()));
-                list = list.child(model_row(s, model, index, active, Some(section), false, drag));
+                list = list.child(model_row(s, model, index, active, Some(section), false, counts.get(&model.key) == Some(&1), drag));
                 index += 1;
             }
         }
@@ -419,7 +421,7 @@ fn group_head(label: &str, count: usize, t: &Theme, first: bool) -> El {
 
 /// One model row: name, the bare id (full key on Recent/Favorites), the reasoning ceiling, the star and
 /// hide/remove controls, then the current check. 34 px, an 8 px radius, hover wash, current washed stronger.
-fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, compare: bool, fav: Option<(usize, std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)>) -> El {
+fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section: Option<&Section>, compare: bool, unique: bool, fav: Option<(usize, std::sync::Arc<[String]>, std::sync::Arc<[(f32, f32)]>)>) -> El {
     let t = &s.theme;
     let key = model.key.clone();
     let name = model.name.clone();
@@ -429,6 +431,10 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
     let hidden = section.is_some_and(|s| s.hidden);
     let add = section.is_some_and(|s| s.provider == "Add");
     let custom = model.custom == Some(true);
+    let label = text(name.clone()).font(theme::body_medium_13()).color(t.text).truncate().max_w(200.0);
+    let label = if unique && !current && !compare && !hidden && !add && s.session.is_some() {
+        label.key(format!("option-label-{index}")).matched(format!("choice-model-{key}")).matched_motion(theme::SPRING_ANIM)
+    } else { label };
     let mut r = row()
         .key(format!("model-opt-{index}"))
         .role("option")
@@ -448,7 +454,7 @@ fn model_row(s: &State, model: &ModelInfo, index: usize, active: usize, section:
             let key = key.clone();
             move |s: &mut State| choose(s, &key)
         })
-        .child(text(name.clone()).font(theme::body_medium_13()).color(t.text).truncate().max_w(200.0));
+        .child(label);
     // The bare id only when it says something the name does not (model-picker.css's model-id rule).
     let bare = name.to_lowercase().replace(' ', "-") != model.id && section.map_or(true, |s| s.label.to_lowercase() != model.id.to_lowercase());
     if compare {
@@ -1035,8 +1041,15 @@ pub fn scene_model_chat(s: &mut State) {
         "pending": [],
     });
     s.session = Some(crate::session::Session::recorded("http://127.0.0.1:9", "picker-chat", value));
+    // Replay the accepted config event in this offline scene only.
+    s.scene_config = Some(|s, patch| {
+        let config = &mut s.session.as_mut().unwrap().value["config"];
+        config.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        s.read_config();
+    });
     s.model_prefs.insert("pi".into(), ModelPrefs { favorites: vec!["anthropic/claude-opus-4.6".into()], hidden: vec![], custom: vec![] });
     s.prefs = crate::prefs::Prefs::memory();
+    s.set_scheme(false);
     s.tabs = vec!["Picker chat".into()];
     s.tab_ids = vec!["picker-chat".into()];
     s.active_tab = 0;
