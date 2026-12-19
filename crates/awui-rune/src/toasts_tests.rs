@@ -102,10 +102,10 @@ fn a_sideways_swipe_dismisses_and_a_short_or_vertical_one_springs_back() {
     let id = rt.state.toasts.toasts[0].id.clone();
     let (x, y) = centre(&rt, &format!("toast-{id}"));
     rt.pointer_down(x, y);
-    rt.pointer_move(x + 90.0, y);
+    rt.pointer_move(x + 100.0, y);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.toasts.swipe_dx(&id) > 80.0, "the card follows the swipe sideways: {:?}", rt.state.toasts.swipe);
-    rt.pointer_up(x + 90.0, y);
+    rt.pointer_up(x + 100.0, y);
     settle(&mut rt, 4);
     assert!(leaving(&rt, &id), "a long sideways swipe dismisses");
 
@@ -117,7 +117,7 @@ fn a_sideways_swipe_dismisses_and_a_short_or_vertical_one_springs_back() {
     let (x, y) = centre(&rt, &format!("toast-{id}"));
     rt.pointer_down(x, y);
     rt.pointer_move(x + 30.0, y);
-    rt.frame(1.0 / 60.0);
+    settle(&mut rt, 6); // Pause beyond the 80 ms flick window.
     rt.pointer_up(x + 30.0, y);
     settle(&mut rt, 4);
     assert!(!leaving(&rt, &id) && rt.state.toasts.swipe.is_none(), "a short swipe springs back");

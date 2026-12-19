@@ -138,7 +138,9 @@ pub struct Stack {
     held: bool,
     /// Action callbacks by toast id; the model carries only the label across its boundary.
     actions: HashMap<String, Action>,
-    /// The card being swiped sideways, and how far it has travelled (px, signed).
+    pub motion: crate::gesture_motion::Motion,
+    returning: Option<String>,
+    /// The card being swiped sideways and its signed displacement in points.
     pub swipe: Option<(String, f32)>,
     /// A dismissed card keeps its last horizontal displacement for its outgoing sink.
     swiped_leaving: HashMap<String, f32>,
@@ -191,13 +193,16 @@ impl Stack {
         self.toasts = model::push_toast(&self.toasts, &input, ms(now), self.held, &mut self.counter);
     }
 
-    fn finish_swipe(&mut self, id: &str, dx: f32, dy: f32, cancelled: bool, now: f64, velocity: [f32; 2]) {
+    fn finish_swipe(&mut self, id: &str, dx: f32, dy: f32, cancelled: bool, now: f64, velocity: f32) {
         // Rune measures the current pointer's speed in points/s (0.4px/ms = 400pt/s).
         // Distance and vertical/horizontal dominance are the model's decision; no intent is faked.
-        let flick = velocity[0].abs() >= 400.0 && dx * velocity[0] > 0.0;
+        let flick = dx.abs() > dy.abs() && velocity.abs() > 400.0 && dx * velocity > 0.0;
         if !cancelled && (model::toast_swipe(dx as f64, dy as f64) || flick) {
             self.swipe = Some((id.to_string(), dx));
             self.dismiss(id, now);
+            self.motion = Default::default();
+        } else {
+            self.returning = Some(id.to_string());
         }
         self.swipe = None;
     }
@@ -210,6 +215,10 @@ impl Stack {
             if dx != 0.0 {
                 self.swiped_leaving.insert(id.to_string(), dx);
             }
+        }
+        if self.returning.as_deref() == Some(id) {
+            self.returning = None;
+            self.motion = Default::default();
         }
         self.toasts = model::dismiss_toast(&self.toasts, id, ms(now));
     }
@@ -259,6 +268,7 @@ impl Stack {
     pub fn swipe_dx(&self, id: &str) -> f32 {
         match &self.swipe {
             Some((swiped, dx)) if swiped == id => *dx,
+            _ if self.returning.as_deref() == Some(id) => self.motion.position(),
             _ => self.swiped_leaving.get(id).copied().unwrap_or(0.0),
         }
     }
@@ -303,16 +313,23 @@ fn rule(t: &Theme, kind: Option<ToastKind>) -> rune::Color {
 fn swipe_drag(id: String) -> impl Fn(&mut State, &mut Drag, &mut rune::Tx) + 'static {
     move |s: &mut State, d: &mut Drag, tx: &mut rune::Tx| match d.phase {
         Phase::Down => {
-            s.toasts.swipe = Some((id.clone(), 0.0));
+            if s.toasts.returning.take().as_ref() != Some(&id) { s.toasts.motion = Default::default(); }
+            s.toasts.motion.start(d.time());
+            s.toasts.swipe = Some((id.clone(), s.toasts.motion.position()));
         }
         Phase::Move => {
             if d.dx.abs() > d.dy.abs() {
-                s.toasts.swipe = Some((id.clone(), d.dx));
+                s.toasts.motion.sample(d.time(), d.dx);
+                s.toasts.swipe = Some((id.clone(), s.toasts.motion.position()));
             }
             tx.animated();
         }
         Phase::Up => {
-            s.toasts.finish_swipe(&id, d.dx, d.dy, d.cancelled(), s.now, d.velocity());
+            if !d.cancelled() && d.dx.abs() > d.dy.abs() { s.toasts.motion.sample(d.time(), d.dx); }
+            let dx = s.toasts.motion.position();
+            let v = s.toasts.motion.release(d.time(), d.cancelled(), s.reduced_motion());
+            s.toasts.finish_swipe(&id, dx, d.dy, d.cancelled(), s.now, v);
+            tx.animated();
         }
     }
 }
@@ -348,8 +365,8 @@ fn card(t: &Theme, toast: &Toast, slot: usize, fanned: bool, sigma: f32, dx: f32
         .offset(dx, y)
         .scale(scale)
         .opacity(opacity)
-        // While swiped the card follows the pointer at once; released short, or dismissed, the spring
-        // below carries it (the web's one `transform` transition), and its fade is `--dur-enter`.
+        // The drag and return already supply the horizontal position each frame.
+        // Only a stack rearrangement needs the layout spring. A dismissal eases out.
         .offset_motion(if leaving { theme::ENTER.into() } else if dx != 0.0 { Anim::INSTANT } else { theme::SPRING_ANIM.into() })
         .scale_motion(theme::SPRING_ANIM)
         .opacity_motion(theme::ENTER)
@@ -576,7 +593,7 @@ mod tests {
         stack.push("a", "A", Kind::Plain, 0.0);
         let id = stack.toasts[0].id.clone();
         stack.swipe = Some((id.clone(), -120.0));
-        stack.finish_swipe(&id, -120.0, 0.0, false, 1.0, [0.0, 0.0]);
+        stack.finish_swipe(&id, -120.0, 0.0, false, 1.0, 0.0);
         assert!(stack.swipe.is_none());
         assert_eq!(stack.swipe_dx(&id), -120.0, "the outgoing card stays horizontally swiped while it sinks");
         assert!(stack.sweep(1.2));
