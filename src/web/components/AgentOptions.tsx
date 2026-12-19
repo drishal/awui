@@ -24,7 +24,7 @@ export const AgentOptions = forwardRef<HTMLDivElement, {
     return found >= 0 ? found + (hasDefault ? 1 : 0) : hasDefault ? 0 : Math.max(0, found);
   });
   const id = useId();
-  useEffect(() => { own.current?.focus(); }, []);
+  useEffect(() => { own.current?.focus({ preventScroll: pane }); }, [pane]);
   useEffect(() => { document.getElementById(`${id}-${active}`)?.scrollIntoView({ block: "nearest" }); }, [active, id]);
   // The popover has no inline error surface; a rejected native start already reported through the app's banner.
   const activateDefault = () => {

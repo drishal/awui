@@ -153,9 +153,10 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
     const direction = branchChange(branch, to, applying || handoffBusy);
     if (!direction) return;
     const body = ownerRef.current?.querySelector<HTMLElement>(".dialog-body");
-    if (body && !motionOff()) {
+    const pane = body?.querySelector<HTMLElement>(".config-panes > :first-child");
+    if (body && pane && !motionOff()) {
       // Capture before React swaps children. The copy never owns input, focus or ids.
-      const preview = body.cloneNode(true) as HTMLElement;
+      const preview = pane.cloneNode(true) as HTMLElement;
       preview.inert = true;
       preview.setAttribute("aria-hidden", "true");
       preview.classList.add("config-preview");
@@ -163,13 +164,9 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
         node.removeAttribute("id");
         node.removeAttribute("data-testid");
       }
-      const pane = body.querySelector<HTMLElement>(".config-agent-pane, .config-handoff-pane, .config-settings-pane");
-      const copy = preview.querySelector<HTMLElement>(".config-agent-pane, .config-handoff-pane, .config-settings-pane");
-      if (pane && copy) {
-        const style = getComputedStyle(pane);
-        copy.style.transform = style.transform;
-        copy.style.opacity = style.opacity;
-      }
+      const style = getComputedStyle(pane);
+      preview.style.transform = style.transform;
+      preview.style.opacity = style.opacity;
       pending.current = { preview, height: body.offsetHeight, direction };
     }
     restoreRoleFocus.current = choosing;
@@ -186,25 +183,31 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
     const dialog = ownerRef.current;
     const body = dialog?.querySelector<HTMLElement>(".dialog-body");
     if (branch === "handoff") body?.querySelector<HTMLButtonElement>(".config-back")?.focus();
-    if (!swap || !dialog || !body || motionOff()) return;
+    const panes = body?.querySelector<HTMLElement>(".config-panes");
+    if (!swap || !body || !panes || motionOff()) return;
     const { preview, height, direction } = swap;
-    const frames = sheetFrames(direction, height, body.offsetHeight);
+    const frames = sheetFrames(direction, height, body.offsetHeight, {
+      transform: preview.style.transform, opacity: Number(preview.style.opacity),
+    });
     const style = getComputedStyle(body);
     const quick = { duration: durationMs(body, "--dur-hover", 120), easing: style.getPropertyValue("--ease-out").trim() };
     const timing = direction === "push"
       ? { duration: durationMs(body, "--dur-open", 380), easing: style.getPropertyValue("--spring").trim() }
       : quick;
-    // An opaque backing keeps old and new text from showing through one another.
+    // Fade through the card color within the content area. The sticky header
+    // stays live and stationary, and no moving clip crosses a line of text.
     const cover = document.createElement("div");
     cover.className = "config-preview-cover";
     cover.inert = true;
     cover.append(preview);
-    dialog.append(cover);
-    const reveal = cover.animate([{ clipPath: "inset(0)" }, { clipPath: "inset(0 0 100%)" }], { ...quick, id: "morph:reveal" });
-    const exit = preview.animate(frames.preview, { ...quick, id: "morph:preview" });
-    exit.onfinish = exit.oncancel = () => cover.remove();
+    panes.append(cover);
+    const reveal = cover.animate([{ opacity: 1 }, { opacity: 0 }], {
+      ...quick, delay: quick.duration / 2, duration: quick.duration / 2, id: "morph:reveal",
+    });
+    const exit = preview.animate(frames.preview, { ...quick, duration: quick.duration * 2 / 3, fill: "forwards", id: "morph:preview" });
+    reveal.onfinish = reveal.oncancel = exit.oncancel = () => cover.remove();
     const size = frames.height && body.animate(frames.height, { ...timing, id: "morph:pane-size" });
-    const pane = body.querySelector<HTMLElement>(".config-agent-pane, .config-handoff-pane, .config-settings-pane");
+    const pane = panes.firstElementChild;
     const enter = pane?.animate(frames.enter, { ...timing, id: "morph:pane" });
     return () => {
       cover.remove();
@@ -216,51 +219,53 @@ export function ConfigSheet({ chat, harnesses, onConfig, onDefaultChat, draft, o
   }, [branch]);
   return (
     <Dialog title={handingTo ? `Hand off to ${handingTo.displayName}` : choosing ? "Primary agent" : "Chat settings"} onClose={onClose} closeLocked={applying} ownerRef={ownerRef} returnFocus={returnFocus} morphFrom={morphFrom} className="config-sheet">
-      {handingTo ? (
-        <HandoffPane target={handingTo} chat={chat} harnesses={harnesses} draft={draft} busy={handoffBusy} onBack={back} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} />
-      ) : agents && choosing ? (
-        <AgentPane harnessName={harnesses.find(h => h.id === chat.harnessId)?.displayName ?? chat.harnessId} agents={agents} current={config.agent ?? null} disabled={!idle || applying} applying={applying} error={configError} onBack={back} onSelect={(agent) => pick({ agent })} onDefault={useDefault} />
-      ) : (
-        <div className="config-settings-pane">
-          {agents ? (
-            <div className="config-row" ref={primaryRow}>
-              <span className="config-row-label">Primary agent</span>
-              <AgentPicker agents={agents} current={config.agent ?? null} disabled={!idle || applying} onOpen={() => navigate("agent")} onSelect={() => undefined} onDefault={onDefaultChat ? useDefault : undefined} />
+      <div className="config-panes">
+        {handingTo ? (
+          <HandoffPane target={handingTo} chat={chat} harnesses={harnesses} draft={draft} busy={handoffBusy} onBack={back} onBusy={setHandoffBusy} run={onHandoff} onClose={onClose} onError={onHandoffError} />
+        ) : agents && choosing ? (
+          <AgentPane harnessName={harnesses.find(h => h.id === chat.harnessId)?.displayName ?? chat.harnessId} agents={agents} current={config.agent ?? null} disabled={!idle || applying} applying={applying} error={configError} onBack={back} onSelect={(agent) => pick({ agent })} onDefault={useDefault} />
+        ) : (
+          <div className="config-settings-pane">
+            {agents ? (
+              <div className="config-row" ref={primaryRow}>
+                <span className="config-row-label">Primary agent</span>
+                <AgentPicker agents={agents} current={config.agent ?? null} disabled={!idle || applying} onOpen={() => navigate("agent")} onSelect={() => undefined} onDefault={onDefaultChat ? useDefault : undefined} />
+              </div>
+            ) : null}
+            {caps.supportsModelSelection ? (
+              <div className="config-row">
+                <span className="config-row-label">Model</span>
+                <ModelPicker models={config.models} current={config.model} harnessId={chat.harnessId} disabled={!idle || applying} onSelect={(model) => pick({ model })} onRefresh={onRefreshModels} />
+              </div>
+            ) : null}
+            {caps.supportsThinkingLevel && config.thinkingLevels.length > 0 ? (
+              <div className="config-row"><span className="config-row-label">Effort</span><ThinkingPicker levels={config.thinkingLevels} current={config.thinkingLevel} sent={config.thinkingSent ?? null}
+                defaultLevel={caps.supportsThinkingDefault ? "Default" : undefined} disabled={!idle || applying} onSelect={(thinkingLevel) => pick({ thinkingLevel })} /></div>
+            ) : null}
+            {caps.supportsAccountSelection ? <AccountPicker chat={chat} /> : null}
+            {caps.supportsPermissionMode && config.permissionModes?.length ? (
+              <div className="config-row"><span className="config-row-label">Permission</span><PermissionPicker modes={config.permissionModes} current={config.permissionMode ?? null} disabled={chat.status === "disposed" || applying} onSelect={(permissionMode) => pick({ permissionMode })} /></div>
+            ) : null}
+            {configError || applying ? <p className={`config-pane-note${configError ? " config-error" : ""}`} aria-live="polite" aria-busy={applying}>{configError ?? "Saving…"}</p> : null}
+            <h3 className="config-section-title">Hand off to another harness</h3>
+            <div className="config-choices">
+              {harnesses.map((h) => {
+                const choice = handoffChoice(h);
+                const here = h.id === chat.harnessId;
+                const note = here ? "This chat" : (choice.blocked ?? choice.note);
+                return (
+                  <button key={h.id} type="button" className="config-choice" disabled={here || choice.blocked !== null || applying} aria-current={here ? "true" : undefined} data-handoff-target={h.id}
+                    onClick={() => navigate("handoff", h)}>
+                    <span className="harness-dot" style={harnessColor(h.id)}><HarnessMark harness={h} /></span>
+                    <span className="config-choice-main"><span className="config-choice-name">{h.displayName}</span><span className="config-choice-note">{note}</span></span>
+                    {here ? <IconCheck size={14} /> : null}
+                  </button>
+                );
+              })}
             </div>
-          ) : null}
-          {caps.supportsModelSelection ? (
-            <div className="config-row">
-              <span className="config-row-label">Model</span>
-              <ModelPicker models={config.models} current={config.model} harnessId={chat.harnessId} disabled={!idle || applying} onSelect={(model) => pick({ model })} onRefresh={onRefreshModels} />
-            </div>
-          ) : null}
-          {caps.supportsThinkingLevel && config.thinkingLevels.length > 0 ? (
-            <div className="config-row"><span className="config-row-label">Effort</span><ThinkingPicker levels={config.thinkingLevels} current={config.thinkingLevel} sent={config.thinkingSent ?? null}
-              defaultLevel={caps.supportsThinkingDefault ? "Default" : undefined} disabled={!idle || applying} onSelect={(thinkingLevel) => pick({ thinkingLevel })} /></div>
-          ) : null}
-          {caps.supportsAccountSelection ? <AccountPicker chat={chat} /> : null}
-          {caps.supportsPermissionMode && config.permissionModes?.length ? (
-            <div className="config-row"><span className="config-row-label">Permission</span><PermissionPicker modes={config.permissionModes} current={config.permissionMode ?? null} disabled={chat.status === "disposed" || applying} onSelect={(permissionMode) => pick({ permissionMode })} /></div>
-          ) : null}
-          {configError || applying ? <p className={`config-pane-note${configError ? " config-error" : ""}`} aria-live="polite" aria-busy={applying}>{configError ?? "Saving…"}</p> : null}
-          <h3 className="config-section-title">Hand off to another harness</h3>
-          <div className="config-choices">
-            {harnesses.map((h) => {
-              const choice = handoffChoice(h);
-              const here = h.id === chat.harnessId;
-              const note = here ? "This chat" : (choice.blocked ?? choice.note);
-              return (
-                <button key={h.id} type="button" className="config-choice" disabled={here || choice.blocked !== null || applying} aria-current={here ? "true" : undefined} data-handoff-target={h.id}
-                  onClick={() => navigate("handoff", h)}>
-                  <span className="harness-dot" style={harnessColor(h.id)}><HarnessMark harness={h} /></span>
-                  <span className="config-choice-main"><span className="config-choice-name">{h.displayName}</span><span className="config-choice-note">{note}</span></span>
-                  {here ? <IconCheck size={14} /> : null}
-                </button>
-              );
-            })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </Dialog>
   );
 }

@@ -995,56 +995,73 @@ test("coarse secondary model controls are thumb-sized", async ({ browser }) => {
   } finally { await context.close(); }
 });
 
-test("phone settings reverse a moving branch and immediately accept another choice", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openCodeChat(page);
-  await page.getByTestId("config-chip").click();
-  const settings = page.getByRole("dialog", { name: "Chat settings" });
-  const picker = settings.getByRole("button", { name: "Agent: Harness default" });
-  const roles = page.getByRole("dialog", { name: "Primary agent", exact: true });
-  const list = roles.getByRole("listbox", { name: "Primary agent" });
-  const frames = await picker.evaluate(async button => {
-    const dialog = button.closest("dialog")!;
-    const body = dialog.querySelector<HTMLElement>(".dialog-body")!;
-    const measure = () => {
-      const run = body.getAnimations().find(a => a.id === "morph:pane-size")!;
-      const preview = dialog.querySelector<HTMLElement>(".config-preview")!;
-      const exit = preview.getAnimations().find(a => a.id === "morph:preview")!;
-      run.pause();
-      exit.pause();
-      exit.currentTime = 60;
-      run.currentTime = 0;
-      const start = body.offsetHeight;
-      run.currentTime = 40;
-      const mid = body.offsetHeight;
-      const style = getComputedStyle(preview);
-      return { start, mid, dy: new DOMMatrix(style.transform).m42, opacity: Number(style.opacity),
-        duration: run.effect!.getTiming().duration, inert: preview.inert };
-    };
-    (button as HTMLButtonElement).click();
-    await Promise.resolve();
-    const push = measure();
-    body.querySelector<HTMLButtonElement>(".config-back")!.click();
-    await Promise.resolve();
-    const back = measure();
-    return { push, back };
+test.describe("touch sheet", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("phone settings reverse a moving branch and immediately accept another choice", async ({ page }) => {
+    await openCodeChat(page);
+    await page.getByTestId("config-chip").click();
+    const settings = page.getByRole("dialog", { name: "Chat settings" });
+    const picker = settings.getByRole("button", { name: "Agent: Harness default" });
+    const roles = page.getByRole("dialog", { name: "Primary agent", exact: true });
+    const list = roles.getByRole("listbox", { name: "Primary agent" });
+    const frames = await picker.evaluate(async button => {
+      const dialog = button.closest("dialog")!;
+      await Promise.all(dialog.getAnimations({ subtree: true }).map(run => run.finished.catch(() => undefined)));
+      const body = dialog.querySelector<HTMLElement>(".dialog-body")!;
+      const header = () => Array.from(dialog.querySelectorAll(".sheet-handle, .dialog-head h2, .dialog-head .icon-btn"), node =>
+        Math.round(node.getBoundingClientRect().top - dialog.getBoundingClientRect().top));
+      const initial = header();
+      const measure = () => {
+        const run = body.getAnimations().find(a => a.id === "morph:pane-size")!;
+        const preview = dialog.querySelector<HTMLElement>(".config-preview")!;
+        const exit = preview.getAnimations().find(a => a.id === "morph:preview")!;
+        run.pause();
+        exit.pause();
+        exit.currentTime = 20;
+        run.currentTime = 0;
+        const start = body.offsetHeight;
+        run.currentTime = 40;
+        const mid = body.offsetHeight;
+        const style = getComputedStyle(preview);
+        return { start, mid, header: header(), clip: getComputedStyle(preview.parentElement!).clipPath,
+          dy: new DOMMatrix(style.transform).m42, opacity: Number(style.opacity),
+          duration: run.effect!.getTiming().duration, inert: preview.inert };
+      };
+      (button as HTMLButtonElement).click();
+      await Promise.resolve();
+      const push = measure();
+      body.querySelector<HTMLButtonElement>(".config-back")!.click();
+      await Promise.resolve();
+      const back = measure();
+      return { initial, push, back };
+    });
+    expect(frames.initial).toEqual([8, 32, 22]);
+    expect(frames.push).toMatchObject({ duration: 380, inert: true, header: frames.initial, clip: "none" });
+    expect(frames.push.mid).not.toBe(frames.push.start);
+    expect(frames.push.dy).toBeLessThan(-1);
+    expect(frames.push.opacity).toBeLessThan(1);
+    expect(frames.back).toMatchObject({ start: frames.push.mid, duration: 120, inert: true, header: frames.initial, clip: "none" });
+    expect(frames.back.dy).toBeLessThan(0);
+    expect(frames.back.mid).not.toBe(frames.back.start);
+    await expect(picker).toBeFocused();
+    // The return is still paused. It must neither block reopening nor steal focus later.
+    await picker.evaluate(button => (button as HTMLButtonElement).click());
+    await expect(list).toBeFocused();
+    await expect(roles.locator(".config-preview")).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    const row = list.getByRole("option", { name: "Harness default" });
+    await expect(row).toBeVisible();
+    expect(await row.evaluate(el => {
+      const sheet = el.closest("dialog")!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const text = el.querySelector(".permission-option-name")!.getBoundingClientRect();
+      const note = el.closest(".config-agent-pane")!.querySelector(".config-pane-note")!.getBoundingClientRect();
+      return [box.left - sheet.left, sheet.right - box.right, text.left - note.left].map(Math.round);
+    })).toEqual([12, 12, 0]);
+    await list.press("Escape");
+    await expect(picker).toBeFocused();
   });
-  expect(frames.push).toMatchObject({ duration: 380, inert: true });
-  expect(frames.push.mid).not.toBe(frames.push.start);
-  expect(frames.push.dy).toBeLessThan(-1);
-  expect(frames.push.opacity).toBeLessThan(1);
-  expect(frames.back).toMatchObject({ start: frames.push.mid, duration: 120, inert: true });
-  expect(frames.back.dy).toBeLessThan(0);
-  expect(frames.back.mid).not.toBe(frames.back.start);
-  await expect(picker).toBeFocused();
-  // The return is still paused. It must neither block reopening nor steal focus later.
-  await picker.evaluate(button => (button as HTMLButtonElement).click());
-  await expect(list).toBeFocused();
-  await expect(roles.locator(".config-preview")).toHaveCount(0);
-  await expect(page.getByRole("dialog")).toHaveCount(1);
-  await expect(list.getByRole("option", { name: "Harness default" })).toBeVisible();
-  await list.press("Escape");
-  await expect(picker).toBeFocused();
 });
 
 test("reduced motion returns role settings directly with no live pane or size morph", async ({ browser }) => {
