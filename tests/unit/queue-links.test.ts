@@ -18,6 +18,26 @@ describe("live queue occurrences", () => {
     }
   }
 
+  it("keeps only surviving IDs when Pi clears and rebuilds the queue", () => {
+    const links = new QueueLinks();
+    const b = links.sync(queue("a", "b")).ids![1];
+    links.revise(queue("b"));
+    expect(links.sync(queue()).ids).toBeUndefined();
+    expect(links.sync(queue("b")).ids).toEqual([b]);
+    expect(links.userMessage("b", "followUp")).toBe(b);
+    expect(links.userMessage("a", "followUp")).toBeUndefined();
+  });
+
+  it("does not rearm an echo received before the clear", () => {
+    const links = new QueueLinks();
+    const b = links.sync(queue("a", "b")).ids![1];
+    links.revise(queue("b"));
+    expect(links.userMessage("b", "followUp")).toBe(b);
+    links.sync(queue());
+    links.sync(queue("b"));
+    expect(links.userMessage("b", "followUp")).toBeUndefined();
+  });
+
   it("preserves the survivor and its edit, withdrawing only the omitted row", () => {
     const links = new QueueLinks();
     const [a, b] = links.sync(queue("a", "b")).ids!;
