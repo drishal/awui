@@ -16,17 +16,17 @@ import { Collapse } from "./Collapse.js";
  * (--dur-open / --spring) while the moving edge uncovers it laid out whole, and it shuts the same way.
  * A group that loads open mounts at its height and never travels.
  */
-export function ContextGroup({ id, label, count, open, attention = false, onToggle, children }: { id: ContextSectionId; label: string; count?: number | undefined; open: boolean; attention?: "accent" | "warn" | false; onToggle: (id: ContextSectionId) => void; children: ReactNode }) {
+export function ContextGroup({ id, label, summary, count, open, attention = false, onToggle, children }: { id: ContextSectionId; label: string; /** The actual pending request, named while the card is its compact pill. */ summary?: string | undefined; count?: number | undefined; open: boolean; attention?: "accent" | "warn" | false; onToggle: (id: ContextSectionId) => void; children: ReactNode }) {
   return <section className={`context-section context-section-${id}${open ? " is-open" : ""}${attention ? " is-attention" : ""}`}>
-    <button type="button" className="context-section-head" aria-expanded={open} onClick={() => onToggle(id)}>
-      <h3>{label}</h3>
+    <button type="button" className="context-section-head" aria-expanded={open} aria-label={summary ? `${summary}, ${label}, ${open ? "open" : "folded"}` : undefined} onClick={() => onToggle(id)}>
+      <h3 title={summary}>{summary ?? label}</h3>
       {attention ? <span className={`context-attention${attention === "warn" ? " is-warn" : ""}`} aria-hidden="true" /> : null}
       {count ? <span className="context-count">{count}</span> : null}
       <IconChevronDown size={12} className="fold-chevron context-fold" />
     </button>
     {/* The body stays the one content region inside the card (tests and styles key on its class), held
         whole in the collapse so a fold uncovers it instead of mounting it empty and filling it in. */}
-    <Collapse open={open} unfurl>
+    <Collapse open={open} unfurl closeMs={id === "questions" ? 120 : undefined}>
       <div className="context-section-body" aria-label={label}>{children}</div>
     </Collapse>
   </section>;

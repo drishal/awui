@@ -16,6 +16,7 @@
 // final height.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { motionOff, tokenMs } from "../morph.js";
+import { fluidEffectsOn } from "../capillary.js";
 
 /** How long a small disclosure's grow takes (motion.css's .collapse), and how long a closed body stays mounted. */
 const COLLAPSE_MS = 290;
@@ -60,6 +61,7 @@ export function firstGlyph(root: Element | null): DOMRect | null {
 export function Collapse({
   open,
   unfurl = false,
+  closeMs: closeDuration,
   fill = false,
   from,
   anchor,
@@ -67,6 +69,8 @@ export function Collapse({
 }: {
   open: boolean;
   unfurl?: boolean;
+  /** How quickly a transient summary returns to its pill; other folds use their measured 260 ms shut. */
+  closeMs?: number | undefined;
   fill?: boolean;
   from?: { current: DOMRect | null } | undefined;
   /** The folded preview, drawn again as the row shuts: the body's first line furls back up into its words. */
@@ -193,12 +197,27 @@ export function Collapse({
     setSettled(false);
     const el = root.current;
     const wasOpen = wasExpanded.current;
-    if (unfurl && wasOpen && el && typeof el.animate === "function" && !motionOff()) {
+    const is_unfurl = unfurl && wasOpen && el && typeof el.animate === "function" && !motionOff();
+    const quick = closeDuration !== undefined && is_unfurl && fluidEffectsOn();
+    if (quick) {
       const height = el.getBoundingClientRect().height;
       if (height >= 1) {
         setShutting(true);
-        // Past the floor a hair, then still: the give is small beside a tall body, and never a visible gap.
+        // A request's details return to their compact control on the ordinary quick exit. Only a transient
+        // disclosure opts in; the main approval stays in place and no new animation token is needed.
+        shutAnim.current?.cancel();
+        shutAnim.current = el.animate([{ height: `${height}px` }, { height: "0px" }], {
+          duration: tokenMs(document.documentElement, "--dur-hover", closeDuration),
+          easing: "cubic-bezier(0.0, 0.0, 0.58, 1.0)",
+          fill: "forwards",
+        });
+      }
+    } else if (is_unfurl) {
+      const height = el.getBoundingClientRect().height;
+      if (height >= 1) {
+        setShutting(true);
         const give = Math.min(8, Math.round(height * 0.05));
+        // Past the floor a hair, then still: the give is small beside a tall body, and never a visible gap.
         shutAnim.current?.cancel();
         shutAnim.current = el.animate(
           [
@@ -217,7 +236,7 @@ export function Collapse({
         }
       }
     }
-    const gone = window.setTimeout(() => setMounted(false), COLLAPSE_MS + 40);
+    const gone = window.setTimeout(() => setMounted(false), quick ? closeDuration : motionOff() || !fluidEffectsOn() ? 0 : COLLAPSE_MS + 40);
     return () => window.clearTimeout(gone);
   }, [open]);
 

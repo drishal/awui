@@ -385,6 +385,134 @@ test("a group's body unfurls on the shared open spring, and a folded card shuts 
   await expect(usage.locator(".context-fold")).toHaveCSS("transform", "none");
 });
 
+/**
+ * A waiting request's compact card is already the approval summary: its head never leaves while its body opens.
+ * The chat's approval card owns the answers, so the panel neither duplicates nor delays them.
+ */
+test("an approval summary grows into its request and closes on the quick exit", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "ask");
+  const approval = page.getByTestId("approval-card");
+  await expect(approval).toContainText("Waiting for approval");
+  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  const panel = page.locator(".context-panel.is-expanded");
+  await expect(panel).toBeVisible();
+  const summary = panel.getByRole("button", { name: /Allow tool: read/ });
+  await expect(summary, "the request's own title names the compact approval summary").toBeVisible();
+  const label = summary.locator("h3");
+  expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth), "the compact title fits its box").toBe(true);
+  const card = panel.locator(".context-section-questions");
+  const sample = async () => page.evaluate(() => {
+    const at = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+    return { summary: at(".context-section-questions"), chat: at('[data-testid="approval-card"]') };
+  });
+  if (!(await summary.getAttribute("aria-expanded") === "true")) await summary.click();
+  await expect(summary).toHaveAttribute("aria-expanded", "true");
+  await expect(card.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
+  const opened = await sample();
+  expect(opened.summary.height).toBeGreaterThan(80);
+  await summary.click();
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await expect(card.locator(".context-section-body")).toHaveCount(0);
+  const opening = await card.evaluate(async el => {
+    const samples: { time: number; actual: number; expected: number; target: number }[] = [];
+    let duration = 0;
+    let easing = "";
+    (el.querySelector(".context-section-head") as HTMLButtonElement).click();
+    // WAAPI already includes the timing function in its effect progress. No token or CSS parser is
+    // needed here: the peer test evaluates the same spring at this reported progress.
+    const progress = (easing: string, at: number): number => {
+      if (easing.startsWith("linear(")) return at;
+      const [x1 = 0.16, y1 = 1, x2 = 0.3, y2 = 1] = easing.match(/[\d.]+/g)?.map(Number) ?? [];
+      let low = 0, high = 1;
+      for (let i = 0; i < 20; i++) { const u = (low + high) / 2; if (3 * (1 - u) ** 2 * u * x1 + 3 * (1 - u) * u ** 2 * x2 + u ** 3 < at) low = u; else high = u; }
+      const u = (low + high) / 2;
+      return 3 * (1 - u) ** 2 * u * y1 + 3 * (1 - u) * u ** 2 * y2 + u ** 3;
+    };
+    await new Promise<void>(done => {
+      const frame = () => {
+        const body = el.querySelector<HTMLElement>(".collapse");
+        const animation = body?.getAnimations().find(run => run.effect instanceof KeyframeEffect && run.effect.getKeyframes().some(stop => "height" in stop));
+        if (animation && body) {
+          const timing = animation.effect!.getTiming();
+          duration = Number(timing.duration);
+          easing = timing.easing || "ease";
+          const at = Number(animation.currentTime);
+          // The animated body is clipped: its measured current height is never the target.
+          // Read the WAAPI endpoint once instead of treating the growing box as a destination.
+          const frames = (animation.effect as KeyframeEffect).getKeyframes();
+          const target = Number.parseFloat(String(frames[frames.length - 1]?.height));
+          const effectProgress = (animation.effect as KeyframeEffect).getComputedTiming().progress ?? 0;
+          samples.push({ time: at, actual: body.getBoundingClientRect().height, expected: target * progress(timing.easing || "ease", at >= 380 ? 1 : effectProgress), target });
+        }
+        if (animation && Number(animation.currentTime) < Number(animation.effect!.getTiming().duration) + 20) requestAnimationFrame(frame); else done();
+      };
+      requestAnimationFrame(frame);
+    });
+    return { duration, easing, samples };
+  });
+  expect(opening.duration, "the same surface lands on the 380ms spring").toBe(380);
+  expect(opening.easing).toMatch(/^linear\(/);
+  expect(opening.samples.length).toBeGreaterThan(3);
+  expect(Math.min(...opening.samples.map(s => s.actual))).toBeLessThan(1);
+  for (const s of opening.samples) expect(s.actual, `opening height at ${s.time}ms`).toBeCloseTo(s.expected, 0);
+  // Reset to the fully-open state before testing its close and the chat card's fixed geometry.
+  await expect(card.locator(".collapse.is-unfurl.is-settled")).toHaveCount(1);
+  const chatAtClose = (await sample()).chat;
+  await summary.click();
+  const closeTiming = await card.locator(".collapse.is-unfurl").evaluate(el => el.getAnimations().map(animation => animation.effect?.getTiming().duration).filter(duration => typeof duration === "number"));
+  expect(closeTiming, "the details close on the quick 120ms exit, never the spring").toEqual([120]);
+  await expect(card.locator(".context-section-body")).toHaveCount(0);
+  const closed = await sample();
+  expect(Math.round(closed.summary.height)).toBe(32);
+  expect(closed.chat).toEqual(chatAtClose);
+  await expect(approval.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
+  await expect(approval.getByRole("button", { name: "Deny", exact: true })).toBeEnabled();
+});
+
+test("an approval summary never holds the chat approval still or delays its answer", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "ask");
+  const approval = page.getByTestId("approval-card");
+  await expect(approval).toContainText("Waiting for approval");
+  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  const summary = page.locator(".context-section-questions .context-section-head");
+  await expect(summary).toBeVisible();
+  if ((await summary.getAttribute("aria-expanded")) === "true") await summary.click();
+  await expect(page.locator(".context-section-questions .context-section-body")).toHaveCount(0);
+  await summary.click({ noWaitAfter: true });
+  const anim = page.locator(".context-section-questions .collapse.is-unfurl").evaluate(el => el.getAnimations().some(animation => animation.playState === "running"));
+  expect(await anim).toBe(true);
+  await approval.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.locator(".context-section-questions")).toHaveCount(0);
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle");
+  await expect(page.getByTestId("turn").last().getByTestId("answer")).toBeVisible();
+});
+
+test("Simple motion shows the request details without any animation", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("awui.liquidEffects", "false"));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "ask");
+  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  const summary = page.locator(".context-section-questions .context-section-head");
+  await expect(summary).toBeVisible();
+  if ((await summary.getAttribute("aria-expanded")) === "true") await summary.click();
+  await summary.click();
+  const body = page.locator(".context-section-questions .collapse.is-unfurl");
+  await expect(body).toHaveClass(/is-open/);
+  expect(await body.evaluate(el => el.getAnimations().length)).toBe(0);
+  expect((await body.boundingBox())?.height).toBeGreaterThan(40);
+});
+
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
 
@@ -499,7 +627,7 @@ test("returning to an ask card does not approve or deny it, and the narrow layou
   await expect(page.getByTestId("approval-card")).toContainText("Waiting for approval");
   await page.getByRole("button", { name: "Expand chat context", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Active chat context" });
-  await expect(sheet).toContainText("This chat needs a human answer");
+  await expect(sheet).toContainText("The fake agent wants to read README.md");
   // Selected by section, not by position: empty groups are omitted, so the counts shift.
   await expect(sheet.locator(".context-section-questions .context-count")).toHaveText("1");
   await expect(sheet.getByRole("heading", { name: "Delegated work" })).toHaveCount(0);
@@ -638,11 +766,11 @@ test("float, pin and portrait widths preserve the same real widgets and their or
   let panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toHaveClass(/is-floating/);
   await expect(panel.getByRole("heading", { name: "Agents and lineage" })).toBeVisible();
-  await expect(panel.getByRole("heading", { name: "Questions and permissions" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Approval: Allow tool: read" })).toBeVisible();
   const names = await panel.locator(".context-section-head h3").allTextContents();
   const group = panel.locator('.context-section-questions .context-section-head');
   expect(await group.evaluate((el) => ({ height: el.clientHeight, clipped: el.scrollHeight > el.clientHeight }))).toMatchObject({ clipped: false });
-  await expect(panel.locator('.context-section-questions h3')).toHaveText('Questions and permissions');
+  await expect(panel.locator('.context-section-questions h3')).toHaveText('Approval: Allow tool: read');
   expect(await panel.locator('.context-section-questions h3').evaluate((el) => getComputedStyle(el).display)).toBe('-webkit-box');
   const mainWidth = await page.locator('[data-pane="main"]').evaluate((el) => (el as HTMLElement).offsetWidth);
   await page.getByRole("button", { name: "Pin chat context", exact: true }).click();
