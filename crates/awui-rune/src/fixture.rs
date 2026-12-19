@@ -252,6 +252,7 @@ pub fn approval() -> Request {
         detail: String::new(),
         subject: "The fake agent wants to read README.md".into(),
         waited: 2,
+        expires_at: None,
         details: Vec::new(),
         prefill: String::new(),
         placeholder: String::new(),
@@ -267,7 +268,24 @@ pub fn question() -> Request {
         detail: "Pick one; you can change it later.".into(),
         subject: String::new(),
         waited: 5,
+        expires_at: None,
         details: vec!["Ours: one scene graph, the web's tokens.".into(), "Zed's toolkit, a second design language.".into(), String::new()],
+        prefill: String::new(),
+        placeholder: String::new(),
+    }
+}
+
+/// The described question the fake harness raises for `quiz described` (Claude Code's AskUserQuestion).
+pub fn question_described() -> Request {
+    Request {
+        id: "qd1".into(),
+        kind: RequestKind::Question { choices: vec!["Both shared".into(), "Only text size".into(), "Neither".into()] },
+        title: "Settings".into(),
+        detail: String::new(),
+        subject: "Should the theme and the text size both move into config.yml?".into(),
+        waited: 0,
+        expires_at: None,
+        details: vec!["Every device gets the same look.".into(), "The theme stays per device.".into(), "Keep both in each browser.".into()],
         prefill: String::new(),
         placeholder: String::new(),
     }
@@ -298,6 +316,7 @@ pub fn secret_request() -> Request {
         detail: String::new(),
         subject: "The fake agent wants to run:\n\nsudo du -xh --max-depth=1 /".into(),
         waited: 3,
+        expires_at: None,
         details: Vec::new(),
         prefill: String::new(),
         placeholder: String::new(),
@@ -313,6 +332,7 @@ pub fn form_request() -> Request {
         detail: String::new(),
         subject: String::new(),
         waited: 2,
+        expires_at: None,
         details: Vec::new(),
         prefill: String::new(),
         placeholder: String::new(),

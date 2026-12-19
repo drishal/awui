@@ -88,8 +88,10 @@ fn approval_actions_use_decision_and_quiet_metrics_not_the_card_button() {
 #[test]
 fn plan_and_transcript_actions_keep_their_existing_card_metrics() {
     let mut rt = runtime(question_state());
+    // No unconditional wait counter when expires_at is None.
+    assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("5s")), "no elapsed wait counter drawn on untimed question");
     let dismiss = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("req-dismiss")).expect("quiet question dismiss");
-    assert_eq!(dismiss.rect[3], 32.0);
+    assert_eq!(dismiss.rect[3], 28.0, "Dismiss uses web .btn-small height");
     assert_eq!(dismiss.radius, 8.0);
     let dismiss_texts: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "text" && e.text.as_deref() == Some("Dismiss") && e.path.contains("req-dismiss/")).map(|e| (e.path.clone(), e.rect, e.text_style.clone())).collect();
     assert!(!dismiss_texts.is_empty(), "quiet dismiss has an own drawn label");
@@ -100,15 +102,30 @@ fn plan_and_transcript_actions_keep_their_existing_card_metrics() {
     settle(&mut rt);
     for key in ["btn-implement", "btn-revise"] {
         let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("plan card button");
-        assert_eq!(button.radius, 10.0, "plan card keeps its existing radius");
-        assert_eq!(button.rect[3], 38.0);
+        assert_eq!(button.radius, 8.0, "plan card uses web .btn-small radius");
+        assert_eq!(button.rect[3], 28.0, "plan card uses web .btn-small height");
         let label = rt.elements().into_iter().find(|e| e.role == "text" && e.path.contains(&format!("{key}/"))).expect("plan label");
-        assert_eq!(label.text_style.as_ref().map(|s| s.weight), Some(600.0));
+        assert_eq!(label.text_style.as_ref().map(|s| s.weight), Some(500.0));
     }
+    let implement = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("btn-implement")).expect("implement");
+    assert_eq!(implement.fill, rt.state.theme.text, "plan Implement uses contrast fill (--text), not accent");
 }
 
 #[test]
-fn secret_and_form_requests_use_the_same_control_radii() {
+fn described_question_shows_chip_and_headline_without_mono_detail_box() {
+    let mut s = State::new();
+    s.player.no_stream = true;
+    s.requests = vec![crate::fixture::question_described()];
+    let rt = runtime(s);
+    assert_eq!(text_of(&rt, "req-label").as_deref(), None);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Settings") && e.path.contains("req-label/")), "short title renders as strip chip");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Should the theme and the text size both move into config.yml?")), "message promoted to headline");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Every device gets the same look.")), "option detail rendered");
+    assert_eq!(focused_key(&rt).as_deref(), Some("choice-0"), "first choice focused when none is recommended");
+}
+
+#[test]
+fn secret_and_form_requests_use_a_single_stop_and_web_button_sizes() {
     for scene in ["secret-question", "form-question"] {
         for width in [1280.0, 390.0] {
             let mut s = State::new();
@@ -118,20 +135,43 @@ fn secret_and_form_requests_use_the_same_control_radii() {
                 s.request_drafts.form_source.insert("fq1".into(), crate::request_ui::FormSource::Ready(awui_view::interaction_form::parse_native_form(crate::fixture::FAKE_FORM_HTML)));
             }
             let rt = runtime_at(s, width, 844.0);
+            // Only one Stop button lives on input and form cards (in the actions row, never the strip).
+            assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("req-stop")), "{scene} {width}: no strip Stop button");
             let control = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{scene} {width} {key}"));
             let (cancel_key, submit_key, stop_key) = if scene == "form-question" { ("btn-form-cancel", "btn-form-submit", "req-form-stop") } else { ("btn-input-cancel", "btn-input-submit", "req-input-stop") };
-            assert_eq!(control(submit_key).rect[3], 38.0);
-            assert_eq!(control(submit_key).radius, 8.0);
+            assert_eq!(control(stop_key).rect[3], 34.0);
             assert_eq!(control(stop_key).radius, 8.0);
+            assert_eq!(control(submit_key).radius, 8.0);
             if scene == "form-question" {
                 assert_eq!(control(cancel_key).rect[3], 32.0);
+                assert_eq!(control(submit_key).rect[3], 32.0);
                 let submit = control(submit_key).rect;
                 assert!(submit[0] + submit[2] <= width - 22.0, "form Submit stays in the card's right inset at {width}: {submit:?}");
+                assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("form-other-t1")), "multi-checkbox group offers Other input");
             } else {
-                assert_eq!(control(cancel_key).rect[3], 38.0);
+                assert_eq!(control(cancel_key).rect[3], 34.0);
+                assert_eq!(control(submit_key).rect[3], 34.0);
+                assert_eq!(control(submit_key).fill, rt.state.theme.text, "input Submit uses contrast fill (--text), not accent");
             }
         }
     }
+}
+
+#[test]
+fn add_reason_focuses_the_denial_note_and_enter_submits_text_input() {
+    let mut rt = runtime(queued_state());
+    rt.click("btn-reason");
+    settle(&mut rt);
+    assert!(rt.state.request_drafts.reason_open.contains("q1"));
+    assert!(rt.state.request_drafts.reasons.get("q1").is_some_and(|e| e.focused), "denial reason takes focus when opened");
+    let mut s = State::new();
+    s.player.no_stream = true;
+    s.requests = vec![crate::fixture::secret_request()];
+    let mut rt2 = runtime(s);
+    rt2.key(key(Key::Enter));
+    settle(&mut rt2);
+    assert!(rt2.state.requests.is_empty(), "Enter submits the text/secret request");
+    assert!(rt2.state.request_drafts.folded.is_some());
 }
 
 #[test]
@@ -318,8 +358,11 @@ fn at_phone_width_the_request_rests_on_the_floor_without_a_second_stop() {
     let reason = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("btn-reason")).map(|e| e.rect).expect("reason action");
     let deny = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("btn-deny")).map(|e| e.rect).expect("Deny");
     let approve = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("btn-approve")).map(|e| e.rect).expect("Approve");
-    assert!(((reason[1] + reason[3]) - approve[1]).abs() >= 6.0, "Deny and Approve wrap below Add reason: reason={reason:?} actions={deny:?}/{approve:?}");
+    // At 390 px the web's 344 px action row keeps Add reason…, Deny and Approve on one line without overlap.
+    assert!(reason[0] + reason[2] + 8.0 <= deny[0], "reason clears Deny horizontally at 390 px: reason={reason:?} deny={deny:?}");
+    assert!(reason[1] < approve[1] + approve[3] && reason[1] + reason[3] > approve[1], "Add reason… shares the row with Deny/Approve at 390 px: reason={reason:?} approve={approve:?}");
     assert_eq!(deny[1], approve[1], "the two decisions remain on one row");
+    assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("2s")), "no elapsed wait counter drawn on untimed approval");
     let wide_rt = runtime_at(queued_state(), 500.0, 844.0);
     let reason_y = wide_rt.elements().into_iter().find(|e| e.key.as_deref() == Some("btn-reason")).map(|e| e.rect[1]);
     let deny_y = wide_rt.elements().into_iter().find(|e| e.key.as_deref() == Some("btn-deny")).map(|e| e.rect[1]);

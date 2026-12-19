@@ -45,6 +45,8 @@ pub struct Drafts {
     /// A form's typed values: group membership, text fields and selects, per request id then control name.
     pub forms: HashMap<String, HashMap<String, TextEdit>>,
     pub checks: HashMap<String, HashMap<String, Vec<String>>>,
+    /// Optional free-text "Other" answers appended to choice groups of two or more.
+    pub form_others: HashMap<String, HashMap<String, TextEdit>>,
     pub form_source: HashMap<String, FormSource>,
     /// The last answered request's fold line, until it sinks away (2.6 s as the web holds it).
     pub folded: Option<(awui_view::approval_fold::FoldedRequest, f64)>,
@@ -62,6 +64,7 @@ impl Drafts {
         self.reason_open.retain(|id| ids.contains(id.as_str()));
         self.forms.retain(|id, _| ids.contains(id.as_str()));
         self.checks.retain(|id, _| ids.contains(id.as_str()));
+        self.form_others.retain(|id, _| ids.contains(id.as_str()));
         self.form_source.retain(|id, _| ids.contains(id.as_str()));
         if self.focused.as_ref().is_some_and(|id| !ids.contains(id.as_str())) { self.focused = None; }
         // The line must still be present through its 0.3 s fade: an unprompted commit drops the
@@ -153,9 +156,20 @@ fn form_data(s: &State, r: &Request) -> serde_json::Map<String, serde_json::Valu
     let Some(FormSource::Ready(form)) = s.request_drafts.form_source.get(&r.id) else { return data };
     for control in &form.controls {
         match control {
-            FormControl::Group { name, options, .. } => {
+            FormControl::Group { name, radio, options, .. } => {
                 let checked = s.request_drafts.checks.get(&r.id).and_then(|c| c.get(name)).cloned().unwrap_or_else(|| options.iter().filter(|o| o.checked).map(|o| o.value.clone()).collect());
-                data.insert(name.clone(), serde_json::Value::Array(checked.into_iter().map(serde_json::Value::String).collect()));
+                let other = s.request_drafts.form_others.get(&r.id).and_then(|m| m.get(name)).map(|e| e.text.trim().to_string()).filter(|v| !v.is_empty());
+                if *radio {
+                    if let Some(value) = other.or_else(|| checked.into_iter().next()) {
+                        data.insert(name.clone(), serde_json::Value::String(value));
+                    }
+                } else if options.len() > 1 {
+                    let mut values = checked;
+                    if let Some(extra) = other { values.push(extra); }
+                    data.insert(name.clone(), serde_json::Value::Array(values.into_iter().map(serde_json::Value::String).collect()));
+                } else if let Some(value) = other.or_else(|| checked.into_iter().next()) {
+                    data.insert(name.clone(), serde_json::Value::String(value));
+                }
             }
             FormControl::Field { name, number, value, min, max, .. } => {
                 let typed = s.request_drafts.forms.get(&r.id).and_then(|f| f.get(name)).map(|e| e.text.clone()).unwrap_or_else(|| value.clone());
@@ -176,9 +190,10 @@ fn form_data(s: &State, r: &Request) -> serde_json::Map<String, serde_json::Valu
     data
 }
 
-/// One checkbox group's click: check memberships are toggled, or a radio group picks a single value.
-pub fn toggle(s: &mut State, request_id: &str, name: &str, value: &str, radio: bool) {
-    let checks = s.request_drafts.checks.entry(request_id.to_string()).or_default().entry(name.to_string()).or_default();
+/// One checkbox or radio group's click. Seed untouched defaults before toggling so the first click
+/// never wipes out options the form shipped checked.
+pub fn toggle(s: &mut State, request_id: &str, name: &str, value: &str, radio: bool, defaults: &[String]) {
+    let checks = s.request_drafts.checks.entry(request_id.to_string()).or_default().entry(name.to_string()).or_insert_with(|| defaults.to_vec());
     if radio {
         *checks = vec![value.to_string()];
         return;
@@ -190,6 +205,16 @@ pub fn toggle(s: &mut State, request_id: &str, name: &str, value: &str, radio: b
     }
 }
 
+/// Whether a choice group offers a free-text "Other" input (two or more options, none already labelled Other).
+fn wants_group_other(options: &[awui_view::interaction_form::FormOption]) -> bool {
+    if options.len() < 2 { return false; }
+    !options.iter().any(|o| {
+        let label = o.label.trim_start();
+        label.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("other"))
+            && label.chars().nth(5).is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+    })
+}
+
 /// The "1–9 to choose · ↑↓ to move · Dismiss" foot a select question gets (`approval-foot` + `approval-hint`).
 pub fn question_foot(s: &State, r: &Request) -> El {
     let th = &s.theme;
@@ -198,60 +223,79 @@ pub fn question_foot(s: &State, r: &Request) -> El {
         RequestKind::Question { choices } => choices.len(),
         _ => 0,
     };
-    row()
-        .key("req-foot")
+    col()
+        .key("req-foot-wrap")
         .w_full()
         .pt(8.0)
-        .gap(8.0)
-        .center_y()
-        .child(el().grow(1.0).min_w(0.0).child(text(if count > 1 { format!("1–{} to choose · ↑↓ to move", count.min(9)) } else { String::new() }).font(theme::label()).color(th.muted)))
+        .child(el().w_full().h(1.0).fill(th.hairline()))
         .child(
             row()
-                .key("req-dismiss")
-                .role("button")
-                .label("Dismiss")
-                .focusable(true)
-                .h(32.0)
-                .px(10.0)
-                .radius(8.0)
+                .key("req-foot")
+                .w_full()
+                .pt(8.0)
+                .gap(8.0)
                 .center_y()
-                .hover(th.hover())
-                .on_press(move |st: &mut State| {
-                    let request = st.requests.iter().find(|q| q.id == id).cloned();
-                    if let Some(r) = request {
-                        st.fold_answer(&r, session::Answer::Cancel);
-                    }
-                    st.answer_request(&id, session::Answer::Cancel);
-                })
-                .child(text("Dismiss").font(theme::label()).color(th.muted)),
+                .child(el().grow(1.0).min_w(0.0).child(text(if count > 1 { format!("1–{} to choose · ↑↓ to move", count.min(9)) } else { String::new() }).font(rune::TextStyle::new(12.0, 400.0).lh(18.0)).color(th.muted)))
+                .child(
+                    row()
+                        .key("req-dismiss")
+                        .role("button")
+                        .label("Dismiss")
+                        .focusable(true)
+                        .h(28.0)
+                        .px(10.0)
+                        .radius(8.0)
+                        .center_y()
+                        .hover(th.hover())
+                        .on_press(move |st: &mut State| {
+                            let request = st.requests.iter().find(|q| q.id == id).cloned();
+                            if let Some(r) = request {
+                                st.fold_answer(&r, session::Answer::Cancel);
+                            }
+                            st.answer_request(&id, session::Answer::Cancel);
+                        })
+                        .child(text("Dismiss").font(rune::TextStyle::new(13.0, 500.0).lh(19.5)).color(th.text)),
+                ),
         )
 }
 
 /// A text or secret answer, or the editor: the field and its Stop · Cancel · Submit row.
-/// `approvals.css`: `.approval-form` is a column with an 8 px gap, `.input` pads 8 px 12 px at `--r-sm`.
+/// `approvals.css`: `.approval-form` is a column with an 8 px gap, `.input` is 34 px min height / r8,
+/// and the actions row uses ordinary `.btn` (34 px / px 14 / r8 / 14/500) with contrast Submit.
 pub fn input_body(s: &State, r: &Request) -> El {
     let th = &s.theme;
     let editor = matches!(r.kind, RequestKind::Editor);
     let secret = matches!(r.kind, RequestKind::Text { secret: true });
     let r_for_edit = r.clone();
+    let edit_state = s.request_drafts.answers.get(&r.id);
+    let focused = edit_state.is_some_and(|e| e.focused);
+    let border = if focused { th.accent } else { th.hairline_strong() };
     let field = if editor {
-        TextArea::new(s.request_drafts.answers.get(&r.id).unwrap_or(&TextEdit::default()))
+        let inner = TextArea::new(edit_state.unwrap_or(&TextEdit::default()))
             .label(split_title(&r.title))
             .placeholder("")
+            .plain()
             .width(None)
             .rows(8)
             .on_edit(move |st: &mut State| st.request_drafts.answer(&r_for_edit))
             .on_change(|_st: &mut State, _tx: &mut rune::Tx| {})
             .build(&s.kit)
-            .key(format!("req-editor-{}", r.id))
+            .key(format!("req-editor-{}", r.id));
+        row().w_full().px(10.0).py(6.0).radius(8.0).fill(th.bg).border(1.0, border).child(inner)
     } else {
-        let mut input = TextInput::new(s.request_drafts.answers.get(&r.id).unwrap_or(&TextEdit::default()))
+        let submit_enter_id = r.id.clone();
+        let mut input = TextInput::new(edit_state.unwrap_or(&TextEdit::default()))
             .label(split_title(&r.title))
             .placeholder(r.placeholder.clone())
+            .plain()
             .width(None)
-            .on_edit(move |st: &mut State| st.request_drafts.answer(&r_for_edit));
+            .on_edit(move |st: &mut State| st.request_drafts.answer(&r_for_edit))
+            .on_submit(move |st: &mut State, _tx: &mut rune::Tx| {
+                let Some(r) = st.requests.iter().find(|q| q.id == submit_enter_id).cloned() else { return };
+                submit(st, &r);
+            });
         if secret { input = input.secure(); }
-        input.build(&s.kit).key(format!("req-input-{}", r.id))
+        row().w_full().min_h(34.0).px(10.0).radius(8.0).center_y().fill(th.bg).border(1.0, border).child(input.build(&s.kit).key(format!("req-input-{}", r.id)))
     };
     let stop_id = r.id.clone();
     let cancel_id = r.id.clone();
@@ -273,95 +317,154 @@ pub fn input_body(s: &State, r: &Request) -> El {
                         .role("button")
                         .label("Stop the run instead of answering")
                         .focusable(true)
-                        .h(38.0)
-                        .px(12.0)
+                        .h(34.0)
+                        .px(14.0)
                         .gap(6.0)
                         .radius(8.0)
                         .center_y()
                         .border(1.0, th.danger.alpha(0.30))
                         .hover(th.danger.alpha(0.10))
                         .on_press(move |st: &mut State| st.stop_request_run(&stop_id))
-                        .child(icon("stop", crate::icons::STOP, 12.0, th.danger.alpha(0.85)))
-                        .child(text("Stop").font(theme::label()).color(th.danger.alpha(0.85))),
+                        .child(icon("stop", crate::icons::STOP, 12.0, th.danger))
+                        .child(text("Stop").font(rune::TextStyle::new(14.0, 500.0).lh(21.0)).color(th.danger)),
                 )
                 .child(el().grow(1.0))
-                .child(button_sized(th, "input-cancel", "Cancel", Tone::Outline, Size::Decision, move |st: &mut State| {
+                .child(button_sized(th, "input-cancel", "Cancel", Tone::Outline, Size::Button, move |st: &mut State| {
                     let request = st.requests.iter().find(|q| q.id == cancel_id).cloned();
                     if let Some(r) = request { st.fold_answer(&r, session::Answer::Cancel); }
                     st.answer_request(&cancel_id, session::Answer::Cancel);
                     st.request_drafts.answers.remove(&cancel_id);
                 }))
-                .child(sized_button_tx(th, "input-submit", "Submit", Tone::Primary, Size::Submit, move |st: &mut State, _tx: &mut rune::Tx| {
+                .child(sized_button_tx(th, "input-submit", "Submit", Tone::Contrast, Size::Button, move |st: &mut State, _tx: &mut rune::Tx| {
                     let Some(r) = st.requests.iter().find(|q| q.id == submit_id).cloned() else { return };
                     submit(st, &r);
                 })),
         )
 }
 
-/// A `form` request: the intro line, each control with its label, and the actions. The values stay
-/// in this card's drafts; no DOM ever exists, and no secret from any other field can be echoed here.
+/// A `form` request: the web's bordered form frame (intro, controls, Cancel/Submit footer) plus the
+/// card's outer actions row (Stop left, hint right). Values stay in this card's drafts; no DOM ever
+/// exists, and no secret from any other field can be echoed here.
 pub fn form_body(s: &State, r: &Request) -> El {
     let th = &s.theme;
     let source = s.request_drafts.form_source.get(&r.id).cloned().unwrap_or_default();
-    let mut body = col().key(format!("req-native-form-{}", r.id)).w_full().gap(8.0).pt(4.0);
+    let mut frame = col()
+        .key(format!("req-form-frame-{}", r.id))
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .radius(10.0)
+        .fill(th.bg)
+        .border(1.0, th.hairline());
+    let has_form = matches!(source, FormSource::Ready(_));
     match source {
         FormSource::Idle | FormSource::Loading => {
-            body = body.child(text("Loading the form…").font(theme::small()).color(th.muted));
+            frame = frame.child(text("Loading the form…").font(theme::small()).color(th.muted));
         }
         FormSource::Unavailable(reason) => {
             // The web's fallback: it never pretends to have a sandboxed frame.
-            body = body.child(text("This form cannot be shown here; answer it from the chat that asked.").font(theme::small()).color(th.text_2).wrap());
-            body = body.child(text(reason).font(theme::label()).color(th.muted).wrap());
+            frame = frame.child(text("This form cannot be shown here; answer it from the chat that asked.").font(theme::small()).color(th.text_2).wrap());
+            frame = frame.child(text(reason).font(theme::label()).color(th.muted).wrap());
         }
         FormSource::Ready(form) => {
             for line in &form.intro {
-                body = body.child(text(line.clone()).font(theme::small()).color(th.text_2).wrap());
+                frame = frame.child(text(line.clone()).font(rune::TextStyle::new(14.0, 400.0).lh(20.3)).color(th.text).wrap());
             }
             for control in &form.controls {
-                body = body.child(form_control(s, r, control));
+                frame = frame.child(form_control(s, r, control));
             }
         }
     }
     let stop_id = r.id.clone();
     let cancel_id = r.id.clone();
     let submit_id = r.id.clone();
-    body.child(
-        row()
-            .w_full()
-            .pt(4.0)
-            .gap(8.0)
-            .center_y()
-            .flex_wrap()
+    if has_form {
+        frame = frame
+            .child(el().w_full().h(1.0).fill(th.hairline()).mt(2.0))
             .child(
                 row()
-                    .key("req-form-stop")
-                    .role("button")
-                    .label("Stop the run instead of answering")
-                    .focusable(true)
-                    .h(38.0)
-                    .px(12.0)
-                    .gap(6.0)
-                    .radius(8.0)
+                    .key("form-actions")
+                    .w_full()
+                    .gap(8.0)
+                    .justify_end()
                     .center_y()
-                    .border(1.0, th.danger.alpha(0.30))
-                    .hover(th.danger.alpha(0.10))
-                    .on_press(move |st: &mut State| st.stop_request_run(&stop_id))
-                    .child(icon("stop", crate::icons::STOP, 12.0, th.danger.alpha(0.85)))
-                    .child(text("Stop").font(theme::label()).color(th.danger.alpha(0.85))),
-            )
-            .child(el().grow(1.0))
-            .child(text("Fill in the form, then Submit").font(theme::label()).color(th.muted).wrap().min_w(120.0).shrink())
-            .child(el().w(8.0))
-            .child(button_sized(th, "form-cancel", "Dismiss", Tone::Quiet, Size::Quiet, move |st: &mut State| {
-                let request = st.requests.iter().find(|q| q.id == cancel_id).cloned();
-                if let Some(r) = request { st.fold_answer(&r, session::Answer::Cancel); }
-                st.answer_request(&cancel_id, session::Answer::Cancel);
-            }))
-            .child(sized_button_tx(th, "form-submit", "Submit", Tone::Primary, Size::Submit, move |st: &mut State, _tx: &mut rune::Tx| {
-                let Some(r) = st.requests.iter().find(|q| q.id == submit_id).cloned() else { return };
-                submit(st, &r);
-            })),
-    )
+                    .child(
+                        row()
+                            .key("btn-form-cancel")
+                            .role("button")
+                            .label("Cancel")
+                            .focusable(true)
+                            .h(32.0)
+                            .px(14.0)
+                            .radius(8.0)
+                            .center_y()
+                            .fill(th.surface_2)
+                            .border(1.0, th.hairline_strong())
+                            .hover(th.hover())
+                            .on_press(move |st: &mut State| {
+                                let request = st.requests.iter().find(|q| q.id == cancel_id).cloned();
+                                if let Some(r) = request { st.fold_answer(&r, session::Answer::Cancel); }
+                                st.answer_request(&cancel_id, session::Answer::Cancel);
+                            })
+                            .child(text("Cancel").font(rune::TextStyle::new(13.5, 600.0).lh(20.0)).color(th.text)),
+                    )
+                    .child(
+                        row()
+                            .key("btn-form-submit")
+                            .role("button")
+                            .label("Submit")
+                            .focusable(true)
+                            .h(32.0)
+                            .px(14.0)
+                            .radius(8.0)
+                            .center_y()
+                            .fill(th.accent)
+                            .hover(th.accent_hover)
+                            .on_press(move |st: &mut State| {
+                                let Some(r) = st.requests.iter().find(|q| q.id == submit_id).cloned() else { return };
+                                submit(st, &r);
+                            })
+                            .child(text("Submit").font(rune::TextStyle::new(13.5, 600.0).lh(20.0)).color(th.accent_fg)),
+                    ),
+            );
+    }
+    let outer_actions = row()
+        .w_full()
+        .pt(2.0)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            row()
+                .key("req-form-stop")
+                .role("button")
+                .label("Stop the run instead of answering")
+                .focusable(true)
+                .h(34.0)
+                .px(14.0)
+                .gap(6.0)
+                .radius(8.0)
+                .center_y()
+                .border(1.0, th.danger.alpha(0.30))
+                .hover(th.danger.alpha(0.10))
+                .on_press(move |st: &mut State| st.stop_request_run(&stop_id))
+                .child(icon("stop", crate::icons::STOP, 12.0, th.danger))
+                .child(text("Stop").font(rune::TextStyle::new(14.0, 500.0).lh(21.0)).color(th.danger)),
+        )
+        .child(el().grow(1.0))
+        .child(if has_form {
+            text("Fill in the form, then Submit").font(rune::TextStyle::new(12.0, 400.0).lh(18.0)).color(th.muted).wrap().min_w(120.0).shrink()
+        } else {
+            text("").font(rune::TextStyle::new(12.0, 400.0).lh(18.0))
+        });
+    col()
+        .key(format!("req-native-form-{}", r.id))
+        .w_full()
+        .gap(8.0)
+        .pt(4.0)
+        .child(frame)
+        .child(outer_actions)
 }
 
 /// The native form's row: a checkbox/radio group under its fieldset legend, a labelled field, or a select.
@@ -369,9 +472,10 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
     let th = &s.theme;
     match control {
         FormControl::Group { legend, name, radio, options, .. } => {
-            let mut column = col().key(format!("form-group-{name}")).w_full().px(12.0).py(8.0).gap(4.0).radius(10.0).border(1.0, th.hairline());
+            let defaults: Vec<String> = options.iter().filter(|o| o.checked).map(|o| o.value.clone()).collect();
+            let mut column = col().key(format!("form-group-{name}")).w_full().px(12.0).py(8.0).gap(4.0).radius(8.0).border(1.0, th.hairline());
             if let Some(legend) = legend {
-                column = column.child(text(legend.clone()).font(rune::TextStyle::new(12.5, 600.0).lh(18.0)).color(th.text_2));
+                column = column.child(text(legend.clone()).font(rune::TextStyle::new(13.0, 600.0).lh(18.0)).color(th.text_2));
             }
             for option in options {
                 let checked = s.request_drafts.checks.get(&r.id).and_then(|c| c.get(name)).map(|values| values.contains(&option.value)).unwrap_or(option.checked);
@@ -379,13 +483,25 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
                 let n1 = name.clone();
                 let v1 = option.value.clone();
                 let radio1 = *radio;
-                // A drawn mark, not a font glyph: the check runs in the card's own face at 16 px.
-                let mark = el()
-                    .size(16.0, 16.0)
-                    .radius(if *radio { 8.0 } else { 4.0 })
-                    .border(1.0, if checked { th.accent } else { th.hairline_strong() })
-                    .center()
-                    .child(el().size(8.0, 8.0).radius(if *radio { 4.0 } else { 2.0 }).fill(if checked { th.accent } else { Color::TRANSPARENT }));
+                let defaults1 = defaults.clone();
+                // Drawn checkbox (tick on accent fill) or radio (dot on ring), matching `controls.css`.
+                let mark = if *radio {
+                    el()
+                        .size(16.0, 16.0)
+                        .radius(8.0)
+                        .border(1.5, if checked { th.accent } else { th.hairline_strong() })
+                        .fill(th.bg)
+                        .center()
+                        .child(el().size(8.0, 8.0).radius(4.0).fill(if checked { th.accent } else { Color::TRANSPARENT }))
+                } else {
+                    let box_el = el()
+                        .size(16.0, 16.0)
+                        .radius(5.0)
+                        .border(1.5, if checked { th.accent } else { th.hairline_strong() })
+                        .fill(if checked { th.accent } else { th.bg })
+                        .center();
+                    if checked { box_el.child(icon("tick", crate::icons::CHECK, 11.0, th.accent_fg)) } else { box_el }
+                };
                 column = column.child(
                     row()
                         .key(format!("form-{}-{}", name, option.value))
@@ -394,13 +510,52 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
                         .focusable(true)
                         .w_full()
                         .min_h(28.0)
-                        .gap(10.0)
+                        .gap(8.0)
                         .center_y()
                         .radius(6.0)
                         .hover(th.hover())
-                        .on_press(move |st: &mut State| toggle(st, &id1, &n1, &v1, radio1))
+                        .on_press(move |st: &mut State| toggle(st, &id1, &n1, &v1, radio1, &defaults1))
                         .child(mark)
                         .child(text(if option.label.is_empty() { option.value.clone() } else { option.label.clone() }).font(theme::small()).color(th.text).wrap().grow(1.0)),
+                );
+            }
+            if wants_group_other(options) {
+                let rid = r.id.clone();
+                let rid_key = r.id.clone();
+                let field_name = name.clone();
+                let edit = s.request_drafts.form_others.get(&r.id).and_then(|m| m.get(name)).cloned().unwrap_or_default();
+                let border = if edit.focused { th.accent } else { th.hairline_strong() };
+                column = column.child(
+                    row()
+                        .key(format!("form-other-{name}"))
+                        .w_full()
+                        .pl(24.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(text("Other").font(theme::small()).color(th.text_2))
+                        .child(
+                            row()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .min_h(32.0)
+                                .px(8.0)
+                                .radius(6.0)
+                                .center_y()
+                                .fill(th.surface)
+                                .border(1.0, border)
+                                .child(
+                                    TextInput::new(&edit)
+                                        .label(format!("Other answer for {name}"))
+                                        .placeholder("Other (type your own)")
+                                        .plain()
+                                        .width(None)
+                                        .on_edit(move |st: &mut State| {
+                                            st.request_drafts.form_others.entry(rid.clone()).or_default().entry(field_name.clone()).or_default()
+                                        })
+                                        .build(&s.kit)
+                                        .key(format!("form-other-input-{}-{}", name, rid_key)),
+                                ),
+                        ),
                 );
             }
             column
@@ -421,6 +576,7 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
                 label.clone()
             };
             let edit = s.request_drafts.forms.get(&r.id).and_then(|f| f.get(name)).cloned().unwrap_or_else(|| TextEdit::new(value.as_str()));
+            let border = if edit.focused { th.accent } else { th.hairline_strong() };
             let cap = if *number { 24 } else { 100_000 };
             col()
                 .key(format!("form-field-{name}"))
@@ -428,23 +584,34 @@ fn form_control(s: &State, r: &Request, control: &FormControl) -> El {
                 .gap(5.0)
                 .child(text(label_words).font(rune::TextStyle::new(12.0, 500.0).lh(16.0)).color(th.muted))
                 .child(
-                    TextInput::new(&edit)
-                        .label(label.clone())
-                        .placeholder(placeholder.clone())
-                        .width(None)
-                        .on_edit(move |st: &mut State| {
-                            let fields = st.request_drafts.forms.entry(rid.clone()).or_default();
-                            fields.entry(field_name.clone()).or_insert_with(|| TextEdit::new(seed_value.as_str()))
-                        })
-                        .on_change(move |st: &mut State, _tx: &mut rune::Tx| {
-                            if let Some(fields) = st.request_drafts.forms.get_mut(&r_for_cap.id) {
-                                if let Some(e) = fields.get_mut(&field_name_cap) {
-                                    e.text = e.text.chars().take(cap).collect();
-                                }
-                            }
-                        })
-                        .build(&s.kit)
-                        .key(format!("form-input-{}-{}", name, rid_for_key)),
+                    row()
+                        .w_full()
+                        .min_h(32.0)
+                        .px(8.0)
+                        .radius(6.0)
+                        .center_y()
+                        .fill(th.surface)
+                        .border(1.0, border)
+                        .child(
+                            TextInput::new(&edit)
+                                .label(label.clone())
+                                .placeholder(placeholder.clone())
+                                .plain()
+                                .width(None)
+                                .on_edit(move |st: &mut State| {
+                                    let fields = st.request_drafts.forms.entry(rid.clone()).or_default();
+                                    fields.entry(field_name.clone()).or_insert_with(|| TextEdit::new(seed_value.as_str()))
+                                })
+                                .on_change(move |st: &mut State, _tx: &mut rune::Tx| {
+                                    if let Some(fields) = st.request_drafts.forms.get_mut(&r_for_cap.id) {
+                                        if let Some(e) = fields.get_mut(&field_name_cap) {
+                                            e.text = e.text.chars().take(cap).collect();
+                                        }
+                                    }
+                                })
+                                .build(&s.kit)
+                                .key(format!("form-input-{}-{}", name, rid_for_key)),
+                        ),
                 )
         }
         FormControl::Select { label, name, options, selected } => {
@@ -489,6 +656,7 @@ pub fn reason_field(s: &State, r: &Request) -> El {
     let id_for_edit = r.id.clone();
     let id_for_bound = r.id.clone();
     let edit = s.request_drafts.reasons.get(&r.id).cloned().unwrap_or_default();
+    let border = if edit.focused { th.accent } else { th.hairline_strong() };
     col()
         .key(format!("req-reason-{}", r.id))
         .w_full()
@@ -496,21 +664,32 @@ pub fn reason_field(s: &State, r: &Request) -> El {
         .pt(10.0)
         .child(text("Reason for denial (optional)").font(rune::TextStyle::new(11.5, 500.0).lh(16.0)).color(th.muted))
         .child(
-            TextArea::new(&edit)
-                .label("Reason for denial (optional)")
-                .placeholder("Sent with Deny")
-                .width(None)
-                .rows(2)
-                .on_edit(move |st: &mut State| {
-                    st.request_drafts.reasons.entry(id_for_edit.clone()).or_default()
-                })
-                .on_change(move |st: &mut State, _tx: &mut rune::Tx| {
-                    if let Some(e) = st.request_drafts.reasons.get_mut(&id_for_bound) {
-                        e.text = e.text.chars().take(4_000).collect();
-                    }
-                })
-                .build(&s.kit)
-                .key(format!("req-reason-input-{}", id)),
+            row()
+                .w_full()
+                .min_h(32.0)
+                .px(12.0)
+                .py(8.0)
+                .radius(8.0)
+                .fill(th.bg)
+                .border(1.0, border)
+                .child(
+                    TextArea::new(&edit)
+                        .label("Reason for denial (optional)")
+                        .placeholder("Sent with Deny")
+                        .plain()
+                        .width(None)
+                        .rows(2)
+                        .on_edit(move |st: &mut State| {
+                            st.request_drafts.reasons.entry(id_for_edit.clone()).or_default()
+                        })
+                        .on_change(move |st: &mut State, _tx: &mut rune::Tx| {
+                            if let Some(e) = st.request_drafts.reasons.get_mut(&id_for_bound) {
+                                e.text = e.text.chars().take(4_000).collect();
+                            }
+                        })
+                        .build(&s.kit)
+                        .key(format!("req-reason-input-{}", id)),
+                ),
         )
 }
 
@@ -533,7 +712,7 @@ pub fn folded_line(s: &State, folded: &awui_view::approval_fold::FoldedRequest) 
         .center_y()
         .radius(12.0)
         .child(el().w(14.0).h(14.0).child(icon("mark", if folded.ok { crate::icons::CHECK } else { crate::icons::X }, 14.0, ink)))
-        .child(text(folded.text.clone()).font(theme::small()).color(th.muted).truncate())
+        .child(text(folded.text.clone()).font(theme::subline()).color(th.muted).truncate())
         // Spring in once. Drive the exit directly from the answer time so rebuilding
         // the card cannot restart its delay or trigger a second fade on removal.
         .transition(Transition::asymmetric(Transition { insertion: rune_motion::Effect { opacity: 0.4, ..rune_motion::Effect::IDENTITY }, ..Transition::opacity() }, Transition::none()))
@@ -560,6 +739,7 @@ mod tests {
             detail: String::new(),
             subject: String::new(),
             waited: 1,
+            expires_at: None,
             details: Vec::new(),
             prefill: String::new(),
             placeholder: String::new(),
@@ -575,6 +755,7 @@ mod tests {
             detail: String::new(),
             subject: "sudo du -xh".into(),
             waited: 0,
+            expires_at: None,
             details: Vec::new(),
             prefill: "not-shown".into(),
             placeholder: String::new(),
@@ -641,6 +822,36 @@ mod tests {
             _ => None,
         });
         assert_eq!(bounded, Some(10.0));
+    }
+
+    #[test]
+    fn checkbox_toggle_preserves_prechecked_defaults_and_other_appends() {
+        let mut s = State::new();
+        let req = form_request();
+        let form = parse_native_form(crate::fixture::FAKE_FORM_HTML);
+        s.request_drafts.form_source.insert(req.id.clone(), FormSource::Ready(form));
+        // Clicking an unchecked option keeps the pre-checked defaults (`mirai`, `lfm`).
+        toggle(&mut s, &req.id, "t1", "bonsai", false, &["mirai".into(), "lfm".into()]);
+        assert_eq!(form_data(&s, &req)["t1"], json!(["mirai", "lfm", "bonsai"]));
+        // Clicking a pre-checked option unchecks just that option.
+        toggle(&mut s, &req.id, "t1", "mirai", false, &["mirai".into(), "lfm".into()]);
+        assert_eq!(form_data(&s, &req)["t1"], json!(["lfm", "bonsai"]));
+        // Typing an Other answer appends it to the group array.
+        s.request_drafts.form_others.entry(req.id.clone()).or_default().insert("t1".into(), TextEdit::new("  custom  "));
+        assert_eq!(form_data(&s, &req)["t1"], json!(["lfm", "bonsai", "custom"]));
+    }
+
+    #[test]
+    fn radio_group_emits_a_string_and_other_replaces_it() {
+        let mut s = State::new();
+        let req = form_request();
+        let form = parse_native_form("<form><fieldset><legend>Mode</legend><label><input type=\"radio\" name=\"m\" value=\"fast\" checked> Fast</label><label><input type=\"radio\" name=\"m\" value=\"slow\"> Slow</label></fieldset></form>");
+        s.request_drafts.form_source.insert(req.id.clone(), FormSource::Ready(form));
+        assert_eq!(form_data(&s, &req)["m"], json!("fast"));
+        toggle(&mut s, &req.id, "m", "slow", true, &["fast".into()]);
+        assert_eq!(form_data(&s, &req)["m"], json!("slow"));
+        s.request_drafts.form_others.entry(req.id.clone()).or_default().insert("m".into(), TextEdit::new("custom"));
+        assert_eq!(form_data(&s, &req)["m"], json!("custom"));
     }
 
     trait Pipe { fn pipe_max(self, max: Option<f64>) -> f64; }

@@ -1005,6 +1005,7 @@ fn pending_request(request: &Value) -> Request {
         detail: ["description", "detail"].iter().find_map(|key| request.get(*key).and_then(Value::as_str)).unwrap_or("").to_string(),
         subject: cut(subject(request), 1000),
         waited: request.get("waited").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32,
+        expires_at: request.get("expiresAt").and_then(Value::as_u64),
         details,
         prefill,
         placeholder: request.get("placeholder").and_then(Value::as_str).unwrap_or("").to_string(),

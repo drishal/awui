@@ -8,7 +8,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{icon, icons};
 use crate::State;
 
-use super::buttons::{Tone, button, button_tx};
+use super::buttons::{Size, Tone, button_sized, sized_button_tx};
 use super::prompt::{copy_icon, ghost_icon};
 
 /// The answer's Markdown, then the three quiet actions under it (copy, the turn as Markdown, more).
@@ -157,7 +157,7 @@ pub(super) fn plan_card(s: &State, t: &Turn, p: &Plan) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(icon("plan", icons::PLAN, 14.0, th.accent))
-                .child(text("PLAN").key("plan-head-text").font(theme::label()).color(th.accent)),
+                .child(text("PLAN").key("plan-head-text").font(rune::TextStyle::new(11.0, 600.0).lh(16.5).tracking(0.55)).color(th.accent)),
         )
         .child(col().key("plan-body").w_full().px(14.0).pt(2.0).pb(4.0).child(body))
         .children((!s.working && s.requests.is_empty() && s.transcript.busy.is_none() && s.turns.last().is_some_and(|last| last.id == t.id)).then(|| {
@@ -169,8 +169,8 @@ pub(super) fn plan_card(s: &State, t: &Turn, p: &Plan) -> El {
                 .pb(10.0)
                 .gap(6.0)
                 .justify_end()
-                .child(button(th, "revise", "Revise", Tone::Outline, |s: &mut State| s.add_to_draft("About the plan: ")))
-                .child(button_tx(th, "implement", "Implement", Tone::Primary, |s: &mut State, tx: &mut rune::Tx| {
+                .child(button_sized(th, "revise", "Revise", Tone::Outline, Size::Small, |s: &mut State| s.add_to_draft("About the plan: ")))
+                .child(sized_button_tx(th, "implement", "Implement", Tone::Contrast, Size::Small, |s: &mut State, tx: &mut rune::Tx| {
                     s.draft = rune::TextEdit::new(crate::prompt_actions::IMPLEMENT_TEXT);
                     s.draft.focused = true;
                     s.send_mode(crate::composer_send::SendMode::Normal, tx);
