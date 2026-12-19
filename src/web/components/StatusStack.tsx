@@ -14,12 +14,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { addToDraft } from "../draft-bus.js";
 import { openFile } from "../file-bus.js";
 import type { ComposeRecap, WorkEvidence } from "../work-recap.js";
-import type { ChainStep, QueueState, TodoItem, ChatItem } from "../../shared/protocol.js";
+import type { ChainStep, QueueState, TodoItem } from "../../shared/protocol.js";
 import { recapCounts } from "../work-recap.js";
 import { useMediaQuery } from "../hooks.js";
 import { IconAgents, IconAlertCircle, IconChevronDown, IconClock, IconEdit, IconFile, IconFlask, IconQueue, IconSteer, IconSwap, IconWarning, IconX, Spinner } from "../icons.js";
 import { jobLine, type JobProgress } from "../job-progress.js";
-import { announceLanding, ranFromQueue, type Spot } from "../queue-glide.js";
+import { announceLanding, type Spot } from "../queue-glide.js";
 import { load, save } from "../storage.js";
 import { TodoTree } from "./TodoTree.js";
 import { JobCard } from "./JobCard.js";
@@ -86,7 +86,6 @@ export function StatusStack({
   chatId,
   workspaceId,
   queue,
-  recentItems,
   todos,
   notice,
   onEditQueue,
@@ -116,8 +115,7 @@ export function StatusStack({
   /** Put a changed queue in place of the harness's; given only where it can take its queue back. */
   onEditQueue?: (queue: QueueState) => Promise<boolean>;
   readOnlySteering?: boolean;
-  /** Recent user items consumed from this chat's live queue; only shared IDs of parent chat items must rotate records. */
-  recentItems?: ChatItem[];
+
   queue: QueueState;
   todos: TodoItem[];
   /** What runs after this run (the server's chain), and why it waits, if it does. */
@@ -167,51 +165,32 @@ export function StatusStack({
   const queued = [...queue.steering.map((t, i) => ({ t, k: "Steer now", i })), ...queue.followUp.map((t, i) => ({ t, k: "Queue (follow-up)", i }))];
   const [editing, setEditing] = useState<{ k: string; i: number; original: string; draft: string } | null>(null);
   const [lost, setLost] = useState(false);
-  // Where each queued row is, and which messages the user took out, so one that left because it ran
-  // can glide from its row into the prompt it became (queue-glide.ts). Measured after every render:
-  // the rows sit inside the stack card's Collapse, which mounts its content a frame after the queue
-  // gains its first row, so a capture keyed on the texts alone would see an empty list and lose the spot.
-  const queueList = useRef<HTMLUListElement>(null);
-  const last = useRef<{ texts: string[]; spots: Map<string, Spot> }>({ texts: [], spots: new Map() });
-  const taken = useRef(new Set<string>());
-  const sources = useRef(new Map<string, { text: string; spot: Spot }>());
-  const serial = useRef(0);
-  const useDepartures = recentItems?.filter((entry): entry is Extract<ChatItem, { kind: "user" }> => entry.kind === "user") ?? [];
-  const delivered = useRef(new Set<string>());
+  // Queue and prompt events can arrive in either order. Only the prompt carrying
+  // the exact ID can claim a departing row's box, including after a reconnect.
+  const spots = useRef(new Map<string, Spot>());
+  const ids = queue.ids?.length === queued.length && new Set(queue.ids).size === queued.length ? queue.ids : [];
   useLayoutEffect(() => {
-    const texts = queued.map((q) => q.t);
-    const gone = ranFromQueue(last.current.texts, texts, taken.current);
-    taken.current.clear();
-    const rows = [...(queueList.current?.children ?? [])];
-    const shown = new Map<string, Spot>();
-    texts.forEach((text, i) => {
-      const box = rows[i]?.getBoundingClientRect();
-      if (box && !shown.has(text)) shown.set(text, { left: box.left, top: box.top });
-    });
-    for (const text of gone) {
-      const spot = shown.get(text) ?? last.current.spots.get(text);
-      if (spot) {
-        if (sources.current.size >= 64) sources.current.delete(sources.current.keys().next().value!);
-        sources.current.set(`queue-${serial.current++}`, { text, spot });
-        if (delivered.current.size >= 64) delivered.current.delete(delivered.current.values().next().value!);
+    const present = new Set(ids);
+    for (const [id, spot] of spots.current) {
+      if (!present.has(id)) {
+        spots.current.delete(id);
+        announceLanding(id, spot);
       }
     }
-    for (const item of useDepartures) {
-      if (!item.queueId || delivered.current.has(item.id)) continue;
-      for (const [id, source] of sources.current) {
-        if (source.text !== item.text) continue;
-        sources.current.delete(id);
-        delivered.current.add(item.id);
-        announceLanding(item.queueId, source.spot);
-        break;
-      }
-    }
-    last.current = { texts, spots: shown.size > 0 || texts.length === 0 ? shown : last.current.spots };
   });
+  // React detaches the ref before removing the DOM node. Read the final position
+  // after the stack's entrance animation and any intervening scroll.
+  const track = (row: HTMLLIElement | null) => {
+    const id = row?.dataset.queueId;
+    if (!row || !id) return;
+    return () => {
+      const box = row.getBoundingClientRect();
+      if (box.width && box.height) spots.current.set(id, { left: box.left, top: box.top });
+    };
+  };
   /** The queue with this message changed (or, with null, removed), from the queue as it is now. */
   const change = async (k: string, i: number, original: string, next: string | null) => {
     const field = k === "Steer now" ? "steering" : "followUp";
-    taken.current.add(original);
     const list = queue[field];
     const at = list[i] === original ? i : list.indexOf(original);
     if (at < 0) {
@@ -222,7 +201,7 @@ export function StatusStack({
       return;
     }
     const replaced = next === null || !next.trim() ? list.filter((_, j) => j !== at) : list.map((t, j) => (j === at ? next : t));
-    if (await (onEditQueue?.({ ...queue, [field]: replaced }) ?? Promise.resolve(false))) setEditing(null);
+    if (await (onEditQueue?.({ steering: queue.steering, followUp: queue.followUp, [field]: replaced }) ?? Promise.resolve(false))) setEditing(null);
   };
   // The message being edited ran (or was removed elsewhere): the edit moves to the composer.
   useEffect(() => {
@@ -424,11 +403,11 @@ export function StatusStack({
             </div>
           ) : null}
           {queued.length > 0 ? (
-            <ul ref={queueList} className="stack-queue" aria-label="Queued messages">
-              {queued.map((q) => {
+            <ul className="stack-queue" aria-label="Queued messages">
+              {queued.map((q, index) => {
                 const open = editing && editing.k === q.k && editing.i === q.i ? editing : null;
                 return (
-                  <li key={`${q.k}${q.i}`} className={`stack-row${open ? " is-editing" : ""}`} data-testid="queue-row">
+                  <li ref={track} data-queue-id={ids[index]} key={ids[index] ?? `${q.k}${q.i}`} className={`stack-row${open ? " is-editing" : ""}`} data-testid="queue-row">
                     <span className="stack-icon">{q.k === "Steer now" ? <IconSteer size={13} /> : <IconQueue size={13} />}</span>
                     <span className="stack-kind" title={q.k}>{q.k}</span>
                     {open ? (

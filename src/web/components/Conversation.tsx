@@ -708,6 +708,11 @@ function UserPrompt({
     return claimLanding(item.queueId, (spot) => {
       const el = bubble.current;
       if (!el || motionOff()) return;
+      // The default turn-in starts 6px below the destination. A queue flight
+      // replaces that entrance, so measure the untransformed bubble.
+      for (const animation of el.getAnimations()) {
+        if (animation instanceof CSSAnimation && animation.animationName === "turn-in") animation.cancel();
+      }
       const target = el.getBoundingClientRect();
       const from: Box = { left: spot.left, top: spot.top, width: target.width, height: target.height };
       // Existing morph spring (380 ms). The queue's visible row is not an accessible duplicate: only the bubble remains.

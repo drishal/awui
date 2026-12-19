@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { announceLanding, claimLanding, glideOffset, ranFromQueue } from "../../src/web/queue-glide.js";
+import { announceLanding, claimLanding, glideOffset } from "../../src/web/queue-glide.js";
 
 describe("queue glide", () => {
   it("hands a prompt the spot of the queue row that ran, whichever came first", () => {
@@ -23,8 +23,12 @@ describe("queue glide", () => {
     expect(glideOffset({ left: 10, top: 300 }, { left: 40, top: 100 })).toEqual({ dx: -30, dy: 200 });
     expect(glideOffset({ left: 4, top: 4 }, { left: 4, top: 4 })).toBeNull();
   });
-  it("finds which queued texts ran, not the ones the user removed or edited", () => {
-    expect(ranFromQueue(["a", "b", "c"], ["c"], new Set(["b"]))).toEqual(["a"]);
-    expect(ranFromQueue(["a", "a"], ["a"], new Set())).toEqual(["a"]);
+  it("keeps identical prompts with different occurrence IDs separate", () => {
+    const got: number[] = [];
+    announceLanding("withdrawn", { left: 1, top: 0 });
+    claimLanding("replacement", (s) => got.push(s.left));
+    expect(got).toEqual([]);
+    announceLanding("replacement", { left: 2, top: 0 });
+    expect(got).toEqual([2]);
   });
 });
