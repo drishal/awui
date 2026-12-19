@@ -294,9 +294,12 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         </ContextList>
       </ContextGroup> : null}
 
-      {hasQuestions ? <ContextGroup id="questions" label={labels.questions} count={chat.pending.length} open={open.questions} attention="warn" onToggle={toggle}>
+      {hasQuestions ? <ContextGroup id="questions" summary={chat.pending[0]?.kind === "confirm"
+        ? `Approval: ${(chat.pending[0].title.split("\n")[0] ?? "request").trim() || "request"}`
+        : `Request: ${(chat.pending[0]?.title.split("\n")[0] ?? "request").trim() || "request"}`}
+        label={labels.questions} count={chat.pending.length} open={open.questions} attention="warn" onToggle={toggle}>
         <div className="context-question">
-          <p><IconWarning size={13} />This chat needs a human answer before it can proceed.</p>
+          <p><IconWarning size={13} /><span>{chat.pending[0]?.message || "This chat needs a human answer before it can proceed."}</span></p>
           <button type="button" className="context-foot-button" onClick={onQuestions}>Jump to the request<IconChevronRight size={12} /></button>
         </div>
       </ContextGroup> : null}
