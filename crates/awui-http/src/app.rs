@@ -2026,6 +2026,8 @@ fn percent_encode(value: &str) -> String {
 }
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
+/// A send's body: the text plus eight base64 images of up to 5 MiB each, the bound app.ts's `messageJson` sets.
+const MAX_MESSAGE_BODY: usize = MAX_MESSAGE_CHARS * 4 + 8 * (5 * 1024 * 1024_usize).div_ceil(3) * 4 + 64 * 1024;
 const DEFAULT_TESTS: [&str; 8] = [
     "**/*.test.*",
     "**/*.spec.*",
@@ -3053,7 +3055,7 @@ pub(crate) async fn send_message(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    let body = match read_json_body(req, MAX_MESSAGE_CHARS * 4 + 4096).await {
+    let body = match read_json_body(req, MAX_MESSAGE_BODY).await {
         Ok(body) => body,
         Err(response) => return response,
     };
