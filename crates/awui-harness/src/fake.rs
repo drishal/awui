@@ -659,7 +659,14 @@ impl LiveChat for FakeChat {
     fn native_id(&self) -> String {
         self.native_id.clone()
     }
-    fn prompt_images(&self, _images: &[crate::types::InlineImage]) -> Result<(), String> { Ok(()) }
+    fn prompt_images(&self, images: &[crate::types::InlineImage]) -> Result<(), String> {
+        if images.is_empty() { return Ok(()); }
+        let key = self.model.lock().ok().and_then(|model| model.clone()).unwrap_or_else(|| FAKE_MODEL.to_string());
+        if fake_models().iter().find(|model| model.get("key").and_then(serde_json::Value::as_str) == Some(key.as_str())).and_then(|model| model.get("vision").and_then(serde_json::Value::as_bool)) == Some(false) {
+            return Err("This model cannot take images".into());
+        }
+        Ok(())
+    }
     fn prompt(&self, text: String, source: Option<&'static str>) {
         FakeChat::prompt(self, text, source);
     }
