@@ -4098,6 +4098,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refused_queue_operations_and_abort_leave_no_delivery() {
+        struct Refuse;
+        impl LiveChat for Refuse {
+            fn native_id(&self) -> String { "refuse".into() }
+            fn prompt(&self, _: String, _: Option<&'static str>) {}
+            fn stop(&self) {}
+        }
+        impl Adapter for Refuse {
+            fn id(&self) -> &str { "fake" }
+            fn display_name(&self) -> &str { "Fake" }
+            fn capabilities(&self) -> Capabilities { Capabilities::default() }
+            fn open(&self, _: Option<&str>, _: &std::path::Path, _: crate::types::OpenChat)
+                -> (Box<dyn LiveChat>, tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) {
+                (Box::new(Refuse), tokio::sync::mpsc::unbounded_channel().1)
+            }
+        }
+        let chat = Chats::new().create(&Refuse, workspace());
+        assert!(chat.replace_queue(vec![], vec![]).is_err());
+        chat.send("begin");
+        chat.apply(HarnessEvent::Queue { steering: vec![], follow_up: vec!["same".into()] });
+        let original = chat.snapshot()["queue"].clone();
+        assert_eq!(original["ids"].as_array().unwrap().len(), 1);
+        for mode in ["steer", "followUp"] {
+            assert!(chat.send_mode("same", mode).await.is_err());
+        }
+        assert!(chat.replace_queue(vec![], vec![]).is_err());
+        assert_eq!(chat.snapshot()["queue"], original);
+        chat.abort();
+        assert!(chat.snapshot()["queue"].get("ids").is_none());
+        chat.send("same");
+        assert!(chat.items().iter().all(|item| item.get("queueId").is_none()));
+    }
+
+    #[tokio::test]
     async fn a_replaced_queue_is_the_one_the_harness_drains() {
         let chats = Chats::new();
         let chat = chats.create(&FakeAdapter::default(),workspace());
