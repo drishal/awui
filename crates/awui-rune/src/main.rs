@@ -2467,10 +2467,11 @@ impl State {
     /// Open Compare agents: the chat's own harness and the other available ones are offered, read from the server's
     /// bootstrap on a worker (a window with no server offers the sample's).
     fn open_compare(&mut self) {
-        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string);
+        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string)
+            .or_else(|| (!self.start.harness.is_empty()).then(|| self.start.harness.clone()));
         self.compare = compare_ui::CompareState { open: true, ..Default::default() };
         self.compare.prompt.focused = true;
-        let Some((client, _)) = self.session.as_ref().and_then(|x| x.file_client()) else {
+        let Some(client) = self.session.as_ref().and_then(|x| x.file_client()).map(|(c, _)| c).or_else(|| self.start_client()) else {
             self.compare.agents = compare_ui::sample_agents();
             self.compare.chosen = compare_ui::first_choices(&self.compare.agents, own.as_deref().or(Some("pi")));
             return;
@@ -2489,9 +2490,13 @@ impl State {
         if !compare_ui::ready(&self.compare) {
             return;
         }
-        let Some((client, workspace)) = self.session.as_ref().and_then(|x| x.file_client()) else { return };
-        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string);
-        let request = compare_ui::request(&self.compare, &workspace, own.as_deref(), &self.model);
+        let target = self.session.as_ref().and_then(|x| x.file_client())
+            .or_else(|| self.start_client().zip(self.start.workspace.as_ref().map(|w| w.id.clone())));
+        let Some((client, workspace)) = target else { return };
+        let own = self.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string)
+            .or_else(|| (!self.start.harness.is_empty()).then(|| self.start.harness.clone()));
+        let own_model = if self.session.is_some() { self.model.clone() } else { self.start.model.clone().unwrap_or_default() };
+        let request = compare_ui::request(&self.compare, &workspace, own.as_deref(), &own_model);
         self.compare.busy = true;
         self.compare.error = None;
         self.compare.failures.clear();
@@ -6063,6 +6068,62 @@ fn main() {
             ("r1-worktrees-dark", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; }),
             ("r1-worktrees-base16", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; base16_ocean(s); }),
             ("r1-worktrees-trusted", |s| { start_ui::scene(s); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; if let Some(config) = &mut s.worktree.config { config.trusted = true; } s.worktree.run_setup = true; s.worktree.setup_result = Some(awui_api::worktree::RunResult { exit_code: Some(0), output: "added 120 packages in 4s".into(), truncated: false, timed_out: false, duration_ms: 4200.0 }); }),
+            ("r1-worktrees-light", |s| { start_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); workspace_ui::open(s); worktree_ui::open(s); s.folders.open = false; }),
+            ("r1-start-picker-dark", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); workspace_ui::open(s); }),
+            ("r1-start-harness-menu-dark", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); s.start.menu = Some("agent".into()); }),
+            ("r1-start-folder-menu", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); s.start.menu = Some("folder".into()); }),
+            ("r1-start-folder-menu-light", |s| { start_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.start.menu = Some("folder".into()); }),
+            ("r1-start-permission-menu", |s| {
+                start_ui::scene(s);
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
+                s.start.catalog.permission_modes = vec![
+                    awui_client::PermissionMode { id: "default".into(), label: "Ask first".into(), description: "Asks before edits and commands".into(), caution: None, is_default: Some(true) },
+                    awui_client::PermissionMode { id: "acceptEdits".into(), label: "Accept edits".into(), description: "Edits files without asking; asks before commands".into(), caution: None, is_default: None },
+                    awui_client::PermissionMode { id: "bypass".into(), label: "Bypass".into(), description: "Runs everything without asking".into(), caution: Some(true), is_default: None },
+                ];
+                s.start.permission = Some("default".into());
+                s.start.menu = Some("permission".into());
+            }),
+            ("r1-start-permission-menu-light", |s| {
+                start_ui::scene(s);
+                s.theme = theme::Theme::light();
+                s.kit = kit_for(&s.theme);
+                s.start.catalog.permission_modes = vec![
+                    awui_client::PermissionMode { id: "default".into(), label: "Ask first".into(), description: "Asks before edits and commands".into(), caution: None, is_default: Some(true) },
+                    awui_client::PermissionMode { id: "acceptEdits".into(), label: "Accept edits".into(), description: "Edits files without asking; asks before commands".into(), caution: None, is_default: None },
+                    awui_client::PermissionMode { id: "bypass".into(), label: "Bypass".into(), description: "Runs everything without asking".into(), caution: Some(true), is_default: None },
+                ];
+                s.start.permission = Some("default".into());
+                s.start.menu = Some("permission".into());
+            }),
+            ("r1-start-image-blind", |s| {
+                start_ui::scene(s);
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
+                s.start.catalog.models[0].vision = Some(false);
+                composer_images::add_image_from_bytes(s, "image/png", b"png-bytes", Some(4.0), Some(2.0));
+            }),
+            ("r1-start-image-blind-light", |s| {
+                start_ui::scene(s);
+                s.theme = theme::Theme::light();
+                s.kit = kit_for(&s.theme);
+                s.start.catalog.models[0].vision = Some(false);
+                composer_images::add_image_from_bytes(s, "image/png", b"png-bytes", Some(4.0), Some(2.0));
+            }),
+            ("r1-start-error", |s| {
+                start_ui::scene(s);
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
+                s.start.error = Some("Could not start Pi: harness exited before answering.".into());
+            }),
+            ("r1-compare", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); s.open_compare(); }),
+            ("r1-compare-light", |s| { start_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); s.open_compare(); }),
+            ("model-picker-dark", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); }),
+            ("model-picker-compare", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); if let Some(p) = &mut s.picker { p.comparing = true; } }),
+            ("model-picker-compare-light", |s| { picker_ui::scene_model_picker(s); s.set_scheme(true); if let Some(p) = &mut s.picker { p.comparing = true; } }),
+            ("model-picker-hidden", |s| { picker_ui::scene_model_picker(s); s.set_scheme(false); if let Some(p) = s.start.model_prefs.get_mut("pi") { p.hidden = vec!["opencode-go/glm-5.3-flash".into()]; } if let Some(p) = &mut s.picker { p.show_hidden = true; } }),
+            ("agent-picker-dark", |s| { picker_ui::scene_agent_picker(s); s.set_scheme(false); }),
             ("project-icon-picker", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); if let Some(workspace) = s.start.workspace.clone() { s.sessions.workspaces = vec![workspace.clone()]; s.sessions.icons.insert(workspace.id.clone(), serde_json::json!({ "kind": "nix", "pick": { "glyph": "flask", "hue": 3 } })); project_icon_ui::open_for(s, workspace); } }),
             ("project-icon-picker-light", |s| { start_ui::scene(s); s.theme = theme::Theme::light(); s.kit = kit_for(&s.theme); if let Some(workspace) = s.start.workspace.clone() { s.sessions.workspaces = vec![workspace.clone()]; s.sessions.icons.insert(workspace.id.clone(), serde_json::json!({ "kind": "nix", "pick": { "glyph": "flask", "hue": 3 } })); project_icon_ui::open_for(s, workspace); } }),
             ("project-icon-picker-text", |s| { start_ui::scene(s); s.theme = theme::Theme::dark(); s.kit = kit_for(&s.theme); if let Some(workspace) = s.start.workspace.clone() { s.sessions.workspaces = vec![workspace.clone()]; s.sessions.icons.insert(workspace.id.clone(), serde_json::json!({ "kind": "braces", "logo": true })); project_icon_ui::open_for(s, workspace); s.project_icon.text = rune::TextEdit::new("Aa"); s.project_icon.hue = Some(5); } }),

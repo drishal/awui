@@ -6,11 +6,11 @@
 use awui_api::worktree::{ProjectConfigStatus, RunResult, WorktreeCreated, WorktreeInfo};
 use awui_view::project_config::{can_run_setup, default_base, project_config_wants, trust_label};
 use awui_view::worktree_seed::worktree_seed_summary;
-use rune::{Color, El, TextEdit, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune::{El, TextEdit, TextStyle, col, el, row, text};
+use rune_kit::TextInput;
 
 use crate::theme;
-use crate::ui::{hairline, icon, icon_button, icons};
+use crate::ui::{SmallTone, icon, icons};
 use crate::State;
 
 /// The dialog's own state. Every request goes to the server the dialog opened against; the worker's answer
@@ -279,28 +279,19 @@ fn landed(s: &mut State, tree: WorktreeCreated) {
 // ------------------------------------------------------------------ drawing
 
 /// A quiet small button whose accessible name is distinct from its words (two "Prune" rows need two names).
-fn small_action(s: &State, key: String, words: &str, label: String, live: bool, act: impl Fn(&mut State) + 'static) -> El {
-    let t = &s.theme;
-    let mut button = row()
-        .key(key.clone())
-        .role("button")
-        .label(label)
-        .focusable(live)
-        .h(26.0)
-        .px(9.0)
-        .radius(8.0)
-        .center_y()
-        .border(1.0, t.hairline())
-        .hover(if live { t.hover() } else { Color::TRANSPARENT })
-        .child(text(words.to_string()).font(theme::label()).color(if live { t.text_2 } else { t.muted }));
-    button = if live { button.press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(act) } else { button.disabled(true).opacity(0.55) };
-    crate::ripple::on(button, &key, 8.0, t.text, 0.16)
+fn small_action(s: &State, key: String, words: &str, label: String, live: bool, ghost: bool, act: impl Fn(&mut State) + 'static) -> El {
+    let tone = if ghost { SmallTone::Ghost } else { SmallTone::Neutral };
+    let mut b = crate::ui::small_action(&s.theme, key, words, tone, live, None).label(label);
+    if live { b = b.on_press(act); }
+    b
 }
 
-fn primary(s: &State, key: &str, words: &str, live: bool, act: impl Fn(&mut State) + 'static) -> El {
-    let mut button = Button::new(words.to_string()).variant(ButtonVariant::Contrast).control_size(ControlSize::Small);
-    button = if live { button.on_press(act) } else { button.disabled(true) };
-    button.build(&s.kit).key(key.to_string())
+fn std_action(s: &State, key: &str, words: &str, primary: bool, live: bool, full_w: bool, act: impl Fn(&mut State) + 'static) -> El {
+    let tone = if primary { SmallTone::Primary } else { SmallTone::Neutral };
+    let mut b = crate::ui::action(&s.theme, key, words, tone, live, None);
+    if full_w { b = b.w_full(); }
+    if live { b = b.on_press(act); }
+    b
 }
 
 fn field(s: &State, key: &str, label: &str, placeholder: &str, edit: &TextEdit, on_edit: fn(&mut State) -> &mut TextEdit, submit: fn(&mut State)) -> El {
@@ -325,14 +316,14 @@ fn edit_name(s: &mut State) -> &mut TextEdit { &mut s.worktree.name }
 fn edit_base(s: &mut State) -> &mut TextEdit { &mut s.worktree.base_ref }
 fn edit_pr(s: &mut State) -> &mut TextEdit { &mut s.worktree.pr }
 
-/// The checkbox row: a 14 px box and its words, the web's native checkbox with `accent-color`.
+/// The checkbox row: a 16 px box and its words, the web's native checkbox with `accent-color`.
 fn setup_check(s: &State, command: &str) -> El {
     let t = &s.theme;
     let on = s.worktree.run_setup;
     let mark = if on {
-        el().size(14.0, 14.0).radius(4.0).fill(t.accent).border(1.0, t.accent).center().child(icon("tick", icons::CHECK, 10.0, t.accent_fg))
+        el().size(16.0, 16.0).radius(5.0).fill(t.accent).border(1.0, t.accent).center().child(icon("tick", icons::CHECK, 11.0, t.accent_fg))
     } else {
-        el().size(14.0, 14.0).radius(4.0).border(1.0, t.hairline_strong())
+        el().size(16.0, 16.0).radius(5.0).fill(t.bg).border(1.0, t.hairline_strong())
     };
     row()
         .key("worktree-setup-check")
@@ -341,9 +332,9 @@ fn setup_check(s: &State, command: &str) -> El {
         .checked(on)
         .focusable(true)
         .h(24.0)
-        .gap(7.0)
+        .gap(6.0)
         .center_y()
-        .radius(4.0)
+        .radius(5.0)
         .hover(t.hover())
         .on_press(|s: &mut State| s.worktree.run_setup = !s.worktree.run_setup)
         .child(mark)
@@ -359,18 +350,17 @@ fn config_card(s: &State) -> Option<El> {
     let t = &s.theme;
     let problem = config.problem.clone();
     let wants = if let Some(problem) = problem.clone() { problem } else { project_config_wants(config).unwrap_or_else(|| "asks for nothing yet".into()) };
-    // The file name over what it asks for: a wrapped sentence beside a label centred its lines on a narrow window.
-    let line = col().key("worktree-config-line").w_full().gap(3.0)
+    let line = col().key("worktree-config-line").grow(1.0).min_w(0.0).gap(2.0)
         .child(text(config.file.clone()).font(TextStyle::new(12.0, 400.0).lh(16.0).mono()).color(t.text_2))
         .child(text(wants).font(theme::small()).color(if problem.is_some() { t.danger } else { t.muted }).wrap());
-    let mut card = col().key("worktree-config").w_full().padding(10.0).gap(8.0).radius(10.0).border(1.0, if config.problem.is_some() { t.warn.alpha(0.55) } else { t.hairline() }).child(line);
-    if config.trusted {
-        card = card.child(text(trust_label(config)).font(theme::label()).color(t.muted));
+    let head = if config.trusted {
+        row().w_full().gap(12.0).center_y().child(line).child(text(trust_label(config)).font(theme::label()).color(t.muted))
     } else {
         let label = trust_label(config);
         let live = config.problem.is_none();
-        card = card.child(row().w_full().child(small_action(s, "worktree-trust".into(), &label, label.clone(), live, |s| trust(s))));
-    }
+        row().w_full().gap(12.0).center_y().child(line).child(small_action(s, "worktree-trust".into(), &label, label.clone(), live, false, |s| trust(s)))
+    };
+    let mut card = col().key("worktree-config").w_full().px(10.0).py(8.0).gap(8.0).radius(10.0).border(1.0, if config.problem.is_some() { t.warn.alpha(0.55) } else { t.hairline() }).child(head);
     if can_run_setup(s.worktree.config.as_ref()) {
         if let Some(command) = config.config.setup.clone() { card = card.child(setup_check(s, &command)); }
     }
@@ -390,8 +380,9 @@ fn tree_row(s: &State, tree: &WorktreeInfo) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(1.0)
-        .h(40.0)
-        .py(4.0)
+        .min_h(38.0)
+        .px(10.0)
+        .py(6.0)
         .radius(8.0)
         .hover(t.hover())
         .on_press(move |s: &mut State| { close(s); crate::workspace_ui::open_path(s, open_into.clone()); })
@@ -402,39 +393,38 @@ fn tree_row(s: &State, tree: &WorktreeInfo) -> El {
         let running = s.worktree.setting_up.as_deref() == Some(tree.id.as_str());
         let words = if running { "Running…" } else { "Set up" };
         let tree = tree.clone();
-        r = r.child(small_action(s, format!("worktree-setup-{}", tree.id), words, format!("Set up {}", tree.branch), !running, move |s| setup_tree(s, &tree)));
+        r = r.child(small_action(s, format!("worktree-setup-{}", tree.id), words, format!("Set up {}", tree.branch), !running, true, move |s| setup_tree(s, &tree)));
     }
     let pruning = s.worktree.removing.as_deref() == Some(tree.id.as_str());
     let words = if pruning { "Pruning…" } else { "Prune" };
     let tree = tree.clone();
-    r.child(small_action(s, format!("worktree-prune-{}", tree.id), words, format!("Prune {}", tree.branch), !pruning, move |s| prune(s, &tree)))
+    r.child(small_action(s, format!("worktree-prune-{}", tree.id), words, format!("Prune {}", tree.branch), !pruning, true, move |s| prune(s, &tree)))
 }
 
-/// The picker over the whole app, with the folder dialog's own face and spring.
+/// The picker over the whole app, in the shared web dialog shell (640 px wide, 18 px body insets).
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
     let workspace_name = s.worktree.workspace.as_ref().map(|w| w.name.clone()).unwrap_or_default();
-    let width = (window.0 - 48.0).min(640.0).max(300.0);
-    let mut body = col().key("worktree-body").w_full().max_h((window.1 - 120.0).max(300.0)).scroll(rune::ScrollSpec { stick_bottom: false }).px(20.0).pt(12.0).pb(20.0).gap(12.0);
+    let mut body = col().key("worktree-body").w_full().px(18.0).pb(18.0).gap(14.0);
     body = body.child(text("Each chat runs in its own checkout. Nothing is deleted unless you choose Prune on a clean managed tree.").font(theme::small()).color(t.muted).wrap());
     if let Some(error) = &s.worktree.error {
-        body = body.child(text(error.clone()).key("worktree-error").font(theme::small()).color(t.danger).wrap());
+        body = body.child(text(error.clone()).key("worktree-error").role("alert").font(theme::small()).color(t.danger).wrap());
     }
     body = body.child(
-        col().key("worktree-create").w_full().gap(8.0)
+        col().key("worktree-create").w_full().gap(10.0)
             .child(field(s, "worktree-name", "Task name", "fix-sidebar", &s.worktree.name, edit_name, |s| create(s)))
             .child(field(s, "worktree-base", "Base branch or commit", "main", &s.worktree.base_ref, edit_base, |s| create(s)))
-            .child(row().w_full().child(primary(s, "worktree-create-button", if s.worktree.busy { "Creating…" } else { "Create worktree" }, ready_to_create(s), |s| create(s)))),
+            .child(std_action(s, "worktree-create-button", if s.worktree.busy { "Creating…" } else { "Create worktree" }, true, ready_to_create(s), true, |s| create(s))),
     );
     let pr_live = !s.worktree.busy && pr_number(s).is_some();
     body = body.child(
-        col().key("worktree-pr-form").w_full().gap(8.0)
+        col().key("worktree-pr-form").w_full().gap(10.0)
             .child(field(s, "worktree-pr", "Pull request number", "42", &s.worktree.pr, edit_pr, |s| checkout(s)))
             .child(text("The task name above, or pr-<number> when it is empty.").font(theme::label()).color(t.muted))
-            .child(row().w_full().child(primary(s, "worktree-checkout", "Check out pull request", pr_live, |s| checkout(s)))),
+            .child(std_action(s, "worktree-checkout", "Check out pull request", false, pr_live, true, |s| checkout(s))),
     );
     if let Some(card) = config_card(s) { body = body.child(card); }
-    body = body.child(row().key("worktree-compare-row").w_full().gap(8.0).center_y().child(small_action(s, "worktree-compare".to_string(), "Compare agents in isolated worktrees", "Compare agents in isolated worktrees".into(), true, |s| s.open_compare())));
+    body = body.child(row().key("worktree-compare-row").w_full().gap(8.0).center_y().child(std_action(s, "worktree-compare", "Compare agents in isolated worktrees", false, true, false, |s| s.open_compare())));
     if let Some(run) = &s.worktree.setup_result {
         let code = run.exit_code.map_or_else(|| "no exit code".to_string(), |code| format!("exit {code}"));
         let notes = [run.timed_out.then_some("timed out"), run.truncated.then_some("output truncated")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -445,6 +435,9 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         body = body.child(text("No managed worktrees yet.").key("worktree-empty").font(theme::small()).color(t.muted));
     } else {
         let mut list = col().key("worktree-list").w_full().gap(6.0);
+        if !s.worktree.trees.is_empty() {
+            list = list.child(text("Existing worktrees").key("worktree-list-title").font(theme::title()).color(t.text));
+        }
         for tree in &s.worktree.trees { list = list.child(tree_row(s, tree)); }
         if s.worktree.loading {
             list = list.child(row().key("worktree-loading").gap(8.0).center_y().child(crate::indicator::indicator(icon("loading", icons::RAYS, 13.0, t.accent), rune::LoopSpec::rotation(2.6))).child(text("Reading worktrees…").font(theme::small()).color(t.muted)));
@@ -452,30 +445,7 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
         body = body.child(list);
     }
     body = body.child(text("Pruning refuses a dirty tree. A missing managed folder is forgotten only from awui's list, never force-deleted.").font(theme::label()).color(t.muted).wrap());
-    let scrim = col().key("worktree-scrim")
-        .absolute(0.0, 0.0)
-        .w(window.0)
-        .h(window.1)
-        .center()
-        .on_background_press(close)
-        .child(
-            col().key("worktree-room")
-                .role("dialog")
-                .label(format!("Worktrees for {workspace_name}"))
-                .w(width)
-                .radius(14.0)
-                .clip_rounded(14.0)
-                .fill(t.card())
-                .border(1.0, t.hairline())
-                .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
-                .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-                .transition(theme::dialog())
-                .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-                .child(row().key("worktree-head").w_full().h(52.0).pl(20.0).pr(12.0).center_y().child(text(format!("Worktrees for {workspace_name}")).font(theme::title()).color(t.text).truncate().grow(1.0).min_w(0.0)).child(icon_button("worktree-close", icons::X, "Close", t.muted, t).on_press(close)))
-                .child(hairline(t))
-                .child(body),
-        );
-    crate::dialog::modal(scrim, "worktree", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
+    crate::dialog::web_shell(s, "worktree", &format!("Worktrees for {workspace_name}"), 640.0, window, close, body)
 }
 
 /// The stills' project: the same shapes a server answers with, never a local read.
@@ -642,6 +612,18 @@ mod runtime_tests {
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("worktree-row-w1")), "the tree has a row");
         assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Trust this awui.yml (01234567)")), "an untrusted file offers trust, never the setup command");
         assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("worktree-setup-check")), "the setup checkbox waits for trust");
+
+        let room = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("worktree-room")).expect("room");
+        assert!((room.rect[2] - 640.0).abs() <= 1.0, "worktree dialog width {}", room.rect[2]);
+        let create_btn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("worktree-create-button")).expect("create btn");
+        let checkout_btn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("worktree-checkout")).expect("checkout btn");
+        assert!((create_btn.rect[2] - 604.0).abs() <= 1.5 && (create_btn.rect[3] - 34.0).abs() <= 1.0, "full-width 34px Create: {:?}", create_btn.rect);
+        assert!((checkout_btn.rect[2] - 604.0).abs() <= 1.5 && (checkout_btn.rect[3] - 34.0).abs() <= 1.0, "full-width 34px Checkout: {:?}", checkout_btn.rect);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Existing worktrees")));
+        let trust_btn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("worktree-trust")).expect("trust btn");
+        assert!((trust_btn.rect[3] - 28.0).abs() <= 1.0);
+        let cfg_line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("worktree-config-line")).expect("config line");
+        assert!(trust_btn.rect[0] >= cfg_line.rect[0] + cfg_line.rect[2] - 1.0, "trust button sits right of config line");
 
         rt.click("worktree-open");
         rt.frame(0.0);

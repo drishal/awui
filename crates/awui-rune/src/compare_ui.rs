@@ -6,9 +6,10 @@
 
 use awui_api::{CompareChoice, CompareRequest, compare_name_ok};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, TextArea, TextInput};
+use rune_kit::{TextArea, TextInput};
 
 use crate::theme::{self, Theme};
+use crate::ui::{SmallTone, icon, icons};
 use crate::State;
 
 /// A harness the dialog can offer: its id, the name a person knows, and whether it can start here.
@@ -94,9 +95,31 @@ fn field(s: &State, key: &str, label: &str, edit: &TextEdit, set: fn(&mut State)
     col()
         .key(format!("compare-{key}-field"))
         .w_full()
-        .gap(4.0)
-        .child(text(label.to_string()).font(theme::label()).color(t.muted))
+        .gap(5.0)
+        .child(text(label.to_string()).font(theme::small()).color(t.text_2))
         .child(TextInput::new(edit).label(label.to_string()).width(None).invalid(invalid).on_edit(move |s: &mut State| set(s)).build(&s.kit).key(format!("compare-{key}")))
+}
+
+fn harness_checkbox(s: &State, id: String, words: String, on: bool, flip: impl Fn(&mut State) + 'static) -> El {
+    let t = &s.theme;
+    let mark = if on {
+        el().size(16.0, 16.0).radius(5.0).fill(t.accent).border(1.0, t.accent).center().child(icon("tick", icons::CHECK, 11.0, t.accent_fg))
+    } else {
+        el().size(16.0, 16.0).radius(5.0).fill(t.bg).border(1.0, t.hairline_strong())
+    };
+    row()
+        .key(format!("compare-agent-{id}"))
+        .role("checkbox")
+        .label(words.clone())
+        .checked(on)
+        .focusable(true)
+        .gap(6.0)
+        .center_y()
+        .radius(5.0)
+        .hover(t.hover())
+        .on_press(flip)
+        .child(mark)
+        .child(text(words).font(theme::small()).color(if on { t.text } else { t.text_2 }).truncate())
 }
 
 fn notice(t: &Theme, key: String, words: String) -> El {
@@ -114,7 +137,9 @@ fn notice(t: &Theme, key: String, words: String) -> El {
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
     let c = &s.compare;
-    let workspace = s.session.as_ref().and_then(|x| x.value.get("workspace")).and_then(|w| w.get("name")).and_then(serde_json::Value::as_str).unwrap_or("this project");
+    let workspace = s.session.as_ref().and_then(|x| x.value.get("workspace")).and_then(|w| w.get("name")).and_then(serde_json::Value::as_str)
+        .or_else(|| s.start.workspace.as_ref().map(|w| w.name.as_str()))
+        .unwrap_or("this project");
     let mut body = col().key("compare-body").w_full().px(18.0).pb(18.0).gap(12.0).child(
         text("Each selected agent gets a new worktree and its own chat. Review and adopt the result later; nothing merges automatically.").font(theme::small()).color(t.muted).wrap(),
     );
@@ -124,13 +149,15 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
     for (i, failure) in c.failures.iter().enumerate() {
         body = body.child(notice(t, format!("compare-failure-{i}"), failure.clone()));
     }
-    // One switch per available harness; the chat's own carries its model so the comparison starts from what is running.
-    let own = s.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string);
-    let mut agents = col().key("compare-agents").w_full().gap(6.0).child(text("Run this prompt with").font(theme::label()).color(t.muted));
+    // Horizontal flex-wrap checkboxes per available harness; the active one carries its model.
+    let own = s.session.as_ref().and_then(|x| x.value.get("harnessId")).and_then(serde_json::Value::as_str).map(str::to_string)
+        .or_else(|| (!s.start.harness.is_empty()).then(|| s.start.harness.clone()));
+    let own_model = if s.session.is_some() { s.model.clone() } else { s.start.model.clone().unwrap_or_default() };
+    let mut checks = row().key("compare-agents-row").w_full().gap(16.0).center_y().flex_wrap();
     for agent in &c.agents {
         let on = c.chosen.contains(&agent.id);
         let id = agent.id.clone();
-        let words = if Some(&agent.id) == own.as_ref() && !s.model.is_empty() { format!("{} · {}", agent.name, s.model) } else { agent.name.clone() };
+        let words = if Some(&agent.id) == own.as_ref() && !own_model.is_empty() { format!("{} · {}", agent.name, own_model) } else { agent.name.clone() };
         let flip = move |s: &mut State| {
             if let Some(at) = s.compare.chosen.iter().position(|x| *x == id) {
                 s.compare.chosen.remove(at);
@@ -138,50 +165,35 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
                 s.compare.chosen.push(id.clone());
             }
         };
-        agents = agents.child(
-            row()
-                .key(format!("compare-agent-{}", agent.id))
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(crate::controls::switch(s, format!("compare-switch-{}", agent.id), on, &agent.name, flip.clone()))
-                .child(text(words).font(theme::small()).color(if on { t.text } else { t.text_2 }).truncate().grow(1.0).min_w(0.0).on_press(flip)),
-        );
+        checks = checks.child(harness_checkbox(s, agent.id.clone(), words, on, flip));
     }
+    let agents = col().key("compare-agents").w_full().gap(8.0)
+        .child(text("Run this prompt with").font(theme::small()).color(t.text_2))
+        .child(checks);
     let name_bad = !c.name.text.trim().is_empty() && !compare_name_ok(c.name.text.trim());
     body = body
         .child(agents)
-        .child(row().w_full().gap(12.0).child(el().grow(1.0).min_w(0.0).child(field(s, "name", "Task prefix", &c.name, |s| &mut s.compare.name, name_bad))).child(el().grow(1.0).min_w(0.0).child(field(s, "base", "Base branch or commit", &c.base, |s| &mut s.compare.base, false))))
+        .child(field(s, "name", "Task prefix", &c.name, |s| &mut s.compare.name, name_bad))
+        .child(field(s, "base", "Base branch or commit", &c.base, |s| &mut s.compare.base, false))
         .child(
-            col().w_full().gap(4.0).child(text("Prompt").font(theme::label()).color(t.muted)).child(
-                TextArea::new(&c.prompt).label("Prompt").width(None).auto_grow(5, 12).placeholder("What every agent should do").on_edit(|s: &mut State| &mut s.compare.prompt).build(&s.kit).key("compare-prompt"),
+            col().w_full().gap(5.0).child(text("Prompt").font(theme::small()).color(t.text_2)).child(
+                TextArea::new(&c.prompt).label("Prompt").width(None).rows(7).auto_grow(7, 12).placeholder("What every agent should do").on_edit(|s: &mut State| &mut s.compare.prompt).build(&s.kit).key("compare-prompt"),
             ),
         );
     let n = c.chosen.len();
     let go = if c.busy { format!("Creating {n} worktrees…") } else { format!("Compare {n} agents") };
-    // The web's `.dialog-actions`: normal flow inside the dialog body (not sticky), right aligned,
-    // primary first then Cancel as CompareDialog renders them.
+    let can_go = ready(c);
+    let mut go_btn = crate::ui::action(t, "compare-go", &go, SmallTone::Primary, can_go, None);
+    if can_go { go_btn = go_btn.on_press(|s: &mut State| s.start_compare()); }
+    let cancel_btn = crate::ui::action(t, "compare-cancel", if c.busy { "Keep tasks in background" } else { "Cancel" }, SmallTone::Neutral, true, None).on_press(|s: &mut State| close(s));
     let actions = row()
         .key("compare-actions")
         .w_full()
         .pt(4.0)
         .gap(8.0)
         .child(el().grow(1.0))
-        .child(crate::ripple::on(
-            Button::new(go).variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.start_compare()).build(&s.kit).key("compare-go").opacity(if ready(c) || c.busy { 1.0 } else { 0.45 }),
-            "compare-go",
-            8.0,
-            t.inverse_fg,
-            0.20,
-        ))
-        .child(crate::ripple::on(
-            // While it runs, closing leaves the tasks going in the background; nothing is cancelled.
-            Button::new(if c.busy { "Keep tasks in background" } else { "Cancel" }).variant(ButtonVariant::Ghost).on_press(|s: &mut State| close(s)).build(&s.kit).key("compare-cancel"),
-            "compare-cancel",
-            8.0,
-            t.text,
-            0.12,
-        ));
+        .child(go_btn)
+        .child(cancel_btn);
     body = body
         .child(actions)
         .child(text("If one agent cannot start, the others keep their worktrees. Its failure appears here; all started chats stay available.").font(theme::label()).color(t.muted).wrap());
@@ -202,6 +214,21 @@ mod tests {
         assert_eq!(r.choices[0].model.as_deref(), Some("opus-4.6"));
         assert!(r.choices[1..].iter().all(|choice| choice.model.is_none()));
         assert!(ready(&c));
+    }
+
+    #[test]
+    fn compare_uses_start_workspace_and_matches_web_controls() {
+        let mut s = State::new();
+        crate::start_ui::scene(&mut s);
+        s.open_compare();
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Compare agents in awui")), "uses start workspace name when no chat is open");
+        let go = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("compare-go")).expect("go button");
+        assert!(go.disabled && (go.rect[3] - 34.0).abs() <= 1.0, "compare submit is truly disabled at 34px");
+        let cancel = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("compare-cancel")).expect("cancel button");
+        assert!(cancel.border_color == Some(rt.state.theme.hairline_strong()) && (cancel.rect[3] - 34.0).abs() <= 1.0, "cancel is bordered 34px .btn");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-agent-pi") && e.role == "checkbox"));
     }
 
     #[test]

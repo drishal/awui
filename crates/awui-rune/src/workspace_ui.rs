@@ -2,11 +2,11 @@
 //! from the server's confined browser, never from a native directory walk. Recent places are a device choice,
 //! while the live folder applies only after the server accepts `open_workspace`. A read sequence makes a late
 //! answer harmless; the card follows the same spring and quick close as Rename, and Escape returns to Message.
-use rune::{Color, El, TextEdit, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+use rune::{El, TextEdit, TextStyle, col, el, row, text};
+use rune_kit::TextInput;
 use crate::State;
 use crate::theme::{self, Theme};
-use crate::ui::{hairline, icon, icon_button, icons};
+use crate::ui::{SmallTone, icon, icons};
 use awui_client::{BrowseResult, Client, Workspace};
 
 /// Data no server has read yet. A fixture keeps the same shape, not an invented local read.
@@ -135,13 +135,36 @@ fn s_home() -> String { std::env::var("HOME").unwrap_or_default() }
 pub(crate) fn folder_name(path: &str) -> String { path.split(['/', '\\']).filter(|part| !part.is_empty()).last().unwrap_or(path).to_string() }
 
 fn section(t: &Theme, title: &str) -> El {
-    text(title.to_string()).font(TextStyle::new(11.5, 600.0).lh(16.0)).color(t.muted).mt(4.0)
+    text(title.to_uppercase()).font(TextStyle::new(11.0, 600.0).lh(16.5)).color(t.muted).mt(4.0)
 }
 
-/// One quiet action beside the path's location: a Rune kit small button, not a custom styled box.
+/// The web's 16x16 checkbox (`.checkbox` in controls.css) for Show hidden.
+fn hidden_checkbox(s: &State) -> El {
+    let t = &s.theme;
+    let on = s.folders.show_hidden;
+    let box_el = if on {
+        el().size(16.0, 16.0).radius(5.0).fill(t.accent).border(1.0, t.accent).center().child(icon("tick", icons::CHECK, 11.0, t.accent_fg))
+    } else {
+        el().size(16.0, 16.0).radius(5.0).fill(t.bg).border(1.0, t.hairline_strong())
+    };
+    row()
+        .key("workspace-hidden")
+        .role("checkbox")
+        .label("Show hidden folders")
+        .checked(on)
+        .focusable(true)
+        .gap(6.0)
+        .center_y()
+        .radius(5.0)
+        .hover(t.hover())
+        .on_press(|st: &mut State| st.folders.show_hidden = !st.folders.show_hidden)
+        .child(box_el)
+        .child(text("Show hidden").font(theme::small()).color(t.text_2))
+}
+
+/// One quiet small action (`.btn.btn-small`): 28 px tall, bordered Neutral or filled Primary.
 fn action(s: &State, key: &str, label: &str, primary: bool, on_press: impl Fn(&mut State) + 'static) -> El {
-    Button::new(label.to_string()).variant(if primary { ButtonVariant::Contrast } else { ButtonVariant::Neutral }).control_size(ControlSize::Small)
-        .on_press(on_press).build(&s.kit).key(key.to_string())
+    crate::ui::small_action(&s.theme, key, label, if primary { SmallTone::Primary } else { SmallTone::Neutral }, true, None).on_press(on_press)
 }
 
 /// `min-height: 40dvh` browser list stays bounded and scrolls; the footer never leaves the screen.
@@ -166,13 +189,12 @@ fn listing(s: &State) -> El {
     list
 }
 
-/// Picker over the entire app, with a 660 px ceiling and a shorter window on a narrow chat.
+/// Picker over the entire app, in the shared web dialog shell (640 px wide, 18 px body insets).
 pub fn dialog(s: &State, window: (f32, f32)) -> El {
     let t = &s.theme;
-    let width = (window.0 - 48.0).min(660.0).max(300.0);
-    let mut body = col().key("workspace-body").w_full().max_h((window.1 - 100.0).max(360.0)).px(20.0).pb(20.0).gap(8.0);
+    let mut body = col().key("workspace-body").w_full().px(18.0).pb(18.0).gap(12.0);
     if let Some(error) = &s.folders.error {
-        body = body.child(text(error.clone()).key("workspace-error").font(theme::small()).color(t.danger).wrap());
+        body = body.child(text(error.clone()).key("workspace-error").role("alert").font(theme::small()).color(t.danger).wrap());
     }
     // The web's "Worktrees" shortcut: a chosen project's isolated checkouts, created or reopened from here.
     if s.start.workspace.is_some() {
@@ -187,45 +209,32 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             let picked = path.clone();
             recent = recent.child(folder_row(t, format!("recent-{at}"), folder_name(&path), Some(awui_view::project_path::home_path(&path, &s_home())), path, move |s| open_path(s, picked.clone())));
         }
-        body = body.child(section(t, "Recent").key("workspace-recent-title")).child(recent);
+        body = body.child(col().w_full().gap(6.0).child(section(t, "Recent").key("workspace-recent-title")).child(recent));
     }
-    body = body.child(row().key("workspace-browse-title").w_full().center_y().child(section(t, "Browse")).child(el().grow(1.0)).child(row().gap(7.0).center_y().child(crate::controls::switch(s, "workspace-hidden".into(), s.folders.show_hidden, "Show hidden folders", |st| st.folders.show_hidden = !st.folders.show_hidden)).child(text("Show hidden").font(theme::label()).color(t.muted))));
+    let mut browse_sec = col().w_full().gap(6.0).child(row().key("workspace-browse-title").w_full().center_y().child(section(t, "Browse")).child(el().grow(1.0)).child(hidden_checkbox(s)));
     if let Some(result) = &s.folders.listing {
         if let Some(path) = &result.path {
             let up = result.parent.clone();
             let current_path = path.clone();
             let up_button = action(s, "workspace-up", "↑ Up", false, move |st| browse(st, up.clone()));
             let open_button = action(s, "workspace-open-current", "Open this folder", true, move |st| open_path(st, current_path.clone()));
-            body = body.child(row().key("workspace-current").w_full().gap(8.0).center_y().child(up_button).child(text(awui_view::project_path::home_path(path, &s_home())).font(theme::mono()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(open_button));
+            browse_sec = browse_sec.child(row().key("workspace-current").w_full().gap(8.0).center_y().child(up_button).child(text(awui_view::project_path::home_path(path, &s_home())).font(theme::mono()).color(t.text_2).truncate().grow(1.0).min_w(0.0)).child(open_button));
         }
     }
-    body = body.child(listing(s));
+    browse_sec = browse_sec.child(listing(s));
+    body = body.child(browse_sec);
     let input = TextInput::new(&s.folders.typed).label("Project folder path").placeholder("~/projects/app").width(None)
         .on_edit(|s: &mut State| &mut s.folders.typed).on_submit(|s: &mut State, _tx| {
             let path = s.folders.typed.text.trim().to_string();
             if !path.is_empty() { open_path(s, path); }
         }).build(&s.kit).key("workspace-path-input");
-    body = body.child(section(t, "Or type a path").key("workspace-typed-title")).child(row().key("workspace-typed-entry").w_full().gap(8.0).center_y().child(input.grow(1.0).min_w(0.0)).child(action(s, "workspace-open-typed", "Open", !s.folders.typed.text.trim().is_empty(), |s| {
+    let open_primary = !s.folders.typed.text.trim().is_empty();
+    let open_btn = crate::ui::action(t, "workspace-open-typed", "Open", if open_primary { SmallTone::Primary } else { SmallTone::Neutral }, true, None).on_press(|s: &mut State| {
         let path = s.folders.typed.text.trim().to_string();
         if !path.is_empty() { open_path(s, path); }
-    })));
-    let room = col().key("workspace-room")
-        .role("dialog")
-        .label("Choose a project folder")
-        .w(width)
-        .radius(14.0)
-        .clip_rounded(14.0)
-        .fill(t.card())
-        .border(1.0, t.hairline())
-        .shadow(2.0, 6.0, t.shadow_near()).shadow(16.0, 40.0, t.shadow_far())
-        .on_escape(|s: &mut State, _tx: &mut rune::Tx| close(s))
-        .transition(theme::dialog())
-        .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
-        .child(row().key("workspace-head").w_full().h(52.0).pl(20.0).pr(12.0).center_y().child(text("Choose a project folder").font(theme::title()).color(t.text)).child(el().grow(1.0)).child(icon_button("workspace-close", icons::X, "Close", t.muted, t).on_press(close)))
-        .child(hairline(t))
-        .child(body);
-    let scrim = col().key("workspace-scrim").absolute(0.0, 0.0).w(window.0).h(window.1).center().on_background_press(close).child(room);
-    crate::dialog::modal(scrim, "workspace", window, Color::p3(0.0, 0.0, 0.0).alpha(0.40))
+    });
+    body = body.child(col().w_full().gap(6.0).child(section(t, "Or type a path").key("workspace-typed-title")).child(row().key("workspace-typed-entry").w_full().gap(8.0).center_y().child(input.grow(1.0).min_w(0.0)).child(open_btn)));
+    crate::dialog::web_shell(s, "workspace", "Choose a project folder", 640.0, window, close, body)
 }
 
 /// The stills' fictional local server has the same read-only listing shape as a confined root.
@@ -281,6 +290,24 @@ mod tests {
         assert!(!receive(&mut s, FolderReply::Opened(Ok(fixture_workspace("/projects/awui".into())))));
         assert!(s.start.workspace.is_none());
         assert!(!s.folders.loading);
+    }
+
+    #[test]
+    fn workspace_picker_uses_web_shell_uppercase_heads_and_checkbox() {
+        let mut s = State::new();
+        crate::start_ui::scene(&mut s);
+        open(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        for _ in 0..4 { rt.frame(1.0 / 60.0); }
+        let room = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("workspace-room")).expect("room");
+        assert!((room.rect[2] - 640.0).abs() <= 1.0, "workspace dialog width {}", room.rect[2]);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("RECENT")));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("BROWSE")));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("OR TYPE A PATH")));
+        let hidden = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("workspace-hidden")).expect("show hidden");
+        assert_eq!(hidden.role, "checkbox");
+        let open_btn = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("workspace-open-typed")).expect("open button");
+        assert!((open_btn.rect[3] - 34.0).abs() <= 1.0);
     }
 
     #[test]
