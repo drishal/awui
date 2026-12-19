@@ -5,6 +5,7 @@ use awui_core::{config::{Env, load_config}, workspaces::{WorkspaceInfo, Workspac
 use awui_harness::{chats::{Chats, Status}, fake::FakeAdapter, types::Adapter};
 use awui_http::{app::{AppOptions, AppState, build_app}, boards::Board, invites::InviteStore};
 use serde_json::{Value, json};
+use base64::Engine as _;
 
 struct Fixture { root: PathBuf, base: String, state: AppState, workspace: WorkspaceInfo, handle: tokio::task::JoinHandle<()> }
 impl Drop for Fixture { fn drop(&mut self) { self.handle.abort(); let _ = std::fs::remove_dir_all(&self.root); } }
@@ -148,11 +149,51 @@ async fn second_opinion_requests_one_review_and_reads_its_bounded_opening() {
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
 async fn a_message_carries_a_pasted_screenshot_past_the_text_bound() {
     // A 3 MiB screenshot is far over the text-only bound; the send must still be accepted as app.ts's messageJson allows.
-    use base64::Engine as _;
     let f = fixture().await;
     let chat = chat(&f).await; let id = chat["chatId"].as_str().unwrap();
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec(); png.resize(3 * 1024 * 1024, 0);
     let data = base64::engine::general_purpose::STANDARD.encode(&png);
     let answer = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"look [Image #1]","images":[{"mimeType":"image/png","data":data}]}))).await;
     assert_eq!(answer.0, 202, "{:?}", answer.1.get("error"));
+}
+
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn images_have_paths_and_follow_the_models_declared_vision() {
+    let f = fixture().await;
+    let chat = chat(&f).await;
+    let id = chat["chatId"].as_str().unwrap();
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let image = json!({"mimeType":"image/png","data":PNG});
+    let answer = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"inspect","images":[image.clone()]}))).await;
+    assert_eq!(answer.0, 202, "{answer:?}");
+    let actual = f.state.chats().get(id).unwrap().items();
+    let user = actual.iter().find(|item| item["kind"] == "user").expect("the first prompt");
+    assert_eq!(user["imageCount"], 1);
+    let text = user["text"].as_str().unwrap();
+    let path = text.split("Image is saved as ").nth(1).unwrap().split(". Read").next().unwrap();
+    assert!(path.ends_with(".png"));
+    assert_eq!(std::fs::read(path).unwrap(), base64::engine::general_purpose::STANDARD.decode(PNG).unwrap());
+
+    let until = Instant::now() + Duration::from_secs(4);
+    while f.state.chats().get(id).is_none_or(|chat| chat.status() != Status::Idle) { assert!(Instant::now() < until, "first prompt settles before changing models"); tokio::time::sleep(Duration::from_millis(10)).await; }
+    let (status, _) = request(&f, "PATCH", &format!("/api/chats/{id}/config"), Some(json!({"model":"zeta/glm-5.3-flash"}))).await;
+    assert_eq!(status, 200);
+    let answer = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"read this file","images":[image]}))).await;
+    assert_eq!(answer.0, 202, "{answer:?}");
+    let actual = f.state.chats().get(id).unwrap().items();
+    assert!(!actual.iter().any(|item| item["text"].as_str().is_some_and(|text| text.contains("read this file") && item.get("imageCount").is_some())), "a text-only model has no inline count or image reference");
+    let path = actual.iter().filter_map(|item| item["text"].as_str()).find(|text| text.contains("read this file")).unwrap()
+        .split("Image is saved as ").nth(1).unwrap().split(". Read").next().unwrap().to_string();
+    assert!(std::fs::metadata(path).is_ok(), "the no-vision agent gets a real private file");
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn an_images_bytes_must_match_its_declared_raster_type() {
+    let f = fixture().await;
+    let chat = chat(&f).await;
+    let id = chat["chatId"].as_str().unwrap();
+    let answer = request(&f, "POST", &format!("/api/chats/{id}/messages"), Some(json!({"text":"not a picture","images":[{"mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(b"<svg/>")}]}))).await;
+    assert_eq!(answer.0, 400, "{answer:?}");
+    assert_eq!(answer.1["code"], "bad_image");
 }

@@ -2026,8 +2026,8 @@ fn percent_encode(value: &str) -> String {
 }
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
-/// A send's body: the text plus eight base64 images of up to 5 MiB each, the bound app.ts's `messageJson` sets.
-const MAX_MESSAGE_BODY: usize = MAX_MESSAGE_CHARS * 4 + 8 * (5 * 1024 * 1024_usize).div_ceil(3) * 4 + 64 * 1024;
+/// A send's body: eight base64 images of at most 20 MiB each, as app.ts accepts.
+const MAX_MESSAGE_BODY: usize = MAX_MESSAGE_CHARS * 4 + 8 * (20 * 1024 * 1024_usize).div_ceil(3) * 4 + 64 * 1024;
 const DEFAULT_TESTS: [&str; 8] = [
     "**/*.test.*",
     "**/*.spec.*",
@@ -3068,44 +3068,34 @@ pub(crate) async fn send_message(
             None,
         );
     }
-    // sendMessageSchema: at most eight raster attachments, each encoded base64 within the 5 MiB
-    // bound. Reject rather than silently strip: otherwise the composer says it sent something the
-    // agent never saw, and a harness's user item would have neither its count nor its references.
-    let mut images = match body.get("images") {
+    // Validate the bounded envelope before doing work: no path or reference is trusted.
+    let raw_images = match body.get("images") {
         None => Vec::new(),
-        Some(serde_json::Value::Array(files)) => {
+        Some(Value::Array(files)) => {
             if files.len() > 8 {
                 return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: at most 8 are accepted", None);
             }
-            let mut refs = Vec::new();
-            for file in files {
-                let (Some(mime), Some(data)) = (
-                    file.get("mimeType").and_then(|v| v.as_str()),
-                    file.get("data").and_then(|v| v.as_str()),
-                ) else {
-                    return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: every attachment needs mimeType and data", None);
-                };
-                if data.len() < 8 || data.len() > 5 * 1024 * 1024 / 3 * 4 + 4 || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
-                    return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: data must be base64, at most 5 MiB decoded", None);
-                }
-                match awui_core::image_store::remember_image(mime, data) {
-                    Some(image) => refs.push(image),
-                    None => {
-                        return error_response(
-                            StatusCode::BAD_REQUEST,
-                            "invalid_request",
-                            "images: only PNG, JPEG, GIF, or WebP attachments are accepted",
-                            None,
-                        );
-                    }
-                }
+            if files.iter().any(|file| {
+                let data = file.get("data").and_then(Value::as_str).unwrap_or_default();
+                file.get("mimeType").and_then(Value::as_str).is_none()
+                    || file.get("data").and_then(Value::as_str).is_none()
+                    || data.len() < 8
+                    || data.len() > 20 * 1024 * 1024 / 3 * 4 + 4
+                    || !data.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+            }) {
+                return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: every attachment needs valid base64 and mimeType, at most 20 MiB decoded", None);
             }
-            refs
+            files.clone()
         }
         Some(_) => {
             return error_response(StatusCode::BAD_REQUEST, "invalid_request", "images: must be an array", None);
         }
     };
+    let (text, mut images) = match crate::paste_store::prepare_images(&chat.chat_id, text, &raw_images, &chat.config_json()) {
+        Ok(prepared) => prepared,
+        Err(error) => return paste_refusal(error),
+    };
+    let text = text.as_str();
     let mode = body
         .get("mode")
         .and_then(|v| v.as_str())
@@ -3119,7 +3109,7 @@ pub(crate) async fn send_message(
     // Steering and a follow-up are prompts inside or after a run, not new turns: a chat takes
     // them through its own queue, and a harness without one says so.
     if mode != "normal" {
-        match chat.send_mode_with_images(&text, &mode, std::mem::take(&mut images)).await {
+        match chat.send_mode_with_images(text, &mode, std::mem::take(&mut images)).await {
             Ok(()) => {
                 state.chats().announce(&chat);
                 return (StatusCode::ACCEPTED, Json(json!({ "accepted": true, "mode": mode }))).into_response();
@@ -3165,7 +3155,7 @@ pub(crate) async fn send_message(
     // The snapshot a prompt's restore would need is taken before the prompt goes: after it, the
     // files it changed are already the ones a restore would keep.
     chat.checkpoint_before(&text).await;
-    chat.send_with_images(&text, images);
+    chat.send_with_images(text, images);
     // The row's marks travel with it, so an open sidebar places it without a reload.
     state.chats().announce(&chat);
     (
@@ -7850,8 +7840,12 @@ async fn rewind_chat(
     let Some(turn) = body.get("turn").and_then(Value::as_u64) else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request", "turn: is required", None);
     };
-    let images = body.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
-    match chat.rewind(turn, text, images) {
+    let raw_images = body.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
+    let (text, images) = match crate::paste_store::prepare_images(&chat.chat_id, text, &raw_images, &chat.config_json()) {
+        Ok(prepared) => prepared,
+        Err(error) => return paste_refusal(error),
+    };
+    match chat.rewind(turn, &text, images) {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({ "accepted": true }))).into_response(),
         Err((status, code)) => {
             let message = match code {

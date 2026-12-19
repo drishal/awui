@@ -850,7 +850,9 @@ impl LocalHost for LocalComputerHost {
             match request.command.clone() {
                 SessionCommand::Send{text,images,mode}=>{
                     let mode=match mode {SendMode::Normal=>"normal",SendMode::Steer=>"steer",SendMode::FollowUp=>"followUp",SendMode::StopAndSend=>"stopAndSend"};
-                    chat.send_mode_with_images(&text,mode,self.uploaded_images(&chat,&images)?).await.map_err(command_error_short)?;
+                    let images=self.uploaded_images(&chat,&images)?;
+                    let (text,images)=crate::paste_store::prepare_images(&chat.chat_id,&text,&images,&chat.config_json()).map_err(|error|refusal(ErrorCode::InvalidParams,error.message))?;
+                    chat.send_mode_with_images(&text,mode,images).await.map_err(command_error_short)?;
                     self.chats_announce(&chat);
                     Ok(SessionCommandResponse::Send(SendAccepted{accepted:true,mode:match mode{"normal"=>SendMode::Normal,"steer"=>SendMode::Steer,"followUp"=>SendMode::FollowUp,_=>SendMode::StopAndSend}}))
                 },

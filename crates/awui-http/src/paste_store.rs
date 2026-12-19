@@ -1,16 +1,18 @@
-// Pasted composer blobs parked as files under the system temp folder, so a huge paste does
-// not pin the prompt field (`src/server/paste-store.ts`).
+// Pasted text and images parked as files under the system temp folder, so a huge paste does
+// not pin the prompt field, and every image has a path the agent can read
+// (`src/server/paste-store.ts`, `src/server/prompt-images.ts`).
 //
 // One directory per chat, ids random, files private. Nothing here names a user path to the
 // browser beyond the file the server itself issued, and nothing reads a project file: the
 // only paths this module ever resolves are its own, under one chat's directory.
 //
 // The retention is the point of parking them at all: an agent reads these paths on later
-// turns, so they live a bounded week and then go. An expired paste is a refusal that says
-// so, not a missing file.
+// turns, so they live a bounded week and then go. An expired text paste is a refusal that
+// says so, not a missing file.
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 /// A paste is one prompt's worth of text: the composer's own file limit.
@@ -96,6 +98,97 @@ pub fn store_paste(chat_id: &str, text: &str) -> Result<Value, PasteProblem> {
         "bytes": bytes,
         "lines": text.split('\n').count(),
     }))
+}
+
+const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// The kind the bytes really are, not the type a client says they are.
+fn sniff_image(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/gif" => matches!(bytes.get(..6), Some(b"GIF87a") | Some(b"GIF89a")),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        _ => false,
+    }
+}
+
+/// Save a verified raster image with an exclusive create, returning its private path.
+pub fn store_image(chat_id: &str, mime: &str, data: &str) -> Result<PathBuf, PasteProblem> {
+    if !safe_chat(chat_id) {
+        return Err(problem(400, "bad_chat", "Unknown chat"));
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+        return Err(problem(400, "bad_image", "An attachment is not valid base64"));
+    };
+    if !sniff_image(mime, &bytes) {
+        return Err(problem(400, "bad_image", "An attachment is not the image type it claims to be"));
+    }
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err(problem(413, "image_too_big", "That image is larger than the 20 MiB file limit"));
+    }
+    let dir = root().join(chat_id);
+    std::fs::create_dir_all(&dir).map_err(|_| problem(500, "image_failed", "That image could not be stored"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let extension = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => unreachable!(),
+    };
+    let file = dir.join(format!("{}.{extension}", new_id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut created = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)
+            .map_err(|_| problem(500, "image_failed", "That image could not be stored"))?;
+        created.write_all(&bytes).map_err(|_| problem(500, "image_failed", "That image could not be stored"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::Write;
+        let mut created = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+            .map_err(|_| problem(500, "image_failed", "That image could not be stored"))?;
+        created.write_all(&bytes).map_err(|_| problem(500, "image_failed", "That image could not be stored"))?;
+    }
+    Ok(file)
+}
+
+/// A prompt with every image named, and inline content only for a model that takes it.
+pub fn prepare_images(chat_id: &str, text: &str, images: &[Value], config: &Value) -> Result<(String, Vec<Value>), PasteProblem> {
+    let mut files = Vec::new();
+    let mut references = Vec::new();
+    for image in images {
+        let mime = image.get("mimeType").and_then(Value::as_str).unwrap_or_default();
+        let data = image.get("data").and_then(Value::as_str).unwrap_or_default();
+        files.push(store_image(chat_id, mime, data)?);
+        let Some(reference) = awui_core::image_store::remember_image(mime, data) else {
+            return Err(problem(400, "bad_image", "An attachment is not valid base64"));
+        };
+        references.push(reference);
+    }
+    let vision = config.get("models").and_then(Value::as_array).into_iter().flatten()
+        .find(|model| model.get("key").and_then(Value::as_str) == config.get("model").and_then(Value::as_str))
+        .and_then(|model| model.get("vision").and_then(Value::as_bool));
+    let inline = if vision == Some(false) { Vec::new() } else { references };
+    if files.is_empty() {
+        return Ok((text.to_string(), inline));
+    }
+    let lines = files.into_iter().map(|file| format!("[Image is saved as {}. Read that file with your tools rather than asking me to resend it.]", file.to_string_lossy())).collect::<Vec<_>>().join("\n");
+    Ok((format!("{lines}\n\n{text}"), inline))
 }
 
 fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
@@ -195,7 +288,7 @@ pub fn cleanup_pastes() {
             }
             let target = file.path();
             let file_name = file.file_name().to_string_lossy().to_string();
-            let Some(id) = file_name.strip_suffix(".txt") else { continue };
+            let Some(id) = file_name.split_once('.').map(|(id, _)| id).filter(|_| file_name.ends_with(".txt") || file_name.ends_with(".png") || file_name.ends_with(".jpg") || file_name.ends_with(".gif") || file_name.ends_with(".webp")) else { continue };
             if !safe_paste(id) {
                 continue;
             }
