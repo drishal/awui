@@ -894,3 +894,22 @@ fn row_menu_flip_clears_the_whole_row() {
     assert!((row_top - (menu.rect[1] + menu.rect[3]) - 4.0).abs() <= 1.0, "gap {} vs 4 px", row_top - (menu.rect[1] + menu.rect[3]));
 }
 
+/// Snooze until matches web computed geometry: 480x228, 36px input, 24px gap below hint (8+16),
+/// and 34px Cancel/Snooze buttons.
+#[test]
+fn snooze_until_matches_web_geometry() {
+    let mut rt = runtime_at(snooze_dialog_state(), 1280.0, 800.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let input = by_key(&rt, "snooze-input");
+    let cancel = by_key(&rt, "snooze-cancel");
+    let go = by_key(&rt, "snooze-go");
+    let room = by_key(&rt, "snooze-until-room");
+    assert!((input.rect[3] - 36.0).abs() <= 1.0, "input height {} vs web 36", input.rect[3]);
+    assert!((cancel.rect[3] - 34.0).abs() <= 1.0, "Cancel height {} vs web 34", cancel.rect[3]);
+    assert!((go.rect[3] - 34.0).abs() <= 1.0, "Snooze height {} vs web 34", go.rect[3]);
+    assert!((room.rect[2] - 480.0).abs() <= 1.0, "room width {} vs web 480", room.rect[2]);
+    assert!((room.rect[3] - 228.0).abs() <= 4.0, "room height {} vs web 228", room.rect[3]);
+    let hint = by_text(&rt, "It comes back then, or as soon as it fails or asks for you.");
+    assert!((cancel.rect[1] - (hint.rect[1] + hint.rect[3]) - 24.0).abs() <= 2.0, "hint-to-actions gap {} vs web 24", cancel.rect[1] - (hint.rect[1] + hint.rect[3]));
+}
+
