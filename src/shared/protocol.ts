@@ -1310,6 +1310,8 @@ export interface TodoItem {
 }
 
 export interface QueueState {
+  /** Transient server IDs in steering then follow-up order. Omitted for empty or legacy queues. */
+  ids?: string[];
   steering: string[];
   followUp: string[];
 }

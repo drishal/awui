@@ -27,7 +27,12 @@ describe("editing the queue", () => {
     expect(put.status).toBe(200);
     const queues = () => sse.chatEvents().flatMap((e) => (e.type === "queue" ? [(e as unknown as Extract<ChatEvent, { type: "queue" }>).queue] : []));
     await sse.waitFor(() => queues().some((q) => q.followUp[0] === "first, edited"));
+    const ids = queues().at(-1)?.ids;
+    expect(ids).toHaveLength(2);
+    expect(ids).toEqual(queues().find((q) => q.followUp.length === 2)?.ids);
+    expect(t.manager.get(chat.chatId).snapshot().queue.ids).toEqual(ids);
     expect((await agent.put(`/api/chats/${chat.chatId}/queue`).send({ steering: [], followUp: ["x".repeat(100_001)] })).status).toBe(400);
+    expect(t.manager.get(chat.chatId).snapshot().queue.ids).toEqual(ids);
     await agent.post(`/api/chats/${chat.chatId}/abort`);
     await sse.waitFor(() => sse.chatEvents().some((e) => e.type === "status" && e.status === "idle"));
     sse.close();
