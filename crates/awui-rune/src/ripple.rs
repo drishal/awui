@@ -71,8 +71,9 @@ fn release(key: &str, at: f64) {
 }
 
 /// A tab has an existing drag handler that can start the pointer's ink itself. Keep this for keyboard only.
+/// The tab's square face clips its ink, as `press` does for every other control.
 pub fn tab(control: El, key: &str, color: Color, strength: f32) -> El {
-    keyboard_clip(control, key, color, strength)
+    keyboard_clip(control.clip_rounded(0.0), key, color, strength)
 }
 
 /// A real tab-drag releases pointer ink through the ordinary tail clock.
