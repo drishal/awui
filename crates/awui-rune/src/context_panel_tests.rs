@@ -304,8 +304,9 @@ fn header_usage_fallback_has_the_web_ring_geometry_and_opens_the_full_dialog() {
     let ring = by_key(&elements, "head-context-usage");
     assert_eq!(ring.rect[2..4], [32.0, 32.0], "usage target itself is 32px");
     let pie = elements.iter().find(|el| el.key.as_deref() == Some("context-pie") && el.parent.is_some_and(|parent| elements[parent].key.as_deref() == Some("head-context-usage"))).expect("the actual header usage pie");
-    assert_eq!(pie.rect[2..4], [28.0, 28.0], "the single 28px usage ring sits inside its 32px target");
+    assert_eq!(pie.rect[2..4], [16.0, 16.0], "the composer's 16px figure sits inside its 32px target");
     assert_eq!(button.rect[0] - ring.rect[0] - ring.rect[2], 6.0, "usage sits immediately before the 32px Context button");
+    assert!(rt.state.theme.bg != crate::theme::Theme::light().bg, "the dark evidence scene is dark even with light persisted");
     assert_eq!(button.rect[2], 32.0, "Context stays a 32px target even with a fallback beside it");
     assert!((ring.rect[1] - button.rect[1]).abs() < 0.1);
     rt.click("head-context-usage");

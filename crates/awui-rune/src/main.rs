@@ -4713,6 +4713,7 @@ fn scene_context_panel(s: &mut State, light: bool) {
     s.session = Some(session::Session::recorded("http://127.0.0.1:1", "kid-1", value));
     s.prefs.set_value("context.folds", serde_json::json!({"agents": true}));
     s.ctx_open = true;
+    s.settings.light = light;
     s.theme = if light { theme::Theme::light() } else { theme::Theme::dark() };
     s.kit = kit_for(&s.theme);
 }
@@ -6846,7 +6847,7 @@ fn main() {
             ("approval-summary-details", |s| { s.load_fixture("ask"); s.ctx_open = true; s.ctx_cards.insert("questions".into(), true); }),
             ("context-panel-light", |s| scene_context_panel(s, true)),
             ("context-header-light", |s| { scene_context_panel(s, true); s.ctx_open = false; }),
-            ("context-header", |s| { s.ctx_open = false; }),
+            ("context-header", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
             ("context-float-work", |s| { scene_context_panel(s, false); s.open_terminal(); s.ctx_open = true; }),
             ("context-pinned", |s| { scene_context_panel(s, false); s.ctx_open = true; s.ctx_pinned = true; }),
