@@ -307,7 +307,7 @@ pub(crate) fn tools(s: &State) -> El {
             .focus_return("head-context-usage")
             .focusable(true).size(TOOL_SIZE, TOOL_SIZE).radius(8.0).center().hover(s.theme.hover())
             .on_press(crate::open_context_details_from_header)
-            .children(crate::context_details::for_current(s).or_else(|| Some(crate::context_details::empty())).map(|report| crate::context_details::pie_at(&report, &s.theme, 28.0, s.context_sweep.shown(report.share().unwrap_or(0.0).clamp(0.0, 1.0)))));
+            .children(crate::context_details::for_current(s).or_else(|| Some(crate::context_details::empty())).map(|report| crate::context_details::pie_at(&report, &s.theme, 16.0, s.context_sweep.shown(report.share().unwrap_or(0.0).clamp(0.0, 1.0)))));
         let group = row().key("head-context-group").gap(6.0).items_center()
             .child(usage)
             .child(slot(s, tool, &items, &rects, index, drag));

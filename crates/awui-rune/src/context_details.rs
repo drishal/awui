@@ -2,7 +2,7 @@
 //! One model reads the open chat's live snapshot: no report belonging to another job and no artificial
 //! percentage. The composer's ring and Active work's row share its drawing rule and open this dialog.
 
-use awui_view::{context_insight, context_tone, sparkline, token_estimate, usage};
+use awui_view::{context_insight, context_swatch::context_swatch, context_tone, sparkline, token_estimate, usage};
 use rune::{Align, Color, El, LineCap, Path, Shape, TextStyle, col, el, row, text};
 use serde_json::Value;
 
@@ -98,14 +98,69 @@ pub fn pie(data: &ContextData, t: &Theme, size: f32) -> El {
 
 /// The pie drawn at `share` rather than the figure's own: the composer's ring sweeps through the shares between (`context_sweep`).
 pub fn pie_at(data: &ContextData, t: &Theme, size: f32, share: f32) -> El {
-    let share = share.clamp(0.0,1.0);
-    let (c,r) = (9.0f32,6.5f32);
-    let a = share*std::f32::consts::TAU;
-    let (sx,sy) = (c+r*(a-std::f32::consts::FRAC_PI_2).cos(),c+r*(a-std::f32::consts::FRAC_PI_2).sin());
-    let track = Path::from_svg(&format!("M{c} {}a{r} {r} 0 1 1 0 {}a{r} {r} 0 1 1 0 -{}Z",c-r,2.0*r,2.0*r));
-    let arc = Path::from_svg(&format!("M{c} {}A{r} {r} 0 {} 1 {sx:.2} {sy:.2}",c-r,if share>0.5 {1} else {0}));
+    let pct = share.clamp(0.0,1.0) * 100.0;
     let ink = data.ink(t);
-    el().key("context-pie").size(size,size).shape(Shape::new().view_box(18.0,18.0).stroke_path(&track,1.0,LineCap::Round,ink.alpha(0.30)).stroke_path(&arc,2.5,LineCap::Round,ink))
+    let disc = if t.light { ink.alpha(0.2) } else { ink.alpha(0.29) };
+    let mut shape = Shape::new().view_box(16.0,16.0).fill_svg("M8 1a7 7 0 1 1 0 14a7 7 0 1 1 0 -14Z", disc);
+    let mix = usage::capacity_mix(&data.capacity());
+    let visible = |part: &usage::CapacityPart| usage::visible_share(part.share) as f32 / 100.0;
+    let named: f32 = mix.categories.iter().map(|part| visible(part)).sum();
+    let drawn = mix.categories.iter().fold(0.0f32, |share, part| visible(part).min(pct - share).max(0.0) + share);
+    let mut start = 0.0;
+    for (i, part) in mix.categories.iter().enumerate() {
+        let part_share = visible(part) as f32;
+        if part_share > 0.0 {
+            shape = sector(shape, start, start + part_share, colour(&context_swatch(&part.id, i as f64), t));
+            start += part_share;
+        }
+    }
+    let rest = (pct - named).max(0.0);
+    if rest > 0.0 { shape = sector(shape, named, named + rest, t.muted); }
+    if drawn == 0.0 && rest == 0.0 { shape = sector(shape, 0.0, pct, ink); }
+    let last = mix.categories.iter().enumerate().filter(|(_, part)| visible(part) > 0.0).last();
+    let caption = match (last, rest > 0.0) {
+        (_, true) => t.muted,
+        (Some((index, part)), false) if drawn > 0.0 => colour(&context_swatch(&part.id, index as f64), t),
+        _ => ink,
+    };
+    shape = meniscus(shape, drawn.min(pct), caption);
+    el().key("context-pie").size(size,size).shape(shape)
+}
+
+/// An SVG/CSS-token category resolves to the same colour role in Rune's theme.
+fn colour(token: &str, t: &Theme) -> Color {
+    match token {
+        "var(--muted-text)" => t.muted,
+        "var(--thinking)" => t.thinking,
+        "var(--brown)" | "var(--orange)" => t.orange,
+        "var(--rare)" | "var(--warn)" => t.warn,
+        "var(--info)" => t.info,
+        "var(--ok)" => t.ok,
+        "var(--text-2)" => t.text_2,
+        _ => t.accent,
+    }
+}
+
+/// The disc's used share is a stroke of its own width at r 3.5, not another thin outline.
+fn sector(shape: Shape, start: f32, end: f32, colour: Color) -> Shape {
+    if end <= start { return shape; }
+    let (c,r) = (8.0f32,3.5f32);
+    let path = if end >= 100.0 {
+        Path::from_svg("M8 1a3.5 3.5 0 1 1 0 7a3.5 3.5 0 1 1 0 -7Z")
+    } else {
+        let angle = end / 100.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let (x,y) = (c+r*angle.cos(),c+r*angle.sin());
+        Path::from_svg(&format!("M{c} 1A{r} {r} 0 {} 1 {x:.4} {y:.4}", if end > 50.0 {1} else {0}))
+    };
+    shape.stroke_path(&path,7.0,rune::LineCap::Butt,colour)
+}
+
+/// The liquid endpoint is a small filled round cap at the last share, like the web's meniscus.
+fn meniscus(shape: Shape, percent: f32, colour: Color) -> Shape {
+    if percent <= 0.0 || percent >= 100.0 { return shape; }
+    let angle = percent / 100.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+    let (x,y) = (8.0+3.5*angle.cos(),8.0+3.5*angle.sin());
+    shape.fill_svg(&format!("M{x} {y}m-1.1 0a1.1 1.1 0 1 1 2.2 0a1.1 1.1 0 1 1 -2.2 0"),colour)
 }
 
 fn compact(n: f64) -> String { awui_view::usage::short_tokens(n) }
