@@ -331,17 +331,27 @@ fn harness_chip(s: &State) -> El {
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(mark)
-        .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .min_w(0.0)
+                .shrink()
+                .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
+                .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN)),
+        );
     crate::ripple::on(chip, "start-agent", 8.0, t.text, 0.14)
 }
 
-/// The start permission chip (.pill-trigger + permission mark): the shield reads guarded (green) or
-/// cautious (warn wash and edge), then the mode word and its own chevron.
+/// The start permission chip (.pill-trigger + permission mark): the shield reads guarded (green,
+/// or neutral when the harness accent is already `ok`) or cautious (warn wash and edge), then the
+/// mode word and its own chevron.
 fn start_permission_chip(s: &State) -> El {
     let t = &s.theme;
     let open = s.start.menu.as_deref() == Some("permission");
     let caution = s.start.permission.as_deref().and_then(|id| s.start.catalog.permission_modes.iter().find(|m| m.id == id)).and_then(|m| m.caution).unwrap_or(false);
+    let accent_ok = s.start.harnesses.iter().find(|h| h.id == s.start.harness).is_some_and(|h| h.accent == "ok");
+    let shield_ink = if caution { t.warn } else if accent_ok { t.muted } else { t.ok };
     let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
     let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(230.0) } else { 230.0 };
     let mut chip = row()
@@ -362,7 +372,7 @@ fn start_permission_chip(s: &State) -> El {
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("permission")).then(|| "permission".into()); s.close_pops(); })
         .press_scale(theme::PILL_PRESS)
         .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
-        .child(icon("shield", icons::SHIELD, 14.0, if caution { t.warn } else { t.ok }))
+        .child(icon("shield", icons::SHIELD, 14.0, shield_ink))
         .child(text(s.start_permission_label()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0))
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
@@ -382,31 +392,47 @@ fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El
     let id = h.id.clone();
     let mut row = row()
         .key(format!("start-agent-{index}"))
-        .role("menuitem")
+        .role("option")
         .label(h.display_name.clone())
+        .checked(current)
         .focusable(!blocked)
         .w_full()
-        .min_h(36.0)
+        .min_h(32.0)
         .px(8.0)
+        .py(6.0)
         .gap(9.0)
-        .radius(8.0)
+        .radius(10.0)
         .center_y()
-        .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
+        .fill(if current { t.hover() } else { Color::TRANSPARENT })
         .hover(if blocked { Color::TRANSPARENT } else { t.hover() });
     row = if blocked { row.disabled(true).opacity(0.55) } else { row.on_press(move |s: &mut State| harness_pick(s, id.clone(), String::new())) };
-    let row = if blocked { row } else { crate::ripple::row(row, &format!("start-agent-{index}"), 8.0, t.text, 0.16) };
+    let row = if blocked { row } else { crate::ripple::row(row, &format!("start-agent-{index}"), 10.0, t.text, 0.16) };
     row.child(mark)
-        .child(text(h.display_name.clone()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }).truncate())
+        .child(text(h.display_name.clone()).font(theme::body_medium_13()).color(t.text).truncate())
         .child(el().grow(1.0).min_w(0.0))
         .child(if meta.is_empty() { el() } else { text(meta).font(theme::label()).color(t.muted).truncate().max_w(120.0) })
-        .child(if current { icon("check", icons::CHECK, 14.0, t.accent) } else { el().w(14.0) })
+        .child(if current { icon("check", icons::CHECK, 13.0, t.accent) } else { el().w(13.0) })
 }
 
 /// The harness menu's listbox: an "Agent" head and every harness the server knows, blocked ones included.
 fn harness_menu(s: &State) -> Option<El> {
     if s.start.menu.as_deref() != Some("agent") { return None; }
     let t = &s.theme;
-    let popup = crate::menus_ui::popup(t, "start-agent-menu", "start-agent", 330.0).padding(6.0).on_escape(|s: &mut State, _tx: &mut rune::Tx| { s.start.menu = None; s.draft.focused = true; });
+    let popup = crate::menus_ui::popup_fit(t, "start-agent-menu", "start-agent")
+        .min_w(240.0)
+        .max_w(340.0)
+        .px(6.0)
+        .pt(4.0)
+        .pb(6.0)
+        .gap(0.0)
+        .role("listbox")
+        .label("Agent")
+        .focus_group()
+        .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.start.menu = None; tx.focus("start-agent", true); })
+        .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+            if matches!(k.key, rune::Key::Tab) { s.start.menu = None; tx.focus("start-agent", true); return true; }
+            false
+        });
     let mut list = col().key("start-agent-list").w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false })
         .child(text("Agent").font(theme::label()).color(t.muted).px(8.0).pt(6.0).pb(4.0));
     for (index, harness) in s.start.harnesses.iter().enumerate() {
@@ -415,18 +441,62 @@ fn harness_menu(s: &State) -> Option<El> {
     Some(popup.child(list))
 }
 
-/// A menu of the real server-provided options; no extra harness, level or permission is invented offline.
-fn config_menu(s: &State, menu: &str, anchor: &str, entries: Vec<(String, String, String)>, current: &str, pick: fn(&mut State, String, String)) -> Option<El> {
-    if s.start.menu.as_deref() != Some(menu) { return None; }
+/// The start permission listbox (`PermissionPicker.tsx`): 300 px wide, heading, wrapped descriptions,
+/// caution mode names in `t.warn`, and focus return to `start-permission` on Escape/Tab.
+fn permission_menu(s: &State) -> Option<El> {
+    if s.start.menu.as_deref() != Some("permission") { return None; }
     let t = &s.theme;
-    let mut popup = crate::menus_ui::popup(t, &format!("start-{menu}-menu"), anchor, 330.0).padding(6.0).on_escape(|s: &mut State, _tx: &mut rune::Tx| { s.start.menu = None; s.draft.focused = true; });
-    let mut list = col().key(format!("start-{menu}-list")).w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false });
-    for (index, (key, label, note)) in entries.into_iter().enumerate() {
-        let current_choice = key == current;
-        list = list.child(crate::menus_ui::item(t, format!("start-{menu}-{index}"), &label, &note, current_choice, { let key = key.clone(); let label = label.clone(); move |s: &mut State| pick(s, key.clone(), label.clone()) }));
+    let current = s.start.permission.as_deref().unwrap_or("");
+    let popup = crate::menus_ui::popup(t, "start-permission-menu", "start-permission", 300.0)
+        .px(6.0)
+        .pt(4.0)
+        .pb(6.0)
+        .gap(0.0)
+        .role("listbox")
+        .label("Permission mode")
+        .focus_group()
+        .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.start.menu = None; tx.focus("start-permission", true); })
+        .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+            if matches!(k.key, rune::Key::Tab) { s.start.menu = None; tx.focus("start-permission", true); return true; }
+            false
+        });
+    let mut list = col().key("start-permission-list").w_full().gap(2.0).max_h(320.0).scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(text("Permission mode").font(theme::label()).color(t.muted).px(8.0).pt(6.0).pb(4.0));
+    for (index, mode) in s.start.catalog.permission_modes.iter().enumerate() {
+        let key = mode.id.clone();
+        let label = mode.label.clone();
+        let caution = mode.caution.unwrap_or(false);
+        list = list.child(crate::menus_ui::permission_item(t, format!("start-permission-{index}"), &mode.label, &mode.description, mode.id == current, caution, move |s: &mut State| permission_pick(s, key.clone(), label.clone())));
     }
-    popup = popup.child(list);
-    Some(popup)
+    Some(popup.child(list))
+}
+
+/// One row inside the start screen's folder chip menu (`.folder-menu button`).
+fn folder_menu_row(t: &Theme, key: String, name: &str, path: &str, with_icon: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let mut r = row()
+        .key(key.clone())
+        .role("menuitem")
+        .label(if path.is_empty() { name.to_string() } else { format!("{name} {path}") })
+        .focusable(true)
+        .w_full()
+        .min_h(37.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(8.0)
+        .radius(8.0)
+        .center_y()
+        .hover(t.hover())
+        .on_press(on_press);
+    if with_icon {
+        r = r.child(icon("folder", icons::FOLDER, 13.0, t.muted));
+    }
+    r = r.child(text(name.to_string()).font(theme::body()).color(t.text).truncate().shrink());
+    if !path.is_empty() {
+        r = r.child(text(path.to_string()).font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.muted).truncate().grow(1.0).min_w(0.0));
+    } else {
+        r = r.child(el().grow(1.0).min_w(0.0));
+    }
+    crate::ripple::row(r, &key, 8.0, t.text, 0.16)
 }
 
 /// Picking a harness reloads the other choices for that agent and this same folder, not the last chat.
@@ -455,21 +525,32 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
     }
     if s.picker.as_ref().is_some_and(|p| p.kind == crate::picker_ui::PickKind::Agent && p.host == crate::picker_ui::PickerHost::Start) {
         let (agents, current) = s.agents_and_current();
-        let pop = crate::picker_ui::popup(&s.theme, "start-role-menu", "start-role", 420.0).padding(6.0);
+        let pop = crate::picker_ui::popup(&s.theme, "start-role-menu", "start-role", 300.0).px(6.0).pt(4.0).pb(6.0);
         layer.push(crate::picker_ui::agent_menu(s, &agents, current.as_deref(), true, pop));
     }
-    let permission = s.start.catalog.permission_modes.iter().map(|mode| (mode.id.clone(), mode.label.clone(), mode.description.clone())).collect();
-    if let Some(menu) = config_menu(s, "permission", "start-permission", permission, s.start.permission.as_deref().unwrap_or(""), permission_pick) { layer.push(menu); }
+    if let Some(menu) = permission_menu(s) { layer.push(menu); }
     if s.start.menu.as_deref() == Some("folder") {
         let t = &s.theme;
-        let mut menu = crate::menus_ui::popup(t, "start-folder-menu", "start-folder", 320.0).padding(6.0).on_escape(|s: &mut State, _tx| s.start.menu = None);
+        let mut menu = crate::menus_ui::popup(t, "start-folder-menu", "start-folder", 320.0)
+            .padding(5.0)
+            .gap(1.0)
+            .radius(10.0)
+            .border(1.0, t.hairline_strong())
+            .role("menu")
+            .label("Folder")
+            .focus_group()
+            .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.start.menu = None; tx.focus("start-folder", true); })
+            .on_key(|s: &mut State, k: &rune::KeyEvent, tx: &mut rune::Tx| {
+                if matches!(k.key, rune::Key::Tab) { s.start.menu = None; tx.focus("start-folder", true); return true; }
+                false
+            });
         let current = s.start.workspace.as_ref().map(|w| w.path.as_str());
         if crate::remote_ui::target(s).is_some() {
             for (id, workspace) in &s.remote.folders {
                 let workspace = workspace.clone();
                 let name = workspace.name.clone();
                 let path = workspace.path.clone();
-                menu = menu.child(crate::menus_ui::item(t, format!("remote-folder-{id}"), &name, &path, current == Some(path.as_str()), move |s| {
+                menu = menu.child(folder_menu_row(t, format!("remote-folder-{id}"), &name, &path, true, move |s| {
                     s.start.workspace = Some(workspace.clone());
                     s.start.menu = None;
                     s.draft.focused = true;
@@ -477,12 +558,13 @@ fn menus(s: &State, layer: &mut Vec<El>) -> El {
             }
         }
         for (i, path) in if crate::remote_ui::target(s).is_some() { Vec::new() } else { awui_view::start_screen::recent_for_chip(&s.folders.recent, current, 6) }.into_iter().enumerate() {
-            menu = menu.child(crate::menus_ui::item(t, format!("recent-{i}"), &crate::workspace_ui::folder_name(&path), &awui_view::project_path::short_path(&path, &std::env::var("HOME").unwrap_or_default(), 30.0), false, move |s| crate::workspace_ui::open_path(s, path.clone())));
+            let short = awui_view::project_path::short_path(&path, &std::env::var("HOME").unwrap_or_default(), 34.0);
+            menu = menu.child(folder_menu_row(t, format!("recent-{i}"), &crate::workspace_ui::folder_name(&path), &short, true, move |s| crate::workspace_ui::open_path(s, path.clone())));
         }
         if crate::remote_ui::target(s).is_none() {
-            menu = menu.child(el().w_full().h(1.0).my(4.0).fill(t.hairline())).child(crate::menus_ui::item(t, "browse-other".into(), "Choose another folder…", "", false, move |s| { s.start.menu = None; crate::workspace_ui::open(s); }));
+            menu = menu.child(el().w_full().h(1.0).my(4.0).fill(t.hairline())).child(folder_menu_row(t, "browse-other".into(), "Choose another folder…", "", false, move |s| { s.start.menu = None; crate::workspace_ui::open(s); }));
             if s.start.workspace.is_some() {
-                menu = menu.child(crate::menus_ui::item(t, "set-project-icon".into(), "Set an icon…", "", false, crate::project_icon_ui::open));
+                menu = menu.child(folder_menu_row(t, "set-project-icon".into(), "Set an icon…", "", false, crate::project_icon_ui::open));
             }
         }
         layer.push(menu);
@@ -499,7 +581,7 @@ fn folder_chip(s: &State) -> El {
         Some(workspace) => crate::project_icon_ui::badge_el(s, Some(&workspace.id), &workspace.name, 16.0, 4.0, theme::monogram()),
         None => icon("folder", icons::FOLDER, 13.0, t.accent),
     };
-    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.hover()).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
     if open { chip = chip.fill(t.active()); }
     crate::ripple::on(chip, "start-folder", 8.0, t.text, 0.14)
 }
@@ -576,11 +658,12 @@ pub(crate) fn composer(s: &State, layer: &mut Vec<El>) -> El {
     } else {
         row().w_full().min_h(40.0).mt(6.0).gap(8.0).center_y().child(controls).child(el().grow(1.0).min_w(0.0)).child(send)
     };
-    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(0.0).pl(pad_l).pr(pad_r).pt(pad_t).pb(pad_b).radius(20.0).fill(t.dock()).border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() }).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside).child(input);
+    let mut card = col().key("composer-card").matched("start-card").matched_motion(theme::SPRING_ANIM).w_full().gap(0.0).pl(pad_l).pr(pad_r).pt(pad_t).pb(pad_b).radius(20.0).fill(t.dock()).border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() }).on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| drop_start_files(s, paths)).on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside);
+    if let Some(note) = crate::composer_images::note_line(s) { card = card.child(note); }
+    card = card.child(input);
     if let Some(chips) = crate::composer_images::composer_chips(s) { card = card.child(chips); }
     let mut card = card.child(bar).child(menus(s, layer));
-    if let Some(error) = &s.start.error { card = card.child(text(error.clone()).font(theme::label()).color(t.danger).wrap()); }
-    if let Some(error) = crate::composer_images::error_line(s) { card = card.child(error); }
+    if let Some(error) = &s.start.error { card = card.child(text(error.clone()).key("start-error").role("alert").font(theme::label()).color(t.danger).wrap()); }
     // The web's drop target covers the card in the accent's words while files are over it.
     if s.composer.dragging {
         card = card.child(el().key("start-drop").absolute(0.0, 0.0).w_full().h_full().radius(20.0).center().fill(t.card().alpha(0.88)).child(text("Drop images to attach them").font(theme::small()).color(t.accent)));
@@ -747,7 +830,7 @@ impl State {
         self.start.catalog.permission_modes.iter().find(|m| m.id == id).map(|m| m.label.clone()).unwrap_or_else(|| "Default permissions".into())
     }
     pub(crate) fn start_agent_label(&self) -> String {
-        self.start.agent.as_deref().and_then(|id| self.start.catalog.agents.iter().find(|a| a.id == id).map(|a| a.label.clone())).unwrap_or_else(|| "Default role".into())
+        self.start.agent.as_deref().and_then(|id| self.start.catalog.agents.iter().find(|a| a.id == id).map(|a| a.label.clone())).unwrap_or_else(|| "Harness default".into())
     }
     /// The first reads choose the start harness and reopen the device's last project, never start a child.
     pub(crate) fn boot_start(&mut self) {
@@ -1240,12 +1323,12 @@ mod tests {
 
         rt.click("start-agent");
         rt.frame(0.0);
-        let labels: Vec<Option<String>> = rt.elements().into_iter().filter(|e| e.role == "menuitem").map(|e| e.label).collect();
+        let labels: Vec<Option<String>> = rt.elements().into_iter().filter(|e| e.role == "option").map(|e| e.label).collect();
         assert_eq!(labels, vec![Some("Pi".into()), Some("Claude Code".into()), Some("Codex".into())], "the list keeps the server's own order and names");
-        let blocked = rt.elements().into_iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some("Codex")).expect("the blocked row");
+        let blocked = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("Codex")).expect("the blocked row");
         assert!(blocked.disabled, "a harness that cannot start is dimmed and presses nothing");
 
-        rt.click_by_role("menuitem", "Claude Code");
+        rt.click_by_role("option", "Claude Code");
         rt.frame(0.0);
         assert_eq!(rt.state.start.harness, "claude", "choosing a row picks that harness");
         assert!(rt.state.start.menu.is_none(), "the menu closes on the pick");
@@ -1415,6 +1498,51 @@ mod tests {
         s.now = at + 0.20;
         s.turns.push(crate::fixture::plain());
         assert!(!opening_finished(&s, s.now));
+    }
+
+    #[test]
+    fn start_menus_permission_shield_and_blind_note_match_web() {
+        let mut s = State::new();
+        scene(&mut s);
+        s.start.harnesses = vec![fixture_harness()];
+        s.start.harnesses[0].accent = "ok".into();
+        s.start.catalog.permission_modes = vec![
+            awui_client::PermissionMode { id: "default".into(), label: "Ask first".into(), description: "Asks before edits and commands".into(), caution: None, is_default: Some(true) },
+            awui_client::PermissionMode { id: "bypass".into(), label: "Bypass".into(), description: "Runs everything without asking".into(), caution: Some(true), is_default: None },
+        ];
+        s.start.permission = Some("default".into());
+        s.start.catalog.models[0].vision = Some(false);
+        crate::composer_images::add_image_from_bytes(&mut s, "image/png", b"png-bytes", Some(4.0), Some(2.0));
+        assert_eq!(s.start_agent_label(), "Harness default");
+
+        let mut rt = start_runtime(s);
+        rt.frame(0.0);
+        // `ok` accent harness renders a neutral muted shield rather than repeating its hue.
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("shield") && e.path.contains("start-permission")), "shield drawn");
+        // Blind hint appears once, above the input, not beside the image tile.
+        let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("image-file-only-note")).expect("blind note");
+        let input = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-input")).expect("input");
+        assert!(note.rect[1] + note.rect[3] <= input.rect[1] + 0.5);
+        assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Sent as a file: this model can't see images")).count(), 1);
+
+        // Permission menu is 300px wide, wrapped, caution mode name uses `warn`.
+        rt.click("start-permission");
+        rt.frame(0.0);
+        let pm = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-permission-menu")).expect("perm menu");
+        assert!((pm.rect[2] - 300.0).abs() <= 1.0, "perm menu width {}", pm.rect[2]);
+        let bypass_txt = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Bypass")).expect("bypass label");
+        assert_eq!(bypass_txt.text_color, Some(rt.state.theme.warn));
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        rt.frame(0.0);
+        assert!(rt.state.start.menu.is_none());
+
+        // Harness menu hugs >=240px and <=340px with neutral current fill.
+        rt.click("start-agent");
+        rt.frame(0.0);
+        let hm = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-agent-menu")).expect("harness menu");
+        assert!(hm.rect[2] >= 239.0 && hm.rect[2] <= 341.0, "harness menu width {}", hm.rect[2]);
+        let h0 = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-agent-0")).expect("harness option");
+        assert_eq!(h0.fill, rt.state.theme.hover());
     }
 
     #[test]

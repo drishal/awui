@@ -1172,8 +1172,11 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .border(1.0, if focused { Color::TRANSPARENT } else { t.hairline() })
         // The composer accepts OS drops of image files (image chips) and other paths (@references).
         .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut rune::Tx| crate::composer_images::drop_files(s, paths))
-        .on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside)
-        .child(field);
+        .on_drop_hover(|s: &mut State, inside: bool, _tx: &mut rune::Tx| s.composer.dragging = inside);
+    if let Some(note) = crate::composer_images::note_line(s) {
+        card = card.child(note);
+    }
+    card = card.child(field);
     if crate::context_details::data(s).is_none() {
         // The web keeps a large draft's estimate when no harness can supply a percentage.
         if let Some(draft) = s.context_data.as_ref().and_then(|data| data.draft.as_ref()) {
@@ -1193,9 +1196,6 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .frame_motion(if s.dock_shrink_seen { rune::Curve::tween_proportional(0.12, theme::EASE_OUT) } else { rune::Anim::from(theme::SPRING_ANIM) });
     if let Some(menu) = crate::mention_ui::mention_menu(s, layer) {
         card = card.child(menu);
-    }
-    if let Some(error) = crate::composer_images::error_line(s) {
-        card = card.child(error);
     }
     if let Some(note) = crate::stash_ui::note_line(s) {
         card = card.child(note);

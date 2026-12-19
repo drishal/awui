@@ -216,8 +216,8 @@ pub fn target_chip(s: &State) -> Option<El> {
             s.remote.target_menu = open;
         })
         .child(icon("monitor", icons::MONITOR, 13.0, t.muted))
-        .child(text(label).font(theme::small()).color(t.text_2).truncate().max_w(160.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted)))
+        .child(text(label).font(theme::pill_label()).color(t.text_2).truncate().max_w(160.0))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN)))
 }
 
 fn target_item(s: &State, key: String, name: &str, note: &str, id: Option<String>, chosen: bool, enabled: bool) -> El {
@@ -240,9 +240,9 @@ pub fn target_menu(s: &State, layer: &mut Vec<El>) {
     let t = &s.theme;
     let here = s.computers.data.as_ref().map(|data| data.this_computer.name.clone()).filter(|name| !name.is_empty());
     let mut menu = col()
-        .key("start-computer-menu").role("menu").label("Start on").anchored("start-computer".to_string(), Side::Top, Align::Start, 8.0)
-        .w(300.0).padding(6.0).gap(2.0).radius(14.0).fill(t.raised()).border(1.0, t.hairline()).shadow(16.0, 28.0, t.bg.alpha(0.55))
-        .on_escape(|s: &mut State, _tx: &mut rune::Tx| s.remote.target_menu = false)
+        .key("start-computer-menu").role("menu").label("Start on").focus_group().anchored("start-computer".to_string(), Side::Top, Align::Start, 8.0)
+        .w(300.0).padding(6.0).gap(2.0).radius(12.0).fill(t.raised()).border(1.0, t.hairline())
+        .on_escape(|s: &mut State, tx: &mut rune::Tx| { s.remote.target_menu = false; tx.focus("start-computer", true); })
         .transition(theme::picker(8.0)).transition_motion(theme::PICK_IN, theme::PICK_OUT);
     let this_note = here.unwrap_or_else(|| "here".to_string());
     menu = menu.child(target_item(s, "start-computer-here".into(), "This computer", &this_note, None, s.remote.target.is_none(), true));
@@ -250,7 +250,7 @@ pub fn target_menu(s: &State, layer: &mut Vec<El>) {
         let enabled = words::target_refusal(computer).is_none();
         menu = menu.child(target_item(s, format!("start-computer-{i}"), words::shown_name(computer), &words::target_note(computer), Some(computer.id.clone()), s.remote.target.as_deref() == Some(computer.id.as_str()), enabled));
     }
-    layer.push(menu);
+    layer.push(crate::ui::float_shadow(menu, t));
 }
 
 /// The footer presence strip's one mark per computer. It never invents a row offline.
