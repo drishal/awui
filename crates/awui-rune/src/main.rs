@@ -2542,7 +2542,11 @@ impl State {
             *tab = title.to_string();
         }
         if let Some(row) = self.tab_rows.get(self.active_tab).and_then(|r| self.rows.get_mut(*r)) {
+            let row_id = row.id.clone();
             row.title = title.to_string();
+            if let Some(session) = self.sessions.sessions.iter_mut().find(|session| session.id == row_id) {
+                session.title = title.to_string();
+            }
         }
     }
 
@@ -7044,6 +7048,18 @@ fn main() {
             ("compare", |s| s.open_compare()),
             ("rename", |s| {
                 s.load_fixture("showcase");
+                rename_ui::open(s);
+            }),
+            ("rename-dark", |s| {
+                s.load_fixture("showcase");
+                s.theme = theme::Theme::dark();
+                s.kit = kit_for(&s.theme);
+                rename_ui::open(s);
+            }),
+            ("rename-light", |s| {
+                s.load_fixture("showcase");
+                s.theme = theme::Theme::light();
+                s.kit = kit_for(&s.theme);
                 rename_ui::open(s);
             }),
             ("shortcuts", |s| {
