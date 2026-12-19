@@ -133,9 +133,13 @@ pub fn dock(s: &State, layer: &mut Vec<El>) -> El {
         std::hash::Hash::hash(&dock_rows(s), &mut hasher);
         std::hash::Hasher::finish(&hasher)
     };
+    // The web's anchored height uses --spring on growth and the quick --ease-out exit on removal.
+    // The measured layout handler picks the quick curve only for a smaller native target.
     let dock = dock
-        .frame_motion(if rows != s.dock_rows_seen { rune::Anim::INSTANT } else { theme::SPRING_ANIM.into() })
-        .on_layout_tx(move |s: &mut State, _rect: [f32; 4], tx: &mut rune::Tx| {
+        .frame_motion(if rows != s.dock_rows_seen { rune::Anim::INSTANT } else if s.dock_shrink_seen { rune::Curve::tween_proportional(0.12, theme::EASE_OUT) } else { rune::Anim::from(theme::SPRING_ANIM) })
+        .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut rune::Tx| {
+            if s.dock_height_seen > 0.0 { s.dock_shrink_seen = rect[3] < s.dock_height_seen; }
+            s.dock_height_seen = rect[3];
             if s.dock_rows_seen == rows {
                 tx.live_only();
                 return;
@@ -1189,7 +1193,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         .matched("start-card")
         .matched_motion(theme::SPRING_ANIM)
         // Its resize runs on the dock's clock (`useMorph`'s `--spring`), so its bottom edge holds while its top rises.
-        .frame_motion(theme::SPRING_ANIM);
+        .frame_motion(if s.dock_shrink_seen { rune::Curve::tween_proportional(0.12, theme::EASE_OUT) } else { rune::Anim::from(theme::SPRING_ANIM) });
     if let Some(menu) = crate::mention_ui::mention_menu(s, layer) {
         card = card.child(menu);
     }
