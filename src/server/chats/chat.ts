@@ -365,7 +365,7 @@ class EventReducer {
    */
   pendingSources: Array<"agent" | "guest"> = [];
   /** A steer accepted during this run opens an interjection; a follow-up drained into a new turn does not. */
-  expectedMessage?: { text: string; mode: SendMode; queueId?: string };
+  expectedMessage?: { text: string; mode: SendMode };
   private currentAssistant: string | null = null;
   private currentModel: string | undefined;
   private pendingDeltas: Array<{ itemId: string; field: "text" | "thinking" | "output"; append: string }> = [];
@@ -454,6 +454,7 @@ class EventReducer {
           (this.steeringEcho === event.text || (this.expectedMessage?.mode === "steer" && this.expectedMessage.text === event.text)));
         this.steeringEcho = undefined;
         this.runPromptSeen = true;
+        const expected = this.expectedMessage;
         if (!event.command) this.expectedMessage = undefined;
         // The oldest pending non-user mark names this one (a delegation brief, a wake
         // report, a guest release): its provenance, when there is one.
@@ -462,7 +463,8 @@ class EventReducer {
         // shows the words after it and nothing else: the contract is the agent's business, never the
         // transcript's, and an ordinary prompt is unchanged (envelope.ts).
         const visible = visibleOfEnvelope(event.text);
-        const queueId = this.expectedMessage?.queueId ?? this.queueLinks.userMessage(event.text, interjected ? "steer" : "followUp", visible);
+        const queueId = event.command || (expected?.mode === "normal" && expected.text === event.text)
+          ? undefined : this.queueLinks.userMessage(event.text, interjected ? "steering" : "followUp");
         this.put({
           kind: "user",
           id: this.nextId("u"),
@@ -708,9 +710,7 @@ class EventReducer {
       case "queue":
         this.steeringEcho = this.queue.steering.length === event.queue.steering.length + 1 &&
           event.queue.steering.every((text, index) => text === this.queue.steering[index + 1]) ? this.queue.steering[0] : undefined;
-        const previous = this.queue;
-        this.queueLinks.sync(event.queue, previous.steering.length === event.queue.steering.length && previous.steering.every((text, index) => text === event.queue.steering[index]) && previous.followUp.length === event.queue.followUp.length && previous.followUp.every((text, index) => text === event.queue.followUp[index]));
-        this.queue = { steering: [...event.queue.steering], followUp: [...event.queue.followUp] };
+        this.queue = this.queueLinks.sync(event.queue);
         this.emit({ type: "queue", queue: this.queue });
         break;
       case "notice":
@@ -1282,7 +1282,7 @@ export class Chat implements CheckpointHost {
       status: this.status,
       runStartedAt: this.runStartedAt,
       items: this.reducer.items.map((i) => ({ ...i })),
-      queue: { steering: [...this.reducer.queue.steering], followUp: [...this.reducer.queue.followUp] },
+      queue: { ...this.reducer.queue, steering: [...this.reducer.queue.steering], followUp: [...this.reducer.queue.followUp] },
       pending: this.reducer.pendingRequests(),
       config: this.reducer.config,
       capabilities: { ...this.adapter.capabilities, supportsAccountSelection: !!this.live.pinAccount },
@@ -1646,7 +1646,7 @@ export class Chat implements CheckpointHost {
         if (!caps.supportsSteer) throw new ChatError(400, "unsupported", "This harness cannot steer");
         if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is running to steer");
         await this.checkpoints?.beforePrompt(text);
-        const expected = { text, queueId: this.reducer.queueLinks.send(text, mode), mode };
+        const expected = { text, mode };
         this.reducer.expectedMessage = expected;
         try {
           await this.live.steer(text, images);
@@ -1660,8 +1660,6 @@ export class Chat implements CheckpointHost {
         if (!caps.supportsFollowUp) throw new ChatError(400, "unsupported", "This harness has no follow-up queue");
         if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is running to follow");
         await this.checkpoints?.beforePrompt(text);
-        this.reducer.expectedMessage = undefined;
-        this.reducer.queueLinks.send(text, mode);
         await this.live.followUp(text, images);
         return;
       case "stopAndSend":
@@ -1680,7 +1678,7 @@ export class Chat implements CheckpointHost {
     await this.checkpoints?.beforePrompt(text);
     if (this.status !== "running") return;
     this.timing.markHandoff();
-    this.reducer.expectedMessage = { text, queueId: this.reducer.queueLinks.echo(text, "followUp"), mode: "normal" };
+    this.reducer.expectedMessage = { text, mode: "normal" };
     const busyBefore = this.reducer.busyCount();
     try {
       await this.live.prompt(text, images);
@@ -1872,6 +1870,9 @@ export class Chat implements CheckpointHost {
     // A stop calls off a continuation the user scheduled.
     this.clearContinue(true);
     if (this.status !== "running" && this.status !== "compacting" && this.status !== "stopping") return;
+    this.reducer.queueLinks.reset();
+    this.reducer.expectedMessage = undefined;
+    this.reducer.steeringEcho = undefined;
     this.pauseChain("Stopped");
     this.setStatus("stopping");
     for (const id of this.reducer.pendingIds()) this.reducer.resolveRequest(id, "Cancelled");
@@ -1940,10 +1941,15 @@ export class Chat implements CheckpointHost {
    */
   async replaceQueue(queue: QueueState): Promise<void> {
     this.assertOpen();
-    this.reducer.queueLinks.revise(queue);
     if (!this.adapter.capabilities.supportsQueueEdit || !this.live.replaceQueue) throw new ChatError(400, "unsupported", "This harness cannot change its queue");
     if (this.status !== "running") throw new ChatError(409, "not_running", "Nothing is queued: the run has ended");
-    await this.live.replaceQueue(queue);
+    const cancel = this.reducer.queueLinks.revise(queue);
+    try {
+      await this.live.replaceQueue(queue);
+    } catch (error) {
+      cancel();
+      throw error;
+    }
   }
 
   /**

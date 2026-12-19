@@ -1,91 +1,68 @@
-// The queue wire has no IDs. These tests state the event orders for the server-owned handoff ledger.
 import { describe, expect, it } from "vitest";
 import { QueueLinks } from "../../src/server/chats/queue-links.js";
 
-const queue = (steering: string[], followUp: string[]) => ({ steering, followUp });
+const queue = (...followUp: string[]) => ({ steering: [], followUp });
+describe("live queue occurrences", () => {
+  for (const lane of ["steering", "followUp"] as const) {
+    for (const first of [true, false]) {
+      it(`consumes ${lane} once with removal ${first ? "before" : "after"} the echo`, () => {
+        const links = new QueueLinks();
+        const q = { ...queue(), [lane]: ["a"] };
+        const id = links.sync(q).ids![0];
+        expect(links.sync(q).ids).toEqual([id]);
+        if (first) links.sync(queue());
+        expect(links.userMessage("a", lane)).toBe(id);
+        links.sync(queue());
+        expect(links.userMessage("a", lane)).toBeUndefined();
+      });
+    }
+  }
 
-describe("queue source IDs", () => {
-  it("creates one queue source and associates its delivered prompt once", () => {
+  it("preserves the survivor and its edit, withdrawing only the omitted row", () => {
     const links = new QueueLinks();
-    const id = links.send("later", "followUp");
-    links.sync(queue([], ["later"]));
-    links.sync(queue([], []));
-    expect(links.userMessage("later", "followUp")).toBe(id);
-    expect(links.userMessage("later", "followUp")).toBeUndefined();
+    const [a, b] = links.sync(queue("a", "b")).ids!;
+    links.revise(queue("b"));
+    expect(links.sync(queue("b")).ids).toEqual([b]);
+    links.revise(queue("c"));
+    expect(links.sync(queue("c")).ids).toEqual([b]);
+    expect(links.userMessage("a", "followUp")).toBeUndefined();
+    links.sync(queue());
+    expect(links.userMessage("c", "followUp")).toBe(b);
+    expect(links.sync(queue("a")).ids![0]).not.toBe(a);
   });
 
-  it("accepts the prompt after the queue left, and after an edit", () => {
+  it("invalidates ambiguous replacements and duplicate drains", () => {
     const links = new QueueLinks();
-    const first = links.send("first old", "followUp");
-    const second = links.send("second old", "followUp");
-    links.sync(queue([], ["first old", "second old"]));
-    links.sync(queue([], ["second old"]));
-    links.revise(queue([], ["second new"]));
-    links.sync(queue([], ["second new"]));
-    links.sync(queue([], []));
-    expect(links.userMessage("first old", "followUp")).toBe(first);
-    links.sync(queue([], []));
-    expect(links.userMessage("second new", "followUp")).toBe(second);
-    expect(links.userMessage("second new", "followUp")).toBeUndefined();
+    const ids = links.sync(queue("a", "a")).ids!;
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(ids).not.toContain(links.sync(queue("a")).ids![0]);
+    expect(links.userMessage("a", "followUp")).toBeUndefined();
+    const before = links.sync(queue("b", "c")).ids!;
+    links.revise(queue("d"));
+    expect(before).not.toContain(links.sync(queue("d")).ids![0]);
   });
 
-  it("does not pick up a same-text manual prompt or a repeat empty update", () => {
+  it("cancels rejected edits and forgets all sources on abort", () => {
     const links = new QueueLinks();
-    links.send("same words", "followUp");
-    links.sync(queue([], ["same words"]));
-    links.sync(queue([], []), true);
-    expect(links.userMessage("same words", "followUp")).toBeUndefined();
+    const id = links.sync(queue("a")).ids![0];
+    const cancel = links.revise(queue());
+    cancel();
+    links.sync(queue());
+    expect(links.userMessage("a", "followUp")).toBe(id);
+    links.sync(queue("a", "b"));
+    links.sync(queue("b"));
+    links.reset();
+    for (const text of ["a", "b"]) expect(links.userMessage(text, "followUp")).toBeUndefined();
   });
 
-  it("accepts a steer whose message precedes its queue adjustment", () => {
+  it("bounds unclaimed departures and releases every consumed row", () => {
     const links = new QueueLinks();
-    const id = links.send("change course", "steer");
-    expect(links.userMessage("change course", "steer")).toBe(id);
-    links.sync(queue([], []));
-    expect(links.userMessage("change course", "steer")).toBeUndefined();
-  });
-
-  it("a queue update can arrive before a steer, without cancelling that outgoing prompt", () => {
-    const links = new QueueLinks();
-    const id = links.send("change course", "steer");
-    links.sync(queue(["change course"], []));
-    expect(links.userMessage("change course", "steer")).toBe(id);
-  });
-
-  it("a normal prompt consumes a promoted follow-up, then the new follow-up is a separate ID", () => {
-    const links = new QueueLinks();
-    const promoted = links.send("carry on", "followUp");
-    links.sync(queue([], ["carry on"]));
-    expect(links.echo("carry on", "followUp")).toBe(promoted);
-    expect(links.userMessage("carry on", "followUp")).toBe(promoted);
-    links.sync(queue([], []));
-    const second = links.send("carry on", "followUp");
-    expect(second).not.toBe(promoted);
-    links.sync(queue([], ["carry on"]));
-    links.sync(queue([], []));
-    expect(links.userMessage("carry on", "followUp")).toBe(second);
-    expect(links.userMessage("carry on", "followUp")).toBeUndefined();
-  });
-
-  it("withdraws an edited row instead of animating a later unrelated echo of its old words", () => {
-    const links = new QueueLinks();
-    links.send("next", "followUp");
-    const removed = links.send("first version", "followUp");
-    links.sync(queue([], ["next", "first version"]));
-    const edited = links.revise(queue([], ["first edited"]));
-    expect(links.userMessage("next", "followUp")).toBeUndefined();
-    links.sync(queue([], ["first edited"]));
-    links.sync(queue([], []));
-    const accepted = links.userMessage("first edited", "followUp");
-    const second = links.send("first edited", "followUp");
-    const editedAgain = links.send("first edited", "followUp");
-    links.revise(queue([], ["first edited"]));
-    links.sync(queue([], ["first edited"]));
-    links.revise(queue([], []));
-    expect(links.userMessage("first version", "followUp")).not.toBe(removed);
-    expect(links.userMessage("first edited", "followUp")).not.toBe(accepted);
-    expect(editedAgain).not.toBe(removed);
-    expect(editedAgain).not.toBe(accepted);
-    expect(links.userMessage("next", "followUp")).toBeUndefined();
+    for (let i = 0; i < 100; i++) {
+      links.sync(queue(String(i)));
+      links.sync(queue());
+    }
+    expect(links.userMessage("0", "followUp")).toBeUndefined();
+    for (let i = 36; i < 100; i++) expect(links.userMessage(String(i), "followUp")).toBeTruthy();
+    expect(links["departed"]).toHaveLength(0);
   });
 });
