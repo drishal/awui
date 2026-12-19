@@ -282,7 +282,7 @@ fn landed(s: &mut State, tree: WorktreeCreated) {
 fn small_action(s: &State, key: String, words: &str, label: String, live: bool, act: impl Fn(&mut State) + 'static) -> El {
     let t = &s.theme;
     let mut button = row()
-        .key(key)
+        .key(key.clone())
         .role("button")
         .label(label)
         .focusable(live)
@@ -293,8 +293,8 @@ fn small_action(s: &State, key: String, words: &str, label: String, live: bool, 
         .border(1.0, t.hairline())
         .hover(if live { t.hover() } else { Color::TRANSPARENT })
         .child(text(words.to_string()).font(theme::label()).color(if live { t.text_2 } else { t.muted }));
-    button = if live { button.on_press(act) } else { button.disabled(true).opacity(0.55) };
-    button
+    button = if live { button.press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(act) } else { button.disabled(true).opacity(0.55) };
+    crate::ripple::on(button, &key, 8.0, t.text, 0.16)
 }
 
 fn primary(s: &State, key: &str, words: &str, live: bool, act: impl Fn(&mut State) + 'static) -> El {

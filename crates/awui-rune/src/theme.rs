@@ -68,6 +68,8 @@ pub const PRESS_DOWN: Curve = Curve::tween(0.22, Easing::Piecewise(&SPRING_PRESS
 pub const PRESS_UP: Curve = SPRING_CURVE;
 /// `--pill-press`: how far a pressed button, pill or chip gives.
 pub const PILL_PRESS: f32 = 0.96;
+/// `.theme-card-pick`: the slight give a whole tile or another large pressable surface takes. Full-width rows and tabs stay still on the web, not this.
+pub const TILE_PRESS: f32 = 0.985;
 /// `--dur-hover` on CSS `ease`: a hover wash fades in and out.
 pub const HOVER: Curve = Curve::tween(0.12, Easing::EASE);
 /// What streams in during a run stays eased out, never sprung.

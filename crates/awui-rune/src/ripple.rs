@@ -53,6 +53,11 @@ fn spawn(key: &str, x: f32, y: f32, w: f32, h: f32, at: f64) {
 }
 
 pub fn start(key: &str, d: &Drag, at: f64) {
+    // The browser releases the prior pointer's wave when another control is pressed.
+    // Retire every older pointer wave immediately so a wide row cannot cover a small pill beside it.
+    INK.with_borrow_mut(|list| {
+        for ink in list.iter_mut().filter(|ink| ink.release.is_none()) { ink.release = Some(at); }
+    });
     spawn(key, d.x, d.y, d.w, d.h, at);
 }
 
@@ -63,6 +68,16 @@ fn release(key: &str, at: f64) {
             ink.release = Some(at);
         }
     });
+}
+
+/// A tab has an existing drag handler that can start the pointer's ink itself. Keep this for keyboard only.
+pub fn tab(control: El, key: &str, color: Color, strength: f32) -> El {
+    keyboard_clip(control, key, color, strength)
+}
+
+/// A real tab-drag releases pointer ink through the ordinary tail clock.
+pub fn release_key(key: &str, at: f64) {
+    release(key, at);
 }
 
 /// Age out finished ripples. True while any is still moving, so the window asks for another frame.
@@ -122,13 +137,65 @@ pub fn wave(key: &str, color: Color, strength: f32) -> Option<El> {
     Some(el().key("ripple").absolute(x - r, y - r).size(r * 2.0, r * 2.0).radius(r).fill(color).opacity(strength * fade).opacity_motion(rune::Anim::INSTANT).transition(Transition::none()))
 }
 
-/// `press` and `wave` for a control whose face is one fill: the ripple goes over everything in it.
-pub fn on(control: El, key: &str, radius: f32, color: Color, strength: f32) -> El {
-    let control = press(control, key, radius);
+/// A shared keyboard observer: look up the control's measured rect through the event's deferred
+/// `Tx::read_layout`, then start and release centre ink. It never consumes activation.
+pub(crate) fn keyboard_ink(key: &str, s: &mut crate::State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if event.key != rune::Key::Enter && !matches!(&event.key, rune::Key::Text(text) if text == " ") { return false; }
+    if tx.key_repeat() { return false; }
+    if s.reduced_motion() {
+        // Become quiet immediately on the preference change, not a fade later.
+        INK.with_borrow_mut(Vec::clear);
+        return false;
+    }
+    let key = key.to_string();
+    tx.read_layout(key.clone(), move |s: &mut crate::State, rect: Option<[f32; 4]>, _tx: &mut rune::Tx| {
+        // The deferred read can land after Escape or a preference change: never start an out-of-date wave.
+        if s.reduced_motion() { return; }
+        let Some([_, _, w, h]) = rect else { return };
+        spawn(&key, w / 2.0, h / 2.0, w, h, now());
+        release(&key, now());
+    });
+    false
+}
+
+/// Discard active waves as soon as reduced motion starts. No fade should linger on the old clock.
+pub fn begin_frame(reduced: bool) {
+    // A held pointer's ink is decoration too. Reduced motion hides it immediately; release is not needed to retire it.
+    if reduced { INK.with_borrow_mut(Vec::clear); }
+}
+
+/// One press surface with pointer and keyboard ink plus the web's matching give. A small control
+/// uses `scale == 1.0` only when the web leaves its kind still (a full-width session row, menu
+/// item or tab); a pill uses `theme::PILL_PRESS`, a whole tile `theme::TILE_PRESS`.
+pub fn surface(control: El, key: &str, radius: f32, color: Color, strength: f32, scale: f32) -> El {
+    on(control.press_scale(scale).press_motion(crate::theme::PRESS_DOWN, crate::theme::PRESS_UP), key, radius, color, strength)
+}
+
+/// A still full-width row, menu item or tab: the web's ripple, without a scale.
+pub fn row(control: El, key: &str, radius: f32, color: Color, strength: f32) -> El {
+    on(control, key, radius, color, strength)
+}
+
+/// Attach a keyboard-ink observer without changing a control's existing press handler. Shared by
+/// the ordinary surface and tabs, whose own drag starts pointer ink.
+pub fn keyboard_clip(control: El, key: &str, color: Color, strength: f32) -> El {
+    let control = control.chain_on_key_preview({
+        let key = key.to_string();
+        move |s: &mut crate::State, event: &rune::KeyEvent, tx: &mut rune::Tx| {
+            if keyboard_ink(&key, s, event, tx) { /* activation belongs to the control */ }
+            false
+        }
+    });
     match wave(key, color, strength) {
         Some(w) => control.child(w),
         None => control,
     }
+}
+
+/// `press` and `wave` for a control whose face is one fill: the ripple goes over everything in it.
+/// Keyboard activation shares the same ripple and its release tail.
+pub fn on(control: El, key: &str, radius: f32, color: Color, strength: f32) -> El {
+    keyboard_clip(press(control, key, radius), key, color, strength)
 }
 
 #[cfg(test)]
@@ -138,6 +205,7 @@ mod tests {
     use rune::{Cx, Runtime};
 
     fn harness(s: &State, _: &mut Cx<State>) -> El {
+        begin_frame(false);
         on(el().key("button").size(80.0, 40.0), "button", 8.0, s.theme.text, 0.2)
     }
 
@@ -163,6 +231,29 @@ mod tests {
         assert_eq!(shape(0.21, Some(0.1), 40.0).1, 1.0);
         assert!(shape(0.62, Some(0.4), 40.0).1 > 0.0);
         assert!(shape(0.68, Some(0.4), 40.0).1 < 1e-3);
+    }
+
+    // A second press on any other control retires the old pointer's ink before the next wave.
+    #[test]
+    fn another_control_releases_the_previous_pointer_wave() {
+        clear();
+        fn both(s: &State, _: &mut Cx<State>) -> El {
+            rune::row()
+                .child(on(el().key("first").size(160.0, 34.0), "first", 8.0, s.theme.text, 0.16))
+                .child(on(el().key("second").size(90.0, 34.0), "second", 8.0, s.theme.text, 0.16))
+        }
+        let mut rt = Runtime::new(State::new(), both, (260.0, 70.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(|_s: &mut State, now: f64, _tx: &mut rune::Tx| { set_now(now); tick(now) });
+        rt.frame(0.0);
+        rt.pointer_down(40.0, 16.0);
+        rt.frame(0.016);
+        assert!(rt.presented("first/ripple").is_some());
+        rt.pointer_down(210.0, 16.0);
+        rt.frame(0.032);
+        assert!(INK.with_borrow(|list| list.iter().find(|ink| ink.key == "first").is_some_and(|ink| ink.release.is_some())), "pressing elsewhere releases the old row's ink into its tail");
+        assert!(rt.presented("second/ripple").is_some());
+        rt.pointer_up(40.0, 16.0);
+        clear();
     }
 
     #[test]

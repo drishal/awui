@@ -65,6 +65,7 @@ fn turn_index(s: &State, side: bool, id: &str) -> usize {
     source.iter().position(|turn| turn.id == id).unwrap_or_default()
 }
 fn action(t: &Theme, key: &str, glyph: crate::icons::Glyph, label: &str, on_press: impl Fn(&mut State) + Clone + 'static) -> El {
-    row().key(key).w_full().h(40.0).px(10.0).gap(9.0).radius(8.0).center_y().role("button").label(label.to_string()).focusable(true).hover(t.hover())
-        .on_press(on_press).child(icon(format!("{key}-mark"), glyph, 15.0, t.muted)).child(text(label.to_string()).font(theme::small()).color(t.text))
+    let r = row().key(key).w_full().h(40.0).px(10.0).gap(9.0).radius(8.0).center_y().role("button").label(label.to_string()).focusable(true).hover(t.hover())
+        .on_press(on_press).child(icon(format!("{key}-mark"), glyph, 15.0, t.muted)).child(text(label.to_string()).font(theme::small()).color(t.text));
+    crate::ripple::row(r, key, 8.0, t.text, 0.16)
 }

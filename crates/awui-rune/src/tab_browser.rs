@@ -299,10 +299,11 @@ fn action(s: &State, index: usize, key: &str, label: &str, action: Action, disab
 }
 
 fn menu_item(key: &str, label: &str, s: &State, disabled: bool) -> El {
-    row().key(key.to_string()).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y()
+    let r = row().key(key.to_string()).w_full().h(38.0).radius(8.0).px(10.0).gap(8.0).center_y()
         .role("menuitem").label(label.to_string()).focusable(!disabled).disabled(disabled)
         .hover(s.theme.active()).fill(s.theme.card())
-        .child(text(label.to_string()).font(theme::small()).color(if disabled { s.theme.muted } else { s.theme.text }))
+        .child(text(label.to_string()).font(theme::small()).color(if disabled { s.theme.muted } else { s.theme.text }));
+    crate::ripple::row(r, key, 8.0, s.theme.text, 0.16)
 }
 
 fn all_tabs_menu(s: &State) -> El {
@@ -310,7 +311,8 @@ fn all_tabs_menu(s: &State) -> El {
         let word = state_word(live_mark(s, index, tab), tab.unread == Some(true));
         let current = index == s.active_tab;
         let spoken = format!("Open {}{}", display_title(tab), word.map(|word| format!(", {word}")).unwrap_or_default());
-        row().key(format!("overflow-tab-{}", tab.key)).w_full().h(32.0).radius(8.0).px(10.0).gap(8.0).center_y()
+        let key = format!("overflow-tab-{}", tab.key);
+        let r = row().key(key.clone()).w_full().h(32.0).radius(8.0).px(10.0).gap(8.0).center_y()
             .role("menuitem").label(spoken).focusable(true)
             .hover(s.theme.hover()).fill(if current { s.theme.hover() } else { Color::TRANSPARENT })
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -322,7 +324,8 @@ fn all_tabs_menu(s: &State) -> El {
             })
             .child(text(display_title(tab)).font(rune::TextStyle::new(13.5, 400.0).lh(19.5)).color(s.theme.text).truncate().min_w(0.0).shrink())
             .children(word.map(|word| text(word).font(theme::subline()).color(s.theme.muted)))
-            .children(current.then(|| icon("current", icons::CHECK, 13.0, s.theme.accent)))
+            .children(current.then(|| icon("current", icons::CHECK, 13.0, s.theme.accent)));
+        crate::ripple::row(r, &key, 8.0, s.theme.text, 0.16)
     }).collect::<Vec<_>>();
     let max_rows = rune::memo::layout_with("root", |rect| (rect[3] * 0.6).min(480.0)).unwrap_or(480.0);
     let mut menu = col().key("tab-overflow-menu").w(if ui::narrow() { (ui::window_width() - 24.0).clamp(260.0, 420.0) } else { 420.0 }).radius(12.0).px(5.0).py(6.0).gap(2.0)
@@ -557,6 +560,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
         let from = index;
         body = body.on_drag(move |s: &mut State, d: &mut Drag, tx: &mut rune::Tx| match d.phase {
             Phase::Down => {
+                if !s.reduced_motion() { crate::ripple::start(&format!("tab-{from}"), d, s.now); }
                 if let Some(drag) = TabDrag::begin(&start_rects, drag_keys.len(), from) {
                     s.tab_controls.drag = Some(drag);
                     s.tab_controls.drag_keys = drag_keys.clone();
@@ -569,6 +573,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
                 tx.animated();
             }
             Phase::Up => {
+                crate::ripple::release_key(&format!("tab-{from}"), s.now);
                 let stale = s.tab_controls.drag_keys != drag_keys;
                 let Some(drag) = s.tab_controls.drag.take().filter(|drag| drag.from == from) else { return };
                 s.tab_controls.drag_keys.clear();
@@ -612,7 +617,7 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
     // Context menus have no visible menu chevron. They open on secondary release or Shift+F10;
     // both retain their explicit keyboard reorder rows and the matching inverse operations.
     body = body.child(el().key(format!("tab-actions-anchor-{}", tab.key)).size(0.0, ui::TAB_H));
-    if pinned { return body; }
+    if pinned { return crate::ripple::tab(body, &format!("tab-{index}"), t.text, 0.16); }
     // A finished-while-away dot takes the ✕'s own place until hover. The 20 px close box stays
     // reserved in every state, and an invisible close does not accept a press.
             let shown_close = active || s.tab_controls.hover_tab == Some(index) || s.tab_controls.focus_tab == Some(index);
@@ -621,7 +626,8 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
             .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent)));
     } else {
         let name = format!("Close {}", tab.title);
-        let mut close = el().key(format!("tab-close-{index}"))
+        let key = format!("tab-close-{index}");
+        let mut close = el().key(key.clone())
             .center().role("button").label(name.clone()).focusable(false).tab_always(shown_close)
             .size(20.0, 20.0).radius(8.0)
             .hover(t.hover())
@@ -634,10 +640,11 @@ fn tab_widget(s: &State, index: usize, width: f32, tab: &awui_view::tabs::Tab, r
                 s.close_tab(index);
             }
         });
+        close = crate::ripple::surface(close, &key, 8.0, t.text, 0.14, theme::PILL_PRESS);
         body = body.child(close);
     }
     // Only `active_line` draws the accent line; a per-tab child would jump on selection.
-    body
+    crate::ripple::tab(body, &format!("tab-{index}"), t.text, 0.16)
 }
 
 #[cfg(test)]

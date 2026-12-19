@@ -261,7 +261,7 @@ fn menu_row(s: &State, option: &awui_view::themes::ThemeOption, index: usize) ->
     if current {
         r = r.child(icon("theme-check", ui_icons::CHECK, 14.0, t.muted));
     }
-    r.press_on_return()
+    crate::ripple::row(r.press_on_return(), &row_key(&option.key), 8.0, t.text, 0.16)
 }
 
 /// The menu, popped from its trigger on the menu spring and left quickly, never sprung.
@@ -303,7 +303,7 @@ pub fn menu(s: &State) -> El {
         .child(scrolled)
         .child(el().key("theme-manage-rule").w_full().h(1.0).fill(t.hairline()))
         .child(
-            row()
+            crate::ripple::row(row()
                 .key("theme-manage")
                 .role("menuitem")
                 .label("Manage themes…")
@@ -320,7 +320,7 @@ pub fn menu(s: &State) -> El {
                     s.settings.section = 1;
                     s.open_settings();
                 })
-                .child(text("Manage themes…").font(theme::body_medium_13()).color(t.text_2)),
+                .child(text("Manage themes…").font(theme::body_medium_13()).color(t.text_2)), "theme-manage", 8.0, t.text, 0.16),
         )
 }
 

@@ -169,15 +169,15 @@ pub(crate) fn head_tools(s: &State) -> El {
         .on_hover_change(|s: &mut State, inside, _tx: &mut rune::Tx| { s.nav.header_hover = inside; })
         .child(row().gap(6.0).center_y().child(text("Sessions").font(rune::TextStyle::new(12.0, 600.0).lh(16.0)).color(t.muted)).child(text(count.to_string()).font(theme::label()).color(t.muted)))
         .child(el().grow(1.0))
-        .child(rune::el().key("unified-options").size(24.0, 24.0).role("button").label("Session list options").focusable(true).radius(8.0).center().hover(t.hover()).hover_motion(theme::HOVER, theme::HOVER).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).expanded(s.nav.unified_options).on_focus_change(|s: &mut State, focused, _tx: &mut rune::Tx| s.nav.options_focus = focused).on_press(|s: &mut State| s.nav.unified_options = !s.nav.unified_options)
-            .child(icon("options-glyph", icons::MORE, 16.0, t.muted).opacity(if s.nav.header_hover || s.nav.options_focus || s.nav.unified_options || crate::ui::narrow() { 1.0 } else { 0.0 }).transition_opacity_motion(theme::HOVER, theme::HOVER)))
+        .child(crate::ripple::on(rune::el().key("unified-options").size(24.0, 24.0).role("button").label("Session list options").focusable(true).radius(8.0).center().hover(t.hover()).hover_motion(theme::HOVER, theme::HOVER).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).expanded(s.nav.unified_options).on_focus_change(|s: &mut State, focused, _tx: &mut rune::Tx| s.nav.options_focus = focused).on_press(|s: &mut State| s.nav.unified_options = !s.nav.unified_options)
+            .child(icon("options-glyph", icons::MORE, 16.0, t.muted).opacity(if s.nav.header_hover || s.nav.options_focus || s.nav.unified_options || crate::ui::narrow() { 1.0 } else { 0.0 }).transition_opacity_motion(theme::HOVER, theme::HOVER)), "unified-options", 8.0, t.text, 0.14))
 }
 
 pub(crate) fn navigation(s: &State) -> El {
     let t = &s.theme;
     let action = |key: &'static str, glyph: crate::icons::Glyph, label: &'static str, hint: &'static str, on_press: fn(&mut State)| {
         let hint_shown = s.nav.unified_hover_row.as_deref() == Some(key);
-        row().key(key).role("button").label(label).focusable(true).h(if crate::ui::narrow() { 44.0 } else { 32.0 }).px(8.0).gap(8.0).radius(8.0).center_y().hover(t.active()).on_press(on_press)
+        let r = row().key(key).role("button").label(label).focusable(true).h(if crate::ui::narrow() { 44.0 } else { 32.0 }).px(8.0).gap(8.0).radius(8.0).center_y().hover(t.active()).on_press(on_press)
             .child(icon("nav-glyph", glyph, 14.0, t.muted)).child(text(label).font(theme::small()).color(t.text_2).grow(1.0))
             .child(if crate::ui::narrow() { el() } else {
                 text(hint).font(rune::TextStyle::new(11.0, 400.0).lh(16.0).mono()).color(t.muted).opacity(if hint_shown { 1.0 } else { 0.0 }).transition_opacity_motion(theme::HOVER, theme::HOVER)
@@ -185,7 +185,8 @@ pub(crate) fn navigation(s: &State) -> El {
             .on_hover_change({let key = key.to_string(); let current = key.clone(); move |s: &mut State, inside: bool, _tx: &mut rune::Tx| {
                 if inside { s.nav.unified_hover_row = Some(key.clone()); }
                 else if s.nav.unified_hover_row.as_deref() == Some(current.as_str()) { s.nav.unified_hover_row = None; }
-            }})
+            }});
+        crate::ripple::row(r, key, 8.0, t.text, 0.16)
     };
     let mut list = col().key("unified-nav").w_full().gap(1.0)
         .child(action("unified-new", icons::PLUS, "New chat", "Ctrl+N", |s| s.show_start()))

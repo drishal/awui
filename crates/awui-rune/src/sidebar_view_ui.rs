@@ -224,6 +224,8 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         } else {
             menu.ml(-6.0)
         };
+        let key = format!("session-menu-anchor-{index}");
+        menu = crate::ripple::surface(menu, &key, 8.0, t.text, 0.14, theme::PILL_PRESS);
         line = line.child(menu);
     }
     if open {
@@ -231,6 +233,8 @@ pub fn session_row(s: &State, position: usize, index: usize) -> El {
         // from the edge, never a sliver cut by the corner radius.
         line = line.fill(srgb_mix(t.surface_2, hue, 0.12)).child(el().key("rule").absolute(3.0, (row_height(s) - 2.0 - 18.0) / 2.0).size(3.0, 18.0).radius(1.5).fill(srgb_mix(hue, t.text, 0.15)));
     }
+    // The browser ripples the `.session` button, but its full-width row never scales. Clip to that row's own radius.
+    line = crate::ripple::row(line, &format!("session-{}", r.id), 8.0, t.text, 0.16);
     let housing = col().key(format!("slot-{index}")).w_full().h(row_height(s)).child(if unified { unified_sidebar::travelling(s, line, index) } else { line });
     housing
     // Group command's arrival budget follows the same four 20ms steps as the web, not a streamed
@@ -242,7 +246,7 @@ pub fn project_head(s: &State, id: &str, count: usize, current: bool) -> El {
     let t = &s.theme;
     let name = s.sessions.workspaces.iter().find(|workspace| workspace.id == id).map(|workspace| workspace.name.clone()).unwrap_or_else(|| id.into());
     let folded = current || s.nav.project_folds.contains(id);
-    row().key(format!("project-{id}")).w_full().h(HEAD_H).px(10.0).gap(7.0).radius(10.0).center_y()
+    let r = row().key(format!("project-{id}")).w_full().h(HEAD_H).px(10.0).gap(7.0).radius(10.0).center_y()
         .role("button").label(format!("{name}, {count} sessions; {}", if current { "current project; Shift F10 folds" } else { "focus project" })).focusable(true).fill(if current { t.hover() } else { t.surface }).hover(t.active())
         .expanded(!folded)
         .on_key({ let id = id.to_string(); move |s: &mut State, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
@@ -259,7 +263,8 @@ pub fn project_head(s: &State, id: &str, count: usize, current: bool) -> El {
         } })
         .child(project_badge(s, id, &name, 16.0, 4.0, theme::monogram())).child(text(if current { format!("{name} · current") } else { name }).font(theme::row_title()).color(t.text).truncate().grow(1.0))
         .child(el().size(12.0, 12.0).rotate(if folded { 0.0 } else { std::f32::consts::FRAC_PI_2 }).rotate_motion(theme::FOLD_TURN).child(icon("project-fold", icons::CHEVRON_RIGHT, 12.0, t.muted)))
-        .child(text(count.to_string()).font(theme::label()).color(t.muted))
+        .child(text(count.to_string()).font(theme::label()).color(t.muted));
+    crate::ripple::row(r, &format!("project-{id}"), 10.0, t.text, 0.16)
 }
 
 /// A date within a focused project's history. Other projects' previews suppress it.
@@ -269,9 +274,10 @@ pub fn project_date_head(s: &State, label: String) -> El {
 
 pub fn show_more(s: &State, count: usize) -> El {
     let label = format!("Show {count} more");
-    row().key("recent-more").w_full().h(38.0).px(10.0).center_y().role("button").label(&label).focusable(true).hover(s.theme.hover()).radius(8.0)
+    let r = row().key("recent-more").w_full().h(38.0).px(10.0).center_y().role("button").label(&label).focusable(true).hover(s.theme.hover()).radius(8.0)
         .on_press(|s: &mut State| s.nav.recent_page += awui_view::recent_view::SHOW_MORE)
-        .child(text(label).font(theme::small()).color(s.theme.accent))
+        .child(text(label).font(theme::small()).color(s.theme.accent));
+    crate::ripple::row(r, "recent-more", 8.0, s.theme.text, 0.16)
 }
 
 pub fn date_head(s: &State, label: String, count: usize, shown: usize) -> El {
@@ -291,10 +297,10 @@ pub fn tail(s: &State) -> El {
         let visible = s.prefs.flag(match kind { "snoozed" => "classicSnoozed", "settled" => "classicSettled", _ => "classicArchived" });
         let label = if visible { format!("Hide {kind}") } else { format!("{count} {kind}") };
         let key = format!("recent-tail-{kind}");
-        list = list.child(row().key(key).w_full().h(28.0).px(8.0).gap(8.0).center_y().radius(8.0).role("button").label(&label).checked(visible).focusable(true).hover(t.hover()).motion(theme::SPRING)
+        list = list.child(crate::ripple::row(row().key(key.clone()).w_full().h(28.0).px(8.0).gap(8.0).center_y().radius(8.0).role("button").label(&label).checked(visible).focusable(true).hover(t.hover()).motion(theme::SPRING)
             .on_press(move |s: &mut State| match kind { "snoozed" => s.prefs.set_flag("classicSnoozed", !s.prefs.flag("classicSnoozed")), "settled" => s.prefs.set_flag("classicSettled", !s.prefs.flag("classicSettled")), _ => s.prefs.set_flag("classicArchived", !s.prefs.flag("classicArchived")) })
             .child(icon(format!("{kind}-glyph"), glyph, 13.0, t.muted))
-            .child(text(label).font(theme::small()).color(t.muted)));
+            .child(text(label).font(theme::small()).color(t.muted)), &key, 8.0, t.text, 0.16));
     }
     list
 }

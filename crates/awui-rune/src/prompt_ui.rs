@@ -245,7 +245,7 @@ pub fn insert_picked(s: &mut State, prompt: &SavedPrompt) {
 /// The `#` menu's footer row: opens this manager (the web's "Manage saved prompts…" button).
 pub fn manage_footer(s: &State) -> El {
     let t = &s.theme;
-    row()
+    let r = row()
         .key("manage-saved-prompts")
         .w_full()
         .min_h(32.0)
@@ -262,7 +262,8 @@ pub fn manage_footer(s: &State) -> El {
             open(s, None);
         })
         .child(icon("manage-lead", icons::PLAN, 13.0, t.muted))
-        .child(text("Manage saved prompts…").font(theme::small()).color(t.text_2))
+        .child(text("Manage saved prompts…").font(theme::small()).color(t.text_2));
+    crate::ripple::row(r, "manage-saved-prompts", 8.0, t.text, 0.16)
 }
 
 /// The prompt as it will read, its blanks as chips (the web's `Preview`): one row per line, plain

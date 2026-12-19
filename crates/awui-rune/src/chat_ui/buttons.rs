@@ -63,12 +63,13 @@ pub fn button(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl Fn(&
 }
 
 pub fn button_sized(t: &Theme, key: &str, label: &str, tone: Tone, size: Size, on_press: impl Fn(&mut State) + 'static) -> El {
-    face(t, label, tone, size)
+    let control = face(t, label, tone, size)
         .key(format!("btn-{key}"))
         .role("button")
         .label(label)
         .focusable(true)
-        .on_press(on_press)
+        .on_press(on_press);
+    crate::ripple::on(control, &format!("btn-{key}"), if matches!(size, Size::Card) { 10.0 } else { 8.0 }, match tone { Tone::Primary => t.accent_fg, _ => t.text }, if matches!(tone, Tone::Primary) { 0.26 } else { 0.16 })
 }
 
 /// The same button with a transaction: Implement must use the ordinary send path, not a second sender.
@@ -78,10 +79,11 @@ pub fn button_tx(t: &Theme, key: &str, label: &str, tone: Tone, on_press: impl F
 
 /// A request submit path; `button_tx` stays the card action for its other caller, Implement.
 pub fn sized_button_tx(t: &Theme, key: &str, label: &str, tone: Tone, size: Size, on_press: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
-    face(t, label, tone, size)
+    let control = face(t, label, tone, size)
         .key(format!("btn-{key}"))
         .role("button")
         .label(label)
         .focusable(true)
-        .on_press(rune::TxHandler::new(on_press))
+        .on_press(rune::TxHandler::new(on_press));
+    crate::ripple::on(control, &format!("btn-{key}"), if matches!(size, Size::Card) { 10.0 } else { 8.0 }, match tone { Tone::Primary => t.accent_fg, _ => t.text }, if matches!(tone, Tone::Primary) { 0.26 } else { 0.16 })
 }

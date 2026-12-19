@@ -166,7 +166,8 @@ fn hero_wash(t: &Theme) -> El {
 /// One hero example. The button only fills the draft; nothing spawns until the separate Send button.
 fn example(t: &Theme, at: usize, example: String) -> El {
     let pressed = example.clone();
-    el().key(format!("start-example-{at}")).role("button").label(example.clone()).focusable(true).h(42.0).px(14.0).radius(10.0).center_y().fill(t.surface).border(1.0, t.hairline()).shadow(2.0, 7.0, t.bg.alpha(0.22)).hover(t.active()).on_press(move |s: &mut State| { s.draft = TextEdit::new(&pressed); s.draft.focused = true; }).child(text(example).font(theme::body_medium_13()).color(t.text_2))
+    let tile = el().key(format!("start-example-{at}")).role("button").label(example.clone()).focusable(true).h(42.0).px(14.0).radius(10.0).center_y().fill(t.surface).border(1.0, t.hairline()).shadow(2.0, 7.0, t.bg.alpha(0.22)).hover(t.active()).press_scale(theme::TILE_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(move |s: &mut State| { s.draft = TextEdit::new(&pressed); s.draft.focused = true; }).child(text(example).font(theme::body_medium_13()).color(t.text_2));
+    crate::ripple::on(tile, &format!("start-example-{at}"), 10.0, t.text, 0.16)
 }
 
 fn start_font(width: f32) -> f32 { (width / 960.0).clamp(0.72, 1.0) }
@@ -204,7 +205,7 @@ fn start_model_chip(s: &State) -> El {
     let words = crate::picker_ui::chip_label(&crate::picker_ui::chip_words(&s.start.catalog.models, s.start.model.as_deref(), s.start.catalog.default_model.clone(), (!s.start.thinking.is_empty()).then_some(s.start.thinking.as_str()), "Default model"), s.start.loading);
     let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
     let cap = if card_w < 640.0 { (card_w - 88.0).max(160.0).min(200.0) } else { 200.0 };
-    row()
+    let chip = row()
         .key("start-model")
         .role("button")
         .label(words.clone())
@@ -231,8 +232,11 @@ fn start_model_chip(s: &State) -> El {
                 _ => false,
             }
         })
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(text(words).font(theme::pill_small_label()).color(if open { t.text } else { t.text_2 }).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+    crate::ripple::on(chip, "start-model", 8.0, t.text, 0.14)
 }
 
 /// A lone start pill (the role chooser): 32 px high, the web's .pill-trigger insets and medium 13 type.
@@ -250,7 +254,7 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
     // The cap never exceeds the controls row itself (the card width less Send and its gaps, floored
     // like the row's own cap): at phone widths a fixed 230 would paint past the row's right edge.
     let card_w = rune::memo::layout_with("composer-card", |r| r[2]).unwrap_or(960.0);
-    row()
+    let chip = row()
         .key(format!("start-{key}"))
         .role("button")
         .label(shown.clone())
@@ -284,8 +288,11 @@ fn start_choice(s: &State, key: &str, label: String, menu: &str, _ink: Color) ->
                 _ => false,
             }
         })
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(text(shown).font(theme::pill_label()).color(t.text_2).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+    crate::ripple::on(chip, &format!("start-{key}"), 8.0, t.text, 0.14)
 }
 
 /// The harness chip (HarnessMenu's chip): the agent's own mark in its hue, its name, then a chevron. A
@@ -304,7 +311,7 @@ fn harness_chip(s: &State) -> El {
         None => crate::start_extras_ui::fallback_mark_el(16.0, ink, "start-agent-mark"),
     };
     let tint = theme::srgb_mix(t.active(), hue, 0.17);
-    row()
+    let chip = row()
         .key("start-agent")
         .role("button")
         .label("Agent for this chat".to_string())
@@ -321,9 +328,12 @@ fn harness_chip(s: &State) -> El {
         .fill(if open { tint } else { t.hover() })
         .hover(tint)
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("agent")).then(|| "agent".into()); s.close_pops(); })
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(mark)
         .child(text(name).font(theme::pill_label()).color(t.text).truncate().min_w(0.0))
-        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN))
+        .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
+    crate::ripple::on(chip, "start-agent", 8.0, t.text, 0.14)
 }
 
 /// The start permission chip (.pill-trigger + permission mark): the shield reads guarded (green) or
@@ -350,11 +360,13 @@ fn start_permission_chip(s: &State) -> El {
         .fill(if caution { t.warn.alpha(0.16) } else if open { t.active() } else { t.hover() })
         .hover(if caution { t.warn.alpha(0.16) } else { t.active() })
         .on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("permission")).then(|| "permission".into()); s.close_pops(); })
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .child(icon("shield", icons::SHIELD, 14.0, if caution { t.warn } else { t.ok }))
         .child(text(s.start_permission_label()).font(theme::pill_label()).color(if caution { t.text } else { t.text_2 }).truncate().min_w(0.0))
         .child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(theme::PILL_TURN));
     if caution { chip = chip.border(1.0, t.warn.alpha(0.40)); }
-    chip
+    crate::ripple::on(chip, "start-permission", 8.0, t.text, 0.14)
 }
 
 /// One harness row (`HarnessMenu`'s option): its mark in its hue, its name, the reason it cannot be picked or
@@ -382,6 +394,7 @@ fn harness_option(s: &State, h: &awui_client::HarnessStatus, index: usize) -> El
         .fill(if current { t.accent.alpha(0.14) } else { Color::TRANSPARENT })
         .hover(if blocked { Color::TRANSPARENT } else { t.hover() });
     row = if blocked { row.disabled(true).opacity(0.55) } else { row.on_press(move |s: &mut State| harness_pick(s, id.clone(), String::new())) };
+    let row = if blocked { row } else { crate::ripple::row(row, &format!("start-agent-{index}"), 8.0, t.text, 0.16) };
     row.child(mark)
         .child(text(h.display_name.clone()).font(theme::body_medium_13()).color(if current { t.accent } else { t.text }).truncate())
         .child(el().grow(1.0).min_w(0.0))
@@ -486,9 +499,9 @@ fn folder_chip(s: &State) -> El {
         Some(workspace) => crate::project_icon_ui::badge_el(s, Some(&workspace.id), &workspace.name, 16.0, 4.0, theme::monogram()),
         None => icon("folder", icons::FOLDER, 13.0, t.accent),
     };
-    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
+    let mut chip = row().key("start-folder").role("button").label(label).focusable(true).expanded(open).h(32.0).px(12.0).gap(6.0).radius(8.0).center_y().fill(if s.start.workspace.is_none() { t.accent.alpha(0.12) } else { t.hover() }).border(if s.start.workspace.is_none() { 1.5 } else { 0.0 }, t.accent).hover(t.active()).press_scale(theme::PILL_PRESS).press_motion(theme::PRESS_DOWN, theme::PRESS_UP).on_press(|s: &mut State| { s.start.menu = (s.start.menu.as_deref() != Some("folder")).then(|| "folder".into()); s.close_pops(); }).child(face).child(text(name).font(theme::pill_label()).color(if s.start.workspace.is_none() { t.accent } else { t.text_2 }).truncate().max_w(180.0)).child(icon("chevron", icons::CHEVRON_DOWN, 12.0, t.muted));
     if open { chip = chip.fill(t.active()); }
-    chip
+    crate::ripple::on(chip, "start-folder", 8.0, t.text, 0.14)
 }
 
 /// The first prompt box and its configuration. A 20 px radius echoes the browser's composer face.

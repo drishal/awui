@@ -176,6 +176,8 @@ pub fn button(s: &State) -> El {
         .size(28.0, 28.0)
         .radius(8.0)
         .hover(t.hover())
+        .press_scale(theme::PILL_PRESS)
+        .press_motion(theme::PRESS_DOWN, theme::PRESS_UP)
         .center()
         .on_press(|s: &mut State| toggle(s))
         .child(icon("glyph", icons::STASH, 16.0, t.muted));
@@ -223,7 +225,7 @@ fn action_row(t: &Theme, key: &str, glyph: Glyph, label: &str, note: &str, enabl
     if !note.is_empty() {
         r = r.child(el().grow(1.0)).child(text(note.to_string()).font(theme::label()).color(t.muted));
     }
-    r
+    crate::ripple::row(r, key, 8.0, t.text, 0.16)
 }
 
 fn first_line(text: &str) -> String {
@@ -280,6 +282,8 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
             .on_press(move |s: &mut State| take(s, &take_id))
             .child(text(shown).font(theme::body_medium_13()).color(t.text).truncate().min_w(0.0))
             .child(text(meta).font(TextStyle::new(11.0, 400.0).lh(15.0)).color(t.muted).truncate().min_w(0.0));
+        let key = format!("stash-take-{}", entry.id);
+        let take_btn = crate::ripple::row(take_btn, &key, 8.0, t.text, 0.16);
         let drop_id = entry.id.clone();
         let drop_label = format!("Drop stashed \u{201c}{}\u{201d}", awui_view::strings::trim_js(&entry.text).chars().take(40).collect::<String>());
         let drop_btn = el()
@@ -293,6 +297,8 @@ pub fn menu(s: &State, layer: &mut Vec<El>) {
             .center()
             .on_press(move |s: &mut State| drop_entry(s, &drop_id))
             .child(icon("glyph", icons::X, 11.0, t.muted));
+        let key = format!("stash-drop-{}", entry.id);
+        let drop_btn = crate::ripple::on(drop_btn, &key, 7.0, t.text, 0.14);
         m = m.child(
             row()
                 .key(format!("stash-entry-{}", entry.id))

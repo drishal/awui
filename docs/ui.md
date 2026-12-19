@@ -700,8 +700,13 @@ remaining differences, all known:
   leaves; Rune fades it on the same clocks without the blur or the collapse.
 - **Queued row with the stack.** A queued row mounted together with the status stack rides the stack's fade once (CSS
   multiplies the two the same way, but Rune does not run the row's own fade under it).
-- **Ripple strength.** The ripple's clocks match `ripple.ts` (450 ms grow, 220/340 ms hold, 280 ms fade); its peak
-  opacity is Rune's own (0.12 to 0.20 against the web's 0.16/0.26).
+- **Ripple strength.** The ripple's clocks match `ripple.ts` (450 ms grow, 220/340 ms hold, 280 ms ease-out fade). Rune's
+  shared `ripple::on` handles small controls and `ripple::row` handles unscaled rows; a pointer starts ink where it landed,
+  Enter/Space starts it at the measured control centre, and both retire it through the same release tail. Small buttons,
+  chips, pills and segmented choices give to `--pill-press` (Rune `PILL_PRESS`, 0.96); a large tile uses the browser's 0.985
+  (`TILE_PRESS`). Session rows, tabs and menu rows ink without a scale, as the browser's full-width rows do. Neutral
+  controls share the browser's 0.16 wash, primary/danger/round buttons 0.26, and reduced motion suppresses both ink and scale.
+  The `ripple`, `ripple-row` and `ripple-tab-menu` scenes freeze representative ink for review.
 - **Restore notice.** Rune's restore notice settles from 0.98 scale, which has no web counterpart.
 
 Rune's start composer springing into the dock on the first send, and a new tab's card landing from the old dock, are
