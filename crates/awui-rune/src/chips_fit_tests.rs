@@ -88,6 +88,27 @@ fn the_chips_keep_their_words_at_the_phone_width() {
     assert!(send[0] + send[2] <= card[0] + card[2] - 14.0, "send {:?} leaves the card {:?}", send, card);
 }
 
+/// A working chat's Queue pill has fixed content. Its spacer can shrink enough
+/// for that content to push Stop flush with the composer's rounded border.
+/// The fixed-content pill used to push Stop flush with the rounded edge.
+#[test]
+fn the_working_controls_do_not_push_stop_out_of_the_phone_card() {
+    let mut s = chat_state();
+    s.working = true;
+    s.fixture_steer = true;
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "chips", serde_json::json!({
+        "chatId": "chips", "harnessId": "fake", "status": "running", "title": "chips",
+        "items": [], "pending": [], "capabilities": {"supportsAgentSelection": true, "supportsPermissionMode": true, "supportsSteer": true, "supportsFollowUp": true},
+        "config": {"model": LONG_MODEL, "models": [{"key": LONG_MODEL, "provider": "fake", "id": LONG_MODEL, "name": LONG_MODEL, "providerName": "Fake"}], "permissionMode": "default", "permissionModes": [{"id": "default", "label": "Ask first"}]},
+        "workspace": {"id": "ws", "path": "/workspace/demo", "name": "demo"}
+    })));
+    s.draft = rune::TextEdit::new("Continue after the current turn");
+    let mut rt = runtime(s, 390.0, 844.0);
+    settle(&mut rt);
+    let (send, card) = (rect(&rt, "composer-send"), rect(&rt, "composer-card"));
+    assert!(send[0] + send[2] <= card[0] + card[2] - 14.0, "Stop {:?} leaves the working phone card {:?}", send, card);
+}
+
 #[test]
 fn the_chips_keep_their_words_beside_the_terminal_pane() {
     // 1280 px with the sidebar and terminal open: the chat column is ~570 px (tier 3), the width at

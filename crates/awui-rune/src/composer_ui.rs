@@ -1126,7 +1126,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         let mut actions = row().key("composer-actions-narrow").w_full().h(40.0).gap(6.0).center_y();
         if permission { actions = actions.child(permission_pill(s, false)); }
         if s.working {
-            actions = actions.child(running_send_action(s));
+            actions = actions.child(running_send_action(s, true));
             actions = actions.child(send_more(s));
         }
         actions = actions.child(el().grow(1.0).min_w(0.0)).child(send_button(s));
@@ -1144,7 +1144,7 @@ fn composer(s: &State, layer: &mut Vec<El>) -> El {
         }
         if s.working {
             bar = bar.child(el().w(10.0));
-            bar = bar.child(running_send_action(s));
+            bar = bar.child(running_send_action(s, false));
             bar = bar.child(send_more(s));
             bar = bar.child(el().w(8.0));
         } else {
@@ -1495,7 +1495,7 @@ fn permission_pill(s: &State, compact: bool) -> El {
 /// A composer action: outlined by default; optionally interrupted by a capability's disabled state.
 /// The solid primary action: arrow first and the shared 6px gap before its one-line label.
 /// One whole element keeps the entire glyph-and-label area clickable, like the web pill.
-fn running_send_action(s: &State) -> El {
+fn running_send_action(s: &State, narrow: bool) -> El {
     let t = &s.theme;
     let mode = s.effective_followup();
     let label = crate::composer_send::send_label(mode);
@@ -1509,11 +1509,15 @@ fn running_send_action(s: &State) -> El {
         .gap(6.0)
         .radius(8.0)
         .center_y()
+        .min_w(0.0)
+        // Reserve the phone row's Stop, More and gaps. The Queue label truncates
+        // inside its pill rather than turning Stop into an edge-hanging circle.
+        .max_w(if narrow { 126.0 } else { 300.0 })
         .fill(t.accent)
         .hover(t.accent_hover)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.send_mode(mode, tx))
         .child(icon("running-send-arrow", icons::ARROW_UP, 14.0, t.accent_fg))
-        .child(text(label).key("running-send-label").font(theme::label()).color(t.accent_fg))
+        .child(text(label).key("running-send-label").font(theme::label()).color(t.accent_fg).truncate().min_w(0.0))
 }
 
 /// The context figure: a small ring that fills, and its share beside it.
