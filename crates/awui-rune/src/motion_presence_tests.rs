@@ -359,6 +359,32 @@ pub(crate) fn sidebar_menu_audit(rt: &mut Runtime<State>) -> Vec<(String, String
 }
 
 #[test]
+fn send_stop_glyphs_crossfade_at_one_size() {
+    let mut rt = runtime(false);
+    rt.poll = None;
+    rt.settle_all();
+    rt.frame(FRAME);
+    let idle = rt.presented("composer-send").expect("idle send").0;
+    rt.update(|s, _| { s.draft = rune::TextEdit::new("halfdone"); s.working = true; });
+    let start: Vec<Option<Shot>> = shots(&mut rt, "send-arrow", 12);
+    assert!(start.iter().flatten().any(|s| s.opacity > 0.0 && s.opacity < 1.0), "the arrow leaves: {start:?}");
+    let running = rt.presented("composer-send").expect("running box").0;
+    assert_eq!(idle, running);
+    rt.update(|s, _| s.working = false);
+    let stop: Vec<Option<Shot>> = shots(&mut rt, "send-arrow", 12);
+    assert!(stop.iter().flatten().any(|s| s.opacity > 0.0 && s.opacity < 1.0), "square returns: {stop:?}");
+    let done = rt.presented("composer-send").expect("final send").0;
+    assert_eq!(running, done);
+    let mut simple = runtime(true);
+    simple.update(|s, _| { s.draft = rune::TextEdit::new("halfdone"); s.working = true; });
+    simple.frame(FRAME);
+    assert_eq!(simple.presented("send-arrow").map(|(_, o)| o), Some(1.0));
+    simple.update(|s, _| s.working = false);
+    simple.frame(FRAME);
+    assert_eq!(simple.presented("send-arrow").map(|(_, o)| o), Some(1.0));
+}
+
+#[test]
 fn sidebar_menus_pop_and_leave_as_the_web_frame_by_frame() {
     let mut rt = runtime(false);
     let checks = sidebar_menu_audit(&mut rt);

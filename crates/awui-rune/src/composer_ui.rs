@@ -1569,7 +1569,11 @@ pub(super) fn send_button(s: &State) -> El {
             .hover(t.danger.alpha(0.40))
             .border(1.0, t.danger.alpha(0.55))
             .on_press(|st: &mut State| st.stop_run())
-            .child(icon("stop", icons::STOP, 14.0, t.danger));
+            .child(el().key("send-state-glyph")
+                .transition(Transition::scale(0.85).combined(Transition::opacity()))
+                .transition_motion(theme::PRESS_DOWN, theme::LEAVE)
+                .transition_opacity_motion(theme::PRESS_DOWN, theme::LEAVE)
+                .child(icon("stop", icons::STOP, 14.0, t.danger)));
         crate::ripple::on(b, "composer-send", 20.0, t.danger, 0.30)
     } else {
         let value = crate::composer_send::image_only_text(&s.draft.text, &s.composer.refs);
@@ -1591,18 +1595,31 @@ pub(super) fn send_button(s: &State) -> El {
             return btn
                 .fill(t.hover())
                 .hover(t.hover())
-                .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.muted));
+                .child(send_state_glyph(s, true));
         }
         let b = btn
             .fill(t.accent)
             .hover(t.accent_hover)
             .on_press(|s: &mut State, tx: &mut rune::Tx| s.send_mode(crate::composer_send::SendMode::Normal, tx))
-            .child(icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg));
+            .child(send_state_glyph(s, false));
         crate::ripple::on(b, "composer-send", 20.0, t.accent_fg, 0.30)
     }
 }
 
-/// A 22-degree bright arc on the existing button's rim. It rotates, not the glyph or the button:
+/// The send/stop glyph's bounded fixed-place swap. No hit-target or tooltip changes wait on motion.
+fn send_state_glyph(s: &State, busy: bool) -> El {
+    let t = &s.theme;
+    if busy {
+        icon("send-arrow", icons::STOP, 16.0, t.danger)
+    } else {
+        icon("send-arrow", icons::ARROW_UP, 16.0, t.accent_fg)
+    }
+    .transition(Transition::scale(0.85).combined(Transition::opacity()))
+    .transition_motion(theme::PRESS_DOWN, theme::LEAVE)
+    .transition_opacity_motion(theme::PRESS_DOWN, theme::LEAVE)
+}
+
+/// A 22-degree bright arc on the existing button's rim. It rotates, not the glyph or any layout box:
 /// the inset keeps its 1-point stroke within the same circle at every angle.
 fn stop_orbit(s: &State) -> El {
     // LoopSpec::rotation turns Rune icon ink. A Shape on the same node samples the
