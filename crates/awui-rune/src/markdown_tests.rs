@@ -455,3 +455,47 @@ fn matching_mermaid_node_moves_between_layouts_with_a_real_offset() {
     rt.frame(0.4);
     assert_ne!(mid, rect_of(&rt, "n:A"), "the mid-frame centre is not the settled centre");
 }
+
+#[test]
+fn headings_match_web_scale_and_remote_images_show_alt_text_without_broken_glyph() {
+    let md = "# One\n\n## Two\n\n### Three\n\n#### Four\n\nLook: ![architecture diagram](https://example.com/arch.png)\n";
+    let rt = runtime_at(markdown_state(md), (1280.0, 800.0));
+    let elements = rt.elements();
+    let heading = |label: &str| {
+        elements.iter().find(|e| e.text.as_deref() == Some(label)).unwrap_or_else(|| panic!("heading {label} drawn"))
+    };
+    let h1 = heading("One").text_style.as_ref().expect("h1 text style");
+    let h2 = heading("Two").text_style.as_ref().expect("h2 text style");
+    let h3 = heading("Three").text_style.as_ref().expect("h3 text style");
+    let h4 = heading("Four").text_style.as_ref().expect("h4 text style");
+    assert!((h1.size - 14.5 * 1.35).abs() < 0.05 && (h1.weight - 600.0).abs() < 1.0, "h1 {h1:?}");
+    assert!((h2.size - 14.5 * 1.38).abs() < 0.05 && (h2.weight - 700.0).abs() < 1.0, "h2 {h2:?}");
+    assert!((h3.size - 14.5 * 1.07).abs() < 0.05 && (h3.weight - 600.0).abs() < 1.0, "h3 {h3:?}");
+    assert!((h4.size - 14.5).abs() < 0.05 && (h4.weight - 600.0).abs() < 1.0, "h4 {h4:?}");
+    assert_eq!(heading("Four").text_color, Some(rt.state.theme.text), "h4 uses body text colour, not muted");
+    let img = elements.iter().find(|e| e.role == "image" && e.label.as_deref() == Some("architecture diagram")).expect("remote image fallback");
+    assert_eq!(elements.iter().filter(|e| e.parent == Some(elements.iter().position(|x| x.path == img.path).unwrap()) && e.role != "text" && e.text.is_none()).count(), 0, "no broken-image pixel glyph child");
+}
+
+#[test]
+fn tables_render_borderless_zebra_rows_inline_markdown_and_scroll_sideways_when_narrow() {
+    let md = "| Step | Cost | Where | Note |\n| --- | --- | --- | --- |\n| read **two** | `0.02 ms` | every frame | fast path |\n| settle timer | 600 ms | after scroll | [docs](https://example.com) |\n| restore blur | 1 frame | no spring | extra wide column value here |\n";
+    let rt = runtime_at(markdown_state(md), (1280.0, 800.0));
+    let elements = rt.elements();
+    let table = elements.iter().find(|e| e.key.as_deref() == Some("table-0-0-0")).expect("table drawn");
+    assert_eq!(table.radius, 0.0, "table has no rounded card frame");
+    assert!(table.border_color.is_none(), "table has no outer border");
+    let row0 = elements.iter().find(|e| e.key.as_deref() == Some("table-row-0")).expect("first body row");
+    let row1 = elements.iter().find(|e| e.key.as_deref() == Some("table-row-1")).expect("second body row");
+    assert_eq!(row0.fill, rune::Color::TRANSPARENT, "odd 1-indexed body row stays transparent");
+    assert_eq!(row1.fill, rt.state.theme.surface_2, "even 1-indexed body row wears surface_2");
+    assert!(rt.find_by_role("link", "docs").is_ok(), "inline link renders inside table cell");
+    assert!(elements.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("0.02 ms"))), "inline code renders inside table cell");
+
+    let narrow = runtime_at(markdown_state(md), (390.0, 844.0));
+    let narrow_els = narrow.elements();
+    let scroll = narrow_els.iter().find(|e| e.key.as_deref() == Some("table-0-0-0-scroll")).expect("narrow table wraps in horizontal scroll");
+    assert_eq!(scroll.scroll_axes, [true, false], "wide table scrolls sideways at phone width");
+    let cost_row = narrow_els.iter().find(|e| e.key.as_deref() == Some("table-row-0")).expect("first narrow body row");
+    assert!(cost_row.rect[3] <= 42.0, "inline code cell stays on one line instead of wrapping: {:?}", cost_row.rect);
+}

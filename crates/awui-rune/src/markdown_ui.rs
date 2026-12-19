@@ -24,11 +24,13 @@ pub fn transform() -> InputTransform {
     })
 }
 
-/// Configure an assistant Markdown view with the web's safe links and single-tilde prose.
+/// Configure an assistant Markdown view with the web's safe links, single-tilde prose, and
+/// alt-text-only remote images (no broken-image glyph, no zoom cursor, never fetching URLs).
 pub fn configure(markdown: rune_kit::Markdown) -> rune_kit::Markdown {
     markdown
         .dialect(dialect())
         .input_transform(transform())
+        .missing_image(rune_kit::markdown::MissingImage::AltText)
         .link_targets(|url| awui_view::markdown::safe_url(url))
         .on_link_tx(|s: &mut crate::State, url: &str, tx: &mut rune::Tx| {
             if let Err(error) = tx.open_url(url) {
