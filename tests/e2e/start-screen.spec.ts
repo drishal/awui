@@ -485,7 +485,7 @@ test("a share's text and image wait in the start screen's box and go with the fi
   });
   await page.reload();
   await page.evaluate(() => navigator.serviceWorker.controller !== null || new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", () => r(true))));
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==";
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
   const status = await page.evaluate(async (b64) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const form = new FormData();
@@ -507,7 +507,7 @@ test("a share's text and image wait in the start screen's box and go with the fi
 test("an image pasted or dropped on the start screen's box waits there and goes with the first message", async ({ page }) => {
   await signInAndOpen(page);
   await page.keyboard.press("Escape");
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==";
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
   const thumbnails = page.getByRole("list", { name: "Attached images" });
   const attached = thumbnails.getByRole("listitem");
   // As the browser sends a pasted screenshot: a file on the clipboard and no text.
