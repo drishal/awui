@@ -12,5 +12,5 @@ export interface MessageImages {
 export async function prepareImages(chatId: string, text: string, images: ImageAttachment[], models: ModelInfo[], model: string | null): Promise<MessageImages> {
   const files = await Promise.all(images.map((image) => storeImage(chatId, image)));
   if (models.find((entry) => entry.key === model)?.vision === false) images = [];
-  return { text: files.length > 0 ? `${files.map(imageAttachmentLine).join("\n")}\n\n${text}` : text, images };
+  return { text: files.length > 0 ? [text, files.map(imageAttachmentLine).join("\n")].filter(Boolean).join("\n\n") : text, images };
 }
