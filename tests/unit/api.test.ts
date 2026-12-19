@@ -800,7 +800,8 @@ describe("chat lifecycle over HTTP + SSE", () => {
     expect((await agent.post(url).send({ text: "what is this?", images: [image, image] })).status).toBe(202);
     await sse.waitFor(() => t.manager.get(chat.chatId).status === "idle");
     const user = (await agent.get(`/api/chats/${chat.chatId}`)).body.items.find((i: { kind: string }) => i.kind === "user");
-    expect(user).toMatchObject({ text: "what is this?", imageCount: 2 });
+    expect(user).toMatchObject({ text: expect.stringContaining("what is this?"), imageCount: 2 });
+    expect(user.text.match(/Image is saved as/g)).toHaveLength(2);
     sse.close();
   });
 

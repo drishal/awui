@@ -1,11 +1,10 @@
-// Pasted, dropped, or picked images → attachments the server accepts. A
-// supported type under the size cap goes through untouched (the harness resizes
-// it for the model); anything else is redrawn with its longest side at most
-// MAX_SIDE, as PNG, or JPEG when PNG is still too big.
-import { IMAGE_MIME_TYPES, type ImageAttachment, type ImageMimeType, MAX_IMAGE_BYTES } from "../shared/protocol.js";
+// Pasted, dropped, or picked images → attachments the server accepts. A model
+// gets at most 2000 px a side and 4.5 MB of base64; the server separately keeps
+// the original file for the agent's read tool. Redraw to PNG, or JPEG when PNG
+// is still too big. High-quality JPEG passes keep shrinking towards that bound.
+import { IMAGE_MIME_TYPES, type ImageAttachment, type ImageMimeType, MAX_IMAGE_SIDE, MAX_IMAGE_BYTES } from "../shared/protocol.js";
 
-const MAX_SIDE = 2048;
-
+const MAX_INLINE_BYTES = 3_375_000;
 export interface PendingImage extends ImageAttachment {
   /** Local key; crypto.randomUUID is missing on plain-HTTP LAN pages. */
   id: number;
@@ -51,7 +50,7 @@ async function redraw(file: Blob): Promise<Blob> {
   } catch {
     throw new Error("That file is not an image this browser can read");
   }
-  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -59,12 +58,15 @@ async function redraw(file: Blob): Promise<Blob> {
   bitmap.close();
   const encode = (type: string, quality?: number) => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
   const png = await encode("image/png");
-  if (png && png.size <= MAX_IMAGE_BYTES) return png;
-  const jpeg = await encode("image/jpeg", 0.85);
-  if (jpeg && jpeg.size <= MAX_IMAGE_BYTES) return jpeg;
+  if (png && png.size <= MAX_INLINE_BYTES) return png;
+  // The bound is on encoded bytes. Size only shrinks, never grows: a 20 MB
+  // original is already readable as a file, while the inline copy gets smaller.
+  for (const quality of [0.88, 0.76, 0.64, 0.52, 0.4]) {
+    const jpeg = await encode("image/jpeg", quality);
+    if (jpeg && jpeg.size <= MAX_INLINE_BYTES) return jpeg;
+  }
   throw new Error("That image is too large, even after shrinking it");
 }
-
 async function measure(blob: Blob): Promise<{ width: number | null; height: number | null }> {
   try {
     const bitmap = await createImageBitmap(blob);
@@ -76,12 +78,28 @@ async function measure(blob: Blob): Promise<{ width: number | null; height: numb
   }
 }
 
+async function fitsSide(blob: Blob): Promise<boolean> {
+  const size = await measure(blob);
+  return size.width !== null && size.height !== null && Math.max(size.width, size.height) <= MAX_IMAGE_SIDE;
+}
+
+
 export async function prepareImage(file: File): Promise<PendingImage> {
-  const blob = accepted(file.type) && file.size <= MAX_IMAGE_BYTES ? file : await redraw(file);
-  const mimeType = blob.type;
-  if (!accepted(mimeType)) throw new Error("That image type is not supported");
+  if (!accepted(file.type)) throw new Error("That image type is not supported");
+  if (file.size <= MAX_INLINE_BYTES && await fitsSide(file)) return prepared(file);
+  // Every supported type past either bound is redrawn, even when it can be
+  // decoded at its original size. If it exceeds 20 MiB, shrink before storing.
+  const resized = await redraw(file);
+  const [data, size] = await Promise.all([toBase64(resized), measure(resized)]);
+  if (!accepted(resized.type)) throw new Error("That image type is not supported");
+  if (resized.size > MAX_IMAGE_BYTES) throw new Error("That image is larger than the 20 MiB file limit");
+  return { id: nextId++, mimeType: resized.type, data, ...size };
+}
+
+async function prepared(blob: Blob): Promise<PendingImage> {
+  if (!accepted(blob.type)) throw new Error("That image type is not supported");
   const [data, size] = await Promise.all([toBase64(blob), measure(blob)]);
-  return { id: nextId++, mimeType, data, ...size };
+  return { id: nextId++, mimeType: blob.type, data, ...size };
 }
 
 

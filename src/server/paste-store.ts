@@ -1,11 +1,12 @@
-// Pasted composer blobs parked as files under /tmp so a huge paste does not
-// pin the prompt field. One directory per chat; ids are random. Nothing here
-// names a user path to the browser beyond the file the server itself issued.
+// Pasted text and images parked as files under /tmp so a huge paste does not
+// pin the prompt field, and every image has a path the agent can read. One
+// directory per chat; ids are random. The browser may never choose a path.
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, realpath, readdir, stat, writeFile, unlink, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { MAX_PASTE_BYTES, type PasteAttachment } from "../shared/protocol.js";
+import { MAX_IMAGE_BYTES, MAX_PASTE_BYTES, type ImageAttachment, type PasteAttachment } from "../shared/protocol.js";
+import { sniffImage } from "./images.js";
 import { ChatError } from "./chats/chat.js";
 
 const ROOT = path.join(tmpdir(), "awui-pastes");
@@ -43,6 +44,27 @@ export async function resolvePaste(chatId: string, id: string): Promise<PasteAtt
   return { id, path: real, bytes: Buffer.byteLength(text, "utf8"), lines: text.split("\n").length };
 }
 
+const IMAGE_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" } as const;
+
+/** Save a verified raster original and return the path its prompt line names. */
+export async function storeImage(chatId: string, image: ImageAttachment): Promise<string> {
+  if (!/^([0-9a-f-]{36})$/.test(chatId)) throw new ChatError(400, "bad_chat", "Unknown chat");
+  if (sniffImage(image.data) !== image.mimeType) throw new ChatError(400, "bad_image", "An attachment is not the image type it claims to be");
+  const bytes = Buffer.from(image.data, "base64");
+  if (bytes.length > MAX_IMAGE_BYTES) throw new ChatError(413, "image_too_big", "That image is larger than the 20 MiB file limit");
+  const dir = path.join(ROOT, chatId);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const id = randomBytes(9).toString("base64url");
+  const file = path.join(dir, `${id}.${IMAGE_EXTENSIONS[image.mimeType]}`);
+  // Exclusive create: no existing paste, image or link can be overwritten by a retry.
+  await writeFile(file, bytes, { mode: 0o600, flag: "wx" });
+  return file;
+}
+
+/** Where a model reads an image that it may not receive as inline content. */
+export function imageAttachmentLine(file: string): string {
+  return `[Image is saved as ${file}. Read that file with your tools rather than asking me to resend it.]`;
+}
 /** Drop an unsent attachment, never a project file or a path sent to a harness. */
 export async function deletePaste(chatId: string, id: string) {
   if (!/^([0-9a-f-]{36})$/.test(chatId)) throw new ChatError(400, "bad_chat", "Unknown chat");
@@ -63,7 +85,8 @@ export async function cleanupPastes(): Promise<void> {
     if (!dir.isDirectory() || !/^[0-9a-f-]{36}$/.test(dir.name)) continue;
     for (const file of await readdir(path.join(ROOT, dir.name)).catch(() => [])) {
       if (done >= 200) break;
-      if (!ID.test(file.replace(/\.txt$/, "")) || !file.endsWith(".txt")) continue;
+      if (!file.endsWith(".txt") && !/\.(png|jpg|gif|webp)$/.test(file)) continue;
+      if (!ID.test(file.slice(0, file.lastIndexOf(".")))) continue;
       const target = path.join(ROOT, dir.name, file);
       const info = await stat(target).catch(() => null);
       if (!info?.isFile() || info.mtimeMs + PASTE_TTL_MS >= Date.now()) continue;

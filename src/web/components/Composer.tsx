@@ -931,6 +931,7 @@ export function Composer({
   }, []);
   const model = chat.config.models.find((m) => m.key === chat.config.model);
   const blind = images.length > 0 && model?.vision === false;
+  const imageHint = "Sent as a file: this model can't see images";
   const pending = closed ? [] : chat.pending;
   const harnessName = harnesses.find((h) => h.id === chat.harnessId)?.displayName ?? chat.harnessId;
   const stopped = useMemo(() => limitStop(chat.items, chat.status, limits ?? null, harnessName), [chat.items, chat.status, limits, harnessName]);
@@ -1164,7 +1165,7 @@ export function Composer({
           ) : null}
           {imageError || blind ? (
             <p className="composer-note" role="status">
-              {imageError ?? `${model?.name ?? "This model"} does not take image input; switch to a vision model before sending.`}
+              {imageError ?? imageHint}
             </p>
           ) : null}
           {linked ? (
@@ -1330,7 +1331,7 @@ export function Composer({
                       type="button"
                       className="composer-image-open"
                       aria-label={`View image #${i + 1}`}
-                      title={`Image #${i + 1}${size ? ` · ${size}` : ""}`}
+                      title={blind ? imageHint : `Image #${i + 1}${size ? ` · ${size}` : ""}`}
                       ref={(el) => {
                         if (el) thumbs.current.set(i, el);
                         else thumbs.current.delete(i);
@@ -1342,6 +1343,7 @@ export function Composer({
                     <span className="image-label" aria-hidden="true">
                       <strong>#{i + 1}</strong>
                       {size ? <span>{size}</span> : null}
+                      {blind ? <span>{imageHint}</span> : size ? <span>{size}</span> : null}
                     </span>
                     <button
                       type="button"

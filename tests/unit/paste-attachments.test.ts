@@ -8,6 +8,13 @@ import { makeTestApp, signedIn, type TestApp } from "../helpers/app.js";
 
 let t: TestApp;
 import { afterEach } from "vitest";
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  const end = Date.now() + 8_000;
+  while (!predicate()) {
+    if (Date.now() > end) throw new Error("The fake harness did not settle");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 afterEach(async () => {
   await t?.close();
 });
@@ -66,5 +73,44 @@ describe("paste attachments", () => {
     expect(invalid.status).toBe(400);
     const missing = await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "hi", attachments: [{ id: "abcdefgh" }] });
     expect(missing.status).toBe(404);
+  });
+  it("keeps every image as a file, and sends it inline only when the model declares vision", async () => {
+    const { agent, chat } = await setup();
+    const image = { mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" };
+    const session = [...t.fake.sessions.values()].find((entry) => entry.cwd === t.project)!;
+    const content = () => session.messages.filter((entry) => (entry as { role?: string }).role === "user").map((entry) => (entry as { content?: unknown }).content);
+    const paths = () => {
+      const text = JSON.stringify(content());
+      return [...text.matchAll(/Image is saved as (\/tmp\/awui-pastes\/\S+?)\. Read/g)].map((match) => match[1]).filter((file): file is string => file !== undefined);
+    };
+    const inline = () => content().flatMap((body) => Array.isArray(body) ? body.filter((block) => (block as { type?: string }).type === "image") : []);
+
+    expect((await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "inspect", images: [image] })).status).toBe(202);
+    expect(content()).toHaveLength(1);
+    expect(inline()).toHaveLength(1);
+    const first = paths()[0]!;
+    expect(first).toMatch(/\.png$/);
+    expect(readFileSync(first).toString("base64")).toBe(image.data);
+    await waitUntil(() => t.manager.get(chat.chatId).status === "idle");
+
+    expect((await agent.patch(`/api/chats/${chat.chatId}/config`).send({ model: "zeta/glm-5.3-flash" })).status).toBe(200);
+    expect((await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "inspect without vision", images: [image] })).status).toBe(202);
+    expect(inline(), "the second send adds no inline image").toHaveLength(1);
+    expect(content()[1], "the path-only prompt is plain text").toBe(String(content()[1]));
+    const second = paths()[1]!;
+    expect(second).not.toBe(first);
+    expect(readFileSync(second).toString("base64")).toBe(image.data);
+    await waitUntil(() => t.manager.get(chat.chatId).status === "idle");
+
+    expect((await agent.patch(`/api/chats/${chat.chatId}/config`).send({ model: "acme/gpt-5.5-mini" })).status).toBe(200);
+    expect((await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "unknown vision", images: [image] })).status).toBe(202);
+    expect(inline(), "unknown vision keeps inline input").toHaveLength(2);
+  });
+
+  it("refuses an image whose claimed type is not its magic bytes", async () => {
+    const { agent, chat } = await setup();
+    const answer = await agent.post(`/api/chats/${chat.chatId}/messages`).send({ text: "not a picture", images: [{ mimeType: "image/png", data: Buffer.from("<svg/>").toString("base64") }] });
+    expect(answer.status).toBe(400);
+    expect(answer.body.error).toContain("not the image type");
   });
 });
