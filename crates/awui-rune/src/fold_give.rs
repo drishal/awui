@@ -60,6 +60,20 @@ pub(crate) fn open_height(t: f64, h: f32) -> f32 {
 
 /// A shutting body's height `t` seconds in, from `from` tall.
 pub(crate) fn shut_height(t: f64, from: f32) -> f32 {
+    shut_height_key(t, from, "")
+}
+
+/// Only the transient approval takes this 120 ms close; ordinary folds retain their measured shut.
+pub(crate) fn quick_close(key: &str) -> bool { key == "questions" }
+#[cfg(test)]
+pub(crate) fn quick_shut_height(t: f64, from: f32) -> f32 {
+    (from * (1.0 - CSS_EASE_OUT.eval(((t / 0.12) as f32).clamp(0.0, 1.0)))).max(0.0)
+}
+
+fn shut_height_key(t: f64, from: f32, key: &str) -> f32 {
+    if quick_close(key) {
+        return (from * (1.0 - CSS_EASE_OUT.eval(((t / 0.12) as f32).clamp(0.0, 1.0)))).max(0.0);
+    }
     let p = CSS_EASE_OUT.eval(((t / SHUT) as f32).clamp(0.0, 1.0));
     let give = (from * GIVE_SHARE).round().min(GIVE_MAX);
     if p <= 0.72 {
@@ -167,10 +181,11 @@ pub(crate) fn tick(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // Both ways run the chevron's whole turn (0.38 s), past a shut body's 330 ms. The first frame past
     // it still draws, at the curves' ends, so the fold lands on its layout and nothing glides after.
     let mut leaving = false;
-    s.gives.driving.retain(|_, d| {
+    s.gives.driving.retain(|key, d| {
         let was = d.at;
         d.at = (clock - d.start).max(0.0);
-        leaving |= !d.opening && was < MOUNTED && d.at >= MOUNTED;
+        let mounted = if !d.opening && quick_close(key) { 0.12 } else { MOUNTED };
+        leaving |= !d.opening && was < mounted && d.at >= mounted;
         was < OPEN
     });
     if leaving {
@@ -227,7 +242,7 @@ pub(crate) fn height(s: &State, key: &str) -> Option<f32> {
         let h = rune::memo::layout_with(&unfurl_key(key), |r| r[3]).or_else(|| s.gives.heights.get(key).copied()).unwrap_or(0.0);
         open_height(d.at, h)
     } else {
-        shut_height(d.at, d.from)
+        shut_height_key(d.at, d.from, key)
     })
 }
 
@@ -267,7 +282,7 @@ pub(crate) fn driving(s: &State, key: &str) -> bool {
 
 /// A shutting body's contents' ride this frame.
 pub(crate) fn ride(s: &State, key: &str) -> Option<f32> {
-    s.gives.driving.get(key).filter(|d| !d.opening).map(|d| ride_at(d.at))
+    s.gives.driving.get(key).filter(|d| !d.opening && !quick_close(key)).map(|d| ride_at(d.at))
 }
 
 /// A filling body's soft edge this frame, as the share of its `height` the fade covers.

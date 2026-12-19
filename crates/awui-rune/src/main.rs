@@ -6771,6 +6771,8 @@ fn main() {
             // The panel with something to say: agents, a request, and enough prompts for the chapters card.
             ("floating-evidence", |s| scene_evidence_context(s)),
             ("context-panel", |s| scene_context_panel(s, false)),
+            ("approval-summary-pill", |s| { s.load_fixture("ask"); s.ctx_open = true; s.ctx_cards.insert("questions".into(), false); }),
+            ("approval-summary-details", |s| { s.load_fixture("ask"); s.ctx_open = true; s.ctx_cards.insert("questions".into(), true); }),
             ("context-panel-light", |s| scene_context_panel(s, true)),
             ("context-rail", |s| { scene_context_panel(s, false); s.ctx_open = false; }),
             ("context-float-work", |s| { scene_context_panel(s, false); s.open_terminal(); s.ctx_open = true; }),

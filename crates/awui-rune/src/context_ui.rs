@@ -56,9 +56,11 @@ fn context_card_open(s: &State, id: &str) -> bool {
 }
 
 /// Flip one card and save the whole map, as the web's `toggle` saves `context.folds` whole.
-pub(crate) fn toggle_context_card(s: &mut State, id: &str) {
+pub(crate) fn toggle_context_card(s: &mut State, id: &str, tx: &mut rune::Tx) {
     init_context_cards(s);
     let next = !context_card_open(s, id);
+    // Only a pressed approval summary uses the measured fold. Other groups retain their spring.
+    if id == "questions" { crate::fold_give::start(s, &fold_key(id), next, tx); }
     s.ctx_cards.insert(id.to_string(), next);
     let saved: serde_json::Map<String, serde_json::Value> = s.ctx_cards.iter().map(|(known, open)| (known.clone(), serde_json::Value::Bool(*open))).collect();
     s.prefs.set_value("context.folds", serde_json::Value::Object(saved));
@@ -66,8 +68,20 @@ pub(crate) fn toggle_context_card(s: &mut State, id: &str) {
 
 /// Open one card when it is folded (the rail buttons' unfold, as the web's `if (!open[id]) toggle(id)`).
 fn unfold_context_card(s: &mut State, id: &str) {
-    if !context_card_open(s, id) { toggle_context_card(s, id); }
+    if !context_card_open(s, id) {
+        init_context_cards(s);
+        s.ctx_cards.insert(id.to_string(), true);
+        save_folds(s);
+    }
 }
+
+fn save_folds(s: &mut State) {
+    let saved: serde_json::Map<String, serde_json::Value> = s.ctx_cards.iter().map(|(known, open)| (known.clone(), serde_json::Value::Bool(*open))).collect();
+    s.prefs.set_value("context.folds", serde_json::Value::Object(saved));
+}
+
+/// A saved fold and its measured driver share the one section identity.
+fn fold_key(id: &str) -> &str { id }
 
 /// Whether each section exists and holds live work, in the web's hasLive terms: a running or
 /// queued agent, task or job, a waiting side chat or question; chapters and races never
@@ -484,11 +498,11 @@ fn computer_card(s: &State) -> Option<El> {
 }
 
 /// A card: the face, the hairline, a 12 px radius clipped; its head, and the rows when it is open.
-/// `fold_id` is the web's section id its fold is stored under (the usage card folds as `memory`).
-fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, attention: Option<Color>, rows: El) -> El {
+fn context_head(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, attention: Option<Color>) -> El {
     let t = &s.theme;
     let open = context_card_open(s, fold_id);
     let key = fold_id.to_string();
+    let button = key.clone();
     let mut head = row()
         .key(format!("ctx-{id}-head"))
         .w_full()
@@ -502,7 +516,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         .expanded(open)
         .focusable(true)
         .hover(t.hover())
-        .on_press(move |s: &mut State| toggle_context_card(s, &key))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| toggle_context_card(s, &button, tx))
         .child(text(label.to_string()).font(theme::heading()).color(t.text_2).truncate().grow(1.0).min_w(0.0));
     if let Some(ink) = attention {
         // A dot, not a coloured heading: the card is asking for you, and its rows say why. A 2 px halo of the same ink.
@@ -515,10 +529,30 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         el()
             .key(format!("ctx-{id}-chev"))
             .size(14.0, 14.0)
-            .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-            .rotate_motion(theme::FOLD_TURN)
+            .rotate(crate::fold_give::angle(-std::f32::consts::FRAC_PI_2, 0.0, crate::fold_give::turn(s, &key).unwrap_or(if open { 1.0 } else { 0.0 })))
+            .rotate_motion(if crate::fold_give::driving(s, &key) { rune::Anim::INSTANT } else { theme::FOLD_TURN })
             .child(icon("g", icons::CHEVRON_DOWN, 14.0, t.muted)),
     );
+    head
+}
+
+/// `fold_id` is the web's section id its fold is stored under (the usage card folds as `memory`).
+fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, attention: Option<Color>, rows: El) -> El {
+    let t = &s.theme;
+    let open = context_card_open(s, fold_id);
+    if fold_id == "questions" {
+        let key = fold_id;
+        let measured = crate::fold_give::height(s, &key).unwrap_or(if open { f32::NAN } else { 0.0 });
+        let mut body = col().key(format!("ctx-questions-body")).w_full().clip_rounded(12.0).h(measured).fold_glide(crate::fold_give::spring(s, open));
+        if open || crate::fold_give::shutting(s, &key) {
+            let inner = col().key(crate::fold_give::unfurl_key(&key)).w_full().child(hairline(t)).child(rows)
+                .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+                .transition_motion(rune::Spring::NONE, theme::LEAVE).transition_opacity_motion(rune::Spring::NONE, theme::LEAVE);
+            body = body.child(crate::fold_give::measured(inner, &key));
+        }
+        return col().key(format!("ctx-{id}")).w_full().radius(12.0).clip_rounded(12.0).fill(face(t)).border(1.0, t.hairline()).growth(GrowthSpec::default())
+            .child(context_head(s, id, fold_id, label, count, attention)).child(body);
+    }
     let card = col()
         .key(format!("ctx-{id}"))
         .w_full()
@@ -527,7 +561,7 @@ fn card(s: &State, id: &str, fold_id: &str, label: &str, count: Option<usize>, a
         .fill(face(t))
         .border(1.0, t.hairline())
         .growth(GrowthSpec::default())
-        .child(head);
+        .child(context_head(s, id, fold_id, label, count, attention));
     // The fold body stays mounted while shut at zero height (chat_ui's `fold_body`, so
     // both folds glide the same way): opening grows it on the spring, closing glides
     // back down on the shut curve with the contents retained and clipped by the card,
@@ -854,7 +888,11 @@ fn questions_card(s: &State, count: usize, sheet: bool) -> El {
                 .child(text("Jump to the request").font(TextStyle::new(12.0, 400.0).lh(16.0)).color(t.warn))
                 .child(icon("go", icons::CHEVRON_RIGHT, 12.0, t.warn)),
         );
-    card(s, "questions", "questions", "Questions and permissions", Some(count), Some(t.warn), body)
+    let summary = s.requests.first().map_or_else(|| "Questions and permissions".to_string(), |request| {
+        let title = request.title.lines().next().unwrap_or("request").trim();
+        format!("Approval: {}", if title.is_empty() { "request" } else { title })
+    });
+    card(s, "questions", "questions", &summary, Some(count), Some(t.warn), body)
 }
 
 /// The panel with nothing running says so once, in words, in a card of its own.

@@ -41,10 +41,8 @@ fn agent_record(status: &str) -> String {
 fn panel(mut s: State) -> Runtime<State> {
     s.ctx_open = true;
     let mut rt = Runtime::new(s, crate::view, (1280.0, 1000.0), rune::Env::new(true, 1.0));
-    rt.frame(0.0);
-    rt.frame(0.0);
-    rt.frame(0.0);
-    rt
+    for _ in 0..3 { rt.frame(0.0); }
+    crate::fold_give::stepped(rt)
 }
 
 fn state_with(record: &str) -> State {
@@ -85,7 +83,7 @@ fn phone_context_is_a_bottom_sheet_and_pinned_context_keeps_the_full_frame() {
     assert_eq!(active.rect[0], head_box.rect[0] + 12.0, "the web frame's outer border centres the header's own 12px inset");
     let head = by_key(&floating_elements, "ctx-questions-head");
     assert_eq!(head.rect[3], 30.0, "web has one 13px heading line with 6px padding and a 1px rule: {:?}", head.rect);
-    let title = floating_elements.iter().find(|e| e.text.as_deref() == Some("Questions and permissions")).unwrap_or_else(|| panic!("missing Questions heading: {:?}", rt.state.ctx_open));
+    let title = floating_elements.iter().find(|e| e.text.as_deref() == Some("Approval: Allow tool: read")).expect("the compact request summary");
     assert!(title.rect[2] > 164.0, "no fixed title width cap forces a second line: {:?}", title.rect);
     assert!((title.rect[3] - 19.5).abs() < 0.01, "one Rune title uses web's measured line box: {:?}", title.rect);
     assert!(title.rect[0] >= head.rect[0] + 8.0, "the heading keeps the card inset");
@@ -186,6 +184,70 @@ fn the_lineage_row_and_run_rows_share_the_cards_left_edge() {
     // Open parent on a record with no server is a safe no-op, never a fabricated chat.
     rt.click("agent-lineage");
     rt.frame(0.0);
+}
+
+#[test]
+fn the_approval_summary_opens_on_the_web_spring_and_closes_in_120ms() {
+    let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json"));
+    let mut state = state_with(record);
+    state.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "ask-motion", serde_json::from_str(record).unwrap()));
+    state.prefs.set_value("context.folds", serde_json::json!({"questions": false}));
+    let mut rt = panel(state);
+    rt.update(|s, _| crate::context_ui::sync_autopen(s));
+    rt.frame(0.0);
+    assert!(
+        by_key(&rt.elements(), "ctx-questions-head").label.as_deref().unwrap_or("").starts_with("Approval: Allow tool: read"),
+        "the actual pending request names the compact card"
+    );
+    assert_eq!(by_key(&rt.elements(), "ctx-questions-head").rect[3], 30.0);
+    super::motion_fold_tests::press(&mut rt, "ctx-questions");
+    let mut open = Vec::new();
+    for _ in 0..50 {
+        rt.frame(super::motion_fold_tests::FRAME);
+        open.push(rt.presented("ctx-questions-body").map_or(0.0, |(r, _)| r[3]));
+    }
+    let height = crate::fold_give::unfurl_key("questions");
+    let height = rt.presented(&height).unwrap().0[3];
+    assert!(height > 30.0, "the request details open: {open:?}");
+    for (i, frame) in open.iter().enumerate() {
+        let expected = super::motion_fold_tests::web_open(i as f64 * super::motion_fold_tests::FRAME, height);
+        assert!((frame - expected).abs() < 0.65, "open frame {i}: Rune {frame}, web {expected}");
+    }
+    let main = rt.presented("req-fake-ask-1").expect("the stable chat approval card").0;
+    let from = rt.presented("ctx-questions-body").expect("the expanded request summary").0[3];
+    super::motion_fold_tests::press(&mut rt, "ctx-questions");
+    let mut close = Vec::new();
+    for _ in 0..18 {
+        rt.frame(super::motion_fold_tests::FRAME);
+        close.push(rt.presented("ctx-questions-body").map_or(0.0, |(r, _)| r[3]));
+    }
+    for (i, got) in close.iter().enumerate() {
+        let expected = crate::fold_give::quick_shut_height(i as f64 * super::motion_fold_tests::FRAME, from);
+        assert!((got - expected).abs() < 0.65, "close frame {i}: Rune {got}, web {expected}");
+    }
+    assert!(close.last().unwrap().abs() < 0.5, "the close is quick: {close:?}");
+    assert_eq!(rt.presented("req-fake-ask-1").unwrap().0, main, "the main approval card never moves");
+    assert!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Approval: Allow tool: read")).all(|e| !e.text_cut));
+}
+
+#[test]
+fn reduced_motion_lands_the_approval_details_at_once() {
+    let record = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/ask.json"));
+    let mut s = state_with(record);
+    s.session = Some(crate::session::Session::recorded("http://127.0.0.1:1", "ask-motion", serde_json::from_str(record).unwrap()));
+    s.reduced = true;
+    s.prefs.set_value("context.folds", serde_json::json!({"questions": false}));
+    let mut rt = panel(s);
+    rt.update(|s, _| crate::context_ui::sync_autopen(s));
+    rt.frame(0.0);
+    rt.set_system_reduced_motion(true);
+    rt.click("ctx-questions-head");
+    rt.frame(super::motion_fold_tests::FRAME);
+    assert!(rt.presented("ctx-questions-body").unwrap().0[3] > 30.0);
+    assert!(!rt.state.gives.active());
+    rt.click("ctx-questions-head");
+    rt.frame(super::motion_fold_tests::FRAME);
+    assert!(rt.presented("ctx-questions-body").map_or(0.0, |(r, _)| r[3]).abs() < 0.5);
 }
 
 #[test]
