@@ -368,8 +368,22 @@ pub fn panel_at(s: &State, window_width: f32, sheet: bool) -> El {
         .fill(Color::TRANSPARENT)
         .child(if sheet {
             // Web Dialog's quiet 36×4 drag handle sits above the phone sheet's header and Close button.
-            row().key("context-sheet-grip").w_full().h(12.0).center_y().on_drag(|s: &mut State, d: &mut rune::Drag, _tx: &mut rune::Tx| {
-                if matches!(d.phase, rune::Phase::Up) && d.touch() && dy_close(d.dy) { s.open_context(); }
+            row().key("context-sheet-grip").w_full().h(12.0).center_y().on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
+                if !d.touch() { return; }
+                match d.phase {
+                    rune::Phase::Down => s.ctx_motion.start(d.time()),
+                    rune::Phase::Move => s.ctx_motion.sample_sheet(d.time(), d.dy),
+                    rune::Phase::Up => {
+                        if !d.cancelled() { s.ctx_motion.sample_sheet(d.time(), d.dy); }
+                        let y = s.ctx_motion.position();
+                        let v = s.ctx_motion.release(d.time(), d.cancelled(), s.reduced_motion());
+                        if !d.cancelled() && (y > 90.0 || (y > 0.0 && v > 400.0)) {
+                            s.ctx_motion = Default::default();
+                            s.open_context();
+                        }
+                        tx.animated();
+                    }
+                }
             }).child(el().grow(1.0)).child(el().key("context-sheet-handle").size(36.0, 4.0).radius(2.0).fill(t.faint())).child(el().grow(1.0))
         } else { el() })
         .child(head).child(scroller);
@@ -397,7 +411,6 @@ pub(crate) fn dock(s: &State, window_width: f32) -> El {
         .child(panel_at(s, window_width, false).offset(12.0, 12.0))
 }
 
-pub(crate) fn dy_close(dy: f32) -> bool { dy >= 90.0 }
 
 /// The phone's sheet takes the window; an ordinary desktop portrait keeps its 320px float.
 #[cfg(test)]
@@ -417,7 +430,7 @@ pub fn sheet(s: &State, width: f32) -> El {
         .fill(Color::p3(0.0, 0.0, 0.0).alpha(0.45))
         .on_press(|s: &mut State| s.open_context())
         // Match the web phone's content-height, bottom-anchored 14px sheet, not a full-window dialog.
-        .child(panel_at(s, width, true).absolute(0.0, (rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0) - height).max(0.0)).on_press(|_s: &mut State| {}))
+        .child(panel_at(s, width, true).offset(0.0, s.ctx_motion.position()).offset_motion(rune::Anim::INSTANT).absolute(0.0, (rune::memo::layout_with("root", |r| r[3]).unwrap_or(844.0) - height).max(0.0)).on_press(|_s: &mut State| {}))
 }
 
 #[cfg(test)]

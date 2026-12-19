@@ -218,6 +218,7 @@ mod render_ui;
 mod pinned_page_ui;
 mod clocks;
 mod completion;
+mod gesture_motion;
 mod indicator;
 mod image_store;
 #[cfg(test)]
@@ -600,6 +601,7 @@ struct State {
     /// The spike panel on the right (F9): every spike-only demo lives there, closed by default.
     spike_open: bool,
     /// The Active work card, opened only explicitly (`context_ui`).
+    ctx_motion: gesture_motion::Motion,
     ctx_open: bool,
     /// An opt-in full-height dock. Work keeps its live frame and suspends this pin while it is open.
     ctx_pinned: bool,
@@ -1021,6 +1023,7 @@ impl State {
             card_open: false,
             tool_open: false,
             spike_open: SPIKE_OPEN.load(Ordering::Relaxed),
+            ctx_motion: Default::default(),
             ctx_open: false,
             ctx_pinned: false,
             ctx_peek: false,
@@ -4259,6 +4262,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // Notices: a card whose time is up leaves; the loop wakes at the next deadline.
     // Remote banners: timed arrival/exit asks for the next frame; link changes must redraw in this pass.
     if s.remote.chat.is_some() { tx.wake_after(Duration::from_millis(250)); }
+    let reduced = s.reduced_motion();
+    if s.ctx_motion.tick(dt, reduced) | s.toasts.motion.tick(dt, reduced) {
+        changed = true;
+        tx.animated();
+    }
     changed |= s.toasts.sweep(t);
     if let Some(d) = s.toasts.next_deadline() {
         tx.wake_after(Duration::from_secs_f64((d - t).max(0.016)));

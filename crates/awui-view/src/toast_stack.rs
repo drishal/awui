@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 /// How many cards are drawn; the rest are only counted ("+2").
 pub const MAX_VISIBLE: usize = 3;
 /// How far sideways a notice card must travel (px) for letting go to dismiss it (`gestures.ts`).
-pub const TOAST_SWIPE_PX: f64 = 64.0;
+pub const TOAST_SWIPE_PX: f64 = 90.0;
 
 /// What letting go of a notice card does (`gestures.ts`'s `toastSwipe`): a long enough, mostly
 /// sideways swipe dismisses it; anything else springs back.
 pub fn toast_swipe(dx: f64, dy: f64) -> bool {
-    dx.abs() >= TOAST_SWIPE_PX && dx.abs() > dy.abs()
+    dx.abs() > TOAST_SWIPE_PX && dx.abs() > dy.abs()
 }
 /// How long a dismissed card sinks before it is gone (matches styles/toasts.css).
 pub const LEAVE_MS: f64 = 180.0;
@@ -239,8 +239,8 @@ mod tests {
 
     #[test]
     fn a_swipe_must_be_long_and_mostly_sideways() {
-        assert!(toast_swipe(64.0, 0.0));
-        assert!(toast_swipe(-90.0, 20.0));
+        assert!(toast_swipe(91.0, 0.0));
+        assert!(!toast_swipe(-90.0, 20.0));
         assert!(!toast_swipe(63.0, 0.0), "short of the threshold springs back");
         assert!(!toast_swipe(64.0, 64.0), "as much down as across is a scroll, not a swipe");
         assert!(!toast_swipe(10.0, 90.0));
