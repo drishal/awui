@@ -625,6 +625,11 @@ struct State {
     /// Which of the dock's rows beside the composer card it last laid out (`composer_ui::dock_rows`, hashed): a row
     /// coming or going is no resize of the card's, so the dock lands at once instead of gliding.
     dock_rows_seen: u64,
+    /// Last laid-out dock height and whether the next height target leaves fast (no spring).
+    dock_height_seen: f32,
+    /// Draft length from the last view: text getting shorter selects the quick height exit on the next change.
+    draft_text_seen: usize,
+    dock_shrink_seen: bool,
     /// The pointer is over the open stack's chevron: the web keeps it out of sight until its own hover.
     chip_hover: bool,
     /// The pointer is over the transcript's stage: the jump button waits out of sight on a desk until then.
@@ -1037,6 +1042,9 @@ impl State {
             shortcuts_query: TextEdit::new(""),
             stack_hidden: false,
             dock_rows_seen: 0,
+            dock_height_seen: 0.0,
+            draft_text_seen: 0,
+            dock_shrink_seen: false,
             chip_hover: false,
             stage_hover: false,
             work: awui_view::work::WorkView::default(),
@@ -3430,6 +3438,11 @@ fn open_beside(s: &mut State) {
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    // The web compares draft text identity rather than observing its own height animation: when text gets shorter,
+    // the next measured dock/card change takes the quick exit, not an arrival spring.
+    if s.draft.text.len() < s.draft_text_seen { s.dock_shrink_seen = true; }
+    else if s.draft.text.len() > s.draft_text_seen { s.dock_shrink_seen = false; }
+    s.draft_text_seen = s.draft.text.len();
     // The web saves the draft on every change, so a quit needs no capture to keep it.
     crate::composer_ui::save_draft_now(s);
     crate::context_ui::sync_autopen(s);

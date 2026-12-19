@@ -442,6 +442,67 @@ pub(crate) fn chip_audit(rt: &mut Runtime<State>) -> Vec<(String, String, f32)> 
     out
 }
 
+/// A single extra draft line moves only the card's top on the web spring, keeping its bottom fixed. Removing
+/// that line is the quick, unsprung exit instead. Simple motion shows both final heights in their first frame.
+#[test]
+fn composer_draft_height_stays_bottom_anchored_and_shrinks_without_a_spring() {
+    let mut rt = runtime(false);
+    rt.poll = None;
+    rt.settle_all();
+    rt.frame(FRAME);
+    settle(&mut rt);
+    let idle = rt.presented("composer-card").expect("the composer stands").0;
+    rt.update(|s, _| s.draft.replace_text("first line\nsecond line"));
+    let grown: Vec<Option<[f32; 4]>> = (0..12).map(|_| { rt.frame(FRAME); rt.presented("composer-card").map(|(rect, _)| rect) }).collect();
+    settle(&mut rt);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    let tall = rt.presented("composer-card").expect("the taller composer stands").0;
+    assert!(tall[3] > idle[3], "a new line grows the card");
+    let start = grown[0].expect("an initial growth frame");
+    assert_ne!(tall[1], start[1], "a new draft line moves the top edge");
+    assert!(start[1] > tall[1], "top starts below the resting one and grows upwards: initial={idle:?} start={start:?} final={tall:?}");
+    let topcurve: Vec<Option<Shot>> = grown.iter().map(|rect| to_shot(*rect, |r| ((r[3] - idle[3]) / (tall[3] - idle[3])) * 100.0)).collect();
+    let _ = start;
+    assert_eq!(grown.len(), topcurve.len());
+    fn to_shot(rect: Option<[f32; 4]>, pick: impl Fn([f32; 4]) -> f32) -> Option<Shot> { rect.map(|r| Shot { y: pick(r), x: r[0], w: r[2], opacity: 1.0 }) }
+    let bottoms: Vec<Option<Shot>> = grown.iter().map(|rect| to_shot(*rect, |r| r[1] + r[3])).collect();
+    let top = table("draft growth: top travel", &topcurve, |t| spring(t) * 100.0, |s| s.y);
+    let bottom = table("draft growth: bottom - rest", &bottoms, |_| idle[1] + idle[3], |s| s.y);
+    assert!(top.1 < 0.05, "{}\n{}", top.0, bottom.0);
+    assert!(bottom.1 < 0.05, "{}\n{}", top.0, bottom.0);
+
+    let mut rt = runtime(false);
+    rt.update(|s, _| s.draft.replace_text("first line\nsecond line"));
+    rt.settle_all();
+    rt.frame(FRAME);
+    settle(&mut rt);
+    let settled_height = rt.presented("composer-card").expect("settled before deleting a draft line").0[3];
+    rt.update(|s, _| s.draft.replace_text("first line"));
+    let start_h = settled_height;
+    rt.frame(0.0);
+    let shrinking: Vec<Option<[f32; 4]>> = (0..20).map(|_| { rt.frame(FRAME); rt.presented("composer-card").map(|(rect, _)| rect) }).collect();
+    let last = shrinking.last().and_then(|shot| shot.map(|r| r[3])).unwrap_or(0.0);
+    assert!(last < start_h, "draft removal shrinks the composer: {shrinking:?}");
+    assert!(shrinking.iter().flatten().all(|r| r[1] + r[3] >= idle[1] + idle[3] - 0.05), "bottom stays fixed while shrinking: {shrinking:?}");
+    assert!(shrinking.iter().flatten().all(|r| r[3] <= start_h), "shrinking never springs past the original height: {shrinking:?}");
+    assert!(shrinking.iter().flatten().any(|r| r[3] < start_h && r[3] > last), "quick leave has intermediate frames: {shrinking:?}");
+
+    let mut simple = runtime(true);
+    simple.settle_all();
+    simple.frame(FRAME);
+    let before = simple.presented("composer-card").expect("the simple composer stands").0;
+    simple.update(|s, _| s.draft.replace_text("first line\nsecond line"));
+    simple.frame(FRAME);
+    let after = simple.presented("composer-card").expect("the simple grown composer stands").0;
+    assert!(after[3] > before[3]);
+    assert!((after[1] + after[3] - before[1] - before[3]).abs() < 0.01);
+    simple.update(|s, _| s.draft.replace_text("first line"));
+    simple.frame(FRAME);
+    let shrunk = simple.presented("composer-card").expect("the simple shrunk composer stands").0;
+    assert!((shrunk[3] - before[3]).abs() < 0.01);
+}
+
 #[test]
 fn composer_chips_settle_in_as_the_web_frame_by_frame() {
     let mut rt = runtime(false);
