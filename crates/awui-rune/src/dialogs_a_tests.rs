@@ -913,3 +913,27 @@ fn snooze_until_matches_web_geometry() {
     assert!((cancel.rect[1] - (hint.rect[1] + hint.rect[3]) - 24.0).abs() <= 2.0, "hint-to-actions gap {} vs web 24", cancel.rect[1] - (hint.rect[1] + hint.rect[3]));
 }
 
+/// Rename chat uses the shared web dialog shell: 480px wide, 18px inset, Close button, bordered
+/// Cancel and "Save" primary button at 34px height, "Chat name" field label, and role=dialog.
+#[test]
+fn rename_dialog_matches_web_shell_and_buttons() {
+    let mut s = dialog_base();
+    crate::rename_ui::open(&mut s);
+    let mut rt = runtime_at(s, 1280.0, 800.0);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let scrim = by_key(&rt, "rename-scrim");
+    let room = by_key(&rt, "rename-room");
+    let close = by_key(&rt, "rename-close");
+    let input = by_key(&rt, "rename-input");
+    let cancel = by_key(&rt, "rename-cancel");
+    let go = by_key(&rt, "rename-go");
+    assert_eq!(scrim.role, "dialog", "role dialog");
+    assert_eq!(scrim.label.as_deref(), Some("Rename chat"));
+    assert!((room.rect[2] - 480.0).abs() <= 1.0, "width {} vs web 480", room.rect[2]);
+    assert!((room.rect[3] - 161.0).abs() <= 4.0, "height {} vs web 161", room.rect[3]);
+    assert!((close.rect[2] - 34.0).abs() <= 1.0, "close size {} vs web 34", close.rect[2]);
+    assert!((input.rect[3] - 35.0).abs() <= 1.0, "input height {} vs web 35", input.rect[3]);
+    assert!((cancel.rect[3] - 34.0).abs() <= 1.0, "cancel height {} vs web 34", cancel.rect[3]);
+    assert!((go.rect[3] - 34.0).abs() <= 1.0, "save height {} vs web 34", go.rect[3]);
+    assert_eq!(go.label.as_deref(), Some("Save"), "primary button matches web Save");
+}
