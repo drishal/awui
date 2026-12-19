@@ -731,16 +731,17 @@ function SessionRow({
             <button
               key={a.label}
               type="button"
-              // The action's accessible name stays stable while its held-drag hint adds the release words.
-              aria-label={a === swipeActions[0] ? a.label : undefined}
+              // The 37px action has no room for more words: the accent and the full glyph say "ready", and the
+              // description says what letting go does.
               data-ready={a === swipeActions[0] && swipe.dragging && swipe.full ? "true" : undefined}
+              aria-description={a === swipeActions[0] && swipe.dragging && swipe.full ? `Release to ${a.label}` : undefined}
               onClick={() => {
                 swipe.close();
                 onMark(a.change);
               }}
             >
               {a.icon}
-              <span>{a === swipeActions[0] && swipe.dragging && swipe.full ? `Release to ${a.label}` : a.label}</span>
+              <span>{a.label}</span>
             </button>
           ))}
         </div>

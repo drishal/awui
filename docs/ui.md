@@ -111,7 +111,7 @@ position. Reduced motion skips the return. A redirected selection glide carries 
 position and speed into the new move.
 
 On a phone session row, the first non-destructive swipe action gains opacity and scale with drag distance. At
-70% of the row width its label says “Release to Pin”; below that threshold release only opens or closes the
+70% of the row width it turns accent and semibold (its description reads “Release to Pin”); below that threshold release only opens or closes the
 actions. Simple Motion and reduced motion draw the icon fully from the start. Readiness follows the held pointer
 with no animation loop; Rune has no session-row swipe counterpart.
 
