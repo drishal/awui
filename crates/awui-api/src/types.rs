@@ -729,6 +729,9 @@ impl<'de> Deserialize<'de> for ChatItem {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct QueueState {
+    /// Live occurrence IDs in steering, then follow-up order. Absent on older servers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
     pub steering: Vec<String>,
     pub follow_up: Vec<String>,
 }

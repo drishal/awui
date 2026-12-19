@@ -589,6 +589,8 @@ struct State {
     /// A scene's one-shot scroll into view in another container (the transcript's picture row, for a
     /// still that must show what the composer's stick-to-end would otherwise leave above the fold).
     scene_into: Option<(String, String)>,
+    scene_config: Option<fn(&mut State, serde_json::Value)>,
+    scene_delivery: Option<f64>,
     /// The synthetic stream's clock: which answer is filling, and when the next turn may start.
     player: feed::Player,
     /// The tool card's body is open.
@@ -842,6 +844,7 @@ struct State {
     rail_peek: Option<feed::RowState>,
     /// The effort and permission popovers, each anchored to its chip (one open at a time).
     effort_open: bool,
+    effort_origin: Option<String>,
     perm_open: bool,
     permission: String,
     model: String,
@@ -1010,6 +1013,8 @@ impl State {
             fixture_serial: 0,
             scene_scroll: None,
             scene_into: None,
+            scene_config: None,
+            scene_delivery: None,
             mention: Default::default(),
             mention_seed: String::new(),
             player: feed::Player::new(),
@@ -1151,6 +1156,7 @@ impl State {
             agent_drag: None,
             rail_peek: None,
             effort_open: false,
+            effort_origin: None,
             perm_open: false,
             permission: "Ask first".to_string(),
             model: "deepseek-v4.1-flash".to_string(),
@@ -1993,12 +1999,13 @@ impl State {
                 self.queue_rx = None;
                 self.queue_busy = false;
                 match result {
-                    Ok(queue) => {
+                    Ok(queue) if self.queue.ids.is_empty() => {
                         if let Some(session) = &mut self.session { session.value["queue"] = serde_json::to_value(&queue).unwrap_or_default(); }
                         self.queue = queue;
                         self.queued = queue_ui::rows(&self.queue);
                         self.queue_edit.take();
                     }
+                    Ok(_) => { self.queue_edit.take(); } // SSE owns the confirmed occurrence IDs.
                     Err(error) => self.toasts.push("queue-failed", &format!("Could not change the queue: {error}"), toasts::Kind::Danger, self.now),
                 }
                 true
@@ -2152,6 +2159,7 @@ impl State {
         let was = [self.menu_open, self.effort_open, self.perm_open, self.more_open, self.composer.send_menu];
         self.menu_open = which == 0 && !was[0];
         self.effort_open = which == 1 && !was[1];
+        if self.effort_open { self.effort_origin = Some(self.effort_label()); }
         self.perm_open = which == 2 && !was[2];
         self.more_open = which == 3 && !was[3];
         self.composer.send_menu = which == 4 && !was[4];
@@ -2766,6 +2774,19 @@ impl State {
         }
     }
 
+    /// Background stream commits normally snap. Opt into motion only when
+    /// the very row leaving this frame has a confirmed prompt in the next.
+    fn apply_stream(&mut self, tx: &mut Tx) {
+        let before = std::mem::take(&mut self.queued);
+        self.apply_session();
+        if (0..before.len()).any(|i| {
+            let source = queue_ui::motion_key(&before, i);
+            self.queue_arrivals.values().any(|key| key == &source)
+        }) {
+            tx.animated();
+        }
+    }
+
     /// Draw the open chat from its record: the turns, what waits on the person, the checklist, whether it runs.
     fn apply_session(&mut self) {
         let Some(session) = &self.session else { return };
@@ -2779,6 +2800,7 @@ impl State {
         if !same_chat {
             // Drop the outgoing editor and any pending queue reply with its chat.
             self.queue_edit = None;
+            self.effort_origin = None;
             self.queue_rx = None;
             self.queue_busy = false;
             self.images.clear();
@@ -2789,7 +2811,7 @@ impl State {
         let folded = fold::fold(&session.value);
         let queued = queue_ui::rows(&folded.queue);
         self.queue_arrivals = if same_chat {
-            queue_ui::arrivals(&self.queued, &queued, &self.turns, &folded.turns)
+            queue_ui::arrivals(&session.value, &queued)
         } else {
             Default::default()
         };
@@ -2866,6 +2888,18 @@ impl State {
     /// The level the effort slider's stop names: one of the harness's own levels.
     fn effort_label(&self) -> String { crate::ui::level_at(self.effort_last_stop, &self.levels) }
 
+    /// Only a new level confirmed by this chat can land on dismissal.
+    fn effort_motion(&self, label: El) -> El {
+        let level = self.effort_label();
+        if self.effort_origin.as_ref().is_some_and(|old| old != &level)
+            && let Some(session) = &self.session
+            && session.value["config"]["thinkingLevel"] == level
+        {
+            return label.key(format!("effort-label-{}-{level}", self.effort_open)).matched(format!("effort-{}-{level}", session.chat_id)).matched_motion(theme::SPRING_ANIM);
+        }
+        label
+    }
+
     /// How many stops the shared slider draws now: the start picker footer's own while it is open, else one per
     /// level of this chat (the five stand-in words when the harness lists none).
     fn effort_count(&self) -> usize {
@@ -2897,6 +2931,7 @@ impl State {
 
     /// Send a config change for this chat; a refusal is a notice and the old value stays drawn.
     fn patch_config(&mut self, patch: serde_json::Value) {
+        if let Some(confirm) = self.scene_config { return confirm(self, patch); }
         let Some(session) = &self.session else { return };
         if let Err(error) = session.patch_config(patch) {
             let now = self.now;
@@ -3395,6 +3430,16 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     crate::context_ui::sync_autopen(s);
     s.take_operations(tx);
     s.maybe_load_opinions();
+    if s.scene_delivery.is_some_and(|at| t >= at) {
+        s.scene_delivery = None;
+        if let Some(session) = &mut s.session {
+            session.value["status"] = serde_json::json!("idle");
+            session.value["queue"] = serde_json::json!({"steering":[],"followUp":[]});
+            session.value["items"].as_array_mut().unwrap().push(serde_json::json!({"kind":"user","id":"sent","text":"Verify the queue handoff","queueId":"q1"}));
+            s.apply_stream(tx);
+            return true;
+        }
+    }
     // A scene may name one control below the fold to bring into view for its still.
     if let Some(key) = s.scene_scroll.take() {
         tx.scroll_into_view_in("settings-pane", key);
@@ -3659,7 +3704,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= s.receive_queue();
     if s.queue_rx.is_some() { tx.wake_after(Duration::from_millis(16)); }
     if changed && s.session.is_some() {
-        s.apply_session();
+        s.apply_stream(tx);
         // Refresh a source once per live-chat content revision, not on every token delta.
         let chat_id = s.session.as_ref().map(|session| session.chat_id.clone());
         if matches!(s.file_open, Some(FileOpen::File(_))) {
@@ -5934,6 +5979,9 @@ fn main() {
             ("agent-picker", picker_ui::scene_agent_picker),
             ("model-picker-empty", picker_ui::scene_model_empty),
             ("model-picker-chat", picker_ui::scene_model_chat),
+            ("model-picker-chat-light", |s| { picker_ui::scene_model_chat(s); s.set_scheme(true); }),
+            ("queue-delivery", |s| queue_ui::scene_delivery(s, false)),
+            ("queue-delivery-light", |s| queue_ui::scene_delivery(s, true)),
             ("r1-start-opening", |s| { start_ui::scene(s); start_ui::opening(s, "Find where the native start screen is drawn"); }),
             ("rec-showcase", |s| s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/showcase.json")))),
             ("tabs", |st| scene_tabs(st, false)),
@@ -6608,7 +6656,7 @@ fn main() {
             ("composer-queue", |s| {
                 s.load_fixture("running");
                 s.working = true;
-                s.queue = awui_api::QueueState { steering: vec!["Correct the event order first".into()], follow_up: vec!["Then verify the live queue against the server".into(),"Run the focused queue tests after that".into()] };
+                s.queue = awui_api::QueueState { ids: vec![], steering: vec!["Correct the event order first".into()], follow_up: vec!["Then verify the live queue against the server".into(),"Run the focused queue tests after that".into()] };
                 s.queued = queue_ui::rows(&s.queue);
                 s.queue_edit = queue_ui::edit(1, &s.queue);
             }),
@@ -6628,7 +6676,7 @@ fn main() {
             }),
             ("composer-queue-base16", |s| {
                 s.load_fixture("running"); s.working = true;
-                s.queue = awui_api::QueueState { steering: vec!["Correct the event order first".into()], follow_up: vec!["Then verify the live queue against the server".into()] };
+                s.queue = awui_api::QueueState { ids: vec![], steering: vec!["Correct the event order first".into()], follow_up: vec!["Then verify the live queue against the server".into()] };
                 s.queued = queue_ui::rows(&s.queue);
                 s.queue_edit = queue_ui::edit(1, &s.queue);
                 s.theme = theme::Theme::dark().with_server(&awui_client::ServerTheme { source:"library".into(),name:Some("Base16 Ocean".into()),polarity:Some("dark".into()),vars:[("bg","#2b303b"),("text","#eff1f5"),("accent","#8fa1b3"),("muted-text","#a7adba")].into_iter().map(|(k,v)|(format!("--{k}"),v.into())).collect() });

@@ -31,7 +31,7 @@ pub(super) fn prompt(s: &State, t: &Turn) -> El {
     let can_edit = branch && s.transcript.editing.is_none();
     let body = prompt_bubble(s, t);
     let body = if let Some(key) = s.queue_arrivals.get(&t.id) {
-        body.matched(key.as_str()).matched_motion(theme::SPRING_ANIM)
+        body.matched(key.as_str()).matched_crop().matched_motion(theme::SPRING_ANIM)
     } else {
         body
     };

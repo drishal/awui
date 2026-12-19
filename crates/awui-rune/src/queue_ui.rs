@@ -8,7 +8,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextArea};
 use crate::{Queued, State, theme};
 use awui_api::QueueState;
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
+
 
 pub struct QueueEdit {
     pub steering: bool,
@@ -21,38 +21,41 @@ pub struct QueueEdit {
 pub fn rows(queue: &QueueState) -> Vec<Queued> {
     let mut next: Vec<Queued> = queue.steering.iter().enumerate().map(|(i, text)| Queued { id: format!("steering-{i}"), text: text.clone(), steering: true }).collect();
     next.extend(queue.follow_up.iter().enumerate().map(|(i, text)| Queued { id: format!("follow-up-{i}"), text: text.clone(), steering: false }));
+    if queue.ids.len() == next.len() && queue.ids.iter().collect::<HashSet<_>>().len() == next.len() {
+        for (row, id) in next.iter_mut().zip(&queue.ids) {
+            if !id.is_empty() { row.id = format!("occurrence-{id}"); }
+        }
+    }
     next
 }
 
-/// Count equal rows from the end so the remaining rows keep their motion keys
-/// when the first of several identical steers is delivered.
 pub fn motion_key(rows: &[Queued], index: usize) -> String {
-    let row = &rows[index];
-    let copies = rows[index + 1..].iter().filter(|later| later.text == row.text && later.steering == row.steering).count();
-    let mut hash = DefaultHasher::new();
-    (row.text.as_str(), row.steering, copies).hash(&mut hash);
-    format!("queued-prompt-{}", hash.finish())
+    format!("queued-prompt-{}", rows[index].id)
 }
 
-pub fn arrivals(
-    before: &[Queued], after: &[Queued], old_turns: &[crate::model::Turn], new_turns: &[crate::model::Turn],
-) -> HashMap<String, String> {
-    if before.is_empty() { return HashMap::new(); }
-    let remaining: HashSet<_> = (0..after.len()).map(|i| motion_key(after, i)).collect();
-    let old_ids: HashSet<_> = old_turns.iter().map(|turn| turn.id.as_str()).collect();
-    let mut removed: Vec<_> = before.iter().enumerate().filter_map(|(i, row)| {
-        let key = motion_key(before, i);
-        (!remaining.contains(&key)).then_some((row.text.trim(), key))
-    }).collect();
-    new_turns.iter().filter(|turn| !old_ids.contains(turn.id.as_str())).filter_map(|turn| {
-        let at = removed.iter().position(|(text, _)| *text == turn.prompt.trim())?;
-        Some((turn.id.clone(), removed.remove(at).1))
-    }).collect()
+/// A legacy index is never a delivery key. The raw record retains the optional
+/// queueId even when a later fold has no queue (separate item and queue events).
+pub fn arrivals(value: &serde_json::Value, after: &[Queued]) -> HashMap<String, String> {
+    let mut arrivals = HashMap::new();
+    let mut seen = HashSet::new();
+    for item in value["items"].as_array().into_iter().flatten().rev().take(400) {
+        if item["kind"] != "user" { continue; }
+        let (Some(id), Some(source)) = (item["id"].as_str(), item["queueId"].as_str()) else { continue };
+        let key = format!("occurrence-{source}");
+        if source.is_empty() || after.iter().any(|row| row.id == key) { continue; }
+        if !seen.insert(source) {
+            arrivals.retain(|_, value| value != &format!("queued-prompt-{key}"));
+            continue;
+        }
+        arrivals.insert(id.to_owned(), format!("queued-prompt-{key}"));
+    }
+    arrivals
 }
 
 /// One whole-queue replace, or a text that ran while its edit was open. Blank means Remove.
 pub fn adjust(queue: &QueueState, steering: bool, index: usize, next: Option<&str>) -> Option<(QueueState, String)> {
     let mut changed = queue.clone();
+    changed.ids.clear();
     let list = if steering { &mut changed.steering } else { &mut changed.follow_up };
     let old = list.get(index)?.clone();
     match next.filter(|next| !next.trim().is_empty()) {
@@ -123,10 +126,55 @@ pub fn editor(s: &State) -> El {
             .child(Button::new("Save").variant(ButtonVariant::Outline).control_size(ControlSize::Small).disabled(s.queue_busy).on_press(save).build(&s.kit).key("queue-edit-save")))
 }
 
+pub fn scene_delivery(s: &mut State, light: bool) {
+    crate::picker_ui::scene_model_chat(s);
+    crate::picker_ui::close(s);
+    let session = s.session.as_mut().unwrap();
+    session.value["status"] = serde_json::json!("running");
+    session.value["queue"] = serde_json::json!({"steering":[],"followUp":["Verify the queue handoff"],"ids":["q1"]});
+    s.apply_session();
+    s.set_scheme(light);
+    s.scene_delivery = Some(0.5);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn queue() -> QueueState { QueueState { steering: vec!["correct".into()], follow_up: vec!["next".into(),"last".into()] } }
+    #[test]
+    fn a_delivery_needs_one_unique_server_id() {
+        let value = serde_json::json!({"items":[
+            {"kind":"user","id":"old","text":"same"},
+            {"kind":"user","id":"new","text":"same","queueId":"b"}
+        ]});
+        let queue = QueueState { ids: vec!["a".into(),"b".into()], steering: vec![], follow_up: vec!["same".into(),"same".into()] };
+        let shown = rows(&queue);
+        assert!(arrivals(&value, &shown).is_empty());
+        let landed = arrivals(&value, &[]);
+        assert_eq!(landed.len(), 1);
+        assert_eq!(landed["new"], motion_key(&shown, 1));
+        assert_ne!(landed["new"], motion_key(&shown, 0));
+        let duplicated = serde_json::json!({"items":[value["items"][1],value["items"][1]]});
+        assert!(arrivals(&duplicated, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_confirmed_prompt_travels_out_of_its_queue_row() {
+        let mut state = State::new();
+        scene_delivery(&mut state, false);
+        let mut rt = rune::Runtime::new(state, crate::view, (1280.0,800.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(crate::poll);
+        rt.frame(0.0);
+        for _ in 0..29 { rt.frame(1.0/60.0); }
+        let from = rt.presented("queued-occurrence-q1-0").unwrap().0;
+        for _ in 0..4 { rt.frame(1.0/60.0); }
+        let mid = rt.presented("bubble-sent").unwrap().0;
+        for _ in 0..60 { rt.frame(1.0/60.0); }
+        let to = rt.presented("bubble-sent").unwrap().0;
+        assert!(from[0] < mid[0] && mid[0] < to[0] && from[1] > mid[1] && mid[1] > to[1],
+            "{from:?} -> {mid:?} -> {to:?}");
+    }
+
+    fn queue() -> QueueState { QueueState { ids: vec![], steering: vec!["correct".into()], follow_up: vec!["next".into(),"last".into()] } }
     #[test]
     fn rows_and_changes_keep_the_server_groups_and_return_the_exact_message() {
         let all = rows(&queue());

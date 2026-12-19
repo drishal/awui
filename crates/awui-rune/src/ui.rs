@@ -1987,7 +1987,7 @@ pub(crate) fn effort_body(s: &State, stop: usize, count: usize, width: f32, titl
                 .gap(10.0)
                 .child(text("Effort").font(TextStyle::new(14.0, 400.0).lh(20.0)).color(t.muted))
                 .child(el().grow(1.0))
-                .child(text(title.to_string()).font(TextStyle::new(14.0, 600.0).lh(20.0)).color(t.text)),
+                .child(s.effort_motion(text(title.to_string()).font(TextStyle::new(14.0, 600.0).lh(20.0)).color(t.text))),
         )
         .child(
             // `.effort-ends`: 14 px above, 6 px over the track, in the muted 13 px of the web.
