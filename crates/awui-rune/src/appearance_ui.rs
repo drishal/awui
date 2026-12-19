@@ -39,19 +39,53 @@ fn setting_row(s: &State, key: String, label: &str, hint: &str, control: impl Fn
     }
 }
 
-/// The kit Markdown renderer has fixed type sizes; derive its three text profiles for this chat.
-/// Normal UI type continues to use the unscaled kit, so menus never grow with conversation text.
+/// The kit Markdown renderer has fixed type sizes; derive its profile from the web's `.md` rules
+/// (`src/web/styles/conversation.css`, `tokens.css`). Normal UI type continues to use the unscaled
+/// kit, so menus never grow with conversation text.
 pub fn markdown_style(s: &State) -> rune_kit::MarkdownStyle {
-    let body = scale_text(TextStyle::new(14.5, 400.0).lh(22.4), s.appearance.text_scale);
-    let heading = |size: f32, height: f32| TextStyle { size: scale_text(TextStyle::new(size, 400.0).lh(height), s.appearance.text_scale).size, weight: 600.0, line_height: height * s.appearance.text_scale, ..body };
-    let code = TextStyle { size: 13.0 * s.appearance.text_scale, line_height: 20.0 * s.appearance.text_scale, ..s.chat_kit.ty.mono };
+    let t = &s.theme;
+    let scale = if s.appearance.text_scale.is_finite() { s.appearance.text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) } else { 1.0 };
+    let body = scale_text(TextStyle::new(14.5, 400.0).lh(23.49), scale);
+    let heading = |size: f32, weight: f32| TextStyle {
+        size: size * scale,
+        weight,
+        line_height: size * 1.35 * scale,
+        ..body
+    };
+    let h1 = 14.5 * 1.35;
+    let h2 = 14.5 * 1.38;
+    let h3 = 14.5 * 1.07;
+    let h4 = 14.5;
+    let code = TextStyle { size: 12.5 * scale, line_height: 18.75 * scale, ..s.chat_kit.ty.mono };
     rune_kit::MarkdownStyle::from_kit(&s.kit)
-        .link(s.theme.link)
-        .link_underline(s.theme.link)
+        .text(t.text)
+        .muted(t.muted)
+        .heading_color(t.text)
+        .link(t.link)
+        .link_underline(t.link)
+        .selection(t.selection)
         .body_font(body)
-        .heading_font(1, heading(17.0, 24.0))
-        .heading_font(2, heading(15.0, 24.0))
-        .heading_font(3, heading(13.0, 20.0))
+        .paragraph_margin(0.0, 14.5 * 0.7 * scale)
+        .heading_font(1, heading(h1, 600.0))
+        .heading_font(2, heading(h2, 700.0))
+        .heading_font(3, heading(h3, 600.0))
+        .heading_font(4, heading(h4, 600.0))
+        .heading_margin(1, h1 * 1.1 * scale, h1 * 0.4 * scale)
+        .heading_margin(2, 24.0 * scale, h2 * 0.4 * scale)
+        .heading_margin(3, h3 * 1.1 * scale, h3 * 0.4 * scale)
+        .heading_margin(4, h4 * 1.1 * scale, h4 * 0.4 * scale)
+        .list(14.5 * 1.4 * scale, 14.5 * 0.2 * scale)
+        .list_markers_outside(true)
+        .list_nested_indent(14.5 * 1.4 * scale, 14.5 * 1.4 * scale)
+        .quote(t.hairline_strong(), 3.0, 12.0, t.text_2)
+        .rule(t.hairline())
+        // rune-kit's inline Span::bg cannot draw the web's 1 px hairline border, so on a light page
+        // `--code-bg` disappears into `--bg`; step up to `--surface-2` (still a theme.rs token).
+        .inline_code_bg(if t.light { t.surface_2 } else { t.code_bg() })
+        .inline_code_text(t.text)
+        .inline_code_font(0.88, 400.0)
+        .inline_code_pad(4.5)
+        .shortcut_keycaps(false)
         .code_block_font(code)
 }
 

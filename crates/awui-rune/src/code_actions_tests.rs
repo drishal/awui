@@ -138,3 +138,58 @@ fn run_output_actions_add_to_the_draft_and_close_removes_the_output() {
     let elements = rt.elements();
     assert!(!elements.iter().any(|e| !e.exiting && e.key.as_deref() == Some("run-add-code-0-0-0")), "the output card is gone");
 }
+
+#[test]
+fn bare_code_block_floats_a_capsule_without_a_header_band_and_wrap_shows_its_active_fill() {
+    let mut s = state();
+    s.turns[0].answer = "```\nplain one\nplain two\n```\n".into();
+    s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+    let mut rt = runtime(s);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(elements.iter().all(|e| e.text.as_deref() != Some("code")), "bare block has no fallback label");
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("code-facts")), "bare block has no facts band");
+    let block = by_key(&elements, "code-0-0-0");
+    let head = by_key(&elements, "code-head");
+    assert!(head.radius >= 999.0, "bare actions wear a capsule radius: {}", head.radius);
+    let first_line = by_key(&elements, "code-line-0");
+    assert!((first_line.rect[1] - (block.rect[1] + 13.0)).abs() <= 2.0, "code starts at the top of the card, with no header band above it: block {:?} line {:?}", block.rect, first_line.rect);
+    let wrap_key = key_of(&elements, "wrap-").to_string();
+    assert_eq!(by_key(&elements, &wrap_key).fill, rune::Color::TRANSPARENT);
+    rt.click(&wrap_key);
+    for _ in 0..4 { rt.frame(1.0 / 60.0); }
+    let elements = rt.elements();
+    let wrap_on_key = elements.iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("wrap-"))).and_then(|e| e.key.as_deref()).expect("active wrap button");
+    assert_eq!(by_key(&elements, wrap_on_key).fill, rt.state.theme.active(), "active wrap paints --active");
+}
+
+#[test]
+fn run_output_is_a_separate_card_with_status_edge_and_one_header_row() {
+    let mut rt = runtime(state());
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let code = by_key(&elements, "code-0-0-0");
+    let run = by_key(&elements, "run-result-code-0-0-0");
+    assert!(run.rect[1] >= code.rect[1] + code.rect[3] + 5.0, "run output sits below the code block as its own card: code {:?} run {:?}", code.rect, run.rect);
+    let edge = by_key(&elements, "run-edge");
+    assert_eq!(edge.fill, rt.state.theme.ok, "exit 0 wears the ok left edge");
+    assert!((edge.rect[2] - 2.0).abs() <= 0.1, "left edge is 2 px wide: {:?}", edge.rect);
+    let cmd = by_key(&elements, "run-cmd");
+    let meta = by_key(&elements, "run-meta");
+    let close = by_key(&elements, "run-close-code-0-0-0");
+    let row_y = cmd.rect[1] + cmd.rect[3] / 2.0;
+    assert!((row_y - (meta.rect[1] + meta.rect[3] / 2.0)).abs() <= 2.0 && (row_y - (close.rect[1] + close.rect[3] / 2.0)).abs() <= 2.0, "command, meta and actions share one header row");
+
+    // Failed exit swaps the left edge to danger and keeps code_bg rather than a red wash.
+    rt.update(|s, _| {
+        s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "exit 1".into(), result: Some(serde_json::json!({"exitCode":1,"output":"","timedOut":false,"truncated":false,"durationMs":2})), ..Default::default() });
+    });
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    rt.frame(0.5);
+    let elements = rt.elements();
+    assert_eq!(by_key(&elements, "run-edge").fill, rt.state.theme.danger, "non-zero exit wears the danger left edge");
+    assert_eq!(by_key(&elements, "run-result-code-0-0-0").fill, rt.state.theme.code_bg(), "failed output keeps code_bg fill");
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("(no output)")));
+}

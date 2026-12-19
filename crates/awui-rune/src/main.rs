@@ -3260,7 +3260,11 @@ impl State {
             // A run's output card (and its removal) is drawn from `code_runs`, not from the turn.
             let mut runs: Vec<_> = self.code_runs.iter().collect();
             runs.sort_by(|a, b| a.0.cmp(b.0));
-            for (key, run) in runs { (key.as_str(), run.running, run.result.is_some(), run.error.is_some()).hash(&mut hasher); }
+            for (key, run) in runs {
+                let exit = run.result.as_ref().and_then(|r| r.get("exitCode").and_then(|e| e.as_i64()));
+                let timed_out = run.result.as_ref().and_then(|r| r.get("timedOut").and_then(|t| t.as_bool())).unwrap_or(false);
+                (key.as_str(), run.running, run.result.is_some(), exit, timed_out, run.error.is_some()).hash(&mut hasher);
+            }
             hasher.finish()
         };
         transcript_rows::TranscriptRows {
@@ -5130,16 +5134,116 @@ fn scene_markdown_answer(s: &mut State, light: bool, answer: &str) {
     });
     s.load_record(&snapshot.to_string());
     s.session = Some(session::Session::recorded("http://127.0.0.1:9", "markdown-fixture", snapshot));
-    if light {
-        s.theme = theme::Theme::light();
-        s.kit = kit_for(&s.theme);
-        s.chat_kit = s.kit.clone();
-    }
+    s.set_scheme(light);
 }
 
 fn scene_markdown(s: &mut State, light: bool) {
     scene_markdown_answer(s, light, SCENE_MARKDOWN_ANSWER);
     s.scene_into = Some(("transcript".into(), "ans-u1".into()));
+}
+
+const SCENE_MARKDOWN_HEADINGS: &str = "\
+# Heading One
+
+## Markdown edge cases
+
+### Heading Three
+
+#### Heading Four
+
+Prose shows a lone tilde as written: growth of ~5% to ~10%, while ~~this part is gone~~ strikes. Raw HTML reads as its text: <script>alert(1)</script> and <the thought>. Inline `code span` sits in prose.
+
+A [safe link](https://example.com/docs) opens; [blocked](javascript:alert(1)) stays plain; [mail](mailto:help@example.com) opens the mail app.
+
+> A blockquote with **bold** and `inline code` inside it.
+
+---
+
+- Bullet item one
+- Bullet item two with nested child
+  - Nested bullet item";
+
+const SCENE_MARKDOWN_RICH_TOP: &str = "\
+# Heading One
+
+## Markdown edge cases
+
+### Heading Three
+
+#### Heading Four
+
+Prose shows a lone tilde as written: growth of ~5% to ~10%, while ~~this part is gone~~ strikes. Raw HTML reads as its text: <script>alert(1)</script> and <the thought>. Inline `code span` sits in prose.
+
+A [safe link](https://example.com/docs) opens; [blocked](javascript:alert(1)) stays plain; [mail](mailto:help@example.com) opens the mail app.
+
+> A blockquote with **bold** and `inline code` inside it.
+
+---
+
+- Bullet item one
+- Bullet item two with longer text to check wrapping and line height
+  - Nested bullet item
+
+1. First ordered item
+2. Second ordered item
+
+- [x] Done task
+- [ ] Open task
+
+Remote image placeholder: ![architecture diagram](https://example.com/arch.png)";
+
+const SCENE_MARKDOWN_RICH_BOTTOM: &str = "\
+| Step | Cost | Where | Note |
+| --- | --- | --- | --- |
+| read the **two** booleans | `0.02 ms` | every frame | fast path |
+| arm the settle timer | 600 ms | after a scroll | debounced |
+| restore the blur layer | 1 frame | no spring | [docs](https://example.com) |
+| wide cell verification row | 1234 ms | inside overflow container | check horizontal scrolling behaviour |
+
+```typescript
+const v1 = 1;
+const v2 = 2;
+const v3 = 3;
+const v4 = 4;
+const v5 = 5;
+const v6 = 6;
+const longLine = \"this line is deliberately long so the code block scrolls sideways instead of truncating its text\";
+const v8 = 8;
+```
+
+```
+plain one without a language header
+plain two
+```
+
+```bash
+printf 'code block proof'
+```";
+
+const SCENE_MARKDOWN_TABLE: &str = "\
+| Step | Cost | Where | Note |
+| --- | --- | --- | --- |
+| read the **two** booleans | `0.02 ms` | every frame | fast path |
+| arm the settle timer | 600 ms | after a scroll | debounced |
+| restore the blur layer | 1 frame | no spring | [docs](https://example.com) |
+| wide cell verification row | 1234 ms | inside overflow container | check horizontal scrolling behaviour |";
+
+const SCENE_IMAGE_SINGLE: &str = r#"{
+  "chatId": "chat-image-single", "harnessId": "fake", "status": "idle", "title": "Single picture",
+  "items": [
+    {"kind":"user","id":"u1","text":"single screenshot","at":1766000000000.0,
+     "images":[{"id":"pic-a","mimeType":"image/png"}]},
+    {"kind":"assistant","id":"a1","text":"Looks clean.","thinking":"","streaming":false,"at":1766000002000.0,"endedAt":1766000003000.0}
+  ],
+  "pending": [], "config": {}, "capabilities": {}, "workspace": {"id":"ws","path":"/home/drishal/awui","name":"awui"}
+}"#;
+
+fn scene_image_single(s: &mut State, light: bool) {
+    s.set_scheme(light);
+    s.load_record(SCENE_IMAGE_SINGLE);
+    s.messages.clear();
+    s.player.no_stream = true;
+    s.images.admit(&image_store::key("pic-a"), scene_picture(640, 400, 0));
 }
 
 const SCENE_MARKDOWN_CODE: &str = "\
@@ -6298,6 +6402,7 @@ fn main() {
                 s.prefs.set_flag("codeWrap", true);
                 s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "printf 'code block proof'".into(), result: Some(serde_json::json!({"exitCode":0,"output":"code block proof\n","timedOut":false,"truncated":false,"durationMs":4})), ..Default::default() });
                 s.scene_into = Some(("transcript".into(), format!("ans-{}", s.turns[0].id)));
+                s.set_scheme(false);
             }),
             ("code-block-run-light", |s| {
                 s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
@@ -6314,8 +6419,46 @@ fn main() {
                 s.scene_into = Some(("transcript".into(), format!("ans-{}", s.turns[0].id)));
                 s.set_scheme(true);
             }),
+            ("code-block-run-fail", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
+                s.turns[0].prompt = "Exit check".into();
+                s.turns[0].answer = "```bash\nexit 1\n```\n".into();
+                s.turns[0].plan = None;
+                s.turns[0].process = None;
+                s.turns[0].running = false;
+                s.turns[0].answer_streaming = false;
+                s.turns[0].files.clear();
+                s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+                s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "exit 1".into(), result: Some(serde_json::json!({"exitCode":1,"output":"","timedOut":false,"truncated":false,"durationMs":2})), ..Default::default() });
+                s.scene_into = Some(("transcript".into(), format!("ans-{}", s.turns[0].id)));
+                s.set_scheme(false);
+            }),
+            ("code-block-run-fail-light", |s| {
+                s.load_record(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/chats/planned.json")));
+                s.turns[0].prompt = "Exit check".into();
+                s.turns[0].answer = "```bash\nexit 1\n```\n".into();
+                s.turns[0].plan = None;
+                s.turns[0].process = None;
+                s.turns[0].running = false;
+                s.turns[0].answer_streaming = false;
+                s.turns[0].files.clear();
+                s.ledger.merge(&mut s.turns_drawn, &s.turns.clone());
+                s.code_runs.insert("code-0-0-0".into(), CodeRun { command: "exit 1".into(), result: Some(serde_json::json!({"exitCode":1,"output":"","timedOut":false,"truncated":false,"durationMs":2})), ..Default::default() });
+                s.scene_into = Some(("transcript".into(), format!("ans-{}", s.turns[0].id)));
+                s.set_scheme(true);
+            }),
             ("markdown", |s| scene_markdown(s, false)),
             ("markdown-light", |s| scene_markdown(s, true)),
+            ("markdown-headings", |s| scene_markdown_answer(s, false, SCENE_MARKDOWN_HEADINGS)),
+            ("markdown-headings-light", |s| scene_markdown_answer(s, true, SCENE_MARKDOWN_HEADINGS)),
+            ("markdown-rich-top", |s| scene_markdown_answer(s, false, SCENE_MARKDOWN_RICH_TOP)),
+            ("markdown-rich-top-light", |s| scene_markdown_answer(s, true, SCENE_MARKDOWN_RICH_TOP)),
+            ("markdown-rich-bottom", |s| scene_markdown_answer(s, false, SCENE_MARKDOWN_RICH_BOTTOM)),
+            ("markdown-rich-bottom-light", |s| scene_markdown_answer(s, true, SCENE_MARKDOWN_RICH_BOTTOM)),
+            ("markdown-table", |s| scene_markdown_answer(s, false, SCENE_MARKDOWN_TABLE)),
+            ("markdown-table-light", |s| scene_markdown_answer(s, true, SCENE_MARKDOWN_TABLE)),
+            ("image-single", |s| scene_image_single(s, false)),
+            ("image-single-light", |s| scene_image_single(s, true)),
             ("markdown-wrapped", |s| { scene_markdown(s, false); s.prefs.set_flag("codeWrap", true); }),
             ("markdown-wrapped-light", |s| { scene_markdown(s, true); s.prefs.set_flag("codeWrap", true); }),
             ("markdown-code", |s| scene_markdown_code(s, false, false)),

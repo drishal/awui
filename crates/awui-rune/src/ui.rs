@@ -1463,22 +1463,37 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: b
         rows = rows.child(row);
     }
     let rows = rows.px(14.0).py(12.0);
-    let mut panel = col()
-        .key(key.clone())
-        .w_full()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(t.code_bg())
-        .border(1.0, t.hairline())
-        .child(crate::code_ui_actions::panel_header(s, &key, lang, lines.len(), &code))
-        .child(hairline(t));
-    panel = if wrap {
-        panel.child(rows)
+    let body = if wrap {
+        rows
     } else {
-        panel.child(el().key(format!("code-scroll-{key}")).w_full().min_w(0.0).scroll_x().child(rows))
+        el().key(format!("code-scroll-{key}")).w_full().min_w(0.0).scroll_x().child(rows)
+    };
+    let panel = if crate::code_ui_actions::is_bare(lang, &code) {
+        // A bare block has no header band: its Wrap and Copy actions float in a rounded capsule over
+        // its top-right corner, matching `.code-block.is-bare` (`conversation.css`).
+        el()
+            .key(key.clone())
+            .w_full()
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .fill(t.code_bg())
+            .border(1.0, t.hairline())
+            .child(body)
+            .child(crate::code_ui_actions::bare_actions(s, &key, &code))
+    } else {
+        col()
+            .key(key.clone())
+            .w_full()
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .fill(t.code_bg())
+            .border(1.0, t.hairline())
+            .child(crate::code_ui_actions::panel_header(s, &key, lang, lines.len(), &code))
+            .child(hairline(t))
+            .child(body)
     };
     if let Some(result) = crate::code_ui_actions::run_result(s, &key) {
-        return panel.child(result);
+        return col().key(format!("code-block-{key}")).w_full().gap(6.0).child(panel).child(result);
     }
     panel
 }
@@ -1487,7 +1502,7 @@ fn code_panel(s: &State, key: String, lang: &str, lines: &[String], streaming: b
 /// stay in the tokens exactly as the highlighter scanned them.
 pub(crate) fn code_line_el(t: &Theme, line: &str, tokens: Option<&[awui_view::highlight::Token]>, font: TextStyle) -> El {
     let Some(tokens) = tokens.filter(|tokens| !tokens.is_empty()) else {
-        return text(line.to_string()).font(font).color(t.text);
+        return text(line.to_string()).font(font).color(t.text).selectable(true).selection_color(t.selection);
     };
     let mut content = String::with_capacity(line.len());
     let mut spans: Vec<Span> = Vec::new();
@@ -1508,9 +1523,9 @@ pub(crate) fn code_line_el(t: &Theme, line: &str, tokens: Option<&[awui_view::hi
         spans.push(span);
     }
     if spans.is_empty() {
-        return text(content).font(font).color(t.text);
+        return text(content).font(font).color(t.text).selectable(true).selection_color(t.selection);
     }
-    El::rich_shared(content, std::rc::Rc::from(spans)).font(font).color(t.text)
+    El::rich_shared(content, std::rc::Rc::from(spans)).font(font).color(t.text).selectable(true).selection_color(t.selection)
 }
 
 /// The web's `.tk-*` token inks (`src/web/styles/file-viewer.css`), mixed from awui's tokens.
@@ -1528,50 +1543,157 @@ pub(crate) fn syntax_ink(t: &Theme, kind: awui_view::highlight::TokenKind) -> Co
     }
 }
 
-/// A pipe table: a tinted label band over its rules, then one row per record.
+/// Measure a table cell's visible single-line width, stripping link URLs and accounting for inline
+/// code's mono font and chip padding so short spans like `` `0.02 ms` `` do not wrap unnecessarily.
+fn table_cell_width(src: &str, cell_font: TextStyle, mono_font: TextStyle) -> f32 {
+    let mut width = 0.0_f32;
+    let mut buf = String::with_capacity(src.len());
+    let mut in_code = false;
+    let flush = |buf: &mut String, width: &mut f32, font: TextStyle, extra: f32| {
+        if !buf.is_empty() {
+            *width += rune::text::measure(buf, &[], font, None).0 + extra;
+            buf.clear();
+        }
+    };
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < src.len() {
+        if !in_code && bytes[i] == b'[' {
+            if let Some(close) = src[i + 1..].find("](") {
+                let label_end = i + 1 + close;
+                if let Some(paren_end) = src[label_end + 2..].find(')') {
+                    buf.push_str(&src[i + 1..label_end]);
+                    i = label_end + 2 + paren_end + 1;
+                    continue;
+                }
+            }
+        }
+        if bytes[i] == b'`' {
+            if in_code {
+                flush(&mut buf, &mut width, mono_font, 12.0);
+            } else {
+                flush(&mut buf, &mut width, cell_font, 0.0);
+            }
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap_or(' ');
+        if !in_code && ch == '*' {
+            i += ch.len_utf8();
+            continue;
+        }
+        if !in_code && ch == '~' && bytes.get(i + 1) == Some(&b'~') {
+            i += 2;
+            continue;
+        }
+        buf.push(ch);
+        i += ch.len_utf8();
+    }
+    flush(&mut buf, &mut width, if in_code { mono_font } else { cell_font }, 0.0);
+    width
+}
+
+/// A pipe table matching `.md-table` / `.md table` (`conversation.css`): no outer rounded card
+/// border, tinted uppercase label header over a 2 px strong rule, inline Markdown in cells, zebra
+/// striping on alternate body rows, row hover, hairline rules between rows only (none after the
+/// last), and horizontal scrolling whenever columns exceed the available width.
 fn table_block(s: &State, key: String, head: &[String], rows: &[Vec<String>]) -> El {
     let t = &s.theme;
-    let mut header = row().key("table-head").w_full().h(32.0).fill(t.code_bg());
-    for cell in head {
+    let scale = s.appearance.text_scale;
+    let col_count = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+    let head_font = appearance_ui::scale_text(TextStyle::new(11.0, 700.0).lh(17.82).tracking(0.66), scale);
+    let cell_font = appearance_ui::scale_text(TextStyle::new(13.0, 400.0).lh(21.06), scale);
+    let cell_mono = TextStyle { size: cell_font.size * 0.88, line_height: cell_font.line_height, ..s.chat_kit.ty.mono };
+    let cell_style = appearance_ui::markdown_style(s)
+        .text(t.text_2)
+        .muted(t.muted)
+        .link(t.link)
+        .link_underline(t.link)
+        .body_font(cell_font)
+        .paragraph_margin(0.0, 0.0)
+        .inline_code_bg(if t.light { t.surface_2 } else { t.code_bg() })
+        .inline_code_text(t.text)
+        .inline_code_font(0.88, 400.0)
+        .inline_code_pad(4.5)
+        .shortcut_keycaps(false)
+        .selection(t.selection);
+
+    let mut widths: Vec<f32> = vec![64.0; col_count];
+    for c in 0..col_count {
+        let h_text = head.get(c).map(|v| v.to_uppercase()).unwrap_or_default();
+        let h_w = table_cell_width(&h_text, head_font, cell_mono) + 22.0;
+        let mut w = h_w.max(64.0);
+        for r in rows {
+            if let Some(cell) = r.get(c) {
+                let cw = table_cell_width(cell, cell_font, cell_mono) + 24.0;
+                w = w.max(cw);
+            }
+        }
+        widths[c] = w.min(340.0);
+    }
+    let avail = rune::memo::layout_with("turns", |r| r[2]).unwrap_or_else(|| (chat_col(s) - 40.0).max(120.0));
+    let natural_total: f32 = widths.iter().sum();
+    let overflow = natural_total > avail + 0.5;
+    let total_w = if overflow {
+        natural_total
+    } else {
+        avail
+    };
+    let size_col = |el: El, c: usize| -> El {
+        if overflow {
+            el.w(widths[c])
+        } else {
+            el.grow(widths[c]).min_w(0.0)
+        }
+    };
+
+    let mut header = row().key("table-head").w_full().min_h(32.0).fill(t.code_bg());
+    for c in 0..col_count {
+        let cell = head.get(c).map(String::as_str).unwrap_or("");
         header = header.child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .px(10.0)
-                .center_y()
-                .child(text(cell.to_uppercase()).font(TextStyle::new(11.0, 700.0)).color(t.muted).truncate().min_w(0.0)),
+            size_col(row().px(10.0).py(7.0).center_y(), c).child(
+                text(cell.to_uppercase())
+                    .font(head_font)
+                    .color(t.muted)
+                    .wrap(),
+            ),
         );
     }
     let mut table = col()
-        .key(key)
-        .w_full()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(t.card())
-        .border(1.0, t.hairline())
+        .key(if overflow { format!("{key}-inner") } else { key.clone() })
+        .w(if overflow { total_w } else { avail })
         .child(header)
         .child(el().w_full().h(2.0).fill(t.hairline_strong()));
+    if !overflow {
+        table = table.w_full();
+    }
     for (n, cells) in rows.iter().enumerate() {
-        let mut line = row().key(format!("table-row-{n}")).w_full().h(32.0);
-        for cell in cells {
-            // min_w(0) on the cell and its text: without it the row sizes to its longest cell and the
-            // last column's text runs flush past the table's right border at phone widths. The web
-            // scrolls a wide table sideways; Rune truncates inside the cell's 10 px insets instead.
-            line = line.child(
-                row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .px(10.0)
-                    .center_y()
-                    .child(text(cell.as_str()).font(theme::small()).color(t.text_2).truncate().min_w(0.0)),
-            );
+        let mut line = row().key(format!("table-row-{n}")).w_full().min_h(32.0).hover(t.hover());
+        if n % 2 == 1 {
+            line = line.fill(t.surface_2);
+        }
+        for c in 0..col_count {
+            let cell = cells.get(c).map(String::as_str).unwrap_or("");
+            let content = if cell.trim().is_empty() {
+                el()
+            } else {
+                crate::markdown_ui::configure(Markdown::new(cell).selectable(true))
+                    .render(&cell_style)
+                    .key(format!("cell-{n}-{c}"))
+            };
+            line = line.child(size_col(row().px(10.0).py(7.0).center_y(), c).child(content));
         }
         table = table.child(line);
         if n + 1 < rows.len() {
             table = table.child(hairline(t));
         }
     }
-    table
+    if overflow {
+        el().key(format!("{key}-scroll")).w_full().min_w(0.0).scroll_x().child(table)
+    } else {
+        table
+    }
 }
 
 /// The transcript's tool row: one collapsed line per run ("Worked for 2s · Used 9 tools") whose
