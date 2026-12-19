@@ -97,7 +97,53 @@ fn project_filter_narrows_the_board_and_empty_columns_speak() {
     assert_eq!(text_of(&rt, "dashboard-empty-working").as_deref(), Some("Nothing is running."));
     assert_eq!(text_of(&rt, "dashboard-empty-done").as_deref(), Some("Nothing finished yet."));
 }
+#[test]
+fn cards_and_child_rows_keep_the_web_padding_and_device_filters_wrap() {
+    let rt = runtime(board_state(), 1280.0, 900.0);
+    let info = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} draws"));
+    let card = info("dashboard-card-s-busy").rect;
+    let main = info("dashboard-card-main-s-busy").rect;
+    assert!((main[1] - card[1]).abs() < 0.1, "the main row starts at the card's inner edge: {main:?} in {card:?}");
+    let title = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Port the dashboard board")).expect("the title text");
+    let title_row = info("dashboard-card-title-s-busy").rect;
+    assert!((title_row[0] - main[0] - 10.0).abs() < 0.1 && (title_row[2] - (main[2] - 20.0)).abs() < 0.1, "the title row has 10px of padding on both sides after the border: {title_row:?} in {main:?}");
+    assert!((title_row[1] - main[1] - 8.0).abs() < 0.1, "8px of content above the title row: {title_row:?} in {main:?}");
+    assert!((title.rect[0] - title_row[0] - 14.0).abs() < 0.1, "8px dot then 6px gap: title {:?}", title.rect);
+    let pr = info("dashboard-pr-s-busy");
+    assert_eq!(pr.role, "link", "the badge is its own link outside the opening button");
+    let children = info("dashboard-children-s-busy").rect;
+    assert!((children[1] + children[3] - card[1] - card[3]).abs() < 0.1, "4px below the child list before the 1px outer edge: {children:?} in {card:?}");
+    let child = info("dashboard-child-s-kid");
+    assert_eq!(child.role, "button", "the child's whole row opens that child, as the web's button does");
+    assert!((child.rect[2] - card[2]).abs() < 0.1, "the child has the card's full layout width, not 12px less again: {:?}", child.rect);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Draft the card layout") && (e.rect[0] - card[0] - 26.0).abs() < 12.0), "the child's title remains indented 18px, not lost in the host column");
+    assert_eq!(text_of(&rt, "dashboard-count-Needs you").as_deref(), Some("2"), "counts include rooms but not the nested child");
+}
 
+#[test]
+fn stacked_columns_and_filter_controls_still_leave_the_card_readable_on_a_phone() {
+    let rt = runtime(board_state(), 390.0, 844.0);
+    let info = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} draws"));
+    let first = info("dashboard-column-needs").rect;
+    let second = info("dashboard-column-working").rect;
+    assert!(second[1] >= first[1] + first[3], "Needs you stacks above Working: {first:?} then {second:?}");
+    assert!((first[2] - second[2]).abs() < 0.1, "one full-width column, not a squeezed grid");
+    for (key, name) in [("dashboard-filter-project", "Project"), ("dashboard-filter-bot", "Bot"), ("dashboard-filter-pr", "Pull request")] {
+        let control = info(key);
+        assert_eq!(control.accessible_name.as_deref(), Some(name), "the field's name does not change with its value");
+        assert_eq!(control.label.as_deref(), Some(name), "the native field carries a stable accessible label");
+    }
+    let main = info("dashboard-card-main-s-ask").rect;
+    let title_row = info("dashboard-card-title-s-ask").rect;
+    assert!((title_row[0] - main[0] - 10.0).abs() < 0.1 && (title_row[2] - (main[2] - 20.0)).abs() < 0.1, "the same 10px main inset on both sides at phone width: {title_row:?} in {main:?}");
+    let project = info("dashboard-filter-project").rect;
+    let bot = info("dashboard-filter-bot").rect;
+    let pr = info("dashboard-filter-pr").rect;
+    let close = info("dashboard-close").rect;
+    assert!((project[1] - bot[1]).abs() < 0.1 && pr[1] > project[1] + 20.0 && close[2] < 90.0, "web's first row holds Project/Bot and PR wraps beneath: project {project:?} bot {bot:?} pr {pr:?} close {close:?}");
+    assert!((close[1] + close[3] / 2.0 - (pr[1] + pr[3] / 2.0)).abs() < 0.1 && close[0] + close[2] <= 372.0, "Close stays beside the second-row PR: {close:?}");
+    assert!((close[3] - 28.0).abs() < 0.1, "web's small ghost Close is 28 high, like the shared small_action helper: {close:?}");
+}
 fn read_request(socket: &mut TcpStream) -> String {
     socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut input = Vec::new();

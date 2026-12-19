@@ -1913,6 +1913,10 @@ impl State {
         let Some((client, _)) = self.session.as_ref().and_then(|session| session.file_client()) else {
             self.usage.report = Some(usage_ui::sample());
             self.usage.limits = Some(limits_ui::sample());
+            if self.harnesses.is_empty() {
+                // Demo reports retain each harness's own accent, as a server would provide.
+                self.harnesses = crate::dashboard_ui::sample_harnesses();
+            }
             self.usage_rx = None;
             return;
         };

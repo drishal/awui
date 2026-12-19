@@ -16,7 +16,6 @@ use awui_view::dashboard::{
 };
 use awui_view::session_groups::ProjectSession;
 use rune::{Align, Color, El, ScrollSpec, Side, Transition, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::theme::{self, Theme};
 use crate::ui::{hairline, icon, icon_button, icons, pill};
@@ -284,7 +283,6 @@ fn flag(t: &Theme, key: &str, words: &str, needs: bool) -> El {
     // it is the person's to answer.
     row()
         .key(key.to_string())
-        .h(20.0)
         .px(5.0)
         .radius(6.0)
         .fill(t.surface_2)
@@ -318,7 +316,7 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
     let mut main = col()
         .key(format!("dashboard-card-main-{}", session.id))
         .w_full()
-        .px(12.0)
+        .px(10.0)
         .pt(8.0)
         .pb(8.0)
         .gap(3.0)
@@ -376,16 +374,16 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
                 .max_lines(2),
         );
     }
-    // The outer card carries the hairline and radius; everything inside it insets by the
-    // same 12 px (the card main above, the badge and children below).
+    // `Dashboard.tsx` uses a transparent card; the main row takes the 8/10 px
+    // insets of .dashboard-card-main. PR badges and children keep their own.
     let mut out = col()
         .key(format!("dashboard-card-{}", session.id))
         .w_full()
         .radius(10.0)
         .clip_rounded(10.0)
-        .fill(t.card())
+        // Transparent by default, like the web card; hover lives on its inner button.
         .border(1.0, t.hairline())
-        .transition(Transition::opacity().combined(Transition::offset(0.0, 6.0)))
+        .transition(Transition::opacity())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(main);
     if let Some(badge) = pr_badge(session, Some(&s.dashboard.prs)) {
@@ -395,7 +393,7 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
                 .key(format!("dashboard-pr-row-{}", session.id))
                 .w_full()
                 .px(12.0)
-                .pb(8.0)
+                .pb(6.0)
                 .child(
                     text(badge.words.clone())
                         .key(format!("dashboard-pr-{}", session.id))
@@ -410,8 +408,13 @@ fn session_card(s: &State, card: &BoardCard, project_name: &str) -> El {
     }
     if !card.children.is_empty() {
         // The divider runs edge to edge (the one full-bleed exception); the child rows
-        // under it inset 12 px from the card plus a 6 px nest, as the web indents them.
+        // The divider runs edge to edge (the one full-bleed exception). Child rows
+        // keep the web's 18 px leading edge, a 10 px end inset and 4 px below the list.
         let mut children = col()
+            .key(format!("dashboard-children-{}", session.id))
+            .w_full()
+            .gap(2.0)
+            .pb(4.0)
             .key(format!("dashboard-children-{}", session.id))
             .w_full()
             .role("list")
@@ -489,15 +492,15 @@ fn room_card(s: &State, room: &RoomSummary) -> El {
         .w_full()
         .radius(10.0)
         .clip_rounded(10.0)
-        .fill(t.card())
+        // Transparent by default, like the web card; hover lives on its inner button.
         .border(1.0, t.hairline())
-        .transition(Transition::opacity().combined(Transition::offset(0.0, 6.0)))
+        .transition(Transition::opacity())
         .transition_motion(theme::SPRING_ANIM, theme::LEAVE)
         .child(
             col()
                 .key(format!("dashboard-room-main-{}", room.id))
                 .w_full()
-                .px(12.0)
+                .px(10.0)
                 .py(8.0)
                 .gap(3.0)
                 .role("button")
@@ -599,55 +602,34 @@ pub fn dialog(s: &State, window: (f32, f32)) -> El {
             .key(format!("dashboard-filter-row-{kind:?}").to_lowercase())
             .gap(6.0)
             .center_y()
-            .child(text(kind.word().to_string()).font(theme::small()).color(t.text_2))
-            .child(pill(kind.anchor(), &format!("{}: {words}", kind.word()), &words, true, s.dashboard.filter_menu == Some(kind), t).on_press(move |s: &mut State| toggle_filter(s, kind)))
+            .child(if stacked { el() } else { text(kind.word().to_string()).font(theme::small()).color(t.text_2) })
+            .child(pill(kind.anchor(), kind.word(), &words, true, s.dashboard.filter_menu == Some(kind), t).on_press(move |s: &mut State| toggle_filter(s, kind)))
     };
-    let close_button = Button::new("Close")
-        .variant(ButtonVariant::Outline)
-        .control_size(ControlSize::Small)
-        .on_press(|s: &mut State| close(s))
-        .build(&s.kit)
-        .key("dashboard-close");
-    // On a phone the three filters stack one per row (their pills truncating inside the
-    // row) with Close at the pull-request row's right end, so nothing overflows the
-    // dialog; on a desk they share one wrapping row and Close pushes to its right edge.
+    let close_button = crate::ui::small_action(t, "dashboard-close", "Close", crate::ui::SmallTone::Ghost, true, None)
+        .on_press(|s: &mut State| close(s));
+    // On a phone the same natural-width filters wrap project/bot on the first
+    // row and pull-request/Close on the next, as the web's flex row does.
     let filters = if stacked {
-        let wide_filter = |kind: FilterKind| {
-            let words = current_words(s, kind);
-            row()
-                .key(format!("dashboard-filter-row-{kind:?}").to_lowercase())
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(text(kind.word().to_string()).font(theme::small()).color(t.text_2).w(100.0))
-                .child(el().grow(1.0).min_w(0.0).child(pill(kind.anchor(), &format!("{}: {words}", kind.word()), &words, true, s.dashboard.filter_menu == Some(kind), t).w_full().on_press(move |s: &mut State| toggle_filter(s, kind))))
-        };
-        let mut rows = col()
+        let mut filters = row()
             .key("dashboard-filters")
             .w_full()
-            .gap(8.0)
-            .child(wide_filter(FilterKind::Project))
-            .child(wide_filter(FilterKind::Bot))
-            .child(
-                row()
-                    .key("dashboard-filter-row-pr-close")
-                    .w_full()
-                    .gap(6.0)
-                    .center_y()
-                    .child(wide_filter(FilterKind::Pr).grow(1.0))
-                    .child(close_button),
-            );
+            .gap(16.0)
+            .center_y()
+            .flex_wrap()
+            .child(filter(FilterKind::Project))
+            .child(filter(FilterKind::Bot))
+            .child(filter(FilterKind::Pr));
         if !s.dashboard.prs_read && s.dashboard.pr != "any" {
-            rows = rows.child(text("Reading each project's pull request…".to_string()).key("dashboard-pr-reading").font(theme::small()).color(t.muted));
+            filters = filters.child(text("Reading each project's pull request…".to_string()).key("dashboard-pr-reading").font(theme::small()).color(t.muted));
         }
-        rows
+        filters.child(el().key("dashboard-filters-gap").grow(1.0).min_w(0.0)).child(close_button)
     } else {
         let mut filters = row()
             .key("dashboard-filters")
             .w_full()
             .gap(16.0)
             .center_y()
-            .wrap()
+            .flex_wrap()
             .child(filter(FilterKind::Project))
             .child(filter(FilterKind::Bot))
             .child(filter(FilterKind::Pr));
@@ -724,6 +706,16 @@ fn iso_utc(ms: f64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { year + 1 } else { year };
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+/// The demo harnesses' real display names and accent tokens, shared by reports' charts.
+pub fn sample_harnesses() -> Vec<awui_client::HarnessStatus> {
+    [("pi", "Pi", "orange"), ("claude", "Claude Code", "thinking"), ("codex", "Codex", "accent"), ("opencode", "OpenCode", "info")]
+        .into_iter()
+        .map(|(id, name, accent)| awui_client::HarnessStatus {
+            id: id.into(), display_name: name.into(), available: true, capabilities: Default::default(), accent: accent.into(),
+            base_id: None, version: None, version_detail: None, reason: None, warnings: vec![], overrides: Default::default(), enabled: None, setup_command: None, icon: None,
+        })
+        .collect()
 }
 
 /// A busy board for the stills: an asking card, a working parent with a delegated child
@@ -802,25 +794,7 @@ pub fn sample(s: &mut State) {
             ..Default::default()
         },
     ]);
-    s.team.harnesses = [("pi", "Pi", "orange"), ("claude", "Claude Code", "thinking"), ("codex", "Codex", "accent"), ("opencode", "OpenCode", "info")]
-        .into_iter()
-        .map(|(id, name, accent)| awui_client::HarnessStatus {
-            id: id.into(),
-            display_name: name.into(),
-            available: true,
-            capabilities: awui_client::HarnessCapabilities { ..Default::default() },
-            accent: accent.into(),
-            base_id: None,
-            version: None,
-            version_detail: None,
-            reason: None,
-            warnings: vec![],
-            overrides: Default::default(),
-            enabled: None,
-            setup_command: None,
-            icon: None,
-        })
-        .collect();
+    s.team.harnesses = sample_harnesses();
     s.harnesses = s.team.harnesses.clone();
     let preview = |id: &str, minutes_ago: f64, answer: &str| {
         let key = awui_view::session_preview::preview_key(id, Some(&at(minutes_ago)));
