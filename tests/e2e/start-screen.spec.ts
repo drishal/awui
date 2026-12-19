@@ -1,7 +1,7 @@
 // The start screen: the main pane with no chat — one question, a box, and the
 // agent and folder chips. Nothing spawns until a send.
 import { expect, test, type Page } from "@playwright/test";
-import { newChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
+import { newChat, openChat, send, sendAndWait, showSidebar, signInAndOpen, useProjectsView } from "./helpers.js";
 
 const box = "Message";
 const folderChip = (page: import("@playwright/test").Page) => page.getByRole("button", { name: /^Folder: / });
@@ -367,6 +367,68 @@ test("the settled composer and its controls spring after a window resize", async
   await expect(page.locator(".chat-body .composer-card.is-morphing")).toHaveCount(0);
 });
 
+
+test("a draft line keeps the composer bottom still while its top springs", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await expect(page.locator(".composer-card.is-landing")).toHaveCount(0);
+  const input = page.locator(".chat-body").getByRole("textbox", { name: "Message", exact: true });
+  await input.fill("first line");
+  await page.waitForTimeout(500);
+  const growth = page.evaluate(async () => {
+    const editor = document.querySelector(".chat-body .composer-input") as HTMLElement;
+    const card = document.querySelector(".composer-card") as HTMLElement;
+    const frames: { bottom:number; height:number; duration:number | undefined }[] = [];
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key:"Enter", shiftKey:true, bubbles:true }));
+    for (let i=0;i<25;i++) {
+      await new Promise(requestAnimationFrame);
+      const rect = card.getBoundingClientRect();
+      frames.push({ bottom:rect.bottom, height:rect.height, duration:card.getAnimations().find(a=>a.id==="use-morph:resize")?.effect?.getTiming().duration as number | undefined });
+    }
+    return frames;
+  });
+  const frames = await growth;
+  expect(Math.max(...frames.map(f=>f.height))).toBeGreaterThan(frames.at(-1)!.height);
+  expect(Math.max(...frames.map(f=>f.bottom)) - Math.min(...frames.map(f=>f.bottom))).toBeLessThan(0.1);
+  expect(frames.some(f=>f.duration===380)).toBe(true);
+});
+
+test("a removed line leaves on the quick curve, and both reduced-motion settings are instant", async ({ page }) => {
+  await signInAndOpen(page);
+  await openChat(page);
+  await expect(page.locator(".composer-card.is-landing")).toHaveCount(0);
+  const input = page.locator(".chat-body").getByRole("textbox", { name: "Message", exact: true });
+  await input.fill("first line\nsecond line");
+  await expect.poll(() => input.evaluate((el) => (el as unknown as { value:string }).value)).toBe("first line\nsecond line");
+  await input.press("ControlOrMeta+A");
+  const shrinking = page.evaluate(async () => {
+    const card = document.querySelector(".composer-card") as HTMLElement;
+    const editor = document.querySelector(".chat-body .composer-input") as HTMLElement;
+    editor.focus();
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key:"Backspace", bubbles:true }));
+    const frames: { bottom:number; duration: number | undefined }[] = [];
+    for (let i=0;i<18;i++) {
+      await new Promise(requestAnimationFrame);
+      frames.push({ bottom:card.getBoundingClientRect().bottom, duration:card.getAnimations().find(a=>a.id==="use-morph:resize")?.effect?.getComputedTiming().duration as number | undefined });
+    }
+    return frames;
+  });
+  await input.press("Backspace");
+  const frames = await shrinking;
+  expect(frames.some((f) => f.duration === 120)).toBe(true);
+  expect(Math.max(...frames.map((f) => f.bottom)) - Math.min(...frames.map((f) => f.bottom))).toBeLessThan(0.1);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const before = await page.locator(".composer-card").evaluate((el) => el.getBoundingClientRect().height);
+  await input.press("Shift+Enter");
+  expect(await page.locator(".composer-card").evaluate((el) => el.getAnimations().filter((a) => a.id === "use-morph:resize").length)).toBe(0);
+  await expect.poll(() => page.locator(".composer-card").evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(before);
+
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(() => { localStorage.setItem("awui.liquidEffects", "false"); document.documentElement.removeAttribute("data-fluid-effects"); });
+  await input.press("Shift+Enter");
+  expect(await page.locator(".composer-card").evaluate((el) => el.getAnimations().filter((a) => a.id === "use-morph:resize").length)).toBe(0);
+});
 
 test("reduced motion places a resized composer without an animation", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });

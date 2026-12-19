@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { VIEW_SLIDE_MS, VIEW_SLIDE_OFFSET, viewSlideDirection } from "./view-slide.js";
 import { startAlignedTimer } from "./aligned-clock.js";
+import { fluidEffectsOn } from "./capillary.js";
 
 /** A ticking clock for "2m ago" style labels; paused while `enabled` is false. */
 export function useNow(enabled: boolean, intervalMs = 1000): number {
@@ -197,10 +198,14 @@ export function useMediaQuery(query: string): boolean {
  */
 export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, parts: readonly string[], durationMs = 380): () => void {
   const last = useRef<{ box: DOMRect; parts: Array<DOMRect | null> } | null>(null);
+  const contentHeight = useRef<number | null>(null);
+  const active = useRef<Animation | null>(null);
   const was = useRef(state);
   const measureAndMorph = useCallback(() => {
     const el = root.current;
     if (!el) return;
+    const changed = was.current !== state;
+    if (active.current && !changed) return;
     // An earlier resize still running has its own transform: finish its native layout first, then measure a fresh base.
     // Never rebuild a glide from one of its own in-flight frames.
     for (const running of el.getAnimations().filter((run) => run.id === "use-morph:resize")) {
@@ -209,26 +214,37 @@ export function useMorph(root: RefObject<HTMLElement | null>, state: unknown, pa
     }
     el.classList.remove("is-morphing");
     const before = last.current;
-    const changed = was.current !== state;
     was.current = state;
     if (!changed && el.classList.contains("is-landing")) {
-      last.current = { box: el.getBoundingClientRect(), parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
+      const box = el.getBoundingClientRect();
+      contentHeight.current = box.height;
+      last.current = { box, parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
       return;
     }
     const now = { box: el.getBoundingClientRect(), parts: parts.map((sel) => el.querySelector(sel)?.getBoundingClientRect() ?? null) };
+    let heightBefore = before?.box;
+    if (before && contentHeight.current !== null && now.box.height > contentHeight.current) {
+      const oldHeight = contentHeight.current;
+      // A later render measured the new target, but the source bottom still carries the previous content height.
+      // Recover the bottom edge's displacement without inheriting its spring position.
+      heightBefore = new DOMRect(before.box.left, before.box.bottom - oldHeight, before.box.width, oldHeight);
+    }
+    contentHeight.current = now.box.height;
     last.current = now;
-    if ((!changed && (!before || (before.box.width === now.box.width && before.box.height === now.box.height))) || !before || typeof el.animate !== "function") return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if ((!changed && (!before || !heightBefore || (heightBefore.width === now.box.width && heightBefore.height === now.box.height))) || !before || !heightBefore || typeof el.animate !== "function") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || !fluidEffectsOn()) return;
     if (el.classList.contains("is-landing")) return;
-    const timing = { duration: durationMs, easing: getComputedStyle(el).getPropertyValue("--spring").trim() || "ease-out", id: "use-morph:resize" };
-    const dx = before.box.left - now.box.left;
-    const dy = before.box.top + before.box.height - now.box.bottom;
+    const shrinking = now.box.height < heightBefore.height;
+    const timing = { duration: shrinking ? 120 : durationMs, easing: getComputedStyle(el).getPropertyValue(shrinking ? "--ease-out" : "--spring").trim() || "ease-out", id: "use-morph:resize" };
+    const dx = heightBefore.left - now.box.left;
+    const dy = heightBefore.top + heightBefore.height - now.box.bottom;
     el.classList.add("is-morphing");
     const grow = el.animate([
-      { width: `${before.box.width}px`, height: `${before.box.height}px`, transform: `translate(${dx}px, ${dy}px)` },
+      { width: `${heightBefore.width}px`, height: `${heightBefore.height}px`, transform: `translate(${dx}px, ${dy}px)` },
       { width: `${now.box.width}px`, height: `${now.box.height}px`, transform: "none" },
     ], timing);
-    grow.onfinish = grow.oncancel = () => el.classList.remove("is-morphing");
+    active.current = grow;
+    grow.onfinish = grow.oncancel = () => { if (active.current === grow) active.current = null; el.classList.remove("is-morphing"); };
     parts.forEach((sel, i) => {
       const from = before.parts[i];
       const to = now.parts[i];

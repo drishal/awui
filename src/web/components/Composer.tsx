@@ -801,12 +801,16 @@ export function Composer({
   // app): the open is a morph, the card's height springing and its parts gliding to their new places.
   const phone = useMediaQuery("(max-width: 600px)");
   const pillRow = composerFolded({ phone, hero: Boolean(hero), closed, writing, text, images: images.length, pastes: pastes.length, menuOpen, dragging, busy });
-  const glideResize = useMorph(cardRef, pillRow, MORPH_PARTS);
+  const glideResize = useMorph(cardRef, pillRow || `${text.length}:${images.length}:${pastes.length}`, MORPH_PARTS);
   useLayoutEffect(() => {
     const el = cardRef.current;
     if (!el) return;
-    // Browser layout has already reapportioned the width; spring the card and its measured controls into that new place.
-    const observer = new ResizeObserver(() => glideResize());
+    let width = el.parentElement!.getBoundingClientRect().width;
+    // A parent's height follows this same card: only width changes are a new morph target.
+    const observer = new ResizeObserver(() => {
+      const next = el.parentElement!.getBoundingClientRect().width;
+      if (next !== width) { width = next; glideResize(); }
+    });
     observer.observe(el.parentElement!);
     return () => observer.disconnect();
   }, [glideResize]);
