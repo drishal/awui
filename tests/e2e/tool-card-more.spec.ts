@@ -176,6 +176,46 @@ test("Stop's working ring orbits without moving its button, fades on stop, and c
   expect(settled.box).toEqual(running.before);
 });
 
+test("send and stop morph in place without resizing the button", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "hello");
+  await expect(page.locator(".composer-card.is-landing")).toHaveCount(0);
+  const sendButton = page.getByRole("button", { name: "Send", exact: true });
+  const settled = await sendButton.boundingBox();
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("halfdone");
+  await sendButton.click();
+  const stop = page.getByRole("button", { name: "Stop the agent" });
+  await expect(stop).toBeVisible({ timeout: 15_000 });
+  const running = await stop.boundingBox();
+  expect(running!.width).toBe(settled!.width);
+  expect(running!.height).toBe(settled!.height);
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("halfdone");
+  await stop.click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
+  const outgoing = page.locator(".composer-actions .send-state-outgoing");
+  await expect(outgoing).toBeVisible();
+  await outgoing.evaluate((node) => { for (const run of node.getAnimations()) { run.pause(); run.currentTime = 60; } });
+  const opacity = await outgoing.evaluate((node) => Number(getComputedStyle(node).opacity));
+  expect(opacity).toBeGreaterThan(0);
+  expect(opacity).toBeLessThan(1);
+  await outgoing.evaluate((node) => { for (const run of node.getAnimations()) run.finish(); });
+  await expect(outgoing).toHaveCount(0);
+  expect((await sendButton.boundingBox())!.width).toBe(running!.width);
+  expect((await sendButton.boundingBox())!.height).toBe(running!.height);
+  await send(page, "halfdone");
+  await expect(stop).toBeVisible({ timeout: 15_000 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await stop.click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
+  await expect(outgoing).toHaveCount(0);
+  await page.evaluate(() => { localStorage.setItem("awui.liquidEffects", "false"); document.documentElement.removeAttribute("data-fluid-effects"); });
+  await send(page, "halfdone");
+  await stop.click();
+  await expect(page.getByTestId("chat-status")).toHaveText("Idle", { timeout: 15_000 });
+  await expect(outgoing).toHaveCount(0);
+});
+
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
   test("the running spinner and settled chevron stay static with reduced motion", async ({ page }) => {
