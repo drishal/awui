@@ -364,12 +364,12 @@ fn tile(s: &State, key: String, index: usize, image: &ImageRef, place: Place, ma
         .child(label_pill(s, format!("{key}-label"), &store_key, index))
 }
 
-/// The web's `.image-label`: `#N` and the pixel size in a dark pill on the picture's lower edge,
-/// in white on the dark face in every theme.
+/// The web's `.image-label`: `#N` (bold) and the pixel size in a dark pill on the picture's lower
+/// edge, in white on the dark face in every theme.
 fn label_pill(s: &State, key: String, store_key: &str, index: usize) -> El {
     let mut pill = el().key(key).pin(Some(6.0), None, None, Some(6.0))
         .gap(5.0).px(7.0).py(2.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.62))
-        .child(text(format!("#{}", index + 1)).font(theme::mono_small()).color(rune::Color::WHITE));
+        .child(text(format!("#{}", index + 1)).font(rune::TextStyle::new(11.0, 700.0).lh(16.5).mono()).color(rune::Color::WHITE));
     if let Some(size) = s.images.picture(store_key).map(|picture| format!("{}×{}", picture.width, picture.height)) {
         pill = pill.child(text(size).font(theme::mono_small()).color(rune::Color::WHITE.alpha(0.75)));
     }
@@ -454,20 +454,32 @@ pub fn viewer(s: &State, window: (f32, f32)) -> Option<El> {
     if many && !phone {
         stage = stage.child(round_button("Previous image", icons::CHEVRON_LEFT, |s: &mut State| step(s, -1)));
     }
-    stage = stage.child(el().key("image-viewer-picture").w(w).h(h).radius(12.0).clip_rounded(12.0).pixels_fit(&picture.pixels, SurfaceFit::Fill).border(1.0, rune::Color::WHITE.alpha(0.12)));
+    stage = stage.child(
+        el().key("image-viewer-picture")
+            .w(w)
+            .h(h)
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .pixels_fit(&picture.pixels, SurfaceFit::Fill)
+            .border(1.0, rune::Color::WHITE.alpha(0.12))
+            .box_shadow(rune::Shadow { x: 0.0, y: 24.0, blur: 60.0, spread: 0.0, color: rune::Color::BLACK.alpha(0.5), inset: false }),
+    );
     if many && !phone {
         stage = stage.child(round_button("Next image", icons::CHEVRON_RIGHT, |s: &mut State| step(s, 1)));
     }
+    let caption_font = rune::TextStyle::new(12.0, 400.0).lh(18.0).mono();
+    let tag_font = rune::TextStyle::new(12.0, 700.0).lh(18.0).mono();
     let mut caption = row().key("image-viewer-caption").gap(10.0).px(12.0).py(6.0).radius(999.0).center_y().fill(rune::Color::BLACK.alpha(0.45))
-        .child(text(format!("#{}", viewer.index + 1)).font(theme::mono_small()).color(rune::Color::WHITE));
-    caption = caption.child(text(format!("{}×{}", picture.width, picture.height)).font(theme::mono_small()).color(rune::Color::WHITE.alpha(0.85)));
+        .child(text(format!("#{}", viewer.index + 1)).font(tag_font).color(rune::Color::WHITE));
+    caption = caption.child(text(format!("{}×{}", picture.width, picture.height)).font(caption_font).color(rune::Color::WHITE.alpha(0.85)));
     if let Some(words) = count_words(viewer.index, viewer.keys.len()) {
-        caption = caption.child(text(words).font(theme::mono_small()).color(rune::Color::WHITE.alpha(0.55)));
+        caption = caption.child(text(words).font(caption_font).color(rune::Color::WHITE.alpha(0.55)));
     }
     Some(
         // A real modal, as the web's `<dialog>.showModal()`: focus moves inside (the close button
         // takes it), the background goes inert, and the arrows and Escape reach this panel wherever
-        // focus sits inside it.
+        // focus sits inside it. The close button is pinned top-right (`.image-lightbox-close`:
+        // `position: fixed; top: 14px; right: 14px;`) so the stage stays centred vertically.
         col().key("image-viewer-scrim").absolute(0.0, 0.0).w(window.0).h(window.1).center().gap(14.0)
             .role("dialog")
             .label(format!("Image #{}", viewer.index + 1))
@@ -480,8 +492,8 @@ pub fn viewer(s: &State, window: (f32, f32)) -> Option<El> {
             .on_escape(|s: &mut State, _tx| close(s))
             .on_key(|s: &mut State, ev: &rune::KeyEvent, _tx: &mut rune::Tx| viewer_key(s, &ev.key))
             .transition(Transition::opacity())
-            .child(row().key("image-viewer-top").w_full().justify_end().px(14.0).pt(14.0).child(round_button("Close", icons::X, |s: &mut State| close(s)).autofocus()))
             .child(stage)
+            .child(round_button("Close", icons::X, |s: &mut State| close(s)).autofocus().pin(None, Some(14.0), Some(14.0), None))
             .children((many && phone).then(|| round_button("Previous image", icons::CHEVRON_LEFT, |s: &mut State| step(s, -1)).pin(Some(16.0), None, None, Some(18.0))))
             .children((many && phone).then(|| round_button("Next image", icons::CHEVRON_RIGHT, |s: &mut State| step(s, 1)).pin(None, None, Some(16.0), Some(18.0))))
             .child(caption),

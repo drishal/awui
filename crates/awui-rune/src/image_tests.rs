@@ -351,3 +351,31 @@ fn a_text_only_models_image_chip_says_it_goes_as_a_file() {
     assert_eq!(rt.find_all_by_role("button", "View image #1").len(), 1, "unknown capability retains inline images");
     assert!(rt.elements().iter().all(|element| element.text.as_deref() != Some("Sent as a file: this model can't see images")));
 }
+
+#[test]
+fn viewer_pins_close_top_right_centers_stage_and_bolds_image_tags() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (_seen, server) = serve(listener, 0);
+    let mut s = state(&base);
+    s.images.admit(&image_store::key("pic-a"), Picture::rgba(640, 400, vec![10; 640 * 400 * 4]));
+    s.images.admit(&image_store::key("pic-b"), Picture::rgba(320, 320, vec![20; 320 * 320 * 4]));
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    // Thumbnail `#1` label is bold 700.
+    let thumb_tag = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("#1")).expect("thumb tag");
+    assert_eq!(thumb_tag.text_style.as_ref().map(|st| st.weight), Some(700.0), "thumbnail tag #1 is bold");
+    rt.click("sent-image-u1-0");
+    rt.frame(1.0 / 60.0);
+    let elements = rt.elements();
+    let close = elements.iter().find(|e| e.key.as_deref() == Some("image-viewer-close")).expect("close button");
+    assert!((close.rect[1] - 14.0).abs() <= 0.5, "close pinned 14 px from top: {:?}", close.rect);
+    assert!((close.rect[0] + close.rect[2] - (1280.0 - 14.0)).abs() <= 0.5, "close pinned 14 px from right: {:?}", close.rect);
+    let stage = elements.iter().find(|e| e.key.as_deref() == Some("image-viewer-stage")).expect("viewer stage");
+    let caption = elements.iter().find(|e| e.key.as_deref() == Some("image-viewer-caption")).expect("viewer caption");
+    let group_center_y = (stage.rect[1] + caption.rect[1] + caption.rect[3]) / 2.0;
+    assert!((group_center_y - 400.0).abs() <= 2.0, "stage+caption centred vertically without close pushing them down: {group_center_y}");
+    let caption_tag = elements.iter().filter(|e| e.text.as_deref() == Some("#1")).last().expect("viewer caption tag");
+    assert_eq!(caption_tag.text_style.as_ref().map(|st| (st.size, st.weight)), Some((12.0, 700.0)), "caption #1 is 12px bold");
+    server.join().unwrap();
+}
