@@ -1,6 +1,6 @@
 // Editing a running chat's queue: the route replaces what the harness holds,
 // bounded, and refuses once the run has ended.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatEvent, ChatSnapshot } from "../../src/shared/protocol.js";
 import { makeTestApp, openSse, signedIn, type TestApp } from "../helpers/app.js";
 
@@ -38,6 +38,30 @@ describe("editing the queue", () => {
     sse.close();
     expect((await agent.put(`/api/chats/${chat.chatId}/queue`).send({ steering: [], followUp: [] })).status).toBe(409);
   });
+  it("leaves the confirmed queue intact on adapter rejection and invalidates it on stop", async () => {
+    t = await makeTestApp();
+    const agent = await signedIn(t);
+    const ws = (await agent.post("/api/workspaces/open").send({ path: t.project })).body as { id: string };
+    const opened = (await agent.post("/api/chats").send({ harnessId: "fake", workspaceId: ws.id })).body as ChatSnapshot;
+    const chat = t.manager.get(opened.chatId);
+    await chat.send("ask before reading", "normal");
+    await chat.send("same", "followUp");
+    const confirmed = chat.snapshot().queue;
+    expect(confirmed.ids).toHaveLength(1);
+    const live = chat["live"];
+    for (const mode of ["steer", "followUp"] as const) {
+      vi.spyOn(live, mode).mockRejectedValueOnce(new Error("refused"));
+      await expect(chat.send("same", mode)).rejects.toThrow("refused");
+    }
+    vi.spyOn(live, "replaceQueue").mockRejectedValueOnce(new Error("refused"));
+    await expect(chat.replaceQueue({ steering: [], followUp: [] })).rejects.toThrow("refused");
+    expect(chat.snapshot().queue).toEqual(confirmed);
+    await chat.abort();
+    expect(chat.snapshot().queue.ids).toBeUndefined();
+    await chat.send("same", "normal");
+    expect(chat.snapshot().items.filter((item) => item.kind === "user" && item.queueId)).toEqual([]);
+  });
+
   it("promotes a removed follow-up and runs a second follow-up behind it", async () => {
     t = await makeTestApp();
     const agent = await signedIn(t);
