@@ -295,8 +295,13 @@ pub fn native_form_data(form: &NativeForm) -> Map<String, Value> {
     let mut data = Map::new();
     for control in &form.controls {
         match control {
-            FormControl::Group { name, options, .. } => {
-                data.insert(name.clone(), Value::Array(options.iter().filter(|o| o.checked).map(|o| Value::String(o.value.clone())).collect()));
+            FormControl::Group { name, radio, options, .. } => {
+                let mut checked = options.iter().filter(|o| o.checked).map(|o| Value::String(o.value.clone()));
+                if *radio {
+                    if let Some(value) = checked.next() { data.insert(name.clone(), value); }
+                } else {
+                    data.insert(name.clone(), Value::Array(checked.collect()));
+                }
             }
             FormControl::Field { name, number, value, .. } => {
                 data.insert(name.clone(), if *number { value.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).unwrap_or(Value::Null) } else { Value::String(value.clone()) });
@@ -687,7 +692,7 @@ mod tests {
         assert_eq!((name.as_str(), selected.as_str()), ("lang", "rust"));
         assert_eq!(options.len(), 2);
         let data = native_form_data(&form);
-        assert_eq!(data["mode"], json!(["fast"]));
+        assert_eq!(data["mode"], json!("fast"));
         assert_eq!(data["lang"], json!("rust"));
     }
 
