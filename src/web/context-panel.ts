@@ -1,5 +1,5 @@
 // Pure selectors for the right panel: the harness snapshot and current records decide what exists.
-import type { ChatSnapshot, DelegatedTaskView, GitStatus, InteractionKind, RaceSummary, ReviewThread, SecondOpinion, SideChatStatus, SideChatSummary } from "../shared/protocol.js";
+import type { ChatSnapshot, ContextUsage, DelegatedTaskView, GitStatus, InteractionKind, RaceSummary, ReviewThread, SecondOpinion, SideChatStatus, SideChatSummary } from "../shared/protocol.js";
 import { buildTurns, turnOfTool, type Turn } from "./turns.js";
 
 export type ContextSectionId = "chapters" | "agents" | "tasks" | "jobs" | "sideChats" | "questions" | "races" | "opinions" | "review" | "memory";
@@ -104,6 +104,53 @@ export function sideChatReadout(status: SideChatStatus): StatusReadout {
 
 /** Whether a side chat's row wants the person: a run in progress or one waiting on them. */
 export const sideChatWantsAttention = (side: SideChatSummary): boolean => side.status === "running" || side.status === "needs_attention";
+
+/** The header's one summary badge: questions first, then active work, then hidden status news. */
+export interface ContextSummary {
+  requests: number;
+  work: number;
+  status: number;
+  priority: "requests" | "work" | "status" | null;
+  count: number;
+  name: string;
+  description: string;
+}
+
+/** One badge never combines questions with active work; the description exposes every displaced count. */
+export function contextSummary(chat: Pick<ChatSnapshot, "items" | "pending" | "delegated" | "sideChats">, hiddenStatus: number): ContextSummary {
+  const requests = chat.pending.length;
+  const work = taskAttention(chat.delegated ?? [])
+    + runEntries(chat.items).filter((run) => run.status === "running" || run.status === "pending").length
+    + jobEntries(chat.items).filter((job) => job.status === "running").length
+    + (chat.sideChats ?? []).filter(sideChatWantsAttention).length;
+  const status = hiddenStatus;
+  const priority = requests > 0 ? "requests" : work > 0 ? "work" : status > 0 ? "status" : null;
+  const count = requests > 0 ? requests : work > 0 ? work : status;
+  const name = requests > 0
+    ? countWords(requests, "request") + " awaiting your answer"
+    : work > 0 ? `${work} active`
+      : status > 0 ? `${status} in status`
+        : "";
+  const descriptions = [
+    requests > 0 ? countWords(requests, "request") + " awaiting your answer" : null,
+    work > 0 ? `${countWords(work, "active work item")}` : null,
+    status > 0 ? `${countWords(status, "hidden status item")}` : null,
+  ].filter((line): line is string => line !== null);
+  return { requests, work, status, priority, count, name, description: descriptions.join("; ") };
+}
+
+/** The header's compact badge, with every exact count retained in its name and description. */
+export function summaryBadge(count: number): string { return count > 9 ? "9+" : String(count); }
+
+/** One usage target for the composer and the header fallback. Its null percentage has no pie. */
+export function usageAction(context: Pick<ContextUsage, "percent" | "window"> | null): { label: string; percent: number | null } | null {
+  if (!context) return null;
+  const hasFigure = context.percent !== null && context.percent >= 0.5;
+  return { label: !hasFigure ? "Open context and model usage" : `Context used: ${Math.round(context.percent ?? 0)}% of ${tokenCount(context.window)}`, percent: hasFigure ? context.percent : null };
+}
+
+/** Plural words that a control exposes, without turning display counts into their accessible names. */
+export function countWords(count: number, singular: string, plural = `${singular}s`): string { return `${count} ${count === 1 ? singular : plural}`; }
 
 export function jobReadout(status: JobSummary["status"]): StatusReadout {
   switch (status) {

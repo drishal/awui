@@ -105,7 +105,7 @@ import { PairDialog, RenameDialog } from "./dialogs.js";
 import { collectChanges } from "./review.js";
 import { copyResumeCommand, useResumeCommand } from "./resume-command.js";
 import { chatMarkdown, downloadText, exportFileName } from "./export.js";
-import { IconEdit, IconFile, IconGauge, IconMenu, IconMore, IconSearch, IconSidebar, IconSplit, IconTerminal, IconBranch } from "./icons.js";
+import { IconEdit, IconFile, IconGauge, IconMenu, IconMore, IconSearch, IconSidebar, IconSplit, IconTerminal, IconBranch, IconWarning } from "./icons.js";
 import { applyHarnessAccents, harnessColor } from "./harness-colors.js";
 import { moveTab, pinnedCount, setPinned } from "./tab-order.js";
 import { closeTab, draftTab, findRoomTab, findTab, loadTabs, markUnread, placeChat, placeRoomTab, placeTab, runningChats, saveTabs, syncActive, syncRoomTitles, syncTab, type Tab, type TabState } from "./tabs.js";
@@ -135,6 +135,8 @@ import { agentStatusText } from "./agent-status.js";
 import { ago } from "./turns.js";
 import { noticeText } from "./notice-name.js";
 import { setStatusPlace, useDockContents, useDockSlot, useStatusInPanel } from "./status-place.js";
+import { contextSummary, summaryBadge, tokenCount } from "./context-panel.js";
+import { ContextRing } from "./components/ContextRing.js";
 
 // Heavy auxiliary panels load on first use, keeping the chat/streaming hot path small.
 const SettingsDialog = lazy(() => import("./components/SettingsDialog.js").then((m) => ({ default: m.SettingsDialog })));
@@ -490,7 +492,11 @@ export function App() {
     };
     const focus = (event: FocusEvent) => {
       if (contextMode !== "floating" || !dismissReady.current || event.relatedTarget === null) return;
-      if (event.relatedTarget instanceof Element && !contextRef.current?.contains(event.relatedTarget) && !event.relatedTarget.closest(".head-context")) setContextMode("closed");
+      // Restore to a detached opening control leaves relatedTarget as an element outside the panel. Only
+      // focus entering the page is dismissal; such a cleanup event has no new focused element to honor.
+      if (!(event.relatedTarget instanceof Element)) return;
+      if (!(event.target instanceof Element) || contextRef.current?.contains(event.target)) return;
+      if (!contextRef.current?.contains(event.relatedTarget) && !event.relatedTarget.closest(".head-context")) setContextMode("closed");
     };
     document.addEventListener("pointerdown", down);
     document.addEventListener("keydown", key);
@@ -548,6 +554,7 @@ export function App() {
   const documentPane = usePane(visibleReadingDocument);
   const sidePane = usePane(visibleSide);
   const workPane = usePane(visibleToolPanel && toolWorkspace ? { kind: visibleToolPanel, workspace: toolWorkspace } : null);
+
   const mainDraft = useRef<(() => void) | null>(null);
   const sideDraft = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -3138,7 +3145,7 @@ export function App() {
                 document: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${readingDocument ? " is-on" : ""}`} aria-label="Read a project document" aria-pressed={readingDocument !== null} title="Read Markdown, text, JSON or CSV beside chat" onClick={() => { activateWork("document"); setReadingDocument(readingDocument ? null : { workspaceId: workspace.id, path: null }); }}><IconFile size={16} /></button> : undefined,
                 terminal: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "terminal" ? " is-on" : ""}`} aria-label="Terminal" aria-pressed={toolPanel === "terminal"} title="Open a project terminal" onClick={() => toolPanel === "terminal" ? openTool(null) : openTool("terminal")}><IconTerminal size={16} /></button> : undefined,
                 github: workspace && chatMenu ? <button type="button" className={`icon-btn header-tool${toolPanel === "github" ? " is-on" : ""}`} aria-label="GitHub and pull requests" aria-pressed={toolPanel === "github"} title="Push or create a pull request" onClick={() => toolPanel === "github" ? openTool(null) : openTool("github")}><IconBranch size={16} /></button> : undefined,
-                context: !room.roomId && chat ? <ContextButton chatId={chat.chatId} wide={!contextPhone} closed={contextMode === "closed" || contextSuspended} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                context: !room.roomId && chat ? <ContextButton chat={chat} wide={!contextPhone} closed={contextMode === "closed" || contextSuspended} fallbackUsage={(chat.pending.length > 0 || toolPanel !== null || readingDocument !== null || viewer !== null || mainHiddenByWork) && chat.context !== null ? <ContextRing context={chat.context} usage={chat.usage} delegated={chat.delegated ?? []} draft={{ text: "", images: 0 }} canCompact={chat.capabilities.supportsCompact} history={chat.contextHistory} compacting={chat.status === "compacting"} timing={{ items: chat.items, status: chat.status, workspace: chat.workspace.path }} header /> : null} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 contextOpener.current = event.currentTarget;
                 captureContextAnchor(event.currentTarget.closest<HTMLElement>(".head-tool") ?? event.currentTarget);
                 if (contextPhone) setContextSheet(true); else setContextMode((mode) => (mode === "pinned" && contextSuspended) || mode === "closed" ? "floating" : "closed");
@@ -3593,16 +3600,16 @@ export function App() {
             </div>
           ) : null}
         </div>
-          {chat && !contextPhone && !contextSuspended && contextMode !== "pinned" && !room.roomId ? <div className="context-rail-host" inert={contextMode === "floating"} aria-hidden={contextMode === "floating"}><LazyPanel contextPanel><ContextPanel chat={chat} presentation="rail" mode="inline" expanded={false} composerVisible={!toolPanel && !readingDocument} onOpen={() => { captureContextAnchor(document.querySelector(".head-context")); setContextMode("floating"); }} onClose={() => setContextMode("closed")} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => undefined} onQuestions={() => undefined} onSubagents={() => undefined} activeChapterId={activeChapter} onChapter={() => setContextMode("floating")} /></LazyPanel></div> : null}
+          {chat && !contextPhone && !contextSuspended && contextMode !== "pinned" && !room.roomId ? <div className="context-rail-host" inert={contextMode === "floating"} aria-hidden={contextMode === "floating"}><LazyPanel contextPanel><ContextPanel chat={chat} presentation="rail" mode="inline" expanded={false} composerVisible={true} onOpen={() => { captureContextAnchor(document.querySelector(".head-context")); setContextMode("floating"); }} onClose={() => setContextMode("closed")} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => undefined} onQuestions={() => undefined} onSubagents={() => undefined} activeChapterId={activeChapter} onChapter={() => setContextMode("floating")} /></LazyPanel></div> : null}
           {chat && (contextPhone ? contextSheet : contextPane.render) && !room.roomId ? <div className="context-panel-host" ref={contextRef} style={contextAnchor.current ? { "--context-origin-x": `${contextAnchor.current.x}px`, "--context-origin-y": `${contextAnchor.current.y}px` } as React.CSSProperties : undefined}><LazyPanel contextPanel><ContextPanel chat={chat} motion={contextPane.motion} pinned={contextMode === "pinned"} presentation={contextMode === "pinned" ? "pinned" : "floating"} resizer={contextMode === "pinned" ? <PaneResizer kind="context" label="Resize the context panel" width={panes.widths.context ?? null} onCommit={panes.commit} /> : null}
               onPin={() => setContextMode((mode) => mode === "pinned" ? "floating" : "pinned")} pinAvailable={wide && !side && !toolPanel && !viewer && !readingDocument} pinReason={!wide ? "Docking needs a wider window" : (side || toolPanel || viewer || readingDocument) ? "Close the other pane to dock" : undefined} expanded={!contextPhone} composerVisible={!side && !toolPanel && !viewer && !readingDocument} activeChapterId={activeChapter} onChapter={(id) => {
             // The sheet is a modal over the transcript: a pick closes it and lets Conversation make the jump.
             setContextSheet(false);
             setChapterJump({ id, nonce: ++chapterNonce.current });
           }} onOpen={() => { contextOpener.current = document.activeElement as HTMLElement; captureContextAnchor(document.querySelector(".head-context")); if (!contextPhone) setContextMode("floating"); else setContextSheet(true); }} onClose={() => { if (!contextPhone) { setContextMode("closed"); contextOpener.current?.isConnected && contextOpener.current.focus({ preventScroll: true }); } else setContextSheet(false); }} mode={contextPhone ? "sheet" : "inline"} onOpenChat={(id) => void openChatById(id)} onSide={(side) => void openSide(side)} onCancelTask={(task) => void cancelDelegated(task)} onReview={() => setReviewOpen(true)} onRace={(raceId) => setRacesOpen({ raceId })} onOpinion={(opinion) => void openChatById(opinion.chatId)} onUsage={() => {
-            const button = document.querySelector<HTMLButtonElement>(`[data-pane="main"] [data-testid="context-ring"]`);
-            // Not a click: that opens the ring's small popover. This asks for the full view (ContextRing.tsx listens).
-            button?.dispatchEvent(new CustomEvent("awui:context-details"));
+            // Ask the current usage owner in its mounted wrapper, whether it is in the composer or the header fallback.
+            const button = document.querySelector<HTMLButtonElement>('[data-pane="main"] [data-testid="context-ring"], .head-context-group [data-testid="header-context-usage"]');
+            button?.dispatchEvent(new CustomEvent("awui:context-details", { bubbles: true }));
           }} onQuestions={() => {
             if (wide) setContextMode("closed"); else setContextSheet(false);
             const cards = [...document.querySelectorAll<HTMLElement>('[data-pane="main"] [data-testid="approval-card"]')];
@@ -3919,18 +3926,20 @@ const SPLIT_QUERY = "(min-width: 1180px)";
  * running job moved out of the dock, and the badge says it is there. Its own component, so a pill's count re-renders
  * this button rather than the whole app.
  */
-function ContextButton({ chatId, wide, closed, onClick }: { chatId: string; wide: boolean; closed: boolean; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void }) {
+function ContextButton({ chat, wide, closed, fallbackUsage, onClick }: { chat: ChatSnapshot; wide: boolean; closed: boolean; fallbackUsage: React.ReactNode; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void }) {
+  const chatId = chat.chatId;
   const inPanel = useStatusInPanel();
   const showing = useDockSlot(chatId) !== null;
   const { news } = useDockContents(chatId);
-  const count = inPanel && !showing ? news : 0;
+  const summary = contextSummary(chat, inPanel && !showing ? news : 0);
   const label = !wide ? "Expand chat context" : closed ? "Show chat context" : "Hide chat context";
-  return (
-    <button type="button" className={`icon-btn head-context${wide && !closed ? " is-on" : ""}`} aria-label={count > 0 ? `${label}, ${count} in status` : label} aria-expanded={wide ? !closed : undefined} aria-controls={wide && !closed ? "chat-context-panel" : undefined} title="Active work, agent runs and review context" onClick={onClick}>
-      <IconSidebar size={16} />
-      {count > 0 ? <span className="head-badge" aria-hidden="true">{count > 9 ? "9+" : count}</span> : null}
+  return (<span className={`head-context-group${fallbackUsage ? " has-usage" : ""}`}>
+    {fallbackUsage}
+    <button type="button" className={`icon-btn head-context${wide && !closed ? " is-on" : ""}${summary.priority === "requests" ? " is-asking" : ""}`} aria-label={summary.name ? `${label}, ${summary.name}` : label} aria-description={summary.description || undefined} aria-expanded={wide ? !closed : undefined} aria-controls={wide && !closed ? "chat-context-panel" : undefined} title={summary.description || "Active work, agent runs and review context"} onClick={onClick}>
+      {summary.priority === "requests" ? <IconWarning size={16} /> : <IconSidebar size={16} />}
+      {summary.count > 0 ? <span className="head-badge" aria-hidden="true">{summaryBadge(summary.count)}</span> : null}
     </button>
-  );
+  </span>);
 }
 
 /** What a mark change did, for its toast. */

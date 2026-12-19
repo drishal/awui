@@ -1,7 +1,7 @@
 // Derived rail facts: each worker/job is meaningful only at its native-call scope.
 import { describe, expect, it } from "vitest";
-import { contextCards, gitSummary, gitSummaryLine, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, taskAttention, taskReadout, tokenCount, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
-import type { ChatItem, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion } from "../../src/shared/protocol.js";
+import { contextCards, contextSummary, gitSummary, gitSummaryLine, jobReadout, raceCount, runEntries, runReadout, sideChatReadout, summaryBadge, taskAttention, taskReadout, tokenCount, usageAction, validatedFolds, type JobSummary, type RunSummary } from "../../src/web/context-panel.js";
+import type { ChatItem, DelegatedTaskView, GitStatus, RaceSummary, ReviewThread, SecondOpinion, ChatSnapshot } from "../../src/shared/protocol.js";
 
 describe("context facts from real per-chat tool state", () => {
   it("deduplicates repeated async wait views, using each report's own call id", () => {
@@ -116,6 +116,26 @@ describe("the rail as cards of rows, for a client that draws no sections", () =>
   it("warns on the context card once the window is 80% full", () => {
     const cards = contextCards({ chat: { ...chat, items: [], pending: [], delegated: [], context: { percent: 81, tokens: 16_200, window: 20_000, categories: [] } }, races: null, opinions: null, threads: null });
     expect(cards[0]).toMatchObject({ id: "memory", attention: "warn" });
+  });
+
+  it("separates simultaneous requests, other active work and hidden status news", () => {
+    const result = contextSummary({ ...chat, sideChats: [{ id: "side-1", status: "running" }] as ChatSnapshot["sideChats"] }, 2);
+    expect(result).toMatchObject({ requests: 1, work: 3, status: 2, priority: "requests", count: 1, name: "1 request awaiting your answer", description: "1 request awaiting your answer; 3 active work items; 2 hidden status items" });
+    expect(contextSummary({ ...chat, pending: [], delegated: [], items: [], sideChats: [] }, 2)).toMatchObject({ requests: 0, work: 0, status: 2, priority: "status", count: 2, name: "2 in status" });
+  });
+
+  it("shows work next after the last request resolves, and caps only the drawn badge", () => {
+    expect(contextSummary({ ...chat, pending: [], sideChats: [] }, 0)).toMatchObject({ requests: 0, work: 2, status: 0, priority: "work", count: 2, name: "2 active", description: "2 active work items" });
+    expect(summaryBadge(1)).toBe("1");
+    expect(summaryBadge(10)).toBe("9+");
+  });
+
+  it("does not inherit another chat's snapshot and exposes a null-percent usage action", () => {
+    const next = { ...chat, pending: [], items: [], sideChats: [], context: { percent: null, tokens: null, window: 200_000, categories: [] } };
+    expect(contextSummary(next, 0)).toMatchObject({ priority: null, count: 0, name: "", description: "" });
+    expect(usageAction(next.context)).toEqual({ label: "Open context and model usage", percent: null });
+    expect(usageAction({ percent: 62.4, window: 200_000 })).toEqual({ label: "Context used: 62% of 200k", percent: 62.4 });
+    expect(usageAction(null)).toBeNull();
   });
 });
 

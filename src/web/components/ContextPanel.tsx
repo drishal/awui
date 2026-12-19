@@ -386,8 +386,6 @@ export function ContextPanel({ chat, motion = "", resizer = null, expanded = tru
         const at = e.currentTarget.scrollTop > 0;
         if (at !== scrolled) setScrolled(at);
       }}
-    >{scrolled ? <div className="context-scrim" role="presentation" aria-hidden="true" /> : null}{details}</div> : <div className="context-rail-foot">{chat.context && !composerVisible ? <button type="button" className="context-rail-usage" onClick={onUsage} title="Open context and model usage" aria-label={chat.context.percent === null ? "Open context and model usage" : `Context used: ${Math.round(chat.context.percent)}% of ${tokenCount(chat.context.window)}`}>
-      <span className={`context-pie tone-${contextTone(chat.context.percent ?? 0)}`}><ContextPie percent={chat.context.percent ?? 0} size={28} /></span>
-    </button> : null}</div>}
+    >{scrolled ? <div className="context-scrim" role="presentation" aria-hidden="true" /> : null}{details}</div> : null}
   </aside>;
 }

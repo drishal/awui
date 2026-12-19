@@ -17,7 +17,7 @@ function sheetLayout(): boolean {
  * On a phone it is a bottom sheet (styles/phones.css): a handle on top, and a drag
  * down on the handle or the title closes it.
  */
-export function Dialog({ title, subtitle, onClose, children, className, closeLocked = false, ownerRef, returnFocus, morphFrom }: {
+export function Dialog({ title, subtitle, onClose, children, className, closeLocked = false, ownerRef, returnFocus, focusTarget, morphFrom }: {
   title: string;
   /** One line under the title saying what the dialog decides; most dialogs need none. */
   subtitle?: string;
@@ -30,6 +30,8 @@ export function Dialog({ title, subtitle, onClose, children, className, closeLoc
   ownerRef?: { current: HTMLDialogElement | null };
   /** The invoker outside this dialog, when a nested view changes its original inner focus owner. */
   returnFocus?: { current: HTMLElement | null };
+  /** The current invoker or its replacement, resolved only after the native top layer is finally closed. */
+  focusTarget?: () => HTMLElement | null;
   /** The chip that opened this sheet: on a phone the sheet grows out of its box (a wide screen ignores it). */
   morphFrom?: { current: HTMLElement | null };
 }) {
@@ -102,7 +104,8 @@ export function Dialog({ title, subtitle, onClose, children, className, closeLoc
     return () => {
       ++deadline.current;
       el?.close();
-      if (returnFocus?.current?.isConnected) returnFocus.current.focus();
+      if (focusTarget) focusTarget()?.focus();
+      else if (returnFocus?.current?.isConnected) returnFocus.current.focus();
       else if (previous?.isConnected) previous.focus();
     };
   }, []);
@@ -112,6 +115,9 @@ export function Dialog({ title, subtitle, onClose, children, className, closeLoc
       className={`dialog${className ? ` ${className}` : ""}${leaving ? " is-leaving" : ""}`}
       aria-label={title}
       inert={leaving || undefined}
+      // Closing without a processed cancel still needs the owner's callback.
+      // Native close follows the same bounded leave as explicit finish before invoking its owner.
+      onClose={() => { if (!closing.current) void finish(); }}
       onCancel={(e) => {
         e.preventDefault();
         finish();

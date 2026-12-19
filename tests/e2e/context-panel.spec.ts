@@ -7,6 +7,8 @@ import { signInAndOpen, newChat, sendAndWait, send } from "./helpers.js";
  * a moment. These read a group as a person sees it at rest: open with its body settled, or shut as a header alone.
  */
 const sectionOf = (head: Locator) => head.locator("xpath=..");
+const showContextButton = (page: import("@playwright/test").Page) => page.getByRole("button", { name: /^Show chat context(?:, \d+ (?:in status|active)|, \d+ requests? awaiting your answer)?$/ });
+const showExpandButton = (page: import("@playwright/test").Page) => page.getByRole("button", { name: /^Expand chat context(?:, \d+ (?:in status|active)|, \d+ requests? awaiting your answer)?$/ });
 
 async function openGroup(head: Locator) {
   if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
@@ -19,6 +21,76 @@ async function closeGroup(head: Locator) {
   await expect(head).toHaveAttribute("aria-expanded", "false");
   await expect(sectionOf(head).locator(".context-section-body"), "the shut body has left the card").toHaveCount(0);
 }
+
+test("the header unifies questions, active work, status, and the usage fallback", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await signInAndOpen(page);
+  await newChat(page);
+  await send(page, "orphanshell");
+  // An unresolved background shell keeps its job while this ask arrives. The approval outranks it immediately.
+  await expect(page.getByRole("button", { name: /^Show chat context, 1 active$/ })).toBeVisible({ timeout: 15_000 });
+  await send(page, "ask");
+  const asking = page.getByRole("button", { name: "Show chat context, 1 request awaiting your answer", exact: true });
+  await expect(asking).toBeVisible();
+  await expect(asking).toHaveAttribute("aria-description", "1 request awaiting your answer; 1 active work item");
+  // The approval replaces the composer's ring. A separate 28px ring sits immediately before the 32px Context button.
+  const usage = page.getByTestId('header-context-usage');
+  await expect(usage).toBeVisible();
+  const geometry = await page.evaluate(() => {
+    const left = document.querySelector<HTMLButtonElement>('[data-testid="header-context-usage"]')!;
+    const right = document.querySelector<HTMLButtonElement>(".head-context")!;
+    const svg = left.querySelector("svg")!;
+    const badge = right.querySelector(".head-badge")! as HTMLElement;
+    const a = left.getBoundingClientRect(); const b = right.getBoundingClientRect(); const pie = svg.getBoundingClientRect(); const count = badge.getBoundingClientRect();
+    return { a: a.toJSON(), b: b.toJSON(), pie: pie.toJSON(), count: count.toJSON(), usageRadius: getComputedStyle(left).borderTopLeftRadius, badge: { top: getComputedStyle(badge).top, right: getComputedStyle(badge).right, padding: getComputedStyle(badge).padding, fontSize: getComputedStyle(badge).fontSize, fontWeight: getComputedStyle(badge).fontWeight } };
+  });
+  expect(geometry.a.width).toBe(32); expect(geometry.a.height).toBe(32); expect(geometry.b.width).toBe(32);
+  expect(geometry.b.x - (geometry.a.x + geometry.a.width)).toBe(6);
+  expect(geometry.pie.width).toBe(28); expect(geometry.pie.height).toBe(28);
+  expect(geometry.usageRadius).toBe("8px");
+  expect(geometry.count.height).toBe(14); expect(geometry.count.width).toBeGreaterThanOrEqual(14);
+  expect(geometry.badge).toMatchObject({ top: "2px", right: "1px", padding: "0px 3px", fontSize: "9.5px", fontWeight: "600" });
+  expect(geometry.count.x + geometry.count.width).toBeLessThanOrEqual(geometry.b.x + geometry.b.width - 1);
+  await usage.click();
+  await expect(page.getByRole("dialog", { name: "Context, usage, and timing" })).toBeVisible();
+  await expect(page.getByTestId("usage-panel")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Context, usage, and timing" })).toHaveCount(0);
+  await expect(page.getByTestId('header-context-usage')).toBeFocused();
+  await page.getByTestId("approval-card").getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^Show chat context, \d+ active$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /request awaiting your answer/ })).toHaveCount(0);
+  // Closing work restores the ordinary composer action. The header and composer share one full dialog, but each keeps its own click behavior.
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect(page.getByTestId("header-context-usage")).toBeVisible();
+  await page.getByTestId("header-context-usage").click();
+  const visible = page.getByRole("dialog", { name: "Context, usage, and timing" });
+  await expect(visible).toBeVisible();
+  await expect(visible).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Close terminal", exact: true }).click();
+  await expect(page.getByTestId("header-context-usage")).toHaveCount(0);
+  const composerUsage = page.getByTestId("context-ring");
+  await composerUsage.click();
+  await expect(page.getByTestId("usage-panel")).toBeVisible();
+  await page.getByTestId("usage-panel").getByRole("button", { name: "Show more", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("context-ring")).toBeFocused();
+});
+
+test("the composer's usage action keeps its peek, then opens the full dialog from Show more", async ({ page }) => {
+  await signInAndOpen(page);
+  await newChat(page);
+  await sendAndWait(page, "hello");
+  await page.getByTestId("context-ring").click();
+  await expect(page.getByTestId("usage-panel")).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Context, usage, and timing" })).toHaveCount(0);
+  await page.getByTestId("usage-panel").getByRole("button", { name: "Show more", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Context, usage, and timing" })).toBeVisible();
+  await expect(page.getByTestId("usage-panel")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("context-ring")).toBeFocused();
+});
 
 test("work happens along with its chart: context count follows the original tool", async ({ page }) => {
   await signInAndOpen(page);
@@ -64,7 +136,7 @@ test("work happens along with its chart: context count follows the original tool
   await expect(page.getByRole("dialog", { name: /Transcript of/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: /Transcript of/ })).toHaveCount(0);
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   panel = page.locator(".context-panel.is-expanded");
   const usageFold = panel.getByRole("button", { name: /Context and usage/ });
   await openGroup(usageFold);
@@ -397,7 +469,7 @@ test("an approval summary grows into its request and closes on the quick exit", 
   await send(page, "ask");
   const approval = page.getByTestId("approval-card");
   await expect(approval).toContainText("Waiting for approval");
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   const panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toBeVisible();
   const summary = panel.getByRole("button", { name: /Allow tool: read/ });
@@ -481,7 +553,7 @@ test("an approval summary never holds the chat approval still or delays its answ
   await send(page, "ask");
   const approval = page.getByTestId("approval-card");
   await expect(approval).toContainText("Waiting for approval");
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   const summary = page.locator(".context-section-questions .context-section-head");
   await expect(summary).toBeVisible();
   if ((await summary.getAttribute("aria-expanded")) === "true") await summary.click();
@@ -502,7 +574,7 @@ test("Simple motion shows the request details without any animation", async ({ p
   await signInAndOpen(page);
   await newChat(page);
   await send(page, "ask");
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   const summary = page.locator(".context-section-questions .context-section-head");
   await expect(summary).toBeVisible();
   if ((await summary.getAttribute("aria-expanded")) === "true") await summary.click();
@@ -607,7 +679,7 @@ test("background jobs and their native tool references remain reachable without 
   await newChat(page);
   await send(page, "bgjob");
   let panel = page.locator(".context-panel.is-expanded");
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   panel = page.locator(".context-panel.is-expanded");
   await expect(panel.getByRole("heading", { name: "Background jobs" })).toBeVisible({ timeout: 15_000 });
   panel = page.locator(".context-panel.is-expanded");
@@ -625,7 +697,7 @@ test("returning to an ask card does not approve or deny it, and the narrow layou
   await newChat(page);
   await send(page, "ask");
   await expect(page.getByTestId("approval-card")).toContainText("Waiting for approval");
-  await page.getByRole("button", { name: "Expand chat context", exact: true }).click();
+  await showExpandButton(page).click();
   const sheet = page.getByRole("dialog", { name: "Active chat context" });
   await expect(sheet).toContainText("The fake agent wants to read README.md");
   // Selected by section, not by position: empty groups are omitted, so the counts shift.
@@ -762,7 +834,7 @@ test("float, pin and portrait widths preserve the same real widgets and their or
   await newChat(page);
   await sendAndWait(page, "subagents");
   await send(page, "ask");
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   let panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toHaveClass(/is-floating/);
   await expect(panel.getByRole("heading", { name: "Agents and lineage" })).toBeVisible();
@@ -784,7 +856,7 @@ test("float, pin and portrait widths preserve the same real widgets and their or
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(panel).toHaveCount(0);
   // Opening a transient peek above Terminal replaces suspended dock intent and never changes that PTY.
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toBeVisible();
   await expect(page.getByRole("region", { name: /^Terminal for / })).toBeVisible();
@@ -793,7 +865,7 @@ test("float, pin and portrait widths preserve the same real widgets and their or
   await page.getByRole("button", { name: "Close terminal", exact: true }).click();
   await expect(panel).toHaveCount(0);
   await page.setViewportSize({ width: 1080, height: 1920 });
-  await page.getByRole("button", { name: /^Show chat context(?:, \d+ in status)?$/ }).click();
+  await showContextButton(page).click();
   panel = page.locator(".context-panel.is-expanded");
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("button", { name: "Pin chat context", exact: true })).toHaveAttribute("title", "Docking needs a wider window");

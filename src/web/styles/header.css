@@ -502,9 +502,38 @@ button.chat-path-link:focus-visible {
   color: var(--muted-text);
 }
 
-/* The context button's count: where the composer's status pills live in the context panel (status-place.ts) and the
-   panel is not showing them, a queued message or a running job shows here as a number on the button's corner, the
-   rail badge's recipe. */
+/* The context summary and its fallback usage action share the reorderable tool's 6px gap. Both stay 32px targets.
+   When there is no fallback this wrapper collapses to the Context button, leaving the stored header order unchanged. */
+.head-context-group {
+  --control-h: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-header .icon-btn.head-usage {
+  width: var(--control-h);
+  min-width: var(--control-h);
+  height: var(--control-h);
+  flex-shrink: 0;
+  padding: 0;
+  color: var(--muted-text);
+  border-radius: var(--r-control);
+}
+
+.chat-header .head-usage.tone-warn {
+  color: var(--warn);
+}
+
+.chat-header .head-usage.tone-danger {
+  color: var(--danger);
+}
+
+/* Only a pending human request takes the warning glyph. Other work keeps the ordinary sidebar glyph. */
+.chat-header .icon-btn.head-context.is-asking:not(.is-on) {
+  color: var(--warn);
+}
+
 .head-context {
   position: relative;
 }
